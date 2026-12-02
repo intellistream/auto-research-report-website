@@ -36,6 +36,9 @@ describe("technical topic details", () => {
   });
 
   it.each([
+    ["swarmevolve", "导引", 2],
+    ["swarmevolve?view=analysis", "专题剖析", 2],
+    ["swarmevolve?card=paired-evaluation-pr-13", "专题剖析", 2],
     ["aclgraph?view=evidence", "专题剖析", 2],
     ["speculative-decoding?view=evidence", "专题剖析", 2],
     ["speculative-decoding?view=analysis", "专题剖析", 2],

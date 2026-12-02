@@ -24,7 +24,8 @@ describe("technical topic directory", () => {
       "/topics/speculative-decoding?view=analysis",
       "/topics/distributed-inference-control-plane?view=instances",
     ];
-    expect(cards).toHaveLength(index.topics.filter(topic => topic.id !== "kv-cache").length);
+    expect(cards).toHaveLength(index.topics.filter(topic => topic.id !== "kv-cache").length + 1);
+    expect(cards.at(-1)).toContain('/topics/swarmevolve?view=analysis');
     expect(cards.join("")).not.toContain("/topics/kv-cache");
     for (const path of paths) {
       const card = cards.find(html => html.includes('href="' + path + '"'));

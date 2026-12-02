@@ -11,6 +11,8 @@ import { isWithdrawnTopic } from "./withdrawn-topics";
 import ControlPlaneTopic, { ControlPlaneCard } from "./ControlPlaneTopic";
 import AclGraphTopic, { AclGraphTopicCard } from "./AclGraphTopic";
 import { getAclGraphAnalysisStats } from "./aclgraph-analysis";
+import SwarmEvolveTopic, { SwarmEvolveTopicCard, swarmevolveTopicId } from "./SwarmEvolveTopic";
+import { SWARMEVOLVE_PROBLEMS } from "./swarmevolve-analysis";
 import SpecDecTopic, { SpecDecTopicCard } from "./SpecDecTopic";
 import EngineeringTopicWorkbench, { EngineeringTopicCard } from "./EngineeringTopicWorkbench";
 
@@ -48,6 +50,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
   const { topicId } = useParams();
   const [query] = useSearchParams();
   const view = query.get("view");
+
+  if (topicId === swarmevolveTopicId) return <div className="topic-page"><SwarmEvolveTopic /></div>;
 
   const validIndex = index && [1, 2].includes(index.schemaVersion) && Array.isArray(index.topics);
   if (topicId && error) return <div className="overview-status-card error" role="alert">暂无可用的专题索引。<Link to="/reports">查看日报档案</Link></div>;
@@ -95,11 +99,11 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
             </div>
             <div className="topic-dir-summary">
               <div>
-                <strong>{archiveTopics.length}</strong>
+                <strong>{archiveTopics.length + 1}</strong>
                 <span>核心专题</span>
               </div>
               <div>
-                <strong>{totalTopicPRs}</strong>
+                <strong>{totalTopicPRs + getAclGraphAnalysisStats(SWARMEVOLVE_PROBLEMS).prs}</strong>
                 <span>专题工程证据</span>
               </div>
             </div>
@@ -121,6 +125,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
                 <EngineeringTopicCard key={row.id} topic={row} />
               ),
             )}
+            <SwarmEvolveTopicCard />
           </ul>
           {error && <p className="overview-status-card error" role="alert">专题索引暂不可用。</p>}
           {!error && !index && <p className="overview-status-card" role="status">正在加载专题…</p>}
