@@ -7016,6 +7016,27 @@
         "days": 2,
         "prs": 3
       }
+    },
+    {
+      "id": "moe-expert-parallel-load-balance",
+      "title": "MoE 推理的专家并行与负载均衡",
+      "description": "沿专家热点、All-to-All 与计算通信重叠三条线，记录专家并行在什么负载下改善尾延迟，以及什么时候会被专家搬运和通信同步的成本抵消。",
+      "entries": [],
+      "labels": {
+        "gating-eplb": "门控与 EPLB 融合",
+        "weight-format": "权重格式与支持矩阵",
+        "redundant-experts": "冗余专家权重"
+      },
+      "counts": {
+        "total": 0,
+        "byRepository": {}
+      },
+      "coverage": {
+        "firstDay": "2026-12-02",
+        "lastDay": "2026-12-02",
+        "days": 0,
+        "prs": 0
+      }
     }
   ]
 }
