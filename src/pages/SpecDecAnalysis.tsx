@@ -241,7 +241,7 @@ export default function SpecDecAnalysis() {
         </div>;
       })}
     </section>)}
-    <footer className="sd-analysis-archive"><Link to={{search:"view=paper"}}>学术综述</Link><Link to={{search:"view=report"}}>社区报告档案</Link></footer>
+    <footer className="sd-analysis-archive"><Link to={{search:"view=evidence"}}>PR 与趋势 →</Link></footer>
     {active && <EvidenceDialog entry={active} scope={scope} setScope={setScope} position={position} total={sequence.length} previous={sequence[position - 1]} next={sequence[position + 1]} onSelect={selectEntry} onClose={closeEntry}/>}
   </article>;
 }

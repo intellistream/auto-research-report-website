@@ -36,6 +36,7 @@ export type Topic = {
   coverage: { firstDay: string; lastDay: string; days: number; prs: number };
   counts: { total: number; byRepository: Record<string, number> };
   entries: Entry[];
+  candidateBaseline?: string[];
   report?: ResearchReport;
   academicPaper?: AcademicPaper;
   survey?: TopicSurvey;
