@@ -717,6 +717,29 @@
           }
         }
       ]
+    },
+    "2026-11-25": {
+      "current": "3d1b88ee7c7e21bb551bb18d8aeebe70ec2a1e817602c693581145e83c8c2f2b",
+      "versions": [
+        {
+          "sha256": "66f5e976ce1c2499d319d7feb5218493a6d64e4be6493eaa797fb37b7ce28346",
+          "path": "2026-11-25/66f5e976ce1c2499d319d7feb5218493a6d64e4be6493eaa797fb37b7ce28346/report.json",
+          "counts": {
+            "upstream": 31,
+            "ascend": 17,
+            "papers": 0
+          }
+        },
+        {
+          "sha256": "3d1b88ee7c7e21bb551bb18d8aeebe70ec2a1e817602c693581145e83c8c2f2b",
+          "path": "2026-11-25/3d1b88ee7c7e21bb551bb18d8aeebe70ec2a1e817602c693581145e83c8c2f2b/report.json",
+          "counts": {
+            "upstream": 31,
+            "ascend": 17,
+            "papers": 0
+          }
+        }
+      ]
     }
   }
 }
