@@ -10,14 +10,17 @@ type Props = {
   summary?: ReactNode;
   detail?: ReactNode;
   repositories?: Readonly<Record<string, number>>;
+  repositorySegments?: readonly { label: string; count: number; className: string }[];
   sections?: readonly { label: string; search?: string }[];
 };
 
 export default function TopicDirectoryCard({
-  title, description, path, status = "技术专题", summary, detail, repositories, sections,
+  title, description, path, status = "技术专题", summary, detail, repositories, repositorySegments, sections,
 }: Props) {
-  const vllmCount = repositories?.vllm ?? 0;
-  const ascendCount = repositories?.["vllm-ascend"] ?? 0;
+  const segments = repositorySegments ?? (repositories && [
+    { label: "vLLM", count: repositories.vllm ?? 0, className: "topic-directory-vllm" },
+    { label: "vLLM Ascend", count: repositories["vllm-ascend"] ?? 0, className: "topic-directory-ascend" },
+  ]);
   return (
     <li className="topic-directory-card">
       <div className="topic-directory-card-top">
@@ -31,15 +34,14 @@ export default function TopicDirectoryCard({
         <p className="topic-directory-description">{description}</p>
         {detail && <p className="topic-directory-detail">{detail}</p>}
       </div>
-      {repositories && (
+      {segments && (
         <div className="topic-directory-evidence">
           <div className="topic-directory-ratio" aria-hidden="true">
-            {vllmCount > 0 && <span className="topic-directory-vllm" style={{ flex: vllmCount }} />}
-            {ascendCount > 0 && <span className="topic-directory-ascend" style={{ flex: ascendCount }} />}
+            {segments.filter(segment => segment.count > 0).map(segment =>
+              <span key={segment.label} className={segment.className} style={{ flex: segment.count }} />)}
           </div>
           <div className="topic-directory-counts">
-            <span><i className="topic-directory-vllm" /> vLLM <strong>{vllmCount}</strong></span>
-            <span><i className="topic-directory-ascend" /> vLLM Ascend <strong>{ascendCount}</strong></span>
+            {segments.map(segment => <span key={segment.label}><i className={segment.className} /> {segment.label} <strong>{segment.count}</strong></span>)}
           </div>
         </div>
       )}

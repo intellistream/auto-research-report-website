@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import { Link } from "react-router-dom";
+import type { Entry } from "./TopicPages";
 import { ArrowLeft, ArrowRight, ExternalLink } from "lucide-react";
 import {
   ASCEND_APPLICABILITY_BADGES,
@@ -16,6 +18,7 @@ import "./aclgraph-analysis.css";
 export type AclGraphModalNavScope = "problem" | "global";
 export type AclGraphCardModalProps = {
   entry: AclGraphModalEntry;
+  report?: Pick<Entry, "day" | "version" | "number">;
   problemCardTotal: number;
   globalCardTotal: number;
   navScope: AclGraphModalNavScope;
@@ -62,7 +65,7 @@ function FieldGrid({ fields }: { fields: readonly (readonly [string, string])[] 
 }
 
 export default function AclGraphCardModal({
-  entry, problemCardTotal, globalCardTotal, navScope, onNavScopeChange,
+  entry, report, problemCardTotal, globalCardTotal, navScope, onNavScopeChange,
   previous, next, onSelectEntry, onClose,
 }: AclGraphCardModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -170,6 +173,10 @@ export default function AclGraphCardModal({
               <AclGraphBadge badge={formatPrStateBadge(card.state, card.mergedAt)} />
             </>}
           </div>
+          {report && <Link to={{ pathname: "/reports/" + report.day,
+            search: new URLSearchParams({ version: report.version, section: report.number }).toString() }}>
+            站内日报 · {report.day} · {report.number}
+          </Link>}
           {sourceUrl && <a className="acl-modal-source-link" href={sourceUrl} target="_blank" rel="noopener noreferrer">
             {card.kind === "paper" ? "查看 arXiv / 论文原文" : "查看 GitHub PR"} <ExternalLink size={14} aria-hidden="true" />
           </a>}

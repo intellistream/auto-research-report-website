@@ -5,13 +5,17 @@ import { useModSearchIndex } from "../features/group-mods/search";
 import { searchMods } from "../features/group-mods/selectors";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { TopicIndex } from "../pages/TopicPages";
+import { topicsInDisplayOrder } from "../pages/topic-order";
 import { uniquePRs } from "../pages/ReportTrends";
 import { useJson, type Catalog } from "../pages/report-preview-data";
 import { ACLGRAPH_PROBLEMS, getAclGraphAnalysisStats, type AclGraphProblem } from "../pages/aclgraph-analysis";
 
+import { KV_DESCRIPTION, KV_PROBLEMS } from "../pages/kv-reuse";
+
 const aclGraphDescription = "导引 · 专题剖析：理解图捕获与重放，按核心问题拆解 Research Gap、论文方法与社区 PR。";
 const topicKeywords: Record<string, string> = {
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
+  "kv-reuse": "KV cache prefix caching APC KV复用 前缀复用 片段复用",
   "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
 };
 
@@ -71,8 +75,9 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         title: "分布式推理控制面",
         description: "分布式请求调度、分布式 KV 优化、分布式多实例优化。",
       },
+      { id: "kv-reuse", title: "KV 复用", description: KV_DESCRIPTION },
     ];
-    for (const t of searchTopics) {
+    for (const t of topicsInDisplayOrder(searchTopics)) {
       if (t.id === "aclgraph") {
         const stats = getAclGraphAnalysisStats(aclProblems);
         const problemEntries = aclProblems.map(problem => ({
@@ -119,6 +124,17 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
           }
         }
         continue;
+      }
+      if (t.id === "kv-reuse" && needle) {
+        for (const problem of KV_PROBLEMS) {
+          const terms = [problem.title, problem.shortTitle, problem.id, ...problem.papers.map(p => p.title),
+            ...problem.prs.flatMap(pr => [String(pr.number), pr.displayTitle])];
+          if (terms.join(" ").toLowerCase().includes(needle)) {
+            list.push({ id: "topic-kv-" + problem.id, kind: "topic", title: t.title + " · " + problem.shortTitle,
+              subtitle: problem.title, badge: "核心问题", badgeTone: "topic",
+              to: "/topics/kv-reuse?view=analysis&problem=" + problem.id });
+          }
+        }
       }
       const hay = `${t.title} ${t.description} ${topicKeywords[t.id] ?? ""}`.toLowerCase();
       if (!needle || hay.includes(needle)) {

@@ -342,9 +342,10 @@ function topicProjector(documents, notes) {
           check(identities.every(item => item.workId === identity.workId), "Conflicting ACL Graph PR identities at " + locator);
           check(repoNumberId && normalizePrIdentity(repoNumberId)?.workId === identity.workId,
             "ACL Graph PR repository/number mismatch at " + locator);
-          const href = "/topics/aclgraph?" + new URLSearchParams({ view: "analysis",
+          const topicId = doc.source.topicId ?? "aclgraph";
+          const href = "/topics/" + topicId + "?" + new URLSearchParams({ view: "analysis",
             problem: String(problem.id), card: String(card.id) }).toString();
-          emit(doc, identity, pointer, { ...card, problemContext }, href, { primary: card, topicId: "aclgraph" });
+          emit(doc, identity, pointer, { ...card, problemContext }, href, { primary: card, topicId });
         });
       });
     } else if (adapter === "specdec_weekly") {

@@ -6,7 +6,7 @@ export type AclGraphBadgeTone = "green" | "blue" | "orange" | "indigo" | "gold" 
 export type AclGraphBadgeSpec = { label: string; tone: AclGraphBadgeTone };
 export type AclGraphVenueTier = "ccf_a" | "top_venue" | "peer_reviewed" | "preprint" | "unknown";
 export type AclGraphPublicationStatus = "accepted" | "preprint";
-export type AclGraphReadDepth = "fulltext" | "abstract_only";
+export type AclGraphReadDepth = "fulltext" | "targeted" | "abstract_only";
 export type AclGraphVllmStatus = "merged_core" | "merged_recent" | "open_pr" | "rfc_or_draft" | "paper_prototype" | "not_verified_in_vllm";
 export type AclGraphAscendApplicability = "ascend_native" | "ascend_pr_available" | "portable_framework" | "cuda_specific_needs_port" | "unverified";
 export type AclGraphPrState = "open" | "merged" | "closed";
@@ -92,6 +92,7 @@ export const ASCEND_APPLICABILITY_BADGES: Readonly<Record<AclGraphAscendApplicab
   unverified: { label: "待验证", tone: "gray" },
 };
 export const READ_DEPTH_BADGES: Readonly<Record<AclGraphReadDepth, AclGraphBadgeSpec>> = {
+  targeted: { label: "原文定向核读", tone: "teal" },
   fulltext: { label: "全文精读", tone: "green" },
   abstract_only: { label: "基于摘要", tone: "gray" },
 };
@@ -272,11 +273,11 @@ export function validateAclGraphProblems(problems: unknown): string[] {
   return errors;
 }
 
-function loadProblems(chunks: readonly unknown[]): readonly AclGraphProblem[] {
-  if (!chunks.every(Array.isArray)) throw new Error("ACL Graph analysis chunks must be arrays");
+export function loadProblems(chunks: readonly unknown[], topic = "ACL Graph"): readonly AclGraphProblem[] {
+  if (!chunks.every(Array.isArray)) throw new Error(`${topic} analysis chunks must be arrays`);
   const problems: unknown[] = chunks.flat();
   const errors = validateAclGraphProblems(problems);
-  if (errors.length) throw new Error(`Invalid ACL Graph analysis data:\n${errors.join("\n")}`);
+  if (errors.length) throw new Error(`Invalid ${topic} analysis data:\n${errors.join("\n")}`);
   // This is the sole JSON-to-domain cast, after complete structural validation.
   return Object.freeze((problems as AclGraphProblem[]).sort((a, b) => a.index - b.index));
 }

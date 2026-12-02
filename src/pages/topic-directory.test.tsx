@@ -17,6 +17,16 @@ function renderDirectory(topics: Topic[], schemaVersion: TopicIndex["schemaVersi
 }
 
 describe("technical topic directory", () => {
+  it("appends KV reuse while preserving the published order of the other cards", () => {
+    const kv = index.topics.find(topic => topic.id === "kv-reuse")!;
+    const others = index.topics.filter(topic => topic.id !== kv.id);
+    expect(index.topics.at(-1)?.id).toBe(kv.id);
+    const earlier = renderDirectory(others);
+    const cards = renderDirectory([kv, ...others]);
+    expect(cards.slice(0, -1)).toEqual(earlier);
+    expect(cards.at(-1)).toContain('href="/topics/kv-reuse?view=analysis"');
+  });
+
   it("renders every published topic with the same evidence and section slots", () => {
     const cards = renderDirectory(index.topics);
     const paths = [

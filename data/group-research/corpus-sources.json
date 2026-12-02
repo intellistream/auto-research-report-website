@@ -26,7 +26,8 @@
     "staticJson": [
       "src/pages/aclgraph-data/problems-1-2.json",
       "src/pages/aclgraph-data/problems-3-4.json",
-      "src/pages/aclgraph-data/problems-5-6.json"
+      "src/pages/aclgraph-data/problems-5-6.json",
+      "src/pages/kv-reuse-data.json"
     ],
     "globs": [
       {
@@ -45,15 +46,16 @@
       "path": "public/word-reports/topics.json",
       "adapter": "topic_index",
       "excludeTopicIds": [
-        "aclgraph"
+        "aclgraph",
+        "kv-reuse"
       ],
       "include": [
-        "topics[id!=aclgraph].entries; ACL Graph is served by three analysis chunks and topics.json retains only its frozen archive",
+        "Published topic entries except ACL Graph and KV reuse, whose PR observations come from the analysis cards.",
         "report.references[kind=pr]",
         "report.pendingEvidence",
         "report.evidenceDetails and cited report sections/taxonomy/gaps/bottleneckMigration/conclusions"
       ],
-      "boundary": "ACL Graph uses three AclGraphAnalysis chunks and topics.json retains only its frozen archive. Speculative-decoding initial report remains reachable. Paper/documentation references never become PR identities."
+      "boundary": "ACL Graph uses three AclGraphAnalysis chunks and topics.json retains only its frozen archive. KV reuse uses kv-reuse-data.json for its analysis cards; its topic index entries duplicate PRs in those cards. Speculative-decoding initial report remains reachable. Paper/documentation references never become PR identities."
     },
     {
       "id": "aclgraph-analysis-1-2",
@@ -84,6 +86,16 @@
         "PR problem/optimization/effectsAndLimits/evidenceRefs"
       ],
       "boundary": "Only explicit PR card identities are admitted. Papers, the archived 147-item list, and incidental PR URLs inside evidenceRefs never become new PR identities."
+    },
+    {
+      "id": "kv-reuse-analysis",
+      "path": "src/pages/kv-reuse-data.json",
+      "adapter": "aclgraph_analysis",
+      "topicId": "kv-reuse",
+      "include": [
+        "problems[*].prs with problem/gap context"
+      ],
+      "boundary": "Only the reviewed PR cards count as topic identities. Paper references and prerequisite URLs are excluded."
     }
   ],
   "exclusions": [
