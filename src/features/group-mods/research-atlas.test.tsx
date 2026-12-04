@@ -20,11 +20,32 @@ describe("research overview and preserved snapshot routes", () => {
   it("retains all components once and the agreed two-team denominator", () => {
     expect(researchAtlas.mods).toHaveLength(83);
     expect(new Set(researchAtlas.mods.map(mod => mod.id)).size).toBe(83);
-    expect(filterResearchMods(researchAtlas, new URLSearchParams())).toHaveLength(68);
+    expect(filterResearchMods(researchAtlas, new URLSearchParams())).toHaveLength(83);
+    expect(filterResearchMods(researchAtlas, new URLSearchParams("team=ours"))).toHaveLength(68);
     expect(filterResearchMods(researchAtlas, new URLSearchParams("team=other"))).toHaveLength(15);
     expect(researchAtlas.categories).toHaveLength(10);
     expect(researchAtlas.mods.every(mod => researchAtlas.categories.some(category => category.id === mod.classification))).toBe(true);
     expect(researchAtlas.mods.filter(mod => mod.legacyAvailable)).toHaveLength(38);
+  });
+
+  it("shows all 83 research cards in the original directory and opens a full profile", () => {
+    const directory = render("/group-mods");
+    expect(directory.match(/<article /g)).toHaveLength(83);
+    expect(directory).toContain('class="gm-stage-distribution"');
+    expect(directory).toContain('class="gm-filters"');
+    expect(directory).toContain('class="gm-grid"');
+    for (const mod of researchAtlas.mods) {
+      expect(directory).toContain('aria-label="' + mod.displayName + '"');
+      expect(Object.values(mod.summary).every(text => text.trim().length > 0)).toBe(true);
+    }
+    const article = render("/group-mods?researchMod=unified-communication-migration");
+    for (const text of ["统一通信", "其他老师组", "导师 王雄 · 维护 马川湖", "团队贡献与项目关系", "张书豪提供集成协助"]) {
+      expect(article).toContain(text);
+    }
+    const filtered = filterResearchMods(researchAtlas, new URLSearchParams({ team: "other", category: "投机解码", registryStatus: "implemented_restricted" }));
+    expect(filtered.map(mod => mod.id)).toContain("diffspec");
+    expect(filtered.every(mod => mod.team === "other" && mod.registryStatus === "implemented_restricted" && mod.classification === "投机解码")).toBe(true);
+    expect(render("/group-mods?search=zz-no-such-mod")).not.toContain("<article");
   });
 
   it("uses verified HTTPS references and records unavailable local material without device paths", () => {
@@ -59,7 +80,7 @@ describe("research overview and preserved snapshot routes", () => {
 
   it("shows professional summaries and keeps the existing community and paper association entry", () => {
     const html = render("/group-mods?researchMod=bidkv");
-    for (const text of ["背景与问题", "核心思想", "效果与适用范围", "团队与贡献", "材料与核查范围"]) expect(html).toContain(text);
+    for (const text of ["背景与问题", "核心思想", "效果与适用范围", "团队贡献与项目关系", "材料依据"]) expect(html).toContain(text);
     expect(html).toContain("/group-mods/bidkv?view=compare");
     expect(render("/group-mods?researchMod=vllm-hust-runtime")).not.toContain("查看社区 PR 与论文关联");
     expect(render("/group-mods?researchMod=missing")).toContain("未找到该研究组件");

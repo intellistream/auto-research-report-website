@@ -21,6 +21,7 @@ export type ResearchMod = {
   sourceDifference: string;
   primaryMaterial: boolean;
   registryStatus: string;
+  summary: { problem: string; idea: string; result: string; interpretation: string; conditions: string };
   effectHighlight: string;
   legacyAvailable: boolean;
   sources: ResearchSource[];
@@ -38,6 +39,12 @@ export const researchTeamLabels: Record<ResearchTeam, string> = {
   other: "其他老师组",
 };
 
+export const researchStatusLabels: Record<string, string> = {
+  implemented: "已实现并登记", implemented_restricted: "已实现，条件受限", supported: "已支持",
+  qualification_pending: "待验证", pending: "待接入", experimental: "实验性",
+  research: "研究中", incubating: "孵化中", external: "外部系统", retired: "已退役",
+};
+
 export function isResearchAtlasRoute(pathname: string, query: URLSearchParams) {
   if (!/^\/group-mods\/?$/.test(pathname)) return false;
   if (query.get("view") === "research") return true;
@@ -47,12 +54,15 @@ export function isResearchAtlasRoute(pathname: string, query: URLSearchParams) {
 const normalized = (value: string) => value.normalize("NFKC").toLocaleLowerCase();
 
 export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams) {
-  const team = query.get("team") === "other" ? "other" : "ours";
+  const team = query.get("team");
+  const status = query.get("registryStatus");
   const category = query.get("category");
   const words = normalized(query.get("search") || "").trim().split(/\s+/).filter(Boolean);
   return atlas.mods.filter(mod => {
-    if (mod.team !== team || category && mod.classification !== category) return false;
-    const text = normalized([mod.id, mod.displayName, mod.englishName, mod.classification, mod.subcategory, mod.background, mod.problem, mod.idea, mod.people, mod.contribution].join(" "));
+    if (team && mod.team !== team) return false;
+    if (category && mod.classification !== category) return false;
+    if (status && mod.registryStatus !== status) return false;
+    const text = normalized([mod.id, mod.displayName, mod.englishName, mod.classification, mod.subcategory, mod.background, mod.problem, mod.idea, mod.people, mod.contribution, mod.effect, ...Object.values(mod.summary)].join(" "));
     return words.every(word => text.includes(word));
   });
 }
