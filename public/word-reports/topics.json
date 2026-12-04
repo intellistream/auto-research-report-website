@@ -6014,6 +6014,23 @@
         "byRepository": {}
       },
       "entries": []
+    },
+    {
+      "id": "operator-optimization",
+      "title": "算子优化",
+      "description": "从两个请求阅读同一篇文章出发，追踪注意力算子怎样读取共享 KV，以及算子融合怎样减少中间张量读写。",
+      "entries": [],
+      "labels": {},
+      "counts": {
+        "total": 0,
+        "byRepository": {}
+      },
+      "coverage": {
+        "firstDay": "",
+        "lastDay": "",
+        "days": 0,
+        "prs": 0
+      }
     }
   ]
 }

@@ -1,3 +1,5 @@
+import { Fragment } from "react";
+import OperatorOptimizationTopic, { OperatorOptimizationTopicCard, operatorStats } from "./OperatorOptimizationTopic";
 import { BookOpen } from "lucide-react";
 import PipelineReorderingTopic, { PipelineReorderingTopicCard } from "./PipelineReorderingTopic";
 import { pipelineStats } from "./pipeline-reordering";
@@ -69,8 +71,10 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
     );
   }
 
+  const operatorTopic = publishedTopics.find(row => row.id === "operator-optimization");
   const totalTopicPRs = publishedTopics.reduce((sum, t) => {
     if (t.id === "aclgraph") return sum + getAclGraphAnalysisStats().prs;
+    if (t.id === "operator-optimization") return sum + operatorStats.prs;
     if (t.id === "kv-quantization") return sum + kvQuantizationStats.prs;
     return sum + (t.counts?.total ?? 0);
   }, pipelineStats.prs);
@@ -91,6 +95,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
           <SloExecutionTopic topic={topic} />
         ) : topic.id === "kv-quantization" ? (
           <KvQuantizationTopic topic={topic} />
+        ) : topic.id === "operator-optimization" ? (
+          <OperatorOptimizationTopic topic={topic} />
         ) : topic.academicPaper && (view !== "report" || !topic.report) ? (
           <TopicAcademicPaper key={topic.academicPaper.version} topic={topic} paper={topic.academicPaper} reportAvailable={index?.schemaVersion === 2 && Boolean(topic.report)} />
         ) : index?.schemaVersion === 2 && topic.report ? (
@@ -134,6 +140,11 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
                 <SloExecutionCard key={row.id} topic={row} />
               ) : row.id === "kv-quantization" ? (
                 <KvQuantizationTopicCard key={row.id} topic={row} />
+              ) : row.id === "operator-optimization" ? (
+                <Fragment key={row.id}>
+                  <PipelineReorderingTopicCard />
+                  <OperatorOptimizationTopicCard topic={row} />
+                </Fragment>
               ) : row.academicPaper ? (
                 <AcademicPaperCard key={row.id} topic={row} paper={row.academicPaper} />
               ) : row.report && index?.schemaVersion === 2 ? (
@@ -142,7 +153,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
                 <EngineeringTopicCard key={row.id} topic={row} />
               ),
             )}
-            <PipelineReorderingTopicCard />
+            {!operatorTopic && <PipelineReorderingTopicCard />}
           </ul>
           {error && <p className="overview-status-card error" role="alert">专题索引暂不可用。</p>}
           {!error && !index && <p className="overview-status-card" role="status">正在加载专题…</p>}
