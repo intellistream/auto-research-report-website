@@ -8,8 +8,14 @@ import type { Bundle,GroupIndex } from "../features/group-mods/types";
 import { inferenceStageNames, isInferenceStage, legacyStageLabels, modStageView } from "../features/group-mods/stages";
 import { StageDistribution } from "../features/group-mods/StageDistribution";
 import "../features/group-mods/group-mods.css";
+import ResearchAtlas from "../features/group-mods/ResearchAtlas";
+import { isResearchAtlasRoute } from "../features/group-mods/research-atlas";
 
 export default function GroupMods() {
+ const location=useLocation();const [query]=useSearchParams();
+ return isResearchAtlasRoute(location.pathname,query)?<ResearchAtlas/>:<SnapshotGroupMods/>;
+}
+function SnapshotGroupMods() {
  const [query]=useSearchParams();const result=useGroupData(query.get("snapshot"));
  if(result.error)return <section className="gm-page"><h1>组内 MOD</h1><p className="gm-error" role="alert">{result.error}</p><Link to="/group-mods">打开当前有效快照</Link></section>;
  if(!result.bundle||!result.index)return <p className="overview-status-card" role="status">正在核验并打开组内 MOD 数据…</p>;
@@ -44,7 +50,8 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
  const modQuestions=mod?p.questions.filter(q=>q.modIds.includes(mod.id)):[];
  const questions=p.questions.filter(q=>(!mod||q.modIds.includes(mod.id))&&(!query.get("mod")||q.modIds.includes("mod:vllm-hust:"+query.get("mod")))&&(!query.get("kind")||!Object.hasOwn(questionKinds,query.get("kind")!)||q.kind===query.get("kind"))&&(!query.get("status")||q.status===query.get("status"))&&(!query.get("review")||q.reviewNeeded));
  const linkQuery=new URLSearchParams();if(query.has("snapshot"))linkQuery.set("snapshot",query.get("snapshot")!);
- const directoryHref=groupHref(null,query,{view:null,relation:null,question:null,mod:null,status:null,review:null,kind:Object.hasOwn(kindLabels,query.get("kind")||"")?query.get("kind"):null});
+ const directoryLink=groupHref(null,query,{view:null,relation:null,question:null,mod:null,status:null,review:null,kind:Object.hasOwn(kindLabels,query.get("kind")||"")?query.get("kind"):null});
+ const directoryHref=isResearchAtlasRoute("/group-mods",new URLSearchParams(directoryLink.split("?")[1]))?directoryLink+(directoryLink.includes("?")?"&":"?")+"view=community":directoryLink;
  function globalHref(path:string){return "/group-mods"+path+(linkQuery.size?"?"+linkQuery.toString():"");}
  return <div className="gm-page">
   <header className="gm-hero"><div><span className="gm-eyebrow"><Boxes size={16} aria-hidden/>GROUP RESEARCH</span><h1>{mod?mod.displayName:segment==="questions"?"后续研究问题":["changes","sources"].includes(segment)?"来源与纳入口径":"MOD 与社区 PR 对照"}</h1>
@@ -53,7 +60,7 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
    {["sources","changes"].includes(segment)&&<div className="gm-version"><label htmlFor="gm-snapshot">查看版本</label><select id="gm-snapshot" value={bundle.payloadSha256} onChange={e=>update("snapshot",e.target.value)}>{index.snapshots.map(s=><option key={s.snapshotId} value={s.snapshotId} disabled={s.withdrawn}>{s.asOf+" · "+s.snapshotId.slice(0,8)+(s.withdrawn?"（正文已撤回）":s.isBaseline?" · 初始":"")}</option>)}</select>
     {row?.bundlePath&&<a href={groupAsset(row.bundlePath)} download={"group-mods-"+bundle.payloadSha256.slice(0,8)+".json"}>下载所看版本 JSON</a>}</div>}
   </header>
-  <nav className="gm-nav" aria-label="组内 MOD 导航"><Link aria-current={!global?"page":undefined} to={directoryHref}>MOD 与社区 PR</Link><Link aria-current={segment==="questions"?"page":undefined} to={globalHref("/questions")}>后续研究问题</Link><Link aria-current={["sources","changes"].includes(segment)?"page":undefined} to={globalHref("/sources")}>来源与口径</Link></nav>
+  <nav className="gm-nav" aria-label="组内 MOD 导航"><Link to="/group-mods">研究概览</Link><Link aria-current={!global?"page":undefined} to={directoryHref}>MOD 与社区 PR</Link><Link aria-current={segment==="questions"?"page":undefined} to={globalHref("/questions")}>后续研究问题</Link><Link aria-current={["sources","changes"].includes(segment)?"page":undefined} to={globalHref("/sources")}>来源与口径</Link></nav>
   {invalidObject?<Empty>未找到所指定的 MOD、视图、关系或问题。请核对链接；这里不会改为显示另一条记录。</Empty>:mod?<div>
    <Link className="gm-back" to={directoryHref}>返回 MOD 目录与筛选</Link>
    <div className="gm-card-top"><Badge>{kindLabels[mod.kind]}</Badge><Badge tone={mod.lifecycle==="implemented_restricted"?"warn":""}>{mod.lifecycle==="implemented_restricted"?"已实现，条件受限":"已实现并登记"}</Badge></div>

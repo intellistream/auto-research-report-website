@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import ResearchAtlas from "./ResearchAtlas";
+import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
+
+const render = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}><ResearchAtlas /></MemoryRouter>);
+
+describe("research overview and preserved snapshot routes", () => {
+  it("opens the research overview by default and retains explicit historical and community URLs", () => {
+    expect(isResearchAtlasRoute("/group-mods", new URLSearchParams())).toBe(true);
+    expect(isResearchAtlasRoute("/group-mods/", new URLSearchParams("team=other"))).toBe(true);
+    for (const query of ["snapshot=fixed", "view=community", "view=history", "stage=decode", "relation=rel-a", "q=fixture"]) {
+      expect(isResearchAtlasRoute("/group-mods", new URLSearchParams(query))).toBe(false);
+    }
+    expect(isResearchAtlasRoute("/group-mods/bidkv", new URLSearchParams())).toBe(false);
+    expect(isResearchAtlasRoute("/group-mods/questions", new URLSearchParams())).toBe(false);
+  });
+
+  it("retains all components once and the agreed two-team denominator", () => {
+    expect(researchAtlas.mods).toHaveLength(83);
+    expect(new Set(researchAtlas.mods.map(mod => mod.id)).size).toBe(83);
+    expect(filterResearchMods(researchAtlas, new URLSearchParams())).toHaveLength(68);
+    expect(filterResearchMods(researchAtlas, new URLSearchParams("team=other"))).toHaveLength(15);
+    expect(researchAtlas.categories).toHaveLength(10);
+    expect(researchAtlas.mods.every(mod => researchAtlas.categories.some(category => category.id === mod.classification))).toBe(true);
+    expect(researchAtlas.mods.filter(mod => mod.legacyAvailable)).toHaveLength(38);
+  });
+
+  it("uses verified HTTPS references and records unavailable local material without device paths", () => {
+    const serialized = JSON.stringify(researchAtlas);
+    expect(serialized).not.toMatch(/file:\/|[A-Za-z]:[\\/]+Users|peng[\\/]+Documents/);
+    for (const mod of researchAtlas.mods) {
+      expect(mod.sources.length).toBeGreaterThan(0);
+      for (const source of mod.sources) {
+        if (!source.url) expect(source.availability).toBe("local-only");
+        else {
+          const url = new URL(source.url);
+          expect(url.protocol).toBe("https:");
+          expect(url.username + url.password).toBe("");
+        }
+      }
+    }
+  });
+
+  it("combines research direction, team and normalized multiword searches", () => {
+    expect(filterResearchMods(researchAtlas, new URLSearchParams({ search: "ＢｉｄＫＶ 抢占" })).map(mod => mod.id)).toEqual(["bidkv"]);
+    expect(filterResearchMods(researchAtlas, new URLSearchParams({ search: "BidKV", team: "other" }))).toEqual([]);
+    expect(filterResearchMods(researchAtlas, new URLSearchParams({ category: "投机解码", team: "other" })).map(mod => mod.id)).toContain("diffspec");
+  });
+
+  it("preserves research filters through detail and return links", () => {
+    const query = new URLSearchParams({ team: "ours", category: "请求路由与调度", search: "缓存" });
+    const detail = researchHref(query, { researchMod: "bidkv" });
+    expect(new URLSearchParams(detail.split("?")[1]).get("category")).toBe("请求路由与调度");
+    const back = researchHref(new URLSearchParams(detail.split("?")[1]), { researchMod: null });
+    expect(back).toBe("/group-mods?" + query.toString());
+  });
+
+  it("shows professional summaries and keeps the existing community and paper association entry", () => {
+    const html = render("/group-mods?researchMod=bidkv");
+    for (const text of ["背景与问题", "核心思想", "效果与适用范围", "团队与贡献", "材料与核查范围"]) expect(html).toContain(text);
+    expect(html).toContain("/group-mods/bidkv?view=compare");
+    expect(render("/group-mods?researchMod=vllm-hust-runtime")).not.toContain("查看社区 PR 与论文关联");
+    expect(render("/group-mods?researchMod=missing")).toContain("未找到该研究组件");
+  });
+});

@@ -272,10 +272,10 @@ describe("research body, review states and legacy routes",()=>{
   expect(filterMods(data,new URLSearchParams({relationStatus:"rejected"})).map(m=>m.id)).toEqual([mainId]);
   expect(articles(render("/group-mods",data))[0]).toContain("社区对照待整理");
  });
- it("keeps three main links, source history, old views and question deep links usable",()=>{
+ it("keeps the research overview, community views, source history and question deep links usable",()=>{
   const data=fixture(),directory=render("/group-mods",data);
   const nav=directory.match(/<nav class="gm-nav"[^>]*>[\s\S]*?<\/nav>/)![0];
-  expect(links(nav).map(a=>a.text)).toEqual(["MOD 与社区 PR","后续研究问题","来源与口径"]);
+  expect(links(nav).map(a=>a.text)).toEqual(["研究概览","MOD 与社区 PR","后续研究问题","来源与口径"]);
   expect(render("/group-mods/changes",baselineBundle)).toContain("尚无前一份可对比");
   expect(render("/group-mods/changes",data)).toContain('class="gm-panel gm-version-history" open=""');
   expect(render("/group-mods/fixture?view=history",data)).toContain("版本与判断修订记录");

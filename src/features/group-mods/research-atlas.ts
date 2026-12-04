@@ -1,0 +1,67 @@
+import document from "../../../data/group-research/research-atlas.v1.json";
+
+export type ResearchTeam = "ours" | "other";
+export type ResearchSource = { url?: string; role: string; availability: string };
+export type ResearchMod = {
+  id: string;
+  displayName: string;
+  englishName: string;
+  classification: string;
+  subcategory: string;
+  background: string;
+  problem: string;
+  idea: string;
+  effect: string;
+  scope: string;
+  caveats: string;
+  contribution: string;
+  people: string;
+  team: ResearchTeam;
+  reviewDepth: string;
+  sourceDifference: string;
+  primaryMaterial: boolean;
+  registryStatus: string;
+  effectHighlight: string;
+  legacyAvailable: boolean;
+  sources: ResearchSource[];
+};
+export type ResearchAtlas = {
+  schemaVersion: number;
+  asOf: string;
+  categories: { id: string; name: string; english: string; description: string }[];
+  mods: ResearchMod[];
+};
+
+export const researchAtlas = document as ResearchAtlas;
+export const researchTeamLabels: Record<ResearchTeam, string> = {
+  ours: "张书豪组",
+  other: "其他老师组",
+};
+
+export function isResearchAtlasRoute(pathname: string, query: URLSearchParams) {
+  if (!/^\/group-mods\/?$/.test(pathname)) return false;
+  if (query.get("view") === "research") return true;
+  return !["snapshot", "view", "relation", "question", "stage", "kind", "relationStatus", "q", "mod", "review", "status"].some(key => query.has(key));
+}
+
+const normalized = (value: string) => value.normalize("NFKC").toLocaleLowerCase();
+
+export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams) {
+  const team = query.get("team") === "other" ? "other" : "ours";
+  const category = query.get("category");
+  const words = normalized(query.get("search") || "").trim().split(/\s+/).filter(Boolean);
+  return atlas.mods.filter(mod => {
+    if (mod.team !== team || category && mod.classification !== category) return false;
+    const text = normalized([mod.id, mod.displayName, mod.englishName, mod.classification, mod.subcategory, mod.background, mod.problem, mod.idea, mod.people, mod.contribution].join(" "));
+    return words.every(word => text.includes(word));
+  });
+}
+
+export function researchHref(query: URLSearchParams, updates: Record<string, string | null>) {
+  const next = new URLSearchParams(query);
+  for (const [key, value] of Object.entries(updates)) {
+    if (value) next.set(key, value);
+    else next.delete(key);
+  }
+  return "/group-mods" + (next.size ? "?" + next.toString() : "");
+}

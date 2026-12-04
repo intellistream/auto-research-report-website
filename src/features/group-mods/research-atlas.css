@@ -1,0 +1,152 @@
+.gm-research-teams {
+  margin-bottom:.8rem;
+}
+
+.gm-research-teams a {
+  display:inline-flex;
+  gap:.7rem;
+  align-items:center;
+}
+
+.gm-research-teams a span {
+  font-size:.85rem;
+  font-variant-numeric:tabular-nums;
+}
+
+.gm-research-direction {
+  margin:1.5rem 0;
+}
+
+.gm-research-direction h2 {
+  margin-bottom:.3rem;
+}
+
+.gm-research-direction p {
+  margin:.35rem 0;
+  line-height:1.8;
+}
+
+.gm-research-grid {
+  align-items:stretch;
+}
+
+.gm-research-card h2 {
+  font-size:1.2rem;
+  line-height:1.6;
+  margin:.9rem 0 .2rem;
+}
+
+.gm-research-card h2 a {
+  text-decoration:none;
+}
+
+.gm-research-subcategory {
+  font-size:.9rem;
+  color:var(--ink-secondary);
+  margin:0 0 1.2rem;
+}
+
+.gm-research-summary {
+  display:grid;
+  grid-template-columns:2rem minmax(0,1fr);
+  gap:.7rem .8rem;
+  margin:0;
+  line-height:1.85;
+  font-size:.94rem;
+}
+
+.gm-research-summary dt {
+  color:var(--ink-secondary);
+  font-size:.85rem;
+  padding-top:.1rem;
+}
+
+.gm-research-summary dd {
+  margin:0;
+  display:-webkit-box;
+  -webkit-line-clamp:4;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+}
+
+.gm-research-effect {
+  border-left:3px solid var(--border-accent);
+  padding-left:.9rem;
+  font-size:.92rem;
+  line-height:1.8;
+}
+
+.gm-research-effect strong {
+  display:block;
+  font-size:.85rem;
+  color:var(--brand-primary);
+  margin-bottom:.25rem;
+}
+
+.gm-research-card .gm-card-bottom {
+  margin-top:auto;
+}
+
+.gm-research-card .gm-card-bottom>span {
+  flex:1;
+  min-width:10rem;
+  line-height:1.75;
+}
+
+.gm-research-method {
+  margin-top:2rem;
+}
+
+.gm-research-profile .gm-panel p {
+  line-height:1.95;
+  font-size:1rem;
+  max-width:75ch;
+}
+
+.gm-research-profile h3 {
+  font-size:.95rem;
+  color:var(--ink-secondary);
+  margin-top:1.2rem;
+}
+
+.gm-research-profile .gm-actions {
+  margin-top:0;
+}
+
+.gm-research-identity {
+  display:flex;
+  gap:.8rem 1.2rem;
+  align-items:center;
+  flex-wrap:wrap;
+  color:var(--ink-secondary);
+  font-size:.9rem;
+}
+
+.gm-research-sources {
+  padding-left:1.3rem;
+  line-height:1.9;
+  overflow-wrap:anywhere;
+}
+
+.gm-research-sources li {
+  margin:.6rem 0;
+}
+
+@media(max-width:580px) {
+  .gm-research-summary {
+    grid-template-columns:1fr;
+    gap:.2rem;
+  }
+  .gm-research-summary dd {
+    margin-bottom:.8rem;
+  }
+  .gm-research-summary dd:last-child {
+    margin-bottom:0;
+  }
+  .gm-research-card h2 {
+    font-size:1.15rem;
+  }
+  .gm-research-profile .gm-panel p {
+    font-size:.95rem;
+  }
+}
