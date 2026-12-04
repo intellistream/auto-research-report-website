@@ -296,7 +296,8 @@ describe("Phase 2D real DocxPreview public deep links", () => {
       fireEvent.click(await screen.findByRole("link", { name: /TraceLoom 推理时间线分析/ }));
     }
     await screen.findByRole("heading", { name: "TraceLoom 推理时间线分析", level: 1 });
-    expect(screen.getByTestId("phase2d-location").textContent).toContain("/group-mods/traceloom");
+    const expectedDetail = path === "/group-mods" ? "/group-mods?researchMod=traceloom" : path;
+    expect(screen.getByTestId("phase2d-location").textContent).toContain(expectedDetail);
     expect(screen.queryByRole("alert")).toBeNull();
   });
   it.each(["/reports", "/reports/latest", `/reports/${latestDay}`])("opens daily archive/reader at %s", async path => {

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { Boxes, GitBranch, Search } from "lucide-react";
 import { useGroupData,groupAsset } from "../features/group-mods/data";
 import { filterMods,groupHref,invalidFilters,kindLabels,questionKinds,isResearchQuestion,relationStateLabels,resetModFilters } from "../features/group-mods/selectors";
@@ -13,6 +13,10 @@ import { isResearchAtlasRoute } from "../features/group-mods/research-atlas";
 
 export default function GroupMods() {
  const location=useLocation();const [query]=useSearchParams();
+ if (location.pathname === "/group-mods/quantized-kv-cache-migration"
+     && query.get("view") === "compare" && !query.has("snapshot") && !query.has("relation")) {
+   return <Navigate replace to="/group-mods?view=research-community&researchMod=quantized-kv-cache-migration&section=compare"/>;
+ }
  return isResearchAtlasRoute(location.pathname,query)?<ResearchAtlas/>:<SnapshotGroupMods/>;
 }
 function SnapshotGroupMods() {

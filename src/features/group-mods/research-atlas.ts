@@ -47,7 +47,7 @@ export const researchStatusLabels: Record<string, string> = {
 
 export function isResearchAtlasRoute(pathname: string, query: URLSearchParams) {
   if (!/^\/group-mods\/?$/.test(pathname)) return false;
-  if (query.get("view") === "research") return true;
+  if (["research", "research-community"].includes(query.get("view") ?? "")) return true;
   return !["snapshot", "view", "relation", "question", "stage", "kind", "relationStatus", "q", "mod", "review", "status"].some(key => query.has(key));
 }
 

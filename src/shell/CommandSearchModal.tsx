@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowUpRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { useModSearchIndex } from "../features/group-mods/search";
+import { useFullModSearchIndex } from "../features/group-mods/full-mod-search";
 import { searchMods } from "../features/group-mods/selectors";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { TopicIndex } from "../pages/TopicPages";
@@ -194,7 +194,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
 
   if (category === "all" || category === "mod") {
     for (const m of searchMods(mods, query).slice(0, category === "mod" ? 40 : 5)) {
-      list.push({id:"mod-"+m.componentId,kind:"mod",title:m.displayName,subtitle:m.problemSummary,badge:m.eligibilityLabel,badgeTone:"topic",to:"/group-mods/"+m.componentId});
+      list.push({id:"mod-"+m.componentId,kind:"mod",title:m.displayName,subtitle:m.problemSummary,badge:m.eligibilityLabel,badgeTone:"topic",to:m.href ?? "/group-mods/"+m.componentId});
     }
   }
 
@@ -277,7 +277,7 @@ export default function CommandSearchModal({
   const fallbackCatalog = useJson<Catalog>(open && !catalog ? "catalog.json" : undefined);
   const resolvedCatalog = catalog || fallbackCatalog?.data;
   const resolvedDays = days.length ? days : Object.keys(resolvedCatalog?.days || {}).sort().reverse();
-  const modIndex = useModSearchIndex(open);
+  const modIndex = useFullModSearchIndex(open);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<SearchCategory>("all");
   const [activeIndex, setActiveIndex] = useState(0);

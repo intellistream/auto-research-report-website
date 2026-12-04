@@ -1,4 +1,5 @@
 import { donutArc } from "../../donut";
+import type { ResearchComparison } from "./research-comparisons";
 import { researchAtlas } from "./research-atlas";
 
 const colors = ["#648d74", "#397f70", "#8e80b3", "#bb8361", "#b39459", "#7296ba", "#a57765", "#7b958d", "#81889a", "#9c987f"];
@@ -9,7 +10,7 @@ const directions = researchAtlas.categories.map((category, index) => {
   return { ...category, count: mods.length, ours, other: mods.length - ours, color: colors[index], share: 100 * mods.length / total };
 });
 
-export function ResearchDirections({ selected, onSelect }: { selected: string | null; onSelect: (id: string) => void }) {
+export function ResearchDirections({ selected, onSelect, comparisons }: { selected: string | null; onSelect: (id: string) => void; comparisons?: Map<string, ResearchComparison> }) {
   let offset = 0;
   return <section className="gm-stage-section" aria-labelledby="research-directions">
     <h2 id="research-directions">按研究方向查看</h2>
@@ -31,7 +32,8 @@ export function ResearchDirections({ selected, onSelect }: { selected: string | 
       <div className="gm-stages" role="group" aria-label="按研究方向筛选 MOD">
         {directions.map(item => <button key={item.id} type="button" aria-pressed={item.id === selected} onClick={() => onSelect(item.id === selected ? "" : item.id)}>
           <i className="gm-stage-swatch" aria-hidden="true" style={{ background: item.color }} />
-          <span className="gm-stage-name">{item.name}<small>{item.count} 项 · 张书豪组 {item.ours} · 其他老师组 {item.other}</small></span>
+          <span className="gm-stage-name">{item.name}<small>{item.count} 项 · 张书豪组 {item.ours} · 其他老师组 {item.other}</small>
+            {comparisons && <small>有据对照 {researchAtlas.mods.filter(mod => mod.classification === item.id && comparisons.get(mod.id)?.status === "supported").length} 项</small>}</span>
           <strong>{item.share.toFixed(1)}%</strong>
         </button>)}
       </div>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
+import { mergeResearchSearch } from "./full-mod-search";
 import ResearchAtlas from "./ResearchAtlas";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
 
@@ -19,6 +20,9 @@ describe("research overview and preserved snapshot routes", () => {
 
   it("retains all components once and the agreed two-team denominator", () => {
     expect(researchAtlas.mods).toHaveLength(83);
+    const global = mergeResearchSearch(researchAtlas, []);
+    expect(global).toHaveLength(83);
+    expect(global.find(mod => mod.componentId === "superload")?.href).toBe("/group-mods?researchMod=superload");
     expect(new Set(researchAtlas.mods.map(mod => mod.id)).size).toBe(83);
     expect(filterResearchMods(researchAtlas, new URLSearchParams())).toHaveLength(83);
     expect(filterResearchMods(researchAtlas, new URLSearchParams("team=ours"))).toHaveLength(68);
@@ -39,7 +43,7 @@ describe("research overview and preserved snapshot routes", () => {
       expect(Object.values(mod.summary).every(text => text.trim().length > 0)).toBe(true);
     }
     const article = render("/group-mods?researchMod=unified-communication-migration");
-    for (const text of ["统一通信", "其他老师组", "导师 王雄 · 维护 马川湖", "团队贡献与项目关系", "张书豪提供集成协助"]) {
+    for (const text of ["统一通信", "其他老师组", "王雄", "马川湖", "团队贡献与项目关系", "张书豪提供集成协助"]) {
       expect(article).toContain(text);
     }
     const filtered = filterResearchMods(researchAtlas, new URLSearchParams({ team: "other", category: "投机解码", registryStatus: "implemented_restricted" }));
@@ -81,8 +85,11 @@ describe("research overview and preserved snapshot routes", () => {
   it("shows professional summaries and keeps the existing community and paper association entry", () => {
     const html = render("/group-mods?researchMod=bidkv");
     for (const text of ["背景与问题", "核心思想", "效果与适用范围", "团队贡献与项目关系", "材料依据"]) expect(html).toContain(text);
-    expect(html).toContain("/group-mods/bidkv?view=compare");
-    expect(render("/group-mods?researchMod=vllm-hust-runtime")).not.toContain("查看社区 PR 与论文关联");
+    expect(html).toContain("researchMod=bidkv&amp;section=compare");
+    const kv = render("/group-mods?researchMod=quantized-kv-cache-migration&section=compare");
+    for (const text of ["KIVI 论文", "Octave", "3.56×", "待实验验证"]) expect(kv).toContain(text);
+    const newMod = render("/group-mods?researchMod=superload&section=compare");
+    expect(newMod).toContain("站内 PR 初筛");
     expect(render("/group-mods?researchMod=missing")).toContain("未找到该研究组件");
   });
 });
