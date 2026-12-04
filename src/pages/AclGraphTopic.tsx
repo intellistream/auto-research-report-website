@@ -29,10 +29,18 @@ export function resolveAclGraphSearch(query: URLSearchParams, problems: readonly
   let cardId: string | undefined;
   if (section === "analysis") {
     normalizedParams.set("view", "analysis");
+    const isMaterialSearch = query.get("panel") === "materials";
+    if (isMaterialSearch) {
+      normalizedParams.set("panel", "materials");
+      const keyword = query.get("q");
+      const kind = query.get("kind");
+      if (keyword) normalizedParams.set("q", keyword);
+      if (keyword?.trim() && (kind === "paper" || kind === "pr")) normalizedParams.set("kind", kind);
+    }
     const rawCard = query.get("card");
     const entry = rawCard ? findAclGraphCardById(rawCard, problems) : undefined;
     const rawProblem = query.get("problem");
-    problemId = entry?.problem.id ?? (problems.some(problem => problem.id === rawProblem) ? rawProblem ?? undefined : undefined);
+    problemId = entry?.problem.id ?? (!isMaterialSearch && problems.some(problem => problem.id === rawProblem) ? rawProblem ?? undefined : undefined);
     cardId = entry?.card.id;
     if (problemId) normalizedParams.set("problem", problemId);
     if (cardId) normalizedParams.set("card", cardId);
@@ -74,6 +82,6 @@ export default function AclGraphTopic() {
     current: section === id ? "page" : undefined,
   }))}>
     {section === "guide" && <AclGraphGuide />}
-    {section === "analysis" && <AclGraphAnalysis />}
+    {section === "analysis" && <AclGraphAnalysis paginateProblems heading="六个核心问题" copy={{ eyebrow: "" }} />}
   </TopicDetailLayout>;
 }
