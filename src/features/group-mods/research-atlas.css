@@ -9,3 +9,10 @@
 .gm-atlas-advisor { color: var(--brand-primary); }
 .gm-atlas-member { color: var(--ink-primary); }
 .gm-atlas .gm-card-bottom { align-items: center; justify-content: flex-start; }
+.gm-atlas-comparison-counts { display: flex; flex-wrap: wrap; gap: .55rem; }
+.gm-atlas-comparison-counts button { background: var(--bg-surface); color: inherit; border: 1px solid var(--border-subtle); border-radius: 8px; padding: .45rem .7rem; font: inherit; cursor: pointer; }
+.gm-atlas-comparison-counts button[aria-pressed="true"] { background: var(--brand-soft); border-color: var(--brand-primary); }
+.gm-atlas-comparison-counts strong { color: var(--brand-primary); }
+.gm-atlas .gm-atlas-sources { list-style: none; margin: 0; padding-left: 0; }
+.gm-atlas-source { margin-top: .9rem; scroll-margin-top: 5rem; overflow-wrap: anywhere; }
+.gm-atlas-source + .gm-atlas-source { border-top: 1px solid var(--border-subtle); padding-top: .8rem; }

@@ -1,7 +1,7 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { Boxes } from "lucide-react";
 import { Badge, Empty, External, QuestionCollection } from "./components";
-import { comparisonEntries, comparisonLabels, researchComparisons } from "./research-comparisons";
+import { comparisonEntries, comparisonLabels, comparisonReviewedOn, researchComparisons } from "./research-comparisons";
 import { researchAtlas, researchHref } from "./research-atlas";
 import { useGroupData } from "./data";
 
@@ -66,11 +66,12 @@ function ResearchSources() {
     <section className="gm-panel">
       <h2>社区对照如何判定</h2>
       <dl>
-        <dt>{comparisonLabels.direct}</dt><dd>原文和项目材料能定位到可解释的同类问题或具体机制，双方验证按各自条件表述。</dd>
-        <dt>{comparisonLabels.context}</dt><dd>可比较某个接口、局部机制或工程约束，整体目标与实验条件不同。</dd>
-        <dt>{comparisonLabels.no}</dt><dd>记录查过的材料和还缺的信息，当前不足以建立同机制对照。</dd>
+        <dt>{comparisonLabels.direct}</dt><dd>双方原文能定位到同一具体决策点或实现边界，并能说明触发条件、操作对象和动作差异。</dd>
+        <dt>{comparisonLabels.provenance}</dt><dd>能追溯采用的算法、父项目或宿主实现，说明继承内容、下游增量和适配验证。</dd>
+        <dt>{comparisonLabels.context}</dt><dd>只对得上相邻执行阶段、接口或同类瓶颈，或者缺少可比的本地实现证据。</dd>
+        <dt>{comparisonLabels.no}</dt><dd>关键决策规则或实际实现尚无法从现有材料确认，详情列出已查来源和缺项。</dd>
       </dl>
-      <p>全部 {researchComparisons.size} 项可在目录查看。原 PR 的合并、提案和验证记录保留在相关 MOD；功能测试、整模收益、迁移收益各用自己的原文支持。</p>
+      <p>全部 {researchComparisons.size} 项可在目录查看。PR 状态核查日期为 {comparisonReviewedOn}。源码和官方文档可用于核对机制，性能数字仅适用于各自原文给出的实验条件。本轮材料中暂无可直接比较双方性能的同条件配对实验。</p>
     </section>
   </div>;
 }

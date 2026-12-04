@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { mergeResearchSearch } from "./full-mod-search";
-import { findComparisonByRelation, researchComparisons } from "./research-comparisons";
+import { comparisonLabels, comparisonTypes, countResearchComparisons, findComparisonByRelation, researchComparisons } from "./research-comparisons";
 import ResearchAtlas from "./ResearchAtlas";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
 
@@ -99,22 +99,40 @@ describe("research overview and preserved snapshot routes", () => {
     expect(researchComparisons.size).toBe(researchAtlas.mods.length);
     expect([...researchComparisons.keys()].sort()).toEqual(researchAtlas.mods.map(mod => mod.id).sort());
     const all = [...researchComparisons.values()];
-    expect(all.reduce((count, item) => count + (item.rechecked?.length ?? 0), 0)).toBe(14);
+    expect(all.flatMap(item => item.sources.filter(source => source.relationId))).toHaveLength(14);
     for (const record of all) {
       expect(record.localSources.length).toBeGreaterThan(0);
-      if (record.entry) expect(record.entry.comparisons.length).toBeGreaterThan(0);
-      else {
-        expect(record.sources?.length).toBeGreaterThan(0);
-        expect(record.mechanism).toBeTruthy();
-        expect(record.evidence).toBeTruthy();
-        expect(record.conclusion).toBeTruthy();
-      }
+      expect(record.axis).toBeTruthy();
+      expect(record.reason).toBeTruthy();
+      expect(record.sources.some(source => source.decisive)).toBe(true);
+      expect(new Set(record.sources.map(source => source.url)).size).toBe(record.sources.length);
+      expect(record.sources.every(source => source.condition.trim() && new URL(source.url).protocol === "https:")).toBe(true);
     }
     const recheck = findComparisonByRelation("rel-kvm-66558");
     expect(recheck?.modId).toBe("kv-materialization-arrival-control");
-    expect(recheck?.rechecked?.find(item => item.id === "rel-kvm-66558")?.version).toContain("未合并");
+    const draft = recheck?.sources.find(item => item.relationId === "rel-kvm-66558");
+    expect(draft?.version).toContain("未合并");
+    expect(draft?.condition).toContain("Apple Silicon CPU");
+    expect(render("/group-mods?researchMod=gdn-state-codec&section=compare")).toContain("不能当同类编解码器");
     expect(render("/group-mods?view=research-community")).not.toContain("查看原有社区对照快照");
     expect(render("/group-mods?view=research-community&search=%2366558")).toContain("1 / 83");
     expect(render("/group-mods?researchMod=ascend-adaptive-quantized-kv&section=compare")).toContain("为什么暂未建立对照");
+  });
+
+  it("applies the new review counts to every comparison filter and direction", () => {
+    const expected = { direct: 27, provenance: 11, context: 43, no: 2 };
+    expect(countResearchComparisons()).toEqual(expected);
+    const directory = render("/group-mods?view=research-community");
+    expect(directory).not.toContain("有据对照");
+    for (const kind of comparisonTypes) {
+      expect(directory).toContain(comparisonLabels[kind] + "（" + expected[kind] + "）");
+      const filtered = render("/group-mods?view=research-community&comparison=" + kind);
+      expect(filtered.match(/<article /g)).toHaveLength(expected[kind]);
+    }
+    const query = new URLSearchParams({view: "research-community", team: "other", category: "KV 缓存与推理状态管理"});
+    const otherKv = filterResearchMods(researchAtlas, query);
+    const relevant = countResearchComparisons(otherKv.map(mod => mod.id));
+    const filtered = render("/group-mods?" + query);
+    for (const kind of comparisonTypes) expect(filtered).toContain(comparisonLabels[kind] + "（" + relevant[kind] + "）");
   });
 });
