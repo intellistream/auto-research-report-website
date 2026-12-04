@@ -48,12 +48,13 @@ export const researchStatusLabels: Record<string, string> = {
 export function isResearchAtlasRoute(pathname: string, query: URLSearchParams) {
   if (!/^\/group-mods\/?$/.test(pathname)) return false;
   if (["research", "research-community"].includes(query.get("view") ?? "")) return true;
-  return !["snapshot", "view", "relation", "question", "stage", "kind", "relationStatus", "q", "mod", "review", "status"].some(key => query.has(key));
+  return !["snapshot", "view", "question", "stage", "kind", "relationStatus", "q", "mod", "review", "status"].some(key => query.has(key))
+    && (!query.has("relation") || query.has("researchMod"));
 }
 
 const normalized = (value: string) => value.normalize("NFKC").toLocaleLowerCase();
 
-export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams) {
+export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams, comparisonText?: (id: string) => string) {
   const team = query.get("team");
   const status = query.get("registryStatus");
   const category = query.get("category");
@@ -62,7 +63,7 @@ export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams)
     if (team && mod.team !== team) return false;
     if (category && mod.classification !== category) return false;
     if (status && mod.registryStatus !== status) return false;
-    const text = normalized([mod.id, mod.displayName, mod.englishName, mod.classification, mod.subcategory, mod.background, mod.problem, mod.idea, mod.people, mod.contribution, mod.effect, ...Object.values(mod.summary)].join(" "));
+    const text = normalized([mod.id, mod.displayName, mod.englishName, mod.classification, mod.subcategory, mod.background, mod.problem, mod.idea, mod.people, mod.contribution, mod.effect, ...Object.values(mod.summary), comparisonText?.(mod.id)].join(" "));
     return words.every(word => text.includes(word));
   });
 }

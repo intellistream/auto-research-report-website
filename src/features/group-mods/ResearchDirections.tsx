@@ -33,7 +33,7 @@ export function ResearchDirections({ selected, onSelect, comparisons }: { select
         {directions.map(item => <button key={item.id} type="button" aria-pressed={item.id === selected} onClick={() => onSelect(item.id === selected ? "" : item.id)}>
           <i className="gm-stage-swatch" aria-hidden="true" style={{ background: item.color }} />
           <span className="gm-stage-name">{item.name}<small>{item.count} 项 · 张书豪组 {item.ours} · 其他老师组 {item.other}</small>
-            {comparisons && <small>有据对照 {researchAtlas.mods.filter(mod => mod.classification === item.id && comparisons.get(mod.id)?.status === "supported").length} 项</small>}</span>
+            {comparisons && <small>有据对照 {researchAtlas.mods.filter(mod => mod.classification === item.id && comparisons.get(mod.id)?.kind === "direct").length} 项</small>}</span>
           <strong>{item.share.toFixed(1)}%</strong>
         </button>)}
       </div>

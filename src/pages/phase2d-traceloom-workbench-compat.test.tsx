@@ -255,6 +255,18 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
 });
 
 describe("Phase 2D real DocxPreview public deep links", () => {
+  it("returns from questions and sources to the current MOD directory", async () => {
+    mount("/group-mods?view=community&team=other");
+    await screen.findByRole("heading", {name: "MOD 与社区对照", level: 1});
+    for (const name of ["后续研究问题", "来源与口径"]) {
+      fireEvent.click(await screen.findByRole("link", {name}));
+      await screen.findByRole("heading", {name, level: 1});
+      fireEvent.click(screen.getByRole("link", {name: "返回 MOD 目录与筛选"}));
+      await screen.findByRole("heading", {name: "MOD 与社区对照", level: 1});
+      expect(screen.getByTestId("phase2d-location").textContent).toContain("view=research-community");
+      expect(screen.getByTestId("phase2d-location").textContent).toContain("team=other");
+    }
+  });
   it("opens the topic directory and all four topic destinations", async () => {
     const app = mount("/topics");
     await screen.findByRole("heading", { name: "推理优化定位" });
@@ -296,8 +308,7 @@ describe("Phase 2D real DocxPreview public deep links", () => {
       fireEvent.click(await screen.findByRole("link", { name: /TraceLoom 推理时间线分析/ }));
     }
     await screen.findByRole("heading", { name: "TraceLoom 推理时间线分析", level: 1 });
-    const expectedDetail = path === "/group-mods" ? "/group-mods?researchMod=traceloom" : path;
-    expect(screen.getByTestId("phase2d-location").textContent).toContain(expectedDetail);
+    expect(screen.getByTestId("phase2d-location").textContent).toContain("/group-mods?researchMod=traceloom");
     expect(screen.queryByRole("alert")).toBeNull();
   });
   it.each(["/reports", "/reports/latest", `/reports/${latestDay}`])("opens daily archive/reader at %s", async path => {

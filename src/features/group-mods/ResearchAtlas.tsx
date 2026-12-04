@@ -3,8 +3,7 @@ import { Boxes, Search } from "lucide-react";
 import { Badge, Empty, External } from "./components";
 import { ResearchDirections } from "./ResearchDirections";
 import { filterResearchMods, researchAtlas, researchHref, researchStatusLabels, researchTeamLabels } from "./research-atlas";
-import { useGroupData } from "./data";
-import { comparisonLabels, getResearchComparisons, screeningEntries } from "./research-comparisons";
+import { comparisonLabels, comparisonSearchText, researchComparisons } from "./research-comparisons";
 import type { ComparisonStatus, ResearchComparison } from "./research-comparisons";
 import { ComparisonStatusBadge, ResearchComparisonDetail } from "./ResearchComparisonDetail";
 import "./research-atlas.css";
@@ -19,20 +18,18 @@ const teams = Object.entries(researchTeamLabels).map(([id, label]) => ({
 
 export default function ResearchAtlas() {
   const [query, setQuery] = useSearchParams();
-  const { bundle, error } = useGroupData(null);
   const communityView = query.get("view") === "research-community";
   const comparisonView = query.get("section") === "compare";
-  const comparisons = getResearchComparisons(bundle);
   const requestedId = query.get("researchMod");
   const selected = requestedId ? researchAtlas.mods.find(mod => mod.id === requestedId) : undefined;
-  const status = query.get("comparison") as ComparisonStatus | null;
-  function comparisonFor(id: string): ResearchComparison | undefined {
-    return comparisons.get(id) ?? (bundle || error ? { status: "unassessed" } : undefined);
-  }
-  const visible = filterResearchMods({ ...researchAtlas, mods: directory }, query)
-    .filter(mod => !status || comparisonFor(mod.id)?.status === status);
-  const supported = [...comparisons.values()].filter(item => item.status === "supported").length;
-  const returnHref = researchHref(query, { researchMod: null, section: null });
+  const requestedStatus = query.get("comparison") ?? "";
+  const status = requestedStatus === "supported" ? "direct"
+    : requestedStatus === "rejected" ? "no"
+    : Object.hasOwn(comparisonLabels, requestedStatus) ? requestedStatus as ComparisonStatus : null;
+  const visible = filterResearchMods({ ...researchAtlas, mods: directory }, query, comparisonSearchText)
+    .filter(mod => !status || researchComparisons.get(mod.id)?.kind === status);
+  const returnHref = researchHref(query, { researchMod: null, section: null, relation: null });
+  const companionQuery = new URLSearchParams({ directory: returnHref.split("?")[1] ?? "" });
   function update(key: string, value: string) {
     const next = new URLSearchParams(query);
     if (value) next.set(key, value);
@@ -49,30 +46,29 @@ export default function ResearchAtlas() {
     </div></header>
     <nav className="gm-nav" aria-label="组内 MOD 导航">
       <Link aria-current={!communityView ? "page" : undefined} to="/group-mods">研究概览</Link>
-      <Link aria-current={communityView ? "page" : undefined} to="/group-mods?view=research-community">MOD 与社区对照</Link>
-      <Link to="/group-mods/questions">后续研究问题</Link>
-      <Link to="/group-mods/sources">来源与口径</Link>
+      <Link aria-current={communityView ? "page" : undefined} to={researchHref(new URLSearchParams(returnHref.split("?")[1]), {view:"research-community"})}>MOD 与社区对照</Link>
+      <Link to={"/group-mods/questions?" + companionQuery}>后续研究问题</Link>
+      <Link to={"/group-mods/sources?" + companionQuery}>来源与口径</Link>
     </nav>
     {requestedId ? <>
       <Link className="gm-back" to={returnHref}>返回 MOD 目录与筛选</Link>
       {selected ? <>
         <nav className="gm-tabs" aria-label="MOD 详情">
-          <Link aria-current={!comparisonView ? "page" : undefined} to={researchHref(query, { section: null })}>研究说明</Link>
+          <Link aria-current={!comparisonView ? "page" : undefined} to={researchHref(query, { section: null, relation: null })}>研究说明</Link>
           <Link aria-current={comparisonView ? "page" : undefined} to={researchHref(query, { section: "compare" })}>社区对照</Link>
         </nav>
-        {comparisonView ? <ResearchComparisonDetail mod={selected} comparison={comparisonFor(selected.id)} error={error} /> : <ResearchProfile mod={selected} />}
+        {comparisonView ? <ResearchComparisonDetail mod={selected} comparison={researchComparisons.get(selected.id)} relation={query.get("relation")} /> : <ResearchProfile mod={selected} />}
       </> : <Empty>未找到该研究组件。</Empty>}
     </> : <>
       {communityView && <section className="gm-panel">
-        <h2>社区对照进度</h2>
-        <p>{supported} / {directory.length} 项已有原文依据。最新初筛覆盖 {screeningEntries.mods.length} 项，语料为站内 {screeningEntries.totalPRs} 个去重 PR。</p>
-        {error && <p className="gm-muted" role="status">历史快照暂不可用，当前统计仅包括已加载的对照。</p>}
-        <Link to="/group-mods?view=community">查看原有社区对照快照</Link>
+        <h2>社区对照</h2>
+        <p>{researchComparisons.size} 项已复核。{Object.entries(comparisonLabels).map(([kind, label]) =>
+          label + " " + [...researchComparisons.values()].filter(row => row.kind === kind).length + " 项").join(" · ")}</p>
       </section>}
-      <ResearchDirections comparisons={communityView ? comparisons : undefined} selected={query.get("category")} onSelect={id => update("category", id)} />
+      <ResearchDirections comparisons={communityView ? researchComparisons : undefined} selected={query.get("category")} onSelect={id => update("category", id)} />
       <div className="gm-filters">
         <label className="gm-search"><span><Search size={15} aria-hidden />检索 MOD</span>
-          <input value={query.get("search") ?? ""} onChange={e => update("search", e.target.value)} placeholder="名称、问题、方法或人员" /></label>
+          <input value={query.get("search") ?? ""} onChange={e => update("search", e.target.value)} placeholder="名称、问题、PR 编号或人员" /></label>
         <label>研究方向<select value={query.get("category") ?? ""} onChange={e => update("category", e.target.value)}>
           <option value="">全部方向</option>{researchAtlas.categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select></label>
@@ -88,15 +84,17 @@ export default function ResearchAtlas() {
         <button type="button" onClick={() => setQuery(communityView ? { view: "research-community" } : {})}>重置筛选</button>
       </div>
       <p className="gm-result" role="status">{visible.length} / {directory.length} 项 MOD 与支撑组件</p>
-      {visible.length ? <div className="gm-grid">{visible.map(mod => <ResearchCard key={mod.id} mod={mod} comparison={comparisonFor(mod.id)}
-          href={researchHref(query, { researchMod: mod.id })} compareHref={researchHref(query, { researchMod: mod.id, section: "compare" })} />)}</div>
+      {visible.length ? <div className="gm-grid">{visible.map(mod => <ResearchCard key={mod.id} mod={mod} comparison={researchComparisons.get(mod.id)}
+          showComparison={communityView} href={researchHref(query, { researchMod: mod.id })} compareHref={researchHref(query, { researchMod: mod.id, section: "compare" })} />)}</div>
         : <Empty>当前条件没有匹配的 MOD，可以调整或重置筛选。</Empty>}
     </>}
   </div>;
 }
 
-function ResearchCard({ mod, href, compareHref, comparison }: { mod: ResearchMod; href: string; compareHref: string; comparison?: ResearchComparison }) {
+function ResearchCard({ mod, href, compareHref, comparison, showComparison }: { mod: ResearchMod; href: string; compareHref: string; comparison?: ResearchComparison; showComparison: boolean }) {
   const { summary } = mod;
+  const reference = comparison?.rechecked?.find(item => ["机制参照", "方法来源"].includes(item.judgement));
+  const comparisonTitle = reference?.source.label ?? comparison?.sources?.[0]?.label ?? comparison?.entry?.comparisons[0]?.title;
   return <article className="gm-card" aria-label={mod.displayName}>
     <div className="gm-card-top"><Badge>{mod.classification}</Badge><Badge tone={mod.registryStatus === "implemented" || mod.registryStatus === "supported" ? "" : "warn"}>{researchStatusLabels[mod.registryStatus]}</Badge></div>
     <h3><Link to={href}>{mod.displayName}</Link></h3>
@@ -107,6 +105,7 @@ function ResearchCard({ mod, href, compareHref, comparison }: { mod: ResearchMod
       <p className="gm-card-meta">{summary.conditions}</p>
     </div>
     <ResearchByline mod={mod} />
+    {showComparison && comparisonTitle && <p className="gm-card-meta"><Link to={compareHref}>{comparisonTitle}</Link></p>}
     <div className="gm-card-bottom"><Link to={href}>查看完整说明与依据</Link>
       <Link to={compareHref}>社区对照</Link><ComparisonStatusBadge comparison={comparison} />
     </div>

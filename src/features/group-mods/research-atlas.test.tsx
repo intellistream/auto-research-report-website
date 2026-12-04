@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { mergeResearchSearch } from "./full-mod-search";
+import { findComparisonByRelation, researchComparisons } from "./research-comparisons";
 import ResearchAtlas from "./ResearchAtlas";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
 
@@ -89,7 +90,31 @@ describe("research overview and preserved snapshot routes", () => {
     const kv = render("/group-mods?researchMod=quantized-kv-cache-migration&section=compare");
     for (const text of ["KIVI 论文", "Octave", "3.56×", "待实验验证"]) expect(kv).toContain(text);
     const newMod = render("/group-mods?researchMod=superload&section=compare");
-    expect(newMod).toContain("站内 PR 初筛");
+    expect(newMod).toContain("Bidaw");
+    expect(newMod).toContain("CALVO");
     expect(render("/group-mods?researchMod=missing")).toContain("未找到该研究组件");
+  });
+
+  it("has a sourced review for every MOD and a recheck for every carried-over reference", () => {
+    expect(researchComparisons.size).toBe(researchAtlas.mods.length);
+    expect([...researchComparisons.keys()].sort()).toEqual(researchAtlas.mods.map(mod => mod.id).sort());
+    const all = [...researchComparisons.values()];
+    expect(all.reduce((count, item) => count + (item.rechecked?.length ?? 0), 0)).toBe(14);
+    for (const record of all) {
+      expect(record.localSources.length).toBeGreaterThan(0);
+      if (record.entry) expect(record.entry.comparisons.length).toBeGreaterThan(0);
+      else {
+        expect(record.sources?.length).toBeGreaterThan(0);
+        expect(record.mechanism).toBeTruthy();
+        expect(record.evidence).toBeTruthy();
+        expect(record.conclusion).toBeTruthy();
+      }
+    }
+    const recheck = findComparisonByRelation("rel-kvm-66558");
+    expect(recheck?.modId).toBe("kv-materialization-arrival-control");
+    expect(recheck?.rechecked?.find(item => item.id === "rel-kvm-66558")?.version).toContain("未合并");
+    expect(render("/group-mods?view=research-community")).not.toContain("查看原有社区对照快照");
+    expect(render("/group-mods?view=research-community&search=%2366558")).toContain("1 / 83");
+    expect(render("/group-mods?researchMod=ascend-adaptive-quantized-kv&section=compare")).toContain("为什么暂未建立对照");
   });
 });

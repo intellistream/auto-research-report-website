@@ -9,15 +9,37 @@ import { inferenceStageNames, isInferenceStage, legacyStageLabels, modStageView 
 import { StageDistribution } from "../features/group-mods/StageDistribution";
 import "../features/group-mods/group-mods.css";
 import ResearchAtlas from "../features/group-mods/ResearchAtlas";
-import { isResearchAtlasRoute } from "../features/group-mods/research-atlas";
+import { ResearchCompanion } from "../features/group-mods/ResearchCompanion";
+import { findComparisonByRelation } from "../features/group-mods/research-comparisons";
+import { isResearchAtlasRoute, researchAtlas, researchHref } from "../features/group-mods/research-atlas";
 
 export default function GroupMods() {
  const location=useLocation();const [query]=useSearchParams();
- if (location.pathname === "/group-mods/quantized-kv-cache-migration"
-     && query.get("view") === "compare" && !query.has("snapshot") && !query.has("relation")) {
-   return <Navigate replace to="/group-mods?view=research-community&researchMod=quantized-kv-cache-migration&section=compare"/>;
+ if (isResearchAtlasRoute(location.pathname,query)) return <ResearchAtlas/>;
+ const segment=location.pathname.replace(/^\/group-mods\/?/,"").replace(/\/$/,"");
+ const view=query.get("view");
+ if (segment==="questions" || !segment && (query.has("question") || view==="questions")) return <ResearchCompanion page="questions"/>;
+ if (["changes","sources"].includes(segment) || !segment && view==="history") return <ResearchCompanion page="sources"/>;
+ if (!segment && query.has("relation")) {
+   const record=findComparisonByRelation(query.get("relation")!);
+   if(record)return <Navigate replace to={researchHref(new URLSearchParams(),{researchMod:record.modId,section:"compare",relation:query.get("relation")})}/>;
  }
- return isResearchAtlasRoute(location.pathname,query)?<ResearchAtlas/>:<SnapshotGroupMods/>;
+ if (segment && researchAtlas.mods.some(mod=>mod.id===segment)) {
+   if(query.has("snapshot"))return <SnapshotGroupMods/>;
+   if (view==="questions" || query.has("question")) return <Navigate replace to={"/group-mods/questions?"+new URLSearchParams({mod:segment,...(query.get("question")?{question:query.get("question")!}:{})})}/>;
+   return <Navigate replace to={researchHref(new URLSearchParams(), {
+     researchMod: segment,
+     section: view==="compare" || query.has("relation") ? "compare" : null,
+     relation: query.get("relation"),
+   })}/>;
+ }
+ const oldStatus=query.get("relationStatus");
+ if (!segment) return <Navigate replace to={researchHref(query,{
+   view:"research-community", search:query.get("search")??query.get("q"), q:null,
+   comparison:query.get("comparison")??(oldStatus==="supported"?"direct":oldStatus==="rejected"?"no":null), relationStatus:null,
+   stage:null,kind:null,snapshot:null,mod:null,status:null,review:null,relation:null,
+ })}/>;
+ return <ResearchAtlas/>;
 }
 function SnapshotGroupMods() {
  const [query]=useSearchParams();const result=useGroupData(query.get("snapshot"));
@@ -54,8 +76,14 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
  const modQuestions=mod?p.questions.filter(q=>q.modIds.includes(mod.id)):[];
  const questions=p.questions.filter(q=>(!mod||q.modIds.includes(mod.id))&&(!query.get("mod")||q.modIds.includes("mod:vllm-hust:"+query.get("mod")))&&(!query.get("kind")||!Object.hasOwn(questionKinds,query.get("kind")!)||q.kind===query.get("kind"))&&(!query.get("status")||q.status===query.get("status"))&&(!query.get("review")||q.reviewNeeded));
  const linkQuery=new URLSearchParams();if(query.has("snapshot"))linkQuery.set("snapshot",query.get("snapshot")!);
- const directoryLink=groupHref(null,query,{view:null,relation:null,question:null,mod:null,status:null,review:null,kind:Object.hasOwn(kindLabels,query.get("kind")||"")?query.get("kind"):null});
- const directoryHref=isResearchAtlasRoute("/group-mods",new URLSearchParams(directoryLink.split("?")[1]))?directoryLink+(directoryLink.includes("?")?"&":"?")+"view=community":directoryLink;
+ const returnSearch=new URLSearchParams(query.get("directory")||"");
+ const directoryState=new URLSearchParams({view:"research-community"});
+ for (const key of ["search","category","team","registryStatus","comparison"]) {
+   const value=returnSearch.get(key);
+   if(value)directoryState.set(key,value);
+ }
+ const directoryHref=researchHref(directoryState,{});
+ if(query.has("directory"))linkQuery.set("directory",query.get("directory")!);
  function globalHref(path:string){return "/group-mods"+path+(linkQuery.size?"?"+linkQuery.toString():"");}
  return <div className="gm-page">
   <header className="gm-hero"><div><span className="gm-eyebrow"><Boxes size={16} aria-hidden/>GROUP RESEARCH</span><h1>{mod?mod.displayName:segment==="questions"?"后续研究问题":["changes","sources"].includes(segment)?"来源与纳入口径":"MOD 与社区 PR 对照"}</h1>
@@ -64,7 +92,7 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
    {["sources","changes"].includes(segment)&&<div className="gm-version"><label htmlFor="gm-snapshot">查看版本</label><select id="gm-snapshot" value={bundle.payloadSha256} onChange={e=>update("snapshot",e.target.value)}>{index.snapshots.map(s=><option key={s.snapshotId} value={s.snapshotId} disabled={s.withdrawn}>{s.asOf+" · "+s.snapshotId.slice(0,8)+(s.withdrawn?"（正文已撤回）":s.isBaseline?" · 初始":"")}</option>)}</select>
     {row?.bundlePath&&<a href={groupAsset(row.bundlePath)} download={"group-mods-"+bundle.payloadSha256.slice(0,8)+".json"}>下载所看版本 JSON</a>}</div>}
   </header>
-  <nav className="gm-nav" aria-label="组内 MOD 导航"><Link to="/group-mods">研究概览</Link><Link aria-current={!global?"page":undefined} to={directoryHref}>MOD 与社区 PR</Link><Link aria-current={segment==="questions"?"page":undefined} to={globalHref("/questions")}>后续研究问题</Link><Link aria-current={["sources","changes"].includes(segment)?"page":undefined} to={globalHref("/sources")}>来源与口径</Link></nav>
+  <nav className="gm-nav" aria-label="组内 MOD 导航"><Link to="/group-mods">研究概览</Link><Link to={directoryHref}>MOD 与社区对照</Link><Link aria-current={segment==="questions"?"page":undefined} to={globalHref("/questions")}>后续研究问题</Link><Link aria-current={["sources","changes"].includes(segment)?"page":undefined} to={globalHref("/sources")}>来源与口径</Link></nav>
   {invalidObject?<Empty>未找到所指定的 MOD、视图、关系或问题。请核对链接；这里不会改为显示另一条记录。</Empty>:mod?<div>
    <Link className="gm-back" to={directoryHref}>返回 MOD 目录与筛选</Link>
    <div className="gm-card-top"><Badge>{kindLabels[mod.kind]}</Badge><Badge tone={mod.lifecycle==="implemented_restricted"?"warn":""}>{mod.lifecycle==="implemented_restricted"?"已实现，条件受限":"已实现并登记"}</Badge></div>
