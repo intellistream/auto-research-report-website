@@ -1,6 +1,6 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { Boxes, Search } from "lucide-react";
-import { Badge, Empty, External } from "./components";
+import { Badge, Empty, External, PyramidKvMmluEvidence } from "./components";
 import { ResearchDirections } from "./ResearchDirections";
 import { filterResearchMods, researchAtlas, researchHref, researchStatusLabels, researchTeamLabels } from "./research-atlas";
 import { comparisonLabels, comparisonReviewedOn, comparisonSearchText, comparisonTypes, countResearchComparisons, researchComparisons } from "./research-comparisons";
@@ -55,6 +55,7 @@ export default function ResearchAtlas() {
     {requestedId ? <>
       <Link className="gm-back" to={returnHref}>返回 MOD 目录与筛选</Link>
       {selected ? <>
+        {selected.id === "pyramidkv-ascend-migration" && <PyramidKvMmluEvidence />}
         <nav className="gm-tabs" aria-label="MOD 详情">
           <Link aria-current={!comparisonView ? "page" : undefined} to={researchHref(query, { section: null, relation: null })}>研究说明</Link>
           <Link aria-current={comparisonView ? "page" : undefined} to={researchHref(query, { section: "compare" })}>社区对照</Link>

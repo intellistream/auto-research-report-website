@@ -95,6 +95,15 @@ describe("research overview and preserved snapshot routes", () => {
     expect(render("/group-mods?researchMod=missing")).toContain("未找到该研究组件");
   });
 
+  it("retains main's PyramidKV short-input validation in both MOD detail views", () => {
+    for (const section of ["", "&section=compare"]) {
+      const detail = render("/group-mods?researchMod=pyramidkv-ascend-migration" + section);
+      expect(detail).toContain("短输入未触发 PyramidKV 压缩");
+      expect(detail).toContain("两组压缩提交均为 0");
+      expect(detail).toContain("pyramidkv-rc2-mmlu-20261201/contract.json");
+    }
+  });
+
   it("has a sourced review for every MOD and a recheck for every carried-over reference", () => {
     expect(researchComparisons.size).toBe(researchAtlas.mods.length);
     expect([...researchComparisons.keys()].sort()).toEqual(researchAtlas.mods.map(mod => mod.id).sort());

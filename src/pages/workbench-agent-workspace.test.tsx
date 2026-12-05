@@ -10,13 +10,13 @@ import { WorkbenchAgentApi } from "./workbench-agent-api";
 import WorkbenchReportPanel from "./WorkbenchReportPanel";
 import WorkbenchAgentMessage, { isSafeHttpUrl } from "./WorkbenchAgentMessage";
 import WorkbenchAgentUsage, { formatNusd } from "./WorkbenchAgentUsage";
-import { AgentFailureCard, AgentMemoryProposalCard, ResearchConfirmCard, ResearchProgressCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
+import { AgentFailureCard, ResearchConfirmCard, ResearchProgressCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
 import { WorkbenchApi, WorkbenchError, type Job, type Session, type Study } from "./workbench-api";
 import { WorkbenchAgentStreamClient, type AgentStreamOptions } from "./workbench-agent-stream";
 import {
   AgentApiError, type AgentMemoryItem, type AgentSession, type AgentSessionDetail, type AgentSSEEvent,
   type AgentSSEEventType, type AgentTurn, type AgentUsageSummary, type ProjectKnowledgeSettings,
-  type ResearchCard, type StructuredReferenceChip, type WorkbenchMemoryProposalProps, type WorkbenchMemoryPanelProps,
+  type ResearchCard, type StructuredReferenceChip, type WorkbenchMemoryPanelProps,
 } from "./workbench-agent-contracts";
 import {
   agentFailure, agentWorkspaceReducer, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS,
@@ -229,6 +229,87 @@ function SessionControls() {
   return <><button onClick={() => navigate("/research/archives")}>测试归档</button><button onClick={() => navigate("/research?project=p1&session=s1")}>测试返回</button></>;
 }
 function showResearch(path = "/research") { return render(<MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><SessionControls /><ResearchWorkbench /></WorkbenchSessionProvider></MemoryRouter>); }
+
+
+
+describe("performance diagnostic: history isolation", () => {
+  it.each([50, 200])("typing with %i historical messages does not render unchanged message bodies", async (count) => {
+    let reads = 0;
+    const messages = Array.from({ length: count }, (_, i) => {
+      const message = { messageId: `history-${i}`, sessionId: "s1", turnId: `history-turn-${i}`, role: "assistant" as const,
+        body: "Synthetic diagnostic history. ".repeat(40), sourceRefs: [], createdAt: stamp };
+      Object.defineProperty(message, "body", { enumerable: true, get: () => { reads++; return "Synthetic diagnostic history. ".repeat(40); } });
+      return message;
+    });
+    vi.spyOn(WorkbenchAgentApi.prototype, "getSession").mockResolvedValue({ ...details.s1, messages });
+    show(); await ready();
+    const input = composer(), first = document.querySelector('[data-message-id="history-0"]');
+    const beforeRequests = fetcher.mock.calls.length;
+    reads = 0; const started = performance.now();
+    for (let i = 1; i <= 20; i++) fireEvent.change(input, { target: { value: "x".repeat(i) } });
+    const elapsed = performance.now() - started;
+    console.log("SITE_PERF " + JSON.stringify({ action: "typing", history: count, events: 20, messageBodyReads: reads, elapsedMs: Math.round(elapsed * 100) / 100 }));
+    expect(document.querySelector('[data-message-id="history-0"]')).toBe(first);
+    expect(input.value).toBe("x".repeat(20));
+    expect(fetcher.mock.calls.length).toBe(beforeRequests);
+    expect(reads).toBe(0);
+  });
+  it("dragging a pane does not render 200 unchanged historical messages", async () => {
+    let reads = 0;
+    const messages = Array.from({ length: 200 }, (_, i) => {
+      const message = { messageId: `history-${i}`, sessionId: "s1", turnId: `history-turn-${i}`, role: "assistant" as const,
+        body: "Synthetic diagnostic history. ".repeat(40), sourceRefs: [], createdAt: stamp };
+      Object.defineProperty(message, "body", { enumerable: true, get: () => { reads++; return "Synthetic diagnostic history. ".repeat(40); } });
+      return message;
+    });
+    vi.spyOn(WorkbenchAgentApi.prototype, "getSession").mockResolvedValue({ ...details.s1, messages });
+    show(); await ready();
+    const separator = screen.getAllByRole("separator")[0];
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    reads = 0; const started = performance.now();
+    fireEvent.pointerDown(separator, { pointerId: 1, button: 0, clientX: 240 });
+    for (let i = 1; i <= 20; i++) fireEvent.pointerMove(separator, { pointerId: 1, clientX: 240 + i });
+    fireEvent.pointerUp(separator, { pointerId: 1 });
+    console.log("SITE_PERF " + JSON.stringify({ action: "drag", history: 200, events: 20, messageBodyReads: reads, preferenceWrites: writes.mock.calls.length, elapsedMs: Math.round((performance.now() - started) * 100) / 100 }));
+    expect(reads).toBe(0);
+  });
+});
+
+
+describe('Independent performance audit: stable callbacks and history lifecycle',()=>{
+  it('uses the latest navigation prop from an already-rendered history citation',async()=>{
+    details.s1.messages=[{messageId:'audit-citation',sessionId:'s1',turnId:'old',role:'assistant',body:'Audit historical citation',sourceRefs:[],createdAt:stamp,citations:[{reportId:'j2',sectionId:'/sections/2',title:'AUDIT_OPEN_REPORT'}]}];
+    const first=vi.fn(),next=vi.fn();const view=show('/research?project=p1&session=s1',{onNavigate:first,renderReportPanel:reportRenderer});await ready();
+    const row=document.querySelector('[data-message-id="audit-citation"]');fireEvent.change(composer(),{target:{value:'Keep unsent draft'}});
+    view.rerender(<MemoryRouter initialEntries={['/research?project=p1&session=s1']}><Harness overrides={{onNavigate:next,renderReportPanel:reportRenderer}}/></MemoryRouter>);await flush();
+    fireEvent.click(screen.getByRole('button',{name:'AUDIT_OPEN_REPORT'}));expect(first).not.toHaveBeenCalled();expect(next).toHaveBeenCalledTimes(1);
+    const query=new URLSearchParams(next.mock.calls[0][0].split('?')[1]);expect(query.get('project')).toBe('p1');expect(query.get('session')).toBe('s1');expect(query.get('job')).toBe('j2');expect(query.get('section')).toBe('/sections/2');expect(query.get('tab')).toBe('original');expect(document.querySelector('[data-message-id="audit-citation"]')).toBe(row);expect(composer().value).toBe('Keep unsent draft');expect(turnPosts()).toHaveLength(0);
+  });
+  it('re-fetches same-id history revisions and source redaction after leaving and returning to a session',async()=>{
+    const m={messageId:'audit-revision',sessionId:'s1',turnId:'old',role:'assistant' as const,body:'AUDIT_ORIGINAL',sourceRefs:[],createdAt:stamp,citations:[{reportId:'j1',title:'AUDIT_PRIVATE_SOURCE'}]};details.s1.messages=[m];show();await ready();expect(screen.getByText('AUDIT_ORIGINAL')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'A 第二对话'}));await flush();expect(screen.queryByText('AUDIT_ORIGINAL')).toBeNull();details.s1={...details.s1,messages:[{...m,body:'AUDIT_REVISED'}]};
+    fireEvent.click(screen.getByRole('button',{name:'A 第一对话'}));await ready();expect(screen.getByText('AUDIT_REVISED')).toBeTruthy();expect(screen.queryByText('AUDIT_ORIGINAL')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'A 第二对话'}));await flush();details.s1={...details.s1,messages:[{...m,body:'AUDIT_REVISED',sourceRedacted:true}]};fireEvent.click(screen.getByRole('button',{name:'A 第一对话'}));await ready();expect(screen.queryByText('AUDIT_REVISED')).toBeNull();expect(screen.queryByText('AUDIT_PRIVATE_SOURCE')).toBeNull();expect(screen.getByText(/正文已隐藏/)).toBeTruthy();
+  });
+  it('ignores a late session response while the new project citation opens its current report mapping',async()=>{
+    const late=deferred<Response>();intercept=(path,init)=>path==='/api/agent/sessions/s2'&&(init.method||'GET')==='GET'?late.promise:undefined;
+    jobs.push({...report('j3','p2',3),reportId:'r3'});details.s3.messages=[{messageId:'audit-b',sessionId:'s3',turnId:'old',role:'assistant',body:'AUDIT_CONTEXT_B',sourceRefs:[],createdAt:stamp,citations:[{reportId:'r3',title:'AUDIT_B_REPORT'}]}];
+    show(undefined,{renderReportPanel:reportRenderer});await ready();fireEvent.click(screen.getByRole('button',{name:'A 第二对话'}));await flush();fireEvent.click(screen.getByRole('button',{name:'B 对话'}));await flush();await screen.findByText('AUDIT_CONTEXT_B');
+    await act(async()=>late.resolve(json({...details.s2,messages:[{messageId:'late',sessionId:'s2',turnId:'old',role:'assistant',body:'AUDIT_LATE_WRONG_HISTORY',sourceRefs:[],createdAt:stamp}]})));await flush();expect(screen.queryByText('AUDIT_LATE_WRONG_HISTORY')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'AUDIT_B_REPORT'}));await flush();const q=new URLSearchParams(screen.getByTestId('location').textContent!.split('?')[1]);expect(q.get('project')).toBe('p2');expect(q.get('session')).toBe('s3');expect(q.get('job')).toBe('j3');expect(turnPosts()).toHaveLength(0);
+  });
+});
+
+
+describe('Independent performance audit: cached history authorization lifetime',()=>{
+  it.each(['account','authz'])('clears cached historical bodies immediately on %s change before new history resolves',async kind=>{
+    details.s1.messages=[{messageId:'audit-private-cache',sessionId:'s1',turnId:'old',role:'assistant',body:'AUDIT_OLD_PRIVATE_CACHED_BODY',sourceRefs:[],createdAt:stamp,citations:[{reportId:'j1',title:'AUDIT_OLD_PRIVATE_REFERENCE'}]}];
+    showResearch('/research?project=p1&session=s1');await ready();expect(screen.getByText('AUDIT_OLD_PRIVATE_CACHED_BODY')).toBeTruthy();const oldRoot=currentWorkspace();
+    const pending=deferred<Response>();intercept=(path,init)=>path==='/api/agent/sessions/s1'&&(init.method||'GET')==='GET'?pending.promise:undefined;
+    const next=kind==='account'?login('owner-b'):login('owner-a',3);serverSession=next;act(()=>sessionState!.acceptSession(next));await flush();
+    expect(currentWorkspace()).not.toBe(oldRoot);expect(oldRoot.isConnected).toBe(false);expect(screen.queryByText('AUDIT_OLD_PRIVATE_CACHED_BODY')).toBeNull();expect(screen.queryByText('AUDIT_OLD_PRIVATE_REFERENCE')).toBeNull();expect(composer().value).toBe('');expect(turnPosts()).toHaveLength(0);
+  });
+});
 
 describe("v3/v4 routing and private workspace lifetime", () => {
   it("renders the real PR #111 workspace for a v3 session", async () => {
@@ -454,7 +535,7 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
   it("GETs settings and PATCHes exactly one of the four fields per toggle", async () => {
     show(); await ready(); const switches = [
       ["项目报告", "use_reports", false], ["笔记", "use_notes", false],
-      ["我的记忆", "use_global_memory", true], ["公开日报", "use_public_daily", false],
+      ["我的记忆", "use_global_memory", false], ["公开日报", "use_public_daily", false],
     ] as const;
     for (const [label, key, checked] of switches) {
       const control = sourceSwitch(label); await waitFor(() => expect((control as HTMLButtonElement).disabled).toBe(false));
@@ -658,8 +739,8 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
     expect(screen.queryByRole("link", { name: "危险引用" })).toBeNull(); expect(screen.getByRole("link", { name: "安全引用" }).getAttribute("href")).toBe("https://example.org/paper");
     expect(screen.getByRole("button", { name: "内部报告引用" })).toBeTruthy();
     await emit(channel, "memory.proposed", { proposalId: "m1", body: "私密记忆 m1", memoryType: "conclusion", sourceRefs: ["private-source"] });
-    const proposal = screen.getByRole("article", { name: "长期记忆提议" }); expect(proposal.textContent).toContain("结论");
-    fireEvent.click(within(proposal).getByRole("button", { name: "确认" })); await waitFor(() => expect(proposal.textContent).toContain("已确认"));
+    expect(screen.queryByRole("article", { name: "长期记忆提议" })).toBeNull();
+    expect(calls("/api/agent/memories/m1/confirm", "POST")).toHaveLength(0);
     await emit(channel, "usage.recorded", { usageId: "u1", inputTokens: 60, outputTokens: 40, cachedTokens: 10, tokens: 100, costNusd: 250_000_000, currency: "USD", priceVersion: "prices-v1", state: "settled" });
     expect(screen.queryByText("本轮已结算：100 tokens · $0.25 USD")).toBeNull();
     const terminalSeq = channel.seq + 1;
@@ -747,11 +828,11 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
 describe("memory proposal lifecycle through the frozen panel contract", () => {
   it.each([
     { status: 409, code: "state_conflict" }, { status: 410, code: "report_archived" }, { status: 410, code: "source_deleted" },
-  ].flatMap(failure => ["confirm", "edit", "edit-confirm", "reject", "undo", "delete"].map(action => ({ ...failure, action }))))(
+  ].flatMap(failure => ["edit", "delete"].map(action => ({ ...failure, action }))))(
     "clears stale drawer content and refreshes after $action returns $status $code", async ({ action, status, code }) => {
       const committed = ["edit", "undo", "delete"].includes(action);
       const stale: AgentMemoryItem = { ...memory("m1"), ...(committed ? { state: "committed", status: "confirmed" } as const : {}) };
-      const healthy = { ...memory("m2"), body: "另一条有效记忆" }, draft = "STALE_MEMORY_EDIT_DRAFT";
+      const healthy = { ...memory("m2"), state: "committed" as const, status: "confirmed" as const, body: "另一条有效记忆" }, draft = "STALE_MEMORY_EDIT_DRAFT";
       memories = [stale, healthy]; show(); await ready();
       fireEvent.click(screen.getByRole("button", { name: "我的记忆" }));
       const drawer = screen.getByRole("dialog", { name: "我的记忆" }); await within(drawer).findByText(stale.body);
@@ -787,36 +868,9 @@ describe("memory proposal lifecycle through the frozen panel contract", () => {
     expect(drawer.textContent).not.toMatch(/(?:DELETED|RETRACTED)_(?:MEMORY_BODY|SOURCE_REF)/);
     expect(within(drawer).queryByRole("article", { name: "个人私有记忆" })).toBeNull();
     expect(within(drawer).queryByRole("button", { name: /^(编辑正文|修改正文后确认)$/ })).toBeNull();
-    expect(within(drawer).getByText("助手暂未提供自动记忆，后续版本开放。")).toBeTruthy();
+    expect(within(drawer).getByText("这里会保存你的稳定偏好和有依据的研究结论，你可以随时编辑或删除。")).toBeTruthy();
   });
-  it("hydrates server versions and supports confirm, edit+confirm, reject, and undo", async () => {
-    memories = [memory("m1", "conclusion"), memory("m2", "preference"), memory("m3", "hypothesis")];
-    show(); const channel = await send();
-    for (const item of memories) await emit(channel, "memory.proposed", { proposalId: item.memoryId, body: item.body, memoryType: item.memoryType, sourceRefs: item.sourceRefs });
-    const proposals = screen.getAllByRole("article", { name: "长期记忆提议" }); expect(proposals.map(item => item.querySelector(".wb-source-chip")?.textContent)).toEqual(["结论", "偏好", "待验证假设"]);
-    expect(proposals[2].textContent).toContain("待验证假设");
-    fireEvent.click(within(proposals[0]).getByRole("button", { name: "确认" })); await waitFor(() => expect(proposals[0].textContent).toContain("已确认"));
-    fireEvent.click(within(proposals[0]).getByRole("button", { name: "一键撤销" })); await waitFor(() => expect(proposals[0].textContent).toContain("已撤销并清除索引"));
-    const edit = within(proposals[1]).getByRole("button", { name: "修改后确认" }) as HTMLButtonElement; expect(edit.disabled).toBe(false); fireEvent.click(edit);
-    fireEvent.change(within(proposals[1]).getByRole("textbox", { name: "修改记忆正文" }), { target: { value: "私密修订后的偏好" } });
-    fireEvent.click(within(proposals[1]).getByRole("button", { name: "确认修改" })); await waitFor(() => expect(proposals[1].textContent).toContain("已确认"));
-    expect(JSON.parse(String(calls("/api/agent/memories/m2", "PATCH")[0][1]?.body))).toEqual({ body: "私密修订后的偏好", version: 7, confirm: true });
-    fireEvent.click(within(proposals[2]).getByRole("button", { name: "拒绝" })); await waitFor(() => expect(proposals[2].textContent).toContain("已撤销并清除索引"));
-    expect(calls("/api/agent/memories/m1/confirm", "POST")).toHaveLength(1); expect(calls("/api/agent/memories/m1/undo", "POST")).toHaveLength(1); expect(calls("/api/agent/memories/m3/reject", "POST")).toHaveLength(1);
-  });
-  it("passes authoritative proposal state, types, source refs and actions to an injected slot", async () => {
-    memories = [memory("m1", "preference")]; let slot: WorkbenchMemoryProposalProps | undefined;
-    show(undefined, { renderMemoryProposal: props => { slot = props; return <AgentMemoryProposalCard {...props} />; } }); const channel = await send();
-    await emit(channel, "memory.proposed", { proposalId: "m1", body: "私密记忆 m1", memoryType: "preference", sourceRefs: ["private-source"] });
-    expect(slot).toMatchObject({ memoryId: "m1", version: 7, state: "proposed", memoryType: "preference", sourceRefs: ["private-source"] });
-    await act(async () => { await slot!.onConfirm!("m1"); }); expect(slot!.state).toBe("committed");
-    await act(async () => { await slot!.onUndo!("m1"); }); expect(slot!.state).toBe("retracted");
-  });
-  it("does not guess an edit version when the authoritative read is unavailable", async () => {
-    intercept = path => path.startsWith("/api/agent/memories?") ? json({ detail: { code: "provider_unavailable" } }, 503) : undefined;
-    show(); const channel = await send(); await emit(channel, "memory.proposed", { proposalId: "m1", body: "未读取版本的提案", memoryType: "hypothesis" });
-    expect((screen.getByRole("button", { name: "修改后确认" }) as HTMLButtonElement).disabled).toBe(true); expect(screen.getByText("编辑前请打开知识库读取最新版本。")).toBeTruthy();
-  });
+
 });
 
 describe("dual resizers, mounted responsive panes and storage privacy", () => {
@@ -928,13 +982,16 @@ describe("auth loss, revocation and complete in-memory cleanup", () => {
     expect(document.body.textContent).not.toContain("AUTH_PRIVATE"); expect(document.querySelector("[data-ref-id]")).toBeNull(); expect(document.querySelector(".wb-agent-research-confirmation")).toBeNull();
   });
   it.each([[401, "authz_stale"], [403, "arbitrary_denial"]] as const)("aborts existing streams when a concurrent API call returns %s %s", async (status, code) => {
-    const late = deferred<Response>(); const notify = vi.fn();
+    const late = deferred<Response>(), denial = deferred<Response>(); const notify = vi.fn();
     show(undefined, { notifyAuthRejected: notify }); const channel = await send(); await emit(channel, "message.delta", { messageId: "a1", text: "API_LOSS_PRIVATE_MESSAGE" });
-    intercept = (path, init) => path.endsWith("/settings") && init.method === "PATCH" ? json({ detail: { code, message: "访问被拒绝" } }, status)
+    intercept = (path, init) => path.endsWith("/settings") && init.method === "PATCH" ? denial.promise
       : path.startsWith("/api/agent/memories?") ? late.promise : undefined;
     await emit(channel, "memory.proposed", { proposalId: "late-memory", body: "API_LOSS_PRIVATE_MEMORY" });
     fireEvent.change(composer(), { target: { value: "API_LOSS_PRIVATE_DRAFT" } });
-    fireEvent.click(sourceSwitch("项目报告")); await screen.findByText("私人工作区已清空，请重新确认登录状态。");
+    fireEvent.click(sourceSwitch("项目报告"));
+    fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await flush();
+    await act(async () => denial.resolve(json({ detail: { code, message: "访问被拒绝" } }, status)));
+    await screen.findByText("私人工作区已清空，请重新确认登录状态。");
     expect(calls("/api/agent/turns/t1/events")[0][1]?.signal?.aborted).toBe(true); expect(notify).toHaveBeenCalledTimes(1);
     const pendingSignal = calls("/api/agent/memories").at(-1)![1]?.signal; expect(pendingSignal?.aborted).toBe(true);
     await act(async () => late.resolve(json({ items: [memory("late-memory")], limit: 100, offset: 0, hasMore: false })));
@@ -1102,28 +1159,7 @@ describe("independent adversarial audit regressions", () => {
     expect(JSON.parse(String(calls("/api/agent/sessions/s1/memory-mode", "PATCH")[0][1]?.body))).toEqual({ memoryMode: "confirm_first" });
     expect(currentWorkspace()).toBeTruthy();
   });
-  it("fences retained Track C clients, proposal actions, and mode callbacks across a round trip", async () => {
-    memories = [memory("m1")]; let panel!: WorkbenchMemoryPanelProps, proposal!: WorkbenchMemoryProposalProps;
-    show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer,
-      renderMemoryPanel: props => { panel = props; return <p>{props.memoryMode}</p>; },
-      renderMemoryProposal: props => { proposal = props; return <AgentMemoryProposalCard {...props} />; } });
-    const channel = await send(); await emit(channel, "memory.proposed", { proposalId: "m1", body: "private", memoryType: "hypothesis" });
-    fireEvent.click(screen.getByRole("button", { name: "我的记忆" }));
-    const stalePanel = panel, staleProposal = proposal, staleReport = reportSlot!;
-    act(() => panel.onClose()); fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await ready();
-    await expect(stalePanel.memoryApi.listMemories()).rejects.toMatchObject({ name: "AbortError" });
-    await expect(stalePanel.memoryApi.confirmMemory("m1")).rejects.toMatchObject({ name: "AbortError" });
-    await expect(staleReport.agent.notesApi!.listItems()).rejects.toMatchObject({ name: "AbortError" });
-    await expect(staleReport.api.report("p1", "j1", "html")).rejects.toMatchObject({ name: "AbortError" });
-    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
-    await act(async () => {
-      await staleProposal.onConfirm!("m1"); staleProposal.onOpenMemoryPanel!();
-      stalePanel.onMemoryModeChanged!({ sessionId: "s1", memoryMode: "auto_commit_with_undo", consentVersion: "stale" });
-    });
-    expect(calls("/api/agent/memories/m1/confirm", "POST")).toHaveLength(0);
-    expect(currentWorkspace().getAttribute("data-memory-open")).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); expect(panel.memoryMode).toBe("confirm_first");
-  });
+
   it("ignores callbacks from a previous report in the same session", async () => {
     show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
     const previousSlot = reportSlot!, previous = previousSlot.agent; fireEvent.click(screen.getByRole("button", { name: "报告 #2 · 同名报告" })); await flush();
@@ -1363,16 +1399,17 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     details.s1.memoryMode = "auto_commit_with_undo";
     show(undefined, { session: login("viewer", 2, "viewer") }); await screen.findByRole("button", { name: "A 第一对话" }); await flush();
     fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); const drawer = screen.getByRole("dialog", { name: "我的记忆" });
-    await within(drawer).findByText("私密记忆 pending");
+    await within(drawer).findByText("私密记忆 undo");
+    expect(within(drawer).queryByText("私密记忆 pending")).toBeNull();
     expect(within(drawer).queryByRole("button", { name: /^(确认|编辑正文|修改正文后确认)$/ })).toBeNull();
     expect(within(drawer).queryByRole("region", { name: "会话记忆写入模式" })).toBeNull();
-    for (const id of ["pending", "undo", "delete"]) {
+    for (const id of ["undo", "delete"]) {
       const row = within(drawer).getByText(`私密记忆 ${id}`).closest("article")!;
       fireEvent.click(within(row).getByRole("button", { name: "删除" }));
       fireEvent.click(within(drawer).getByRole("button", { name: "确认删除" }));
       await waitFor(() => expect(within(drawer).queryByText(`私密记忆 ${id}`)).toBeNull());
     }
-    expect(calls("/api/agent/memories/pending/reject", "POST")).toHaveLength(1);
+    expect(calls("/api/agent/memories/pending/reject", "POST")).toHaveLength(0);
     expect(calls("/api/agent/memories/undo", "DELETE")).toHaveLength(1); expect(calls("/api/agent/memories/delete", "DELETE")).toHaveLength(1);
     expect(calls("/api/agent/sessions/s1/memory-mode", "PATCH")).toHaveLength(0);
   });
@@ -1399,44 +1436,7 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull(); expect(turnPosts()).toHaveLength(1);
   });
-  it.each(["confirmed", "updated"] as const)("hydrates an empty memory card for memory.updated operation %s", async operation => {
-    memories = [{ ...memory("updated-only"), version: 2, state: "committed", status: "confirmed" }];
-    show(); const channel = await send(); await emit(channel, "memory.updated", { memoryId: "updated-only", version: 2, operation });
-    await screen.findByText("私密记忆 updated-only"); expect(screen.getByText("已确认")).toBeTruthy();
-    expect(screen.queryByText("已自动写入（可一键撤销）")).toBeNull();
-  });
-  it("retains an unseen retraction tombstone against subsequent created events", async () => {
-    memories = [{ ...memory("retracted-first"), version: 2, state: "committed", status: "confirmed" }];
-    show(); const channel = await send();
-    await emit(channel, "memory.updated", { memoryId: "retracted-first", version: 1, operation: "retracted" });
-    expect(screen.getByText("已撤销并清除索引")).toBeTruthy(); expect(calls("/api/agent/memories")).toHaveLength(0);
-    await emit(channel, "memory.updated", { memoryId: "retracted-first", version: 2, operation: "created" });
-    expect(screen.queryByText("私密记忆 retracted-first")).toBeNull(); expect(screen.queryByRole("button", { name: "一键撤销" })).toBeNull();
-  });
-  it("hydrates a created-only auto-committed memory and provides immediate one-click undo", async () => {
-    memories = [{ ...memory("m-auto-1", "preference"), version: 1, state: "committed", status: "confirmed", consentVersion: "v1" }];
-    details.s1.memoryMode = "auto_commit_with_undo"; let proposal!: WorkbenchMemoryProposalProps;
-    show(undefined, { renderMemoryProposal: props => { proposal = props; return <AgentMemoryProposalCard {...props} />; } }); const channel = await send();
-    await emit(channel, "memory.updated", { memoryId: "m-auto-1", version: 1, operation: "created" });
-    const card = await screen.findByRole("article", { name: "长期记忆提议" }); await within(card).findByText("私密记忆 m-auto-1");
-    expect(proposal).toMatchObject({ memoryId: "m-auto-1", body: "私密记忆 m-auto-1", version: 1, memoryType: "preference", sourceRefs: ["private-source"], state: "committed", autoCommitted: true });
-    expect(within(card).getByText("已自动写入（可一键撤销）")).toBeTruthy();
-    fireEvent.click(within(card).getByRole("button", { name: "一键撤销" })); await within(card).findByText("已撤销并清除索引");
-    expect(calls("/api/agent/memories/m-auto-1/undo", "POST")).toHaveLength(1);
-    expect(proposal.body).toBe(""); expect(proposal.sourceRefs).toEqual([]); expect(within(card).queryByText("私密记忆 m-auto-1")).toBeNull();
-  });
-  it.each(["older-version", "retracted", "other-session"])("ignores unsafe auto-memory hydration: %s", async reason => {
-    let proposal: WorkbenchMemoryProposalProps | undefined; const hydration = deferred<Response>();
-    show(undefined, { renderMemoryProposal: props => { proposal = props; return <AgentMemoryProposalCard {...props} />; } }); const channel = await send();
-    intercept = path => path.startsWith("/api/agent/memories?") ? hydration.promise : undefined;
-    await emit(channel, "memory.updated", { memoryId: "auto", version: 3, operation: "created" });
-    if (reason === "retracted") await emit(channel, "memory.updated", { memoryId: "auto", version: 3, operation: "retracted" });
-    if (reason === "other-session") { fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready(); }
-    await act(async () => hydration.resolve(json({ items: [{ ...memory("auto"), version: reason === "older-version" ? 2 : 3, state: "committed", status: "confirmed" }], hasMore: false, limit: 100, offset: 0 })));
-    expect(document.body.textContent).not.toContain("私密记忆 auto");
-    if (reason === "retracted") expect(proposal).toMatchObject({ body: "", sourceRefs: [], state: "retracted" });
-    if (reason === "other-session") expect(screen.queryByRole("article", { name: "长期记忆提议" })).toBeNull();
-  });
+
   it.each([undefined, "controlled-report-revision-7"])("uses only an authoritative report version (%s), with zero JSON reads", async version => {
     show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
     if (version) { act(() => reportSlot!.agent.onSelectSection!({ ...sectionRef, reportVersion: version })); await flush(); }
@@ -1611,60 +1611,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
       expect(screen.getByTestId("location").textContent).toContain("job=j2");
     }
   });
-  it.each([404, 410])("tombstones created-only memory after undo %s before late hydration returns", async status => {
-    const hydration = deferred<Response>(); let proposal!: WorkbenchMemoryProposalProps;
-    show(undefined, { renderMemoryProposal: props => { proposal = props; return <><AgentMemoryProposalCard {...props} /><span>{props.sourceRefs?.join(",")}</span></>; } });
-    const channel = await send();
-    intercept = path => path.startsWith("/api/agent/memories?") ? hydration.promise : path.endsWith("/auto/undo") ? json({ detail: { code: status === 410 ? "report_archived" : "not_found" } }, status) : undefined;
-    await emit(channel, "memory.updated", { memoryId: "auto", version: 1, operation: "created" });
-    fireEvent.click(screen.getByRole("button", { name: "一键撤销" })); await screen.findByText("已撤销并清除索引");
-    await act(async () => hydration.resolve(json({ items: [{ ...memory("auto"), state: "committed", status: "confirmed" }], limit: 100, offset: 0, hasMore: false })));
-    expect(proposal).toMatchObject({ body: "", sourceRefs: [], state: "retracted" });
-    expect(screen.queryByText("私密记忆 auto")).toBeNull(); expect(screen.queryByText("private-source")).toBeNull();
-    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
-    intercept = undefined; memories = [memory("auto")];
-    const next = await send("后续请求"); await emit(next, "memory.proposed", { proposalId: "auto", body: "不能复活的正文", memoryType: "hypothesis", sourceRefs: ["private-source"] });
-    expect(proposal).toMatchObject({ body: "", sourceRefs: [], state: "retracted" }); expect(screen.queryByText("不能复活的正文")).toBeNull();
-  });
-  it("invalidates even higher-version in-flight hydration after a memory state conflict", async () => {
-    const hydration = deferred<Response>(); let proposal!: WorkbenchMemoryProposalProps;
-    show(undefined, { renderMemoryProposal: props => { proposal = props; return <AgentMemoryProposalCard {...props} />; } });
-    const channel = await send();
-    intercept = path => path.startsWith("/api/agent/memories?") ? hydration.promise : path.endsWith("/auto/undo") ? json({ detail: { code: "state_conflict" } }, 409) : undefined;
-    await emit(channel, "memory.updated", { memoryId: "auto", version: 1, operation: "created" });
-    fireEvent.click(screen.getByRole("button", { name: "一键撤销" })); await screen.findByText("记忆来源已过期或删除，或记忆状态已变化；已清除旧内容，请查看最新列表。");
-    await act(async () => hydration.resolve(json({ items: [{ ...memory("auto"), version: 9, state: "committed", status: "confirmed" }], limit: 100, offset: 0, hasMore: false })));
-    expect(proposal).toMatchObject({ body: "", sourceRefs: [], disabled: true }); expect(screen.queryByText("私密记忆 auto")).toBeNull();
-    expect(screen.queryByRole("button", { name: "一键撤销" })).toBeNull();
-  });
-  it.each([404, 410, 409].flatMap(status => ["confirm", "edit", "reject", "undo"].flatMap(operation => [false, true].map(injected => ({ status, operation, injected })))))
-    ("scrubs hydrated memory and fences retained callbacks: $operation / $status / injected=$injected", async ({ status, operation, injected }) => {
-      let proposal: WorkbenchMemoryProposalProps | undefined;
-      memories = [{ ...memory("inline"), ...(operation === "undo" ? { state: "committed" as const, status: "confirmed" as const } : {}) }];
-      show(undefined, injected ? { renderMemoryProposal: props => { proposal = props; return <><AgentMemoryProposalCard {...props} /><span>{props.sourceRefs?.join(",")}</span></>; } } : {});
-      const channel = await send(); await emit(channel, "memory.proposed", { proposalId: "inline", body: memories[0].body, memoryType: "hypothesis", sourceRefs: ["private-source"] });
-      await screen.findByText("私密记忆 inline"); await flush(); const retained = proposal;
-      intercept = (path, init) => path.startsWith("/api/agent/memories/inline") && init.method !== "GET" ? json({ detail: { code: status === 409 ? "state_conflict" : status === 404 ? "not_found" : "report_archived" } }, status) : undefined;
-      if (operation === "edit") { fireEvent.click(screen.getByRole("button", { name: "修改后确认" })); fireEvent.change(screen.getByRole("textbox", { name: "修改记忆正文" }), { target: { value: "尚未保存的正文" } }); }
-      fireEvent.click(screen.getByRole("button", { name: operation === "confirm" ? "确认" : operation === "edit" ? "确认修改" : operation === "reject" ? "拒绝" : "一键撤销" }));
-      await screen.findByText("记忆来源已过期或删除，或记忆状态已变化；已清除旧内容，请查看最新列表。");
-      expect(screen.queryByText("私密记忆 inline")).toBeNull(); expect(screen.queryByText("private-source")).toBeNull(); expect(screen.queryByDisplayValue("尚未保存的正文")).toBeNull();
-      expect(screen.queryByRole("button", { name: /^(确认|确认修改|修改后确认|拒绝|一键撤销)$/ })).toBeNull();
-      if (injected) {
-        expect(proposal).toMatchObject({ body: "", sourceRefs: [], disabled: true });
-        const before = calls(/\/memories\/inline/).length;
-        await act(async () => { await retained!.onConfirm!("inline"); await retained!.onEditAndConfirm!("inline", "stale", 7); await retained!.onReject!("inline"); await retained!.onUndo!("inline"); });
-        expect(calls(/\/memories\/inline/)).toHaveLength(before);
-      }
-      // Equal-version events and hydration cannot undo a conflict scrub; tombstones reject even newer events.
-      await emit(channel, "memory.updated", { memoryId: "inline", version: status === 409 ? 7 : 8, operation: "confirmed" });
-      expect(screen.queryByText("私密记忆 inline")).toBeNull(); expect(screen.queryByText("private-source")).toBeNull();
-      if (status === 409) {
-        memories = [{ ...memory("inline"), version: 8, state: "committed", status: "confirmed" }];
-        await emit(channel, "memory.updated", { memoryId: "inline", version: 8, operation: "confirmed" });
-        await screen.findByText("私密记忆 inline"); expect(screen.getByRole("button", { name: "一键撤销" })).toBeTruthy();
-      }
-    });
+
 });
 
 describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
@@ -1868,61 +1815,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
       expect(screen.getAllByRole("region", { name: "深度研究确认" })).toHaveLength(2);
     }
   });
-  it("preserves Turn 2 hydrated v8 memory when Turn 1 pending v7 edit returns state_conflict", async () => {
-    const edit = deferred<Response>(); let proposal!: WorkbenchMemoryProposalProps;
-    memories = [memory("m1")];
-    show(undefined, { renderMemoryProposal: props => { proposal = props; return <><AgentMemoryProposalCard {...props} /><span data-testid="live-memory-sources">{props.sourceRefs?.join(",")}</span></>; } });
-    const first = await send();
-    await emit(first, "memory.proposed", { proposalId: "m1", body: memories[0].body, memoryType: "hypothesis", sourceRefs: memories[0].sourceRefs });
-    await waitFor(() => expect(proposal.version).toBe(7));
-    intercept = (path, init) => path === "/api/agent/memories/m1" && init.method === "PATCH" ? edit.promise : undefined;
-    fireEvent.click(screen.getByRole("button", { name: "修改后确认" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "修改记忆正文" }), { target: { value: "TURN_1_PENDING_EDIT" } });
-    fireEvent.click(screen.getByRole("button", { name: "确认修改" })); await flush();
-    expect(calls("/api/agent/memories/m1", "PATCH")).toHaveLength(1);
-    expect(JSON.parse(String(calls("/api/agent/memories/m1", "PATCH")[0][1]?.body))).toEqual({ body: "TURN_1_PENDING_EDIT", version: 7, confirm: true });
-    await emit(first, "turn.completed", { status: "completed", settlementState: "settled" });
-    const live: AgentMemoryItem = { ...memory("m1"), version: 8, body: "TURN_2_COMMITTED_V8", sourceRefs: ["TURN_2_SOURCE_V8"], state: "committed", status: "confirmed" };
-    memories = [live]; const second = await send("第二轮"); expect(second.turnId).not.toBe(first.turnId);
-    await emit(second, "memory.updated", { memoryId: "m1", version: 8, operation: "confirmed" });
-    await waitFor(() => expect(proposal).toMatchObject({ memoryId: "m1", version: 8, body: live.body, sourceRefs: live.sourceRefs, state: "committed", disabled: false }));
-    const body = screen.getByText(live.body), sources = screen.getByTestId("live-memory-sources"), sourceRefs = proposal.sourceRefs,
-      undo = screen.getByRole("button", { name: "一键撤销" });
-    await act(async () => edit.resolve(json({ detail: { code: "state_conflict" } }, 409))); await flush();
-    expect(proposal).toMatchObject({ memoryId: "m1", version: 8, body: live.body, sourceRefs: live.sourceRefs, state: "committed", disabled: false });
-    expect(proposal.sourceRefs).toBe(sourceRefs); expect(proposal.onUndo).toBeDefined();
-    expect(screen.getByText(live.body)).toBe(body); expect(screen.getByTestId("live-memory-sources")).toBe(sources);
-    expect(sources.textContent).toBe("TURN_2_SOURCE_V8");
-    expect(screen.getByRole("button", { name: "一键撤销" })).toBe(undo); expect((undo as HTMLButtonElement).disabled).toBe(false);
-  });
-  it.each([404, 410].flatMap(status => ["memory.proposed", "memory.updated"].map(event => ({ status, event }))))
-    ("scrubs Turn 2 after Turn 1 undo returns $status, including pending $event hydration", async ({ status, event }) => {
-      const undo = deferred<Response>(), hydration = deferred<Response>(); let proposal!: WorkbenchMemoryProposalProps;
-      const stale = { ...memory("m-cross-turn"), state: "committed" as const, status: "confirmed" as const };
-      memories = [stale]; details.s1.memoryMode = "auto_commit_with_undo";
-      show(undefined, { renderMemoryProposal: props => { proposal = props; return <><AgentMemoryProposalCard {...props} /><span>{props.sourceRefs?.join(",")}</span></>; } });
-      const first = await send(); await emit(first, "memory.updated", { memoryId: stale.memoryId, version: 7, operation: "created" });
-      await screen.findByText(stale.body);
-      intercept = path => path.endsWith("/m-cross-turn/undo") ? undo.promise : undefined;
-      fireEvent.click(screen.getByRole("button", { name: "一键撤销" })); await flush();
-      expect(calls("/api/agent/memories/m-cross-turn/undo", "POST")).toHaveLength(1);
-      await emit(first, "turn.completed", { status: "completed", settlementState: "settled" });
-      const second = await send("第二轮"); expect(second.turnId).not.toBe(first.turnId);
-      intercept = path => path.startsWith("/api/agent/memories?") ? hydration.promise : undefined;
-      const reads = calls("/api/agent/memories").length;
-      if (event === "memory.proposed") await emit(second, "memory.proposed", { proposalId: stale.memoryId, body: stale.body, sourceRefs: stale.sourceRefs });
-      else await emit(second, "memory.updated", { memoryId: stale.memoryId, version: 7, operation: "created" });
-      expect(calls("/api/agent/memories")).toHaveLength(reads + 1);
-      await act(async () => undo.resolve(json({ detail: { code: status === 410 ? "report_archived" : "not_found" } }, status))); await flush();
-      expect(proposal).toMatchObject({ memoryId: stale.memoryId, body: "", sourceRefs: [], state: "retracted", disabled: true });
-      await act(async () => hydration.resolve(json({ items: [{ ...stale, version: 99 }], limit: 100, offset: 0, hasMore: false }))); await flush();
-      expect(proposal).toMatchObject({ body: "", sourceRefs: [], state: "retracted" });
-      expect(screen.queryByText(stale.body)).toBeNull(); expect(screen.queryByText("private-source")).toBeNull();
-      await emit(second, "memory.proposed", { proposalId: stale.memoryId, body: stale.body, sourceRefs: stale.sourceRefs });
-      await emit(second, "memory.updated", { memoryId: stale.memoryId, version: 100, operation: "created" });
-      expect(proposal).toMatchObject({ body: "", sourceRefs: [], state: "retracted" });
-      expect(calls("/api/agent/memories")).toHaveLength(reads + 1);
-    });
+
 });
 
 describe("independent card and memory response ordering", () => {
@@ -1935,19 +1828,53 @@ describe("independent card and memory response ordering", () => {
     await act(async () => first.resolve(json(researchCard())));
     expect(screen.getAllByRole("region", { name: "深度研究确认" })).toHaveLength(2); expect(confirmations()).toHaveLength(0);
   });
-  it("does not restore a retracted memory from a late older hydration result", async () => {
-    memories = [memory("m1")]; show(); const channel = await send(); const hydration = deferred<Response>(), old = structuredClone(memories[0]);
-    intercept = path => path.startsWith("/api/agent/memories?") ? hydration.promise : undefined;
-    await emit(channel, "memory.proposed", { proposalId: "m1", body: old.body, memoryType: "hypothesis", sourceRefs: ["private-source"] });
-    fireEvent.click(screen.getByRole("button", { name: "确认" })); await screen.findByText("已确认");
-    fireEvent.click(screen.getByRole("button", { name: "一键撤销" })); await screen.findByText("已撤销并清除索引");
-    await act(async () => hydration.resolve(json({ items: [old], limit: 100, offset: 0, hasMore: false })));
-    expect(screen.getByText("已撤销并清除索引")).toBeTruthy(); expect(screen.queryByText(old.body)).toBeNull(); expect(screen.queryByRole("button", { name: "确认" })).toBeNull();
+
+});
+
+describe("silent memory stream compatibility", () => {
+  it.each(["created", "confirmed", "updated", "retracted"])("keeps a closed drawer quiet after %s", async operation => {
+    const renderer = vi.fn(); show(undefined, { renderMemoryProposal: renderer }); const channel = await send();
+    await emit(channel, "memory.proposed", { proposalId: "legacy", body: "PRIVATE PROPOSAL" });
+    await emit(channel, "memory.updated", { memoryId: "silent", version: 1, operation });
+    expect(renderer).not.toHaveBeenCalled(); expect(screen.queryByRole("article", { name: "长期记忆提议" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "我的记忆" })).toBeNull(); expect(document.body.textContent).not.toContain("PRIVATE PROPOSAL");
+    expect(calls(/\/api\/agent\/memories/)).toHaveLength(0);
+    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" }); await screen.findByText("回答完成");
+  });
+  it("refreshes an open drawer from a content-free update without extra writes", async () => {
+    memories = [{ ...memory("saved", "preference"), state: "committed", status: "confirmed" }];
+    show(); const channel = await send(); fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await screen.findByText("私密记忆 saved");
+    const reads = calls("/api/agent/memories", "GET").length;
+    memories = [{ ...memories[0], version: 8, body: "新版偏好" }]; await emit(channel, "memory.updated", { memoryId: "saved", version: 8, operation: "updated" });
+    await screen.findByText("新版偏好"); expect(calls("/api/agent/memories", "GET").length).toBeGreaterThan(reads); expect(screen.queryByText("私密记忆 saved")).toBeNull();
+    expect(calls(/\/api\/agent\/memories/, "POST")).toHaveLength(0); expect(screen.queryByRole("button", { name: "确认" })).toBeNull();
+  });
+  it("fences a retained drawer client after changing conversations", async () => {
+    let panel!: WorkbenchMemoryPanelProps;
+    show(undefined, { renderMemoryPanel: props => { panel = props; return <p>我的记忆</p>; } }); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); const stale = panel;
+    act(() => stale.onClose()); fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await ready();
+    for (const read of [() => stale.memoryApi.listMemories(), () => stale.memoryApi.editMemory("m1", { body: "unsafe", version: 1 }), () => stale.memoryApi.deleteMemory("m1")]) await expect(read()).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls(/\/api\/agent\/memories/)).toHaveLength(0);
   });
 });
 
 
 describe("memory drawer background isolation regression", () => {
+  it("opens reauthorized evidence in its source project and closes the memory drawer", async () => {
+    jobs.push(report("j3", "p2"));
+    memories = [{ ...memory("source-memory", "conclusion"), state: "committed", status: "confirmed", evidenceStatus: "source_supported",
+      evidenceSources: [{ reportId: "j3", reportVersion: "1", studyId: "p2", nodeId: "kb:abc123", readableUntil: future }] }];
+    intercept = path => path === "/api/agent/memories/source-memory" ? json(memories[0]) : undefined;
+    show(undefined, { renderReportPanel: reportRenderer });
+    await ready(); fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await flush();
+    fireEvent.click(screen.getByText("来源详情"));
+    fireEvent.click(screen.getByRole("button", { name: "查看来源报告" }));
+    await flush();
+    expect(calls("/api/agent/memories/source-memory", "GET")).toHaveLength(1);
+    expect(screen.queryByRole("dialog", { name: "我的记忆" })).toBeNull();
+    expect(screen.getByTestId("location").textContent).toContain("project=p2&job=j3&tab=outline&section=kb%3Aabc123");
+  });
   it.each(["ready", "not_enabled", "failed"].flatMap(response =>
     ["button", "backdrop", "escape"].map(close => ({ response, close }))))
     ("releases the background after $response / $close, including repeated opens", async ({ response, close }) => {
@@ -1964,8 +1891,8 @@ describe("memory drawer background isolation regression", () => {
         const dialog = screen.getByRole("dialog", { name: "我的记忆" });
         expect(root.getAttribute("data-memory-open")).toBe("true");
         expect(sidebar.hasAttribute("inert")).toBe(true); expect(split.hasAttribute("inert")).toBe(true);
-        if (response === "not_enabled") expect(within(dialog).getByText("助手暂未提供自动记忆，后续版本开放。")).toBeTruthy();
-        if (response === "failed") expect(within(dialog).getByRole("alert")).toBeTruthy();
+        if (response !== "ready") expect(within(dialog).getByRole("alert").textContent).toBe("加载失败，请稍后重试");
+        expect(within(dialog).queryByText("助手暂未提供自动记忆，后续版本开放。")).toBeNull();
         if (close === "button") fireEvent.click(within(dialog).getByRole("button", { name: "关闭我的记忆" }));
         else if (close === "backdrop") {
           // fireEvent does not implement native inert hit testing: check the entire ancestry first.

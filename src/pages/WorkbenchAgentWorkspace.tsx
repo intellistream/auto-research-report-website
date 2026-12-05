@@ -193,6 +193,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }, signal, write);
   }, [contextRequest, dispatch]);
   const memoryApi = useMemo<MemoryClientLike>(() => ({
+    getMemory: rawMemoryApi.getMemory ? (id, signal) => memoryAction(id, next => rawMemoryApi.getMemory!(id, next), signal) : undefined,
     listMemories: (params, signal) => contextRequest(next => rawMemoryApi.listMemories(params, next), signal),
     confirmMemory: (id, signal) => memoryAction(id, next => rawMemoryApi.confirmMemory(id, next), signal, true),
     editMemory: (id, input, signal) => memoryAction(id, next => rawMemoryApi.editMemory(id, input, next), signal, true),
@@ -378,7 +379,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     return () => controller.abort();
   }, [state.reader.jobId, renderedContext, props.available, params.legacyStudyId, props.deletedReports, revision, api, request, dispatch, showReadError]);
 
-  function pathForReader(patch: { jobId?: string; tab?: string; sectionId?: string }, close = false) {
+  const pathForReader = useCallback((patch: { jobId?: string; tab?: string; sectionId?: string }, close = false) => {
     const selected = current.current, route = parseAgentResearchParams(propsRef.current.researchSearch), query = new URLSearchParams();
     if (route.legacyConversationId && !selected.activeSessionId) query.set("conversation", route.legacyConversationId);
     else if (route.legacyStudyId && !selected.activeSessionId) query.set("study", route.legacyStudyId);
@@ -392,7 +393,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (section) query.set("section", section);
     }
     return researchPath(query.toString());
-  }
+  }, []);
   function navigateContext(projectId: string | null, sessionId?: string) {
     const query = new URLSearchParams(); if (projectId) query.set("project", projectId); if (sessionId) query.set("session", sessionId);
     propsRef.current.onNavigate(researchPath(query.toString()));
@@ -403,7 +404,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   function selectSession(item: AgentSession) {
     contextChange(); dispatch({ type: "SELECT_SESSION", projectId: item.studyId, sessionId: item.sessionId }); navigateContext(item.studyId, item.sessionId);
   }
-  function openReport(id: string, sectionId?: string) {
+  const openReport = useCallback((id: string, sectionId?: string) => {
     if (!validId(id) || (sectionId && !validSectionParam(sectionId)) || cleared.current) return;
     const selected = current.current;
     const jobId = selected.reader.projectJobs.find(job => job.id === id || job.reportId === id)?.id || id;
@@ -411,7 +412,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     dispatch({ type: "READER", patch: { jobId, open: true, mobilePane: "reader", tab, sectionId: sectionId || undefined,
       ...(changed ? { job: undefined, error: undefined, loading: true, knownSections: [] } : {}) } });
     propsRef.current.onNavigate(pathForReader({ jobId, tab, sectionId: sectionId ?? "" }));
-  }
+  }, [dispatch, pathForReader]);
   function closeReader() {
     setDefaultReaderOpen(false);
     dispatch({ type: "READER", patch: { open: false, fullscreen: false, mobilePane: "chat" } });
@@ -622,25 +623,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             }
           }
           if (event.event === "tool.called" && event.payload.tool === "research_query" && event.payload.status === "pending_confirmation") void refreshResearch(event.payload.callId);
-          if (event.event === "memory.proposed" || (event.event === "memory.updated" && event.payload.operation !== "retracted"
-            && (event.payload.operation === "created" || !current.current.activeTurn?.memoryProposals.find(item => item.memoryId === event.payload.memoryId)?.body))) {
-            // Proposals omit the optimistic concurrency version. Read it from
-            // the server before offering edit+confirm; never invent a version.
-            const proposalId = event.event === "memory.proposed" ? event.payload.proposalId : event.payload.memoryId;
-            const hydrationEpoch = memoryHydrationEpochRef.current.get(proposalId) || 0;
-            const hydrateCurrent = () => valid() && !deadMemoryIdsRef.current.has(proposalId)
-              && hydrationEpoch === (memoryHydrationEpochRef.current.get(proposalId) || 0);
-            void (async () => {
-              for (let offset = 0; hydrateCurrent();) {
-                const page = await memoryApi.listMemories({ studyId: current.current.activeProjectId || undefined, limit: 100, offset });
-                if (!hydrateCurrent()) return;
-                const memory = page.items.find(item => item.memoryId === proposalId && item.sessionId === turn.sessionId);
-                if (memory) { memoryChanged(memory); return; }
-                if (!page.hasMore || !page.items.length) return;
-                offset += page.items.length;
-              }
-            })().catch(() => { /* The knowledge drawer can retry the version read. */ });
-          }
+          if (event.event === "memory.updated" && current.current.memoryDrawerOpen) setMemoryRefresh(value => value + 1);
           if (event.event === "turn.completed") { void loadUsage(); void loadIndex(); }
         },
         onStateChange: streamState => { if (valid()) dispatch({ type: "STREAM_STATE", turnId: turn.turnId, streamState }); }, onError,
@@ -879,7 +862,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     memoryReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dispatch({ type: "PATCH", patch: { memoryDrawerOpen: true, drawerOpen: false } });
   }
+  const [memoryRefresh, setMemoryRefresh] = useState(0);
   const memoryPanelProps: WorkbenchMemoryPanelProps = {
+    refreshKey: memoryRefresh,
     hideWriteMode: true, backdropRef: memoryBackdropRef,
     projects: state.projects, sourceTitles: Object.fromEntries(state.sessions.map(item => [item.sessionId, item.title])),
     open: state.memoryDrawerOpen, disabled: !props.available, onClose: () => { if (contextCurrent()) dispatch({ type: "PATCH", patch: { memoryDrawerOpen: false } }); },
@@ -892,6 +877,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         sessions: current.current.sessions.map(item => item.sessionId === result.sessionId ? { ...item, ...result } : item) } });
     },
     onMemoryChanged: memoryChanged, onAuthLost: error => { if (renderedGeneration === generation.current && alive.current) authLostRef.current(error); },
+    onOpenEvidence: source => {
+      if (!contextCurrent() || !validId(source.studyId) || !validId(source.reportId) || !validSectionParam(source.nodeId)) return;
+      contextChange();
+      dispatch({ type: "SELECT_PROJECT", projectId: source.studyId });
+      dispatch({ type: "PATCH", patch: { memoryDrawerOpen: false } });
+      propsRef.current.onNavigate(researchPath(new URLSearchParams({ project: source.studyId, job: source.reportId, tab: "outline", section: source.nodeId }).toString()));
+    },
   };
   const reportJobId = state.reader.jobId;
   const reportContextCurrent = () => contextCurrent() && reportJobId === current.current.reader.jobId;
