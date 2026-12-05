@@ -16,7 +16,7 @@ vi.mock("../pages/report-preview-data", async importOriginal => {
     return path === "topics.json" && request.topics ? { path, data: request.topics } : undefined;
   } };
 });
-vi.mock("../features/group-mods/search", () => ({ useModSearchIndex: () => ({ data: { modSearchIndex: [] } }) }));
+vi.mock("../features/group-mods/full-mod-search", () => ({ useFullModSearchIndex: () => ({ data: { modSearchIndex: [] } }) }));
 
 const fixtureProblems = makeAclGraphProblems();
 const topics = (actualIndex as unknown as TopicIndex).topics;
