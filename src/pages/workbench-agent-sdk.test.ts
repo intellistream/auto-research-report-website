@@ -304,7 +304,7 @@ describe("strict fetch SSE transport and byte framing", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     const request = requestAt(fetcher);
     expect(request.url).toBe(EVENTS);
-    expect(request.init).toMatchObject({ method: "GET", credentials: "include", cache: "no-store", redirect: "error" });
+    expect(request.init).toMatchObject({ method: "POST", credentials: "include", cache: "no-store", redirect: "error" });
     expect(Object.fromEntries(request.headers)).toEqual({ accept: "text/event-stream", "x-csrf-token": CSRF });
     expect(request.init.body).toBeUndefined();
     expect(request.signal?.aborted).toBe(true);
@@ -522,9 +522,12 @@ describe("SSE bounded resumption and auth failures", () => {
     for (let index = 0; index < 2; index++) {
       const request = requestAt(fetcher, index);
       expect(request.url).toBe(EVENTS);
-      expect(request.init).toMatchObject({ method: "GET", credentials: "include", cache: "no-store", redirect: "error" });
+      expect(request.init).toMatchObject({ method: "POST", credentials: "include", cache: "no-store", redirect: "error" });
       expect(request.headers.get("X-CSRF-Token")).toBe(CSRF);
       expect(request.headers.get("Accept")).toBe("text/event-stream");
+      expect(request.headers.get("Origin")).toBeNull(); // The browser supplies Origin.
+      expect(request.init.body).toBeUndefined();
+      expect(request.url).not.toMatch(/\/sessions\/[^/]+\/turns$/); // Never POST another turn.
     }
     expect(clock.now()).toBe(250);
   });
@@ -558,7 +561,9 @@ describe("SSE bounded resumption and auth failures", () => {
     expect(onAuthLost).not.toHaveBeenCalled();
     for (let index = 0; index < fetcher.mock.calls.length; index++) {
       expect(requestAt(fetcher, index).url).toBe(EVENTS);
-      expect(requestAt(fetcher, index).init.method).toBe("GET"); // Never POST another turn.
+      expect(requestAt(fetcher, index).init.method).toBe("POST");
+      expect(requestAt(fetcher, index).url).not.toMatch(/\/sessions\/[^/]+\/turns$/); // Never POST another turn.
+      expect(requestAt(fetcher, index).init.body).toBeUndefined();
       if (index > 0) expect(requestAt(fetcher, index).headers.get("Last-Event-ID")).toBe(TURN + ":1");
     }
   });
@@ -576,6 +581,116 @@ describe("SSE bounded resumption and auth failures", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(requestAt(fetcher, 1).signal?.aborted).toBe(true);
   });
+  it("aborts the first fetch at 15s without headers and reports status_unknown without opening another turn", async () => {
+    const pending = deferred<Response>(), onError = vi.fn(), onEvent = vi.fn(), { auth, onAuthLost } = authFixture();
+    const fetcher = fetchMock().mockReturnValue(pending.promise);
+    const { handle } = openStream({ fetchImpl: fetcher, onError, onEvent, now: Date.now, sleep: undefined }, auth);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(requestAt(fetcher).signal?.aborted).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    const failure = await handle.done.catch(error => error);
+    expect(failure).toMatchObject({ code: "stream_disconnected", failureCategory: "status_unknown", retryable: false, authLost: false });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(onAuthLost).not.toHaveBeenCalled();
+    expect(requestAt(fetcher).signal?.aborted).toBe(true);
+    expect(requestAt(fetcher).url).toBe(EVENTS); // Never POST another turn.
+    expect(requestAt(fetcher).init.method).toBe("POST");
+    expect(requestAt(fetcher).init.body).toBeUndefined();
+    const late = sse([completed(1)]);
+    pending.resolve(late.response);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    await late.response.body?.cancel();
+  });
+  it("clears the initial headers deadline once connected so an active stream can last beyond 15s", async () => {
+    const source = sse(), onError = vi.fn(), fetcher = fetchMock().mockResolvedValue(source.response);
+    const { handle } = openStream({ fetchImpl: fetcher, onError, now: Date.now, sleep: undefined });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requestAt(fetcher).signal?.aborted).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    source.enqueue(completed(1));
+    await expect(handle.done).resolves.toMatchObject({ state: "completed", lastEventId: TURN + ":1" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(["event", "heartbeat"] as const)("gives a later independent disconnect a fresh 15s window after recovery by %s", async recovery => {
+    const first = sse([delta(1)]), resumed = sse(), onError = vi.fn(), onEvent = vi.fn();
+    const fetcher = fetchMock().mockResolvedValueOnce(first.response).mockResolvedValueOnce(resumed.response)
+      .mockImplementationOnce(() => new Promise<Response>(() => undefined));
+    const { handle } = openStream({ fetchImpl: fetcher, onEvent, onError, now: Date.now, sleep: undefined });
+    await vi.advanceTimersByTimeAsync(0);
+    first.fail(new TypeError("first disconnect"));
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    resumed.enqueue(recovery === "event" ? delta(2) : ": ping\n\n");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requestAt(fetcher, 1).signal?.aborted).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    expect(handle.getLastEventId()).toBe(TURN + (recovery === "event" ? ":2" : ":1"));
+    resumed.fail(new TypeError("independent second disconnect"));
+    await vi.advanceTimersByTimeAsync(249);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetcher).toHaveBeenCalledTimes(3); // Recovery also resets the retry backoff to 250ms.
+    await vi.advanceTimersByTimeAsync(14_749);
+    expect(requestAt(fetcher, 2).signal?.aborted).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(handle.done).rejects.toMatchObject({ code: "stream_disconnected", failureCategory: "status_unknown", retryable: false });
+    expect(requestAt(fetcher, 2).signal?.aborted).toBe(true);
+    expect(requestAt(fetcher, 2).headers.get("Last-Event-ID")).toBe(handle.getLastEventId());
+    expect(onEvent.mock.calls.map(([event]) => event.seq)).toEqual(recovery === "event" ? [1, 2] : [1]);
+    expect(fetcher.mock.calls.every(([url, init]) => url === EVENTS && init?.method === "POST" && init.body === undefined)).toBe(true);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(["", "id: " + TURN + ":99\n\n", ": ping\n"])("does not extend the reconnect deadline for a 200 response with no complete recovery frame (%j)", async frame => {
+    const first = sse([delta(1)], true), resumed = sse(frame ? [frame] : []), onError = vi.fn();
+    const fetcher = fetchMock().mockResolvedValueOnce(first.response).mockResolvedValueOnce(resumed.response);
+    const { handle } = openStream({ fetchImpl: fetcher, onError, now: Date.now, sleep: undefined });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(requestAt(fetcher, 1).signal?.aborted).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(handle.done).rejects.toMatchObject({ code: "stream_disconnected", failureCategory: "status_unknown", retryable: false });
+    expect(handle.getLastEventId()).toBe(TURN + ":1");
+    expect(requestAt(fetcher, 1).signal?.aborted).toBe(true);
+    expect(resumed.cancel).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("bounds repeated empty HTTP 200 streams to one 15s reconnect window", async () => {
+    const fetcher = fetchMock().mockImplementation(async () => sse([], true).response), onError = vi.fn();
+    const { handle, clock } = openStream({ fetchImpl: fetcher, onError });
+    await expect(handle.done).rejects.toMatchObject({ code: "stream_disconnected", failureCategory: "status_unknown", retryable: false });
+    expect(clock.now()).toBe(15_000);
+    expect(fetcher).toHaveBeenCalledTimes(8);
+    expect(fetcher.mock.calls.every(([url, init]) => url === EVENTS && init?.method === "POST" && init.body === undefined)).toBe(true);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each([401, 403])("preserves authLost for HTTP %i received just before the reconnect deadline even with a stalled error body", async status => {
+    const pending = deferred<Response>(), { auth, onAuthLost } = authFixture(), external = new Map([["private", "secret"]]);
+    onAuthLost.mockImplementation(() => external.clear());
+    const fetcher = fetchMock().mockResolvedValueOnce(sse([delta(1)], true).response).mockReturnValueOnce(pending.promise);
+    const { handle } = openStream({ fetchImpl: fetcher, now: Date.now, sleep: undefined }, auth);
+    await vi.advanceTimersByTimeAsync(14_999);
+    pending.resolve(new Response(new ReadableStream(), { status }));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(onAuthLost).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    const failure = await handle.done.catch(error => error);
+    expect(failure).toMatchObject({ status, authLost: true, retryable: false });
+    expect(onAuthLost).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(external.size).toBe(0);
+    expect(requestAt(fetcher, 1).signal?.aborted).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it("stops on 409 stream_resume_unavailable without reconnecting or opening a turn", async () => {
     const fetcher = fetchMock().mockResolvedValue(errorResponse(409, "stream_resume_unavailable", { retryable: true }));
     const { handle, clock } = openStream({ fetchImpl: fetcher, lastEventId: TURN + ":5" });
@@ -583,7 +698,7 @@ describe("SSE bounded resumption and auth failures", () => {
     expect(failure).toBeInstanceOf(AgentApiError);
     expect(failure).toMatchObject({ status: 409, code: "stream_resume_unavailable", failureCategory: "status_unknown", retryable: false, authLost: false });
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(requestAt(fetcher).init.method).toBe("GET");
+    expect(requestAt(fetcher).init.method).toBe("POST");
     expect(requestAt(fetcher).headers.get("Last-Event-ID")).toBe(TURN + ":5");
     expect(requestAt(fetcher).signal?.aborted).toBe(true);
     expect(clock.sleep).not.toHaveBeenCalled();
