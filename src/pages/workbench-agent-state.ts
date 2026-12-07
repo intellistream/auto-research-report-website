@@ -213,10 +213,21 @@ function releaseResearchComposerSource(state: AgentWorkspaceState, callId: strin
   const researchComposerSources = { ...state.researchComposerSources }; delete researchComposerSources[callId];
   return { ...state, researchComposerSources };
 }
+function releaseTerminalResearchComposerSources(state: AgentWorkspaceState, cards: readonly ResearchCard[]): AgentWorkspaceState {
+  let next = state;
+  // Pending/confirming cards and cards absent from a snapshot retain their source for a retry.
+  for (const card of cards) {
+    if (["confirmed", "rejected", "expired", "deleted"].includes(card.status)) next = releaseResearchComposerSource(next, card.callId);
+  }
+  return next;
+}
 export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentWorkspaceAction): AgentWorkspaceState {
   switch (action.type) {
     case "RESET_ALL": return createInitialAgentWorkspaceState();
-    case "PATCH": return { ...state, ...action.patch };
+    case "PATCH": {
+      const next = { ...state, ...action.patch };
+      return action.patch.researchCards ? releaseTerminalResearchComposerSources(next, action.patch.researchCards) : next;
+    }
     case "COMPOSER": return { ...state, composer: { ...state.composer, ...action.patch } };
     case "BIND_RESEARCH_COMPOSER": return action.sessionId !== state.activeSessionId ? state : { ...state,
       researchComposerSources: { ...state.researchComposerSources, [action.callId]: { sessionId: action.sessionId, snapshot: action.snapshot } } };
@@ -270,9 +281,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "UPSERT_RESEARCH_CARD": {
       if (action.card.sessionId !== state.activeSessionId) return state;
       const next = { ...state, researchCards: [...state.researchCards.filter(card => card.callId !== action.card.callId), action.card] };
-      // Failed confirmations remain pending/confirming and need their source for a retry.
-      return ["confirmed", "rejected", "expired", "deleted"].includes(action.card.status)
-        ? releaseResearchComposerSource(next, action.card.callId) : next;
+      return releaseTerminalResearchComposerSources(next, [action.card]);
     }
     case "MEMORY_CHANGED": {
       const retracted = action.memory.state === "retracted" || action.memory.status === "retracted" || action.memory.deletedAt != null;

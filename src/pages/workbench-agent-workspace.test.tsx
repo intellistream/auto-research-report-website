@@ -808,6 +808,34 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
     fireEvent.click(screen.getByRole("button", { name: "开始研究" })); await screen.findByRole("region", { name: "研究进度" });
     expect(composer().value).toBe("Unrelated retry draft"); expect(calls(/\/research-drafts$/, "POST")).toHaveLength(1);
   });
+  it.each(["confirmed", "rejected", "expired", "deleted"] as const)("releases the source binding on a %s list refresh without changing the composer", async status => {
+    const state = observeWorkspaceState();
+    intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "quota_exceeded" } }, 429) : undefined;
+    await researchFromComposer(); fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("heading", { name: "达到使用上限" });
+    const card = state().researchCards[0], source = state().composer;
+    expect(state().researchComposerSources[card.callId]?.snapshot).toBe(source);
+    cards = cards.map(item => item.callId === card.callId ? { ...item, status } : item);
+    fireEvent.click(screen.getByRole("button", { name: "刷新查看状态" }));
+    await waitFor(() => expect(state().researchCards.find(item => item.callId === card.callId)?.status).toBe(status));
+    expect(state().composer).toBe(source); expect(state().researchComposerSources).toEqual({});
+  });
+  it("preserves the source binding on pending, confirming and partial list refreshes", async () => {
+    const state = observeWorkspaceState();
+    intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "quota_exceeded" } }, 429) : undefined;
+    await researchFromComposer(); fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("heading", { name: "达到使用上限" });
+    const card = state().researchCards[0], source = state().composer, sources = state().researchComposerSources;
+    expect(sources[card.callId]?.snapshot).toBe(source);
+    for (const status of ["pending_confirmation", "confirming", "missing"] as const) {
+      cards = status === "missing" ? [] : [{ ...card, status }];
+      const previousCards = state().researchCards;
+      fireEvent.click(screen.getByRole("button", { name: "刷新查看状态" }));
+      await waitFor(() => expect(state().researchCards).not.toBe(previousCards));
+      expect(state().researchCards.map(item => item.status)).toEqual(status === "missing" ? [] : [status]);
+      expect(state().researchComposerSources).toBe(sources); expect(state().composer).toBe(source);
+    }
+  });
   it("releases the source binding after cancelling a failed confirmation without changing the composer", async () => {
     const state = observeWorkspaceState();
     intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "quota_exceeded" } }, 429) : undefined;
