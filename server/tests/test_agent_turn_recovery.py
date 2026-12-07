@@ -36,6 +36,7 @@ TURN_FIELDS = {
     "referencesUnavailable",
     "replayStartSeq",
     "retryInput",
+    "requestedSkill",
 }
 
 

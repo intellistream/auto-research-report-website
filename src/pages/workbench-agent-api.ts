@@ -1,4 +1,5 @@
 import { WorkbenchApi } from "./workbench-api";
+import { normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
   AgentApiError, createAgentAuthProvider, isAgentAbortError,
   type AgentClientAuthProvider, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
@@ -235,7 +236,8 @@ export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, e
   const retryable = boolean("retryable") && ["failed", "cancelled"].includes(String(state)) && settlementState === "settled" && !referencesUnavailable && retryInput !== null;
   return { turnId, sessionId, state: state as AgentTurn["state"], errorCode: nullableString("errorCode"), retryable,
     settlementState: settlementState as AgentTurn["settlementState"], lastEventId, eventsUrl, createdAt, completedAt,
-    userMessageId: nullableString("userMessageId"), references, referencesUnavailable, replayStartSeq: Number(replayStartSeq), retryInput: retryable ? retryInput : null };
+    userMessageId: nullableString("userMessageId"), requestedSkill: normalizeRequestedSkill(value.requestedSkill),
+    references, referencesUnavailable, replayStartSeq: Number(replayStartSeq), retryInput: retryable ? retryInput : null };
 }
 /** Current runtime rows contain UNIX seconds and source_refs_json; Pass 2 DTOs use camelCase. */
 export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: string): AgentSessionDetail {
@@ -262,6 +264,7 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
     return {
       messageId, turnId, sessionId: owner, role: row.role as AgentMessage["role"],
       body: redacted ? "" : requiredString(row.body), sourceRefs: redacted ? [] : refs, createdAt,
+      requestedSkill: !redacted && row.role === "user" ? normalizeRequestedSkill(row.requestedSkill) : null,
       ...(redacted !== undefined ? { sourceRedacted: redacted } : {}),
       ...(!redacted && row.citations !== undefined ? { citations: row.citations as AgentMessage["citations"] } : {}),
       ...(!redacted && row.references !== undefined ? { references: row.references as AgentMessage["references"] } : {}),

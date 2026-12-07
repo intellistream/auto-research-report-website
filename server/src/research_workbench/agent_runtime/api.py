@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from ..auth.security import check_csrf, cookie, fingerprint
-from .engine import DEFAULT_SETTINGS, AgentRuntimeService
+from .engine import DEFAULT_SETTINGS, AgentRuntimeService, requested_skill
 from .ledger import member_field, validate_idempotency_key
 from .session_service import turns_query
 from .sse import (
@@ -423,6 +423,7 @@ def build_agent_runtime_router(
             state=row["state"],
             eventsUrl=f"/api/agent/turns/{row['turn_id']}/events",
             reservationId=row["turn_id"],
+            requestedSkill=requested_skill(body),
         )
 
     @router.get("/turns/{turn_id}")

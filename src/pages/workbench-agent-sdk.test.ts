@@ -8,6 +8,7 @@ import {
   type CreateAgentTurnInput, type PrivateNoteUpsertEvent, type ResearchCard,
 } from "./workbench-agent-contracts";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
+import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
 import {
   MAX_SSE_FRAME_BYTES, WorkbenchAgentStreamClient, streamAgentTurn,
   type AgentStreamOptions, type AgentTurnStreamHandle,
@@ -36,6 +37,7 @@ const turn = {
   turnId: TURN, sessionId: session.sessionId, state: "running", eventsUrl: EVENTS,
   errorCode: null, retryable: false, settlementState: "pending", lastEventId: null, createdAt: AT, completedAt: null,
   userMessageId: "message-user", references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null,
+  requestedSkill: null,
 } as const;
 const references: NonNullable<CreateAgentTurnInput["references"]> = [
   { id: "@报告：report-a", kind: "report", label: "Report A", reportId: "report-a", reportVersion: "v2", studyId: "study-a" },
@@ -298,6 +300,13 @@ describe("parseMember v3/v4 and WorkbenchApi auth bridge", () => {
 });
 
 describe("strict fetch SSE transport and byte framing", () => {
+  it.each(["note_lookup", "unknown", "__proto__", ["note_lookup"]])("normalizes selected skill metadata in turn.started: %j", async requestedSkill => {
+    const source = sse([sseFrame("turn.started", 1, { sessionId: session.sessionId, messageId: "answer", reservationId: TURN,
+      requestedSkill: requestedSkill as AgentSSEPayloads["turn.started"]["requestedSkill"] }), completed(2)], true);
+    const onEvent = vi.fn(), fetcher = fetchMock().mockResolvedValue(source.response);
+    const { handle } = openStream({ fetchImpl: fetcher, onEvent }); await handle.done;
+    expect(onEvent.mock.calls[0][0].payload.requestedSkill).toBe(requestedSkill === "note_lookup" ? "note_lookup" : null);
+  });
   it("uses authenticated fetch with the strict browser flags and never EventSource or storage", async () => {
     const source = sse([completed(1)]), fetcher = fetchMock().mockResolvedValue(source.response);
     const { handle, clock } = openStream({ fetchImpl: fetcher, eventsUrl: EVENTS });
@@ -909,18 +918,31 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     expect(() => api.getSession(session.sessionId, undefined, { turnsLimit: limit })).toThrowError(expect.objectContaining({ code: "invalid_request" }));
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it.each(["prepared", "running", "failed", "cancelled", "completed"] as const)("parses the exact 15-field durable %s turn in session detail", async state => {
+  it.each(["prepared", "running", "failed", "cancelled", "completed"] as const)("parses the exact 16-field durable %s turn in session detail", async state => {
     const dto = { ...turn, state, lastEventId: `${TURN}:40`, replayStartSeq: 3, references,
       completedAt: state === "completed" || state === "failed" || state === "cancelled" ? AT : null };
     const fetcher = fetchMock().mockResolvedValue(json({ ...session, messages: [], turns: [{ ...dto, _runtime: { secret: "never retain" }, reservationId: "private" }], turnsNextCursor: "next-page" }));
     const result = await new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getSession(session.sessionId);
-    expect(result.turns).toEqual([dto]); expect(Object.keys(result.turns![0])).toHaveLength(15); expect(result.turnsNextCursor).toBe("next-page");
+    expect(result.turns).toEqual([dto]); expect(Object.keys(result.turns![0])).toHaveLength(16); expect(result.turnsNextCursor).toBe("next-page");
     expect(result.turns![0].references[1]).toMatchObject({ reportVersion: "v2", sectionId: "section-1" });
     expect(JSON.stringify(result.turns)).not.toContain("never retain");
   });
   it("defaults missing legacy turns to an empty page", async () => {
     const fetcher = fetchMock().mockResolvedValue(json({ ...session, messages: [] }));
     await expect(new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getSession(session.sessionId)).resolves.toMatchObject({ turns: [], turnsNextCursor: null });
+  });
+  it.each(Object.keys(AGENT_SKILL_LABELS))("restores the allowlisted %s from durable turns and older message DTOs", async requestedSkill => {
+    const message = { messageId: "old-user", turnId: "old-turn", sessionId: session.sessionId, role: "user", body: "Old question", sourceRefs: [], createdAt: AT, requestedSkill };
+    const fetcher = fetchMock().mockResolvedValue(json({ ...session, messages: [message], turns: [{ ...turn, requestedSkill }] }));
+    const result = await new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getSession(session.sessionId);
+    expect(result.turns![0].requestedSkill).toBe(requestedSkill); expect(result.messages[0].requestedSkill).toBe(requestedSkill);
+  });
+  it.each([undefined, null, "unknown", "research_query_draft", "__proto__", "constructor", ["note_lookup"], { private: "secret" }, true, 7])("filters untrusted requestedSkill %j without losing recovery", async requestedSkill => {
+    const message = { messageId: "user", turnId: TURN, sessionId: session.sessionId, role: "user", body: "Question", sourceRefs: [], createdAt: AT, requestedSkill };
+    const fetcher = fetchMock().mockResolvedValue(json({ ...session, messages: [message], turns: [{ ...turn, requestedSkill, arguments: { private: "secret" } }] }));
+    const result = await new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getSession(session.sessionId);
+    expect(result.turns![0].requestedSkill).toBeNull(); expect(result.messages[0].requestedSkill).toBeNull();
+    expect(JSON.stringify(result.turns)).not.toContain("secret");
   });
   it.each([
     { sessionId: "another-session" }, { state: "invented" }, { eventsUrl: "https://other.test/events" },
@@ -935,7 +957,7 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     const retryInput = { message: " 原问题 ", tool: "decompose_report", arguments: { reportId: "report-a", includeContext: false }, references };
     const fetcher = fetchMock().mockResolvedValue(json({ ...turn, state, settlementState: "settled", retryable: true, retryInput: { ...retryInput, _runtime: "secret" } }));
     const dto = await new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getTurn(TURN);
-    expect(dto.retryable).toBe(true); expect(dto.retryInput).toEqual(retryInput); expect(Object.keys(dto)).toHaveLength(15);
+    expect(dto.retryable).toBe(true); expect(dto.retryInput).toEqual(retryInput); expect(Object.keys(dto)).toHaveLength(16);
   });
   it.each([{ settlementState: "pending" }, { referencesUnavailable: true }, { state: "running" }, { retryable: false }])("closes unsafe retry material for %j", async patch => {
     const fetcher = fetchMock().mockResolvedValue(json({ ...turn, state: "failed", settlementState: "settled", retryable: true,
@@ -993,11 +1015,11 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     expect(result).toMatchObject(session);
     expect(result.messages[0]).toEqual({
       messageId: "message-a", turnId: TURN, sessionId: session.sessionId, role: "assistant", body: "Private answer",
-      sourceRefs: ["report-a"], createdAt, sourceRedacted: false, citations: [{ reportId: "report-a" }], references,
+      sourceRefs: ["report-a"], createdAt, sourceRedacted: false, citations: [{ reportId: "report-a" }], references, requestedSkill: null,
     });
     expect(result.messages[1]).toEqual({
       messageId: "message-hidden", turnId: TURN, sessionId: session.sessionId, role: "assistant", body: "",
-      sourceRefs: [], createdAt, sourceRedacted: true,
+      sourceRefs: [], createdAt, sourceRedacted: true, requestedSkill: null,
     });
     expect(Object.hasOwn(result.messages[1], "citations")).toBe(false);
     expect(Object.hasOwn(result.messages[1], "references")).toBe(false);

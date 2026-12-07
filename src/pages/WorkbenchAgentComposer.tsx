@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } f
 import { ArrowUp } from "lucide-react";
 import type { AgentSkillName, MemberRole, ProjectKnowledgeSettings, StructuredReferenceChip } from "./workbench-agent-contracts";
 import { SKILL_LABELS, type AgentWorkspaceState } from "./workbench-agent-state";
+import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
 
 export interface WorkbenchAgentComposerProps {
   composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; streaming: boolean;
@@ -48,7 +49,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
     ...props.sections.map(reference => ({ id: reference.id, label: `@章节：${reference.sectionTitle || reference.label}`, group: "引用" as const, reference, reason: !props.settings.use_reports ? "请先在可用资料中开启项目报告" : undefined })),
   ].filter(option => !mention?.filter || option.label.toLocaleLowerCase().includes(mention.filter.toLocaleLowerCase()));
   const active = Math.min(selected, Math.max(0, options.length - 1));
-  const skillLabel = composer.selectedSkill ? SKILL_LABELS[composer.selectedSkill] || composer.selectedSkill : "";
+  const skillLabel = composer.selectedSkill ? AGENT_SKILL_LABELS[composer.selectedSkill] : "";
   function detect(value: string, caret: number) {
     const match = /(?:^|\s)@([^\s@]*)$/u.exec(value.slice(0, caret));
     setMention(match ? { start: caret - match[1].length - 1, end: caret, filter: match[1] } : null); setSelected(0); setBrowsing(false);

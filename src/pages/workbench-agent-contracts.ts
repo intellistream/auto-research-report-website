@@ -82,6 +82,7 @@ export interface AgentMessage {
   messageId: string; turnId: string; sessionId: string; role: "user" | "assistant" | "system";
   body: string; sourceRefs: string[]; createdAt: string; sourceRedacted?: boolean;
   citations?: AgentCitation[]; references?: StructuredReferenceChip[];
+  requestedSkill?: AgentSkillName | null;
 }
 // Older injected clients may omit recovery fields; HTTP responses normalize them.
 export type AgentSessionDetail = AgentSession & { messages: AgentMessage[]; turns?: AgentTurn[]; turnsNextCursor?: string | null };
@@ -93,6 +94,7 @@ export interface AgentTurn {
   createdAt: string; completedAt: string | null; userMessageId: string | null;
   references: StructuredReferenceChip[]; referencesUnavailable: boolean; replayStartSeq: number;
   retryInput: (CreateAgentTurnInput & { references: StructuredReferenceChip[] }) | null;
+  requestedSkill?: AgentSkillName | null;
 }
 export const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   invalid_request: "请求内容无效，请重新编辑。", state_conflict: "请求状态已改变，请刷新状态。",
@@ -130,7 +132,7 @@ export type AgentThinkingStatus = "started" | "in_progress" | "completed";
 export const AGENT_SSE_EVENT_TYPES = ["turn.started", "thinking.delta", "tool.called", "tool.result", "message.delta", "citation.attached", "memory.proposed", "memory.updated", "usage.recorded", "error", "turn.completed"] as const;
 export type AgentSSEEventType = typeof AGENT_SSE_EVENT_TYPES[number];
 export interface AgentSSEPayloads {
-  "turn.started": { sessionId: string; messageId: string; reservationId: string };
+  "turn.started": { sessionId: string; messageId: string; reservationId: string; requestedSkill?: AgentSkillName | null };
   "thinking.delta": { phase: AgentThinkingPhase; status: AgentThinkingStatus };
   "tool.called": { callId: string; tool: AgentSkillName; status: "started" | "pending_confirmation";
     confirmationHash?: string; argumentsDigest?: string; projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number };

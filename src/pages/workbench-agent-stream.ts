@@ -1,4 +1,5 @@
 import type { WorkbenchApi } from "./workbench-api";
+import { normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
   AGENT_SSE_EVENT_TYPES, AgentApiError, isAgentAbortError,
   type AgentClientAuthProvider, type AgentSSEEvent, type AgentTurn,
@@ -85,6 +86,7 @@ export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent
     || !["pending", "settled"].includes(String(payload.settlementState)))) throw invalidFrame();
   if (event === "message.delta" && (typeof payload.messageId !== "string" || typeof payload.text !== "string")) throw invalidFrame();
   if (event === "error" && (typeof payload.code !== "string" || typeof payload.message !== "string")) throw invalidFrame();
+  if (event === "turn.started" && payload.requestedSkill !== undefined) payload.requestedSkill = normalizeRequestedSkill(payload.requestedSkill);
   return { id, event, v: 1, turnId, seq: envelope.seq, at: envelope.at, payload } as AgentSSEEvent;
 }
 

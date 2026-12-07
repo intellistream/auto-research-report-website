@@ -1,5 +1,6 @@
 import type { Job, Study } from "./workbench-api";
 import type { ContentFailure } from "./WorkbenchContentState";
+import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
 import {
   AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
   type AgentCitation, type AgentFailureCategory, type AgentMemoryItem, type AgentMemoryType,
@@ -18,7 +19,8 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectKnowledgeSettings = {
 };
 export const RESEARCH_DAYS: readonly ResearchDays[] = [7, 30, 90, 180, 365];
 export const SKILL_LABELS: Partial<Record<AgentSkillName, string>> = {
-  research_query: "深度研究", decompose_report: "拆解报告", compare_reports: "跨报告对比", note_lookup: "检索笔记",
+  research_query: AGENT_SKILL_LABELS.research_query, decompose_report: AGENT_SKILL_LABELS.decompose_report,
+  compare_reports: AGENT_SKILL_LABELS.compare_reports, note_lookup: AGENT_SKILL_LABELS.note_lookup,
 };
 export interface AgentFailureRecord {
   key: string; inspected?: boolean; authoritativeUnavailable?: boolean;
@@ -26,6 +28,7 @@ export interface AgentFailureRecord {
   traceId?: string; retryAfterSeconds?: number; canResendDraft: boolean;
   operationKind?: "turn" | "research_confirm" | "research_reject" | "research_draft" | "research_supersede";
   callId?: string; sessionId?: string; idempotencyKey?: string;
+  requestedSkill?: AgentSkillName | null;
 }
 export function classifyAgentFailure(status: number, code: string, options: { dispatched?: boolean; write?: boolean } = {}): AgentFailureCategory {
   if (code.startsWith("daily_limit") || code === "active_job_limit") return "quota_exceeded";
@@ -151,7 +154,9 @@ function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorksp
   const turns = [...(detail.turns || []).filter(item => item.turnId !== receipt.turnId), receipt];
   const active = state.activeTurn;
   const terminal = ["completed", "failed", "cancelled"].includes(receipt.state) ? receipt.state as NonNullable<AgentLiveTurn["terminalStatus"]> : undefined;
-  return { ...state, sessionDetail: { ...detail, turns }, activeTurn: active?.turnId !== receipt.turnId ? active : {
+  const messages = detail.messages.map(message => message.role === "user" && message.turnId === receipt.turnId
+    ? { ...message, requestedSkill: message.sourceRedacted ? null : receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill } : message);
+  return { ...state, sessionDetail: { ...detail, messages, turns }, activeTurn: active?.turnId !== receipt.turnId ? active : {
     ...active, settlementState: receipt.settlementState,
     ...(terminal ? { terminalStatus: terminal, streamState: terminal, resumeUnavailable: false,
       failure: terminal === "completed" ? undefined : { key: `turn:${receipt.turnId}`, category: "execution_failed", code: receipt.errorCode || (terminal === "cancelled" ? "cancelled" : "internal_error"),
@@ -279,7 +284,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       const turns = action.detail.turns || [];
       const messages = action.detail.messages.map(message => {
         const receipt = turns.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
-        return receipt && message.role === "user" ? { ...message, references: message.sourceRedacted ? [] : receipt.references } : message;
+        return receipt && message.role === "user" ? { ...message, requestedSkill: message.sourceRedacted ? null : receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill, references: message.sourceRedacted ? [] : receipt.references } : message;
       });
       let next = { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
       for (const receipt of action.detail.turns || []) next = turnStatus(next, receipt) as typeof next;
@@ -297,7 +302,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       const turns = [...new Map([...(detail.turns || []), ...(action.detail.turns || [])].map(turn => [turn.turnId, turn])).values()];
       const messages = detail.messages.map(message => {
         const receipt = action.detail.turns?.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
-        return receipt && message.role === "user" ? { ...message, references: message.sourceRedacted ? [] : receipt.references } : message;
+        return receipt && message.role === "user" ? { ...message, requestedSkill: message.sourceRedacted ? null : receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill, references: message.sourceRedacted ? [] : receipt.references } : message;
       });
       return { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
     }
