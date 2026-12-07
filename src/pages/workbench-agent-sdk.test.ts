@@ -34,12 +34,13 @@ const session: AgentSession = {
 };
 const turn = {
   turnId: TURN, sessionId: session.sessionId, state: "running", eventsUrl: EVENTS,
-  reservationId: "reservation-a", settlementState: "pending",
+  errorCode: null, retryable: false, settlementState: "pending", lastEventId: null, createdAt: AT, completedAt: null,
+  userMessageId: "message-user", references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null,
 } as const;
 const references: NonNullable<CreateAgentTurnInput["references"]> = [
   { id: "@报告：report-a", kind: "report", label: "Report A", reportId: "report-a", reportVersion: "v2", studyId: "study-a" },
   { id: "@章节：report-a:section-1", kind: "section", label: "Methods", reportId: "report-a",
-    sectionId: "section-1", sectionTitle: "Methods", jsonPointer: "/sections/0", nodeId: "node-a" },
+    reportVersion: "v2", sectionId: "section-1", sectionTitle: "Methods", jsonPointer: "/sections/0", nodeId: "node-a" },
 ];
 const counters = { turns: 3, tokens: 100, costNusd: 1234, activeExecutions: 1, activeStreams: 1, burst60s: 2 };
 const usage: AgentUsageSummary = {
@@ -891,6 +892,46 @@ describe("SSE active cancellation", () => {
 });
 
 describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoints", () => {
+  it.each(["prepared", "running", "failed", "cancelled", "completed"] as const)("parses the exact 15-field durable %s turn in session detail", async state => {
+    const dto = { ...turn, state, lastEventId: `${TURN}:40`, replayStartSeq: 3, references,
+      completedAt: state === "completed" || state === "failed" || state === "cancelled" ? AT : null };
+    const fetcher = fetchMock().mockResolvedValue(json({ ...session, messages: [], turns: [{ ...dto, _runtime: { secret: "never retain" }, reservationId: "private" }], turnsNextCursor: "next-page" }));
+    const result = await new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getSession(session.sessionId);
+    expect(result.turns).toEqual([dto]); expect(Object.keys(result.turns![0])).toHaveLength(15); expect(result.turnsNextCursor).toBe("next-page");
+    expect(result.turns![0].references[1]).toMatchObject({ reportVersion: "v2", sectionId: "section-1" });
+    expect(JSON.stringify(result.turns)).not.toContain("never retain");
+  });
+  it("defaults missing legacy turns to an empty page", async () => {
+    const fetcher = fetchMock().mockResolvedValue(json({ ...session, messages: [] }));
+    await expect(new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getSession(session.sessionId)).resolves.toMatchObject({ turns: [], turnsNextCursor: null });
+  });
+  it.each([
+    { sessionId: "another-session" }, { state: "invented" }, { eventsUrl: "https://other.test/events" },
+    { eventsUrl: `/api/agent/turns/another-turn/events` }, { lastEventId: "other:12" }, { lastEventId: `${TURN}:NaN` },
+    { replayStartSeq: 0 }, { replayStartSeq: 1.2 }, { retryable: "true" }, { settlementState: "unknown" },
+    { references: [{}] }, { retryInput: { message: "x", tool: "unknown", references: [] } },
+  ])("rejects malformed or cross-session recovery DTO %j", async patch => {
+    const fetcher = fetchMock().mockResolvedValue(json({ ...session, messages: [], turns: [{ ...turn, ...patch }] }));
+    await expect(new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getSession(session.sessionId)).rejects.toMatchObject({ code: "invalid_response" });
+  });
+  it.each(["failed", "cancelled"] as const)("keeps the revalidated %s retry body intact and drops unrelated metadata", async state => {
+    const retryInput = { message: " 原问题 ", tool: "decompose_report", arguments: { reportId: "report-a", includeContext: false }, references };
+    const fetcher = fetchMock().mockResolvedValue(json({ ...turn, state, settlementState: "settled", retryable: true, retryInput: { ...retryInput, _runtime: "secret" } }));
+    const dto = await new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getTurn(TURN);
+    expect(dto.retryable).toBe(true); expect(dto.retryInput).toEqual(retryInput); expect(Object.keys(dto)).toHaveLength(15);
+  });
+  it.each([{ settlementState: "pending" }, { referencesUnavailable: true }, { state: "running" }, { retryable: false }])("closes unsafe retry material for %j", async patch => {
+    const fetcher = fetchMock().mockResolvedValue(json({ ...turn, state: "failed", settlementState: "settled", retryable: true,
+      retryInput: { message: "private question", references }, ...patch }));
+    const dto = await new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher }).getTurn(TURN);
+    expect(dto.retryable).toBe(false); expect(dto.retryInput).toBeNull();
+  });
+  it.each(["get", "cancel", "create"] as const)("rejects a mismatched %s turn receipt", async operation => {
+    const fetcher = fetchMock().mockResolvedValue(json({ ...turn, turnId: operation === "create" ? TURN : "another", sessionId: "another-session" }));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const result = operation === "get" ? api.getTurn(TURN) : operation === "cancel" ? api.cancelTurn(TURN) : api.createTurn(session.sessionId, { message: "x" }, { idempotencyKey: "new-key" });
+    await expect(result).rejects.toMatchObject({ code: "invalid_response" });
+  });
   it("lists sessions with studyId, standaloneOnly, limit, and offset exactly as supplied", async () => {
     const page = { sessions: [session], total: 12, limit: 5, offset: 0, hasMore: true };
     const fetcher = fetchMock().mockResolvedValue(json(page)), api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });

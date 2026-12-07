@@ -60,6 +60,12 @@ function memory(memoryId: string, memoryType: AgentMemoryItem["memoryType"] = "h
   return { memoryId, memoryType, sessionId: "s1", body: `私密记忆 ${memoryId}`, state: "proposed", status: "proposed", version: 7,
     consentVersion: null, sourceRefs: ["private-source"], createdAt: stamp, updatedAt: stamp, deletedAt: null };
 }
+function recoveryTurn(patch: Partial<AgentTurn> = {}): AgentTurn {
+  const turnId = patch.turnId || "t1";
+  return { turnId, sessionId: "s1", state: "running", errorCode: null, retryable: false, settlementState: "pending",
+    lastEventId: null, eventsUrl: `/api/agent/turns/${turnId}/events`, createdAt: stamp, completedAt: null,
+    userMessageId: `${turnId}:user`, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null, ...patch };
+}
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 
@@ -74,6 +80,23 @@ class SSEChannel {
   }
   frame(event: AgentSSEEventType, payload: unknown, seq = ++this.seq) {
     this.seq = Math.max(this.seq, seq);
+    // Model the durable test server separately from the browser's applied buffer.
+    const turn = turns[this.turnId], p = payload as Record<string, unknown>;
+    if (turn && seq > (serverBuffers[this.turnId]?.seq || 0)) {
+      const buffer = serverBuffers[this.turnId] ||= { seq: 0, body: "", messageId: `${this.turnId}:assistant`, citations: [] };
+      buffer.seq = seq;
+      if (event === "message.delta" && typeof p.text === "string") { buffer.body += p.text; buffer.messageId = String(p.messageId); }
+      if (event === "citation.attached") buffer.citations.push(p);
+      if (event === "error" && typeof p.code === "string") turn.errorCode = p.code;
+      if (event === "turn.completed") {
+        turn.state = p.status as AgentTurn["state"]; turn.settlementState = p.settlementState as AgentTurn["settlementState"]; turn.completedAt = stamp;
+        const detail = details[turn.sessionId];
+        if (detail && buffer.body && !detail.messages.some(message => message.turnId === this.turnId && message.role === "assistant")) detail.messages.push({
+          messageId: buffer.messageId, turnId: this.turnId, sessionId: turn.sessionId, role: "assistant", body: buffer.body,
+          citations: buffer.citations, sourceRefs: [], createdAt: stamp,
+        });
+      }
+    }
     return `id: ${this.turnId}:${seq}\nevent: ${event}\ndata: ${JSON.stringify({ v: 1, turnId: this.turnId, seq, at: stamp, payload })}\n\n`;
   }
   emit(event: AgentSSEEventType, payload: unknown, seq?: number) { this.push(this.frame(event, payload, seq)); }
@@ -84,6 +107,7 @@ class SSEChannel {
 let api: WorkbenchApi, serverSession: Session | undefined, sessions: AgentSession[], details: Record<string, AgentSessionDetail>;
 let projects: Study[], jobs: Job[], cards: ResearchCard[], memories: AgentMemoryItem[], settings: Record<string, ProjectKnowledgeSettings>;
 let channels: SSEChannel[], turns: Record<string, AgentTurn>, nextTurn: number, nextSession: number;
+let serverBuffers: Record<string, { seq: number; body: string; messageId: string; citations: Record<string, unknown>[] }>;
 let fetcher: ReturnType<typeof vi.fn<typeof fetch>>;
 let intercept: ((path: string, init: RequestInit) => Response | Promise<Response> | undefined) | undefined;
 let sessionState: WorkbenchSessionState | null, reportSlot: WorkbenchAgentReportSlotProps | undefined;
@@ -112,7 +136,7 @@ beforeEach(async () => {
   details = Object.fromEntries(sessions.map(item => [item.sessionId, { ...item, messages: [] }]));
   projects = [project("p1"), project("p2")]; jobs = [report(), report("j2", "p1", 2)]; cards = []; memories = [];
   settings = { p1: { ...DEFAULT_PROJECT_SETTINGS }, p2: { ...DEFAULT_PROJECT_SETTINGS } };
-  channels = []; turns = {}; nextTurn = 0; nextSession = 0; intercept = undefined; sessionState = null; reportSlot = undefined;
+  channels = []; turns = {}; serverBuffers = {}; nextTurn = 0; nextSession = 0; intercept = undefined; sessionState = null; reportSlot = undefined;
   fetcher = vi.fn(async (input, init = {}) => {
     const path = String(input), url = new URL(path, "https://fixture.test"), method = init.method || "GET";
     const overridden = intercept?.(path, init); if (overridden !== undefined) return overridden;
@@ -141,11 +165,17 @@ beforeEach(async () => {
       return json(details[id]);
     }
     match = /^\/api\/agent\/sessions\/([^/]+)\/turns$/.exec(url.pathname);
-    if (match) { const turn: AgentTurn = { turnId: `t${++nextTurn}`, sessionId: match[1], state: "running", eventsUrl: `/api/agent/turns/t${nextTurn}/events` }; turns[turn.turnId] = turn; return json(turn); }
+    if (match) {
+      const turn = recoveryTurn({ turnId: `t${++nextTurn}`, sessionId: match[1], userMessageId: `t${nextTurn}:user`, references: body.references || [] });
+      turns[turn.turnId] = turn;
+      details[turn.sessionId].messages.push({ messageId: turn.userMessageId!, turnId: turn.turnId, sessionId: turn.sessionId, role: "user", body: body.message, references: turn.references, sourceRefs: [], createdAt: stamp });
+      (details[turn.sessionId].turns ||= []).push(turn);
+      return json(turn);
+    }
     match = /^\/api\/agent\/turns\/([^/]+)\/events$/.exec(url.pathname);
     if (match) { const channel = new SSEChannel(match[1]); channels.push(channel); return channel.response; }
     match = /^\/api\/agent\/turns\/([^/]+)(\/cancel)?$/.exec(url.pathname);
-    if (match) { if (match[2]) turns[match[1]] = { ...turns[match[1]], state: "cancelled", settlementState: "settled" }; return json(turns[match[1]]); }
+    if (match) { if (match[2]) Object.assign(turns[match[1]], { state: "cancelled", settlementState: "settled" }); return json(turns[match[1]]); }
     match = /^\/api\/agent\/sessions\/([^/]+)\/research-cards$/.exec(url.pathname);
     if (match) return json({ sessionId: match[1], cards: cards.filter(card => card.sessionId === match![1]) });
     match = /^\/api\/agent\/sessions\/([^/]+)\/research-drafts$/.exec(url.pathname);
@@ -970,7 +1000,7 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
   it("streams every structured event incrementally and commits one terminal assistant message", async () => {
     memories = [memory("m1", "conclusion")]; show(); const channel = await send();
     const init = calls("/api/agent/turns/t1/events")[0][1]!;
-    expect(init).toMatchObject({ method: "GET", credentials: "include", cache: "no-store", redirect: "error", headers: { Accept: "text/event-stream", "X-CSRF-Token": "fixture-csrf" } });
+    expect(init).toMatchObject({ method: "POST", credentials: "include", cache: "no-store", redirect: "error", headers: { Accept: "text/event-stream", "X-CSRF-Token": "fixture-csrf" } });
     expect(globalThis.EventSource).not.toHaveBeenCalled();
     await emit(channel, "turn.started", { sessionId: "s1", messageId: "a1", reservationId: "reservation1" });
     await emit(channel, "thinking.delta", { phase: "retrieving", status: "in_progress" });
@@ -1464,7 +1494,7 @@ describe("independent adversarial audit regressions", () => {
     show(); const channel = await send(); const snapshot = deferred<Response>();
     intercept = path => path === "/api/agent/sessions/s1" ? snapshot.promise : undefined;
     await emit(channel, "error", { code: "provider_unavailable", message: "refresh offered", retryable: true });
-    fireEvent.click(screen.getByRole("button", { name: "刷新查看状态" })); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     await emit(channel, "message.delta", { messageId: "a1", text: "TERMINAL_MESSAGE_MUST_SURVIVE" });
     await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
     await act(async () => snapshot.resolve(json(details.s1)));
@@ -1587,7 +1617,7 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
     // Even matching persisted content cannot identify which request owns the key.
     details.s1.messages.push({ messageId: "persisted-user", turnId: "reserved-turn", sessionId: "s1", role: "user", body: "仅提交一次的研究问题", sourceRefs: [], createdAt: stamp });
-    turns["reserved-turn"] = { turnId: "reserved-turn", sessionId: "s1", state: "completed" };
+    turns["reserved-turn"] = recoveryTurn({ turnId: "reserved-turn", sessionId: "s1", state: "completed" });
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
@@ -1606,13 +1636,12 @@ describe("R1 cross-stack billing and privacy regressions", () => {
     fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await screen.findByRole("heading", { name: "已提交，正在确认" }); await flush();
     expect(composer().disabled).toBe(true);
     details.s1.messages.push({ messageId: "recovered", turnId: "recovered", sessionId: "s1", role: "user", body: "uncertain draft", sourceRefs: [], createdAt: stamp });
-    turns.recovered = { turnId: "recovered", sessionId: "s1", state: "completed" };
+    turns.recovered = recoveryTurn({ turnId: "recovered", sessionId: "s1", state: "completed" });
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull(); expect(composer().disabled).toBe(true);
     intercept = path => path.endsWith("/turns") ? json(turns.recovered) : undefined;
-    fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await waitFor(() => expect(channels).toHaveLength(1));
-    expect(channels[0].turnId).toBe("recovered");
-    await emit(channels[0], "turn.completed", { status: "completed", settlementState: "settled" });
+    fireEvent.click(screen.getByRole("button", { name: "核实原请求" })); await flush();
+    expect(channels).toHaveLength(0); // The idempotent receipt is already terminal.
     expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().disabled).toBe(false); expect(turnPosts()).toHaveLength(2);
     expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
     expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
@@ -1749,7 +1778,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     await uncertainTurn();
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
     details.s1.messages.push({ messageId: "other-tab", turnId: "other-turn", sessionId: "s1", role: "user", body: "另一个标签页的消息", sourceRefs: [], createdAt: stamp });
-    turns["other-turn"] = { turnId: "other-turn", sessionId: "s1", state: status === "unavailable" ? "completed" : status };
+    turns["other-turn"] = recoveryTurn({ turnId: "other-turn", sessionId: "s1", state: status === "unavailable" ? "completed" : status === "reserved" ? "prepared" : status });
     if (status === "unavailable") intercept = path => path === "/api/agent/turns/other-turn" ? json({ detail: { code: "internal_error" } }, 503) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
@@ -1772,7 +1801,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     details.s1.messages = [];
     await uncertainTurn();
     details.s1.messages = Array.from({ length: 8 }, (_, index) => {
-      const turnId = `candidate-${index}`; turns[turnId] = { turnId, sessionId: "s1", state: "completed" };
+      const turnId = `candidate-${index}`; turns[turnId] = recoveryTurn({ turnId, sessionId: "s1", state: "completed" });
       return { messageId: `message-${index}`, turnId, sessionId: "s1", role: "user", body: index === 7 ? "保留我的未确认草稿" : "另一个消息", sourceRefs: [], createdAt: stamp };
     });
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
@@ -1786,7 +1815,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
   it("keeps the original request locked after a newly observed running turn finishes", async () => {
     await uncertainTurn();
     details.s1.messages.push({ messageId: "recovered", turnId: "running", sessionId: "s1", role: "user", body: "保留我的未确认草稿", sourceRefs: [], createdAt: stamp });
-    turns.running = { turnId: "running", sessionId: "s1", state: "running" };
+    turns.running = recoveryTurn({ turnId: "running", sessionId: "s1", state: "running" });
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     const channel = channels.at(-1)!; expect(channel.turnId).toBe("running");
     turns.running = { ...turns.running, state: "completed" }; await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
@@ -1893,7 +1922,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(original[1].tool).toBe("note_lookup");
     if (kind === "unrelated") {
       details.s1.messages.push(persisted("tab2", "另一个标签页的消息"));
-      turns.tab2 = { turnId: "tab2", sessionId: "s1", state: "completed" };
+      turns.tab2 = recoveryTurn({ turnId: "tab2", sessionId: "s1", state: "completed" });
     }
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
@@ -1914,7 +1943,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     const originalKey = original[2]?.idempotencyKey, uuidCalls = uuid.mock.calls.length;
     expect(originalKey).toBeTruthy(); expect(original[1].references).toEqual([sectionRef]);
     details.s1.messages.push(persisted("identical-tab2", original[1].message, original[1].references));
-    turns["identical-tab2"] = { turnId: "identical-tab2", sessionId: "s1", state: "completed" };
+    turns["identical-tab2"] = recoveryTurn({ turnId: "identical-tab2", sessionId: "s1", state: "completed" });
     const usageReads = calls("/api/agent/usage").length, detailReads = calls("/api/agent/sessions/s1").length,
       cardReads = calls("/api/agent/sessions/s1/research-cards").length;
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
@@ -1964,7 +1993,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(composer().disabled).toBe(true); expect(create).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
-    const turn: AgentTurn = { turnId: "t1", sessionId: "s1", state: "running", eventsUrl: "/api/agent/turns/t1/events" };
+    const turn: AgentTurn = recoveryTurn({ turnId: "t1", sessionId: "s1", state: "running", eventsUrl: "/api/agent/turns/t1/events" });
     turns.t1 = turn;
     intercept = path => path.endsWith("/turns") ? json(turn, 201) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
@@ -2016,7 +2045,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
   });
   it.each(["completed", "failed", "cancelled"] as const)("keeps an uncertain request locked after a terminal turn with matching content: %s", async state => {
     await uncertainRequest(); details.s1.messages.push(persisted("matched"));
-    turns.matched = { turnId: "matched", sessionId: "s1", state };
+    turns.matched = recoveryTurn({ turnId: "matched", sessionId: "s1", state });
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(composer().disabled).toBe(true);
     expect(within(screen.getByLabelText("对话记录")).getByText("原始请求")).toBeTruthy();
@@ -2025,7 +2054,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
   });
   it("does not treat a terminal message with different references as the original request", async () => {
     await uncertainRequest(true); details.s1.messages.push(persisted("wrong-reference"));
-    turns["wrong-reference"] = { turnId: "wrong-reference", sessionId: "s1", state: "completed" };
+    turns["wrong-reference"] = recoveryTurn({ turnId: "wrong-reference", sessionId: "s1", state: "completed" });
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull(); expect(composer().disabled).toBe(true);
   });
@@ -2034,7 +2063,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     const message = { ...persisted("with-tool"), tool };
     // Exercise detail receipts with omitted, different, and matching tool metadata.
     vi.spyOn(WorkbenchAgentApi.prototype, "getSession").mockResolvedValue({ ...details.s1, messages: [message] });
-    turns["with-tool"] = { turnId: "with-tool", sessionId: "s1", state: "completed" };
+    turns["with-tool"] = recoveryTurn({ turnId: "with-tool", sessionId: "s1", state: "completed" });
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await flush();
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
     expect(composer().disabled).toBe(true); expect(turnPosts()).toHaveLength(1);
@@ -2226,4 +2255,197 @@ it("restores focus to a visible reader control when memory closes after a deskto
   expect(reader.contains(document.activeElement)).toBe(true);
   expect(document.activeElement?.closest(".wb-agent-mobile-tabs, [inert], [hidden]")).toBeNull();
   expect(within(reader).getByRole("button", { name: "全屏阅读" })).toBe(document.activeElement);
+});
+
+describe("F2 durable per-request recovery and safe retries", () => {
+  function seed(patch: Partial<AgentTurn> = {}, referenced = false) {
+    const refs = referenced ? [{ ...sectionRef }] : [];
+    const turn = recoveryTurn({ turnId: "durable", lastEventId: "durable:99", references: refs, ...patch });
+    turns[turn.turnId] = turn;
+    details.s1 = { ...details.s1, turns: [turn], turnsNextCursor: null, messages: [{ messageId: turn.userMessageId!, turnId: turn.turnId,
+      sessionId: "s1", role: "user", body: "恢复原问题", sourceRefs: [], createdAt: stamp, references: refs }] };
+    return turn;
+  }
+  function savedAnswer(turnId: string, body = "服务端保存的完整回答") {
+    details.s1.messages.push({ messageId: `${turnId}:answer`, turnId, sessionId: "s1", role: "assistant", body, sourceRefs: [], createdAt: stamp });
+  }
+  const statusCard = (turnId = "durable") => document.querySelector(`[data-turn-id="${turnId}"]`) as HTMLElement;
+
+  it.each(["prepared", "running", "failed", "cancelled", "completed"] as const)("recovers %s after a full reload, with and without a chapter reference", async state => {
+    for (const referenced of [false, true]) {
+      seed({ state, settlementState: state === "prepared" || state === "running" ? "pending" : "settled",
+        errorCode: state === "failed" ? "stream_start_timeout" : null }, referenced);
+      if (state === "completed") savedAnswer("durable");
+      cards = [researchCard({ status: "confirmed", progressPhase: "ready", reportReady: true, jobId: "j1" })];
+      const view = show(); await flush(); await screen.findByText("恢复原问题");
+      expect(turnPosts()).toHaveLength(0);
+      if (state === "prepared" || state === "running") {
+        await waitFor(() => expect(channels.at(-1)?.turnId).toBe("durable"));
+        const request = calls("/api/agent/turns/durable/events").at(-1)![1]!;
+        expect(request.method).toBe("POST"); expect(new Headers(request.headers).has("Last-Event-ID")).toBe(false);
+        expect(within(statusCard()).getByText("请求进行中")).toBeTruthy(); expect(within(statusCard()).getByRole("button", { name: "停止" })).toBeTruthy();
+      } else if (state === "completed") {
+        expect(screen.getByText("服务端保存的完整回答")).toBeTruthy(); expect(statusCard()).toBeNull();
+      } else {
+        expect(within(statusCard()).getByText(state === "failed" ? "连接未能及时建立，请重新提交请求。" : "已取消，未记录更细原因")).toBeTruthy();
+        expect(within(statusCard()).getByText("已结算")).toBeTruthy();
+        expect(within(statusCard()).getByRole("button", { name: "重新编辑" })).toBeTruthy();
+      }
+      expect(!!document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBe(referenced);
+      expect(screen.getByText("报告就绪")).toBeTruthy();
+      if (state !== "prepared" && state !== "running") expect(calls("/api/agent/turns/durable/events")).toHaveLength(0);
+      view.unmount(); channels = []; fetcher.mockClear();
+    }
+  });
+
+  it("replays the journal from the beginning, then reconnects with only the browser's applied seq", async () => {
+    seed({ state: "running" }); show(); await waitFor(() => expect(channels).toHaveLength(1));
+    const first = channels[0];
+    await emit(first, "turn.started", { sessionId: "s1", messageId: "answer", reservationId: "reservation" }, 1);
+    await emit(first, "message.delta", { messageId: "answer", text: "完整前半段" }, 2);
+    await emit(first, "message.delta", { messageId: "answer", text: "重复不显示" }, 2);
+    expect(screen.getByText("完整前半段")).toBeTruthy(); expect(screen.queryByText(/重复不显示/)).toBeNull();
+    await act(async () => first.close()); await waitFor(() => expect(channels).toHaveLength(2));
+    const requests = calls("/api/agent/turns/durable/events");
+    expect(new Headers(requests[0][1]?.headers).get("Last-Event-ID")).toBeNull();
+    expect(new Headers(requests[1][1]?.headers).get("Last-Event-ID")).toBe("durable:2");
+    await emit(channels[1], "message.delta", { messageId: "answer", text: "与后半段" }, 3);
+    await emit(channels[1], "turn.completed", { status: "completed", settlementState: "settled" }, 4);
+    await screen.findByText("完整前半段与后半段"); expect(screen.getAllByText("完整前半段与后半段")).toHaveLength(1);
+    expect(calls("/api/agent/sessions/s1").length).toBeGreaterThanOrEqual(2); expect(turnPosts()).toHaveLength(0);
+  });
+
+  it.each(["window", "gap"] as const)("hides a truncated %s suffix and loads the authoritative answer at completion", async mode => {
+    seed({ replayStartSeq: mode === "window" ? 5 : 1 }); show(); await waitFor(() => expect(channels).toHaveLength(1));
+    if (mode === "window") expect(screen.getByText("执行状态已恢复，部分过程无法回放")).toBeTruthy();
+    await emit(channels[0], "message.delta", { messageId: "answer", text: "绝不能冒充正文的后缀" }, 5);
+    expect(screen.getByText("执行状态已恢复，部分过程无法回放")).toBeTruthy(); expect(screen.queryByText("绝不能冒充正文的后缀")).toBeNull();
+    savedAnswer("durable");
+    await emit(channels[0], "turn.completed", { status: "completed", settlementState: "settled" }, 6);
+    await screen.findByText("服务端保存的完整回答"); expect(screen.queryByText("绝不能冒充正文的后缀")).toBeNull(); expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("keeps unavailable replay visible and refreshes a terminal result from another tab", async () => {
+    const turn = seed();
+    intercept = path => path === turn.eventsUrl ? json({ detail: { code: "stream_resume_unavailable" } }, 409) : undefined;
+    show(); await screen.findByText("执行状态已恢复，部分过程无法回放");
+    Object.assign(turn, { state: "completed", settlementState: "settled" }); savedAnswer(turn.turnId);
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await screen.findByText("服务端保存的完整回答");
+    expect(turnPosts()).toHaveLength(0); expect(calls(turn.eventsUrl)).toHaveLength(1);
+  });
+
+  it("refreshes a known active turn after a connection failure without creating a request", async () => {
+    const turn = seed({ state: "prepared" }); let rejectConnection = true;
+    intercept = path => path === turn.eventsUrl && rejectConnection ? json({ detail: { code: "stream_conflict" } }, 409) : undefined;
+    show(); await screen.findByRole("heading", { name: "已提交，正在确认" });
+    fireEvent.change(composer(), { target: { value: "不得另建请求" } }); expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
+    rejectConnection = false; fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(channels).toHaveLength(1)); expect(channels[0].turnId).toBe(turn.turnId);
+    expect(calls(`/api/agent/turns/${turn.turnId}`)).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("fences callbacks from an old connection when refreshing the same turn", async () => {
+    seed(); const options: AgentStreamOptions[] = [], aborts: ReturnType<typeof vi.fn>[] = [];
+    const stream = vi.fn((turnId: string, next: Omit<AgentStreamOptions, "turnId"> = {}) => {
+      options.push({ ...next, turnId }); const abort = vi.fn(); aborts.push(abort);
+      return { abort, cancelTurn: vi.fn(), getLastEventId: () => null, done: new Promise(() => {}) };
+    });
+    show(undefined, { streamClient: { streamTurn: stream, clear: vi.fn() } as unknown as WorkbenchAgentStreamClient });
+    await waitFor(() => expect(stream).toHaveBeenCalledTimes(1));
+    act(() => options[0].onError!(new AgentApiError("unknown", "stream_disconnected", 0, { failureCategory: "status_unknown" })));
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await waitFor(() => expect(stream).toHaveBeenCalledTimes(2));
+    const event = (text: string): AgentSSEEvent => ({ id: "durable:1", v: 1, turnId: "durable", seq: 1, at: stamp, event: "message.delta", payload: { messageId: "answer", text } });
+    act(() => options[0].onEvent!(event("OLD_CONNECTION_PRIVATE")));
+    act(() => options[1].onEvent!(event("新连接回答")));
+    expect(screen.queryByText("OLD_CONNECTION_PRIVATE")).toBeNull(); expect(screen.getByText("新连接回答")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it.each(["failed", "cancelled"] as const)("retries a settled %s only on a click with the revalidated question, tool, arguments and references", async state => {
+    for (const referenced of [false, true]) {
+      const retryInput = { message: " 原问题保持原样 ", tool: "decompose_report" as const, arguments: { reportId: "j1", includeContext: false }, references: referenced ? [sectionRef] : [] };
+      seed({ state, settlementState: "settled", errorCode: "provider_unavailable", retryable: true, retryInput }, referenced);
+      const view = show(); await screen.findByRole("button", { name: "重试" }); expect(turnPosts()).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", { name: "重试" })); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+      expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual(retryInput);
+      expect(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
+      await waitFor(() => expect(channels).toHaveLength(1)); expect(channels[0].turnId).not.toBe("durable");
+      expect(calls("/api/agent/turns/durable/events")).toHaveLength(0);
+      view.unmount(); channels = []; fetcher.mockClear();
+    }
+  });
+
+  it("generates a new key for a same-page terminal retry and never reruns the old turn", async () => {
+    show(); const channel = await send("同页失败原问题"); const oldKey = new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key");
+    Object.assign(turns.t1, { retryable: true, retryInput: { message: "同页失败原问题", references: [] }, errorCode: "tool_failed" });
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "settled" });
+    await screen.findByRole("button", { name: "重试" }); expect(turnPosts()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "重试" })); await waitFor(() => expect(turnPosts()).toHaveLength(2));
+    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).not.toBe(oldKey);
+    expect(calls("/api/agent/turns/t1/events")).toHaveLength(1);
+  });
+
+  it.each(["failed", "cancelled"] as const)("offers only status refresh while %s settlement is pending", async state => {
+    const turn = seed({ state, settlementState: "pending", retryable: true, retryInput: { message: "恢复原问题", references: [] } });
+    show(); await screen.findByText("结算确认中");
+    expect(within(statusCard()).getAllByRole("button").map(button => button.textContent)).toEqual(["刷新状态"]);
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await flush(); expect(turnPosts()).toHaveLength(0);
+    Object.assign(turn, { settlementState: "settled" });
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await screen.findByRole("button", { name: "重试" });
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("never restores invalid reference labels and safely edits a draft without replacing the report version", async () => {
+    const stale = { ...sectionRef, label: "EXPIRED_PRIVATE_LABEL" };
+    seed({ state: "cancelled", settlementState: "settled", referencesUnavailable: true, retryable: true,
+      retryInput: { message: "恢复原问题", references: [stale] } });
+    details.s1.messages[0].references = [stale];
+    show(); await screen.findByText("部分引用已不可用，请重新选择资料。");
+    expect(document.body.textContent).not.toContain("EXPIRED_PRIVATE_LABEL"); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新编辑" })); expect(composer().value).toBe("恢复原问题");
+    expect(document.querySelector("[data-ref-id]")).toBeNull(); expect(turnPosts()).toHaveLength(0);
+    for (const storage of [localStorage, sessionStorage]) for (let i = 0; i < storage.length; i++) expect(storage.getItem(storage.key(i)!)).not.toMatch(/恢复原问题|EXPIRED_PRIVATE_LABEL|version-7/);
+  });
+
+  it.each(["completed", "failed", "cancelled"] as const)("TURN_START preserves an already %s idempotent receipt without connecting", async state => {
+    let model = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    model = agentWorkspaceReducer(model, { type: "SESSION_DETAIL", detail: details.s1 });
+    model = agentWorkspaceReducer(model, { type: "TURN_START", turn: recoveryTurn({ state, lastEventId: "t1:25" }) });
+    expect(model.activeTurn).toMatchObject({ terminalStatus: state, streamState: state, lastEventId: null, lastSeq: 0, streamingBody: "" });
+    expect(model.sessionDetail?.turns?.[0].state).toBe(state);
+  });
+
+  it.each(["completed", "failed", "cancelled"] as const)("never opens events when POST returns an already %s receipt", async state => {
+    const turn = seed({ state, settlementState: "settled" }); if (state === "completed") savedAnswer(turn.turnId);
+    intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? json(turn) : undefined;
+    show(); await ready(); fireEvent.change(composer(), { target: { value: "恢复原问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(turnPosts()).toHaveLength(1)); await flush(); expect(calls(turn.eventsUrl)).toHaveLength(0);
+    expect(document.querySelectorAll(`[data-message-id="${turn.userMessageId}"]`)).toHaveLength(1);
+    if (state === "completed") expect(screen.getByText("服务端保存的完整回答")).toBeTruthy();
+    else expect(statusCard().getAttribute("data-state")).toBe(state);
+  });
+
+  it("discards terminal streaming text that is absent from the authoritative history", async () => {
+    let model = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    model = agentWorkspaceReducer(model, { type: "SESSION_DETAIL", detail: details.s1 });
+    model = agentWorkspaceReducer(model, { type: "TURN_START", turn: recoveryTurn() });
+    model = agentWorkspaceReducer(model, { type: "SSE_EVENT", event: { id: "t1:1", v: 1, turnId: "t1", seq: 1, at: stamp, event: "message.delta", payload: { messageId: "gone", text: "REMOVED_PRIVATE_ANSWER" } } });
+    model = agentWorkspaceReducer(model, { type: "SSE_EVENT", event: { id: "t1:2", v: 1, turnId: "t1", seq: 2, at: stamp, event: "turn.completed", payload: { status: "completed", settlementState: "settled" } } });
+    model = agentWorkspaceReducer(model, { type: "SESSION_DETAIL", detail: { ...details.s1, messages: [], turns: [recoveryTurn({ state: "completed" })] } });
+    expect(JSON.stringify(model)).not.toContain("REMOVED_PRIVATE_ANSWER"); expect(model.sessionDetail?.messages).toEqual([]);
+  });
+
+  it.each([401, 403])("clears private memory on SSE %s, then restores DTOs only after same-owner reauthentication", async status => {
+    const turn = seed({ state: "running" }, true); let denied = true;
+    intercept = path => path === turn.eventsUrl && denied ? json({ detail: { code: status === 401 ? "unauthenticated" : "forbidden" } }, status) : undefined;
+    showResearch("/research?project=p1&session=s1");
+    await waitFor(() => expect(sessionState?.session).toBeUndefined()); await flush();
+    expect(document.querySelector(".wb-agent-workspace")).toBeNull(); expect(document.body.textContent).not.toContain("恢复原问题");
+    const count = calls(turn.eventsUrl).length; expect(count).toBe(1); await flush(); expect(calls(turn.eventsUrl)).toHaveLength(count);
+    denied = false; serverSession = login();
+    await act(async () => { await sessionState!.checkSession(); });
+    await screen.findByText("恢复原问题"); await waitFor(() => expect(channels).toHaveLength(1));
+    expect(sessionState?.session?.member.user_id).toBe("owner-a"); expect(turnPosts()).toHaveLength(0);
+    expect(new Headers(calls(turn.eventsUrl).at(-1)![1]?.headers).has("Last-Event-ID")).toBe(false);
+  });
 });
