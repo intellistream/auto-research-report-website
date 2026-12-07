@@ -17,12 +17,14 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
   const { composer, textareaRef } = props, listId = useId();
   const [mention, setMention] = useState<{ start: number; end: number; filter: string } | null>(null), [selected, setSelected] = useState(0);
   const readonly = props.memberRole === "viewer", disabled = props.disabled || readonly;
+  // A chip row sits above the textarea, so a changed selection can change the
+  // height the draft needs even when the text itself did not change.
   useLayoutEffect(() => {
     const element = textareaRef.current;
     if (!element) return;
     element.style.height = "auto";
     element.style.height = `${Math.min(200, Math.max(40, element.scrollHeight))}px`;
-  }, [composer.text, textareaRef]);
+  }, [composer.text, composer.selectedSkill, composer.references, textareaRef]);
   const options: MentionOption[] = [
     ...Object.entries(SKILL_LABELS).map(([skill, label]) => ({ id: skill, label: `@${label}`, description: skillDescriptions[skill], group: "操作" as const, skill: skill as AgentSkillName,
       reason: ["decompose_report", "compare_reports"].includes(skill) && !props.settings.use_reports ? "请先在可用资料中开启项目报告" : skill === "note_lookup" && !props.settings.use_notes ? "请先在可用资料中开启笔记" : undefined })),

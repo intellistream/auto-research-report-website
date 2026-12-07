@@ -167,9 +167,11 @@
 .wb-agent-dialog .wb-agent-switch::after { content: ""; position: absolute; width: 16px; height: 16px; border-radius: 50%; background: var(--ink-secondary); transform: translateX(-7px); }
 .wb-agent-dialog .wb-agent-switch[aria-checked="true"] { background: var(--brand-primary); }
 .wb-agent-dialog .wb-agent-switch[aria-checked="true"]::after { background: var(--bg-surface); transform: translateX(7px); }
-.wb-agent-workspace .wb-agent-reference-bar:has([data-kind="skill"]) { float: left; margin: 8px 5px 0 0; max-width: 100%; }
-.wb-agent-workspace .wb-agent-composer:has([data-kind="skill"]) textarea { width: auto; min-width: min(100%, 180px); }
-.wb-agent-workspace .wb-agent-composer-controls { clear: both; }
+/* Skill chips keep their own wrapping row. Floating them beside the textarea made
+   the control fall back to its intrinsic 20-column width, so a selected skill
+   squeezed long questions into a narrow column and left the rest of the composer
+   empty. */
+.wb-agent-workspace .wb-agent-composer textarea { width: 100%; min-width: 0; }
 .wb-agent-workspace .wb-project-reports { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .wb-agent-workspace .wb-project-report-controls { padding: 12px; border-bottom: 1px solid var(--border-default); display: grid; gap: 10px; }
 .wb-agent-workspace .wb-project-report-controls [role="group"] { display: flex; gap: 4px; background: var(--bg-subtle); border-radius: 7px; padding: 3px; }
