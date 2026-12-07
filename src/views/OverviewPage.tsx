@@ -16,7 +16,7 @@ import InferenceMap from "../pages/InferenceMap";
 import { selectChapterIntros, type FlowIndex } from "../pages/chapter-intros";
 import { createFlowDetailLoader, FlowDetailsContext, uniquePRs, useNearViewport, type decodeFlowSummary } from "../pages/flow-summary";
 import { localReports, type Catalog } from "../pages/report-preview-data";
-import { getAclGraphAnalysisStats } from "../pages/aclgraph-analysis";
+import aclStats from "virtual:aclgraph-summary";
 import { AsyncLoadBoundary } from "../shell/AsyncLoadBoundary";
 import OverviewFilters from "./OverviewFilters";
 import "./overview.css";
@@ -60,7 +60,6 @@ export default function OverviewPage({
   const source = query.get("source") ?? "";
   const from = query.get("from") ?? "";
   const to = query.get("to") ?? "";
-  const aclStats = getAclGraphAnalysisStats();
 
   const latestDay = days[0];
   const latest = catalog?.days?.[latestDay];
