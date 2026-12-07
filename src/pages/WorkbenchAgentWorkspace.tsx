@@ -21,7 +21,8 @@ import WorkbenchReportPanel from "./WorkbenchReportPanel";
 import WorkbenchReportOverview from "./WorkbenchReportOverview";
 import WorkbenchAgentSessionList from "./WorkbenchAgentSessionList";
 import WorkbenchAgentConversation from "./WorkbenchAgentConversation";
-import WorkbenchAgentComposer from "./WorkbenchAgentComposer";
+import WorkbenchAgentComposer, { type ReportReferenceOption } from "./WorkbenchAgentComposer";
+import { reportJobTitle } from "./workbench-report-presentation";
 import WorkbenchMemoryPanel from "./WorkbenchMemoryPanel";
 import { contentFailure, localizedRequestMessage, type ContentFailure } from "./WorkbenchContentState";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
@@ -1059,13 +1060,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     onSelect: id => { if (reportContextCurrent()) openReport(id); }, onRetry: () => { if (reportContextCurrent()) setRevision(value => value + 1); },
     onCopy: () => { if (reportContextCurrent()) void navigator.clipboard?.writeText(`${window.location.origin}${window.location.pathname}#${pathForReader({})}`).catch(() => undefined); }, agent: reportAgent,
   };
-  const reports: StructuredReferenceChip[] = state.reader.projectJobs.filter(job => job.status === "complete" && !props.deletedReports.has(job.reportId || job.id)).map(job => {
+  const reports: ReportReferenceOption[] = state.reader.projectJobs.filter(job => job.status === "complete" && !props.deletedReports.has(job.reportId || job.id)).map(job => {
     const reportId = job.reportId || job.id;
-    const suppliedVersion = (job as Job & { reportVersion?: string }).reportVersion;
     // Report versions are opaque backend revisions, independent of job numbers.
-    const reportVersion = typeof suppliedVersion === "string" && suppliedVersion.trim() ? suppliedVersion
-      : state.reader.knownSections.find(reference => reference.reportId === reportId && reference.reportVersion?.trim())?.reportVersion;
-    return { id: `report:${reportId}${reportVersion ? `:${reportVersion}` : ""}`, kind: "report", label: job.query || `报告 #${job.number}`, reportId, reportVersion, studyId: state.activeProjectId || undefined };
+    const reportVersion = job.reportVersion ?? state.reader.knownSections.find(
+      reference => reference.reportId === reportId && reference.reportVersion?.trim(),
+    )?.reportVersion;
+    return { number: job.number, title: reportJobTitle(job), reference: { id: `report:${reportId}${reportVersion ? `:${reportVersion}` : ""}`,
+      kind: "report", label: job.query || `报告 #${job.number}`, reportId, reportVersion, studyId: state.activeProjectId || undefined } };
   });
   const readerOpen = state.reader.open || defaultReaderOpen;
   const readerDrawer = readerOpen && viewportWidth < 1280;

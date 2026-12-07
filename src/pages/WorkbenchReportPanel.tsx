@@ -9,11 +9,11 @@ import { AgentApiError, isAgentAbortError, isAgentAuthLoss, type NotesClientLike
 import { parseStructuredReportJsonText, type StructuredReportDocument } from "./workbench-report-model";
 import { ancestorJsonPointers, buildReportTargetPayload, decodeReportSelectionAnchor, type CapturedReportSelection, type HighlightColor } from "./WorkbenchReportSelection";
 import { type ReportSectionActionTarget } from "./WorkbenchStructuredReport";
-import WorkbenchReportOutline from "./WorkbenchReportOutline";
+import WorkbenchReportOutline, { type ReportOutlineFilters } from "./WorkbenchReportOutline";
 import WorkbenchNotesPanel, { WORKBENCH_NOTES_SOURCE_APP, type WorkbenchNotesPanelProps } from "./WorkbenchNotesPanel";
 import { archivedReportNotice, deadlineReached, useReportDeadline } from "./workbench-retention";
 import "./workbench-reader.css";
-import { reportDisplayTitle } from "./workbench-report-presentation";
+import { reportJobTitle } from "./workbench-report-presentation";
 import WorkbenchContentState, { contentFailure, type ContentFailure } from "./WorkbenchContentState";
 
 const objectIds = new WeakMap<object, number>();
@@ -48,11 +48,11 @@ export default function WorkbenchReportPanel({ api, available, job, jobId, jobs 
   onBack?: () => void;
   onFullscreen?: () => void; readerFullscreen?: boolean;
 }) {
-  const displayTitle = reportDisplayTitle(job?.query || "报告");
+  const displayTitle = job ? reportJobTitle(job) : "报告";
   const options = [...jobs.filter(item => item.status === "complete"), ...(job && job.status === "complete" && !jobs.some(item => item.id === job.id) ? [job] : [])].sort((a,b) => b.number - a.number);
   return <aside className="wb-report-panel" aria-label="报告阅读">
     <header className="wb-report-panel-heading">{onBack && <button className="wb-icon-button" aria-label="返回项目报告" title="返回项目报告" onClick={onBack}><ArrowLeft size={18} aria-hidden="true" /></button>}<div><h2>{displayTitle}</h2><p className="wb-meta">{context}</p></div>{onFullscreen && <button className="wb-icon-button" aria-label={readerFullscreen ? "退出全屏" : "全屏阅读"} title={readerFullscreen ? "退出全屏" : "全屏阅读"} onClick={onFullscreen}>{readerFullscreen ? <Minimize2 size={17} aria-hidden="true" /> : <Maximize2 size={17} aria-hidden="true" />}</button>}<button className="wb-icon-button" aria-label="收起报告" title="收起报告" onClick={onClose}><PanelRightClose size={19} aria-hidden="true" /></button></header>
-    {onSelect && options.length > 0 && <div className="wb-report-selector"><label className="wb-sr-only" htmlFor="wb-report-select">{agent?.enabled ? "项目报告" : "当前对话的报告"}</label><select id="wb-report-select" value={options.some(item => item.id === jobId) ? jobId : ""} onChange={event => onSelect(event.target.value)}>{!options.some(item => item.id === jobId) && <option value="" disabled>选择一份报告</option>}{options.map(item => <option key={item.id} value={item.id}>报告 #{item.number} · {reportDisplayTitle(item.query)}</option>)}</select></div>}
+    {onSelect && options.length > 0 && <div className="wb-report-selector"><label className="wb-sr-only" htmlFor="wb-report-select">{agent?.enabled ? "项目报告" : "当前对话的报告"}</label><select id="wb-report-select" value={options.some(item => item.id === jobId) ? jobId : ""} onChange={event => onSelect(event.target.value)}>{!options.some(item => item.id === jobId) && <option value="" disabled>选择一份报告</option>}{options.map(item => <option key={item.id} value={item.id}>报告 #{item.number} · {reportJobTitle(item)}</option>)}</select></div>}
     <div className={`wb-report-panel-body${agent?.enabled && job && !error ? " wb-report-panel-body-agent" : ""}`}>
       {onSource && <button className="wb-source-conversation" onClick={onSource}>来源对话</button>}
       {agent?.enabled && job && !error ? <AgentReportReader key={JSON.stringify([job.id, job.reportId, job.studyId, deleted, agent.projectId, agent.memberRole, readerAuthKey(api, agent.notesApi)])}
@@ -102,6 +102,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
   const [structuredReport, setStructuredReport] = useState<StructuredReportDocument | null>(null);
   const panelRefs = useRef<Partial<Record<ReportPanelTab, HTMLDivElement>>>({});
   const scrollPositions = useRef<Partial<Record<ReportPanelTab, number>>>({});
+  const outlineFilters = useRef<ReportOutlineFilters | undefined>(undefined);
   const pendingJump = useRef<string | null>(agent.activeSectionId ?? null);
   const actionSection = useRef<string | null>(null);
   const [jumpVersion, setJumpVersion] = useState(0);
@@ -121,6 +122,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
   const [notesLoadedForReportId, setNotesLoadedForReportId] = useState<string | null>(null);
   const [notesLoading, setNotesLoading] = useState(false), [notesError, setNotesError] = useState("");
   const [pendingNoteDraft, setPendingNoteDraft] = useState<WorkbenchNotesPanelProps["pendingDraft"]>(null);
+  const [editingNote, setEditingNote] = useState(false);
   const [filterSectionId, setFilterSectionId] = useState<string | null>(null), [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [focusedSectionId, setFocusedSectionId] = useState<string | null>(agent.activeSectionId ?? null);
   const [quickNoteBusy, setQuickNoteBusy] = useState(false), [quickNoteError, setQuickNoteError] = useState("");
@@ -140,6 +142,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
     stopped.current = true;
     abortReports(); abortNotes();
     quickHighlightRetryRef.current = null;
+    outlineFilters.current = undefined;
     setStructuredReport(null); setStructuredError(""); setStructuredLoading(false);
     setNotes([]); setNotesLoadedForReportId(null); setNotesError(""); setNotesLoading(false);
     setPendingNoteDraft(null); setActiveNoteId(null); setFilterSectionId(null); setFocusedSectionId(null);
@@ -211,6 +214,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
   useLayoutEffect(() => {
     if (!effectiveArchived && !effectiveDeleted) return;
     quickHighlightRetryRef.current = null;
+    outlineFilters.current = undefined;
     abortReports(); abortNotes();
     setStructuredReport(null); setStructuredError(""); setStructuredLoading(false); setNotesLoading(false);
     setPendingNoteDraft(null); setActiveNoteId(null); setFilterSectionId(null); setFocusedSectionId(null);
@@ -303,7 +307,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
         if (blocked() || controller.signal.aborted || archivedNow()) return;
         const text = await raceAbort(blob.text(), controller.signal);
         if (blocked() || controller.signal.aborted || archivedNow()) return;
-        const parsed = parseStructuredReportJsonText(text, { reportId, fallbackTitle: job.query });
+        const parsed = parseStructuredReportJsonText(text, { reportId, fallbackTitle: job.query, fallbackQuery: job.query });
         if (!parsed.ok) throw new Error(parsed.error);
         setStructuredReport(parsed.report);
       } catch (cause) {
@@ -360,7 +364,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
   function reference(sectionPointer: string, title?: string): StructuredReferenceChip {
     const sectionTitle = title ?? structuredReport?.toc.find(item => item.sectionId === sectionPointer)?.title ?? sectionPointer;
     return { id: `section:${reportId}:${sectionPointer}`, kind: "section", label: sectionTitle, reportId,
-      reportVersion: structuredReport?.version, jsonPointer: sectionPointer, sectionId: sectionPointer, sectionTitle, studyId: job.studyId };
+      reportVersion: job.reportVersion ?? structuredReport?.version, jsonPointer: sectionPointer, sectionId: sectionPointer, sectionTitle, studyId: job.studyId };
   }
   function jump(sectionPointer: string, blockPointer?: string) {
     if (blocked() || archivedNow()) return;
@@ -391,6 +395,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
   async function createHighlight(selection: CapturedReportSelection, color: HighlightColor, openEditor: boolean) {
     if (blocked() || !notesApi || archivedNow() || agent.memberRole === "viewer" || quickBusy.current || notesLoading) return;
     if (openEditor) {
+      if (editingNote) { selectTab("notes"); return; }
       quickHighlightRetryRef.current = null;
       setPendingNoteDraft({ selection, color, seq: ++draftSeq.current }); setFilterSectionId(null); selectTab("notes"); return;
     }
@@ -453,7 +458,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
     {TABS.map(item => <div key={item.id} role="tabpanel" ref={element => { if (element) panelRefs.current[item.id] = element; else delete panelRefs.current[item.id]; }}
       onScroll={event => { scrollPositions.current[item.id] = event.currentTarget.scrollTop; }}
       id={`${id}-panel-${item.id}`} aria-labelledby={`${id}-tab-${item.id}`} hidden={currentTab !== item.id} tabIndex={0}>
-      {currentTab === item.id && (item.id === "original" ? <WorkbenchReport api={api} job={job} available={available} readReport={readReport} actions={actions}
+      {(currentTab === item.id || (item.id === "notes" && editingNote && !effectiveDeleted)) && (item.id === "original" ? <WorkbenchReport api={api} job={job} available={available} readReport={readReport} actions={actions}
         dualView={{ viewMode, onViewModeChange: mode => { if (mode === "structured") selectStructured(); else setViewMode(mode); }, canStructured: !!job.report?.json && available && !effectiveArchived && !effectiveDeleted,
           structuredReport: effectiveArchived || effectiveDeleted ? null : structuredReport, structuredLoading, structuredError, onRetryStructured: retryStructured,
           serverArchived: effectiveArchived, serverDeleted: effectiveDeleted, highlights: visibleNotes.map(note => ({ id: note.noteId, externalNoteId: note.externalNoteId,
@@ -471,15 +476,17 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
               promptDraft: `请解释这段选文：${selection.exact}`, quote: selection.exact });
           } : undefined }} />
         : item.id === "outline" ? structuredReport && !effectiveArchived && !effectiveDeleted ? <WorkbenchReportOutline report={structuredReport}
+          initialFilters={outlineFilters.current} onFiltersChange={filters => { outlineFilters.current = filters; }}
           activeSectionPointer={focusedSectionId} noteCountBySection={noteCountBySection} onJumpToSection={jump}
           onAskSection={onAskSection} onDeriveResearch={onDeriveResearch} onOpenSectionNotes={onOpenSectionNotes} /> : unavailable
-        : !effectiveDeleted && (notesLoading || (!!notesApi && notesLoadedForReportId !== reportId && !notesError)) ? <Notice>正在加载笔记…</Notice> : <WorkbenchNotesPanel notesApi={notesApi} reportId={reportId}
+        : !effectiveDeleted && !editingNote && (notesLoading || (!!notesApi && notesLoadedForReportId !== reportId && !notesError)) ? <Notice>正在加载笔记…</Notice> : <WorkbenchNotesPanel notesApi={notesApi} reportId={reportId}
           reportVersion={structuredReport?.version} reportTitle={job.query} projectId={agent.projectId} memberRole={agent.memberRole}
           reportArchived={effectiveArchived} reportDeleted={effectiveDeleted} structuredReport={structuredReport} notes={visibleNotes} onNotesSync={syncNotes}
           pendingDraft={pendingNoteDraft} onClearPendingDraft={() => setPendingNoteDraft(null)} filterSectionId={filterSectionId}
           onClearSectionFilter={() => setFilterSectionId(null)} activeNoteId={activeNoteId} onNotesChanged={agent.onNotesChanged} onAuthLost={fail}
-          onJumpToNote={note => { if (note.operation !== "upsert" || !note.target.sectionId) return;
-            setActiveNoteId(note.noteId); jump(note.target.sectionId, decodeReportSelectionAnchor(note.target.anchor)?.blockPointer); }} />)}
+          onEditorOpenChange={setEditingNote}
+          onJumpToNote={(note, noteOnlySection) => { if (note.operation !== "upsert" || !note.target.sectionId) return;
+            setActiveNoteId(note.noteId); jump(noteOnlySection ?? note.target.sectionId, decodeReportSelectionAnchor(note.target.anchor)?.blockPointer); }} />)}
     </div>)}
   </>;
 }

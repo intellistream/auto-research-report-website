@@ -416,6 +416,82 @@ describe("shared notes CRUD, privacy and role restrictions", () => {
   });
 });
 
+describe("reader and notes integration", () => {
+  it.each(["create", "edit"] as const)("keeps the %s note draft across reader tabs and ignores Escape while hidden", async mode => {
+    const notesApi = notesClient(mode === "edit" ? [note()] : []);
+    const view = render(display({ enabled: true, defaultStructured: true, notesApi }));
+    await settle();
+    if (mode === "create") {
+      selectInReader(view.container);
+      await click("记笔记");
+    } else {
+      await click(/笔记/, "tab");
+      await click("编辑");
+    }
+    const formName = mode === "create" ? "新建私有笔记" : "编辑私有笔记";
+    const editor = () => within(screen.getByRole("form", { name: formName }));
+    const draft = "继续核对实验限制后再保存";
+    fireEvent.change(editor().getByLabelText("自写笔记正文"), { target: { value: draft } });
+    fireEvent.change(editor().getByLabelText("标签"), { target: { value: "草稿, 证据" } });
+    fireEvent.click(editor().getByRole("button", { name: "紫色" }));
+    await click("正文", "tab");
+    expect(screen.queryByRole("form", { name: formName })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await click("要点", "tab");
+    await click(/笔记/, "tab");
+    expect((editor().getByLabelText("自写笔记正文") as HTMLTextAreaElement).value).toBe(draft);
+    expect((editor().getByLabelText("标签") as HTMLInputElement).value).toBe("草稿, 证据");
+    expect(editor().getByRole("button", { name: /紫色/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(editor().getByText(selection().exact, { selector: "blockquote" })).toBeTruthy();
+    expect(notesApi.upsertItem).not.toHaveBeenCalled();
+    await click("保存笔记");
+    expect(notesApi.upsertItem).toHaveBeenCalledTimes(1);
+    expect(notesApi.upsertItem.mock.calls[0][0]).toMatchObject({
+      noteMarkdown: draft, tags: ["草稿", "证据"], color: "purple", highlightText: selection().exact,
+      target: { sectionId: "/sections/0", anchor: selection().anchor },
+    });
+  });
+
+  it("creates a report-level note from a list even when the report contains no abstract", async () => {
+    const notesApi = notesClient();
+    const noAbstract = model({ sections: [], methodology: "测试方法" });
+    render(<WorkbenchNotesPanel notesApi={notesApi} reportId="r1" reportVersion="v1" reportArchived={false} reportDeleted={false}
+      notes={[]} structuredReport={noAbstract} onJumpToNote={vi.fn()} />);
+    await click("新建笔记");
+    expect(screen.getByText("笔记位置：整份报告")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("自写笔记正文"), { target: { value: "报告级记录" } });
+    await click("保存笔记");
+    expect(notesApi.upsertItem.mock.calls[0][0].target).toMatchObject({ reportId: "r1", sectionId: "/", anchor: "/" });
+    const card = within(screen.getByRole("article", { name: "私有笔记" }));
+    expect(card.getByText("整份报告")).toBeTruthy();
+    expect(card.queryByRole("button", { name: "跳转原文" })).toBeNull();
+  });
+
+  it("keeps a valid section note jump and lets readers explicitly repair an old missing-section note", async () => {
+    const noAbstract = model({ sections: [], methodology: "测试方法" });
+    const current = note({ externalNoteId: "valid", target: { reportId: "r1", sectionId: "/methodology", anchor: "/methodology" },
+      highlightText: "", noteMarkdown: "方法章节笔记" });
+    const broken = note({ externalNoteId: "broken", target: { reportId: "r1", sectionId: "/abstract", anchor: "/abstract" },
+      highlightText: "", noteMarkdown: "旧摘要笔记" });
+    const notesApi = notesClient([current, broken]);
+    const onJumpToNote = vi.fn();
+    render(<WorkbenchNotesPanel notesApi={notesApi} reportId="r1" reportArchived={false} reportDeleted={false}
+      notes={[current, broken]} structuredReport={noAbstract} onJumpToNote={onJumpToNote} />);
+    const oldNote = screen.getByText("旧摘要笔记").closest("article")!;
+    expect(within(oldNote).queryByRole("button", { name: "跳转原文" })).toBeNull();
+    expect(within(oldNote).getByText("原章节在当前报告中不可定位。")).toBeTruthy();
+    await click("跳转原文");
+    expect(onJumpToNote).toHaveBeenCalledWith(current, "/methodology");
+    await click("改为报告级笔记");
+    expect(screen.getByText("笔记位置：整份报告")).toBeTruthy();
+    expect((screen.getByLabelText("自写笔记正文") as HTMLTextAreaElement).value).toBe("旧摘要笔记");
+    await click("保存笔记");
+    expect(notesApi.upsertItem.mock.calls[0][0]).toMatchObject({
+      externalNoteId: "broken", version: 2, noteMarkdown: "旧摘要笔记", target: { sectionId: "/", anchor: "/" },
+    });
+  });
+});
+
 describe("expiry, deletion, auth loss and late-response redaction", () => {
   it("naturally expires at the exact deadline, hides extracts and retains editable authored notes", async () => {
     vi.useFakeTimers(); vi.setSystemTime(NOW);
@@ -490,11 +566,11 @@ describe("section and selection callbacks", () => {
     const onSelectSection = vi.fn(), onAskAgentAboutSection = vi.fn(), onDeriveSubResearch = vi.fn(), notesApi = notesClient([note()]);
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
     const agent = { enabled: true, projectId: "project-1", notesApi, onSelectSection, onAskAgentAboutSection, onDeriveSubResearch };
-    const view = render(display(agent, job({ days: 42 }))); await settle(); await click("要点", "tab");
+    const view = render(display(agent, job({ days: 42, reportVersion: "catalog-revision-27" }))); await settle(); await click("要点", "tab");
     const toc = screen.getByRole("region", { name: "目录（TOC）" });
     const section = within(toc).getByRole("heading", { name: "证据章节" }).closest("li")!;
     fireEvent.click(within(section).getByRole("button", { name: "就这节提问" })); await settle();
-    const chip = { id: "section:r1:/sections/0", kind: "section", label: "证据章节", reportId: "r1", reportVersion: "v1",
+    const chip = { id: "section:r1:/sections/0", kind: "section", label: "证据章节", reportId: "r1", reportVersion: "catalog-revision-27",
       jsonPointer: "/sections/0", sectionId: "/sections/0", sectionTitle: "证据章节", studyId: "s1" };
     expect(onAskAgentAboutSection.mock.calls[0][0]).toMatchObject({ reference: chip, promptDraft: expect.any(String) });
     fireEvent.click(within(section).getByRole("button", { name: "基于此节再做深度研究" })); await settle();
@@ -505,7 +581,7 @@ describe("section and selection callbacks", () => {
     expect(screen.getByRole("button", { name: "阅读与笔记" }).getAttribute("aria-pressed")).toBe("true");
     selectInReader(view.container); await click("就这段提问"); expect(onAskAgentAboutSection.mock.calls.at(-1)?.[0]).toMatchObject({ reference: chip, quote: selection().exact });
     expect(fetcher).not.toHaveBeenCalled(); expect(notesApi.upsertItem).not.toHaveBeenCalled();
-    view.rerender(display({ ...agent, activeSectionId: "/abstract" })); await settle();
+    view.rerender(display({ ...agent, activeSectionId: "/abstract" }, job({ reportVersion: "catalog-revision-27" }))); await settle();
     expect(view.container.querySelector('[data-section-pointer="/abstract"]')?.getAttribute("data-active")).toBe("true");
   });
   it.each([7, 30, 90, 180, 365])("preserves valid research days %s and bounds long Unicode query drafts", async days => {

@@ -23,6 +23,7 @@ export type Job = ResearchJob & Partial<ResearchQuality> & {
   reviewOutcome?: string; synthesisOutcome?: string;
   reportId?: string; userReadableUntil?: string; reportArchived?: boolean; deleteState?: DeleteState; quality?: CatalogQuality; coverage?: CatalogCoverage;
   report?: { html: string; pdf?: string; json?: string };
+  reportVersion?: string;
 };
 export type Page<T> = { items: T[]; offset: number; total: number; limit: number };
 export type Usage = {
@@ -178,6 +179,10 @@ export function parseJob(value: unknown, studyId: string): Job {
   if (job.reportId && job.reportId !== id) throw new WorkbenchError(unavailable, "invalid_response");
   if (job.userReadableUntil && job.completedAt && Date.parse(job.userReadableUntil) !== Date.parse(job.completedAt) + 30 * 86400000) throw new WorkbenchError("报告期限信息不一致，请刷新核对。", "invalid_report_deadline");
   if (job.reportArchived || (job.userReadableUntil && Date.now() >= Date.parse(job.userReadableUntil))) job.reportExpired = true;
+  const reportVersion = str(data.reportVersion);
+  if (reportVersion.trim() && Array.from(reportVersion).length <= 200 && !/[\u0000-\u001f\u007f-\u009f]/u.test(reportVersion)) {
+    job.reportVersion = reportVersion;
+  }
   if (stages.includes(data.stage)) job.stage = data.stage;
   if (Array.isArray(data.stageHistory)) job.stageHistory = data.stageHistory.filter((v: unknown) => stages.includes(String(v))).slice(-32);
   if (typeof data.error === "string") job.error = data.error;

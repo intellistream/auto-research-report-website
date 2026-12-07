@@ -4,7 +4,8 @@ import {
   type NotesClientLike, type PrivateNoteItem, type PrivateNoteUpsertEvent, type PrivateNoteWriteReceipt,
   type ReportNoteTarget,
 } from "./workbench-agent-contracts";
-import type { StructuredReportDocument } from "./workbench-report-model";
+import type { ReportSection, StructuredReportDocument } from "./workbench-report-model";
+import { reportLabel } from "./workbench-report-presentation";
 import { decodeReportSelectionAnchor, normalizeReportTargetForWrite, noteMatchesSectionScope, resolveHighlightInBlock, type CapturedReportSelection } from "./WorkbenchReportSelection";
 import WorkbenchNoteEditor, { type NoteEditorDraft } from "./WorkbenchNoteEditor";
 import { Notice, dateText } from "./workbench-ui";
@@ -18,13 +19,35 @@ function hasReportTarget(note: PrivateNoteItem): note is UpsertNote & { target: 
     && typeof note.target.sectionId === "string" && typeof note.target.anchor === "string";
 }
 
+function noteLocationTitle(report: StructuredReportDocument | null | undefined, pointer: string): string | undefined {
+  if (pointer === "/") return "整份报告";
+  if (!report) return undefined;
+  const indexed = report.toc.find(entry => entry.sectionId === pointer)?.title ?? report.blocksByPointer[pointer]?.sectionTitle;
+  if (indexed) return reportLabel(indexed);
+  function nestedTitle(sections: readonly ReportSection[]): string | undefined {
+    for (const section of sections) {
+      if (section.pointer === pointer) return section.title;
+      const nested = nestedTitle(section.subsections);
+      if (nested) return nested;
+    }
+  }
+  return nestedTitle(report.sections);
+}
+
 export function evaluateNoteStatus(note: PrivateNoteItem, report: StructuredReportDocument | null | undefined,
   reportArchived: boolean): { status: "matched" | "note_only" | "archived_redacted" | "orphaned"; reason?: string; blockPointer?: string } {
   if (reportArchived) return { status: "archived_redacted" };
-  if (note.operation !== "upsert" || !note.highlightText.trim()) return { status: "note_only" };
-  if (!report) return { status: "matched", reason: "pending_structural_check" };
+  if (note.operation !== "upsert") return { status: "note_only" };
+  const hasHighlight = !!note.highlightText.trim();
+  if (!report) return hasHighlight ? { status: "matched", reason: "pending_structural_check" } : { status: "note_only" };
   if (!hasReportTarget(note)) return { status: "orphaned", reason: "unsupported_target" };
   if (note.target.reportId !== report.reportId) return { status: "orphaned", reason: "report_mismatch" };
+  if (!hasHighlight) {
+    if (note.target.sectionId === "/") return { status: "note_only" };
+    const { sectionId } = normalizeReportTargetForWrite(note.target, report);
+    return sectionId !== "/" && noteLocationTitle(report, sectionId) ? { status: "note_only", blockPointer: sectionId }
+      : { status: "orphaned", reason: "section_missing" };
+  }
   const decoded = decodeReportSelectionAnchor(note.target.anchor);
   const blockPointer = decoded?.blockPointer ?? note.target.sectionId;
   const resolution = resolveHighlightInBlock({
@@ -52,7 +75,8 @@ export interface WorkbenchNotesPanelProps {
   filterSectionId?: string | null;
   onClearSectionFilter?: () => void;
   activeNoteId?: string | null;
-  onJumpToNote?: (note: PrivateNoteItem) => void;
+  onJumpToNote?: (note: PrivateNoteItem, noteOnlySection?: string) => void;
+  onEditorOpenChange?: (open: boolean) => void;
   onNotesChanged?: (event: NotesChangedEvent) => void;
   onAuthLost?: (error: AgentApiError) => void;
 }
@@ -93,7 +117,7 @@ export default function WorkbenchNotesPanel(props: WorkbenchNotesPanelProps) {
 
 function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
   const { notesApi, reportId, reportVersion, reportTitle, projectId, memberRole, reportArchived, reportDeleted,
-    structuredReport, notes, pendingDraft, filterSectionId, activeNoteId, onJumpToNote } = props;
+    structuredReport, notes, pendingDraft, filterSectionId, activeNoteId, onJumpToNote, onEditorOpenChange } = props;
   const [items, setItems] = useState<UpsertNote[]>(() => reportNotes(notes ?? [], reportId, reportArchived));
   const itemsRef = useRef(items);
   const [editor, setEditor] = useState<EditorSession | null>(null);
@@ -120,6 +144,8 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
   archived.current = reportArchived || archivedByApi;
   const effectiveArchived = reportArchived || archivedByApi;
   const canWrite = memberRole !== "viewer" && !reportDeleted && !sourceDeleted && !authStopped;
+
+  useLayoutEffect(() => { onEditorOpenChange?.(editor !== null && canWrite); }, [editor, canWrite, onEditorOpenChange]);
 
   function current(controller: AbortController): boolean {
     return scope.current === controller && !controller.signal.aborted && !authBlocked.current && !deleted.current;
@@ -289,21 +315,26 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
 
   function beginCreate() {
     if (!canWrite || !notesApi || busyRef.current || authBlocked.current) return;
-    const sectionId = filterSectionId ?? "/abstract";
+    const scopedSection = filterSectionId && noteLocationTitle(structuredReport, filterSectionId)
+      ? normalizeReportTargetForWrite({ reportId, sectionId: filterSectionId, anchor: filterSectionId }, structuredReport).sectionId : "/";
+    const targetLabel = noteLocationTitle(structuredReport, scopedSection) ?? "整份报告";
+    if (filterSectionId && scopedSection === "/") latest.current.onClearSectionFilter?.();
     setEditor({ key: identity("editor"), externalNoteId: identity("note"), original: null,
-      target: { reportId, sectionId, anchor: sectionId || reportId, reportVersion, title: reportTitle },
-      highlightText: "", noteMarkdown: "", color: "none", tags: [], targetLabel: sectionId || reportTitle || reportId });
+      target: { reportId, sectionId: scopedSection, anchor: scopedSection, reportVersion, title: reportTitle },
+      highlightText: "", noteMarkdown: "", color: "none", tags: [], targetLabel });
     upsertRetry.current = null;
     setError(null);
     setConflict(null);
     setDeleteConfirm(null);
   }
-  function beginEdit(note: UpsertNote) {
+  function beginEdit(note: UpsertNote, moveToReport = false) {
     if (!canWrite || !notesApi || busyRef.current || !hasReportTarget(note)) return;
+    const target = moveToReport ? { ...note.target, sectionId: "/", anchor: "/" }
+      : effectiveArchived ? { ...note.target, anchor: note.target.sectionId } : note.target;
     setEditor({ key: identity("editor"), externalNoteId: note.externalNoteId, original: note,
-      target: effectiveArchived ? { ...note.target, anchor: note.target.sectionId } : note.target,
+      target,
       highlightText: effectiveArchived ? "" : note.highlightText, noteMarkdown: note.noteMarkdown,
-      color: note.color, tags: [...note.tags], targetLabel: note.target.sectionId });
+      color: note.color, tags: [...note.tags], targetLabel: noteLocationTitle(structuredReport, target.sectionId) ?? target.sectionId });
     upsertRetry.current = null;
     setError(null);
     setConflict(null);
@@ -403,13 +434,14 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
     {!notesApi && <Notice>笔记服务尚未连接，当前仅可查看已有笔记。</Notice>}
     {filterSectionId && <p>当前章节：<code>{filterSectionId}</code> {props.onClearSectionFilter && <button type="button" onClick={props.onClearSectionFilter}>清除章节筛选</button>}</p>}
     <div className="wb-note-actions">
-      {canWrite && <button type="button" disabled={!notesApi || busy || loading} onClick={beginCreate}>新建笔记</button>}
+      {canWrite && <button type="button" disabled={!notesApi || busy || loading || !!editor} onClick={beginCreate}>新建笔记</button>}
       {notesApi && !conflict && <button type="button" disabled={busy || loading} onClick={() => { void refreshLatest(); }}>刷新最新笔记</button>}
     </div>
     {loading && <Notice>正在加载笔记…</Notice>}
     {error && <Notice error>{error}</Notice>}
     {conflict && <Notice error><p>{conflict}</p><button type="button" disabled={busy || loading}
       onClick={() => { void refreshLatest(); }}>刷新最新笔记</button></Notice>}
+    {editor && canWrite && <p className="wb-muted">保存或取消当前笔记后可新建其他笔记。</p>}
     {editor && canWrite && <WorkbenchNoteEditor key={editor.key} mode={editor.original ? "edit" : "create"}
       initialHighlightText={effectiveArchived ? "" : editor.highlightText} initialNoteMarkdown={editor.noteMarkdown}
       initialColor={editor.color} initialTags={editor.tags} targetLabel={editor.targetLabel} archived={effectiveArchived}
@@ -419,19 +451,25 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
     {visible.map(note => {
       const status = evaluateNoteStatus(note, structuredReport, effectiveArchived);
       const orphaned = status.status === "orphaned";
+      const missingSection = status.reason === "section_missing";
+      const canJump = status.status === "matched" || (status.status === "note_only" && status.blockPointer !== undefined);
       return <article key={note.externalNoteId} className={`wb-note-card${orphaned ? " wb-note-orphaned" : ""}${activeNoteId === note.noteId || activeNoteId === note.externalNoteId ? " wb-hl-active" : ""}`}
         aria-label="私有笔记" data-note-id={note.noteId}>
         {!effectiveArchived && <>
           {orphaned && <p className="wb-note-status" title={status.reason}>定位失效 (orphaned)</p>}
-          {orphaned && <p>原文位置已变化或版本不匹配，保留笔记内容但不猜测高亮位置。</p>}
+          {orphaned && <p>{missingSection ? "原章节在当前报告中不可定位。"
+            : "原文位置已变化或版本不匹配，保留笔记内容但不猜测高亮位置。"}</p>}
           {note.highlightText && <blockquote>{note.highlightText}</blockquote>}
         </>}
         {note.noteMarkdown && <p>{note.noteMarkdown}</p>}
+        {hasReportTarget(note) && note.target.sectionId === "/" && !note.highlightText.trim() && <small>整份报告</small>}
         {note.tags.length > 0 && <ul className="wb-note-tags" aria-label="标签">{note.tags.map((tag, index) => <li key={`${index}:${tag}`}>{tag}</li>)}</ul>}
         <small>创建：{dateText(note.createdAt)} · 更新：{dateText(note.updatedAt)}</small>
         <div className="wb-note-actions">
-          {!effectiveArchived && !orphaned && onJumpToNote && <button type="button" onClick={() => onJumpToNote(note)}>跳转原文</button>}
-          {canWrite && <button type="button" disabled={!notesApi || busy || loading} onClick={() => beginEdit(note)}>编辑</button>}
+          {canJump && onJumpToNote && <button type="button"
+            onClick={() => onJumpToNote(note, status.status === "note_only" ? status.blockPointer : undefined)}>跳转原文</button>}
+          {canWrite && <button type="button" disabled={!notesApi || busy || loading || !!editor}
+            onClick={() => beginEdit(note, missingSection)}>{missingSection ? "改为报告级笔记" : "编辑"}</button>}
           <button type="button" disabled={!notesApi || busy || loading} onClick={() => setDeleteConfirm(note.externalNoteId)}>删除</button>
         </div>
         {deleteConfirm === note.externalNoteId && <div role="group" aria-label="确认删除笔记">
