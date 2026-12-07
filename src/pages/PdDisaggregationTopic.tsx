@@ -1,12 +1,11 @@
+import { resolveTopicAnalysisSearch } from "./topic-analysis-model";
 import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import AclGraphAnalysis from "./AclGraphAnalysis";
-import { resolveAclGraphSearch } from "./AclGraphTopic";
 import PdDisaggregationGuide from "./PdDisaggregationGuide";
 import TopicDetailLayout from "./TopicDetailLayout";
-import TopicDirectoryCard from "./TopicDirectoryCard";
 import type { Topic } from "./TopicPages";
-import { getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";
+import { type AclGraphProblem } from "./topic-analysis-model";
 import { pdProblems } from "./pd-disaggregation-data";
 
 const path = "/topics/pd-disaggregation";
@@ -15,7 +14,6 @@ const sections = [
   { id: "analysis", label: "专题剖析", search: "view=analysis" },
 ] as const;
 
-export const pdStats = getAclGraphAnalysisStats(pdProblems);
 
 const relatedProblems: Partial<Record<string, readonly string[]>> = {
   routing: ["capacity", "cache-reuse", "network-tail"],
@@ -43,21 +41,9 @@ function ProgressLinks({ id, papers, prs }: AclGraphProblem) {
   </ul>;
 }
 
-export function PdDisaggregationTopicCard({ topic }: { topic: Topic }) {
-  return <TopicDirectoryCard
-    title={topic.title}
-    description={topic.description}
-    path={path}
-    summary={`${pdStats.problems} 个技术问题 · ${pdStats.prs} 条工程 PR`}
-    detail={`${pdStats.papers} 篇论文 · 含 SGLang 工程实现`}
-    repositories={{ vllm: pdStats.upstreamPrs, "vllm-ascend": pdStats.ascendPrs }}
-    sections={sections}
-  />;
-}
-
 export default function PdDisaggregationTopic({ topic }: { topic: Topic }) {
   const [query, setQuery] = useSearchParams();
-  const { section, problemId, cardId, normalizedParams, needsNormalize } = resolveAclGraphSearch(query, pdProblems);
+  const { section, problemId, cardId, normalizedParams, needsNormalize } = resolveTopicAnalysisSearch(query, pdProblems);
   const hasTarget = Boolean(problemId || cardId);
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderLazyMarkup } from "./render-topic-test";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import index from "../../public/word-reports/topics.json";
@@ -7,8 +7,8 @@ import { filterAclGraphProblems } from "./AclGraphAnalysis";
 import { validateAclGraphProblems } from "./aclgraph-analysis";
 import { kvFp8Benchmark, kvQuantizationProblems } from "./kv-quantization-data";
 
-function renderTopic(path: string) {
-  return renderToStaticMarkup(<MemoryRouter initialEntries={[path]}>
+async function renderTopic(path: string) {
+  return renderLazyMarkup(<MemoryRouter initialEntries={[path]}>
     <Routes>
       <Route path="/topics/:topicId" element={<TopicPages index={index as unknown as TopicIndex} />} />
     </Routes>
@@ -30,23 +30,23 @@ describe("KV cache quantization topic", () => {
     }
   });
 
-  it("links the guide's latency comparison to the service question and its original benchmark", () => {
-    const guide = renderTopic("/topics/kv-quantization");
+  it("links the guide's latency comparison to the service question and its original benchmark", async () => {
+    const guide = await renderTopic("/topics/kv-quantization");
     expect(guide).toContain("7.81 GiB");
     expect(guide).toContain("8.10 ms");
     expect(guide).toContain('href="/topics/kv-quantization?view=analysis&amp;problem=serving-benefit"');
     expect(guide).toContain(`href="${kvFp8Benchmark.url}"`);
 
-    const analysis = renderTopic("/topics/kv-quantization?view=analysis&problem=serving-benefit");
+    const analysis = await renderTopic("/topics/kv-quantization?view=analysis&problem=serving-benefit");
     expect(analysis).toContain(`href="${kvFp8Benchmark.url}"`);
     expect(analysis).toContain('problem=serving-benefit&amp;card=paper-rethinking');
     expect(analysis).toContain('problem=serving-benefit&amp;card=pr-vllm-33695');
   });
 
-  it("states the task, inputs, output and constraints in each paper's first section", () => {
+  it("states the task, inputs, output and constraints in each paper's first section", async () => {
     for (const topicProblem of kvQuantizationProblems) {
       for (const paper of topicProblem.papers) {
-        const html = renderTopic(`/topics/kv-quantization?view=analysis&problem=${topicProblem.id}&card=${paper.id}`);
+        const html = await renderTopic(`/topics/kv-quantization?view=analysis&problem=${topicProblem.id}&card=${paper.id}`);
         expect("question" in paper.problem).toBe(true);
         const definition = html.match(/<section[^>]*aria-labelledby="acl-v2-problem"[^>]*>([\s\S]*?)<\/section>/)?.[1];
         expect(definition).toContain("1. 问题定义");
@@ -56,8 +56,8 @@ describe("KV cache quantization topic", () => {
     }
   });
 
-  it("opens a source card from a direct link in the normal topic route", () => {
-    const html = renderTopic("/topics/kv-quantization?view=analysis&problem=paged-layout&card=pr-ascend-11228");
+  it("opens a source card from a direct link in the normal topic route", async () => {
+    const html = await renderTopic("/topics/kv-quantization?view=analysis&problem=paged-layout&card=pr-ascend-11228");
     expect(html).toContain("<h1>KV Cache 量化</h1>");
     expect(html).toContain('id="problem-paged-layout"');
     expect(html).toContain('role="dialog"');

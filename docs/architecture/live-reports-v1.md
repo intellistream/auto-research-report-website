@@ -343,3 +343,10 @@ invalid existing ACTIVE or snapshot fails startup. Application hot reload never
 crashes the API on bad candidates. WP-2 owns web build/frontend changes; WP-3
 owns publication, history policies, mounts and GC; WP-4 owns edge cache and
 compression isolation. None of those deployment changes are performed by WP-1.
+
+## Topic directory projections
+
+The topic indexes can include `topics-directory.json` and `topic-data/<topic-id>.json`.
+Generate them from the same `topics.json` with `python scripts/topic_index.py` after
+direct index edits. Include the directory and per-topic files in the same snapshot
+inventory. Older snapshots use the complete topic index.

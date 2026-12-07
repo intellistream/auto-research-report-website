@@ -4,6 +4,7 @@ import Ajv from "ajv";
 import standaloneCode from "ajv/dist/standalone/index.js";
 import groupSchema from "./schemas/GroupResearch.schema.json";
 import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
+import { topicDirectoryMetrics } from "./scripts/topic-directory-metrics";
 
 const validatorId = "virtual:group-research-validator";
 // Compile on the build/dev server; browsers execute only the generated validator.
@@ -31,6 +32,15 @@ const aclGraphSummary = {
   },
 };
 
+const topicDirectoryMetricsId = "virtual:topic-directory-metrics";
+const directoryMetrics = {
+  name: "topic-directory-metrics",
+  resolveId(id: string) { if (id === topicDirectoryMetricsId) return "\0" + id; },
+  load(id: string) {
+    if (id === "\0" + topicDirectoryMetricsId) return `export default ${JSON.stringify(topicDirectoryMetrics)};`;
+  },
+};
+
 export default defineConfig(({ mode, command, isPreview }) => {
   const localReports = mode === "docx" && command === "serve" && !isPreview;
   const pipelinePreview = mode === "pipeline" && command === "serve" && !isPreview;
@@ -46,7 +56,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), groupValidator, aclGraphSummary],
+    plugins: [react(), groupValidator, aclGraphSummary, directoryMetrics],
     build: { rollupOptions: { input: { workbench: "index.html", workloads: "workloads/index.html" } } },
     server: { port: 5173, strictPort: true, proxy: researchProxy },
     preview: { port: 5173, strictPort: true, proxy: researchProxy },

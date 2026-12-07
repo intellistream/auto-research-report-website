@@ -1,3 +1,5 @@
+import { controlPlaneDirections as directions } from "./topic-navigation";
+export { directions };
 import { KvMeasurements, PoolMeasurements } from "./ControlPlaneMeasurements";
 import { PoolPressure, PoolFirstRequest, PoolScaleIn } from "./InstancePoolFigures";
 import { KvResidenceFigure, KvOverlapFigure } from "./ControlPlaneKvFigures";
@@ -12,12 +14,6 @@ import "./control-plane-overview.css";
 import { analysis } from "./control-plane-analysis";
 
 const reportBase = "https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/tree/ac1d5ed516112c019c1acb63481154aabb90409c/reports/";
-
-export const directions = [
-  ["scheduling", "分布式请求调度"],
-  ["kv", "分布式 KV 优化"],
-  ["instances", "分布式多实例优化"],
-] as const;
 
 function Analysis({ direction }: { direction: keyof typeof analysis }) {
   return <div className="cp-questions">{analysis[direction].map(question =>

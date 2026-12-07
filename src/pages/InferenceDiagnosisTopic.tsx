@@ -1,10 +1,10 @@
+import { inferenceDiagnosisTitle as title, inferenceDiagnosisDescription as description, topicAnalysisSections as sections } from "./topic-navigation";
+import { resolveTopicAnalysisSearch } from "./topic-analysis-model";
 import { Fragment, useEffect, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import TopicDetailLayout from "./TopicDetailLayout";
-import TopicDirectoryCard from "./TopicDirectoryCard";
 import AclGraphAnalysis from "./AclGraphAnalysis";
-import { resolveAclGraphSearch } from "./AclGraphTopic";
-import { getAclGraphAnalysisStats, safeAnalysisUrl } from "./aclgraph-analysis";
+import { safeAnalysisUrl } from "./topic-analysis-model";
 import { INFERENCE_DIAGNOSIS_PATH as path, INFERENCE_DIAGNOSIS_PROBLEMS as problems } from "./inference-diagnosis";
 import guide, { type ContentBlock } from "./inference-diagnosis-data/guide";
 import supplement from "./inference-diagnosis-data/supplement";
@@ -12,9 +12,6 @@ import InferenceDiagnosisExplorer from "./InferenceDiagnosisExplorer";
 import InferenceOptimizationDemo from "./InferenceOptimizationDemo";
 import "./inference-diagnosis.css";
 
-const title = "推理优化定位";
-const description = "面向不同负载与运行环境的 LLM 推理性能分析、瓶颈定位与优化决策。";
-const sections = [{ id: "guide", label: "导引", search: "" }, { id: "analysis", label: "专题剖析", search: "view=analysis" }];
 const relatedEvidence: Record<string, { id: string; label: string }[]> = {
   q0: [{ id: "paper-vidur", label: "Vidur：负载与配置" }],
   q2: [{ id: "paper-striatrace", label: "StriaTrace：工作量相关基线及持续退化边界" }],
@@ -83,14 +80,9 @@ function Guide() {
   </article>;
 }
 
-export function InferenceDiagnosisTopicCard() {
-  const stats = getAclGraphAnalysisStats(problems);
-  return <TopicDirectoryCard title={title} path={path} description={description} status="技术专题 · 性能分析与优化决策" summary={`${stats.problems} 个问题 · ${stats.prs} 条工程 PR`} detail={`${stats.papers} 篇论文 · 正文重点核读`} repositories={{ vllm: stats.upstreamPrs }} sections={sections} />;
-}
-
 export default function InferenceDiagnosisTopic() {
   const [query, setQuery] = useSearchParams();
-  const resolved = resolveAclGraphSearch(query, problems);
+  const resolved = resolveTopicAnalysisSearch(query, problems);
   const normalized = resolved.normalizedParams.toString();
   useEffect(() => {
     if (resolved.needsNormalize) setQuery(normalized, { replace: true });

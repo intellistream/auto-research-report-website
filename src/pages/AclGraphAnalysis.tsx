@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Search, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import {
-  ACLGRAPH_PROBLEMS,
   ASCEND_APPLICABILITY_BADGES,
   READ_DEPTH_BADGES,
   VLLM_STATUS_BADGES,
@@ -16,7 +15,7 @@ import {
   type AclGraphCard,
   type AclGraphModalEntry,
   type AclGraphProblem,
-} from "./aclgraph-analysis";
+} from "./topic-analysis-model";
 import AclGraphCardModal, { AclGraphBadge, isAclGraphVenueRedundant, type AclGraphModalNavScope } from "./AclGraphCardModal";
 import "./aclgraph-analysis.css";
 
@@ -99,7 +98,7 @@ export type AnalysisCopy = {
 };
 
 export default function AclGraphAnalysis({
-  problems = ACLGRAPH_PROBLEMS,
+  problems,
   heading = "以真实工程与学术痛点为纲，剥离伪 Gap，逐一拆解论文与社区 PR",
   eyebrow = "PROBLEM-DRIVEN RESEARCH GAP ANALYSIS",
   testId = "aclgraph-analysis",
@@ -110,7 +109,7 @@ export default function AclGraphAnalysis({
   renderRelatedEvidence,
   renderProgressLinks,
 }: {
-  problems?: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string;
+  problems: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string;
   problemLabels?: Partial<ProblemLabels>;
   globalScopeLabel?: string;
   renderProblemFooter?: (problem: AclGraphProblem) => ReactNode;

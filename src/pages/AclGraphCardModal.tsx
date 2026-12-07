@@ -10,7 +10,7 @@ import {
   safeAnalysisUrl,
   type AclGraphBadgeSpec,
   type AclGraphModalEntry,
-} from "./aclgraph-analysis";
+} from "./topic-analysis-model";
 import "./aclgraph-analysis.css";
 
 export type AclGraphModalNavScope = "problem" | "global";

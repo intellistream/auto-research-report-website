@@ -1,4 +1,4 @@
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderLazyMarkup } from "./render-topic-test";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import index from "../../public/word-reports/topics.json";
@@ -8,14 +8,14 @@ import { getAclGraphAnalysisStats, loadProblems } from "./aclgraph-analysis";
 
 const id = "slo-inference-execution";
 const path = "/topics/" + id;
-function render(url: string) {
-  return renderToStaticMarkup(<MemoryRouter initialEntries={[url]}><Routes>
+async function render(url: string) {
+  return renderLazyMarkup(<MemoryRouter initialEntries={[url]}><Routes>
     <Route path="/topics/:topicId?" element={<TopicPages index={index as unknown as TopicIndex} />} />
   </Routes></MemoryRouter>);
 }
 
 describe("SLO execution topic", () => {
-  it("registers the guide and analysis after the established topics", () => {
+  it("registers the guide and analysis after the established topics", async () => {
     expect(index.topics.map(row => row.id).slice(0, 5)).toEqual([
       "aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", id,
     ]);
@@ -23,13 +23,13 @@ describe("SLO execution topic", () => {
     expect(index.topics.find(row => row.id === id)?.counts).toMatchObject({
       total: stats.prs, byRepository: { vllm: stats.upstreamPrs, "vllm-ascend": stats.ascendPrs },
     });
-    expect(render("/topics")).toContain(path + "?view=analysis");
-    expect(render(path)).toContain("同一条请求的用户与设备时间线");
+    expect(await render("/topics")).toContain(path + "?view=analysis");
+    expect(await render(path)).toContain("同一条请求的用户与设备时间线");
   });
 
-  it("gives every problem an evidence comparison and every paper a guide entry", () => {
-    const guide = render(path);
-    const analysis = render(path + "?view=analysis");
+  it("gives every problem an evidence comparison and every paper a guide entry", async () => {
+    const guide = await render(path);
+    const analysis = await render(path + "?view=analysis");
     for (const topicProblem of material) {
       expect(guide).toContain("problem=" + topicProblem.id);
       for (const paper of topicProblem.papers) {
@@ -49,8 +49,8 @@ describe("SLO execution topic", () => {
 
   for (const problem of material) {
     for (const card of [...problem.papers, ...problem.prs]) {
-      it("opens the evidence for " + card.id, () => {
-        const html = render(path + "?view=analysis&problem=" + problem.id + "&card=" + card.id);
+      it("opens the evidence for " + card.id, async () => {
+        const html = await render(path + "?view=analysis&problem=" + problem.id + "&card=" + card.id);
         expect(html).toContain('role="dialog"');
         expect(html).toContain(card.evidenceRefs[0].sourceUrl);
         expect(html).toContain("3. 效果与边界");

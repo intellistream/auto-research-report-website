@@ -1,12 +1,12 @@
+import { renderLazyMarkup } from "./render-topic-test";
 import { describe, expect, it } from "vitest";
-import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import actualIndex from "../../public/word-reports/topics.json";
 import TopicPages, { type TopicIndex } from "./TopicPages";
 import { weeklyEditions, latestEdition, filterWeeklyLibrary, weeklyView, priorMergeEvents, sourceStatus, outstandingWatchlist } from "./specdec-weekly";
 const index=actualIndex as unknown as TopicIndex;
 const spec=index.topics.find(t=>t.id==="speculative-decoding")!;
-const render=(search: string)=>renderToStaticMarkup(<MemoryRouter initialEntries={["/topics/speculative-decoding?"+search]}><Routes><Route path="/topics/:topicId" element={<TopicPages index={index}/>}/></Routes></MemoryRouter>);
+const render=async (search: string)=>renderLazyMarkup(<MemoryRouter initialEntries={["/topics/speculative-decoding?"+search]}><Routes><Route path="/topics/:topicId" element={<TopicPages index={index}/>}/></Routes></MemoryRouter>);
 describe("SpecDec weekly community",()=>{
   it("freezes a complete, unique cohort with valid source references",()=>{
     expect(new Set(weeklyEditions.map(e=>e.id)).size).toBe(weeklyEditions.length);
@@ -44,27 +44,27 @@ describe("SpecDec weekly community",()=>{
     expect(first.sources).toHaveLength(18);
     expect(first.sources.filter(s=>s.repository==="vllm-ascend")).toHaveLength(4);
   });
-  it("defaults to the latest report and preserves archive, old deep links and independent library",()=>{
-    const report=render("view=report");
+  it("defaults to the latest report and preserves archive, old deep links and independent library",async ()=>{
+    const report=await render("view=report");
     expect(report).toContain(latestEdition.title);
     expect(report).toContain("综合观察与后续方向");
     expect(report).toContain("对照设计");
     expect(report).toContain("判定条件");
     expect(report).toContain("实验条件与补充对照");
-    const fourthReport=render("view=report&edition=2026-11-22");
+    const fourthReport=await render("view=report&edition=2026-11-22");
     expect(fourthReport).toContain("同一 PR 内的局部与整步降幅");
     expect(fourthReport).toContain("0.057 ms");
     expect(report).not.toContain('id="survey-analysis"');
-    const archive=render("view=report&tab=archive");
+    const archive=await render("view=report&tab=archive");
     expect(archive).toContain("初始动态研究报告");
-    for(const e of weeklyEditions){expect(archive).toContain(e.title);const html=render("view=report&edition="+e.id);expect(html).toContain(e.title);expect(html).toContain("选择期次");}
-    expect(render("view=report&edition=2026-11-01")).toContain("已关闭（未合并）");
-    expect(render("view=report&edition=2026-11-08")).toContain("跨期进展");
+    for(const e of weeklyEditions){expect(archive).toContain(e.title);const html=await render("view=report&edition="+e.id);expect(html).toContain(e.title);expect(html).toContain("选择期次");}
+    expect(await render("view=report&edition=2026-11-01")).toContain("已关闭（未合并）");
+    expect(await render("view=report&edition=2026-11-08")).toContain("跨期进展");
     expect(outstandingWatchlist().every(item=>sourceStatus(item.source)!=="已合并")).toBe(true);
-    expect(render("view=report&edition=2026-11-18")).toContain('id="survey-analysis"');
-    expect(render("view=report&part=survey-section-0")).toContain('id="survey-section-0"');
-    expect(render("view=report&edition=2099-01-01")).toContain("未找到该期周报");
-    const lib=render("view=evidence&week=2026-11-22&q=22473");
+    expect(await render("view=report&edition=2026-11-18")).toContain('id="survey-analysis"');
+    expect(await render("view=report&part=survey-section-0")).toContain('id="survey-section-0"');
+    expect(await render("view=report&edition=2099-01-01")).toContain("未找到该期周报");
+    const lib=await render("view=evidence&week=2026-11-22&q=22473");
     expect(lib).toContain("FA3 草稿组");
     expect(lib).not.toContain(latestEdition.title);
     expect(weeklyView(new URLSearchParams("view=evidence&part=survey-appendix"))).toBe("evidence");

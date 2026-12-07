@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from report_archive import CHAPTERS, flow_index, reusable_intro, write_bytes, write_flow_index, write_json
+from topic_index import write_topic_index
 
 PUBLIC = Path(__file__).resolve().parents[1] / "public"
 STAGES = CHAPTERS[2:-1]
@@ -253,7 +254,7 @@ def save_report(root, report, figure, *, promote=False, reviewed=False):
     write_flow_index(root, catalog, index=flow)
     write_json(index_path, catalog)
     if topics is not None:
-        write_json(topic_index_path, topics)
+        write_topic_index(topic_index_path, topics)
 
 
 def main(argv=None):

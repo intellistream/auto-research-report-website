@@ -4,10 +4,9 @@ from copy import deepcopy
 from datetime import date
 from html.parser import HTMLParser
 import json
-import os
 from pathlib import Path, PurePosixPath
 import re
-from tempfile import NamedTemporaryFile
+from topic_index import write_topic_index
 from urllib.parse import urlsplit
 
 
@@ -277,13 +276,5 @@ def import_survey(source, index_path, topic_id="aclgraph", *, check=False):
         return False
     updated = deepcopy(index)
     next(row for row in updated["topics"] if row["id"] == topic_id)["survey"] = survey
-    temporary = None
-    try:
-        with NamedTemporaryFile(dir=index_path.parent, prefix=".topic-survey-", delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write((json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-        os.replace(temporary, index_path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    write_topic_index(index_path, updated)
     return True

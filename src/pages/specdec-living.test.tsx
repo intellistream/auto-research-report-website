@@ -1,3 +1,4 @@
+import { renderLazyMarkup } from "./render-topic-test";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -12,8 +13,8 @@ import { filterSpecDecProblems, findSpecDecEntry } from "./SpecDecAnalysis";
 
 const index = actualIndex as unknown as TopicIndex;
 const spec = index.topics.find(item => item.id === "speculative-decoding") as Topic;
-function render(path: string): string {
-  return renderToStaticMarkup(<MemoryRouter initialEntries={[path]}>
+async function render(path: string): Promise<string> {
+  return renderLazyMarkup(<MemoryRouter initialEntries={[path]}>
     <Routes><Route path="/topics/:topicId" element={<TopicPages index={index} />} /></Routes>
   </MemoryRouter>);
 }
@@ -30,12 +31,12 @@ describe("SpecDec novice-to-research reading contract", () => {
     ]);
   });
 
-  it("shows the full academic paper through ACLGraph's versioned reader instead of the legacy hardcoded survey", () => {
-    const guide = render("/topics/speculative-decoding");
+  it("shows the full academic paper through ACLGraph's versioned reader instead of the legacy hardcoded survey", async () => {
+    const guide = await render("/topics/speculative-decoding");
     expect(guide).toContain("一次 Target 前向");
     expect(guide).toContain("从零开始，如何阅读本专题？");
     expect(guide).toContain("view=paper");
-    const paper = render("/topics/speculative-decoding?view=paper");
+    const paper = await render("/topics/speculative-decoding?view=paper");
     expect(paper).toContain(spec.academicPaper!.title);
     expect(paper).toContain("完整正文");
     expect(paper).toContain("下载同版 PDF");
@@ -47,8 +48,8 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(paper).not.toContain("specdec-manuscript");
   });
 
-  it("keeps the interactive mechanism guide separate and links the four reviewed paper chapters", () => {
-    const guide = render("/topics/speculative-decoding");
+  it("keeps the interactive mechanism guide separate and links the four reviewed paper chapters", async () => {
+    const guide = await render("/topics/speculative-decoding");
     expect(guide).toContain("机制模型");
     expect(guide).toContain("本轮接受的草稿数");
     expect(guide).toContain("首次拒绝");
@@ -62,12 +63,12 @@ describe("SpecDec novice-to-research reading contract", () => {
     for (const chapter of [3, 4, 5, 6]) {
       expect(guide).toContain(spec.academicPaper!.assets.html.path + "#section-" + chapter);
     }
-    expect(render("/topics/speculative-decoding?view=paper")).not.toContain("理论局部解码速率比");
-    expect(render("/topics/speculative-decoding?view=report")).not.toContain("理论局部解码速率比");
+    expect(await render("/topics/speculative-decoding?view=paper")).not.toContain("理论局部解码速率比");
+    expect(await render("/topics/speculative-decoding?view=report")).not.toContain("理论局部解码速率比");
   });
 
-  it("teaches the execution path before linking research assets", () => {
-    const guide = render("/topics/speculative-decoding");
+  it("teaches the execution path before linking research assets", async () => {
+    const guide = await render("/topics/speculative-decoding");
     const intro = guide.indexOf('id="specdec-start"');
     const round = guide.indexOf('id="specdec-round-heading"');
     const runtime = guide.indexOf('id="specdec-runtime"');
@@ -85,20 +86,20 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(guide).toContain("普通解码：2");
   });
 
-  it("exposes the new problem-driven preview and keeps archived routes", () => {
-    const analysis = render("/topics/speculative-decoding?view=analysis");
+  it("exposes the new problem-driven preview and keeps archived routes", async () => {
+    const analysis = await render("/topics/speculative-decoding?view=analysis");
     for (const id of ["physical-budget","state-commit","history","distributed","critical-path","profitability","tree-verification","draft-alignment"]) {
       expect(analysis).toContain('id="sd-problem-'+id+'"');
     }
     expect(analysis).toContain("背景（痛点与场景）");
     expect(analysis).toContain("现有工作与进展");
     expect(analysis).toContain("研究机会");
-    const detail = render("/topics/speculative-decoding?view=analysis&problem=critical-path&card=vllm-ascend%2323657");
+    const detail = await render("/topics/speculative-decoding?view=analysis&problem=critical-path&card=vllm-ascend%2323657");
     expect(detail).toContain("优化方法");
     expect(detail).toContain("效果与边界");
     expect(detail).toContain("188.62");
     expect(detail).toContain('class="sd-evidence-dialog"');
-    const evict = render("/topics/speculative-decoding?view=analysis&problem=distributed&card=paper%3AEVICT");
+    const evict = await render("/topics/speculative-decoding?view=analysis&problem=distributed&card=paper%3AEVICT");
     expect(evict).toContain("176.34");
     expect(evict).toContain("分布式投机的通信契约与专家负载协调");
     expect(analysis).toContain("官方文档与公开实现");
@@ -110,7 +111,7 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(analysis).toContain("/group-mods/diffspec?view=compare");
     expect(analysis).toContain("view=paper");
     expect(analysis).toContain("view=report");
-    expect(render("/topics/speculative-decoding")).toContain("view=analysis");
+    expect(await render("/topics/speculative-decoding")).toContain("view=analysis");
   });
 
   it("keeps canonical IDs, evidence links and source boundaries consistent", () => {
@@ -138,8 +139,8 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(filterSpecDecProblems("all","nonexistent-xyz987")).toHaveLength(0);
   });
 
-  it("preserves the historical eight-chapter reader", () => {
-    const report = render("/topics/speculative-decoding?view=report&edition=2026-11-18");
+  it("preserves the historical eight-chapter reader", async () => {
+    const report = await render("/topics/speculative-decoding?view=report&edition=2026-11-18");
     expect(report).toContain("本章综合判断");
     expect(report).toContain("技术演进与瓶颈迁移");
     expect(report).toContain("失败或负对照");
@@ -153,15 +154,15 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(report).toContain("8 节正文");
     expect(report).toContain('id="survey-analysis"');
     expect(report).not.toContain('id="survey-analysis" tabindex="-1" open=""');
-    const full = render("/topics/speculative-decoding?view=report&read=full");
+    const full = await render("/topics/speculative-decoding?view=report&read=full");
     expect(full).toContain('id="survey-analysis" tabindex="-1" open=""');
     expect(full).toContain('id="survey-section-0" tabindex="-1"');
     expect(report).toContain("part=survey-section-6");
     expect(report).toContain("part=survey-evidence-E2");
   });
 
-  it("preserves the original historical report headings", () => {
-    const html = render("/topics/speculative-decoding?view=report&read=full");
+  it("preserves the original historical report headings", async () => {
+    const html = await render("/topics/speculative-decoding?view=report&read=full");
     const directory = html.slice(html.indexOf('class="survey-toc"'), html.indexOf("</nav>", html.indexOf('class="survey-toc"')));
     const firstFour = [
       ["survey-abstract", "摘要与研究问题"],
@@ -185,15 +186,15 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(html).toContain(`当前网站候选索引共 ${spec.entries.length} 条`);
   });
 
-  it("preserves the historical disclosure contract and ACLGraph", () => {
+  it("preserves the historical disclosure contract and ACLGraph", async () => {
     for (const topicId of ["aclgraph", "speculative-decoding"]) {
       const archived = index.topics.find(item => item.id === topicId)!;
-      const readReport = (search: string) => topicId === "aclgraph"
+      const readReport = async (search: string) => topicId === "aclgraph"
         ? renderToStaticMarkup(<MemoryRouter initialEntries={[`/topics/aclgraph?${search}`]}>
           <TopicResearchReport topic={archived} report={archived.report!} embedded />
         </MemoryRouter>)
-        : render(`/topics/${topicId}?${search}`);
-      const brief = readReport(topicId === "speculative-decoding" ? "view=report&edition=2026-11-18" : "read=brief");
+        : await render(`/topics/${topicId}?${search}`);
+      const brief = await readReport(topicId === "speculative-decoding" ? "view=report&edition=2026-11-18" : "read=brief");
       if (topicId === "aclgraph") {
         expect(brief).toContain("研究范围与方法");
         expect(brief).toContain("如何使用这些来源");
@@ -201,7 +202,7 @@ describe("SpecDec novice-to-research reading contract", () => {
         expect(brief).toContain("范围与研究方法");
         expect(brief).toContain("证据层级与适用边界");
       }
-      const full = readReport("view=report&read=full");
+      const full = await readReport("view=report&read=full");
       const outer = (html: string) => html.match(/<details[^>]*id="survey-analysis"[^>]*>/)?.[0];
       const chapters = (html: string) => [...html.matchAll(/<details[^>]*class="survey-body-section"[^>]*>/g)]
         .map(match => match[0]);
@@ -215,22 +216,22 @@ describe("SpecDec novice-to-research reading contract", () => {
     }
   });
 
-  it("keeps live candidates in the PR library without changing a frozen weekly report", () => {
+  it("keeps live candidates in the PR library without changing a frozen weekly report", async () => {
     const incoming = { ...spec.entries[0], workId: "github:vllm-project/vllm#999999",
       title: "New PR: dynamic speculative verification", url: "https://github.com/vllm-project/vllm/pull/999999", day: "2026-11-19" };
     const next = { ...spec, entries: [...spec.entries, incoming] };
     const nextIndex = { ...index, topics: index.topics.map(item => item.id === spec.id ? next : item) };
     expect(validatedSurvey(next)).toBeDefined();
-    const renderNext = (search: string) => renderToStaticMarkup(<MemoryRouter initialEntries={["/topics/speculative-decoding?"+search]}>
+    const renderNext = async (search: string) => renderLazyMarkup(<MemoryRouter initialEntries={["/topics/speculative-decoding?"+search]}>
       <Routes><Route path="/topics/:topicId" element={<TopicPages index={nextIndex} />} /></Routes>
     </MemoryRouter>);
-    expect(renderNext("view=report")).not.toContain(incoming.title);
-    expect(renderNext("view=evidence&q=999999")).toContain(incoming.title);
-    expect(renderNext("view=evidence&week=2026-11-22&q=999999")).not.toContain(incoming.title);
+    expect(await renderNext("view=report")).not.toContain(incoming.title);
+    expect(await renderNext("view=evidence&q=999999")).toContain(incoming.title);
+    expect(await renderNext("view=evidence&week=2026-11-22&q=999999")).not.toContain(incoming.title);
   });
 
-  it("permits condensed reading and excludes stale editorial evidence", () => {
-    const brief = render("/topics/speculative-decoding?view=report&read=brief");
+  it("permits condensed reading and excludes stale editorial evidence", async () => {
+    const brief = await render("/topics/speculative-decoding?view=report&read=brief");
     expect(brief).toContain("快速阅读");
     expect(brief).toContain("具体分析");
     const stale = structuredClone(spec);
@@ -238,7 +239,7 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(validatedSurvey(stale)).toBeUndefined();
     expect(readingSurvey(stale)?.routes[0].id).toBe("route-0");
   });
-  it("preserves canonical cards and presents guideline-required metadata", () => {
+  it("preserves canonical cards and presents guideline-required metadata", async () => {
     const all = specDecProblems.flatMap(problem => problem.evidence);
     const unique = new Map(all.map(card => [card.id, card]));
     expect(specDecProblems.length).toBeGreaterThan(0);
@@ -318,40 +319,40 @@ describe("SpecDec novice-to-research reading contract", () => {
         if (shared.has(card.id)) expect(specDecRelevance[problem.id]?.[card.id!]).toBeTruthy();
       }
     }
-    const guide = render("/topics/speculative-decoding");
+    const guide = await render("/topics/speculative-decoding");
     expect(guide).toContain("导引");
-    const analysis = render("/topics/speculative-decoding?view=analysis");
+    const analysis = await render("/topics/speculative-decoding?view=analysis");
     expect(analysis).toContain("推测采样的输出正确性与生成约束");
     expect(analysis).toContain("标准线性精确推测采样已有成熟解决方法");
     expect(analysis).toContain("Ascend A2 · 910B3");
     expect(analysis).toContain("论文机制与实验");
-    const detail = render("/topics/speculative-decoding?view=analysis&problem=state-commit&card=vllm-ascend%2322548");
+    const detail = await render("/topics/speculative-decoding?view=analysis&problem=state-commit&card=vllm-ascend%2322548");
     expect(detail).toContain("173.15");
     expect(detail).toContain("2474.65");
     expect(detail).toContain("实验条件");
     expect(detail).toContain("Ascend 适用性依据");
     expect(detail).toContain("证据出处");
     expect(detail).toContain("原文数据摘要");
-    const paperDetail = render("/topics/speculative-decoding?view=analysis&problem=history&card=paper%3AWindowed-MTP");
+    const paperDetail = await render("/topics/speculative-decoding?view=analysis&problem=history&card=paper%3AWindowed-MTP");
     expect(paperDetail).toContain("工程适用性");
     expect(paperDetail).toContain("核心设计");
     expect(paperDetail).toContain("21.9–30.6%");
     expect(paperDetail).toContain("ring buffer 尚未上游");
     expect(paperDetail).toContain("https://arxiv.org/html/2607.21535v2");
     expect(paperDetail).toContain("原文复核");
-    const block = render("/topics/speculative-decoding?view=analysis&problem=sampling-correctness&card=paper%3ABlock%20Verification");
+    const block = await render("/topics/speculative-decoding?view=analysis&problem=sampling-correctness&card=paper%3ABlock%20Verification");
     expect(block).toContain("1.66%/+4.24%/+6.07%");
     expect(block).toContain("温度0退化为逐token验证");
-    const rollout = render("/topics/speculative-decoding?view=analysis&problem=profitability&card=paper%3AEfficientRollout");
+    const rollout = await render("/topics/speculative-decoding?view=analysis&problem=profitability&card=paper%3AEfficientRollout");
     expect(rollout).toContain("24.2%");
     expect(rollout).toContain("15.6%");
     expect(rollout).toContain("NeurIPS 2026");
-    const tune = render("/topics/speculative-decoding?view=analysis&problem=profitability&card=paper%3ATableTune");
+    const tune = await render("/topics/speculative-decoding?view=analysis&problem=profitability&card=paper%3ATableTune");
     expect(tune).toContain("正式 v2 全文");
     expect(tune).toContain("https://arxiv.org/html/2610.38968v2");
     expect(tune).toContain("1.3–1.9×");
     expect(tune).not.toContain("原文摘要镜像");
-    const tree = render("/topics/speculative-decoding?view=analysis&problem=tree-verification&card=paper%3AD3Tree");
+    const tree = await render("/topics/speculative-decoding?view=analysis&problem=tree-verification&card=paper%3AD3Tree");
     expect(tree).toContain("https://arxiv.org/html/2611.11371v1");
     expect(tree).toContain("1.81×");
     expect(tree).not.toContain("原文摘要镜像");
