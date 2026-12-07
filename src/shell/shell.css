@@ -756,6 +756,9 @@
     display: grid;
     gap: 4px;
   }
+}
+
+@media (max-width: 1280px) {
   .site-footer-inner {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
