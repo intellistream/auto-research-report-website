@@ -892,6 +892,23 @@ describe("SSE active cancellation", () => {
 });
 
 describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoints", () => {
+  it("encodes turn cursors and caps every requested page at 100 turns", async () => {
+    const fetcher = fetchMock().mockImplementation(async () => json({ ...session, messages: [] }));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const cursor = "private+/cursor==&turns_limit=900";
+    await api.getSession(session.sessionId, undefined, { turnsLimit: 500, turnsCursor: cursor });
+    const url = new URL(String(fetcher.mock.calls[0][0]), "https://fixture.test");
+    expect(url.searchParams.getAll("turns_limit")).toEqual(["100"]);
+    expect(url.searchParams.get("turns_cursor")).toBe(cursor);
+    expect([...url.searchParams.keys()]).toEqual(["turns_limit", "turns_cursor"]);
+    await api.getSession(session.sessionId, undefined, { turnsLimit: 1 });
+    expect(new URL(String(fetcher.mock.calls[1][0]), "https://fixture.test").searchParams.get("turns_limit")).toBe("1");
+  });
+  it.each([0, -1, 1.5, NaN, Infinity])("rejects an invalid turn page limit %s before dispatch", limit => {
+    const fetcher = fetchMock(), api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    expect(() => api.getSession(session.sessionId, undefined, { turnsLimit: limit })).toThrowError(expect.objectContaining({ code: "invalid_request" }));
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it.each(["prepared", "running", "failed", "cancelled", "completed"] as const)("parses the exact 15-field durable %s turn in session detail", async state => {
     const dto = { ...turn, state, lastEventId: `${TURN}:40`, replayStartSeq: 3, references,
       completedAt: state === "completed" || state === "failed" || state === "cancelled" ? AT : null };

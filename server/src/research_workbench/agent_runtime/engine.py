@@ -2100,10 +2100,19 @@ class AgentRuntimeService:
             if "tool" in request:
                 tool, arguments = request["tool"], request.get("arguments", {})
                 self.skills.registry.resolve(tool, arguments)
+                self.references.revalidate_arguments(
+                    owner,
+                    tool,
+                    arguments,
+                    data["meta"].get("reportArgumentVersions"),
+                    context=context,
+                )
                 # Explicit tool identities need the same owner/source checks as chips.
                 effective = self.skills.reference_arguments(tool, arguments, references)
-                if tool in {"decompose_report", "report_section_reader"} and any(
-                    key in effective for key in ("reportId", "resourceId")
+                if (
+                    tool in {"decompose_report", "report_section_reader"}
+                    and not any(key in arguments for key in ("reportId", "resourceId"))
+                    and any(key in effective for key in ("reportId", "resourceId"))
                 ):
                     self.references.report(
                         owner,
@@ -2114,7 +2123,9 @@ class AgentRuntimeService:
                         section_id=effective.get("sectionId"),
                         context=context,
                     )
-                if tool == "compare_reports":
+                if tool == "compare_reports" and not any(
+                    key in arguments for key in ("reportIds", "resourceIds")
+                ):
                     for key in ("reportIds", "resourceIds"):
                         if key in effective:
                             if type(effective[key]) is not list or len(effective[key]) > 16:
@@ -2127,6 +2138,11 @@ class AgentRuntimeService:
                                         if key == "reportIds"
                                         else "resource_id": identity
                                     },
+                                    version=next(
+                                        chip["reportVersion"]
+                                        for chip in references
+                                        if chip.get("reportId") == identity
+                                    ),
                                     context=context,
                                 )
                 if tool == "note_lookup" and effective.get("noteId"):
@@ -2210,6 +2226,7 @@ class AgentRuntimeService:
         # Native erasure may scrub the entire request record. Missing evidence
         # is unavailable; never reconstruct erased labels or retry options.
         unavailable |= type(request) is not dict or "message" not in request
+        unavailable |= self._report_arguments_unavailable(owner, meta, context)
         payload = dict(
             turnId=turn_id,
             sessionId=row["session_id"],
@@ -2237,6 +2254,22 @@ class AgentRuntimeService:
             payload["retryable"] = payload["retryInput"] is not None
         self.revalidate_turn_payload(owner, payload)
         return payload
+
+    def _report_arguments_unavailable(self, owner, meta, context):
+        request = meta.get("request", {})
+        if type(request) is not dict or type(request.get("arguments", {})) is not dict:
+            return True
+        try:
+            self.references.revalidate_arguments(
+                owner,
+                request.get("tool"),
+                request.get("arguments", {}),
+                meta.get("reportArgumentVersions"),
+                context=context,
+            )
+            return False
+        except (AgentRuntimeError, ValueError, TypeError):
+            return True
 
     def revalidate_turn_payload(self, owner, payload):
         session = self._recovery_session(owner, payload["sessionId"])
@@ -2268,6 +2301,9 @@ class AgentRuntimeService:
             request = data["meta"].get("request", {})
             payload["referencesUnavailable"] |= (
                 type(request) is not dict or "message" not in request
+            )
+            payload["referencesUnavailable"] |= self._report_arguments_unavailable(
+                owner, data["meta"], context
             )
             payload["retryInput"] = (
                 None

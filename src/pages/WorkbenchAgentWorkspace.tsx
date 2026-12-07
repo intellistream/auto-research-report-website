@@ -70,6 +70,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const authNotified = useRef(false), routeConversation = useRef<string | undefined>(undefined);
   const writeLock = useRef(false), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0);
   const readVersions = useRef({ usage: 0, index: 0, detail: 0, cards: 0, cardList: 0 });
+  const detailRefreshing = useRef(false);
   const cardReads = useRef(new Map<string, number>());
   // Keep uncertain writes (and their original keys) in memory across session navigation.
   const pendingTurnOpRef = useRef(new Map<string, PendingTurnOperation>());
@@ -214,7 +215,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       () => clearClient(rawNotesApi), () => clearClient(rawMemoryApi), () => api.cancelPending()]) {
       try { clear(); } catch { /* Continue wiping the remaining private consumers. */ }
     }
-    activeHandle.current = null; streamGeneration.current++; writeLock.current = false;
+    activeHandle.current = null; streamGeneration.current++; writeLock.current = false; detailRefreshing.current = false;
     pendingTurnOpRef.current.clear(); supersededCards.current.clear();
     if (alive.current) setConfirmedSupersedes({});
     unresolvedBySessionRef.current.clear(); deadMemoryIdsRef.current.clear(); memoryHydrationEpochRef.current.clear();
@@ -241,6 +242,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const contextChange = useCallback(() => {
     contextEpoch.current++;
     dispatch({ type: "PATCH", patch: { localDraftComposer: undefined, researchComposerSources: {} } });
+    detailRefreshing.current = false;
     cardReads.current.clear();
     streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null; streamClient.clear();
     for (const [controller, contextual] of controllers.current) if (contextual) { controller.abort(); controllers.current.delete(controller); }
@@ -517,18 +519,60 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     // Server lastEventId is a high-water mark, never a browser acknowledgement.
     connectTurn(active, samePage ? current.current.activeTurn?.lastEventId : null);
   }
+  async function loadEarlierTurns() {
+    const selected = current.current, detail = selected.sessionDetail, cursor = detail?.turnsNextCursor;
+    if (!propsRef.current.available || cleared.current || selected.sessionLoading || selected.turnsPageLoading
+      || detailRefreshing.current || writeLock.current || !detail || !cursor) return;
+    const version = readVersions.current.detail, context = contextEpoch.current;
+    dispatch({ type: "PATCH", patch: { turnsPageLoading: true, turnsPageError: "" } });
+    try {
+      const page = await request(signal => agentApi.getSession(detail.sessionId, signal, { turnsLimit: 50, turnsCursor: cursor }));
+      if (version !== readVersions.current.detail || context !== contextEpoch.current) return;
+      if (page.turnsNextCursor === cursor) throw new AgentApiError("无法继续加载请求状态，请刷新后重试。", "invalid_response", 200);
+      dispatch({ type: "SESSION_TURNS_PAGE", detail: page, cursor });
+    } catch (error) {
+      if (version === readVersions.current.detail && context === contextEpoch.current) showReadError(error, message => ({ type: "PATCH", patch: { turnsPageError: message } }));
+    } finally {
+      if (version === readVersions.current.detail && context === contextEpoch.current) dispatch({ type: "PATCH", patch: { turnsPageLoading: false } });
+    }
+  }
+  async function readExpandedSession(sessionId: string) {
+    const loadedCount = current.current.sessionDetail?.turns?.length || 0;
+    return request(async signal => {
+      const detail = await agentApi.getSession(sessionId, signal);
+      const turns = new Map((detail.turns || []).map(turn => [turn.turnId, turn]));
+      const cursors = new Set<string>();
+      let cursor = detail.turnsNextCursor;
+      // Refresh every expanded status page while keeping one authoritative message snapshot.
+      while (cursor && turns.size < loadedCount) {
+        if (signal.aborted) throw abortError();
+        if (cursors.has(cursor)) throw new AgentApiError("无法刷新请求状态，请稍后重试。", "invalid_response", 200);
+        cursors.add(cursor);
+        const page = await agentApi.getSession(sessionId, signal, { turnsLimit: 50, turnsCursor: cursor });
+        if (page.sessionId !== detail.sessionId || page.studyId !== detail.studyId) throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
+        for (const turn of page.turns || []) turns.set(turn.turnId, turn);
+        cursor = page.turnsNextCursor;
+      }
+      return { ...detail, turns: [...turns.values()], turnsNextCursor: cursor ?? null };
+    });
+  }
   async function refreshSessionMessages(sessionId: string) {
     if (!propsRef.current.available || cleared.current || current.current.activeSessionId !== sessionId) return;
     const version = ++readVersions.current.detail;
+    detailRefreshing.current = true;
+    dispatch({ type: "PATCH", patch: { turnsPageLoading: false, turnsPageError: "" } });
     try {
-      const detail = await request(signal => agentApi.getSession(sessionId, signal));
+      const detail = await readExpandedSession(sessionId);
       if (version === readVersions.current.detail && current.current.activeSessionId === sessionId) applySessionDetail(detail, false);
     } catch (error) { showReadError(error, message => ({ type: "PATCH", patch: { sessionError: message } })); }
+    finally { if (version === readVersions.current.detail) detailRefreshing.current = false; }
   }
-  async function refreshStatus(failureKey?: string) {
+  async function refreshStatus(failureKey?: string, turnId?: string) {
     if (!propsRef.current.available || cleared.current || writeLock.current) return;
     const selected = current.current, version = ++readVersions.current.detail, epoch = generation.current, context = contextEpoch.current;
     const failures = Object.values(selected.pendingFailures).filter(failure => !failureKey || failure.key === failureKey);
+    detailRefreshing.current = true;
+    dispatch({ type: "PATCH", patch: { turnsPageLoading: false, turnsPageError: "" } });
     writeLock.current = true; setReconciling(true);
     for (const failure of failures) dispatch({ type: "SET_FAILURE", failure: { ...failure, inspected: false } });
     setRevision(value => value + 1); void loadIndex();
@@ -536,17 +580,18 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const usageVersion = ++readVersions.current.usage;
       const usage = await request(signal => agentApi.getUsage(signal));
       if (usageVersion === readVersions.current.usage) dispatch({ type: "PATCH", patch: { usage, usageError: "" } });
-      if (selected.activeTurn) {
+      const inspectTurnId = turnId || selected.activeTurn?.turnId;
+      if (inspectTurnId) {
         try {
-          const receipt = await request(signal => agentApi.getTurn(selected.activeTurn!.turnId, signal));
-          if (receipt.turnId === selected.activeTurn.turnId && receipt.sessionId === selected.activeSessionId) dispatch({ type: "TURN_STATUS", turn: receipt });
+          const receipt = await request(signal => agentApi.getTurn(inspectTurnId, signal));
+          if (receipt.turnId === inspectTurnId && receipt.sessionId === selected.activeSessionId) dispatch({ type: "TURN_STATUS", turn: receipt });
         } catch (error) {
           if (cleared.current || context !== contextEpoch.current) throw error;
           showReadError(error, message => ({ type: "PATCH", patch: { sessionError: message } }));
         }
       }
       if (selected.activeSessionId) {
-        const detail = await request(signal => agentApi.getSession(selected.activeSessionId!, signal));
+        const detail = await readExpandedSession(selected.activeSessionId);
         if (version !== readVersions.current.detail || current.current.activeTurn?.turnId !== selected.activeTurn?.turnId) return;
         const projectId = parseAgentResearchParams(propsRef.current.researchSearch).projectId;
         if ((projectId && detail.studyId !== projectId) || (selected.sessionDetail && detail.studyId !== selected.activeProjectId))
@@ -603,6 +648,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     } catch (error) { showReadError(error, message => ({ type: "PATCH", patch: { sessionError: message } })); }
     finally {
       if (epoch === generation.current && context === contextEpoch.current) {
+        if (version === readVersions.current.detail) detailRefreshing.current = false;
         writeLock.current = false; if (alive.current) setReconciling(false);
       }
     }
@@ -1082,6 +1128,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           }}
           onToggleDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: !state.drawerOpen } })}
           onRefresh={() => void refreshStatus()} onResend={() => void sendTurn()}
+          onLoadEarlierTurns={() => void loadEarlierTurns()} onRefreshTurn={turnId => void refreshStatus(undefined, turnId)}
           onRefreshFailure={failure => void refreshStatus(failure.key)}
           onRetryUncertainTurn={sessionId => void retryUncertainTurn(sessionId)}
           onRetryTurn={turnId => void retryTerminalTurn(turnId)} onEditTurn={editTerminalTurn} onStopTurn={turnId => void cancelTurn(turnId)}

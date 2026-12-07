@@ -96,6 +96,65 @@ class ReferenceResolver:
     def __init__(self, service):
         self.service = service
 
+    @staticmethod
+    def _argument_targets(tool, arguments):
+        if tool in {"decompose_report", "report_section_reader"} and any(
+            key in arguments for key in ("reportId", "resourceId")
+        ):
+            fields = {
+                "reportId": "report_id",
+                "resourceId": "resource_id",
+                "reportVersion": "version",
+                "jsonPointer": "json_pointer",
+                "sectionId": "section_id",
+            }
+            return [{fields[key]: value for key, value in arguments.items() if key in fields}]
+        if tool == "compare_reports":
+            if "reportIds" in arguments and "resourceIds" in arguments:
+                raise fail("invalid_request")
+            for key, field in (("reportIds", "report_id"), ("resourceIds", "resource_id")):
+                if key in arguments:
+                    identities = arguments[key]
+                    if type(identities) is not list or not 2 <= len(identities) <= 16:
+                        raise fail("invalid_request")
+                    return [{field: identity} for identity in identities]
+        return []
+
+    def snapshot_arguments(self, owner, tool, arguments):
+        """Capture direct tool identities before reservation, only for private metadata."""
+        snapshots = []
+        for target in self._argument_targets(tool, arguments):
+            resolved = self.report(owner, **target)
+            snapshots.append(
+                dict(
+                    target=target,
+                    reportId=resolved["report"]["report_id"],
+                    reportVersion=resolved["report"]["report_version"],
+                )
+            )
+        return snapshots
+
+    def revalidate_arguments(self, owner, tool, arguments, snapshots, *, context=None):
+        targets = self._argument_targets(tool, arguments)
+        if not targets:
+            return
+        # Legacy requests without original version evidence must be edited again.
+        if type(snapshots) is not list or len(snapshots) != len(targets):
+            raise fail("not_found")
+        for target, snapshot in zip(targets, snapshots, strict=True):
+            if (
+                type(snapshot) is not dict
+                or snapshot.get("target") != target
+                or not isinstance(snapshot.get("reportVersion"), str)
+                or not snapshot["reportVersion"]
+            ):
+                raise fail("not_found")
+            resolved = self.report(
+                owner, **(target | {"version": snapshot["reportVersion"]}), context=context
+            )
+            if resolved["report"]["report_id"] != snapshot.get("reportId"):
+                raise fail("not_found")
+
     def _catalog(self, owner, report_id):
         with self.service.control_store.connection() as db:
             row = db.execute(

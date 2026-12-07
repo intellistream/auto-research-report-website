@@ -280,8 +280,12 @@ export class WorkbenchAgentApi extends AgentHttpClient {
   createSession(input: { title?: string; studyId?: string | null; memoryMode?: MemoryMode; consentVersion?: string | null }, signal?: AbortSignal): Promise<AgentSession> {
     return this.request("/api/agent/sessions", { method: "POST", body: input, signal });
   }
-  getSession(sessionId: string, signal?: AbortSignal): Promise<AgentSessionDetail> {
-    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}`, { signal, parse: value => normalizeAgentSessionDetail(value, sessionId) });
+  getSession(sessionId: string, signal?: AbortSignal, params: { turnsLimit?: number; turnsCursor?: string } = {}): Promise<AgentSessionDetail> {
+    if (params.turnsLimit !== undefined && (!Number.isSafeInteger(params.turnsLimit) || params.turnsLimit < 1)) {
+      throw new AgentApiError("Invalid turns limit.", "invalid_request", 400, { dispatched: false });
+    }
+    const query = agentQuery({ turns_limit: params.turnsLimit === undefined ? undefined : Math.min(100, params.turnsLimit), turns_cursor: params.turnsCursor });
+    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}${query}`, { signal, parse: value => normalizeAgentSessionDetail(value, sessionId) });
   }
   renameSession(sessionId: string, title: string, signal?: AbortSignal): Promise<AgentSession> {
     return this.request(`/api/agent/sessions/${agentPathId(sessionId)}`, { method: "PATCH", body: { title }, signal });

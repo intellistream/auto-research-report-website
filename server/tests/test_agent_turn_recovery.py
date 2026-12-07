@@ -487,6 +487,128 @@ def test_valid_section_reference_keeps_original_version_and_safe_retry(published
 
 
 @pytest.mark.parametrize(
+    "tool,key",
+    [
+        ("decompose_report", "reportId"),
+        ("decompose_report", "resourceId"),
+        ("report_section_reader", "resourceId"),
+        ("compare_reports", "reportIds"),
+        ("compare_reports", "resourceIds"),
+    ],
+)
+@pytest.mark.parametrize("fault", [None, "version", "deleted", "owner", "archived", "legacy"])
+def test_direct_report_arguments_pin_original_versions_after_unstarted_timeout(
+    published_env, tool, key, fault
+):
+    env = published_env
+    identity, tree, chip = glue.published(env)
+    # A source identity survives publication of a new tree; old node IDs need not.
+    resource = identity if fault == "version" else tree.at_level(3)[0].node_id
+    if key in {"reportIds", "resourceIds"}:
+        other_id, other_tree, _ = glue.published(env)
+        values = (
+            [identity, other_id]
+            if key == "reportIds"
+            else [resource, other_id if fault == "version" else other_tree.at_level(3)[0].node_id]
+        )
+        arguments = {key: values}
+    else:
+        arguments = {key: identity if key == "reportId" else resource}
+    turn = env.reserve("Direct report question", tool=tool, arguments=arguments, references=[])
+    turn_id = turn["turnId"]
+    with env.kb.connection(OWNER) as db:
+        snapshots = env.runtime.journal.metadata(db, turn_id)["reportArgumentVersions"]
+    assert snapshots[0]["reportId"] == identity
+    assert snapshots[0]["reportVersion"] == chip["reportVersion"]
+    assert len(snapshots) == (2 if tool == "compare_reports" else 1)
+    env.clock.value += 61
+    assert env.runtime.ledger.release_if_unstarted(turn_id, expired_only=True)
+    if fault == "legacy":
+        env.runtime.journal.update_metadata(OWNER, turn_id, reportArgumentVersions=None)
+    elif fault:
+        change = {
+            "version": "report_version='replacement-version'",
+            "deleted": "delete_requested_at=1",
+            "owner": f"owner_user_id='{OTHER}'",
+            "archived": "archive_state='archived'",
+        }[fault]
+        # For comparison, invalidate the second target to verify every argument is pinned.
+        changed_id = other_id if tool == "compare_reports" else identity
+        with env.control.transaction() as db:
+            db.execute(f"UPDATE wb_research_reports SET {change} WHERE report_id=?", (changed_id,))
+        if fault == "version":
+            env.event(changed_id, "report_ready")
+            assert env.outbox.run_once()["failed"] == 0
+            # The vulnerable unversioned path really can resolve the healthy new index.
+            current = env.runtime.references.report(OWNER, report_id=changed_id)
+            assert current["report"]["report_version"] == "replacement-version"
+    for path in (f"/api/agent/turns/{turn_id}", f"/api/agent/sessions/{env.session}"):
+        response = env.request("GET", path)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        if "turns" in payload:
+            payload = next(item for item in payload["turns"] if item["turnId"] == turn_id)
+        assert set(payload) == TURN_FIELDS
+        assert payload["errorCode"] == "stream_start_timeout"
+        assert payload["settlementState"] == "settled"
+        assert payload["references"] == []
+        assert payload["referencesUnavailable"] is (fault is not None)
+        assert payload["retryable"] is (fault is None)
+        assert payload["retryInput"] == (
+            dict(message="Direct report question", tool=tool, arguments=arguments, references=[])
+            if fault is None
+            else None
+        )
+        assert "reportArgumentVersions" not in json.dumps(payload)
+        assert "replacement-version" not in json.dumps(payload)
+    row = env.runtime.ledger.turn(turn_id)
+    assert row["started"] == row["charged_turn"] == row["actual_tokens"] == 0
+
+
+def test_recovered_materialization_never_invents_original_argument_versions(
+    published_env, monkeypatch
+):
+    env = published_env
+    identity, _, _ = glue.published(env)
+    body = dict(
+        message="Interrupted create", tool="decompose_report", arguments={"reportId": identity}
+    )
+    snapshots = env.runtime.references.snapshot_arguments(OWNER, body["tool"], body["arguments"])
+    ledger = env.runtime.ledger
+    materialize = ledger._materialize
+
+    def crash(*_args):
+        raise RuntimeError("simulated private materialization failure")
+
+    monkeypatch.setattr(ledger, "_materialize", crash)
+    with pytest.raises(RuntimeError, match="materialization failure"):
+        ledger.reserve_turn(
+            OWNER,
+            env.session,
+            body,
+            idempotency_key="interrupted-report-create",
+            authz_version=1,
+            report_argument_versions=snapshots,
+        )
+    monkeypatch.setattr(ledger, "_materialize", materialize)
+    row = ledger.reserve_turn(
+        OWNER,
+        env.session,
+        body,
+        idempotency_key="interrupted-report-create",
+        authz_version=1,
+        report_argument_versions=snapshots,
+    )
+    with env.kb.connection(OWNER) as db:
+        assert env.runtime.journal.metadata(db, row["turn_id"])["reportArgumentVersions"] is None
+    env.clock.value += 61
+    assert ledger.release_if_unstarted(row["turn_id"], expired_only=True)
+    payload = env.runtime.turn_payload(OWNER, row["turn_id"])
+    assert payload["referencesUnavailable"] is True
+    assert payload["retryInput"] is None and payload["retryable"] is False
+
+
+@pytest.mark.parametrize(
     "fault",
     [
         "deleted",

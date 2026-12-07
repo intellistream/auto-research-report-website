@@ -71,6 +71,7 @@ export interface AgentWorkspaceState {
   sessions: AgentSession[]; sessionsLoading: boolean; sessionsError: string; searchQuery: string;
   activeProjectId: string | null; activeSessionId: string | null;
   sessionDetail: AgentSessionDetail | null; sessionLoading: boolean; sessionError: string;
+  turnsPageLoading: boolean; turnsPageError: string;
   sessionFailure?: ContentFailure;
   projectSettingsById: Record<string, ProjectKnowledgeSettings>; settingsLoading: boolean; settingsSaving: boolean; settingsError: string;
   usage: AgentUsageSummary | null; usageError: string;
@@ -87,7 +88,7 @@ export function createInitialAgentWorkspaceState(): AgentWorkspaceState {
   return {
     projects: [], projectsLoading: false, projectsError: "", collapsedProjectIds: new Set(),
     sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", activeProjectId: null, activeSessionId: null,
-    sessionDetail: null, sessionLoading: false, sessionError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
+    sessionDetail: null, sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
     usage: null, usageError: "", researchCards: [], researchCardsLoading: false, researchCardsError: "", activeTurn: null,
     pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, researchComposerSources: {},
     reader: { open: false, fullscreen: false, mobilePane: "chat", tab: "original", loading: false, projectJobs: [], knownSections: [] },
@@ -116,6 +117,7 @@ export type AgentWorkspaceAction =
   | { type: "TURN_START"; turn: Pick<AgentTurn, "turnId" | "sessionId" | "state"> & Partial<AgentTurn>; userMessage?: AgentMessage }
   | { type: "TURN_STATUS"; turn: AgentTurn }
   | { type: "SESSION_DETAIL"; detail: AgentSessionDetail }
+  | { type: "SESSION_TURNS_PAGE"; detail: AgentSessionDetail; cursor: string }
   | { type: "SSE_EVENT"; event: AgentSSEEvent }
   | { type: "STREAM_STATE"; turnId: string; streamState: AgentLiveTurn["streamState"] }
   | { type: "TURN_FAILURE"; turnId?: string; failure: AgentFailureRecord }
@@ -129,7 +131,7 @@ export type AgentWorkspaceAction =
 function selectContext(state: AgentWorkspaceState, projectId: string | null, sessionId: string | null): AgentWorkspaceState {
   // Clear before any network request starts. A standalone session is its own context.
   return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
-    sessionLoading: false, sessionError: "", sessionFailure: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
+    sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
     researchCards: [], researchCardsLoading: false, researchCardsError: "", composer: { text: "", references: [], selectedSkill: null },
     localDraftComposer: undefined, researchComposerSources: {},
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,
@@ -279,7 +281,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
         const receipt = turns.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
         return receipt && message.role === "user" ? { ...message, references: message.sourceRedacted ? [] : receipt.references } : message;
       });
-      let next = { ...state, sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
+      let next = { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
       for (const receipt of action.detail.turns || []) next = turnStatus(next, receipt) as typeof next;
       const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
       if (next.activeTurn && (next.activeTurn.terminalStatus || receipt?.referencesUnavailable)) next = { ...next, activeTurn: {
@@ -287,6 +289,17 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
         ...(receipt?.referencesUnavailable ? { replayIncomplete: true } : {}),
       } };
       return next;
+    }
+    case "SESSION_TURNS_PAGE": {
+      const detail = state.sessionDetail;
+      if (!detail || action.detail.sessionId !== state.activeSessionId || action.detail.studyId !== state.activeProjectId
+        || detail.turnsNextCursor !== action.cursor) return state;
+      const turns = [...new Map([...(detail.turns || []), ...(action.detail.turns || [])].map(turn => [turn.turnId, turn])).values()];
+      const messages = detail.messages.map(message => {
+        const receipt = action.detail.turns?.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
+        return receipt && message.role === "user" ? { ...message, references: message.sourceRedacted ? [] : receipt.references } : message;
+      });
+      return { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
     }
     case "TURN_STATUS": return turnStatus(state, action.turn);
     case "TURN_START": {

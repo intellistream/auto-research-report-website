@@ -14,7 +14,7 @@ import { AgentFailureCard, ResearchConfirmCard, ResearchProgressCard, ThinkingPh
 import { WorkbenchApi, WorkbenchError, type Job, type Session, type Study } from "./workbench-api";
 import { WorkbenchAgentStreamClient, type AgentStreamOptions } from "./workbench-agent-stream";
 import {
-  AgentApiError, type AgentMemoryItem, type AgentSession, type AgentSessionDetail, type AgentSSEEvent,
+  AgentApiError, type AgentMemoryItem, type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSSEEvent,
   type AgentSSEEventType, type AgentTurn, type AgentUsageSummary, type ProjectKnowledgeSettings,
   type ResearchCard, type StructuredReferenceChip, type WorkbenchMemoryPanelProps,
 } from "./workbench-agent-contracts";
@@ -2433,6 +2433,116 @@ describe("F2 durable per-request recovery and safe retries", () => {
     model = agentWorkspaceReducer(model, { type: "SSE_EVENT", event: { id: "t1:2", v: 1, turnId: "t1", seq: 2, at: stamp, event: "turn.completed", payload: { status: "completed", settlementState: "settled" } } });
     model = agentWorkspaceReducer(model, { type: "SESSION_DETAIL", detail: { ...details.s1, messages: [], turns: [recoveryTurn({ state: "completed" })] } });
     expect(JSON.stringify(model)).not.toContain("REMOVED_PRIVATE_ANSWER"); expect(model.sessionDetail?.messages).toEqual([]);
+  });
+
+  function paginatedHistory(count: number) {
+    const history = Array.from({ length: count }, (_, index) => {
+      const turn = recoveryTurn({ turnId: `page-${index}`, state: index % 2 ? "cancelled" : "failed", settlementState: "settled",
+        errorCode: index % 2 ? "cancelled" : "provider_unavailable", retryable: index % 2 === 0,
+        retryInput: index % 2 ? null : { message: `分页原问题 ${index}`, references: [] } });
+      turns[turn.turnId] = turn;
+      return turn;
+    }).reverse();
+    details.s1.messages = history.map(turn => ({ messageId: turn.userMessageId!, sessionId: "s1", turnId: turn.turnId,
+      role: "user", body: `分页原问题 ${turn.turnId.slice(5)}`, sourceRefs: [], createdAt: stamp }));
+    const page = (path: string) => {
+      const url = new URL(path, "https://fixture.test"), limit = Number(url.searchParams.get("turns_limit") || 50);
+      const offset = Number(url.searchParams.get("turns_cursor") || 0);
+      expect(limit).toBeGreaterThan(0); expect(limit).toBeLessThanOrEqual(100);
+      return { ...details.s1, turns: history.slice(offset, offset + limit), turnsNextCursor: offset + limit < count ? String(offset + limit) : null };
+    };
+    intercept = (path, init) => new URL(path, "https://fixture.test").pathname === "/api/agent/sessions/s1" && (init.method || "GET") === "GET" ? json(page(path)) : undefined;
+    return page;
+  }
+  const pageCard = (id: number) => document.querySelector<HTMLElement>(`[data-turn-id="page-${id}"]`)!;
+
+  it.each([51, 101])("loads all %s status cards by cursor and refreshes, edits and retries older requests", async count => {
+    paginatedHistory(count); show(); await ready();
+    expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(50); expect(pageCard(0)).toBeNull();
+    for (let loaded = 50; loaded < count; loaded += 50) {
+      const button = screen.getByRole("button", { name: "加载更早请求状态" });
+      fireEvent.click(button); fireEvent.click(button);
+      await waitFor(() => expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(Math.min(loaded + 50, count)));
+    }
+    expect(screen.queryByRole("button", { name: "加载更早请求状态" })).toBeNull();
+    expect(new Set([...document.querySelectorAll("[data-turn-id]")].map(card => card.getAttribute("data-turn-id"))).size).toBe(count);
+    expect(calls("/api/agent/sessions/s1")).toHaveLength(Math.ceil(count / 50));
+    expect(calls("/api/agent/sessions/s1").slice(1).map(([path]) => new URL(String(path), "https://fixture.test").searchParams.get("turns_cursor")))
+      .toEqual(Array.from({ length: Math.ceil(count / 50) - 1 }, (_, index) => String((index + 1) * 50)));
+    Object.assign(turns["page-1"], { errorCode: "tool_failed" });
+    fireEvent.click(within(pageCard(1)).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(calls("/api/agent/turns/page-1")).toHaveLength(1)); await flush();
+    expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(count);
+    expect(screen.queryByRole("button", { name: "加载更早请求状态" })).toBeNull();
+    fireEvent.click(within(pageCard(1)).getByRole("button", { name: "重新编辑" }));
+    expect(composer().value).toBe("分页原问题 1"); expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(within(pageCard(0)).getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toEqual({ message: "分页原问题 0", references: [] });
+    expect(calls("/api/agent/turns/page-0/events")).toHaveLength(0);
+    for (const storage of [localStorage, sessionStorage]) for (const value of Object.values(storage)) expect(value).not.toContain("分页原问题");
+  });
+
+  it("merges repeated turn ids and keeps memoized historical bodies unread during pagination", async () => {
+    let reads = 0;
+    const messages: AgentMessage[] = Array.from({ length: 200 }, (_, index) => {
+      const message: AgentMessage = { messageId: `memo-page-${index}`, sessionId: "s1", turnId: "history", role: "assistant", body: "", sourceRefs: [], createdAt: stamp };
+      Object.defineProperty(message, "body", { enumerable: true, get: () => { reads++; return `历史正文 ${index}`; } }); return message;
+    });
+    const first = recoveryTurn({ turnId: "page-first", state: "failed" }), older = recoveryTurn({ turnId: "page-older", state: "cancelled" });
+    const getSession = vi.spyOn(WorkbenchAgentApi.prototype, "getSession").mockResolvedValueOnce({ ...details.s1, messages, turns: [first], turnsNextCursor: "older" })
+      .mockResolvedValueOnce({ ...details.s1, messages: [], turns: [first, older], turnsNextCursor: null });
+    show(); await ready(); reads = 0;
+    fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" }));
+    await waitFor(() => expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(2));
+    expect(getSession).toHaveBeenCalledTimes(2); expect(reads).toBe(0);
+  });
+
+  it.each(["session", "account", "authz"] as const)("discards a late page that ignores abort after %s changes", async change => {
+    paginatedHistory(51);
+    const pending = deferred<AgentSessionDetail>(); let pageSignal: AbortSignal | undefined;
+    const original = WorkbenchAgentApi.prototype.getSession;
+    vi.spyOn(WorkbenchAgentApi.prototype, "getSession").mockImplementation(function(this: WorkbenchAgentApi, id, signal, params) {
+      if (params?.turnsCursor) { pageSignal = signal; return pending.promise; }
+      return original.call(this, id, signal, params);
+    });
+    const view = show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" })); await flush();
+    if (change === "session") fireEvent.click(screen.getByRole("button", { name: "A 第二对话" }));
+    else {
+      serverSession = login(change === "account" ? "owner-b" : "owner-a", change === "authz" ? 3 : 2); api.adoptSession(serverSession);
+      view.rerender(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness /></MemoryRouter>);
+    }
+    await flush(); expect(pageSignal?.aborted).toBe(true);
+    await act(async () => pending.resolve({ ...details.s1, turns: [turns["page-0"]], turnsNextCursor: null })); await flush();
+    expect(pageCard(0)).toBeNull();
+    if (change === "session") expect(screen.queryByText("分页原问题 0")).toBeNull();
+  });
+
+  it.each([401, 403])("clears private state when an older page returns %s", async status => {
+    const page = paginatedHistory(51);
+    intercept = (path, init) => {
+      const url = new URL(path, "https://fixture.test");
+      return url.pathname === "/api/agent/sessions/s1" && (init.method || "GET") === "GET"
+        ? url.searchParams.has("turns_cursor") ? json({ detail: { code: status === 401 ? "unauthenticated" : "forbidden" } }, status) : json(page(path)) : undefined;
+    };
+    show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" }));
+    await screen.findByText("私人工作区已清空，请重新确认登录状态。");
+    expect(document.querySelector(".wb-message-history")).toBeNull(); expect(document.body.textContent).not.toContain("分页原问题");
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("discards an older page when an authoritative refresh finishes first", async () => {
+    paginatedHistory(51);
+    const pending = deferred<AgentSessionDetail>(), original = WorkbenchAgentApi.prototype.getSession;
+    vi.spyOn(WorkbenchAgentApi.prototype, "getSession").mockImplementation(function(this: WorkbenchAgentApi, id, signal, params) {
+      return params?.turnsCursor ? pending.promise : original.call(this, id, signal, params);
+    });
+    show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" })); await flush();
+    fireEvent.click(within(pageCard(50)).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(calls("/api/agent/sessions/s1")).toHaveLength(2)); await flush();
+    await act(async () => pending.resolve({ ...details.s1, turns: [turns["page-0"]], turnsNextCursor: null })); await flush();
+    expect(pageCard(0)).toBeNull(); expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(50);
+    expect((screen.getByRole("button", { name: "加载更早请求状态" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it.each([401, 403])("clears private memory on SSE %s, then restores DTOs only after same-owner reauthentication", async status => {

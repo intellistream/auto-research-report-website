@@ -169,6 +169,7 @@ class AgentLedgerManager:
         price_version="list-2026-12",
         currency="USD",
         body=None,
+        report_argument_versions=None,
     ):
         if normalized_body is None:
             normalized_body = body
@@ -218,9 +219,15 @@ class AgentLedgerManager:
                 )
                 row = reserve()
             # Phase 2 is one private transaction and can be repeated after Phase 1.
+            # Replaying a missing private write cannot prove the original report versions.
             if row["state"] != "released":
                 try:
-                    self.control_call(self._materialize, row, normalized_body)
+                    self.control_call(
+                        self._materialize,
+                        row,
+                        normalized_body,
+                        report_argument_versions if row["turn_id"] == candidate else None,
+                    )
                 except AgentRuntimeError as exc:
                     if exc.code == "not_found":
                         # This caller has abandoned its own materialization;
@@ -233,7 +240,7 @@ class AgentLedgerManager:
                 )
             return row | {"created": row["turn_id"] == candidate, "reservationId": row["turn_id"]}
 
-    def _materialize(self, row, body):
+    def _materialize(self, row, body, report_argument_versions=None):
         owner, turn, session = row["owner_user_id"], row["turn_id"], row["session_id"]
         # Match deletion's lock order. Keep liveness and private materialization
         # atomic while holding the control writer lock, without nesting a control
@@ -274,7 +281,9 @@ class AgentLedgerManager:
                     now=row["created_at"],
                 )
             # Store validated execution options only in the owner's private DB.
-            EventJournal(self.kb_store, clock=self.clock).update_metadata(owner, turn, request=body)
+            EventJournal(self.kb_store, clock=self.clock).update_metadata(
+                owner, turn, request=body, reportArgumentVersions=report_argument_versions
+            )
 
     def release_if_unstarted(
         self, turn_id, *, orphaned_only=False, min_age_seconds=None, expired_only=False

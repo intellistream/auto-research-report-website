@@ -393,6 +393,14 @@ def build_agent_runtime_router(
             service.skills.registry.resolve(body["tool"], body.get("arguments", {}))
         if "references" in body:
             body["references"] = service.references.resolve(owner, body["references"])
+        try:
+            report_versions = service.references.snapshot_arguments(
+                owner, body.get("tool"), body.get("arguments", {})
+            )
+        except AgentRuntimeError:
+            # Keep tool validation failures on the existing execution path.
+            # Without a complete snapshot this turn can never be auto-retried.
+            report_versions = None
         if body.get("tool") in {"research_query", "research_query_draft"}:
             arguments = body.get("arguments", {})
             for project_key in ("projectId", "studyId"):
@@ -402,7 +410,12 @@ def build_agent_runtime_router(
                     service.project_settings(owner, arguments[project_key])
         authenticate(request, member, write=True)
         row = service.ledger.reserve_turn(
-            owner, session_id, body, idempotency_key=key, authz_version=epoch
+            owner,
+            session_id,
+            body,
+            idempotency_key=key,
+            authz_version=epoch,
+            report_argument_versions=report_versions,
         )
         return dict(
             turnId=row["turn_id"],

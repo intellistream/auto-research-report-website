@@ -2141,7 +2141,7 @@ def test_quota_does_not_steal_other_process_materialization_window(env, monkeypa
     materialize = env.ledger._materialize
     observed = []
 
-    def pause_before_materialization(row, body):
+    def pause_before_materialization(row, body, report_argument_versions=None):
         with env.kb.connection(OWNER) as db:
             assert not db.execute(
                 "SELECT 1 FROM agent_turns WHERE turn_id=?", (row["turn_id"],)
@@ -2188,7 +2188,7 @@ finally:
         assert result.stdout.strip() == "quota_exceeded", result.stderr
         assert env.ledger.turn(row["turn_id"])["state"] == "reserved"
         observed.append(row["turn_id"])
-        return materialize(row, body)
+        return materialize(row, body, report_argument_versions)
 
     monkeypatch.setattr(env.ledger, "_materialize", pause_before_materialization)
     turn = env.reserve("A materializes successfully")
