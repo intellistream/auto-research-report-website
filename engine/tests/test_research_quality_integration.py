@@ -17,13 +17,12 @@ import pytest
 from fastapi.testclient import TestClient
 from frozen_research_http import PAPER_ID, PR_ID, FrozenResearchHTTP
 from pypdf import PdfReader
-from sage_vllm_daily.topics import query as upstream_query
-
 from research_execution import app as application
 from research_execution import producer
 from research_execution.budget_recovery import PREFIX
 from research_execution.protocol import GENERATION_CONFIG, request_digest
 from research_execution.storage import STAGES, EngineStore
+from sage_vllm_daily.topics import query as upstream_query
 
 TOKEN = "controlled-quality-integration-token-32bytes"
 HEADERS = {"Authorization": "Bearer " + TOKEN}

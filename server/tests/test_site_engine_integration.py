@@ -821,11 +821,22 @@ print(json.dumps({'accepted':True,'expiredNewIdsRejected':2,'executionCount':cou
 
 
 def test_site_and_installed_engine_share_new_default_configuration_identity():
-    config = EngineConfig.from_env({"WORKBENCH_ENGINE_ORIGIN": "http://127.0.0.1:8768", "WORKBENCH_ENGINE_TOKEN": "x" * 32})
+    config = EngineConfig.from_env(
+        {"WORKBENCH_ENGINE_ORIGIN": "http://127.0.0.1:8768", "WORKBENCH_ENGINE_TOKEN": "x" * 32}
+    )
     assert config.generation_config == GENERATION_CONFIG == "research-v1-bounded-82f280ce"
     proof = subprocess.check_output(
-        [os.environ["RESEARCH_ENGINE_PYTHON"], "-I", "-c", "from research_execution.protocol import GENERATION_CONFIG; print(GENERATION_CONFIG)"],
-        text=True, timeout=10,
+        [
+            os.environ["RESEARCH_ENGINE_PYTHON"],
+            "-I",
+            "-c",
+            "from research_execution.protocol import GENERATION_CONFIG; print(GENERATION_CONFIG)",
+        ],
+        text=True,
+        timeout=10,
     ).strip()
     assert proof == config.generation_config
-    assert EngineConfig("http://127.0.0.1:8768", "x" * 32, "legacy-preserved").generation_config == "legacy-preserved"
+    assert (
+        EngineConfig("http://127.0.0.1:8768", "x" * 32, "legacy-preserved").generation_config
+        == "legacy-preserved"
+    )

@@ -91,7 +91,9 @@ def validate(payload):
 
 
 class EngineStore:
-    def __init__(self, directory, *, generation_config=GENERATION_CONFIG, max_active=10, clock=time):
+    def __init__(
+        self, directory, *, generation_config=GENERATION_CONFIG, max_active=10, clock=time
+    ):
         self.directory = Path(directory).resolve()
         if self.directory in {Path(self.directory.anchor), Path.home()}:
             raise ValueError("a dedicated execution directory is required")

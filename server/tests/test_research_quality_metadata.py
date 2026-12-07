@@ -65,12 +65,27 @@ CONTRADICTORY_SUFFICIENT = [
     *[
         {"reasonCodes": [code]}
         for code in (
-            "no_papers", "no_papers_read", "papers_not_cited_in_body",
-            "paper_reading_unavailable", "empty_synthesis", "invalid_citations",
-            "no_direct_evidence", "related_only_pr", "question_unanswered", "missing_output",
-            "review_not_approved", "source_limited", "budget_exhausted", "source_unavailable",
-            "model_unavailable", "missing_requirements", "insufficient_evidence",
-            "review_rejected", "unavailable", "deadline_exceeded", "unknown_failure",
+            "no_papers",
+            "no_papers_read",
+            "papers_not_cited_in_body",
+            "paper_reading_unavailable",
+            "empty_synthesis",
+            "invalid_citations",
+            "no_direct_evidence",
+            "related_only_pr",
+            "question_unanswered",
+            "missing_output",
+            "review_not_approved",
+            "source_limited",
+            "budget_exhausted",
+            "source_unavailable",
+            "model_unavailable",
+            "missing_requirements",
+            "insufficient_evidence",
+            "review_rejected",
+            "unavailable",
+            "deadline_exceeded",
+            "unknown_failure",
         )
     ],
 ]

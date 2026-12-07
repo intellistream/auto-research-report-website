@@ -10,7 +10,6 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-
 from research_execution.app import create_app
 from research_execution.protocol import GENERATION_CONFIG, request_digest
 from research_execution.storage import EngineError, EngineStore
@@ -294,8 +293,12 @@ def test_engine_formatter_drops_private_library_urls_and_tracebacks():
     assert "PRIVATE_" not in stream.getvalue() and "runtime_event" in stream.getvalue()
 
 
-@pytest.mark.parametrize("before,after", [("default", GENERATION_CONFIG), (GENERATION_CONFIG, "default")])
-def test_config_upgrade_and_rollback_keep_terminal_bytes_and_fence_queued_work(tmp_path, before, after):
+@pytest.mark.parametrize(
+    "before,after", [("default", GENERATION_CONFIG), (GENERATION_CONFIG, "default")]
+)
+def test_config_upgrade_and_rollback_keep_terminal_bytes_and_fence_queued_work(
+    tmp_path, before, after
+):
     old = EngineStore(tmp_path / "engine", generation_config=before)
     completed, queued = str(uuid4()), str(uuid4())
     first, second = body(), body("previous preset queued job")

@@ -501,7 +501,9 @@ class CatalogStoreMixin:
             studyName=row["study_name_snapshot"],
             number=row["job_number"],
             query=row["query_snapshot"],
-            title=short_title(quality.get("title") if isinstance(quality, dict) else None, row["query_snapshot"]),
+            title=short_title(
+                quality.get("title") if isinstance(quality, dict) else None, row["query_snapshot"]
+            ),
             **quality_projection(quality),
             days=row["days"],
             finishedAt=_iso(row["finished_at"]),

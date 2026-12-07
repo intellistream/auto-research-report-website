@@ -524,13 +524,19 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         prefix = f"/api/research/studies/{row['study_id']}/jobs/{row['id']}"
         available = (values.get("report_formats") or "").split(",")
         formats = {fmt: f"{prefix}/report.{fmt}" for fmt in available if fmt} if readable else {}
-        quality = json.loads(values["quality_summary_json"]) if readable and values.get("quality_summary_json") else None
+        quality = (
+            json.loads(values["quality_summary_json"])
+            if readable and values.get("quality_summary_json")
+            else None
+        )
         return dict(
             id=row["id"],
             studyId=row["study_id"],
             number=row["number"],
             query=row["query"],
-            title=short_title(quality.get("title") if isinstance(quality, dict) else None, row["query"]),
+            title=short_title(
+                quality.get("title") if isinstance(quality, dict) else None, row["query"]
+            ),
             **quality_projection(quality),
             days=row["days"],
             retryOf=row["retry_of"],

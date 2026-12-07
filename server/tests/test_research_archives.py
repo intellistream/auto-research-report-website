@@ -42,7 +42,10 @@ def test_one_private_file_per_format_and_no_sqlite_payload(env):
     raw = env.finish(job)
     report = env.store.get_job("A", study["id"], job["id"])
     assert report["reportId"] == job["id"] and len(report["report"]) == 3
-    assert {key: report["quality"][key] for key in ("synthesisStatus", "reviewStatus", "issues", "issuesTruncated")} == dict(
+    assert {
+        key: report["quality"][key]
+        for key in ("synthesisStatus", "reviewStatus", "issues", "issuesTruncated")
+    } == dict(
         synthesisStatus="insufficient_evidence",
         reviewStatus="needs_revision",
         issues=[],
