@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import OverviewPage from "./OverviewPage";
@@ -37,9 +37,16 @@ const show = (params: Record<string, string> = {}) => {
 };
 const fullNode = (diagram: HTMLElement, stage: string) => diagram.querySelector<HTMLButtonElement>(`.complete-flow-card[data-stage="${stage}"]`)!;
 const compactNode = (container: HTMLElement, stage: string) => container.querySelector<HTMLButtonElement>(`.map-v2-node[data-stage="${stage}"]`)!;
+const observers = new Map<Element, (entries: { isIntersecting: boolean }[]) => void>();
+const approach = (element: Element) => act(() => observers.get(element)!([{ isIntersecting: true }]));
 beforeEach(() => {
+  observers.clear();
   vi.stubGlobal("ResizeObserver", undefined);
-  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe(element: Element) { observers.set(element, this.callback); }
+    disconnect() {}
+  });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -50,6 +57,18 @@ it("shows the homepage title while the catalog is pending or unavailable", () =>
   rerender(<MemoryRouter><OverviewPage days={[]} catalogError="HTTP 503" /></MemoryRouter>);
   expect(screen.getByRole("heading", { name: "推理性能研报" })).toBeTruthy();
   expect(screen.getByRole("alert").textContent).toContain("HTTP 503");
+});
+
+it("mounts each secondary chart independently when its slot is approached", async () => {
+  const { container } = show();
+  const [trend, distribution] = container.querySelectorAll(".overview-chart-slot");
+  expect(screen.queryByRole("heading", { name: "社区 PR 趋势" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "累计 PR 方向占比" })).toBeNull();
+  approach(trend);
+  expect(await screen.findByRole("heading", { name: "社区 PR 趋势" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "累计 PR 方向占比" })).toBeNull();
+  approach(distribution);
+  expect(await screen.findByRole("heading", { name: "累计 PR 方向占比" })).toBeTruthy();
 });
 
 describe("embedded complete lifecycle flow", () => {
@@ -120,13 +139,14 @@ describe("embedded complete lifecycle flow", () => {
     expect(Object.fromEntries(query())).toEqual({ source: upstream, from: days[6], to: days[0], stage: "prefill" });
   });
 
-  it("updates full-diagram totals and selected-direction evidence on source/date changes without closing the diagram", () => {
+  it("updates full-diagram totals and selected-direction evidence on source/date changes without closing the diagram", async () => {
     const { container, toggle, map } = show({ stage: "prefill" });
     const filterControls = within(container.querySelector<HTMLElement>(".overview-filters")!);
     const filterTrigger = filterControls.getByRole("button", { name: "总览筛选" });
     fireEvent.click(toggle);
     const diagram = within(map).getByRole("region", { name: "完整推理生命周期连线" });
-    const distribution = within(screen.getByRole("region", { name: "累计 PR 方向占比" }));
+    approach(container.querySelectorAll(".overview-chart-slot")[1]);
+    const distribution = within(await screen.findByRole("region", { name: "累计 PR 方向占比" }));
     fireEvent.click(distribution.getByRole("button", { name: "Prefill 输入上下文处理" }));
     expect(fullNode(diagram, "decode").getAttribute("aria-label")).toContain("14 个 PR");
     expect(within(diagram).getByText("16")).toBeTruthy();

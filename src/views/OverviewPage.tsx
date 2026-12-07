@@ -1,5 +1,5 @@
 import "./report-controls.css";
-import { useMemo, useRef } from "react";
+import { lazy, Suspense, useMemo, useRef, type ReactNode } from "react";
 import {
   ArrowDown,
   ArrowRight,
@@ -12,17 +12,29 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
-import DirectionDistribution from "../pages/DirectionDistribution";
 import InferenceMap from "../pages/InferenceMap";
-import ReportTrends from "../pages/ReportTrends";
 import { selectChapterIntros, type FlowIndex } from "../pages/chapter-intros";
-import { createFlowDetailLoader, FlowDetailsContext, uniquePRs, type decodeFlowSummary } from "../pages/flow-summary";
+import { createFlowDetailLoader, FlowDetailsContext, uniquePRs, useNearViewport, type decodeFlowSummary } from "../pages/flow-summary";
 import { localReports, type Catalog } from "../pages/report-preview-data";
 import aclStats from "virtual:aclgraph-summary";
+import { AsyncLoadBoundary } from "../shell/AsyncLoadBoundary";
 import OverviewFilters from "./OverviewFilters";
 import "./overview.css";
 import inferenceStages from "../inference-stages.json";
 const stageNames: Record<string,string> = inferenceStages;
+const ReportTrends = lazy(() => import("../pages/ReportTrends"));
+const DirectionDistribution = lazy(() => import("../pages/DirectionDistribution"));
+
+function OverviewChart({ eager, children }: { eager: boolean; children: ReactNode }) {
+  const [observe, near] = useNearViewport<HTMLDivElement>("240px 0px");
+  return <div className="overview-chart-slot" ref={observe}>
+    {(near || eager) && (
+      <AsyncLoadBoundary fallback={<p className="overview-status-card error" role="alert">图表暂时无法打开，请刷新页面。</p>}>
+        <Suspense fallback={<p className="overview-status-card" role="status">正在打开图表…</p>}>{children}</Suspense>
+      </AsyncLoadBoundary>
+    )}
+  </div>;
+}
 
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 function formatWeekday(day: string) {
@@ -334,8 +346,12 @@ export default function OverviewPage({
           </div>
 
           {/* Community Trends & Cumulative Distribution */}
-          <ReportTrends days={scopedDays} observations={observations} />
-          <DirectionDistribution entries={entries} />
+          <OverviewChart eager={query.has("chartDay")}>
+            <ReportTrends days={scopedDays} observations={observations} />
+          </OverviewChart>
+          <OverviewChart eager={query.get("distribution") === "compare"}>
+            <DirectionDistribution entries={entries} />
+          </OverviewChart>
 
           {/* Bottom Discovery: Recent Reports Grid + Flagship Topic Spotlight */}
           <div className="overview-discovery-grid">
