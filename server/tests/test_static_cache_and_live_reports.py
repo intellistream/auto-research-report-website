@@ -255,6 +255,8 @@ def security_headers(response):
         (f"group-research/versions/{VERSION}/bundle.json", CacheTier.IMMUTABLE),
         ("word-reports/catalog.json", CacheTier.INDEX_SHORT),
         ("word-reports/flow-index.json", CacheTier.INDEX_SHORT),
+        ("word-reports/flow-summary.json", CacheTier.INDEX_SHORT),
+        ("word-reports/flow-shards/2026-12.json", CacheTier.INDEX_SHORT),
         ("word-reports/topics.json", CacheTier.INDEX_SHORT),
         ("group-research/index.json", CacheTier.INDEX_SHORT),
         ("theme-init.js", CacheTier.STATIC_MEDIUM),
@@ -266,6 +268,7 @@ def security_headers(response):
         ("assets/index-abcdefgh.js", CacheTier.NO_STORE),
         ("robots.txt", CacheTier.NO_STORE),
         ("word-reports/other.json", CacheTier.NO_STORE),
+        ("word-reports/flow-shards/2026-13.json", CacheTier.NO_STORE),
         (f"word-reports/2026-02-30/{VERSION}/x.json", CacheTier.NO_STORE),
     ],
 )

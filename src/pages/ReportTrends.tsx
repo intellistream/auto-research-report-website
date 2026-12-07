@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
-import type { IndexedPR } from "./InferenceMap";
+import { uniquePRs, useFlowEvidence, type FlowObservation } from "./flow-summary";
 import "./report-trends.css";
 
 const directions = [
@@ -13,18 +13,8 @@ const conflict = ["classification_conflict", "分类不一致"] as const;
 const dayMs = 86_400_000;
 const shortDay = (day: string) => day.slice(5).replace("-", "/");
 
-export function uniquePRs(observations: IndexedPR[]) {
-  const byId = new Map<string, IndexedPR>();
-  for (const item of observations) {
-    const previous = byId.get(item.workId);
-    if (!previous) byId.set(item.workId, item);
-    else if (previous.stage !== item.stage) byId.set(item.workId, { ...previous, stage: conflict[0] });
-  }
-  return [...byId.values()];
-}
-
-function buildDays(days: string[], observations: IndexedPR[]) {
-  const byDay = new Map(days.map((day) => [day, [] as IndexedPR[]]));
+function buildDays(days: string[], observations: FlowObservation[]) {
+  const byDay = new Map(days.map((day) => [day, [] as FlowObservation[]]));
   for (const item of observations) byDay.get(item.day)?.push(item);
   if (!days.length) return [];
   const start = Date.parse(days.at(-1)!);
@@ -41,7 +31,7 @@ function buildDays(days: string[], observations: IndexedPR[]) {
   return result;
 }
 
-export default function ReportTrends({ days, observations }: { days: string[]; observations: IndexedPR[] }) {
+export default function ReportTrends({ days, observations }: { days: string[]; observations: FlowObservation[] }) {
   const [query, setQuery] = useSearchParams();
   const mode = query.get("heat") === "share" ? "share" : "count";
   const selectedDay = query.get("chartDay");
@@ -55,9 +45,13 @@ export default function ReportTrends({ days, observations }: { days: string[]; o
     if (region) region.scrollLeft = region.scrollWidth;
   }, [firstDay, lastDay]);
   const series = useMemo(() => buildDays(days, observations), [days, observations]);
+  const rows = series.some(({ counts }) => counts.has(conflict[0])) ? [...directions, conflict] : directions;
+  const selected = series.find(({ day, entries }) => day === selectedDay && entries);
+  const stage = rows.find(([key]) => key === selectedStage);
+  const selectedRows = selected?.entries?.filter((entry) => !stage || entry.stage === stage[0]);
+  const detail = useFlowEvidence(selectedRows);
   if (!series.length) return <section className="report-trends"><h2>社区 PR 趋势</h2><p>所选日期范围内没有日报。</p></section>;
 
-  const rows = series.some(({ counts }) => counts.has(conflict[0])) ? [...directions, conflict] : directions;
   const latest = series.at(-1)!;
   const peak = series.reduce((highest, day) => day.entries && day.entries.length >= (highest.entries?.length ?? 0) ? day : highest, latest);
   const value = (day: typeof latest, stage: string) => {
@@ -81,8 +75,6 @@ export default function ReportTrends({ days, observations }: { days: string[]; o
   const rise = changes.find(({ delta }) => delta >= 0.05);
   const smallest = changes.at(-1);
   const fall = smallest && smallest.delta <= -0.05 ? smallest : undefined;
-  const selected = series.find(({ day, entries }) => day === selectedDay && entries);
-  const stage = rows.find(([key]) => key === selectedStage);
   const activeDay = activeCell.slice(0, 10);
   const activeStage = activeCell.slice(10);
   const focusKey = series.some(({ day, entries }) => entries && day === activeDay)
@@ -125,7 +117,7 @@ export default function ReportTrends({ days, observations }: { days: string[]; o
       next?.cells[column]?.querySelector("button")?.focus();
     }
   }
-  const evidence = selected?.entries?.filter((entry) => !stage || entry.stage === stage[0]);
+  const evidence = detail.items;
   const format = (amount: number | null) => amount === null ? "—" : mode === "count" ? String(amount) : amount.toFixed(1) + "%";
   const shade = (amount: number) => ({ "--heat": amount / max } as CSSProperties);
   return (
@@ -179,11 +171,12 @@ export default function ReportTrends({ days, observations }: { days: string[]; o
         <span>每日按仓库与 PR 编号去重，缺报以横线表示。</span>
         <span>{changes.length ? "占比变化对比末 7 天和之前 7 天。" : "占比变化需要两组连续且有 PR 的 7 天窗口。"}</span>
       </div>
-      <span className="trend-sr-only" role="status">{selected && `${selected.day} 的 ${evidence?.length ?? 0} 个 PR 已显示在图表下方`}</span>
+      <span className="trend-sr-only" role="status">{selected && !detail.pending && !detail.error && `${selected.day} 的 ${evidence.length} 个 PR 已显示在图表下方`}</span>
       {selected && <div className="report-trends-evidence">
-        <div><h3>{shortDay(selected.day)} · {stage?.[1] ?? "全部环节"} · {evidence?.length ?? 0} 个 PR</h3>
+        <div><h3>{shortDay(selected.day)} · {stage?.[1] ?? "全部环节"} · {selectedRows?.length ?? 0} 个 PR</h3>
           <Link to={`/reports/${selected.day}`}>阅读当日日报 <ArrowUpRight size={14} aria-hidden /></Link></div>
-        {evidence?.length ? <ul>{evidence.map((item) => (
+        {detail.error ? <p role="alert">无法读取 PR 明细。请刷新日报页面。</p>
+          : detail.pending ? <p role="status">正在读取 PR 明细…</p> : evidence.length ? <ul>{evidence.map((item) => (
           <li key={item.workId}><Link to={{ pathname: `/reports/${item.day}`, search: new URLSearchParams({ section: item.number, version: item.version }).toString() }}>
             <span>{item.workId.includes("vllm-ascend") ? "Ascend" : "vLLM"} #{item.workId.split("#").at(-1)}</span>{item.title}
           </Link></li>

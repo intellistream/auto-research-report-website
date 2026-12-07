@@ -101,15 +101,15 @@ describe.each(["/", "/auto-research-report-website/"])("useJson fetch caching un
     const startup = startOverviewRequests();
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
       base + "word-reports/catalog.json",
-      base + "word-reports/flow-index.json",
+      base + "word-reports/flow-summary.json",
     ]);
     const view = renderHook(() => ({
       catalog: useJson("catalog.json", startup.catalog),
-      flow: useJson("flow-index.json", startup.flow),
+      summary: useJson("flow-summary.json", startup.summary),
     }), { reactStrictMode: true });
     await waitFor(() => {
       expect(view.result.current.catalog?.data).toEqual({ loaded: true });
-      expect(view.result.current.flow?.data).toEqual({ loaded: true });
+      expect(view.result.current.summary?.data).toEqual({ loaded: true });
     });
     expect(fetcher).toHaveBeenCalledTimes(2);
   });

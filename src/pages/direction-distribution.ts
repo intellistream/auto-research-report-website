@@ -1,17 +1,17 @@
 import { directionDefinitions, type DirectionKey } from "../optimization";
-import type { IndexedPR } from "./InferenceMap";
+import type { FlowObservation } from "./flow-summary";
 
 export const communitySources = [
   { key: "github:vllm-project/vllm", label: "vLLM" },
   { key: "github:vllm-project/vllm-ascend", label: "vLLM Ascend" },
 ] as const;
 
-export function prDirection(entry: IndexedPR): DirectionKey {
+export function prDirection(entry: FlowObservation): DirectionKey {
   return directionDefinitions.find((direction) => direction.key === entry.stage)?.key ?? "unclassified";
 }
 
 /** Uses the homepage's already deduplicated, source/date-filtered PR entries. */
-export function directionDistribution(entries: readonly IndexedPR[]) {
+export function directionDistribution(entries: readonly FlowObservation[]) {
   const counts = new Map<DirectionKey, number>();
   for (const entry of entries) {
     const direction = prDirection(entry);

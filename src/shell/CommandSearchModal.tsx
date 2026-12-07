@@ -5,7 +5,8 @@ import { useModSearchIndex } from "../features/group-mods/search";
 import { searchMods } from "../features/group-mods/selectors";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { TopicIndex } from "../pages/TopicPages";
-import { uniquePRs } from "../pages/ReportTrends";
+import { uniquePRs } from "../pages/flow-summary";
+import type { IndexedPR } from "../pages/InferenceMap";
 import { useJson, type Catalog } from "../pages/report-preview-data";
 import { ACLGRAPH_PROBLEMS, formatRepositoryLabel, getAclGraphAnalysisStats, type AclGraphProblem } from "../pages/aclgraph-analysis";
 import { DISTRIBUTED_PARALLEL_PROBLEMS, DISTRIBUTED_PARALLEL_PATH } from "../pages/distributed-parallel";
@@ -55,7 +56,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
   topics?: ReadonlyArray<Pick<TopicIndex["topics"][number], "id" | "title" | "description">>;
   days: string[];
   catalog?: Catalog;
-  deduplicatedPRs: ReturnType<typeof uniquePRs>;
+  deduplicatedPRs: IndexedPR[];
   mods: Parameters<typeof searchMods>[0];
   aclProblems: readonly AclGraphProblem[];
 }): SearchResultItem[] {

@@ -2,7 +2,8 @@ import { useId, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { DirectionKey } from "../optimization";
 import { donutArc } from "../donut";
-import { PRList, type IndexedPR } from "./InferenceMap";
+import { PRList } from "./InferenceMap";
+import { useFlowEvidence, type FlowObservation } from "./flow-summary";
 import {
   communitySources,
   directionDistribution,
@@ -79,7 +80,7 @@ function Ring({ stats, label, selected }: {
 export default function DirectionDistribution({
   entries,
 }: {
-  entries: IndexedPR[];
+  entries: FlowObservation[];
 }) {
   const [query, setQuery] = useSearchParams();
   const [selectedDirection, setSelectedDirection] = useState<DirectionKey | null>(null);
@@ -106,6 +107,7 @@ export default function DirectionDistribution({
       ];
   const selected = stats.directions.find((direction) => direction.key === selectedDirection);
   const directions = stats.directions.filter((d) => d.count > 0 || d.key === selectedDirection);
+  const detail = useFlowEvidence(selected && entries.filter((entry) => prDirection(entry) === selectedDirection));
 
   function toggleDirection(direction: DirectionKey) {
     setSelectedDirection((current) => current === direction ? null : direction);
@@ -227,12 +229,13 @@ export default function DirectionDistribution({
         {selected && (
           <section className="distribution-evidence" aria-labelledby={evidenceId + "-title"}>
             <h3 id={evidenceId + "-title"}>{selected.label} · {selected.count} 个 PR</h3>
-            <PRList
+            {detail.error ? <p role="alert">无法读取 PR 明细。请刷新日报页面。</p>
+              : detail.pending ? <p role="status">正在读取 PR 明细…</p> : <PRList
               key={JSON.stringify([selectedDirection, source, query.get("from"), query.get("to")])}
-              items={entries.filter((entry) => prDirection(entry) === selectedDirection)}
+              items={detail.items}
               searchLabel="搜索所选方向 PR"
               emptyMessage="当前日期与来源范围内，这个方向没有收录 PR。"
-            />
+            />}
           </section>
         )}
       </div>

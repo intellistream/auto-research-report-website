@@ -5,6 +5,7 @@ import InferenceStageDemo from "./InferenceStageDemo";
 import ChapterIntro from "./ChapterIntro";
 import CompleteInferenceFlow from "./CompleteInferenceFlow";
 import type { ChapterIntros } from "./chapter-intros";
+import { useFlowEvidence, useNearViewport, type FlowObservation } from "./flow-summary";
 import "./inference-map.css";
 import inferenceStages from "../inference-stages.json";
 
@@ -27,7 +28,7 @@ const supportArt = {
   resource_reclaim: { icon: Recycle, note: "结束后释放引用 · 缓存按条件复用" },
 } as const;
 
-function isAscend({ workId }: IndexedPR) {
+function isAscend({ workId }: FlowObservation) {
   return workId.startsWith("github:vllm-project/vllm-ascend#");
 }
 
@@ -91,13 +92,13 @@ export function PRList({ items, searchLabel = "搜索所选环节 PR", emptyMess
 }
 
 export default function InferenceMap({ entries, intros = {}, selection, select, scope }: {
-  entries: IndexedPR[]; intros?: ChapterIntros; selection: string | null; select: (stage: Stage) => void; scope: string;
+  entries: FlowObservation[]; intros?: ChapterIntros; selection: string | null; select: (stage: Stage) => void; scope: string;
 }) {
   const layout = useRef<HTMLDivElement>(null);
   const [jumpTo, setJumpTo] = useState<{ stage: Stage }>();
   const [fullFlow, setFullFlow] = useState(false);
   const panel = useId();
-  const grouped = new Map<string, { items: IndexedPR[]; ascend: number }>();
+  const grouped = new Map<string, { items: FlowObservation[]; ascend: number }>();
   for (const entry of entries) {
     const group = grouped.get(entry.stage) ?? { items: [], ascend: 0 };
     group.items.push(entry);
@@ -111,6 +112,11 @@ export default function InferenceMap({ entries, intros = {}, selection, select, 
     ? selection as Stage
     : count(busiest) ? busiest : undefined;
   const conflicts = count("classification_conflict");
+  const [observeEvidence, evidenceNear] = useNearViewport<HTMLDetailsElement>();
+  const detail = useFlowEvidence(selected ? grouped.get(selected)?.items : undefined, {
+    request: evidenceNear || selection === selected,
+    chapterStage: selected,
+  });
 
   useLayoutEffect(() => {
     if (!jumpTo || selected !== jumpTo.stage) return;
@@ -221,11 +227,12 @@ export default function InferenceMap({ entries, intros = {}, selection, select, 
               }}><ArrowUp size={14} aria-hidden />返回所选环节</button>}
           </header>
           {selected && selected !== "classification_conflict" && <InferenceStageDemo key={selected} stage={selected} onSelect={choose} />}
-          {selected && selected !== "classification_conflict" && <div className="map-v2-report-context"><ChapterIntro chapter={intros[selected]} omitIntroPrefix /></div>}
+          {selected && selected !== "classification_conflict" && <div className="map-v2-report-context"><ChapterIntro chapter={detail.chapter ?? intros[selected]} omitIntroPrefix /></div>}
           {selected ? (
-            <details key={selected + scope} className="map-v2-evidence" open={count(selected) > 0}>
+            <details key={selected + scope} ref={observeEvidence} className="map-v2-evidence" open={count(selected) > 0}>
               <summary><List size={16} aria-hidden />查看 {count(selected)} 条实际 PR <ChevronDown size={17} aria-hidden /></summary>
-              <PRList items={grouped.get(selected)?.items ?? []} />
+              {detail.error ? <p role="alert">无法读取 PR 明细。请刷新日报页面。</p>
+                : detail.pending ? <p role="status">正在读取 PR 明细…</p> : <PRList items={detail.items} />}
             </details>
           ) : <p className="map-v2-empty">可选择任一环节播放演示，或调整来源与日期查看实际 PR。</p>}
         </section>

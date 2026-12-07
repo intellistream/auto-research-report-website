@@ -24,6 +24,8 @@ reports/
       word-reports/
         catalog.json
         flow-index.json
+        flow-summary.json           # optional overview projection
+        flow-shards/                # optional monthly detail JSON
         topics.json
         <day>/<version>/report.json
         <day>/<version>/flow.png
@@ -193,7 +195,7 @@ boundary removes it before forwarding. Client headers and downstream
 | Tier | Paths | Exact Cache-Control |
 |---|---|---|
 | `IMMUTABLE` | Verified hashed `/assets/*`; dated/hash daily files; topic-papers/topic-reports topic/hash files; `/group-research/versions/<64-hex>/*` | `public, max-age=31536000, immutable` |
-| `INDEX_SHORT` | Three report indexes and `/group-research/index.json` | `public, max-age=0, s-maxage=60` |
+| `INDEX_SHORT` | Report indexes, `/word-reports/flow-summary.json`, `/word-reports/flow-shards/YYYY-MM.json`, and `/group-research/index.json` | `public, max-age=0, s-maxage=60` |
 | `STATIC_MEDIUM` | `/theme-init.js`, `/evidence/*`, `/data/*` | `public, max-age=0, s-maxage=300` |
 | `HTML_ENTRY` | `/`, `/index.html` | `public, max-age=0, must-revalidate` |
 | `NO_STORE` | All other paths, including unhashed assets | `no-store` |

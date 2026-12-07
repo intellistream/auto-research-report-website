@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import index from "../../public/word-reports/flow-index.json";
-import { uniquePRs } from "./ReportTrends";
+import { uniquePRs } from "./flow-summary";
 import {
   communitySources,
   directionDistribution,

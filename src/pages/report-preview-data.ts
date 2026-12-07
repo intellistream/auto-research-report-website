@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { FlowIndex } from "./chapter-intros";
+import type { FlowSummary } from "./flow-summary";
 
 type Part = { text: string; url?: string };
 export type Counts = { upstream: number; ascend: number; papers: number };
@@ -85,7 +85,7 @@ export function staticJsonFetchCache(input: string, baseUrl: string = import.met
   return isImmutableReportOrBundlePath(input, baseUrl) ? "default" : "no-cache";
 }
 
-async function readJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+export async function readReportJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const url = reportAsset(path);
   const response = await fetch(url, { signal, cache: staticJsonFetchCache(url) });
   if (!response.ok) throw new Error(`无法读取 ${path}（HTTP ${response.status}）`);
@@ -94,16 +94,16 @@ async function readJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 
 export type OverviewRequests = {
   catalog: Promise<Catalog>;
-  flow: Promise<FlowIndex>;
+  summary: Promise<FlowSummary>;
 };
 
 export function startOverviewRequests(): OverviewRequests {
-  const catalog = readJson<Catalog>("catalog.json");
-  const flow = readJson<FlowIndex>("flow-index.json");
+  const catalog = readReportJson<Catalog>("catalog.json");
+  const summary = readReportJson<FlowSummary>("flow-summary.json");
   // A fast failure can arrive before the lazy route subscribes to the request.
   void catalog.catch(() => {});
-  void flow.catch(() => {});
-  return { catalog, flow };
+  void summary.catch(() => {});
+  return { catalog, summary };
 }
 
 export function useJson<T>(path: string | undefined, initialRequest?: Promise<T>) {
@@ -111,7 +111,7 @@ export function useJson<T>(path: string | undefined, initialRequest?: Promise<T>
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
-    (initialRequest ?? readJson<T>(path, controller.signal))
+    (initialRequest ?? readReportJson<T>(path, controller.signal))
       .then((data) => {
         if (!controller.signal.aborted) setState({ path, data });
       })

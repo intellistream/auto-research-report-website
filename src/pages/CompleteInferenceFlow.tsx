@@ -7,7 +7,7 @@ import {
   Recycle,
   Sparkles,
 } from "lucide-react";
-import type { IndexedPR } from "./InferenceMap";
+import type { FlowObservation } from "./flow-summary";
 import "./complete-inference-flow.css";
 
 const stages = [
@@ -112,7 +112,7 @@ export default function CompleteInferenceFlow({
   onSelect,
   embedded = false,
 }: {
-  entries: IndexedPR[];
+  entries: FlowObservation[];
   selection: string | null;
   onSelect: (stage: FlowStage) => void;
   embedded?: boolean;

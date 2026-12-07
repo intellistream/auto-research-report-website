@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
 import { Link, Route, Routes, useLocation, useMatch, useParams, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "./chapter-intros";
+import { decodeFlowSummary, type FlowSummary } from "./flow-summary";
 import { localReports, useJson, type Catalog, type OverviewRequests, type Report } from "./report-preview-data";
 import type { TopicIndex } from "./TopicPages";
 import SiteLayout from "../shell/SiteLayout";
@@ -73,7 +74,11 @@ export default function DocxPreview({ initialOverview }: { initialOverview?: Ove
   );
   const research = useMatch("/research");
   const workbenchRoute = !!research || pathname === "/research/admin" || pathname === "/research/archives";
-  const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined, overview ? startup.current?.flow : undefined);
+  const summaryResult = useJson<FlowSummary>(
+    overview ? "flow-summary.json" : undefined, overview ? startup.current?.summary : undefined,
+  );
+  const summary = useMemo(() => decodeFlowSummary(summaryResult?.data, catalog, days), [summaryResult, catalog, days]);
+  const flow = useJson<FlowIndex>(overview && catalog && summaryResult && !summary ? "flow-index.json" : undefined);
   const topics = useJson<TopicIndex>(topicRoute ? "topics.json" : undefined);
 
   return (
@@ -81,7 +86,7 @@ export default function DocxPreview({ initialOverview }: { initialOverview?: Ove
       {overview ? (
         <AsyncLoadBoundary key="overview" fallback={<PageLoadError />}>
           <Suspense fallback={<div className="overview-status-card" role="status">正在打开页面…</div>}>
-            <OverviewPage catalog={catalog} catalogError={result?.error} days={days} result={flow} />
+            <OverviewPage catalog={catalog} catalogError={result?.error} days={days} result={flow} summary={summary} />
           </Suspense>
         </AsyncLoadBoundary>
       ) : authRoute ? (
