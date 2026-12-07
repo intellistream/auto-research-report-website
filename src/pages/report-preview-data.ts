@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { FlowIndex } from "./chapter-intros";
 
 type Part = { text: string; url?: string };
 export type Counts = { upstream: number; ascend: number; papers: number };
@@ -84,24 +85,40 @@ export function staticJsonFetchCache(input: string, baseUrl: string = import.met
   return isImmutableReportOrBundlePath(input, baseUrl) ? "default" : "no-cache";
 }
 
-async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
+async function readJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const url = reportAsset(path);
   const response = await fetch(url, { signal, cache: staticJsonFetchCache(url) });
   if (!response.ok) throw new Error(`无法读取 ${path}（HTTP ${response.status}）`);
   return response.json();
 }
 
-export function useJson<T>(path: string | undefined) {
+export type OverviewRequests = {
+  catalog: Promise<Catalog>;
+  flow: Promise<FlowIndex>;
+};
+
+export function startOverviewRequests(): OverviewRequests {
+  const catalog = readJson<Catalog>("catalog.json");
+  const flow = readJson<FlowIndex>("flow-index.json");
+  // A fast failure can arrive before the lazy route subscribes to the request.
+  void catalog.catch(() => {});
+  void flow.catch(() => {});
+  return { catalog, flow };
+}
+
+export function useJson<T>(path: string | undefined, initialRequest?: Promise<T>) {
   const [state, setState] = useState<{ path: string; data?: T; error?: string }>();
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
-    readJson<T>(path, controller.signal)
-      .then((data) => setState({ path, data }))
+    (initialRequest ?? readJson<T>(path, controller.signal))
+      .then((data) => {
+        if (!controller.signal.aborted) setState({ path, data });
+      })
       .catch((error: Error) => {
         if (!controller.signal.aborted) setState({ path, error: error.message });
       });
     return () => controller.abort();
-  }, [path]);
+  }, [path, initialRequest]);
   return state?.path === path ? state : undefined;
 }

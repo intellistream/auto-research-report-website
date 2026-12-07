@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useMemo } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
 import { Link, Route, Routes, useLocation, useMatch, useParams, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "./chapter-intros";
-import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
+import { localReports, useJson, type Catalog, type OverviewRequests, type Report } from "./report-preview-data";
 import type { TopicIndex } from "./TopicPages";
 import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
@@ -12,9 +12,8 @@ function loadOnce<T>(load: () => Promise<T>) {
   let promise: Promise<T> | undefined;
   return () => (promise ??= load());
 }
-const loadOverview = loadOnce(() => import("../views/OverviewPage"));
 const loadArchive = loadOnce(() => import("../views/ArchivePage"));
-const OverviewPage = lazy(loadOverview);
+const OverviewPage = lazy(() => import("../views/OverviewPage"));
 const ArchivePage = lazy(loadArchive);
 
 const DailyReportReader = lazy(() => import("./DailyReportReader"));
@@ -50,18 +49,23 @@ function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
   );
 }
 
-export default function DocxPreview() {
+export default function DocxPreview({ initialOverview }: { initialOverview?: OverviewRequests }) {
   const { pathname } = useLocation();
+  const overview = pathname === "/";
+  const startup = useRef(initialOverview);
   // Fetch route code alongside its catalog, while containing failures at the route.
   useEffect(() => {
-    const load = pathname === "/" ? loadOverview : pathname === "/reports" ? loadArchive : undefined;
-    if (load) void load().catch(() => { /* The local boundary supplies recovery when rendered. */ });
+    if (pathname !== "/") startup.current = undefined;
+    if (pathname === "/reports") void loadArchive().catch(() => { /* The local boundary supplies recovery when rendered. */ });
   }, [pathname]);
   const authRoute = pathname === "/login" || pathname === "/register";
   const workloadRoute = !!useMatch("/workloads/:slug?");
   const groupRoute = /^\/group-mods(?:\/|$)/.test(pathname);
   const topicRoute = /^\/topics(?:\/|$)/.test(pathname);
-  const result = useJson<Catalog>(authRoute || topicRoute || groupRoute || workloadRoute ? undefined : "catalog.json");
+  const result = useJson<Catalog>(
+    authRoute || topicRoute || groupRoute || workloadRoute ? undefined : "catalog.json",
+    overview ? startup.current?.catalog : undefined,
+  );
   const catalog = result?.data;
   const days = useMemo(
     () => (catalog?.schemaVersion === 1 ? Object.keys(catalog.days).sort().reverse() : []),
@@ -69,13 +73,18 @@ export default function DocxPreview() {
   );
   const research = useMatch("/research");
   const workbenchRoute = !!research || pathname === "/research/admin" || pathname === "/research/archives";
-  const overview = pathname === "/";
-  const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined);
+  const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined, overview ? startup.current?.flow : undefined);
   const topics = useJson<TopicIndex>(topicRoute ? "topics.json" : undefined);
 
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
-      {authRoute ? (
+      {overview ? (
+        <AsyncLoadBoundary key="overview" fallback={<PageLoadError />}>
+          <Suspense fallback={<div className="overview-status-card" role="status">正在打开页面…</div>}>
+            <OverviewPage catalog={catalog} catalogError={result?.error} days={days} result={flow} />
+          </Suspense>
+        </AsyncLoadBoundary>
+      ) : authRoute ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开登录页面…</div>}>
           <Routes><Route path="/login" element={<AuthLoginPage />} /><Route path="/register" element={<AuthRegisterPage />} /></Routes>
         </Suspense>
@@ -113,7 +122,6 @@ export default function DocxPreview() {
       ) : (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开页面…</div>}>
           <Routes>
-            <Route path="/" element={<AsyncLoadBoundary key="overview" fallback={<PageLoadError />}><OverviewPage catalog={catalog} days={days} result={flow} /></AsyncLoadBoundary>} />
             <Route path="/reports" element={<AsyncLoadBoundary key="archive" fallback={<PageLoadError />}><ArchivePage catalog={catalog} days={days} /></AsyncLoadBoundary>} />
             <Route path="/reports/:day" element={<ReaderRoute catalog={catalog} days={days} />} />
             <Route

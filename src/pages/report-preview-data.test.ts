@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isImmutableReportOrBundlePath, staticJsonFetchCache, useJson } from "./report-preview-data";
+import { isImmutableReportOrBundlePath, startOverviewRequests, staticJsonFetchCache, useJson } from "./report-preview-data";
 
 const hash = "abcdef0123456789".repeat(4);
 const immutablePaths = [
@@ -95,5 +95,22 @@ describe.each(["/", "/auto-research-report-website/"])("useJson fetch caching un
     expect(signal.aborted).toBe(false);
     view.unmount();
     expect(signal.aborted).toBe(true);
+  });
+
+  it("starts both homepage reads before mount and uses the early promises", async () => {
+    const startup = startOverviewRequests();
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      base + "word-reports/catalog.json",
+      base + "word-reports/flow-index.json",
+    ]);
+    const view = renderHook(() => ({
+      catalog: useJson("catalog.json", startup.catalog),
+      flow: useJson("flow-index.json", startup.flow),
+    }), { reactStrictMode: true });
+    await waitFor(() => {
+      expect(view.result.current.catalog?.data).toEqual({ loaded: true });
+      expect(view.result.current.flow?.data).toEqual({ loaded: true });
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });

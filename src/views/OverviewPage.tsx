@@ -31,10 +31,12 @@ function formatWeekday(day: string) {
 
 export default function OverviewPage({
   catalog,
+  catalogError,
   days,
   result,
 }: {
-  catalog: Catalog;
+  catalog?: Catalog;
+  catalogError?: string;
   days: string[];
   result?: { data?: FlowIndex; error?: string };
 }) {
@@ -43,11 +45,11 @@ export default function OverviewPage({
   const source = query.get("source") ?? "";
   const from = query.get("from") ?? "";
   const to = query.get("to") ?? "";
-  const data = result?.data;
 
   const latestDay = days[0];
-  const latest = catalog.days[latestDay];
-  const latestCounts = latest.versions.find((version) => version.sha256 === latest.current)?.counts;
+  const latest = catalog?.days?.[latestDay];
+  const latestCounts = latest?.versions.find((version) => version.sha256 === latest.current)?.counts;
+  const data = latest ? result?.data : undefined;
 
   function selectStage(stage: string) {
     const next = new URLSearchParams(query);
@@ -80,13 +82,13 @@ export default function OverviewPage({
     const intros = selectChapterIntros(
       data?.chapters,
       indexedEntries,
-      Object.fromEntries(days.map((day) => [day, catalog.days[day].current])),
+      catalog ? Object.fromEntries(days.map((day) => [day, catalog.days[day].current])) : {},
       scopedDays,
       source,
     );
     const papers = scopedDays.reduce((sum, day) => {
-      const record = catalog.days[day];
-      return sum + (record.versions.find(({ sha256 }) => sha256 === record.current)?.counts.papers ?? 0);
+      const record = catalog?.days[day];
+      return sum + (record?.versions.find(({ sha256 }) => sha256 === record.current)?.counts.papers ?? 0);
     }, 0);
 
     let ascendCount = 0;
@@ -157,7 +159,7 @@ export default function OverviewPage({
           </div>
         </div>
 
-        <Link className="overview-latest-card" to={`/reports/${latestDay}`}>
+        {latest ? <Link className="overview-latest-card" to={`/reports/${latestDay}`}>
           <div className="latest-card-top">
             <span className="latest-live-badge">
               <span className="latest-pulse" aria-hidden="true" />
@@ -210,13 +212,19 @@ export default function OverviewPage({
               </div>
             </>
           )}
-        </Link>
+        </Link> : (
+          <div className="overview-latest-card" role={catalogError || catalog ? "alert" : "status"}>
+            {catalogError ? (
+              <p>{localReports ? "请先导入本地日报。" : "日报目录加载失败。"}{catalogError}</p>
+            ) : <p>{catalog ? "索引为空或版本不支持。" : "正在加载日报索引…"}</p>}
+          </div>
+        )}
       </section>
 
-      <OverviewFilters contentRef={contentRef} days={days}
-        reportCount={scopedDays.length} prCount={data ? entries.length : undefined} />
+      {latest && <OverviewFilters contentRef={contentRef} days={days}
+        reportCount={scopedDays.length} prCount={data ? entries.length : undefined} />}
 
-      {result?.error ? (
+      {!catalog || !latest ? null : result?.error ? (
         <div className="overview-status-card error" role="alert">
           无法读取 PR 索引。{localReports && "请检查本地日报导入结果。"}
         </div>
