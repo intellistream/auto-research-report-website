@@ -2235,7 +2235,7 @@ def test_orphan_status_retry_and_execution_keep_original_identity(env, monkeypat
             status = await client.get(f"/api/agent/turns/{tid}")
             assert status.status_code == 200
             assert (
-                status.json()["state"] == "reserved"
+                status.json()["state"] == "prepared"
                 and status.json()["settlementState"] == "pending"
             )
             env.members[OWNER] = env.members[OTHER]

@@ -1,11 +1,15 @@
 """Owner-private session DTOs and coordinated deletion, without Track 1 mutations."""
 
 import asyncio
+import base64
+import binascii
 import inspect
 import json
+import math
 import os
 import re
 from contextlib import ExitStack, contextmanager
+from heapq import nlargest
 
 from ..agent_storage.cold_retention import (
     _COLD_KEY,
@@ -23,6 +27,7 @@ from ..agent_storage.cold_retention import (
 )
 from ..agent_storage.user_kb_store import _regular_file
 from ..retrieval.tree_builder import build_search_text
+from .reference_contract import uuid_id
 from .sse import fail, utc_iso
 from .workers import optional_attribute
 
@@ -70,6 +75,46 @@ def session_query(params):
             raise fail("invalid_request")
         values[key] = int(value)
     return values
+
+
+def turns_query(params):
+    pairs = list(params.multi_items())
+    values = dict(pairs)
+    if len(values) != len(pairs) or values.keys() - {"turns_cursor", "turns_limit"}:
+        raise fail("invalid_request")
+    limit = values.get("turns_limit", "50")
+    if not re.fullmatch(r"[0-9]{1,7}", limit) or int(limit) < 1:
+        raise fail("invalid_request")
+    return dict(turns_cursor=values.get("turns_cursor"), turns_limit=min(int(limit), 100))
+
+
+def _turn_cursor(session_id, after, pinned):
+    raw = json.dumps([session_id, after, pinned], separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _read_turn_cursor(session_id, cursor):
+    if cursor is None:
+        return None, None
+    try:
+        if not isinstance(cursor, str) or not 1 <= len(cursor) <= 512:
+            raise ValueError()
+        raw = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
+        identity, after, pinned = json.loads(raw)
+        if identity != session_id:
+            raise ValueError()
+        if after is not None:
+            created, turn = after
+            if type(created) not in (int, float) or not math.isfinite(created):
+                raise ValueError()
+            uuid_id(turn)
+        if pinned is not None:
+            uuid_id(pinned)
+        if after is None and pinned is None:
+            raise ValueError()
+        return after, pinned
+    except (ValueError, TypeError, binascii.Error):
+        raise fail("invalid_request") from None
 
 
 @contextmanager
@@ -157,6 +202,63 @@ class SessionService:
 
     def summary(self, owner, session_id):
         return self.runtime.session_detail(owner, session_id, include_messages=False)
+
+    def turn_page(self, owner, session_id, *, turns_cursor=None, turns_limit=50, records=None):
+        if type(turns_limit) is not int or turns_limit < 1:
+            raise fail("invalid_request")
+        limit = min(turns_limit, 100)
+        after, pinned = _read_turn_cursor(session_id, turns_cursor)
+        if records is None:
+            with self.runtime.kb_store.connection(owner) as db:
+                where, args = "session_id=?", [session_id]
+                if after is not None:
+                    where += " AND (created_at,turn_id)<(?,?)"
+                    args.extend(after)
+                if pinned:
+                    where += " AND turn_id!=?"
+                    args.append(pinned)
+                rows = [
+                    dict(row)
+                    for row in db.execute(
+                        f"SELECT * FROM agent_turns WHERE {where} ORDER BY created_at DESC,turn_id DESC LIMIT ?",
+                        (*args, limit + 1),
+                    )
+                ]
+                active = (
+                    db.execute(
+                        "SELECT * FROM agent_turns WHERE session_id=? AND state IN ('prepared','running') ORDER BY created_at DESC,turn_id DESC LIMIT 1",
+                        (session_id,),
+                    ).fetchone()
+                    if turns_cursor is None
+                    else None
+                )
+        else:
+            rows = nlargest(
+                limit + 1,
+                (
+                    record["row"]
+                    for record in records
+                    if record["table"] == "agent_turns"
+                    and record["row"]["turn_id"] != pinned
+                    and (
+                        after is None
+                        or (record["row"]["created_at"], record["row"]["turn_id"]) < tuple(after)
+                    )
+                ),
+                key=lambda row: (row["created_at"], row["turn_id"]),
+            )
+            active = None  # Cold archival excludes sessions with active turns.
+        injected = active is not None and active["turn_id"] not in {
+            row["turn_id"] for row in rows[:limit]
+        }
+        normal = rows[: limit - int(injected)]
+        if injected:
+            pinned = active["turn_id"]
+        boundary = [normal[-1]["created_at"], normal[-1]["turn_id"]] if normal else after
+        next_cursor = (
+            _turn_cursor(session_id, boundary, pinned) if len(rows) > len(normal) else None
+        )
+        return ([dict(active)] if injected else []) + normal, next_cursor
 
     def rename(self, owner, session_id, title, epoch, session_hash):
         if (

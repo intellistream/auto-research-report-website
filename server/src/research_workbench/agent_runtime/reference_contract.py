@@ -111,9 +111,14 @@ class ReferenceResolver:
             job = db.execute(
                 "SELECT owner_user_id FROM wb_research_jobs WHERE id=?", (row["job_id"],)
             ).fetchone()
+            study = db.execute(
+                "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?",
+                (row["study_id"], owner),
+            ).fetchone()
         cutoff = row["user_readable_until"]
         if (
             tomb
+            or study is None
             or (job and job[0] != owner)
             or row["delete_requested_at"] is not None
             or row["content_state"] != "ready"
@@ -371,6 +376,11 @@ class ReferenceResolver:
                     ).fetchone()
                     if note is None:
                         raise fail("not_found")
+                    source = db.execute(
+                        "SELECT study_id FROM kb_sources WHERE source_key=?", (note["source_id"],)
+                    ).fetchone()
+                    if "studyId" in chip and (source is None or chip["studyId"] != source[0]):
+                        raise fail("not_found")
                     try:
                         self.service.journal.verify_sources(
                             owner,
@@ -388,5 +398,21 @@ class ReferenceResolver:
                         ).fetchone()
                     ):
                         raise fail("not_found")
+            elif chip["kind"] == "daily_report":
+                with self.service.kb_store.connection(owner) as db:
+                    source = db.execute(
+                        "SELECT source_key,study_id FROM kb_sources WHERE source_type='public_daily' AND (source_id=? OR source_key=?)",
+                        (chip["dailyReportId"], chip["dailyReportId"]),
+                    ).fetchone()
+                    if source is None or (
+                        "studyId" in chip and chip["studyId"] != source["study_id"]
+                    ):
+                        raise fail("not_found")
+                    self.service.journal.verify_sources(
+                        owner,
+                        (source[0],),
+                        db=db,
+                        session_id=context.session_id if context else None,
+                    )
             resolved.append(chip)
         return resolved
