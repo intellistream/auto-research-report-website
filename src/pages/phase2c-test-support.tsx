@@ -35,11 +35,11 @@ export function mountWorkbench(path: string) {
 }
 export const composer = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 export async function settle() { await act(async () => { for (let n = 0; n < 20; n++) await Promise.resolve(); }); }
-export async function readyAgent() {
-  await screen.findByRole("region", { name: "个人 Agent 研究工作区" });
-  await waitFor(() => { if (!document.querySelector(".wb-agent-session-link")) throw new Error("Session index not ready"); });
+export async function readyAgent(timeout?: number) {
+  await screen.findByRole("region", { name: "个人 Agent 研究工作区" }, { timeout });
+  await waitFor(() => { if (!document.querySelector(".wb-agent-session-link")) throw new Error("Session index not ready"); }, { timeout });
   await settle();
-  await waitFor(() => { if (composer().disabled) throw new Error("Composer not ready"); });
+  await waitFor(() => { if (composer().disabled) throw new Error("Composer not ready"); }, { timeout });
 }
 export async function click(name: string | RegExp, role: "button" | "tab" = "button") {
   for (const element of document.querySelectorAll<HTMLDetailsElement>("details")) {

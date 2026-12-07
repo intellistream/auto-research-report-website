@@ -1,7 +1,7 @@
 import type { Job, Study } from "./workbench-api";
 import type { ContentFailure } from "./WorkbenchContentState";
 import {
-  AgentApiError, classifyAgentFailure as classifyContractFailure,
+  AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
   type AgentCitation, type AgentFailureCategory, type AgentMemoryItem, type AgentMemoryType,
   type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSettlementState,
   type AgentSkillName, type AgentSSEEvent, type AgentSSEPayloads, type AgentThinkingPhase,
@@ -64,13 +64,14 @@ export interface AgentLiveTurn {
   streamingBody: string; citations: AgentCitation[]; toolCalls: AgentToolCallState[];
   memoryProposals: AgentTurnMemoryProposal[]; usageRecords: AgentSSEPayloads["usage.recorded"][];
   terminalStatus?: "completed" | "cancelled" | "failed"; settlementState?: AgentSettlementState;
-  resumeUnavailable?: boolean; failure?: AgentFailureRecord;
+  resumeUnavailable?: boolean; replayIncomplete?: boolean; failure?: AgentFailureRecord;
 }
 export interface AgentWorkspaceState {
   projects: Study[]; projectsLoading: boolean; projectsError: string; collapsedProjectIds: ReadonlySet<string>;
   sessions: AgentSession[]; sessionsLoading: boolean; sessionsError: string; searchQuery: string;
   activeProjectId: string | null; activeSessionId: string | null;
   sessionDetail: AgentSessionDetail | null; sessionLoading: boolean; sessionError: string;
+  turnsPageLoading: boolean; turnsPageError: string;
   sessionFailure?: ContentFailure;
   projectSettingsById: Record<string, ProjectKnowledgeSettings>; settingsLoading: boolean; settingsSaving: boolean; settingsError: string;
   usage: AgentUsageSummary | null; usageError: string;
@@ -87,7 +88,7 @@ export function createInitialAgentWorkspaceState(): AgentWorkspaceState {
   return {
     projects: [], projectsLoading: false, projectsError: "", collapsedProjectIds: new Set(),
     sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", activeProjectId: null, activeSessionId: null,
-    sessionDetail: null, sessionLoading: false, sessionError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
+    sessionDetail: null, sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
     usage: null, usageError: "", researchCards: [], researchCardsLoading: false, researchCardsError: "", activeTurn: null,
     pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, researchComposerSources: {},
     reader: { open: false, fullscreen: false, mobilePane: "chat", tab: "original", loading: false, projectJobs: [], knownSections: [] },
@@ -113,7 +114,10 @@ export type AgentWorkspaceAction =
   | { type: "START_NEW_SESSION"; projectId: string | null }
   | { type: "TOGGLE_PROJECT"; projectId: string }
   | { type: "ADD_REFERENCE"; reference: StructuredReferenceChip }
-  | { type: "TURN_START"; turn: AgentTurn; userMessage?: AgentMessage }
+  | { type: "TURN_START"; turn: Pick<AgentTurn, "turnId" | "sessionId" | "state"> & Partial<AgentTurn>; userMessage?: AgentMessage }
+  | { type: "TURN_STATUS"; turn: AgentTurn }
+  | { type: "SESSION_DETAIL"; detail: AgentSessionDetail }
+  | { type: "SESSION_TURNS_PAGE"; detail: AgentSessionDetail; cursor: string }
   | { type: "SSE_EVENT"; event: AgentSSEEvent }
   | { type: "STREAM_STATE"; turnId: string; streamState: AgentLiveTurn["streamState"] }
   | { type: "TURN_FAILURE"; turnId?: string; failure: AgentFailureRecord }
@@ -127,7 +131,7 @@ export type AgentWorkspaceAction =
 function selectContext(state: AgentWorkspaceState, projectId: string | null, sessionId: string | null): AgentWorkspaceState {
   // Clear before any network request starts. A standalone session is its own context.
   return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
-    sessionLoading: false, sessionError: "", sessionFailure: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
+    sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
     researchCards: [], researchCardsLoading: false, researchCardsError: "", composer: { text: "", references: [], selectedSkill: null },
     localDraftComposer: undefined, researchComposerSources: {},
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,
@@ -135,20 +139,37 @@ function selectContext(state: AgentWorkspaceState, projectId: string | null, ses
 }
 function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: string): AgentWorkspaceState {
   const detail = state.sessionDetail;
-  if (!detail || detail.sessionId !== turn.sessionId || !turn.streamingBody.trim()
+  if (!detail || detail.sessionId !== turn.sessionId || turn.replayIncomplete || !turn.streamingBody.trim()
     || detail.messages.some(message => message.messageId === turn.messageId || (message.turnId === turn.turnId && message.role === "assistant"))) return { ...state, activeTurn: turn };
   const message: AgentMessage = { messageId: turn.messageId || `${turn.turnId}:assistant`, turnId: turn.turnId,
     sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], citations: turn.citations, createdAt: at };
   return { ...state, activeTurn: turn, sessionDetail: { ...detail, messages: [...detail.messages, message] } };
+}
+function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorkspaceState {
+  if (receipt.sessionId !== state.activeSessionId || !state.sessionDetail) return state;
+  const detail = state.sessionDetail;
+  const turns = [...(detail.turns || []).filter(item => item.turnId !== receipt.turnId), receipt];
+  const active = state.activeTurn;
+  const terminal = ["completed", "failed", "cancelled"].includes(receipt.state) ? receipt.state as NonNullable<AgentLiveTurn["terminalStatus"]> : undefined;
+  return { ...state, sessionDetail: { ...detail, turns }, activeTurn: active?.turnId !== receipt.turnId ? active : {
+    ...active, settlementState: receipt.settlementState,
+    ...(terminal ? { terminalStatus: terminal, streamState: terminal, resumeUnavailable: false,
+      failure: terminal === "completed" ? undefined : { key: `turn:${receipt.turnId}`, category: "execution_failed", code: receipt.errorCode || (terminal === "cancelled" ? "cancelled" : "internal_error"),
+        message: agentTurnErrorMessage(receipt.errorCode || (terminal === "cancelled" ? "cancelled" : "internal_error")), retryable: receipt.retryable, canResendDraft: false } } : {}),
+  } };
 }
 function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWorkspaceState {
   const active = state.activeTurn;
   if (!active || active.turnId !== event.turnId || active.sessionId !== state.activeSessionId || active.terminalStatus
     || !Number.isSafeInteger(event.seq) || event.seq <= active.lastSeq) return state;
   const turn = { ...active, lastSeq: event.seq, lastEventId: event.id };
+  // A journal gap means deltas are a suffix, never a complete answer.
+  if (event.seq > active.lastSeq + 1) { turn.replayIncomplete = true; turn.streamingBody = ""; turn.citations = []; }
   switch (event.event) {
     case "turn.started":
       if (event.payload.sessionId !== turn.sessionId) return state;
+      { const receipt = state.sessionDetail?.turns?.find(item => item.turnId === turn.turnId);
+        if (receipt) state = turnStatus(state, { ...receipt, state: "running" }); }
       turn.messageId = event.payload.messageId; break;
     case "thinking.delta": {
       const { phase, status } = event.payload;
@@ -158,11 +179,11 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       break;
     }
     case "message.delta":
-      if (typeof event.payload.text === "string") { turn.streamingBody += event.payload.text; turn.messageId = event.payload.messageId; }
+      if (!turn.replayIncomplete && typeof event.payload.text === "string") { turn.streamingBody += event.payload.text; turn.messageId = event.payload.messageId; }
       break;
     case "citation.attached": {
       const citation = event.payload, key = citation.citationId || citation.resourceId || citation.url;
-      if (key && !turn.citations.some(item => (item.citationId || item.resourceId || item.url) === key)) turn.citations = [...turn.citations, citation];
+      if (!turn.replayIncomplete && key && !turn.citations.some(item => (item.citationId || item.resourceId || item.url) === key)) turn.citations = [...turn.citations, citation];
       break;
     }
     case "tool.called": {
@@ -199,12 +220,15 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
     case "error": {
       const p = event.payload;
       turn.failure = agentFailure(new AgentApiError(p.message, p.code, 500, { retryable: p.retryable, traceId: p.traceId }), { write: false });
-      if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.streamState = "failed"; }
+      if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; turn.streamingBody = ""; turn.citations = []; turn.streamState = "failed"; }
       break;
     }
     case "turn.completed":
       turn.terminalStatus = event.payload.status; turn.settlementState = event.payload.settlementState; turn.streamState = event.payload.status;
-      return finalizeTurn(state, turn, event.at);
+      const receipt = state.sessionDetail?.turns?.find(item => item.turnId === turn.turnId);
+      const finalized = finalizeTurn(state, turn, event.at);
+      return receipt ? turnStatus(finalized, { ...receipt, state: event.payload.status, settlementState: event.payload.settlementState,
+        lastEventId: event.id, completedAt: event.at, errorCode: turn.failure?.code || (event.payload.status === "cancelled" ? "cancelled" : receipt.errorCode), retryable: false, retryInput: null }) : finalized;
   }
   return { ...state, activeTurn: turn };
 }
@@ -250,23 +274,58 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "ADD_REFERENCE":
       if (action.reference.studyId && action.reference.studyId !== state.activeProjectId) return state;
       return { ...state, composer: { ...state.composer, references: upsertReference(state.composer.references, action.reference) } };
+    case "SESSION_DETAIL": {
+      if (action.detail.sessionId !== state.activeSessionId || action.detail.studyId !== state.activeProjectId) return state;
+      const turns = action.detail.turns || [];
+      const messages = action.detail.messages.map(message => {
+        const receipt = turns.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
+        return receipt && message.role === "user" ? { ...message, references: message.sourceRedacted ? [] : receipt.references } : message;
+      });
+      let next = { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
+      for (const receipt of action.detail.turns || []) next = turnStatus(next, receipt) as typeof next;
+      const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
+      if (next.activeTurn && (next.activeTurn.terminalStatus || receipt?.referencesUnavailable)) next = { ...next, activeTurn: {
+        ...next.activeTurn, streamingBody: "", citations: [], toolCalls: [],
+        ...(receipt?.referencesUnavailable ? { replayIncomplete: true } : {}),
+      } };
+      return next;
+    }
+    case "SESSION_TURNS_PAGE": {
+      const detail = state.sessionDetail;
+      if (!detail || action.detail.sessionId !== state.activeSessionId || action.detail.studyId !== state.activeProjectId
+        || detail.turnsNextCursor !== action.cursor) return state;
+      const turns = [...new Map([...(detail.turns || []), ...(action.detail.turns || [])].map(turn => [turn.turnId, turn])).values()];
+      const messages = detail.messages.map(message => {
+        const receipt = action.detail.turns?.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
+        return receipt && message.role === "user" ? { ...message, references: message.sourceRedacted ? [] : receipt.references } : message;
+      });
+      return { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
+    }
+    case "TURN_STATUS": return turnStatus(state, action.turn);
     case "TURN_START": {
       if (action.turn.sessionId !== state.activeSessionId) return state;
+      const receipt: AgentTurn = { errorCode: null, retryable: false, settlementState: "pending", lastEventId: null,
+        eventsUrl: `/api/agent/turns/${action.turn.turnId}/events`, createdAt: "", completedAt: null, userMessageId: null,
+        references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null, ...action.turn };
       const message = action.userMessage, detail = state.sessionDetail;
-      return { ...state,
+      const terminal = ["completed", "failed", "cancelled"].includes(action.turn.state) ? action.turn.state as NonNullable<AgentLiveTurn["terminalStatus"]> : undefined;
+      return turnStatus({ ...state,
         sessionDetail: message && detail && !detail.messages.some(item => item.messageId === message.messageId)
           ? { ...detail, messages: [...detail.messages, message] } : detail,
-        activeTurn: { turnId: action.turn.turnId, sessionId: action.turn.sessionId, messageId: "", streamState: "connecting",
-          lastEventId: null, lastSeq: 0, streamingBody: "", citations: [], toolCalls: [], memoryProposals: [], usageRecords: [] } };
+        activeTurn: { turnId: action.turn.turnId, sessionId: action.turn.sessionId, messageId: "", streamState: terminal || "connecting", terminalStatus: terminal,
+          replayIncomplete: receipt.replayStartSeq > 1 || receipt.referencesUnavailable,
+          lastEventId: null, lastSeq: 0, streamingBody: "", citations: [], toolCalls: [], memoryProposals: [], usageRecords: [] } }, receipt);
     }
     case "SSE_EVENT": return reduceEvent(state, action.event);
     case "STREAM_STATE":
       return state.activeTurn?.turnId === action.turnId && !state.activeTurn.terminalStatus
-        ? { ...state, activeTurn: { ...state.activeTurn, streamState: action.streamState } } : state;
+        ? { ...state, activeTurn: { ...state.activeTurn, streamState: action.streamState,
+          ...(["connecting", "connected"].includes(action.streamState) ? { failure: undefined } : {}) } } : state;
     case "TURN_FAILURE":
       return action.turnId && state.activeTurn?.turnId === action.turnId && !state.activeTurn.terminalStatus
         ? { ...state, activeTurn: { ...state.activeTurn, streamState: "failed", failure: action.failure,
-          resumeUnavailable: action.failure.code === "stream_resume_unavailable" } }
+          resumeUnavailable: action.failure.code === "stream_resume_unavailable",
+          ...(action.failure.code === "stream_resume_unavailable" ? { replayIncomplete: true, streamingBody: "", citations: [] } : {}) } }
         : action.turnId ? state : { ...state, pendingFailures: { ...state.pendingFailures, [action.failure.key]: action.failure } };
     case "SET_FAILURE": return { ...state, pendingFailures: { ...state.pendingFailures, [action.failure.key]: action.failure } };
     case "CLEAR_FAILURE": {

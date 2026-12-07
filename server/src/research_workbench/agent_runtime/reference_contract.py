@@ -96,6 +96,65 @@ class ReferenceResolver:
     def __init__(self, service):
         self.service = service
 
+    @staticmethod
+    def _argument_targets(tool, arguments):
+        if tool in {"decompose_report", "report_section_reader"} and any(
+            key in arguments for key in ("reportId", "resourceId")
+        ):
+            fields = {
+                "reportId": "report_id",
+                "resourceId": "resource_id",
+                "reportVersion": "version",
+                "jsonPointer": "json_pointer",
+                "sectionId": "section_id",
+            }
+            return [{fields[key]: value for key, value in arguments.items() if key in fields}]
+        if tool == "compare_reports":
+            if "reportIds" in arguments and "resourceIds" in arguments:
+                raise fail("invalid_request")
+            for key, field in (("reportIds", "report_id"), ("resourceIds", "resource_id")):
+                if key in arguments:
+                    identities = arguments[key]
+                    if type(identities) is not list or not 2 <= len(identities) <= 16:
+                        raise fail("invalid_request")
+                    return [{field: identity} for identity in identities]
+        return []
+
+    def snapshot_arguments(self, owner, tool, arguments):
+        """Capture direct tool identities before reservation, only for private metadata."""
+        snapshots = []
+        for target in self._argument_targets(tool, arguments):
+            resolved = self.report(owner, **target)
+            snapshots.append(
+                dict(
+                    target=target,
+                    reportId=resolved["report"]["report_id"],
+                    reportVersion=resolved["report"]["report_version"],
+                )
+            )
+        return snapshots
+
+    def revalidate_arguments(self, owner, tool, arguments, snapshots, *, context=None):
+        targets = self._argument_targets(tool, arguments)
+        if not targets:
+            return
+        # Legacy requests without original version evidence must be edited again.
+        if type(snapshots) is not list or len(snapshots) != len(targets):
+            raise fail("not_found")
+        for target, snapshot in zip(targets, snapshots, strict=True):
+            if (
+                type(snapshot) is not dict
+                or snapshot.get("target") != target
+                or not isinstance(snapshot.get("reportVersion"), str)
+                or not snapshot["reportVersion"]
+            ):
+                raise fail("not_found")
+            resolved = self.report(
+                owner, **(target | {"version": snapshot["reportVersion"]}), context=context
+            )
+            if resolved["report"]["report_id"] != snapshot.get("reportId"):
+                raise fail("not_found")
+
     def _catalog(self, owner, report_id):
         with self.service.control_store.connection() as db:
             row = db.execute(
@@ -111,9 +170,14 @@ class ReferenceResolver:
             job = db.execute(
                 "SELECT owner_user_id FROM wb_research_jobs WHERE id=?", (row["job_id"],)
             ).fetchone()
+            study = db.execute(
+                "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?",
+                (row["study_id"], owner),
+            ).fetchone()
         cutoff = row["user_readable_until"]
         if (
             tomb
+            or study is None
             or (job and job[0] != owner)
             or row["delete_requested_at"] is not None
             or row["content_state"] != "ready"
@@ -371,6 +435,11 @@ class ReferenceResolver:
                     ).fetchone()
                     if note is None:
                         raise fail("not_found")
+                    source = db.execute(
+                        "SELECT study_id FROM kb_sources WHERE source_key=?", (note["source_id"],)
+                    ).fetchone()
+                    if "studyId" in chip and (source is None or chip["studyId"] != source[0]):
+                        raise fail("not_found")
                     try:
                         self.service.journal.verify_sources(
                             owner,
@@ -388,5 +457,21 @@ class ReferenceResolver:
                         ).fetchone()
                     ):
                         raise fail("not_found")
+            elif chip["kind"] == "daily_report":
+                with self.service.kb_store.connection(owner) as db:
+                    source = db.execute(
+                        "SELECT source_key,study_id FROM kb_sources WHERE source_type='public_daily' AND (source_id=? OR source_key=?)",
+                        (chip["dailyReportId"], chip["dailyReportId"]),
+                    ).fetchone()
+                    if source is None or (
+                        "studyId" in chip and chip["studyId"] != source["study_id"]
+                    ):
+                        raise fail("not_found")
+                    self.service.journal.verify_sources(
+                        owner,
+                        (source[0],),
+                        db=db,
+                        session_id=context.session_id if context else None,
+                    )
             resolved.append(chip)
         return resolved

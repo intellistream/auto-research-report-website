@@ -11,8 +11,9 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-from time import time
+from time import monotonic, time
 from types import SimpleNamespace
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -21,6 +22,7 @@ from fastapi.routing import APIRoute
 from ..auth.security import check_csrf, cookie, fingerprint
 from .engine import DEFAULT_SETTINGS, AgentRuntimeService
 from .ledger import member_field, validate_idempotency_key
+from .session_service import turns_query
 from .sse import (
     ERROR_STATUS,
     SSE_HEADERS,
@@ -28,6 +30,7 @@ from .sse import (
     CancellableSSEResponse,
     fail,
     json_line,
+    observe_lifecycle,
 )
 
 _FORBIDDEN_QUERY = frozenset(
@@ -89,11 +92,17 @@ class AgentRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def protected(request):
+            handshake = self.path == "/api/agent/turns/{turn_id}/events"
+            began = monotonic()
+            code = "internal_error"
+            if handshake:
+                request.state.agent_observation_id = str(uuid4())
             try:
                 if any(key.lower() in _FORBIDDEN_QUERY for key in request.query_params):
                     raise fail("invalid_request")
                 response = await handler(request)
             except AgentRuntimeError as exc:
+                code = exc.code
                 response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
             except HTTPException as exc:
                 code = {
@@ -109,6 +118,20 @@ class AgentRoute(APIRoute):
             except Exception:
                 safe = fail("internal_error")
                 response = JSONResponse({"detail": safe.detail}, status_code=500)
+            if handshake:
+                rejected = response.status_code >= 400
+                observe_lifecycle(
+                    "stream_handshake_rejected" if rejected else "stream_handshake_accepted",
+                    at=time(),
+                    request_id=request.state.agent_observation_id,
+                    # This field is set only after service.state verifies ownership.
+                    turn_id=getattr(request.state, "agent_observed_turn", None),
+                    reason=(getattr(request.state, "agent_handshake_reason", None) or code)
+                    if rejected
+                    else None,
+                    status="rejected" if rejected else "accepted",
+                    duration_ms=(monotonic() - began) * 1000,
+                )
             for key, value in _HTTP_HEADERS.items():
                 response.headers.setdefault(key, value)
             return response
@@ -239,6 +262,15 @@ def build_agent_runtime_router(
                     token,
                 )
             except HTTPException:
+                if stream:
+                    expected = (
+                        config.workbench_origin if config else str(request.base_url).rstrip("/")
+                    )
+                    request.state.agent_handshake_reason = (
+                        "origin_mismatch"
+                        if request.headers.getlist("origin") != [expected]
+                        else "csrf_rejected"
+                    )
                 raise fail("forbidden") from None
         with control_store.connection() as db:
             session = db.execute(
@@ -337,11 +369,10 @@ def build_agent_runtime_router(
     @router.get("/sessions/{session_id}")
     async def session_detail(session_id: str, request: Request, member=Depends(member_dependency)):
         owner, _, _ = authenticate(request, member)
-        if request.query_params:
-            raise fail("invalid_request")
-        result = service.session_detail(owner, session_id)
+        result = service.session_detail(owner, session_id, **turns_query(request.query_params))
         authenticate(request, member)
-        return result
+        service.revalidate_session_detail(owner, result)
+        return JSONResponse(result)
 
     @router.post("/sessions/{session_id}/turns", status_code=201)
     async def create_turn(session_id: str, request: Request, member=Depends(member_dependency)):
@@ -362,6 +393,14 @@ def build_agent_runtime_router(
             service.skills.registry.resolve(body["tool"], body.get("arguments", {}))
         if "references" in body:
             body["references"] = service.references.resolve(owner, body["references"])
+        try:
+            report_versions = service.references.snapshot_arguments(
+                owner, body.get("tool"), body.get("arguments", {})
+            )
+        except AgentRuntimeError:
+            # Keep tool validation failures on the existing execution path.
+            # Without a complete snapshot this turn can never be auto-retried.
+            report_versions = None
         if body.get("tool") in {"research_query", "research_query_draft"}:
             arguments = body.get("arguments", {})
             for project_key in ("projectId", "studyId"):
@@ -371,7 +410,12 @@ def build_agent_runtime_router(
                     service.project_settings(owner, arguments[project_key])
         authenticate(request, member, write=True)
         row = service.ledger.reserve_turn(
-            owner, session_id, body, idempotency_key=key, authz_version=epoch
+            owner,
+            session_id,
+            body,
+            idempotency_key=key,
+            authz_version=epoch,
+            report_argument_versions=report_versions,
         )
         return dict(
             turnId=row["turn_id"],
@@ -384,12 +428,21 @@ def build_agent_runtime_router(
     @router.get("/turns/{turn_id}")
     async def turn_status(turn_id: str, request: Request, member=Depends(member_dependency)):
         owner, _, _ = authenticate(request, member)
-        return await service.turn_status(owner, turn_id)
+        if request.query_params:
+            raise fail("invalid_request")
+        result = service.turn_payload(owner, turn_id)
+        authenticate(request, member)
+        service.revalidate_turn_payload(owner, result)
+        return JSONResponse(result)
 
     @router.get("/turns/{turn_id}/events")
+    @router.post("/turns/{turn_id}/events")
     async def events(turn_id: str, request: Request, member=Depends(member_dependency)):
         owner, _, session_hash = authenticate(request, member, stream=True)
+        if request.method == "POST":
+            await strict_body(request, set(), optional=True)
         state = service.state(owner, turn_id)
+        request.state.agent_observed_turn = state.turn_id
         headers = request.headers.getlist("last-event-id")
         if len(headers) > 1:
             raise fail("stream_resume_unavailable")

@@ -83,12 +83,30 @@ export interface AgentMessage {
   body: string; sourceRefs: string[]; createdAt: string; sourceRedacted?: boolean;
   citations?: AgentCitation[]; references?: StructuredReferenceChip[];
 }
-export type AgentSessionDetail = AgentSession & { messages: AgentMessage[] };
-export type AgentTurnState = "prepared" | "reserved" | "running" | "completed" | "cancelled" | "failed";
+// Older injected clients may omit recovery fields; HTTP responses normalize them.
+export type AgentSessionDetail = AgentSession & { messages: AgentMessage[]; turns?: AgentTurn[]; turnsNextCursor?: string | null };
+export type AgentTurnState = "prepared" | "running" | "completed" | "cancelled" | "failed";
 export type AgentSettlementState = "pending" | "settled";
 export interface AgentTurn {
-  turnId: string; sessionId: string; state: AgentTurnState; eventsUrl?: string;
-  reservationId?: string; settlementState?: AgentSettlementState;
+  turnId: string; sessionId: string; state: AgentTurnState; errorCode: string | null; retryable: boolean;
+  settlementState: AgentSettlementState; lastEventId: string | null; eventsUrl: string;
+  createdAt: string; completedAt: string | null; userMessageId: string | null;
+  references: StructuredReferenceChip[]; referencesUnavailable: boolean; replayStartSeq: number;
+  retryInput: (CreateAgentTurnInput & { references: StructuredReferenceChip[] }) | null;
+}
+export const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  invalid_request: "请求内容无效，请重新编辑。", state_conflict: "请求状态已改变，请刷新状态。",
+  version_conflict: "引用版本已改变，请重新选择资料。", unauthenticated: "请重新登录。",
+  authz_stale: "权限已更新，请重新登录。", forbidden: "当前无权执行此操作。", not_found: "请求或资料已不可用。",
+  idempotency_conflict: "原请求正在核对，请刷新状态。", stream_conflict: "当前连接较多，请刷新状态。",
+  stream_resume_unavailable: "执行状态已恢复，部分过程无法回放", stream_start_timeout: "连接未能及时建立，请重新提交请求。",
+  site_budget_exhausted: "全站试用额度暂不可用，请稍后重试或联系管理员", quota_exceeded: "当前请求次数较多，请稍后再试。",
+  rate_limited: "请求较频繁，请稍后再试。", provider_unavailable: "回答服务暂不可用，请稍后重试。",
+  tool_failed: "工具未能完成执行，请稍后重试。", internal_error: "请求未能完成，请稍后重试。",
+  cancelled: "已取消，未记录更细原因",
+};
+export function agentTurnErrorMessage(code: string | null): string {
+  return code && Object.hasOwn(SAFE_ERROR_MESSAGES, code) ? SAFE_ERROR_MESSAGES[code] : SAFE_ERROR_MESSAGES.internal_error;
 }
 export type AgentSkillName = "kb_decision_search" | "report_section_reader" | "note_lookup" | "public_daily_search" | "research_query" | "decompose_report" | "compare_reports";
 export type StructuredReferenceKind = "report" | "section" | "note" | "daily_report";

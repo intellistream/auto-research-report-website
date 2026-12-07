@@ -20,7 +20,15 @@ from uuid import uuid4
 
 from ..agent_storage.control_schema import ControlStoreError
 from ..agent_storage.optional_work import lock_scope
-from .sse import ERROR_STATUS, AgentRuntimeError, EventJournal, fail, json_line, utc_iso
+from .sse import (
+    ERROR_STATUS,
+    AgentRuntimeError,
+    EventJournal,
+    fail,
+    json_line,
+    observe_lifecycle,
+    utc_iso,
+)
 
 _LEDGER_LOCK = threading.RLock()
 
@@ -161,6 +169,7 @@ class AgentLedgerManager:
         price_version="list-2026-12",
         currency="USD",
         body=None,
+        report_argument_versions=None,
     ):
         if normalized_body is None:
             normalized_body = body
@@ -210,18 +219,28 @@ class AgentLedgerManager:
                 )
                 row = reserve()
             # Phase 2 is one private transaction and can be repeated after Phase 1.
+            # Replaying a missing private write cannot prove the original report versions.
             if row["state"] != "released":
                 try:
-                    self.control_call(self._materialize, row, normalized_body)
+                    self.control_call(
+                        self._materialize,
+                        row,
+                        normalized_body,
+                        report_argument_versions if row["turn_id"] == candidate else None,
+                    )
                 except AgentRuntimeError as exc:
                     if exc.code == "not_found":
                         # This caller has abandoned its own materialization;
                         # no grace is needed for this explicit cancellation.
                         self.release_if_unstarted(row["turn_id"], min_age_seconds=0)
                     raise
+            if row["turn_id"] == candidate:
+                observe_lifecycle(
+                    "turn_created", at=self.clock(), turn_id=candidate, status="prepared"
+                )
             return row | {"created": row["turn_id"] == candidate, "reservationId": row["turn_id"]}
 
-    def _materialize(self, row, body):
+    def _materialize(self, row, body, report_argument_versions=None):
         owner, turn, session = row["owner_user_id"], row["turn_id"], row["session_id"]
         # Match deletion's lock order. Keep liveness and private materialization
         # atomic while holding the control writer lock, without nesting a control
@@ -262,21 +281,44 @@ class AgentLedgerManager:
                     now=row["created_at"],
                 )
             # Store validated execution options only in the owner's private DB.
-            EventJournal(self.kb_store, clock=self.clock).update_metadata(owner, turn, request=body)
+            EventJournal(self.kb_store, clock=self.clock).update_metadata(
+                owner, turn, request=body, reportArgumentVersions=report_argument_versions
+            )
 
-    def release_if_unstarted(self, turn_id, *, orphaned_only=False, min_age_seconds=None):
+    def release_if_unstarted(
+        self, turn_id, *, orphaned_only=False, min_age_seconds=None, expired_only=False
+    ):
         with lock_scope(_LEDGER_LOCK):
             row = self.turn(turn_id)
             if row["state"] != "reserved" or row["started"]:
                 return False
 
             def release():
-                # The underlying primitive only excludes sent/completed calls.
-                # All call states must be excluded in the same writer transaction.
+                # BEGIN IMMEDIATE is shared with lease acquisition and execution
+                # claims across processes. The initial row is only a lookup hint.
                 with (
                     self.control_store.transaction() as db,
                     self.kb_store.transaction(row["owner_user_id"]) as private_db,
                 ):
+                    current = db.execute(
+                        "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
+                    ).fetchone()
+                    now = self.clock()
+                    if (
+                        current is None
+                        or current["state"] != "reserved"
+                        or current["started"]
+                        or current["actual_tokens"]
+                        or current["actual_cost_nusd"]
+                        or db.execute(
+                            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? LIMIT 1", (turn_id,)
+                        ).fetchone()
+                        or db.execute(
+                            "SELECT 1 FROM wb_agent_stream_leases WHERE turn_id=? AND lease_until>?",
+                            (turn_id, now),
+                        ).fetchone()
+                    ):
+                        return False
                     private = private_db.execute(
                         "SELECT state FROM agent_turns WHERE turn_id=?", (turn_id,)
                     ).fetchone()
@@ -295,7 +337,9 @@ class AgentLedgerManager:
                     grace = (
                         self.unstarted_grace_seconds if min_age_seconds is None else min_age_seconds
                     )
-                    stale = self.clock() - row["created_at"] >= grace
+                    stale = now - current["created_at"] >= grace
+                    if expired_only and not stale:
+                        return False
                     # A missing private row is also the normal cross-process
                     # handoff window. Only deletion, cancellation or age proves
                     # an unstarted reservation can be recovered.
@@ -304,16 +348,38 @@ class AgentLedgerManager:
                             return False
                     elif not (deleted or cancelled or private[0] == "prepared"):
                         return False
+                    # A private execution claim or cancellation intent also wins.
+                    # Existing cancelled rows are never relabelled as timeouts.
+                    meta = EventJournal.metadata(private_db, turn_id)
+                    if private is not None and private[0] not in {"prepared", "cancelled"}:
+                        return False
+                    timeout = (
+                        stale
+                        and grace > 0
+                        and not deleted
+                        and not cancelled
+                        and not meta.get("cancelRequested")
+                    )
+                    error_code = (
+                        "stream_start_timeout"
+                        if timeout or meta.get("errorCode") == "stream_start_timeout"
+                        else current["error_code"]
+                    )
                     released = bool(
                         db.execute(
-                            "UPDATE wb_agent_usage_ledger SET state='released',charged_turn=0,settled_at=? WHERE turn_id=? AND state='reserved' AND started=0 AND NOT EXISTS (SELECT 1 FROM wb_agent_calls WHERE turn_id=?)",
-                            (self.clock(), turn_id, turn_id),
+                            "UPDATE wb_agent_usage_ledger SET state='released',charged_turn=0,reserved_tokens=0,reserved_cost_nusd=0,settled_at=?,error_code=? WHERE turn_id=? AND state='reserved' AND started=0 AND NOT EXISTS (SELECT 1 FROM wb_agent_calls WHERE turn_id=?) AND NOT EXISTS (SELECT 1 FROM wb_agent_stream_leases WHERE turn_id=? AND lease_until>?)",
+                            (now, error_code, turn_id, turn_id, turn_id, now),
                         ).rowcount
                     )
                     if released:
                         db.execute("DELETE FROM wb_agent_stream_leases WHERE turn_id=?", (turn_id,))
                     if released and live and private is not None and private[0] == "prepared":
-                        EventJournal(self.kb_store, clock=self.clock).append(
+                        journal = EventJournal(self.kb_store, clock=self.clock)
+                        if timeout:
+                            journal.update_metadata(
+                                row["owner_user_id"], turn_id, errorCode=error_code
+                            )
+                        journal.append(
                             row["owner_user_id"],
                             turn_id,
                             "turn.completed",
@@ -321,7 +387,43 @@ class AgentLedgerManager:
                         )
                     return released
 
-            return self.control_call(release)
+            released = self.control_call(release)
+            if released:
+                settled = self.turn(turn_id)
+                observe_lifecycle(
+                    "terminal_settlement",
+                    at=self.clock(),
+                    turn_id=turn_id,
+                    reason=settled["error_code"],
+                    status="settled",
+                    duration_ms=max(0, self.clock() - settled["created_at"]) * 1000,
+                )
+            return released
+
+    def expired_unstarted_batch(self, *, limit=32):
+        """Read durable candidates; release rechecks eligibility under its writer lock."""
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("batch limit must be between 1 and 50")
+        now = self.clock()
+        predicate = (
+            "l.state='reserved' AND l.started=0 AND l.actual_tokens=0 AND l.actual_cost_nusd=0 "
+            "AND l.created_at<=? "
+            "AND NOT EXISTS (SELECT 1 FROM wb_agent_calls c WHERE c.turn_id=l.turn_id) "
+            "AND NOT EXISTS (SELECT 1 FROM wb_agent_stream_leases s WHERE s.turn_id=l.turn_id AND s.lease_until>?)"
+        )
+        args = (now - self.unstarted_grace_seconds, now)
+        with self.control_store.connection() as db:
+            rows = db.execute(
+                "SELECT l.turn_id FROM wb_agent_usage_ledger l WHERE "
+                + predicate
+                + " ORDER BY l.created_at,l.turn_id LIMIT ?",
+                (*args, limit),
+            ).fetchall()
+            count = db.execute(
+                "SELECT COUNT(*) FROM wb_agent_usage_ledger l WHERE " + predicate,
+                args,
+            ).fetchone()[0]
+        return [row[0] for row in rows], count
 
     def settle_deleted_session(self, owner, session_id):
         """Reconcile cancelled executions without recreating private event metadata."""
