@@ -2276,7 +2276,10 @@ describe("F2 durable per-request recovery and safe retries", () => {
       seed({ state, settlementState: state === "prepared" || state === "running" ? "pending" : "settled",
         errorCode: state === "failed" ? "stream_start_timeout" : null }, referenced);
       if (state === "completed") savedAnswer("durable");
-      cards = [researchCard({ status: "confirmed", progressPhase: "ready", reportReady: true, jobId: "j1" })];
+      cards = [researchCard({ status: "confirmed", progressPhase: "ready", reportReady: true, jobId: "j1",
+        qualityStatus: "sufficient", bodyProduced: true,
+        evidence: { papersRetrieved: 2, papersRead: 1, directSources: 1, relatedSources: 0 },
+        missingRequirements: [], reasonCodes: [], nextActions: [] })];
       const view = show(); await flush(); await screen.findByText("恢复原问题");
       expect(turnPosts()).toHaveLength(0);
       if (state === "prepared" || state === "running") {
@@ -2292,7 +2295,10 @@ describe("F2 durable per-request recovery and safe retries", () => {
         expect(within(statusCard()).getByRole("button", { name: "重新编辑" })).toBeTruthy();
       }
       expect(!!document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBe(referenced);
-      expect(screen.getByText("报告就绪")).toBeTruthy();
+      const progress = screen.getByRole("region", { name: "研究进度" });
+      expect(progress.getAttribute("data-quality")).toBe("sufficient");
+      expect(within(progress).getByRole("status").textContent).toBe("研究完成，可打开报告");
+      expect(within(progress).getByRole("button", { name: "打开报告" })).toBeTruthy();
       if (state !== "prepared" && state !== "running") expect(calls("/api/agent/turns/durable/events")).toHaveLength(0);
       view.unmount(); channels = []; fetcher.mockClear();
     }
