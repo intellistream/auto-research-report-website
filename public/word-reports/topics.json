@@ -1939,26 +1939,40 @@
     {
       "counts": {
         "byLabel": {
+          "methods": 79,
           "verification": 37,
-          "methods": 78,
           "runtime": 33
         },
         "byRepository": {
-          "vllm-ascend": 53,
+          "vllm-ascend": 54,
           "vllm": 95
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 148
+        "total": 149
       },
       "coverage": {
-        "days": 42,
+        "days": 46,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-02",
-        "prs": 1076
+        "lastDay": "2026-12-06",
+        "prs": 1128
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-12-06",
+          "label": "methods",
+          "method": "rule",
+          "number": "A2",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "全量重放现在发布其准备使用的请求数，草稿注意力元数据构建统一通过共享取值接口读取该计数；没有发布计数时回退到实时批次。草稿与目标相关两条推测路径共用同一辅助模块，使全量重放、即时执行和图捕获路径采用同一请求数。",
+          "title": "统一草稿请求计数以修复空闲数据并行位重放崩溃",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/24770",
+          "version": "8525eed1062228b54a571e649f2dd2c036dc17d534eb4de6421056df88f88269",
+          "workId": "github:vllm-project/vllm-ascend#24770"
+        },
         {
           "day": "2026-11-30",
           "label": "verification",
