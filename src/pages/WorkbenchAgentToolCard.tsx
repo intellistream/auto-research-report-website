@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import WorkbenchMemoryProposal from "./WorkbenchMemoryProposal";
 import type { Study } from "./workbench-api";
 import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
@@ -33,6 +33,13 @@ export interface ResearchConfirmCardProps {
 }
 export function ResearchConfirmCard({ card, projects, standalone, memberRole, usage, busy, disabled, onConfirm, onPrepare, onCancel, onStart }: ResearchConfirmCardProps) {
   const serverCard = "callId" in card ? card : undefined;
+  const surface = useRef<HTMLElement>(null);
+  // The confirmation is appended to the end of the scrolling history, which can
+  // sit below the viewport. Bring it into view instead of looking like no reply.
+  useEffect(() => {
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    surface.current?.scrollIntoView?.({ block: "start", behavior: reduced ? "auto" : "smooth" });
+  }, []);
   const needsExplicitProject = standalone || !card.projectId;
   const [projectId, setProjectId] = useState(needsExplicitProject ? "" : card.projectId);
   const [query, setQuery] = useState(card.query), [days, setDays] = useState<ResearchDays>(card.days);
@@ -44,7 +51,7 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
   const expired = serverCard && serverCard.confirmationExpiresAt * (serverCard.confirmationExpiresAt < 1e12 ? 1000 : 1) <= Date.now();
   const blocked = disabled || busy || readonly || !chosen || !projectValid || !queryValid;
   const changed = !!serverCard && (projectId !== serverCard.projectId || input.query !== serverCard.query || days !== serverCard.days);
-  return <section className="wb-agent-research-confirmation" aria-label="深度研究确认"><h3>深度研究</h3>
+  return <section ref={surface} className="wb-agent-research-confirmation" aria-label="深度研究确认"><h3>深度研究</h3>
     {needsExplicitProject && <p>请选择报告归属的目标项目。</p>}
     <label>目标项目<select aria-label="目标项目" value={projectId} disabled={busy || readonly} onChange={event => { setProjectId(event.target.value); setChosen(true); }}>
       <option value="">请选择目标项目</option>{projects.map(project => <option value={project.id} key={project.id}>{project.name}</option>)}
