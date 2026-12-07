@@ -129,6 +129,7 @@ export interface DerivedClaimProjection {
 export interface StructuredReportDocument {
   reportId: string;
   title: string;
+  query?: string;
   /** Absent when the producer/caller supplies no version; never invent a revision. */
   version?: string;
   asOf?: string;
@@ -564,7 +565,7 @@ export function parseStructuredReport(raw: unknown, options: StructuredReportPar
     }
     const version = options.reportVersion ?? ["version", "contentHash", "sha256", "source_version", "revision"].map((key) => scalarString(raw[key])).find((value) => value !== undefined);
     return { ok: true, report: {
-      reportId: options.reportId ?? scalarString(raw.reportId ?? raw.id) ?? "", title: titleOf(raw, options.fallbackTitle ?? "Report"), version,
+      reportId: options.reportId ?? scalarString(raw.reportId ?? raw.id) ?? "", title: titleOf(raw, options.fallbackTitle ?? "Report"), query: scalarString(raw.query), version,
       asOf: scalarString(raw.asOf), day: scalarString(raw.day), edition: stringOrNumber(raw.edition), status: scalarString(raw.status),
       coverage: metadataCopy(raw.coverage), candidateCoverage: metadataCopy(raw.candidateCoverage), review: metadataCopy(raw.review), coverageNotice,
       abstract, researchQuestions, intro, summary, tldr, scopeSummary, limitations, methodology, sections, taxonomy, gaps, prProgress, papers, pullRequests, references,

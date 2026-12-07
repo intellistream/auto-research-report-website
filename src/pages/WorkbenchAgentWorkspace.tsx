@@ -239,11 +239,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
 
   const contextChange = useCallback(() => {
     contextEpoch.current++;
+    dispatch({ type: "PATCH", patch: { localDraftComposer: undefined, researchComposerSources: {} } });
     cardReads.current.clear();
     activeHandle.current?.abort(); activeHandle.current = null; streamClient.clear();
     for (const [controller, contextual] of controllers.current) if (contextual) { controller.abort(); controllers.current.delete(controller); }
     writeLock.current = false; setBusy(false); setReconciling(false); setFocusRequest(0);
-  }, [streamClient]);
+  }, [streamClient, dispatch]);
   const showReadError = useCallback((error: unknown, patch: (message: string) => AgentWorkspaceAction) => {
     if (!cleared.current && !isAgentAbortError(error)) dispatch(patch(localizedRequestMessage(error)));
   }, [dispatch]);
@@ -637,7 +638,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const selected = current.current, draft = text ?? selected.composer.text;
     if (!canWrite() || isTurnStreaming(selected.activeTurn) || turnUncertain() || selected.activeTurn?.failure?.category === "status_unknown" || !draft.trim()) return;
     if (selected.composer.selectedSkill === "research_query") {
-      dispatch({ type: "PATCH", patch: { localDraftResearchCard: { projectId: selected.activeProjectId || "", query: draft, days: 30 } } }); return;
+      dispatch({ type: "PATCH", patch: { localDraftResearchCard: { projectId: selected.activeProjectId || "", query: draft, days: 30 }, localDraftComposer: selected.composer } }); return;
     }
     const input = { message: draft.trim(), tool: selected.composer.selectedSkill ?? undefined, references: selected.composer.references.map(item => ({ ...item })) };
     await perform(async signal => {
@@ -726,13 +727,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   async function prepareResearch(draft: LocalResearchDraft, previous?: ResearchCard) {
     if (researchLocked(previous?.callId) || !validResearchQuery(draft.query) || !current.current.projects.some(project => project.id === draft.projectId)) return;
     const callId = crypto.randomUUID();
+    const source = previous ? current.current.researchComposerSources[previous.callId]?.snapshot : current.current.localDraftComposer;
     let created: ResearchCard | undefined;
     await perform(async signal => {
       readVersions.current.cards++;
       const sessionId = await ensureSession(signal);
       const card = await request(next => agentApi.createResearchDraft(sessionId, { ...draft, query: normalizeResearchQuery(draft.query), callId }, next), signal);
       readVersions.current.cards++;
-      dispatch({ type: "PATCH", patch: { localDraftResearchCard: null, researchCardsLoading: false } });
+      if (source && card.callId === callId && card.sessionId === sessionId) dispatch({ type: "BIND_RESEARCH_COMPOSER", callId: card.callId, sessionId, snapshot: source });
+      dispatch({ type: "PATCH", patch: { localDraftResearchCard: null, localDraftComposer: undefined, researchCardsLoading: false } });
       dispatch({ type: "UPSERT_RESEARCH_CARD", card });
       if (previous?.status === "pending_confirmation") await supersedeResearch(previous.callId, signal);
       const previousStarted = previous && current.current.researchCards.some(item => item.callId === previous.callId && (item.jobId || ["confirmed", "confirming"].includes(item.status)));
@@ -784,7 +787,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }
   async function confirmResearch(card: ResearchCard, draft: LocalResearchDraft) {
     const selected = current.current, live = selected.researchCards.find(item => item.callId === card.callId);
-    if (!selected.activeSessionId || selected.sessionDetail?.sessionId !== selected.activeSessionId || selected.sessionDetail.studyId !== selected.activeProjectId) return;
+    if (!selected.activeSessionId || card.sessionId !== selected.activeSessionId || selected.sessionDetail?.sessionId !== selected.activeSessionId || selected.sessionDetail.studyId !== selected.activeProjectId) return;
     if (researchLocked(card.callId) || !live || live.status !== "pending_confirmation" || !live.confirmationHash || live.confirmationHash !== card.confirmationHash
       || live.draftVersion !== card.draftVersion || draft.projectId !== card.projectId || normalizeResearchQuery(draft.query) !== card.query || draft.days !== card.days
       || card.confirmationExpiresAt * (card.confirmationExpiresAt < 1e12 ? 1000 : 1) <= Date.now()
@@ -794,10 +797,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const receipt = await request(next => agentApi.confirmResearchToolCall(card.callId, { ...draft, confirmationHash: card.confirmationHash, argumentsDigest: card.argumentsDigest }, next), signal);
       readVersions.current.cards++;
       dispatch({ type: "UPSERT_RESEARCH_CARD", card: receipt }); dispatch({ type: "PATCH", patch: { researchCardsLoading: false } }); void loadUsage();
+      if (receipt.callId === card.callId && receipt.sessionId === card.sessionId && receipt.status === "confirmed") {
+        dispatch({ type: "CLEAR_SUBMITTED_COMPOSER", callId: receipt.callId, sessionId: receipt.sessionId });
+      }
     }, error => researchFailure(error, "research_confirm", card.callId));
   }
   async function rejectResearch(card?: ResearchCard) {
-    if (!card) { dispatch({ type: "PATCH", patch: { localDraftResearchCard: null } }); return; }
+    if (!card) { dispatch({ type: "PATCH", patch: { localDraftResearchCard: null, localDraftComposer: undefined } }); return; }
     if (researchLocked(card.callId)) return;
     await perform(async signal => { readVersions.current.cards++; const receipt = await request(next => agentApi.rejectResearchToolCall(card.callId, "用户取消", next), signal); readVersions.current.cards++; dispatch({ type: "UPSERT_RESEARCH_CARD", card: receipt }); dispatch({ type: "PATCH", patch: { researchCardsLoading: false } }); }, error => researchFailure(error, "research_reject", card.callId));
   }
@@ -930,7 +936,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (!reportContextCurrent() || !canWrite() || (!params.overview && ((payload.projectId && payload.projectId !== current.current.activeProjectId)
         || (payload.sourceReference?.studyId && payload.sourceReference.studyId !== current.current.activeProjectId)))) return;
       prefillFromReport(payload.sourceReference?.studyId, payload.projectId, projectId => {
-        dispatch({ type: "PATCH", patch: { localDraftResearchCard: { projectId: projectId || "", query: payload.queryDraft, days: payload.days ?? 30 } } });
+        dispatch({ type: "PATCH", patch: { localDraftResearchCard: { projectId: projectId || "", query: payload.queryDraft, days: payload.days ?? 30 }, localDraftComposer: undefined } });
         dispatch({ type: "COMPOSER", patch: { selectedSkill: "research_query" } });
         if (payload.sourceReference) dispatch({ type: "ADD_REFERENCE", reference: { ...payload.sourceReference, studyId: projectId || undefined } });
         setComposerNotice("已加入输入框");

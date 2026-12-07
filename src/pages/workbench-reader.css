@@ -84,6 +84,11 @@
   line-height: 1.75;
   overflow-wrap: anywhere;
 }
+.workbench .wb-structured-report h1,
+.wb-structured-report h1 { font-size: 1.35rem; line-height: 1.45; overflow-wrap: anywhere; margin-block: .6rem; }
+.wb-report-panel .wb-report-panel-body.wb-report-panel-body-agent { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.wb-report-panel-body-agent > [role="tabpanel"] { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.wb-report-panel-body-agent > [role="tabpanel"][hidden] { display: none; }
 .wb-structured-section {
   margin-block: 1.5rem;
   padding-block-start: 1rem;

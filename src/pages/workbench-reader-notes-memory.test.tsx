@@ -234,7 +234,7 @@ describe("lazy integration and request lifecycle", () => {
     reportRead.mockImplementation(async (_s, _j, format) => blob(format === "json" ? "{" : "HTML"));
     render(display({ enabled: true })); await settle(); await click("阅读与笔记"); expect(requests("json")).toHaveLength(1);
     await click("要点", "tab"); expect(requests("json")).toHaveLength(1);
-    reportRead.mockImplementation(async () => blob()); await click("重试加载结构化报告"); expect(requests("json")).toHaveLength(2); expect(screen.getByText("Track C report")).toBeTruthy();
+    reportRead.mockImplementation(async () => blob()); await click("重试加载结构化报告"); expect(requests("json")).toHaveLength(2); expect(screen.getAllByText("Track C report").length).toBeGreaterThan(0);
   });
 });
 
@@ -900,7 +900,7 @@ describe("verifier 3: controlled outline carryover never authorizes the next JSO
       expect(reportRead.mock.calls.filter(call => call[1] === "j2" && call[2] === "json")).toHaveLength(0);
       if (entry === "outline") await click("要点", "tab"); else await click("阅读与笔记");
       expect(reportRead.mock.calls.filter(call => call[1] === "j2" && call[2] === "json")).toHaveLength(1);
-      expect(screen.getByText("Track C report")).toBeTruthy();
+      expect(screen.getAllByText("Track C report").length).toBeGreaterThan(0);
     });
   it("authorizes a controlled non-outline to outline transition on the same mounted report", async () => {
     const view = render(display({ enabled: true, activeTab: "original" })); await settle();
@@ -911,6 +911,12 @@ describe("verifier 3: controlled outline carryover never authorizes the next JSO
 });
 
 describe("verifiers 4 and 5: complete recursive atoms and backend JSON Pointer parity", () => {
+  function canonicalDomText(element?: HTMLElement) {
+    if (!element) return undefined;
+    const copy = element.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll("[data-report-canonical-text]").forEach(span => { span.textContent = span.getAttribute("data-report-canonical-text"); });
+    return copy.textContent;
+  }
   function renderedBlocks(container: HTMLElement) {
     const elements = [...container.querySelectorAll<HTMLElement>("[data-report-pointer]")];
     const indexed = new Map(elements.map(element => [element.getAttribute("data-report-pointer")!, element]));
@@ -929,10 +935,10 @@ describe("verifiers 4 and 5: complete recursive atoms and backend JSON Pointer p
     for (const { pointer, text, section } of expected) {
       expect(report.blocksByPointer[pointer], pointer).toMatchObject({ canonicalText: text, sectionPointer: section });
       expect(report.claims.find(claim => claim.pointer === pointer), pointer).toMatchObject({ text, sectionPointer: section });
-      expect(elements.get(pointer)?.textContent, pointer).toBe(text);
+      expect(canonicalDomText(elements.get(pointer)), pointer).toBe(text);
     }
     for (const section of subsections) expect(view.container.querySelector(`[data-report-section-anchor="${section.pointer}"]`)?.textContent).toContain(section.title);
-    for (const [pointer, block] of Object.entries(report.blocksByPointer)) expect(elements.get(pointer)?.textContent, pointer).toBe(block.canonicalText);
+    for (const [pointer, block] of Object.entries(report.blocksByPointer)) expect(canonicalDomText(elements.get(pointer)), pointer).toBe(block.canonicalText);
     expect(elements.size).toBe(Object.keys(report.blocksByPointer).length);
   });
   it("shows and searches the real subsection titles in the outline while preserving backend L2 entries", async () => {
@@ -963,7 +969,7 @@ describe("verifiers 4 and 5: complete recursive atoms and backend JSON Pointer p
     expect(Object.keys(report.blocksByPointer)).toEqual([leaf]); expect(report.blocksByPointer[leaf].canonicalText).toBe(text);
     expect(report.claims.map(claim => [claim.pointer, claim.text])).toEqual([[leaf, text]]);
     const view = render(<WorkbenchStructuredReport report={report} canWriteNotes={false} />);
-    expect(renderedBlocks(view.container).get(leaf)?.textContent).toBe(text);
+    expect(canonicalDomText(renderedBlocks(view.container).get(leaf))).toBe(text);
   });
 
   it.each(["taxonomy", "gaps", "prProgress", "papers", "pullRequests", "references", "evidenceDetails", "pendingEvidence"])(
@@ -982,7 +988,7 @@ describe("verifiers 4 and 5: complete recursive atoms and backend JSON Pointer p
       expect(report.toc.map(entry => entry.title)).toEqual(["Readable title", "Headline"]);
       expect(Object.keys(report.blocksByPointer)).toEqual([`/${field}/work~1a~0b/summary`, `/${field}/second/body/text`]);
       const view = render(<WorkbenchStructuredReport report={report} canWriteNotes={false} />);
-      for (const [pointer, block] of Object.entries(report.blocksByPointer)) expect(renderedBlocks(view.container).get(pointer)?.textContent).toBe(block.canonicalText);
+      for (const [pointer, block] of Object.entries(report.blocksByPointer)) expect(canonicalDomText(renderedBlocks(view.container).get(pointer))).toBe(block.canonicalText);
       view.unmount(); render(<WorkbenchReportOutline report={report} />);
       expect(within(screen.getByRole("region", { name: "目录（TOC）" })).getAllByRole("listitem")).toHaveLength(2);
     });
@@ -1000,7 +1006,7 @@ describe("verifiers 4 and 5: complete recursive atoms and backend JSON Pointer p
     expect(report.sections[0].subsections[0].subsections[0].title).toBe("Deep");
     expect(report.claims.find(claim => claim.pointer.endsWith("/subsections/0/subsections/0/paragraphs/0"))?.sources.map(source => source.id)).toEqual(["root-source", "sub-source"]);
     const view = render(<WorkbenchStructuredReport report={report} canWriteNotes={false} />), elements = renderedBlocks(view.container);
-    for (const [pointer, block] of Object.entries(report.blocksByPointer)) expect(elements.get(pointer)?.textContent, pointer).toBe(block.canonicalText);
+    for (const [pointer, block] of Object.entries(report.blocksByPointer)) expect(canonicalDomText(elements.get(pointer)), pointer).toBe(block.canonicalText);
     expect(screen.getByRole("heading", { name: "Deep" })).toBeTruthy();
   });
   it("walks every singleton without flattening nested atoms or indexing identity/metadata fields", () => {
@@ -1020,7 +1026,7 @@ describe("verifiers 4 and 5: complete recursive atoms and backend JSON Pointer p
     const report = model({ papers: [{ title: "Scoped", abstract: "Body", studyId: "s1", triage: { studyId: "s2", relevance: 3, reason: "Useful" } }] });
     expect(Object.keys(report.blocksByPointer)).toEqual(["/papers/0/triage", "/papers/0/abstract"]);
     const view = render(<WorkbenchStructuredReport report={report} canWriteNotes={false} />), elements = renderedBlocks(view.container);
-    expect(elements.get("/papers/0/triage")?.textContent).toBe("relevance: 3; reason: Useful"); expect(elements.get("/papers/0/abstract")?.textContent).toBe("Body");
+    expect(canonicalDomText(elements.get("/papers/0/triage"))).toBe("relevance: 3; reason: Useful"); expect(elements.get("/papers/0/abstract")?.textContent).toBe("Body");
   });
   it.each([
     { raw: { sections: [{ title: "Root", subsections: [{ title: "Sub", paragraphs: [{ text: TEXT, sourceIds: ["s"] }] }] }] },

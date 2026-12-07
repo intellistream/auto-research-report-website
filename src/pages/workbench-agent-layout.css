@@ -77,7 +77,8 @@
 .wb-agent-workspace .wb-agent-send:disabled { background: var(--bg-hover); color: var(--ink-secondary); border-color: var(--border-default); opacity: 1; }
 .wb-agent-workspace .wb-agent-composer-hint { margin: 8px 0 0; text-align: center; font-size: 12px; }
 .wb-agent-workspace .wb-agent-reader-heading h2 { display: flex; align-items: center; gap: 7px; font-size: 14px; margin: 0; }
-.wb-agent-workspace .wb-agent-reader > .wb-report-panel { flex: 1; min-height: 0; }
+.wb-agent-workspace .wb-agent-reader > .wb-report-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.wb-agent-workspace .wb-agent-reader :is(.wb-report-panel-heading, .wb-report-selector) { flex-shrink: 0; }
 .wb-agent-workspace .wb-agent-reader > .wb-report-panel > .wb-report-panel-heading { display: flex; min-height: 54px; padding: 8px; }
 .wb-agent-workspace .wb-agent-reader .wb-conversation-empty { margin: auto; padding: 24px; text-align: center; }
 .wb-agent-workspace .wb-agent-reader .wb-conversation-empty h3 { font-size: 14px; margin-bottom: 8px; }
@@ -181,6 +182,7 @@
 .wb-agent-workspace .wb-agent-skill-pill-remove::before { content: ""; position: absolute; inset: -6px; border-radius: 999px; }
 .wb-agent-workspace .wb-agent-skill-pill-remove:hover { background: var(--brand-soft, #eaf4ee); }
 .wb-agent-workspace .wb-agent-send { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border-radius: 999px; display: inline-grid; place-items: center; }
+.wb-agent-workspace .wb-agent-reference-bar:not(:empty) { margin: 4px 0; }
 .wb-agent-workspace .wb-project-reports { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .wb-agent-workspace .wb-project-report-controls { padding: 12px; border-bottom: 1px solid var(--border-default); display: grid; gap: 10px; }
 .wb-agent-workspace .wb-project-report-controls [role="group"] { display: flex; gap: 4px; background: var(--bg-subtle); border-radius: 7px; padding: 3px; }
@@ -191,7 +193,7 @@
 .wb-agent-workspace .wb-project-report-list li > button { width: 100%; display: flex; justify-content: flex-start; align-items: flex-start; padding: 12px; gap: 10px; text-align: left; border: 1px solid var(--border-default); border-radius: 9px; margin-bottom: 8px; color: var(--ink-primary); }
 .wb-agent-workspace .wb-project-report-list strong { display: block; font-weight: 500; font-size: 14px; }
 .wb-agent-workspace .wb-project-report-list small { display: block; font-size: 12px; color: var(--ink-secondary); margin-top: 6px; }
-.wb-agent-workspace .wb-agent-reader .wb-reader-tabs { position: sticky; top: 0; z-index: 5; background: var(--bg-surface); }
+.wb-agent-workspace .wb-agent-reader .wb-reader-tabs { flex: 0 0 auto; background: var(--bg-surface); }
 .wb-agent-workspace .wb-agent-reader .wb-report-panel-heading h2 { font-size: 14px; max-height: 42px; overflow: hidden; }
 .wb-agent-workspace .wb-agent-reader .wb-report-panel-heading .wb-meta { display: none; }
 .wb-agent-workspace .wb-agent-reader .wb-report-panel-body { padding: 12px; }

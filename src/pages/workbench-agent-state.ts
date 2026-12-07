@@ -77,6 +77,8 @@ export interface AgentWorkspaceState {
   researchCards: ResearchCard[]; researchCardsLoading: boolean; researchCardsError: string;
   activeTurn: AgentLiveTurn | null; pendingFailures: Record<string, AgentFailureRecord>; localDraftResearchCard?: LocalResearchDraft | null;
   composer: { text: string; selectedSkill: AgentSkillName | null; references: StructuredReferenceChip[] };
+  localDraftComposer?: AgentWorkspaceState["composer"];
+  researchComposerSources: Record<string, { sessionId: string; snapshot: AgentWorkspaceState["composer"] }>;
   reader: { open: boolean; fullscreen: boolean; mobilePane: "chat" | "reader"; jobId?: string; tab: ReportPanelTab;
     sectionId?: string; job?: Job; error?: string | ContentFailure; loading: boolean; projectJobs: Job[]; knownSections: StructuredReferenceChip[] };
   memoryDrawerOpen: boolean; drawerOpen: boolean; authClearedNotice?: string;
@@ -87,7 +89,7 @@ export function createInitialAgentWorkspaceState(): AgentWorkspaceState {
     sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", activeProjectId: null, activeSessionId: null,
     sessionDetail: null, sessionLoading: false, sessionError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
     usage: null, usageError: "", researchCards: [], researchCardsLoading: false, researchCardsError: "", activeTurn: null,
-    pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] },
+    pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, researchComposerSources: {},
     reader: { open: false, fullscreen: false, mobilePane: "chat", tab: "original", loading: false, projectJobs: [], knownSections: [] },
     memoryDrawerOpen: false, drawerOpen: false,
   };
@@ -102,6 +104,8 @@ export type AgentWorkspaceAction =
   | { type: "RESET_ALL" }
   | { type: "PATCH"; patch: Partial<AgentWorkspaceState> }
   | { type: "COMPOSER"; patch: Partial<AgentWorkspaceState["composer"]> }
+  | { type: "BIND_RESEARCH_COMPOSER"; callId: string; sessionId: string; snapshot: AgentWorkspaceState["composer"] }
+  | { type: "CLEAR_SUBMITTED_COMPOSER"; callId: string; sessionId: string }
   | { type: "READER"; patch: Partial<AgentWorkspaceState["reader"]> }
   | { type: "SELECT_PROJECT"; projectId: string | null }
   | { type: "SELECT_SESSION"; sessionId: string; projectId: string | null }
@@ -124,6 +128,7 @@ function selectContext(state: AgentWorkspaceState, projectId: string | null, ses
   return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
     sessionLoading: false, sessionError: "", sessionFailure: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
     researchCards: [], researchCardsLoading: false, researchCardsError: "", composer: { text: "", references: [], selectedSkill: null },
+    localDraftComposer: undefined, researchComposerSources: {},
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,
     reader: projectId !== state.activeProjectId ? createInitialAgentWorkspaceState().reader : state.reader };
 }
@@ -207,6 +212,15 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "RESET_ALL": return createInitialAgentWorkspaceState();
     case "PATCH": return { ...state, ...action.patch };
     case "COMPOSER": return { ...state, composer: { ...state.composer, ...action.patch } };
+    case "BIND_RESEARCH_COMPOSER": return action.sessionId !== state.activeSessionId ? state : { ...state,
+      researchComposerSources: { ...state.researchComposerSources, [action.callId]: { sessionId: action.sessionId, snapshot: action.snapshot } } };
+    case "CLEAR_SUBMITTED_COMPOSER": {
+      const source = state.researchComposerSources[action.callId];
+      if (!source || source.sessionId !== action.sessionId || action.sessionId !== state.activeSessionId) return state;
+      const researchComposerSources = { ...state.researchComposerSources }; delete researchComposerSources[action.callId];
+      return { ...state, researchComposerSources,
+        composer: state.composer === source.snapshot ? { text: "", selectedSkill: null, references: [] } : state.composer };
+    }
     case "READER": return { ...state, reader: { ...state.reader, ...action.patch } };
     case "SELECT_PROJECT": return selectContext(state, action.projectId, null);
     case "SELECT_SESSION": return selectContext(state, action.projectId, action.sessionId);
