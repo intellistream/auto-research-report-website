@@ -43,6 +43,15 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it("shows the homepage title while the catalog is pending or unavailable", () => {
+  const { rerender } = render(<MemoryRouter><OverviewPage days={[]} /></MemoryRouter>);
+  expect(screen.getByRole("heading", { name: "推理性能研报" })).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toContain("正在加载日报索引");
+  rerender(<MemoryRouter><OverviewPage days={[]} catalogError="HTTP 503" /></MemoryRouter>);
+  expect(screen.getByRole("heading", { name: "推理性能研报" })).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toContain("HTTP 503");
+});
+
 describe("embedded complete lifecycle flow", () => {
   it("puts one discoverable toggle by the heading and preserves the mounted demo, PR search and pagination", () => {
     const scope = { source: upstream, from: days[6], to: days[0], stage: "decode" };
