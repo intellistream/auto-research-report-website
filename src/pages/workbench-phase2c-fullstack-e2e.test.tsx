@@ -16,6 +16,8 @@ import { startLiveServers, type LiveFixture, type LiveServers } from "./phase2c-
 
 const nativeFetch = globalThis.fetch.bind(globalThis);
 const PASSWORD = "phase2c-local-fixture-password";
+// Real HTTP and recovery reads can outlast Testing Library's 1s DOM-test default.
+const LIVE_UI_TIMEOUT = 5000;
 interface RequestRecord {
   path: string; method: string; hasCookie: boolean; hasCsrf: boolean; accept: string | null;
   lastEventId: string | null; status?: number; contentType?: string | null; body?: string;
@@ -97,7 +99,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
   it("authenticates v4 on a real 36-table SQLite >= 3.42.0 database and lazily reads nested JSON through mounted React", async () => {
     const [major, minor] = (v4.sqliteVersion ?? "").split(".").map(Number);
     expect(v4.tableCount).toBe(36); expect(major > 3 || (major === 3 && minor >= 42)).toBe(true); expect((await api.session()).member.authz_version).toBeGreaterThan(0);
-    mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`); await readyAgent();
+    mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`); await readyAgent(LIVE_UI_TIMEOUT);
     await screen.findByRole("article", { name: "结构化报告" }); expect(jar.requests(/\/report\.json$/)).toHaveLength(1);
     await click("查看原版");
     const iframe = await screen.findByTitle("当前报告预览"); expect(iframe.getAttribute("sandbox")).toBe("allow-popups allow-popups-to-escape-sandbox"); expect((iframe as HTMLIFrameElement).srcdoc).toContain("qzreportexcerptprivatebytes");
@@ -223,7 +225,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect((await memory.setSessionMemoryMode(v4.viewerSession, { memoryMode: "confirm_first", consentVersion: null })).memoryMode).toBe("confirm_first");
   });
   it("revokes the actual cookie with /api/session/logout and clears mounted private UI on subsequent SSE/API 401", async () => {
-    const app = mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`); await readyAgent(); await screen.findByRole("article", { name: "结构化报告" });
+    const app = mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`); await readyAgent(LIVE_UI_TIMEOUT); await screen.findByRole("article", { name: "结构化报告" });
     fireEvent.change(composer(), { target: { value: "Private unsent live draft" } }); const active = clients(app.state().api);
     const created = await active.agent.createTurn(v4.sessionId, { message: "Question after logout" }, { idempotencyKey: crypto.randomUUID() });
     const response = await jar.fetch("/api/session/logout", { method: "POST", headers: { "X-CSRF-Token": app.state().api.getCsrfToken(), "Content-Type": "application/json" }, body: "{}" });
@@ -233,5 +235,5 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     await waitFor(() => expect(document.querySelector(".wb-agent-workspace")).toBeNull());
     expect(document.body.textContent).not.toContain("Private unsent live draft"); expect(document.querySelector("iframe")).toBeNull();
     const anonymous = await jar.fetch("/api/agent/sessions"); expect(anonymous.status).toBe(401); await anonymous.arrayBuffer(); expect(globalThis.EventSource).not.toHaveBeenCalled();
-  });
+  }, 15000);
 });
