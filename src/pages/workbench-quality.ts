@@ -36,6 +36,9 @@ export function parseResearchQuality(value: unknown): ResearchQuality {
     || evidenceKeys.some(key => !Number.isInteger(evidence[key]) || evidence[key] < 0 || evidence[key] > 2 ** 31 - 1)
     || ["missingRequirements", "reasonCodes"].some(key => !Array.isArray(data[key]) || !data[key].every(safeCode))
     || !Array.isArray(data.nextActions)) return unknown;
+  // Match the producer's sufficient contract, including PR-only direct evidence.
+  if (data.qualityStatus === "sufficient" && (data.bodyProduced !== true || data.missingRequirements.length > 0
+    || evidence.directSources < 1 || data.reasonCodes.length > 0)) return unknown;
   const nextActions: ResearchNextAction[] = [];
   for (const raw of data.nextActions.slice(0, 8)) {
     const item = object(raw), label = shortText(item.label, 64);

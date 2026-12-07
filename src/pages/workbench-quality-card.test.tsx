@@ -8,7 +8,8 @@ import { parseResearchQuality, type QualityStatus, type ResearchQuality } from "
 const query = "请比较专家卸载机制、证据边界与最小验证方案。".repeat(15);
 const projection = (qualityStatus: QualityStatus): ResearchQuality => ({ qualityStatus,
   bodyProduced: ["sufficient", "limited"].includes(qualityStatus),
-  evidence: { papersRetrieved: 0, papersRead: 0, directSources: 0, relatedSources: 1 },
+  evidence: qualityStatus === "sufficient" ? { papersRetrieved: 2, papersRead: 1, directSources: 1, relatedSources: 1 }
+    : { papersRetrieved: 0, papersRead: 0, directSources: 0, relatedSources: 1 },
   missingRequirements: qualityStatus === "sufficient" ? [] : ["question:q2", "minimal_validation"],
   reasonCodes: qualityStatus === "sufficient" ? [] : ["no_papers", "related_only_pr"], nextActions: [],
 });
@@ -52,6 +53,28 @@ describe("honest research completion cards", () => {
     render(<ResearchProgressCard card={data} onOpenReport={vi.fn()} />);
     expect(screen.getByRole("status").textContent).toBe("旧版报告，尚无问题覆盖评估");
     expect(screen.queryByText("研究完成，可打开报告")).toBeNull();
+  });
+
+  it.each([
+    { bodyProduced: false, evidence: { papersRetrieved: 0, papersRead: 0, directSources: 0, relatedSources: 0 }, missingRequirements: ["research_questions"], reasonCodes: ["question_unanswered"], nextActions: [] },
+    { bodyProduced: false }, { bodyProduced: null }, { bodyProduced: undefined },
+    { missingRequirements: ["research_questions"] },
+    { evidence: { papersRetrieved: 2, papersRead: 1, directSources: 0, relatedSources: 1 } },
+    { evidence: { papersRetrieved: 0, papersRead: 0, directSources: 0, relatedSources: 0 } },
+    ...["no_papers", "no_papers_read", "papers_not_cited_in_body", "paper_reading_unavailable", "empty_synthesis", "invalid_citations", "no_direct_evidence", "related_only_pr", "question_unanswered", "missing_output", "review_not_approved", "source_limited", "budget_exhausted", "source_unavailable", "model_unavailable", "missing_requirements", "insufficient_evidence", "review_rejected", "unavailable", "deadline_exceeded", "unknown_failure"].map(code => ({ reasonCodes: [code] })),
+  ])("renders contradictory sufficient metadata conservatively %j", overrides => {
+    render(<ResearchProgressCard card={card({ ...projection("sufficient"), ...overrides })} onOpenReport={vi.fn()} />);
+    expect(screen.getByRole("status").textContent).toBe("旧版报告，尚无问题覆盖评估");
+    expect(screen.getByRole("region", { name: "研究进度" }).getAttribute("data-quality")).toBe("unknown");
+    expect(screen.queryByText("研究完成，可打开报告")).toBeNull();
+    expect(screen.queryByText("本次未形成有证据支持的实质正文。")).toBeNull();
+    expect(screen.getByRole("button", { name: "打开报告" })).toBeTruthy();
+  });
+
+  it("renders sufficient for direct PR evidence without papers", () => {
+    render(<ResearchProgressCard card={card({ ...projection("sufficient"), evidence: { papersRetrieved: 0, papersRead: 0, directSources: 1, relatedSources: 0 } })} onOpenReport={vi.fn()} />);
+    expect(screen.getByRole("status").textContent).toBe("研究完成，可打开报告");
+    expect(screen.queryByText("本次未形成有证据支持的实质正文。")).toBeNull();
   });
 
   it("explains an unavailable stop and absence of substantive body", () => {

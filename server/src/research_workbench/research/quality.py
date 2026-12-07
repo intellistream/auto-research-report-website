@@ -56,6 +56,14 @@ def quality_projection(value):
         )
     ):
         return unknown
+    # The producer's sufficient outcome always has a body, direct evidence and no failures.
+    if status == "sufficient" and (
+        value["bodyProduced"] is not True
+        or value["missingRequirements"]
+        or evidence["directSources"] < 1
+        or value["reasonCodes"]
+    ):
+        return unknown
     codes = {}
     for key in ("missingRequirements", "reasonCodes"):
         items = value[key]

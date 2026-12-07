@@ -50,6 +50,95 @@ def metadata(quality):
     )["quality"]
 
 
+CONTRADICTORY_SUFFICIENT = [
+    {
+        "bodyProduced": False,
+        "evidence": dict(papersRetrieved=0, papersRead=0, directSources=0, relatedSources=0),
+        "missingRequirements": ["research_questions"],
+        "reasonCodes": ["question_unanswered"],
+    },
+    {"bodyProduced": False},
+    {"bodyProduced": None},
+    {"missingRequirements": ["research_questions"]},
+    {"evidence": dict(papersRetrieved=2, papersRead=1, directSources=0, relatedSources=1)},
+    {"evidence": dict(papersRetrieved=0, papersRead=0, directSources=0, relatedSources=0)},
+    *[
+        {"reasonCodes": [code]}
+        for code in (
+            "no_papers", "no_papers_read", "papers_not_cited_in_body",
+            "paper_reading_unavailable", "empty_synthesis", "invalid_citations",
+            "no_direct_evidence", "related_only_pr", "question_unanswered", "missing_output",
+            "review_not_approved", "source_limited", "budget_exhausted", "source_unavailable",
+            "model_unavailable", "missing_requirements", "insufficient_evidence",
+            "review_rejected", "unavailable", "deadline_exceeded", "unknown_failure",
+        )
+    ],
+]
+
+
+def assert_unknown_quality(result):
+    assert result["qualityStatus"] == "unknown"
+    assert result["bodyProduced"] is None and result["evidence"] == {}
+    assert result["missingRequirements"] == result["reasonCodes"] == result["nextActions"] == []
+
+
+@pytest.mark.parametrize("overrides", CONTRADICTORY_SUFFICIENT)
+def test_contradictory_sufficient_report_is_unknown(overrides):
+    assert_unknown_quality(metadata(quality_data("sufficient", **overrides)))
+
+
+def test_sufficient_without_body_flag_is_unknown():
+    quality = quality_data("sufficient")
+    del quality["bodyProduced"]
+    assert_unknown_quality(metadata(quality))
+
+
+def test_sufficient_allows_direct_pr_evidence_without_papers():
+    quality = quality_data(
+        "sufficient",
+        evidence=dict(papersRetrieved=0, papersRead=0, directSources=1, relatedSources=0),
+    )
+    result = metadata(quality)
+    assert result["qualityStatus"] == "sufficient"
+    assert result["bodyProduced"] is True and result["evidence"] == quality["evidence"]
+
+
+def test_historical_catalog_revalidates_contradictory_sufficient_and_malformed_metadata(env):
+    draft = env.draft()
+    confirmed = env.bridge.confirm_tool_call(
+        OWNER, draft["callId"], confirmation_hash=draft["confirmationHash"]
+    )
+    bundle = env.publish(
+        confirmed["job"],
+        report=report_data(quality=quality_data("sufficient", **CONTRADICTORY_SUFFICIENT[0])),
+    )
+    assert_unknown_quality(env.research.get_job(OWNER, env.study["id"], bundle.job["id"]))
+    stored_values = [
+        json.dumps({**quality_data("sufficient", **overrides), "qualityStatus": "sufficient"})
+        for overrides in CONTRADICTORY_SUFFICIENT
+    ]
+    missing_body = {**quality_data("sufficient"), "qualityStatus": "sufficient"}
+    del missing_body["bodyProduced"]
+    for stored in [
+        *stored_values,
+        json.dumps(missing_body),
+        json.dumps({"qualityStatus": "sufficient", "bodyProduced": "true"}),
+    ]:
+        with env.research._connection(write=True) as db:
+            db.execute("UPDATE wb_research_reports SET quality_summary_json=?", (stored,))
+        for result in (
+            env.research.get_job(OWNER, env.study["id"], bundle.job["id"]),
+            env.bridge.get_tool_call(OWNER, draft["callId"]),
+            env.research.admin_report(ADMIN, bundle.job["id"]),
+        ):
+            assert_unknown_quality(result)
+    stream, _ = env.research.open_artifact(
+        OWNER, bundle.job["id"], "json", study_id=env.study["id"]
+    )
+    with stream:
+        assert stream.read() == bundle.raw["json"]
+
+
 @pytest.mark.parametrize("status", ["sufficient", "limited", "insufficient", "unavailable"])
 def test_quality_survives_real_publication_and_private_card_without_rewriting_bytes(env, status):
     draft = env.draft()
