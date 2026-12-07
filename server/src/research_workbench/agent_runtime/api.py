@@ -387,8 +387,11 @@ def build_agent_runtime_router(
         return await service.turn_status(owner, turn_id)
 
     @router.get("/turns/{turn_id}/events")
+    @router.post("/turns/{turn_id}/events")
     async def events(turn_id: str, request: Request, member=Depends(member_dependency)):
         owner, _, session_hash = authenticate(request, member, stream=True)
+        if request.method == "POST":
+            await strict_body(request, set(), optional=True)
         state = service.state(owner, turn_id)
         headers = request.headers.getlist("last-event-id")
         if len(headers) > 1:

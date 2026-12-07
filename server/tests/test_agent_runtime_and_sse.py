@@ -18,6 +18,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import httpx
@@ -274,6 +275,22 @@ def headers(env, owner=OWNER):
         "Origin": ORIGIN,
         "X-CSRF-Token": csrf_token(env.tokens[owner]),
     }
+
+
+def assert_unstarted_subscription(env, row):
+    with env.control.connection() as db:
+        assert [
+            tuple(record)
+            for record in db.execute("SELECT turn_id,state,started FROM wb_agent_usage_ledger")
+        ] == [(row["turn_id"], "reserved", 0)]
+        assert db.execute("SELECT COUNT(*) FROM wb_agent_calls").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM wb_agent_stream_leases").fetchone()[0] == 0
+    with env.kb.connection(OWNER) as db:
+        assert [record[0] for record in db.execute("SELECT turn_id FROM agent_turns")] == [
+            row["turn_id"]
+        ]
+        assert db.execute("SELECT COUNT(*) FROM agent_messages").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM agent_turn_events").fetchone()[0] == 0
 
 
 def terminal(env, row, *, text="hello", source_ids=()):
@@ -672,6 +689,173 @@ def test_sse_headers_and_resume_http(env):
     assert data[-1]["payload"]["status"] == "completed"
 
 
+def test_same_origin_get_without_origin_is_still_forbidden(env):
+    row = reserve(env)
+    answer = Mock(return_value="must not execute")
+    app, _ = app_for(env, answer_generator=answer)
+    # Model the actual same-origin browser GET: Cookie and CSRF, but no Origin.
+    values = {
+        "Cookie": f"__Host-workbench_session={env.tokens[OWNER]}",
+        "X-CSRF-Token": csrf_token(env.tokens[OWNER]),
+        "Sec-Fetch-Site": "same-origin",
+        "Accept": "text/event-stream",
+    }
+    with OfflineClient(app, base_url=ORIGIN, headers=values) as client:
+        response = client.get(f"/api/agent/turns/{row['turn_id']}/events")
+    assert "Origin" not in response.request.headers
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "forbidden"
+    answer.assert_not_called()
+    assert_unstarted_subscription(env, row)
+
+
+def test_post_events_starts_existing_turn_and_resumes_without_reserving(env, monkeypatch):
+    async def scenario():
+        answer = Mock(return_value="offline streamed answer")
+        app, runtime = app_for(env, answer_generator=answer)
+        reserve_call = Mock(wraps=runtime.ledger.reserve_turn)
+        monkeypatch.setattr(runtime.ledger, "reserve_turn", reserve_call)
+        session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+        ) as client:
+            created = await client.post(
+                f"/api/agent/sessions/{session}/turns",
+                json={"message": PRIVATE},
+                headers={"Idempotency-Key": str(uuid4())},
+            )
+            assert created.status_code == 201
+            turn = created.json()
+            assert_unstarted_subscription(env, {"turn_id": turn["turnId"]})
+            response = await client.post(turn["eventsUrl"])
+            assert response.status_code == 200, response.text
+            for key, value in SSE_HEADERS.items():
+                assert response.headers[key] == value
+            data = frames(response.content)
+            assert b"event: turn.started\n" in response.content
+            assert b"event: message.delta\n" in response.content
+            assert b"event: turn.completed\n" in response.content
+            assert {entry["turnId"] for entry in data} == {turn["turnId"]}
+            assert "".join(entry["payload"].get("text", "") for entry in data) == (
+                "offline streamed answer"
+            )
+            assert data[-1]["payload"] == {"status": "completed", "settlementState": "settled"}
+            replay = await client.post(
+                turn["eventsUrl"], headers={"Last-Event-ID": f"{turn['turnId']}:{data[0]['seq']}"}
+            )
+            assert replay.status_code == 200
+            for key, value in SSE_HEADERS.items():
+                assert replay.headers[key] == value
+            assert frames(replay.content) == data[1:]
+            assert b"event: turn.started\n" not in replay.content
+        answer.assert_called_once()
+        reserve_call.assert_called_once()
+        with env.control.connection() as db:
+            assert [
+                tuple(record)
+                for record in db.execute(
+                    "SELECT turn_id,state,started,charged_turn FROM wb_agent_usage_ledger"
+                )
+            ] == [(turn["turnId"], "settled", 1, 1)]
+        with env.kb.connection(OWNER) as db:
+            assert db.execute("SELECT COUNT(*) FROM agent_turns").fetchone()[0] == 1
+            assert (
+                db.execute("SELECT COUNT(*) FROM agent_messages WHERE role='user'").fetchone()[0]
+                == 1
+            )
+            assert (
+                db.execute("SELECT COUNT(*) FROM agent_messages WHERE role='assistant'").fetchone()[
+                    0
+                ]
+                == 1
+            )
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("location", "key"),
+    [
+        (location, key)
+        for location in ("body", "query")
+        for key in (
+            "token",
+            "csrf",
+            "csrf_token",
+            "session",
+            "access_token",
+            "api_key",
+            "authorization",
+        )
+    ]
+    + [("body", key) for key in ("message", "tool", "arguments", "references")],
+)
+def test_post_events_rejects_sensitive_payloads_without_starting(env, key, location):
+    row = reserve(env)
+    answer = Mock(return_value="must not execute")
+    app, _ = app_for(env, answer_generator=answer)
+    kwargs = {"json": {key: PRIVATE}} if location == "body" else {"params": {key: PRIVATE}}
+    with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
+        response = client.post(f"/api/agent/turns/{row['turn_id']}/events", **kwargs)
+    assert response.status_code == 400
+    assert PRIVATE not in response.text
+    answer.assert_not_called()
+    assert_unstarted_subscription(env, row)
+
+
+@pytest.mark.parametrize(
+    ("change", "status"),
+    [
+        ("missing_cookie", 401),
+        ("revoked_session", 401),
+        ("expired_session", 401),
+        ("authz_stale", 401),
+        ("disabled_member", 403),
+    ],
+)
+def test_post_events_rejects_invalid_sessions_without_starting(env, change, status):
+    row = reserve(env)
+    values = headers(env)
+    if change == "missing_cookie":
+        values.pop("Cookie")
+    elif change == "authz_stale":
+        env.control.bump_authz_version(OWNER)
+    else:
+        with env.control.transaction() as db:
+            if change == "revoked_session":
+                db.execute(
+                    "UPDATE wb_auth_sessions SET revoked_at=? WHERE user_id=?", (env.clock(), OWNER)
+                )
+            elif change == "expired_session":
+                db.execute(
+                    "UPDATE wb_auth_sessions SET expires_at=? WHERE user_id=?", (env.clock(), OWNER)
+                )
+            else:
+                db.execute("UPDATE wb_auth_members SET status='disabled' WHERE user_id=?", (OWNER,))
+    answer = Mock(return_value="must not execute")
+    app, _ = app_for(env, answer_generator=answer)
+    with OfflineClient(app, base_url=ORIGIN, headers=values) as client:
+        response = client.post(f"/api/agent/turns/{row['turn_id']}/events")
+    assert response.status_code == status
+    answer.assert_not_called()
+    assert_unstarted_subscription(env, row)
+
+
+def test_post_events_unknown_turn_cannot_create_or_reserve(env, monkeypatch):
+    row = reserve(env)
+    answer = Mock(return_value="must not execute")
+    app, runtime = app_for(env, answer_generator=answer)
+    reserve_call = Mock(wraps=runtime.ledger.reserve_turn)
+    monkeypatch.setattr(runtime.ledger, "reserve_turn", reserve_call)
+    with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
+        response = client.post(f"/api/agent/turns/{uuid4()}/events")
+    assert response.status_code == 404
+    reserve_call.assert_not_called()
+    answer.assert_not_called()
+    assert_unstarted_subscription(env, row)
+
+
 @pytest.mark.parametrize(
     "suffix", ["0", "01", "+1", " 1", "1 ", "1.0", "999", "9999999999999999999", "-1", "1\n"]
 )
@@ -746,7 +930,8 @@ def test_replay_pages_trimming_expiration_and_gap(env, monkeypatch):
         "cascade",
     ],
 )
-def test_replay_denies_revoked_sources_before_headers(env, revocation):
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_replay_denies_revoked_sources_before_headers(env, revocation, method):
     source = add_report(env)
     row = reserve(env)
     terminal(env, row, text=PRIVATE, source_ids=(source,))
@@ -772,7 +957,8 @@ def test_replay_denies_revoked_sources_before_headers(env, revocation):
                 )
     app, _ = app_for(env)
     with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
-        response = client.get(
+        response = client.request(
+            method,
             f"/api/agent/turns/{row['turn_id']}/events",
             headers={"Last-Event-ID": f"{row['turn_id']}:1"},
         )
@@ -1015,30 +1201,53 @@ def test_query_tokens_rejected(env, key):
 
 
 @pytest.mark.parametrize(
-    "change", ["missing_csrf", "bad_csrf", "missing_origin", "bad_origin", "cross_site"]
+    "change",
+    [
+        "missing_csrf",
+        "bad_csrf",
+        "missing_origin",
+        "bad_origin",
+        "null_origin",
+        "duplicate_origin",
+        "mixed_origins",
+        "same_site_subdomain",
+        "cross_site",
+    ],
 )
 def test_csrf_and_origin_on_writes_and_sse(env, change):
     row = reserve(env)
-    terminal(env, row)
-    app, _ = app_for(env)
+    answer = Mock(return_value="must not execute")
+    app, _ = app_for(env, answer_generator=answer)
     values = headers(env)
     if change == "missing_csrf":
         values.pop("X-CSRF-Token")
     elif change == "bad_csrf":
-        values["X-CSRF-Token"] = "bad"
+        values["X-CSRF-Token"] = "0" * 64
     elif change == "missing_origin":
         values.pop("Origin")
     elif change == "bad_origin":
         values["Origin"] = "https://evil.example"
+    elif change == "null_origin":
+        values["Origin"] = "null"
+    elif change == "same_site_subdomain":
+        values["Origin"] = "https://other.sage.org.ai"
+        values["Sec-Fetch-Site"] = "same-site"
+    elif change in {"duplicate_origin", "mixed_origins"}:
+        values = list(values.items()) + [
+            ("Origin", ORIGIN if change == "duplicate_origin" else "https://evil.example")
+        ]
     else:
         values["Sec-Fetch-Site"] = "cross-site"
     with OfflineClient(app, base_url=ORIGIN, headers=values) as client:
         for response in (
             client.post("/api/agent/sessions", json={}),
             client.get(f"/api/agent/turns/{row['turn_id']}/events"),
+            client.post(f"/api/agent/turns/{row['turn_id']}/events"),
         ):
             assert response.status_code == 403
             assert response.json()["detail"]["message"] == SAFE_ERROR_MESSAGES["forbidden"]
+    answer.assert_not_called()
+    assert_unstarted_subscription(env, row)
 
 
 @pytest.mark.parametrize(
@@ -1097,13 +1306,15 @@ def test_body_limit_content_type_and_strict_settings_bool(env):
 @pytest.mark.parametrize("owner", [OTHER, ADMIN])
 def test_cross_owner_uniform_404_all_content_routes(env, owner):
     row = reserve(env)
-    app, _ = app_for(env, owner=owner)
+    answer = Mock(return_value="must not execute")
+    app, _ = app_for(env, owner=owner, answer_generator=answer)
     with OfflineClient(app, base_url=ORIGIN, headers=headers(env, owner)) as client:
         paths = [
             ("GET", f"/api/agent/sessions/{row['session_id']}"),
             ("POST", f"/api/agent/sessions/{row['session_id']}/turns"),
             ("GET", f"/api/agent/turns/{row['turn_id']}"),
             ("GET", f"/api/agent/turns/{row['turn_id']}/events"),
+            ("POST", f"/api/agent/turns/{row['turn_id']}/events"),
             ("POST", f"/api/agent/turns/{row['turn_id']}/cancel"),
             ("GET", f"/api/agent/projects/{env.studies[OWNER]}/settings"),
             ("PATCH", f"/api/agent/projects/{env.studies[OWNER]}/settings"),
@@ -1115,6 +1326,8 @@ def test_cross_owner_uniform_404_all_content_routes(env, owner):
                 "detail": {"code": "not_found", "message": SAFE_ERROR_MESSAGES["not_found"]}
             }
         assert client.get("/api/agent/sessions").json() == {"sessions": []}
+    answer.assert_not_called()
+    assert_unstarted_subscription(env, row)
 
 
 def test_viewer_reads_but_no_writes_or_paid_execution(env):
@@ -2307,7 +2520,8 @@ def add_control_report(env):
 @pytest.mark.parametrize(
     "change", ["tombstone", "deleted", "expired", "infinite", "unavailable", "archived"]
 )
-def test_control_revocation_is_checked_on_fresh_and_resumed_sse(env, with_research, change):
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_control_revocation_is_checked_on_fresh_and_resumed_sse(env, with_research, change, method):
     add_report(env)
     add_control_report(env)
     row = reserve(env)
@@ -2342,7 +2556,9 @@ def test_control_revocation_is_checked_on_fresh_and_resumed_sse(env, with_resear
     )
     with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
         for cursor in ({}, {"Last-Event-ID": f"{row['turn_id']}:1"}):
-            response = client.get(f"/api/agent/turns/{row['turn_id']}/events", headers=cursor)
+            response = client.request(
+                method, f"/api/agent/turns/{row['turn_id']}/events", headers=cursor
+            )
             assert response.status_code == 409
             assert PRIVATE not in response.text
 
@@ -2617,14 +2833,16 @@ def test_chunk_sizing_uses_encoded_json_bytes(character):
         )
 
 
-def test_duplicate_and_non_ascii_resume_cursors_fail_before_headers(env):
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_duplicate_and_non_ascii_resume_cursors_fail_before_headers(env, method):
     row = reserve(env)
     journal = terminal(env, row)
     with pytest.raises(AgentRuntimeError):
         journal.validate_replay(OWNER, row["turn_id"], f"{row['turn_id']}:١")
     app, _ = app_for(env)
     with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
-        result = client.get(
+        result = client.request(
+            method,
             f"/api/agent/turns/{row['turn_id']}/events",
             headers=[
                 ("Last-Event-ID", f"{row['turn_id']}:1"),
