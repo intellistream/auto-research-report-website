@@ -3,21 +3,16 @@ import { Link, Route, Routes, useLocation, useMatch, useParams, useSearchParams 
 import type { FlowIndex } from "./chapter-intros";
 import { decodeFlowSummary, type FlowSummary } from "./flow-summary";
 import { localReports, useJson, type Catalog, type OverviewRequests, type Report } from "./report-preview-data";
+import { loadArchive, loadDailyReportReader, prefetchedDailyReport } from "./report-route-loaders";
 import type { TopicDirectoryIndex, TopicIndex } from "./TopicPages";
 import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
 import "../views/report-controls.css";
 
-// Preload and render must share CSS failures as well as the imported module.
-function loadOnce<T>(load: () => Promise<T>) {
-  let promise: Promise<T> | undefined;
-  return () => (promise ??= load());
-}
-const loadArchive = loadOnce(() => import("../views/ArchivePage"));
 const OverviewPage = lazy(() => import("../views/OverviewPage"));
 const ArchivePage = lazy(loadArchive);
 
-const DailyReportReader = lazy(() => import("./DailyReportReader"));
+const DailyReportReader = lazy(loadDailyReportReader);
 const TopicPages = lazy(() => import("./TopicPages"));
 const Contributors = lazy(() => import("./Contributors"));
 const ResearchQuery = lazy(() => import("./ResearchQuery"));
@@ -33,7 +28,7 @@ function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
   const record = catalog.days[day];
   const requested = query.get("version") ?? record?.current;
   const version = record?.versions.find((item) => item.sha256 === requested);
-  const result = useJson<Report>(version?.path);
+  const result = useJson<Report>(version?.path, prefetchedDailyReport(version?.path));
 
   if (!version) {
     return (
@@ -44,21 +39,25 @@ function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
   }
 
   return (
-    <Suspense fallback={<div className="overview-status-card" role="status">正在打开日报…</div>}>
-      <DailyReportReader catalog={catalog} days={days} day={day} version={version} result={result} />
-    </Suspense>
+    <AsyncLoadBoundary fallback={<PageLoadError />}>
+      <Suspense fallback={<div className="overview-status-card" role="status">正在打开日报…</div>}>
+        <DailyReportReader catalog={catalog} days={days} day={day} version={version} result={result} />
+      </Suspense>
+    </AsyncLoadBoundary>
   );
 }
 
 export default function DocxPreview({ initialOverview }: { initialOverview?: OverviewRequests }) {
   const { pathname } = useLocation();
   const overview = pathname === "/";
+  const reading = Boolean(useMatch("/reports/:day"));
   const startup = useRef(initialOverview);
   // Fetch route code alongside its catalog, while containing failures at the route.
   useEffect(() => {
     if (pathname !== "/") startup.current = undefined;
-    if (pathname === "/reports") void loadArchive().catch(() => { /* The local boundary supplies recovery when rendered. */ });
-  }, [pathname]);
+    const load = reading ? loadDailyReportReader : pathname === "/reports" ? loadArchive : undefined;
+    if (load) void load().catch(() => { /* The local boundary supplies recovery when rendered. */ });
+  }, [pathname, reading]);
   const authRoute = pathname === "/login" || pathname === "/register";
   const workloadRoute = !!useMatch("/workloads/:slug?");
   const groupRoute = /^\/group-mods(?:\/|$)/.test(pathname);

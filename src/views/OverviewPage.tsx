@@ -16,6 +16,7 @@ import InferenceMap from "../pages/InferenceMap";
 import { selectChapterIntros, type FlowIndex } from "../pages/chapter-intros";
 import { createFlowDetailLoader, FlowDetailsContext, uniquePRs, useNearViewport, type decodeFlowSummary } from "../pages/flow-summary";
 import { localReports, type Catalog } from "../pages/report-preview-data";
+import { prefetchDailyReport } from "../pages/report-route-loaders";
 import aclStats from "virtual:aclgraph-summary";
 import { AsyncLoadBoundary } from "../shell/AsyncLoadBoundary";
 import OverviewFilters from "./OverviewFilters";
@@ -63,7 +64,8 @@ export default function OverviewPage({
 
   const latestDay = days[0];
   const latest = catalog?.days?.[latestDay];
-  const latestCounts = latest?.versions.find((version) => version.sha256 === latest.current)?.counts;
+  const latestVersion = latest?.versions.find((version) => version.sha256 === latest.current);
+  const latestCounts = latestVersion?.counts;
   const data = latest ? result?.data : undefined;
   const loadDetails = useMemo(() => summary && createFlowDetailLoader(summary), [summary]);
 
@@ -178,7 +180,11 @@ export default function OverviewPage({
           </div>
         </div>
 
-        {latest ? <Link className="overview-latest-card" to={`/reports/${latestDay}`}>
+        {latest ? <Link className="overview-latest-card" to={`/reports/${latestDay}`}
+          onFocus={() => prefetchDailyReport(latestVersion?.path)}
+          onPointerDown={(event) => {
+            if (event.button === 0) prefetchDailyReport(latestVersion?.path);
+          }}>
           <div className="latest-card-top">
             <span className="latest-live-badge">
               <span className="latest-pulse" aria-hidden="true" />
