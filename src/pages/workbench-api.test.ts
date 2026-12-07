@@ -311,6 +311,27 @@ it("distinguishes the website's explicit pre-acceptance readiness rejection from
 });
 
 const receiptJob = { id: "accepted", studyId: "s1", number: 1, query: "已受理的问题", days: 30, status: "queued", createdAt: study.createdAt };
+describe("bounded research quality projection", () => {
+  const quality = { bodyProduced: true, evidence: { papersRetrieved: 2, papersRead: 1, directSources: 1, relatedSources: 1 }, missingRequirements: ["minimal_validation"], reasonCodes: ["missing_output"], nextActions: [{ action: "adjust_terms", label: "调整检索词" }], issues: [], issuesTruncated: false };
+  it.each(["sufficient", "limited", "insufficient", "unavailable", "unknown"])("preserves %s, short title and the full original query separately", qualityStatus => {
+    const query = "完整原提问，不能被短标题替换。".repeat(30);
+    const result = parseJob({ ...receiptJob, status: "complete", query, title: "😀".repeat(33), quality: { ...quality, qualityStatus }, report: { html: "/api/research/studies/s1/jobs/accepted/report.html" } }, "s1");
+    expect(result.query).toBe(query); expect([...result.title!]).toHaveLength(32);
+    expect(result.qualityStatus).toBe(qualityStatus); expect(result.quality?.qualityStatus).toBe(qualityStatus);
+    expect(result.report?.html).toContain("/accepted/report.html");
+    if (qualityStatus !== "unknown") expect(result.evidence).toEqual(quality.evidence);
+  });
+  it.each([undefined, null, [], "sufficient", {}, { qualityStatus: "sufficient" }, { ...quality, qualityStatus: "sufficient", evidence: { ...quality.evidence, papersRead: true } }])("does not infer sufficient from legacy flags or malformed quality %j", value => {
+    const result = parseJob({ ...receiptJob, status: "complete", quality: value, synthesisStatus: "generated", reviewStatus: "approved" }, "s1");
+    expect(result.qualityStatus).toBe("unknown"); expect(result.bodyProduced).toBeNull();
+  });
+  it("bounds arrays and excludes unknown action payloads from projected metadata", () => {
+    const result = parseJob({ ...receiptJob, quality: { ...quality, qualityStatus: "limited", missingRequirements: Array.from({ length: 20 }, (_, index) => `output_${index}_` + "x".repeat(1000)), nextActions: [{ action: "auto_paid_retry", label: "自动重跑" }, { action: "expand_days", label: "扩大时间范围", url: "https://evil.test", trace: "private trace" }] } }, "s1");
+    expect(result.missingRequirements).toHaveLength(8); expect(result.missingRequirements?.every(value => value.length <= 128)).toBe(true);
+    expect(result.nextActions).toEqual([{ action: "expand_days", label: "扩大时间范围" }]);
+    expect(JSON.stringify(result.quality)).not.toMatch(/private|https/);
+  });
+});
 describe("accepted submission receipt validation", () => {
   it.each(["generate", "retry", "createStudy"] as const)("keeps %s uncertain after a malformed 2xx receipt", async method => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(json(session)).mockResolvedValueOnce(json({ id: "incomplete" }, 202)));

@@ -20,6 +20,7 @@ from ..agent_storage.user_kb_store import (
 )
 from ..research.common import _field
 from ..research.errors import ResearchError
+from ..research.quality import quality_projection, short_title
 from ..research.storage import ResearchStore
 
 MESSAGES = {
@@ -577,6 +578,7 @@ class ResearchSkillBridge:
         if status == "complete":
             if job.get("reportArchived") or job.get("reportExpired"):
                 return "archived"
+            # Delivery phase only. qualityStatus separately describes question coverage.
             return "ready" if ready else "rendering"
         if isinstance(stage, str) and stage.startswith("supplementing_"):
             return "supplementing"
@@ -644,10 +646,13 @@ class ResearchSkillBridge:
             and job.get("deleteState") is None
         )
         if not ready:
-            job.update(report={}, hasPdf=False)
+            job.update(report={}, hasPdf=False, quality=None, **quality_projection(None))
+            job["title"] = short_title(None, args["query"])
             if job.get("status") == "complete" and not readable:
                 job.update(reportExpired=True, reportArchived=True)
         card.update(
+            title=short_title(job.get("title"), args["query"]),
+            **quality_projection(job if ready else None),
             job=job,
             jobStatus=job.get("status"),
             stage=job.get("stage"),

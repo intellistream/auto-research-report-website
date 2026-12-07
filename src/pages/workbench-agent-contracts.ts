@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import { WorkbenchError, type WorkbenchApi, type MemberRole } from "./workbench-api";
+import type { ResearchQuality } from "./workbench-quality";
 
 export type { MemberRole } from "./workbench-api";
 export type AgentRole = MemberRole;
@@ -157,7 +158,8 @@ export interface ResearchDraft {
   confirmStartedAt?: number; confirmedAt?: number; rejectedAt?: number; reason?: string; lastErrorCode?: string;
   estimatedDurationBasis?: string | null;
 }
-export interface ResearchCard extends ResearchDraft {
+export interface ResearchCard extends ResearchDraft, Partial<ResearchQuality> {
+  title?: string;
   jobId?: string; studyId?: string; reportId?: string | null; reused?: boolean;
   job?: Record<string, unknown>; jobStatus?: string; stage?: string | null; stageHistory?: string[];
   progressPhase?: ResearchProgressPhase; reportReady?: boolean; reportArchived?: boolean;
