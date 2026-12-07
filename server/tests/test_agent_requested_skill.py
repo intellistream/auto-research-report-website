@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import closing
 from uuid import uuid4
 
 import httpx
@@ -10,7 +11,10 @@ import test_agent_runtime_and_sse as harness
 import test_agent_turn_recovery as recovery
 
 from research_workbench.agent_runtime.engine import SkillSpec
-from research_workbench.agent_storage.cold_retention import archive_inactive_sessions
+from research_workbench.agent_storage.cold_retention import (
+    archive_inactive_sessions,
+    load_cold_session,
+)
 
 env, runtime, no_network = recovery.env, recovery.runtime, recovery.no_network
 OWNER, OTHER, ADMIN = harness.OWNER, harness.OTHER, harness.ADMIN
@@ -161,6 +165,90 @@ def test_missing_or_malformed_request_cannot_invent_a_skill(env, runtime, stored
     runtime.journal.update_metadata(OWNER, row["turn_id"], request=stored_request)
     assert runtime.turn_payload(OWNER, row["turn_id"])["requestedSkill"] is None
     assert runtime.session_detail(OWNER, row["session_id"])["messages"][0]["requestedSkill"] is None
+
+
+@pytest.mark.parametrize("state", ["completed", "failed", "cancelled"])
+@pytest.mark.parametrize(
+    "request_state",
+    ["intact", "erased", "missing", "unreadable", "malformed", "nonobject", "unlisted", "partial"],
+)
+def test_final_skill_check_reloads_current_request(env, runtime, state, request_state):
+    row = reserve(env, skill="note_lookup")
+    identity = row["turn_id"]
+    # An authorization failure is settled but cannot be retried; completion is also final.
+    code = "authz_stale" if state == "failed" else None
+    env.ledger.settle_turn_if_reconciled(identity, error_code=code)
+    if code:
+        runtime.journal.update_metadata(OWNER, identity, errorCode=code)
+    runtime.journal.append(
+        OWNER, identity, "turn.completed", dict(status=state, settlementState="settled")
+    )
+    payload = runtime.turn_payload(OWNER, identity)
+    assert payload["requestedSkill"] == "note_lookup"
+    assert payload["retryable"] is (state == "cancelled")
+    if request_state != "intact":
+        with env.kb.transaction(OWNER) as db:
+            if request_state == "missing":
+                db.execute("DELETE FROM agent_tool_calls WHERE call_id=?", (identity + ":runtime",))
+            else:
+                output = {
+                    "erased": "{}",
+                    "unreadable": "{",
+                    "malformed": json.dumps(dict(request=[])),
+                    "nonobject": "[]",
+                    "unlisted": json.dumps(
+                        dict(request=dict(message="Selected request", tool="internal_secret_tool"))
+                    ),
+                    "partial": json.dumps(dict(request=dict(tool="note_lookup"))),
+                }[request_state]
+                db.execute(
+                    "UPDATE agent_tool_calls SET output_json=? WHERE call_id=?",
+                    (output, identity + ":runtime"),
+                )
+    runtime.revalidate_turn_payload(OWNER, payload)
+    assert payload["requestedSkill"] == ("note_lookup" if request_state == "intact" else None)
+    if state == "cancelled" and request_state != "intact":
+        assert payload["retryable"] is False and payload["retryInput"] is None
+
+
+@pytest.mark.parametrize("state", ["completed", "failed", "cancelled"])
+@pytest.mark.parametrize("erased", [False, True])
+def test_final_skill_check_uses_current_redacted_cold_request(env, runtime, state, erased):
+    source = harness.add_report(env)
+    row = recovery.failed(
+        env,
+        runtime,
+        state=state,
+        body=dict(message="Cold skill", tool="note_lookup", arguments={}),
+    )
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_tool_calls SET source_refs_json=? WHERE call_id=?",
+            (json.dumps([source]), row["turn_id"] + ":runtime"),
+        )
+    assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 1, inactive_seconds=0) == 1
+    payload = runtime.turn_payload(OWNER, row["turn_id"])
+    assert payload["requestedSkill"] == "note_lookup"
+    assert payload["retryable"] is False and payload["retryInput"] is None
+    if erased:
+        # The raw archive still contains the skill; only the current loader view is safe.
+        with env.kb.transaction(OWNER) as db:
+            db.execute(
+                "INSERT INTO kb_tombstones VALUES('source',?,1,1,?)",
+                (source, env.clock()),
+            )
+    with closing(load_cold_session(env.kb, OWNER, row["session_id"], now=env.clock())) as records:
+        current = next(
+            record["row"]
+            for record in records
+            if record["table"] == "agent_tool_calls"
+            and record["row"]["call_id"] == row["turn_id"] + ":runtime"
+        )
+        assert current.get("source_redacted", False) is erased
+        assert ("request" not in json.loads(current["output_json"])) is erased
+    runtime.revalidate_turn_payload(OWNER, payload)
+    assert payload["requestedSkill"] == (None if erased else "note_lookup")
+    assert payload["retryable"] is False and payload["retryInput"] is None
 
 
 @pytest.mark.parametrize("owner", [OTHER, ADMIN])

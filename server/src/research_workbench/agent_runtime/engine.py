@@ -2295,6 +2295,26 @@ class AgentRuntimeService:
         row = self._recovery_ledger(
             owner, payload["turnId"], dict(turn=dict(session_id=payload["sessionId"]))
         )
+        # Every state must use the current owner-scoped request, including the
+        # storage loader's redacted cold view, rather than a previously built DTO.
+        payload["requestedSkill"] = None
+        if session["archived_at"] is not None:
+            with closing_cold_records(
+                load_cold_session(self.kb_store, owner, payload["sessionId"], now=self.clock())
+            ) as records:
+                data = self._cold_turn_data(records, {payload["turnId"]})[payload["turnId"]]
+        else:
+            try:
+                data = self._turn_data(owner, payload["turnId"], ledger=row)
+            except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+                data = dict(meta={}, user=None)
+        meta = data["meta"] if type(data["meta"]) is dict else {}
+        request = meta.get("request")
+        request_unavailable = (
+            data.get("redacted", False) or type(request) is not dict or "message" not in request
+        )
+        if not request_unavailable:
+            payload["requestedSkill"] = requested_skill(request)
         with self.kb_store.connection(owner) as db:
             if db.execute(
                 "SELECT 1 FROM kb_tombstones WHERE source_type='turn' AND source_id IN (?,?) AND permanently_blocked=1",
@@ -2320,13 +2340,9 @@ class AgentRuntimeService:
             "settled" if row["state"] in {"released", "settled"} else "pending"
         )
         if payload["retryable"]:
-            data = self._turn_data(owner, payload["turnId"])
-            request = data["meta"].get("request", {})
-            payload["referencesUnavailable"] |= (
-                type(request) is not dict or "message" not in request
-            )
+            payload["referencesUnavailable"] |= request_unavailable
             payload["referencesUnavailable"] |= self._report_arguments_unavailable(
-                owner, data["meta"], context
+                owner, meta, context
             )
             payload["retryInput"] = (
                 None
