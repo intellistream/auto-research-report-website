@@ -11,8 +11,9 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-from time import time
+from time import monotonic, time
 from types import SimpleNamespace
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -28,6 +29,7 @@ from .sse import (
     CancellableSSEResponse,
     fail,
     json_line,
+    observe_lifecycle,
 )
 
 _FORBIDDEN_QUERY = frozenset(
@@ -89,11 +91,17 @@ class AgentRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def protected(request):
+            handshake = self.path == "/api/agent/turns/{turn_id}/events"
+            began = monotonic()
+            code = "internal_error"
+            if handshake:
+                request.state.agent_observation_id = str(uuid4())
             try:
                 if any(key.lower() in _FORBIDDEN_QUERY for key in request.query_params):
                     raise fail("invalid_request")
                 response = await handler(request)
             except AgentRuntimeError as exc:
+                code = exc.code
                 response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
             except HTTPException as exc:
                 code = {
@@ -109,6 +117,20 @@ class AgentRoute(APIRoute):
             except Exception:
                 safe = fail("internal_error")
                 response = JSONResponse({"detail": safe.detail}, status_code=500)
+            if handshake:
+                rejected = response.status_code >= 400
+                observe_lifecycle(
+                    "stream_handshake_rejected" if rejected else "stream_handshake_accepted",
+                    at=time(),
+                    request_id=request.state.agent_observation_id,
+                    # This field is set only after service.state verifies ownership.
+                    turn_id=getattr(request.state, "agent_observed_turn", None),
+                    reason=(getattr(request.state, "agent_handshake_reason", None) or code)
+                    if rejected
+                    else None,
+                    status="rejected" if rejected else "accepted",
+                    duration_ms=(monotonic() - began) * 1000,
+                )
             for key, value in _HTTP_HEADERS.items():
                 response.headers.setdefault(key, value)
             return response
@@ -239,6 +261,15 @@ def build_agent_runtime_router(
                     token,
                 )
             except HTTPException:
+                if stream:
+                    expected = (
+                        config.workbench_origin if config else str(request.base_url).rstrip("/")
+                    )
+                    request.state.agent_handshake_reason = (
+                        "origin_mismatch"
+                        if request.headers.getlist("origin") != [expected]
+                        else "csrf_rejected"
+                    )
                 raise fail("forbidden") from None
         with control_store.connection() as db:
             session = db.execute(
@@ -393,6 +424,7 @@ def build_agent_runtime_router(
         if request.method == "POST":
             await strict_body(request, set(), optional=True)
         state = service.state(owner, turn_id)
+        request.state.agent_observed_turn = state.turn_id
         headers = request.headers.getlist("last-event-id")
         if len(headers) > 1:
             raise fail("stream_resume_unavailable")

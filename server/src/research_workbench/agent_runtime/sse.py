@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import re
 import threading
@@ -34,6 +35,7 @@ SAFE_ERROR_MESSAGES = {
     "idempotency_conflict": "The request conflicts with an earlier operation.",
     "stream_conflict": "The stream limit has been reached.",
     "stream_resume_unavailable": "This stream cannot be resumed.",
+    "stream_start_timeout": "连接未能及时建立，请重新提交请求。",
     "site_budget_exhausted": "全站试用额度暂不可用，请稍后重试或联系管理员",
     "quota_exceeded": "The configured quota has been reached.",
     "rate_limited": "Please wait before trying again.",
@@ -53,6 +55,7 @@ ERROR_STATUS = dict(
     idempotency_conflict=409,
     stream_conflict=409,
     stream_resume_unavailable=409,
+    stream_start_timeout=409,
     site_budget_exhausted=429,
     quota_exceeded=429,
     rate_limited=429,
@@ -104,6 +107,121 @@ REPLAY_EVENTS = 1000
 DEFAULT_SETTINGS = dict(
     use_reports=True, use_notes=True, use_global_memory=True, use_public_daily=True
 )
+
+LIFECYCLE_LOG = logging.getLogger(__name__ + ".lifecycle")
+LIFECYCLE_EVENTS = frozenset(
+    {
+        "turn_created",
+        "stream_handshake_rejected",
+        "stream_handshake_accepted",
+        "turn_started",
+        "disconnect",
+        "grace_expired",
+        "terminal_settlement",
+    }
+)
+LIFECYCLE_REASONS = frozenset(SAFE_ERROR_MESSAGES) | {"csrf_rejected", "origin_mismatch"}
+
+
+def _lifecycle_payload(
+    event, *, at, turn_id=None, request_id=None, reason=None, status=None, duration_ms=None
+):
+    if not isinstance(event, str) or event not in LIFECYCLE_EVENTS:
+        return
+    data = dict(event=event, at=utc_iso(at))
+    for key, value in (("turn_id", turn_id), ("request_id", request_id)):
+        if isinstance(value, str) and re.fullmatch(
+            r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", value
+        ):
+            data[key] = value
+    if reason is not None:
+        data["reason"] = (
+            reason if isinstance(reason, str) and reason in LIFECYCLE_REASONS else "internal_error"
+        )
+    if isinstance(status, str) and status in {
+        "prepared",
+        "running",
+        "completed",
+        "cancelled",
+        "failed",
+        "pending",
+        "settled",
+        "accepted",
+        "rejected",
+    }:
+        data["status"] = status
+    if type(duration_ms) in (int, float) and math.isfinite(duration_ms) and duration_ms >= 0:
+        data["duration_ms"] = round(duration_ms, 3)
+    return data
+
+
+def observe_lifecycle(
+    event, *, at, turn_id=None, request_id=None, reason=None, status=None, duration_ms=None
+):
+    """Closed schema: never accept request objects, arbitrary fields or exception text.
+
+    Callers may supply a turn identity only after verifying its owner. Request
+    identities are generated on the server, never copied from HTTP headers.
+    """
+    data = _lifecycle_payload(
+        event,
+        at=at,
+        turn_id=turn_id,
+        request_id=request_id,
+        reason=reason,
+        status=status,
+        duration_ms=duration_ms,
+    )
+    if data is not None:
+        LIFECYCLE_LOG.info("agent_lifecycle %s", json_line(data))
+
+
+class LifecycleFormatter(logging.Formatter):
+    """Production's generic formatter drops dynamic fields; allow only this schema."""
+
+    def format(self, record):
+        try:
+            if record.msg != "agent_lifecycle %s" or len(record.args) != 1:
+                return "agent_lifecycle internal_error"
+            data = json.loads(record.args[0])
+            safe = _lifecycle_payload(
+                data.get("event"),
+                at=datetime.fromisoformat(data["at"]).timestamp(),
+                **{
+                    key: data.get(key)
+                    for key in (
+                        "turn_id",
+                        "request_id",
+                        "reason",
+                        "status",
+                        "duration_ms",
+                    )
+                },
+            )
+            if safe is not None:
+                return "agent_lifecycle " + json_line(safe)
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            pass
+        # No message interpolation or traceback formatting on any error path.
+        return "agent_lifecycle internal_error"
+
+
+def configure_lifecycle_logging():
+    """Keep the host's safe log destination without changing its generic policy."""
+    from ..logging import MetadataOnlyFormatter
+
+    if any(isinstance(handler.formatter, LifecycleFormatter) for handler in LIFECYCLE_LOG.handlers):
+        return
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.StreamHandler) and isinstance(
+            handler.formatter, MetadataOnlyFormatter
+        ):
+            output = logging.StreamHandler(handler.stream)
+            output.setFormatter(LifecycleFormatter())
+            LIFECYCLE_LOG.addHandler(output)
+            LIFECYCLE_LOG.setLevel(logging.INFO)
+            LIFECYCLE_LOG.propagate = False
+            return
 
 
 class AgentRuntimeError(HTTPException):
@@ -973,6 +1091,7 @@ class StreamCoordinator:
     async def _reconcile_locked(self, state):
         service = self.service
         cancel = False
+        grace_expired = False
         # Serialize the authoritative fence check and durable cancellation intent
         # with lease acquisition. Never act on a lease read before this writer lock.
         with service.control_store.transaction() as control:
@@ -1043,12 +1162,22 @@ class StreamCoordinator:
                     )
                 )
                 if cancel:
+                    if not meta.get("cancelRequested") and deadline is not None:
+                        grace_expired = True
                     service.journal.update_metadata(
                         state.owner_user_id, state.turn_id, cancelRequested=True
                     )
                     state.allow_new_side_effects = False
         # Settlement may take its own control-plane writer lock. The durable intent
         # above prevents any subsequent connection from reviving this execution.
+        if grace_expired:
+            observe_lifecycle(
+                "grace_expired",
+                at=service.clock(),
+                turn_id=state.turn_id,
+                reason="cancelled",
+                status="cancelled",
+            )
         if cancel:
             await self.service.cancel_locked(state)
 
@@ -1257,6 +1386,7 @@ class StreamCoordinator:
                 self.refresh_execution_connection(state)
                 state.superseded_event.set()
                 return
+            observe_lifecycle("disconnect", at=service.clock(), turn_id=state.turn_id)
             with service.kb_store.connection(state.owner_user_id) as db:
                 private = db.execute(
                     "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)

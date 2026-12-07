@@ -62,6 +62,7 @@ from .sse import (
     TurnRuntimeState,
     fail,
     json_line,
+    observe_lifecycle,
     safe_error_payload,
     split_message_delta_chunks,
     utc_iso,
@@ -1811,6 +1812,7 @@ class AgentRuntimeService:
             finalize_optional=True,
             provably_unsent=getattr(self.states.get(turn_id), "memory_unsent_calls", ()),
         )
+        appended = False
         if meta.get("completionPending"):
             with self.kb_store.transaction(owner) as db:
                 # A competing recovery may already have appended the terminal.
@@ -1822,6 +1824,15 @@ class AgentRuntimeService:
                         "turn.completed",
                         dict(status=private[0], settlementState=settlement["settlement_state"]),
                     )
+                    appended = True
+        if appended:
+            observe_lifecycle(
+                "terminal_settlement",
+                at=self.clock(),
+                turn_id=turn_id,
+                reason=meta.get("errorCode"),
+                status=settlement["settlement_state"],
+            )
         return settlement
 
     def state(self, owner, turn_id):
@@ -2000,6 +2011,11 @@ class AgentRuntimeService:
                 ).fetchone()
                 if ledger is None or ledger[0] != "reserved" or ledger[1]:
                     return
+                if not control.execute(
+                    "SELECT 1 FROM wb_agent_stream_leases WHERE turn_id=? AND lease_until>?",
+                    (state.turn_id, self.clock()),
+                ).fetchone():
+                    return
                 self.ledger.authorize(
                     state.owner_user_id,
                     state.authz_version,
@@ -2008,17 +2024,22 @@ class AgentRuntimeService:
                     db=control,
                 )
                 with self.kb_store.transaction(state.owner_user_id) as db:
+                    meta = self.journal.metadata(db, state.turn_id)
+                    if meta.get("cancelRequested"):
+                        return
                     claimed = db.execute(
                         "UPDATE agent_turns SET state='running' WHERE turn_id=? AND state='prepared'",
                         (state.turn_id,),
                     ).rowcount
                     if not claimed:
                         return
-                    meta = self.journal.metadata(db, state.turn_id)
                     control.execute(
                         "UPDATE wb_agent_usage_ledger SET state='running',started=1 WHERE turn_id=?",
                         (state.turn_id,),
                     )
+            observe_lifecycle(
+                "turn_started", at=self.clock(), turn_id=state.turn_id, status="running"
+            )
             state.monitor = asyncio.create_task(self._monitor(state))
             await self.emit(
                 state,

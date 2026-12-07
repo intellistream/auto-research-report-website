@@ -4,6 +4,7 @@ import asyncio
 import importlib
 import json
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, get_ident
@@ -110,7 +111,11 @@ def test_admin_worker_health_is_safe_and_member_denied(env):
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     health = response.json()
     assert health["v4"] is True
-    assert set(health["workers"]) == {"outbox", "coldRetention", "notesPullSync"}
+    assert set(health["workers"]) == {"outbox", "coldRetention", "notesPullSync", "unstartedTurns"}
+    unstarted = health["workers"]["unstartedTurns"]
+    assert unstarted["enabled"] and unstarted["running"]
+    assert unstarted["interval_seconds"] == 15
+    assert unstarted["pending_backlog"] == 0
     assert not health["workers"]["notesPullSync"]["enabled"]
     assert health["retrievalCache"]["max_bytes"] <= 512 * 1024 * 1024
     metrics = health["sqliteWriter"]
@@ -139,6 +144,37 @@ def test_readyz_v3_contract_and_failed_critical_worker(worlds):
     current.client.portal.call(current.app.state.agent_cold_retention.stop)
     response = current.client.get("/readyz")
     assert response.status_code == 503 and response.json()["status"] == "degraded"
+
+
+def test_b2_real_lifespan_restart_reaps_without_request_and_stops_worker(env):
+    turn = env.reserve()
+    old_worker = env.app.state.agent_unstarted_reconciler
+    assert old_worker.health()["running"]
+    env.client.__exit__(None, None, None)
+    assert not old_worker.health()["running"]
+    assert env.app.state.agent_unstarted_reconciler is None
+    env.clock.value += 60
+    env.client.__enter__()
+    runtime = env.app.state.agent_runtime
+    worker = env.app.state.agent_unstarted_reconciler
+    until = time.monotonic() + 5
+    while worker.health()["processed_total"] != 1 and time.monotonic() < until:
+        time.sleep(0.01)
+    assert worker.health()["processed_total"] == 1
+    assert runtime.states == {}  # No HTTP status read, connect or execution was needed.
+    row = runtime.ledger.turn(turn["turnId"])
+    assert (row["state"], row["charged_turn"], row["error_code"]) == (
+        "released",
+        0,
+        "stream_start_timeout",
+    )
+    with runtime.kb_store.connection(OWNER) as db:
+        assert (
+            db.execute(
+                "SELECT state FROM agent_turns WHERE turn_id=?", (turn["turnId"],)
+            ).fetchone()[0]
+            == "cancelled"
+        )
 
 
 def test_notes_runner_lifecycle_and_health_projection(worlds):

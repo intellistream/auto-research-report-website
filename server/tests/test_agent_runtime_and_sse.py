@@ -8,12 +8,14 @@ response and cannot model two browsers disconnecting an unfinished response.
 
 import asyncio
 import hashlib
+import io
 import json
+import logging
 import socket
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,12 +50,14 @@ from research_workbench.agent_runtime.sse import (
     encode_sse_frame,
     split_message_delta_chunks,
 )
+from research_workbench.agent_runtime.workers import UnstartedTurnReconciler, safe_health
 from research_workbench.agent_storage import (
     ControlPlaneStore,
     UserKBStore,
     migrate_control_plane_to_v4,
     purge_deleted_report,
 )
+from research_workbench.agent_storage.control_schema import ControlStoreError
 from research_workbench.auth import AuthStore
 from research_workbench.auth.models import AuthConfig, CurrentMember
 from research_workbench.auth.security import csrf_token, fingerprint
@@ -4386,3 +4390,479 @@ def test_large_answer_with_provenance_reserves_wire_metadata_overhead(env):
         await runtime.aclose()
 
     asyncio.run(scenario())
+
+
+def test_b2_timeout_boundary_and_100_idempotent_ticks(env):
+    row = reserve(env, reserved_tokens=123, reserved_cost_nusd=456)
+    worker = UnstartedTurnReconciler(env.ledger)
+    env.clock.now += 59.999
+    worker.run_once()
+    assert env.ledger.turn(row["turn_id"])["state"] == "reserved"
+    env.clock.now = row["created_at"] + 60
+    worker.run_once()
+    settled = env.ledger.turn(row["turn_id"])
+    assert tuple(
+        settled[key]
+        for key in (
+            "state",
+            "started",
+            "charged_turn",
+            "reserved_tokens",
+            "reserved_cost_nusd",
+            "error_code",
+        )
+    ) == ("released", 0, 0, 0, 0, "stream_start_timeout")
+    for _ in range(100):
+        worker.run_once()
+    assert env.ledger.turn(row["turn_id"]) == settled
+    with env.kb.connection(OWNER) as db:
+        assert db.execute("SELECT state FROM agent_turns").fetchone()[0] == "cancelled"
+        events = db.execute("SELECT event_type,payload_json FROM agent_turn_events").fetchall()
+        assert [(r[0], json.loads(r[1])) for r in events] == [
+            ("turn.completed", {"status": "cancelled", "settlementState": "settled"})
+        ]
+        assert EventJournal.metadata(db, row["turn_id"])["errorCode"] == "stream_start_timeout"
+    health = safe_health(worker.health())
+    assert health["processed_total"] == 1 and health["pending_backlog"] == 0
+    assert health["last_tick_at"] == env.clock()
+    assert SAFE_ERROR_MESSAGES["stream_start_timeout"] == "连接未能及时建立，请重新提交请求。"
+
+
+@pytest.mark.parametrize(
+    "guard", ["lease", "started", "prepared", "sent_unknown", "completed", "not_started"]
+)
+def test_b2_expiry_preserves_leases_started_and_every_call_state(env, guard):
+    row = reserve(env, reserved_tokens=123, reserved_cost_nusd=456)
+    tid = row["turn_id"]
+    env.clock.now += 60
+    if guard == "lease":
+        env.control.acquire_stream_lease(
+            OWNER,
+            tid,
+            auth_session_hash=fingerprint(env.tokens[OWNER]),
+            connection_id=str(uuid4()),
+            authz_version=1,
+        )
+    elif guard == "started":
+        env.control.mark_turn_running(tid)
+    else:
+        env.control.record_agent_call(
+            tid,
+            call_id="guard",
+            provider="opencode",
+            model_id="jev-1.14",
+            canonical_id="typesafe/jev-1.14.0",
+            usage_identity="guard",
+            state=guard,
+            input_tokens=12 if guard == "completed" else 0,
+            cost_nusd=34 if guard == "completed" else 0,
+        )
+    before = env.ledger.turn(tid)
+    worker = UnstartedTurnReconciler(env.ledger)
+    worker.run_once()
+    # Direct invocation must also recheck all predicates, not just the scanner.
+    assert not env.ledger.release_if_unstarted(tid, expired_only=True)
+    assert env.ledger.turn(tid) == before
+    with env.kb.connection(OWNER) as db:
+        assert db.execute("SELECT COUNT(*) FROM agent_turn_events").fetchone()[0] == 0
+
+
+def test_b2_old_cancelled_is_not_relabelled(env):
+    row = reserve(env)
+    journal = EventJournal(env.kb, clock=env.clock)
+    journal.append(
+        OWNER, row["turn_id"], "turn.completed", dict(status="cancelled", settlementState="settled")
+    )
+    with env.kb.connection(OWNER) as db:
+        metadata = journal.metadata(db, row["turn_id"])
+        events = [tuple(r) for r in db.execute("SELECT * FROM agent_turn_events")]
+    env.clock.now += 60
+    worker = UnstartedTurnReconciler(env.ledger)
+    worker.run_once()
+    worker.run_once()
+    assert env.ledger.turn(row["turn_id"])["error_code"] is None
+    with env.kb.connection(OWNER) as db:
+        assert journal.metadata(db, row["turn_id"]) == metadata
+        assert [tuple(r) for r in db.execute("SELECT * FROM agent_turn_events")] == events
+
+
+def test_b2_restart_background_cleanup_without_new_reservations(env, monkeypatch):
+    row = reserve(env, reserved_tokens=19, reserved_cost_nusd=23)
+    env.kb.pool.close_all()
+    # New store/ledger instances have no in-memory state from the creating service.
+    control = ControlPlaneStore(env.control.database_path, clock=env.clock)
+    kb = UserKBStore(env.control.database_path.parent, clock=env.clock)
+    ledger = AgentLedgerManager(control, kb, clock=env.clock)
+    monkeypatch.setattr(ledger, "reserve_turn", Mock(side_effect=AssertionError("no new request")))
+    worker = UnstartedTurnReconciler(ledger, interval_seconds=0.01)
+
+    async def scenario():
+        worker.start()
+        try:
+            async with asyncio.timeout(5):
+                while worker.health()["last_tick_at"] is None:
+                    await asyncio.sleep(0.01)
+            assert ledger.turn(row["turn_id"])["state"] == "reserved"
+            env.clock.now += 60
+            async with asyncio.timeout(5):
+                while worker.health()["processed_total"] != 1:
+                    await asyncio.sleep(0.01)
+            assert ledger.turn(row["turn_id"])["error_code"] == "stream_start_timeout"
+            assert ledger.turn(row["turn_id"])["charged_turn"] == 0
+        finally:
+            await worker.stop()
+            kb.pool.close_all()
+        assert not worker.health()["running"]
+        ledger.reserve_turn.assert_not_called()
+
+    asyncio.run(scenario())
+
+
+def test_b2_batch_bound_backlog_and_recovery_pause(env):
+    from research_workbench.archive_backup import RECOVERY_GENERATION_BLOCK
+
+    for _ in range(5):
+        reserve(env)
+    env.clock.now += 60
+    worker = UnstartedTurnReconciler(env.ledger, batch_size=2)
+    marker = env.control.database_path.parent / RECOVERY_GENERATION_BLOCK
+    marker.touch()
+    worker.run_once()
+    assert worker.health()["processed_total"] == 0
+    marker.unlink()
+    for total, pending in ((2, 3), (4, 1), (5, 0)):
+        worker.run_once()
+        assert worker.health()["processed_total"] == total
+        assert worker.health()["pending_backlog"] == pending
+        assert worker.health()["processed_last_tick"] <= 2
+
+
+@pytest.mark.parametrize("winner", ["expiry", "lease", "start"])
+def test_b2_writer_transaction_race_has_only_one_winner(env, monkeypatch, winner):
+    row = reserve(env)
+    tid = row["turn_id"]
+    env.clock.now += 60
+    other_control = ControlPlaneStore(env.control.database_path, clock=env.clock)
+    entered, proceed, contender_entered = threading.Event(), threading.Event(), threading.Event()
+    gated = env.control if winner == "expiry" else other_control
+    original = gated.transaction
+
+    @contextmanager
+    def held_transaction():
+        with original() as db:
+            yield db
+            # Lease acquisition first records an attempt in a separate transaction.
+            # Pause only its authoritative lease transaction, or the actual claim/release.
+            eligible = (
+                winner != "lease"
+                or db.execute(
+                    "SELECT 1 FROM wb_agent_stream_leases WHERE turn_id=?",
+                    (tid,),
+                ).fetchone()
+            )
+            if eligible:
+                entered.set()
+                assert proceed.wait(5)
+
+    monkeypatch.setattr(gated, "transaction", held_transaction)
+    worker = UnstartedTurnReconciler(env.ledger)
+
+    def claim():
+        other_control.acquire_stream_lease(
+            OWNER,
+            tid,
+            auth_session_hash=fingerprint(env.tokens[OWNER]),
+            connection_id=str(uuid4()),
+            authz_version=1,
+        )
+        try:
+            other_control.mark_turn_running(tid)
+        except ControlStoreError as exc:
+            assert exc.code == "turn_state_conflict"
+            return False
+        return True
+
+    def start_only():
+        other_control.mark_turn_running(tid)
+        return True
+
+    first = worker.run_once if winner == "expiry" else claim if winner == "lease" else start_only
+    second = claim if winner == "expiry" else worker.run_once
+
+    def contender():
+        contender_entered.set()
+        return second()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        a = executor.submit(first)
+        assert entered.wait(5)
+        b = executor.submit(contender)
+        assert contender_entered.wait(5)
+        assert not a.done()
+        proceed.set()
+        results = a.result(timeout=10), b.result(timeout=10)
+    result = env.ledger.turn(tid)
+    if winner == "expiry":
+        assert results[1] is False
+        assert (result["state"], result["started"], result["charged_turn"]) == ("released", 0, 0)
+    else:
+        assert results[0] is True
+        assert (result["state"], result["started"], result["charged_turn"]) == ("running", 1, 1)
+        assert result["error_code"] is None
+
+
+def test_b2_stale_service_state_cannot_start_after_expiry(env):
+    async def scenario():
+        answer = Mock(return_value="must never answer")
+        runtime = service(env, answer_generator=answer)
+        row = reserve(env)
+        state = runtime.state(OWNER, row["turn_id"])
+        env.clock.now += 60
+        await asyncio.to_thread(UnstartedTurnReconciler(env.ledger).run_once)
+        # A request had already loaded state before the other thread settled it.
+        handle = await runtime.streams.connect(
+            state,
+            auth_session_hash=fingerprint(env.tokens[OWNER]),
+        )
+        wire = await consume(handle)
+        assert b"turn.completed" in wire and b"turn.started" not in wire
+        assert state.terminal and state.task is None
+        answer.assert_not_called()
+        assert env.ledger.turn(row["turn_id"])["charged_turn"] == 0
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_b2_expired_lease_releases_but_live_lease_at_exact_boundary_does_not(env):
+    row = reserve(env)
+    env.control.acquire_stream_lease(
+        OWNER,
+        row["turn_id"],
+        auth_session_hash=fingerprint(env.tokens[OWNER]),
+        connection_id=str(uuid4()),
+        authz_version=1,
+        lease_seconds=61,
+    )
+    env.clock.now += 60
+    worker = UnstartedTurnReconciler(env.ledger)
+    worker.run_once()
+    assert env.ledger.turn(row["turn_id"])["state"] == "reserved"
+    env.clock.now += 1
+    worker.run_once()
+    assert env.ledger.turn(row["turn_id"])["error_code"] == "stream_start_timeout"
+
+
+def test_b2_private_commit_control_rollback_recovers_once(env, monkeypatch):
+    row = reserve(env)
+    env.clock.now += 60
+    original = env.control.transaction
+
+    @contextmanager
+    def crash_after_private_commit():
+        with original() as db:
+            yield db
+            raise RuntimeError("private-secret-crash")
+
+    monkeypatch.setattr(env.control, "transaction", crash_after_private_commit)
+    worker = UnstartedTurnReconciler(env.ledger)
+    worker.run_once()
+    assert worker.health()["last_error_code"] == "storage_unavailable"
+    assert env.ledger.turn(row["turn_id"])["state"] == "reserved"
+    monkeypatch.setattr(env.control, "transaction", original)
+    worker.run_once()
+    assert env.ledger.turn(row["turn_id"])["error_code"] == "stream_start_timeout"
+    assert worker.health()["processed_total"] == 1
+    with env.kb.connection(OWNER) as db:
+        assert db.execute("SELECT COUNT(*) FROM agent_turn_events").fetchone()[0] == 1
+
+
+def test_b2_shutdown_drains_reconciliation_thread(env, monkeypatch):
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    worker = UnstartedTurnReconciler(env.ledger)
+
+    def batch(**_):
+        with env.kb.connection(OWNER):
+            entered.set()
+            assert release.wait(5)
+        finished.set()
+        return [], 0
+
+    monkeypatch.setattr(env.ledger, "expired_unstarted_batch", batch)
+
+    async def scenario():
+        worker.start()
+        assert await asyncio.to_thread(entered.wait, 5)
+        shutdown = asyncio.create_task(worker.stop())
+        await asyncio.sleep(0.02)
+        assert not shutdown.done() and not finished.is_set()
+        release.set()
+        await shutdown
+        assert finished.is_set() and not worker.health()["running"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "rejection,reason",
+    [
+        ("csrf", "csrf_rejected"),
+        ("origin", "origin_mismatch"),
+        ("cookie", "unauthenticated"),
+        ("owner", "not_found"),
+        ("body", "invalid_request"),
+        ("query", "invalid_request"),
+    ],
+)
+def test_b2_rejected_handshake_logs_never_include_unverified_identity(
+    env, caplog, rejection, reason
+):
+    caplog.set_level("INFO", logger="research_workbench.agent_runtime.sse.lifecycle")
+    row = reserve(env)
+    caplog.clear()
+    owner = OTHER if rejection == "owner" else OWNER
+    app, _ = app_for(env, owner=owner)
+    request_headers = headers(env, owner) | {"X-Request-ID": PRIVATE}
+    if rejection == "csrf":
+        request_headers["X-CSRF-Token"] = PRIVATE
+    elif rejection == "origin":
+        request_headers["Origin"] = "https://secret-origin.invalid"
+    elif rejection == "cookie":
+        request_headers.pop("Cookie")
+    path = f"/api/agent/turns/{row['turn_id']}/events"
+    if rejection == "query":
+        path += "?token=" + PRIVATE
+    with OfflineClient(app, base_url=ORIGIN) as client:
+        response = client.post(
+            path,
+            headers=request_headers,
+            **({"json": {"message": PRIVATE}} if rejection == "body" else {}),
+        )
+    assert response.status_code >= 400
+    records = [json.loads(r.getMessage().removeprefix("agent_lifecycle ")) for r in caplog.records]
+    assert len(records) == 1
+    assert records[0]["event"] == "stream_handshake_rejected"
+    assert records[0]["reason"] == reason
+    assert "turn_id" not in records[0]
+    assert records[0]["at"].endswith("Z")
+    assert PRIVATE not in caplog.text and row["turn_id"] not in caplog.text
+    for value in (env.tokens[owner], csrf_token(env.tokens[owner]), OWNER, OTHER, "secret-origin"):
+        assert value not in caplog.text
+
+
+def test_b2_lifecycle_logs_success_disconnect_and_timeout_are_content_free(env, caplog):
+    caplog.set_level("INFO", logger="research_workbench.agent_runtime.sse.lifecycle")
+    app, runtime = app_for(env, answer_generator=lambda **_: "model-output-private-sentinel")
+    row = reserve(env)
+    with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
+        assert client.post(f"/api/agent/turns/{row['turn_id']}/events").status_code == 200
+
+    async def disconnect():
+        runtime = service(env, answer_generator=lambda **_: asyncio.Event().wait())
+        pending = reserve(env)
+        state = runtime.state(OWNER, pending["turn_id"])
+        handle = await runtime.streams.connect(
+            state, auth_session_hash=fingerprint(env.tokens[OWNER])
+        )
+        await handle.aclose()
+        await runtime.streams.disconnect(state, handle.connection_id, handle.fence)
+        env.clock.now += 15
+        await runtime.reconcile_disconnect_deadline(state.turn_id)
+        assert state.cancelled
+        await runtime.aclose()
+
+    asyncio.run(disconnect())
+    reserve(env)
+    env.clock.now += 60
+    UnstartedTurnReconciler(env.ledger).run_once()
+    records = [
+        json.loads(r.getMessage().removeprefix("agent_lifecycle "))
+        for r in caplog.records
+        if r.name.endswith(".lifecycle")
+    ]
+    assert {r["event"] for r in records} >= {
+        "turn_created",
+        "stream_handshake_accepted",
+        "turn_started",
+        "disconnect",
+        "grace_expired",
+        "terminal_settlement",
+    }
+    assert any(r.get("reason") == "stream_start_timeout" for r in records)
+    for record in records:
+        assert set(record) <= {
+            "event",
+            "at",
+            "turn_id",
+            "request_id",
+            "status",
+            "reason",
+            "duration_ms",
+        }
+        assert record["at"].endswith("Z")
+    for value in (
+        PRIVATE,
+        "model-output-private-sentinel",
+        env.tokens[OWNER],
+        csrf_token(env.tokens[OWNER]),
+        OWNER,
+    ):
+        assert value not in caplog.text
+
+
+def test_b2_production_logging_preserves_only_allowlisted_metadata(env, monkeypatch):
+    from research_workbench.agent_runtime.sse import (
+        LIFECYCLE_LOG,
+        configure_lifecycle_logging,
+        observe_lifecycle,
+    )
+    from research_workbench.logging import MetadataOnlyFormatter
+
+    output = io.StringIO()
+    handler = logging.StreamHandler(output)
+    handler.setFormatter(MetadataOnlyFormatter())
+    monkeypatch.setattr(logging.getLogger(), "handlers", [handler])
+    monkeypatch.setattr(LIFECYCLE_LOG, "handlers", [])
+    monkeypatch.setattr(LIFECYCLE_LOG, "propagate", True)
+    monkeypatch.setattr(LIFECYCLE_LOG, "level", logging.INFO)
+    configure_lifecycle_logging()
+    configure_lifecycle_logging()
+    assert len(LIFECYCLE_LOG.handlers) == 1
+    request_id = str(uuid4())
+    observe_lifecycle(
+        "stream_handshake_rejected",
+        at=env.clock(),
+        request_id=request_id,
+        reason="csrf_rejected",
+        status="rejected",
+    )
+    try:
+        raise RuntimeError(PRIVATE)
+    except RuntimeError:
+        LIFECYCLE_LOG.exception("Cookie: %s", env.tokens[OWNER])
+        LIFECYCLE_LOG.info(
+            "agent_lifecycle %s",
+            json.dumps(
+                {
+                    "event": "turn_started",
+                    "at": "2026-12-01T00:00:00Z",
+                    "headers": headers(env),
+                    "body": PRIVATE,
+                    "reason": PRIVATE,
+                    "turn_id": PRIVATE,
+                    "status": PRIVATE,
+                }
+            ),
+        )
+    lines = output.getvalue().splitlines()
+    event = json.loads(lines[0].removeprefix("agent_lifecycle "))
+    assert event["event"] == "stream_handshake_rejected"
+    assert event["request_id"] == request_id and event["reason"] == "csrf_rejected"
+    assert lines[1] == "agent_lifecycle internal_error"
+    assert json.loads(lines[2].removeprefix("agent_lifecycle ")) == {
+        "event": "turn_started",
+        "at": "2026-12-01T00:00:00Z",
+        "reason": "internal_error",
+    }
+    for value in (PRIVATE, env.tokens[OWNER], csrf_token(env.tokens[OWNER]), "Cookie", "Traceback"):
+        assert value not in output.getvalue()
