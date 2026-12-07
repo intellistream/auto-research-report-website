@@ -16,7 +16,8 @@ from starlette.exceptions import HTTPException
 
 from .budget_recovery import BudgetClient, BudgetJournal
 from .producer import producer_classes
-from .storage import EngineError, EngineStore
+from .protocol import GENERATION_CONFIG
+from .storage import EngineError, EngineStore, ExecutionCancelled
 
 LOG = logging.getLogger(__name__)
 
@@ -136,7 +137,7 @@ def _query(text, *, days, progress, journal, execution_id, budget_origin, budget
     )
     try:
         with LLMClient(config, transport=transport) as model:
-            return run_query(text, days=days, model=model, progress=progress)
+            return run_query(text, days=days, model=model, progress=progress, max_seconds=720)
     finally:
         if transport.exhausted:
             progress("site_budget_exhausted")
@@ -152,7 +153,7 @@ def create_app(
     *,
     data_dir,
     token,
-    generation_config="default",
+    generation_config=GENERATION_CONFIG,
     query=None,
     pdf_renderer=None,
     clock=time,
@@ -193,10 +194,15 @@ def create_app(
             stopping = asyncio.Event()
 
             def budgeted_query(text, *, days, progress):
+                def checkpoint(stage):
+                    if worker.stopping.is_set():
+                        raise ExecutionCancelled()
+                    progress(stage)
+
                 return _query(
                     text,
                     days=days,
-                    progress=progress,
+                    progress=checkpoint,
                     journal=journal,
                     execution_id=store.execution_context.identity,
                     budget_origin=budget_origin,

@@ -7,6 +7,8 @@ import os
 import stat
 from pathlib import Path
 
+from .protocol import GENERATION_CONFIG
+
 KEYS = {
     "ENGINE_SITE_BUDGET_ORIGIN",
     "ENGINE_DATA_DIR",
@@ -80,7 +82,7 @@ def main():
         options = {
             "data_dir": settings["ENGINE_DATA_DIR"],
             "token": settings["ENGINE_SERVER_TOKEN"],
-            "generation_config": settings.get("ENGINE_GENERATION_CONFIG", "default"),
+            "generation_config": settings.get("ENGINE_GENERATION_CONFIG", GENERATION_CONFIG),
             "max_active": int(settings.get("ENGINE_MAX_ACTIVE", "10")),
             "minimum_free_bytes": int(
                 settings.get("ENGINE_MINIMUM_FREE_BYTES", str(256 * 1024 * 1024))

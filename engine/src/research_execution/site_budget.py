@@ -86,6 +86,8 @@ class BudgetTransport(httpx.BaseTransport):
             self._budget("sent", identity=identity)
             # Durable send fence, before entering the provider transport.
             self.journal.sent(identity)
+            if self.progress:
+                self.progress("processing")
         except BaseException:
             self._receipt(identity, tokens=0, cost_nusd=0, not_sent=True)
             raise

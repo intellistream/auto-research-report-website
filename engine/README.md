@@ -5,10 +5,10 @@ HTTP adapter, execution SQLite, protocol, runner and safe logging migrated from
 daily PR87 at 16a8b5392eeb56e6de9755d2a72e7e3065be454c.
 [Migration provenance and operating boundary](MIGRATION.md) records the exact source.
 
-ResearchWorker, run_query, html_report and render_pdf remain in the unchanged daily
-program at 0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936. No daily PR87 service package,
+ResearchWorker, run_query, html_report and render_pdf come from the reviewed daily
+program at 82f280ce7026001ae560981095e307c03c1ff42e. No daily PR87 service package,
 website account package or copied generation algorithm is required. The packaged
-producer-lock.json checks all 253 producer code/resource files before opening an
+producer-lock.json checks all 276 packaged producer code/resource files before opening an
 execution database or listener. Modified producers, including an old internal_engine
 package, are refused. The website in ../server installs without this package,
 the daily program or SAGE. Browser requests still go only to the website.
@@ -28,7 +28,7 @@ Or use a clean daily checkout at the fixed baseline:
 ~~~sh
 git -C /absolute/daily-program rev-parse HEAD
 git -C /absolute/daily-program status --porcelain
-# HEAD must be 0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936; status must be empty.
+# HEAD must be 82f280ce7026001ae560981095e307c03c1ff42e; status must be empty.
 /absolute/new/engine-venv/bin/python -m pip install '/absolute/daily-program[api]' ./engine
 /absolute/new/engine-venv/bin/python -m pip check
 /absolute/new/engine-venv/bin/python -I -c 'from research_execution.producer import verify_producer; print(verify_producer())'
@@ -54,6 +54,62 @@ and membership settings are refused. Explicit HTTP_PROXY, HTTPS_PROXY, ALL_PROXY
 NO_PROXY, lowercase variants and TLS settings are supported; ambient settings are
 discarded. Never put these settings in VITE, public files, logs or Git. Change the
 immutable configuration identity when the generation preset changes.
+
+## Reproducible producer lock
+
+Build the producer wheel from a clean detached checkout outside this repository.
+Only the exact reviewed 40-character commit is accepted, never a moving branch.
+The script hashes raw Git blobs, selects every Python module and the resources
+declared by that commit's setuptools package-data, and compares the entire wheel
+package file list and bytes before writing sorted, deterministic JSON. It does
+not approve hashes copied from a potentially patched site-packages directory.
+The only unshipped package-tree file is workflow/README.md (documentation).
+
+~~~sh
+git clone https://github.com/intellistream/auto-research-report.git /tmp/reviewed-producer
+git -C /tmp/reviewed-producer checkout --detach 82f280ce7026001ae560981095e307c03c1ff42e
+test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = 82f280ce7026001ae560981095e307c03c1ff42e
+ENGINE_PY=/absolute/engine-venv/bin/python
+$ENGINE_PY -m pip wheel --no-deps /tmp/reviewed-producer --wheel-dir /tmp/producer-wheels
+$ENGINE_PY engine/scripts/update-producer-lock.py --source /tmp/reviewed-producer --wheel /tmp/producer-wheels/auto_research_report-2.0.0-py3-none-any.whl
+$ENGINE_PY -m pip install '/tmp/producer-wheels/auto_research_report-2.0.0-py3-none-any.whl[api]' ./engine
+$ENGINE_PY engine/scripts/update-producer-lock.py --source /tmp/reviewed-producer --wheel /tmp/producer-wheels/auto_research_report-2.0.0-py3-none-any.whl --check --installed
+$ENGINE_PY -I -c 'from research_execution.producer import verify_producer; print(verify_producer())'
+~~~
+
+Changing any locked byte or adding a Python module fails startup. Keep the wheel,
+its SHA-256, Git commit/tree, engine wheel and deployment settings together as a
+release receipt. Historical migration facts in provenance.json and MIGRATION.md
+still describe the original ownership migration.
+
+## Bounded research preset
+
+The engine and website now default to `research-v1-bounded-82f280ce`. Set explicit
+ENGINE_GENERATION_CONFIG and WORKBENCH_ENGINE_GENERATION_CONFIG to that same value
+when upgrading existing private configuration files. Requests retain their original
+configuration and digest: terminal executions and artifacts remain readable, the
+same UUID cannot silently regenerate, and queued work from another preset fails
+with configuration_changed before starting. Roll back the compatible website,
+engine/producer wheels, lock and preset together while retaining execution facts,
+budget liabilities, ACKs and tombstones; never restore an old execution database.
+
+The adapter explicitly passes run_query(max_seconds=720), overriding its old 220s
+default. Single model requests retain 65s and 5000 output tokens. All planning,
+reading, synthesis, review, revision and title calls share the injected LLMClient,
+BudgetTransport and producer CountedModel's ten-attempt cap. Public arXiv/GitHub
+retrieval retains its separate bounded client and cancellation checkpoints. No
+new provider, model, proxy or security boundary is introduced.
+
+reading_evidence maps to analyzing, synthesizing_research to synthesizing,
+reviewing_research to reviewing, revising_research to revising, and numbered
+supplementing stages to supplementing. Unknown stages retain the safe processing
+fallback. Cancellation and service stop are checked before further external work,
+including after the budget send callback. An already sent request may finish and
+settle; unsent calls are refunded and unknown sent calls remain liabilities.
+Controlled source/model and send-callback cancellation tests require exit within
+three seconds after releasing the in-flight response, with no subsequent source
+or model request. This verifies the stop chain without a paid call; it is not a
+live-network timing measurement.
 
 ## Protocol and persistence
 
@@ -82,7 +138,7 @@ a later offline transition; this code change does not switch existing services.
 
 ## Controlled verification
 
-Install ./engine[dev] and fixed producer[api] in the engine environment; install
+On Linux, install ./engine[dev] and fixed producer[api] in the engine environment; install
 ./server[dev] in a separate website environment:
 
 ~~~sh
@@ -96,5 +152,17 @@ An additional installed-runner path executes unchanged run_query, retrieval pars
 synthesis/review, HTML and ReportLab PDF while controlling only external HTTP responses.
 Its synthetic model approval is a fixture result, not model-quality evidence.
 The bundled test font produces a real PDF but does not validate CJK layout.
+Full-text quality integration tests require a CJK TrueType font at the documented
+Linux font locations or /mnt/c/Windows/Fonts/simhei.ttf in WSL; they fail, rather
+than skip, if the font is missing.
 No real OAuth, paid research, production state or external model access is tested.
 The acceptance scripts are test-only and must never serve a real entry.
+
+test_research_quality_integration.py exercises both zero-paper/indirect-PR and
+multi-paper/direct-PR reports through the real worker and query adapter, verifies
+the quality gate, short title, citations and JSON/HTML/PDF text, checks every model
+reservation/send/settlement, and forces planning/batches/revision to share ten calls.
+The website environment must not contain sage_vllm_daily or auto-research-report.
+Quality metadata remains inside report.json; website metadata/card projection is
+the next integration stage. Execution complete means files were delivered, while
+quality.status independently describes whether the question was answered.
