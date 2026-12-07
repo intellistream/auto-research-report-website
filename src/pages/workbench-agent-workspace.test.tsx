@@ -2527,6 +2527,69 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(100);
   });
 
+  function serveRefreshHistory(history: AgentTurn[], pinned?: AgentTurn, omitCreatedAt = false) {
+    for (const turn of [...history, ...(pinned ? [pinned] : [])]) turns[turn.turnId] = turn;
+    intercept = (path, init) => {
+      const url = new URL(path, "https://fixture.test");
+      if (url.pathname !== "/api/agent/sessions/s1" || (init.method || "GET") !== "GET") return undefined;
+      const cursor = url.searchParams.get("turns_cursor"), offset = Number(cursor || 0);
+      const limit = Number(url.searchParams.get("turns_limit") || 50), pin = !cursor && pinned ? [pinned] : [];
+      const end = offset + limit - pin.length;
+      return json({ ...details.s1, turns: [...pin, ...history.slice(offset, end)]
+        .map(turn => omitCreatedAt ? { ...turn, createdAt: undefined } : turn),
+        turnsNextCursor: end < history.length ? String(end) : null });
+    };
+  }
+  const refreshHistoryTurn = (id: number) => recoveryTurn({ turnId: `page-${String(id).padStart(3, "0")}`,
+    state: "cancelled", settlementState: "settled", errorCode: "cancelled" });
+
+  it.each(["equal timestamps", "sub-millisecond timestamps"])("stops past the expanded sort boundary after deletion with %s without fetching all older history", async timestampCase => {
+    // Equal timestamps require the server's turnId tie-break; the old active turn is pinned, not a boundary.
+    const history = Array.from({ length: 300 }, (_, index) => refreshHistoryTurn(300 - index));
+    if (timestampCase === "sub-millisecond timestamps") for (const turn of history) turn.createdAt = "2026-12-01T08:00:00.000001Z";
+    const pinned = recoveryTurn({ turnId: "page-pinned", createdAt: "2020-01-01T00:00:00Z" });
+    serveRefreshHistory(history, pinned);
+    show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" }));
+    await waitFor(() => expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(100));
+    const previousIds = [...document.querySelectorAll("[data-turn-id]")].map(card => card.getAttribute("data-turn-id")!);
+    history.splice(history.findIndex(turn => turn.turnId === "page-202"), 1); delete turns["page-202"];
+    const newest = timestampCase === "sub-millisecond timestamps"
+      ? { ...refreshHistoryTurn(301), turnId: "newest-turn", eventsUrl: "/api/agent/turns/newest-turn/events", createdAt: "2026-12-01T08:00:00.000002Z" } : refreshHistoryTurn(301);
+    history.unshift(newest); turns[newest.turnId] = newest;
+    const readsBefore = calls("/api/agent/sessions/s1").length;
+    fireEvent.click(within(pageCard(300)).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(document.querySelector(`[data-turn-id="${newest.turnId}"]`)).toBeTruthy()); await flush();
+    expect(calls("/api/agent/sessions/s1").slice(readsBefore).map(([path]) => new URL(String(path), "https://fixture.test").searchParams.get("turns_cursor")))
+      .toEqual([null, "49", "99"]);
+    expect(pageCard(202)).toBeNull(); expect(pageCard(151)).toBeNull();
+    for (const id of previousIds.filter(id => id !== "page-202")) expect(document.querySelector(`[data-turn-id="${id}"]`)).toBeTruthy();
+    expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(150);
+    const loadEarlier = screen.getByRole("button", { name: "加载更早请求状态" });
+    expect((loadEarlier as HTMLButtonElement).disabled).toBe(false); fireEvent.click(loadEarlier);
+    await waitFor(() => expect(pageCard(151)).toBeTruthy());
+    expect(new URL(String(calls("/api/agent/sessions/s1").at(-1)![0]), "https://fixture.test").searchParams.get("turns_cursor")).toBe("149");
+  });
+
+  it("caps refresh pages after a burst of new turns with missing timestamps and keeps the cursor usable", async () => {
+    const history = Array.from({ length: 100 }, (_, index) => refreshHistoryTurn(100 - index));
+    serveRefreshHistory(history, undefined, true);
+    show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" }));
+    await waitFor(() => expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(100));
+    const newest = Array.from({ length: 250 }, (_, index) => refreshHistoryTurn(350 - index));
+    history.unshift(...newest); for (const turn of newest) turns[turn.turnId] = turn;
+    const readsBefore = calls("/api/agent/sessions/s1").length;
+    fireEvent.click(within(pageCard(100)).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(pageCard(350)).toBeTruthy()); await flush();
+    // Two previously expanded pages + two spare pages = four, including the initial refresh page.
+    expect(calls("/api/agent/sessions/s1").slice(readsBefore).map(([path]) => new URL(String(path), "https://fixture.test").searchParams.get("turns_cursor")))
+      .toEqual([null, "50", "100", "150"]);
+    expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(200); expect(pageCard(100)).toBeNull();
+    const loadEarlier = screen.getByRole("button", { name: "加载更早请求状态" });
+    expect((loadEarlier as HTMLButtonElement).disabled).toBe(false); fireEvent.click(loadEarlier);
+    await waitFor(() => expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(250));
+    expect(new URL(String(calls("/api/agent/sessions/s1").at(-1)![0]), "https://fixture.test").searchParams.get("turns_cursor")).toBe("200");
+  });
+
   it("merges repeated turn ids and keeps memoized historical bodies unread during pagination", async () => {
     let reads = 0;
     const messages: AgentMessage[] = Array.from({ length: 200 }, (_, index) => {

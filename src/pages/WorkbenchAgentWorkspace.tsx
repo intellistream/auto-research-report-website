@@ -537,15 +537,33 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }
   }
   async function readExpandedSession(sessionId: string) {
-    const remainingTurnIds = new Set((current.current.sessionDetail?.turns || []).map(turn => turn.turnId));
+    const previousTurns = current.current.sessionDetail?.turns || [];
+    const remainingTurnIds = new Set(previousTurns.map(turn => turn.turnId));
+    const maxPages = Math.min(Math.max(Math.ceil(previousTurns.length / 50) + 2, 4), 20);
+    const active = (turn: AgentTurn) => ["prepared", "running"].includes(turn.state);
+    // Date.parse truncates sub-millisecond precision retained in the server's ISO timestamps.
+    const subMillisecond = (turn: AgentTurn) => (turn.createdAt.match(/\.(\d+)/)?.[1].slice(3) || "").replace(/0+$/, "");
+    const compareTurns = (left: AgentTurn, right: AgentTurn) => {
+      const time = Date.parse(left.createdAt) - Date.parse(right.createdAt);
+      if (time) return time;
+      const leftFraction = subMillisecond(left), rightFraction = subMillisecond(right);
+      return leftFraction < rightFraction ? -1 : leftFraction > rightFraction ? 1
+        : left.turnId < right.turnId ? -1 : left.turnId > right.turnId ? 1 : 0;
+    };
     return request(async signal => {
       const detail = await agentApi.getSession(sessionId, signal);
       const turns = new Map((detail.turns || []).map(turn => [turn.turnId, turn]));
       for (const turnId of turns.keys()) remainingTurnIds.delete(turnId);
+      // Ignore a covered active turn's pinned position; an unseen former active turn may now be terminal.
+      const boundaryTurns = previousTurns.filter(turn => !active(turn) || remainingTurnIds.has(turn.turnId));
+      const oldest = boundaryTurns.length && boundaryTurns.every(turn => Number.isFinite(Date.parse(turn.createdAt)))
+        ? boundaryTurns.reduce((left, right) => compareTurns(left, right) < 0 ? left : right) : null;
+      const passedBoundary = (page: AgentSessionDetail) => oldest && (page.turns || []).some(turn => !active(turn)
+        && Number.isFinite(Date.parse(turn.createdAt)) && compareTurns(turn, oldest) < 0);
       const cursors = new Set<string>();
-      let cursor = detail.turnsNextCursor;
+      let cursor = detail.turnsNextCursor, pages = 1, pastBoundary = passedBoundary(detail);
       // Cover previously visible turns using only authoritative pages, even when new turns arrive.
-      while (cursor && remainingTurnIds.size) {
+      while (cursor && remainingTurnIds.size && !pastBoundary && pages < maxPages) {
         if (signal.aborted) throw abortError();
         if (cursors.has(cursor)) throw new AgentApiError("无法刷新请求状态，请稍后重试。", "invalid_response", 200);
         cursors.add(cursor);
@@ -553,6 +571,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (page.sessionId !== detail.sessionId || page.studyId !== detail.studyId) throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
         for (const turn of page.turns || []) { turns.set(turn.turnId, turn); remainingTurnIds.delete(turn.turnId); }
         cursor = page.turnsNextCursor;
+        pages++; pastBoundary = passedBoundary(page);
       }
       return { ...detail, turns: [...turns.values()], turnsNextCursor: cursor ?? null };
     });
