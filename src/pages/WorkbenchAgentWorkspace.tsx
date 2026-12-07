@@ -537,20 +537,21 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }
   }
   async function readExpandedSession(sessionId: string) {
-    const loadedCount = current.current.sessionDetail?.turns?.length || 0;
+    const remainingTurnIds = new Set((current.current.sessionDetail?.turns || []).map(turn => turn.turnId));
     return request(async signal => {
       const detail = await agentApi.getSession(sessionId, signal);
       const turns = new Map((detail.turns || []).map(turn => [turn.turnId, turn]));
+      for (const turnId of turns.keys()) remainingTurnIds.delete(turnId);
       const cursors = new Set<string>();
       let cursor = detail.turnsNextCursor;
-      // Refresh every expanded status page while keeping one authoritative message snapshot.
-      while (cursor && turns.size < loadedCount) {
+      // Cover previously visible turns using only authoritative pages, even when new turns arrive.
+      while (cursor && remainingTurnIds.size) {
         if (signal.aborted) throw abortError();
         if (cursors.has(cursor)) throw new AgentApiError("无法刷新请求状态，请稍后重试。", "invalid_response", 200);
         cursors.add(cursor);
         const page = await agentApi.getSession(sessionId, signal, { turnsLimit: 50, turnsCursor: cursor });
         if (page.sessionId !== detail.sessionId || page.studyId !== detail.studyId) throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
-        for (const turn of page.turns || []) turns.set(turn.turnId, turn);
+        for (const turn of page.turns || []) { turns.set(turn.turnId, turn); remainingTurnIds.delete(turn.turnId); }
         cursor = page.turnsNextCursor;
       }
       return { ...detail, turns: [...turns.values()], turnsNextCursor: cursor ?? null };

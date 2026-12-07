@@ -2483,6 +2483,50 @@ describe("F2 durable per-request recovery and safe retries", () => {
     for (const storage of [localStorage, sessionStorage]) for (const value of Object.values(storage)) expect(value).not.toContain("分页原问题");
   });
 
+  async function refreshExpandedHistory(removeOldest: boolean) {
+    const history = Array.from({ length: 100 }, (_, index) => recoveryTurn({ turnId: `page-${100 - index}`,
+      state: "cancelled", settlementState: "settled", errorCode: "cancelled" }));
+    for (const turn of history) turns[turn.turnId] = turn;
+    intercept = (path, init) => {
+      const url = new URL(path, "https://fixture.test");
+      if (url.pathname !== "/api/agent/sessions/s1" || (init.method || "GET") !== "GET") return undefined;
+      const limit = Number(url.searchParams.get("turns_limit") || 50), offset = Number(url.searchParams.get("turns_cursor") || 0);
+      expect(limit).toBe(50);
+      return json({ ...details.s1, turns: history.slice(offset, offset + limit),
+        turnsNextCursor: offset + limit < history.length ? String(offset + limit) : null });
+    };
+    show(); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "加载更早请求状态" }));
+    await waitFor(() => expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(100));
+    expect(pageCard(1)).toBeTruthy();
+    if (removeOldest) { history.pop(); delete turns["page-1"]; }
+    const newest = recoveryTurn({ turnId: "page-101", state: "cancelled", settlementState: "settled", errorCode: "cancelled" });
+    history.unshift(newest); turns[newest.turnId] = newest;
+    // A changed server DTO proves that refresh did not keep the client's old card.
+    Object.assign(turns["page-2"], { errorCode: "tool_failed" });
+    fireEvent.click(within(pageCard(100)).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(pageCard(2).textContent).toContain("工具未能完成执行，请稍后重试。"));
+    await flush();
+    const visibleIds = [...document.querySelectorAll("[data-turn-id]")].map(card => card.getAttribute("data-turn-id"));
+    expect(visibleIds.sort()).toEqual(history.map(turn => turn.turnId).sort());
+    expect(new Set(visibleIds).size).toBe(history.length);
+    expect(screen.queryByRole("button", { name: "加载更早请求状态" })).toBeNull();
+    expect(calls("/api/agent/sessions/s1").slice(2).map(([path]) => new URL(String(path), "https://fixture.test").searchParams.get("turns_cursor")))
+      .toEqual(removeOldest ? [null, "50"] : [null, "50", "100"]);
+  }
+
+  it("keeps the earliest expanded card when a new turn arrives during refresh", async () => {
+    await refreshExpandedHistory(false);
+    expect(document.querySelectorAll('[data-turn-id="page-1"]')).toHaveLength(1);
+    expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(101);
+  });
+
+  it("does not revive a deleted earliest card from cached history during refresh", async () => {
+    await refreshExpandedHistory(true);
+    expect(pageCard(1)).toBeNull();
+    expect(document.querySelectorAll("[data-turn-id]")).toHaveLength(100);
+  });
+
   it("merges repeated turn ids and keeps memoized historical bodies unread during pagination", async () => {
     let reads = 0;
     const messages: AgentMessage[] = Array.from({ length: 200 }, (_, index) => {
