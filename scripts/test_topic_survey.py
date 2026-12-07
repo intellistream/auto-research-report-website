@@ -249,11 +249,11 @@ class TopicSurveyTest(unittest.TestCase):
 
     def test_failed_atomic_replacement_leaves_original_index_and_no_temp_file(self):
         before = self.index.read_bytes()
-        with patch("topic_survey.os.replace", side_effect=OSError("simulated failure")):
+        with patch("report_archive.Path.replace", side_effect=OSError("simulated failure")):
             with self.assertRaisesRegex(OSError, "simulated failure"):
                 import_survey(self.source, self.index)
         self.assertEqual(before, self.index.read_bytes())
-        self.assertFalse(list(self.root.glob(".topic-survey-*")))
+        self.assertFalse(list(self.root.rglob("tmp*")))
 
     def test_repository_accepted_synthesis_matches_its_served_projection(self):
         import_survey(REPO / "topics/aclgraph/survey.json", REPO / "public/word-reports/topics.json", check=True)

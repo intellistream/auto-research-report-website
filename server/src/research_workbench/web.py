@@ -59,6 +59,10 @@ def cache_tier(path, immutable_assets):
         return CacheTier.INDEX_SHORT
     if name == "theme-init.js" or name.startswith(("evidence/", "data/")):
         return CacheTier.STATIC_MEDIUM
+    if name == "word-reports/topics-directory.json" or re.fullmatch(
+        r"word-reports/topic-data/[a-z0-9][a-z0-9-]*\.json", name
+    ):
+        return CacheTier.INDEX_SHORT
     return CacheTier.NO_STORE
 
 

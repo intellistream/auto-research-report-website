@@ -1,3 +1,4 @@
+import { renderLazyMarkup } from "./render-topic-test";
 import { describe, expect, it, vi } from "vitest";
 import actualIndex from "../../public/word-reports/topics.json";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -39,8 +40,8 @@ const topic: Topic = {
   coverage: { firstDay: "2026-11-12", lastDay: "2026-11-12", days: 1, prs: 1 },
   counts: { total: 1, byRepository: { "vllm-ascend": 1 } }, entries: [entry], report,
 };
-function renderTopic(path: string, data = topic, schemaVersion: 1 | 2 = 2) {
-  return renderToStaticMarkup(<MemoryRouter initialEntries={[path]}><Routes><Route path="/topics/:topicId?" element={<TopicPages index={{ schemaVersion, topics: [data] }} />} /></Routes></MemoryRouter>);
+async function renderTopic(path: string, data = topic, schemaVersion: 1 | 2 = 2) {
+  return renderLazyMarkup(<MemoryRouter initialEntries={[path]}><Routes><Route path="/topics/:topicId?" element={<TopicPages index={{ schemaVersion, topics: [data] }} />} /></Routes></MemoryRouter>);
 }
 
 function render(path: string, data = topic, embedded = false) {
@@ -87,8 +88,8 @@ describe("living topic report", () => {
     expect(html).toContain("PDF 尚未生成");
     expect(html).not.toContain(`href="${archiveBase}topic-reports/aclgraph/${version}/report.pdf"`);
   });
-  it("keeps the ACL guide accessible when its archived report is unavailable", () => {
-    const html = renderTopic("/topics/aclgraph", { ...topic, report: undefined }, 1);
+  it("keeps the ACL guide accessible when its archived report is unavailable", async () => {
+    const html = await renderTopic("/topics/aclgraph", { ...topic, report: undefined }, 1);
     expect(html).toContain('data-testid="aclgraph-guide"');
     expect(html).not.toContain("专题收录 PR");
     expect(html).not.toContain("未解问题与未来方向");
@@ -214,11 +215,11 @@ describe("frozen ACLGraph contract", () => {
       expect(html).toContain("审查限制与未复现范围");
     }
   });
-  it("preserves engineering fallback filters and the specialized topic routes", () => {
+  it("preserves engineering fallback filters and the specialized topic routes", async () => {
     for (const id of ["engineering-fixture"]) {
       const topic = { ...actualIndex.topics.find((item) => item.id === "distributed-inference-control-plane"), id } as unknown as Topic;
       expect(topic.report).toBeUndefined();
-      const html = renderTopic(`/topics/${id}`, topic);
+      const html = await renderTopic(`/topics/${id}`, topic);
       expect(html).toContain("专题收录 PR");
       expect(html).toContain("查看日报正文");
       expect(html).not.toContain("综述准备中");
@@ -226,7 +227,7 @@ describe("frozen ACLGraph contract", () => {
       const rowClass = /class="topic-card"/g;
       expect(html.match(rowClass)).toHaveLength(topic.entries.length);
       const selected = topic.entries[0];
-      const filtered = renderTopic(`/topics/${id}?repo=${selected.repository}&label=${selected.label}`, topic);
+      const filtered = await renderTopic(`/topics/${id}?repo=${selected.repository}&label=${selected.label}`, topic);
       const expected = topic.entries.filter((entry) => entry.repository === selected.repository && entry.label === selected.label);
       expect(filtered.match(rowClass)).toHaveLength(expected.length);
       expect(filtered).toContain(`section=${selected.number}`);
@@ -235,10 +236,10 @@ describe("frozen ACLGraph contract", () => {
     }
     const spec = actualIndex.topics.find((item) => item.id === "speculative-decoding") as unknown as Topic;
     expect(spec.report?.sections).toHaveLength(8);
-    const specHtml = renderTopic("/topics/speculative-decoding", spec);
+    const specHtml = await renderTopic("/topics/speculative-decoding", spec);
     expect(specHtml).toContain("一次 Target 前向");
     expect(specHtml).toContain("view=report");
-    const directory = renderTopic("/topics", { ...topic, report: undefined });
+    const directory = await renderTopic("/topics", { ...topic, report: undefined });
     expect(directory).toContain("ACL Graph");
   });
   it("unlocks only artifact paths checked for the same frozen metadata", async () => {
@@ -273,11 +274,11 @@ describe("frozen ACLGraph contract", () => {
   });
 });
 
-it("opens the control-plane topic from the directory and resolves each evidence view", () => {
+it("opens the control-plane topic from the directory and resolves each evidence view", async () => {
   const item = actualIndex.topics.find(row => row.id === "distributed-inference-control-plane") as unknown as Topic;
   const path = "/topics/" + item.id;
-  expect(renderTopic("/topics", item)).toContain(path);
-  const overview = renderTopic(path, item);
+  expect(await renderTopic("/topics", item)).toContain(path);
+  const overview = await renderTopic(path, item);
   expect(overview.match(/<figure\b/g)).toHaveLength(9);
   expect(overview).toMatch(/问题是什么？.*为什么重要？.*我们怎么做？/s);
   expect(overview.match(/class="cp-arch-link"/g)).toHaveLength(3);
@@ -294,12 +295,12 @@ it("opens the control-plane topic from the directory and resolves each evidence 
     expect(overview).toContain(`href="${import.meta.env.BASE_URL}evidence/control-plane/${file}"`);
   }
   for (const [id, title] of [["scheduling", "分布式请求调度"], ["kv", "分布式 KV 优化"], ["instances", "分布式多实例优化"]]) {
-    const section = renderTopic(path + "?view=" + id, item);
+    const section = await renderTopic(path + "?view=" + id, item);
     expect(section).toContain("<h2>" + title + "</h2>");
     expect(section.match(/<figure\b/g)).toHaveLength(id === "scheduling" ? 2 : 3);
   }
-  const kv = renderTopic(path + "?view=kv", item);
-  const systems = renderTopic(path + "?view=systems", item);
+  const kv = await renderTopic(path + "?view=kv", item);
+  const systems = await renderTopic(path + "?view=systems", item);
   for (const html of [overview, kv, systems]) {
     expect(html).toContain("图 11");
     expect(html).toContain('href="https://arxiv.org/pdf/2601.10729v2"');
@@ -307,7 +308,7 @@ it("opens the control-plane topic from the directory and resolves each evidence 
     expect(html).not.toContain('href="https://arxiv.org/pdf/2601.10729"');
   }
   expect(systems).toContain("Llumnix");
-  const evidence = renderTopic(path + "?view=evidence", item);
+  const evidence = await renderTopic(path + "?view=evidence", item);
   expect(evidence).toContain("controller-35b-two-devbox-20261125");
   expect(evidence).toContain("713.45");
   for (const entry of item.entries) expect(evidence).toContain(entry.url);

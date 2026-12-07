@@ -10,6 +10,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+from topic_index import write_topic_index
 
 REPO = Path(__file__).resolve().parents[1]
 ROOT = REPO / "public" / "word-reports"
@@ -151,7 +152,7 @@ def main():
             return 1
         print("SpecDec candidates synchronized")
     else:
-        index_path.write_text(json.dumps(updated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        write_topic_index(index_path, updated)
         print(f"SpecDec indexed {len(added)} new PR(s)")
     return 0
 

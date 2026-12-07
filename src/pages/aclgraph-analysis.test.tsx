@@ -3,7 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import actualIndex from "../../public/word-reports/topics.json";
 import TopicPages, { type Topic, type TopicIndex } from "./TopicPages";
-import AclGraphTopic, { AclGraphTopicCard, resolveAclGraphSearch } from "./AclGraphTopic";
+import AclGraphTopic, { resolveAclGraphSearch } from "./AclGraphTopic";
+import { AclGraphTopicCard } from "./TopicCards";
+import { renderLazyMarkup } from "./render-topic-test";
 import AclGraphAnalysis, { filterAclGraphProblems } from "./AclGraphAnalysis";
 import { resolveModalKeyAction } from "./AclGraphCardModal";
 import {
@@ -216,10 +218,10 @@ describe("two-tab ACL topic rendering", () => {
     ["/topics/aclgraph", "guide", "导引"], ["/topics/aclgraph?view=paper", "guide", "导引"],
     ["/topics/aclgraph?view=analysis", "analysis", "专题剖析"], ["/topics/aclgraph?view=report", "analysis", "专题剖析"],
     ["/topics/aclgraph?view=evidence", "analysis", "专题剖析"],
-  ])("renders both the direct topic and TopicPages at %s", (path, section, active) => {
+  ])("renders both the direct topic and TopicPages at %s", async (path, section, active) => {
     const route = <Routes><Route path="/topics/:topicId" element={<TopicPages index={index} />} /></Routes>;
     for (const element of [<AclGraphTopic />, route]) {
-      const html = ssr(element, path);
+      const html = await renderLazyMarkup(<MemoryRouter initialEntries={[path]}>{element}</MemoryRouter>);
       expect(html).toContain("<h1>ACL Graph</h1>");
       expect(html).toContain(`data-testid="aclgraph-${section}"`);
       const nav = html.match(/<nav[^>]*aria-label="ACL Graph 专题分区"[^>]*>([\s\S]*?)<\/nav>/)![1];

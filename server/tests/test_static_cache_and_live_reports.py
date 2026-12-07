@@ -258,6 +258,8 @@ def security_headers(response):
         ("word-reports/flow-summary.json", CacheTier.INDEX_SHORT),
         ("word-reports/flow-shards/2026-12.json", CacheTier.INDEX_SHORT),
         ("word-reports/topics.json", CacheTier.INDEX_SHORT),
+        ("word-reports/topics-directory.json", CacheTier.INDEX_SHORT),
+        ("word-reports/topic-data/aclgraph.json", CacheTier.INDEX_SHORT),
         ("group-research/index.json", CacheTier.INDEX_SHORT),
         ("theme-init.js", CacheTier.STATIC_MEDIUM),
         ("evidence/sample.json", CacheTier.STATIC_MEDIUM),

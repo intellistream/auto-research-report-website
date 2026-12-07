@@ -1,4 +1,4 @@
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderLazyMarkup } from "./render-topic-test";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import actualIndex from "../../public/word-reports/topics.json";
@@ -7,8 +7,8 @@ import TopicPages, { type TopicIndex } from "./TopicPages";
 const index = actualIndex as unknown as TopicIndex;
 const acl = index.topics.find(topic => topic.id === "aclgraph")!;
 
-function renderDetail(path: string, data = index) {
-  return renderToStaticMarkup(
+async function renderDetail(path: string, data = index) {
+  return renderLazyMarkup(
     <MemoryRouter initialEntries={["/topics/" + path]}>
       <Routes><Route path="/topics/:topicId" element={<TopicPages index={data} />} /></Routes>
     </MemoryRouter>,
@@ -26,8 +26,8 @@ function expectLayout(html: string, active: string, count: number, current = "pa
 }
 
 describe("technical topic details", () => {
-  it.each(["", "/", "?view=guide", "?view=papers", "?view=report&week=2026-11-23", "?view=evidence&kind=paper", "?view=overview"])("shows the standard missing-topic result with suffix %s", suffix => {
-    const html = renderDetail("missing-topic" + suffix);
+  it.each(["", "/", "?view=guide", "?view=papers", "?view=report&week=2026-11-23", "?view=evidence&kind=paper", "?view=overview"])("shows the standard missing-topic result with suffix %s", async suffix => {
+    const html = await renderDetail("missing-topic" + suffix);
     expect(html).toContain("没有找到该专题。");
     expect(html).toContain('href="/topics"');
   });
@@ -43,25 +43,25 @@ describe("technical topic details", () => {
     ["distributed-inference-control-plane?view=scheduling", "分布式请求调度", 6],
     ["distributed-inference-control-plane?view=systems", "论文与实现", 6],
     ["distributed-inference-control-plane?view=evidence", "实测与工程证据", 6],
-  ] as const)("uses the shared layout and one active section for %s", (path, active, count) => {
-    const html = renderDetail(path);
+  ] as const)("uses the shared layout and one active section for %s", async (path, active, count) => {
+    const html = await renderDetail(path);
     expectLayout(html, active, count);
     if (path === "distributed-inference-control-plane") {
       expect(html.indexOf("</nav>")).toBeLessThan(html.indexOf("cp-architecture"));
     }
   });
 
-  it("keeps the older workbench focus URLs and filter state shareable", () => {
+  it("keeps the older workbench focus URLs and filter state shareable", async () => {
     const data: TopicIndex = { schemaVersion: 1, topics: [{
       ...acl, id: "engineering", academicPaper: undefined,
     }] };
-    const html = renderDetail("engineering?focus=evidence&repo=vllm", data);
+    const html = await renderDetail("engineering?focus=evidence&repo=vllm", data);
     expectLayout(html, "工程证据库", 4, "location");
     expect(html).toContain("focus=routes&amp;repo=vllm");
     expect(html).toContain('id="topic-evidence-workbench"');
   });
 
-  it("keeps standalone manuscript and report navigation available", () => {
+  it("keeps standalone manuscript and report navigation available", async () => {
     const id = "shared-review";
     const paper = acl.academicPaper!;
     const remap = (path: string) => path.replace("/aclgraph/", "/" + id + "/");
@@ -73,10 +73,10 @@ describe("technical topic details", () => {
       )) as typeof paper.assets,
     };
     const data: TopicIndex = { schemaVersion: 2, topics: [{ ...acl, id, academicPaper }] };
-    const paperPage = renderDetail(id, data);
+    const paperPage = await renderDetail(id, data);
     expectLayout(paperPage, "学术综述稿", 2);
     expect(paperPage).toContain("下载同版 PDF");
-    const reportPage = renderDetail(id + "?view=report", data);
+    const reportPage = await renderDetail(id + "?view=report", data);
     expectLayout(reportPage, "动态报告", 2);
     expect(reportPage).toContain('id="survey-top"');
     expect(reportPage).toContain("快速阅读");

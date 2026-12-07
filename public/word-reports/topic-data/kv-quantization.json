@@ -1,0 +1,1 @@
+{"schemaVersion":2,"topics":[{"id":"kv-quantization","title":"KV Cache 量化","description":"长上下文推理中，如何用更少的显存存储历史 K 和 V。导引讲清缓存读写，专题剖析覆盖量化粒度、分页布局、注意力计算和服务收益。","labels":{},"coverage":{"firstDay":"2025-09-25","lastDay":"2026-10-16","days":5,"prs":5},"counts":{"total":0,"byRepository":{}},"entries":[]}],"revision":"b3d88753cd90fc7cc3ba0695e021989ee98b08e76a6169ab1d0dc1298287704a"}

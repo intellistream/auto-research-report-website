@@ -1,3 +1,4 @@
+import { renderLazyMarkup } from "../pages/render-topic-test";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -89,8 +90,8 @@ describe("refactored website views", () => {
     expect(html).toContain("vLLM #61788");
   });
 
-  it("renders the current Speculative Decoding guide", () => {
-    const specHtml = renderToStaticMarkup(
+  it("renders the current Speculative Decoding guide", async () => {
+    const specHtml = await renderLazyMarkup(
       <MemoryRouter initialEntries={["/topics/speculative-decoding"]}>
         <Routes>
           <Route path="/topics/:topicId?" element={<TopicPages index={topics} />} />

@@ -1,5 +1,5 @@
 import data from "./pipeline-reordering-data.json";
-import { findAclGraphCardById, getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";
+import { findAclGraphCardById, getAclGraphAnalysisStats, type AclGraphProblem } from "./topic-analysis-model";
 
 export const PIPELINE_PATH = "/topics/pipeline-reordering";
 export const PIPELINE_TITLE = "流水线优化";

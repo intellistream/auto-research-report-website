@@ -1,5 +1,5 @@
 import rawProblems from "./distributed-parallel-data/problems.json";
-import { validateAclGraphProblems, type AclGraphProblem } from "./aclgraph-analysis";
+import { validateAclGraphProblems, type AclGraphProblem } from "./topic-analysis-model";
 
 const errors = validateAclGraphProblems(rawProblems);
 if (errors.length) throw new Error(`Invalid distributed parallel data:\n${errors.join("\n")}`);

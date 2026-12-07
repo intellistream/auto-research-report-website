@@ -1,11 +1,10 @@
+import { resolveTopicAnalysisSearch } from "./topic-analysis-model";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import AclGraphAnalysis from "./AclGraphAnalysis";
-import { resolveAclGraphSearch } from "./AclGraphTopic";
 import TopicDetailLayout from "./TopicDetailLayout";
-import TopicDirectoryCard from "./TopicDirectoryCard";
 import type { Topic } from "./TopicPages";
-import { getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";
+import { type AclGraphProblem } from "./topic-analysis-model";
 import { kvFp8Benchmark, kvQuantizationProblems } from "./kv-quantization-data";
 import "./kv-quantization.css";
 
@@ -21,7 +20,6 @@ const sections = [
   { id: "analysis", label: "专题剖析", search: "view=analysis" },
 ] as const;
 
-export const kvQuantizationStats = getAclGraphAnalysisStats(kvQuantizationProblems);
 
 function analysisLink(problem: string, card?: string) {
   const params = new URLSearchParams({ view: "analysis", problem });
@@ -45,19 +43,6 @@ function ProgressLinks(problem: AclGraphProblem) {
       <Link replace to={analysisLink(problem.id, card)}>{label}</Link>
     </li>)}
   </ul>;
-}
-
-export function KvQuantizationTopicCard({ topic }: { topic: Topic }) {
-  const { problems, papers, prs, upstreamPrs, ascendPrs } = kvQuantizationStats;
-  return <TopicDirectoryCard
-    title={topic.title}
-    description={topic.description}
-    path={path}
-    summary={`${problems} 个技术问题 · ${prs} 条工程 PR`}
-    detail={`${papers} 篇论文`}
-    repositories={{ vllm: upstreamPrs, "vllm-ascend": ascendPrs }}
-    sections={sections}
-  />;
 }
 
 function cacheSizeLabel(gib: number) {
@@ -240,7 +225,7 @@ function KvQuantizationGuide() {
 
 export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
   const [query, setQuery] = useSearchParams();
-  const { section, problemId, cardId, normalizedParams, needsNormalize } = resolveAclGraphSearch(query, kvQuantizationProblems);
+  const { section, problemId, cardId, normalizedParams, needsNormalize } = resolveTopicAnalysisSearch(query, kvQuantizationProblems);
   const hasTarget = Boolean(problemId || cardId);
 
   useEffect(() => {

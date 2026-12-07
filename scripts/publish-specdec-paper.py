@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from topic_index import write_topic_index
 
 ROOT = Path(__file__).resolve().parents[1]
 TOPIC = "speculative-decoding"
@@ -122,7 +123,7 @@ def main():
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(src, dest)
         validate_survey(survey, topic, INDEX.parent)
-        INDEX.write_text(json.dumps(candidate, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        write_topic_index(INDEX, candidate)
         SURVEY.write_text(json.dumps(survey, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({
             "topic": TOPIC, "version": paper["version"],

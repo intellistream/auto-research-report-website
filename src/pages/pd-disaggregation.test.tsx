@@ -1,4 +1,4 @@
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderLazyMarkup } from "./render-topic-test";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import index from "../../public/word-reports/topics.json";
@@ -10,14 +10,14 @@ import TopicPages, { type TopicIndex } from "./TopicPages";
 
 const path = "/topics/pd-disaggregation";
 
-function renderTopic(search = "") {
-  return renderToStaticMarkup(<MemoryRouter initialEntries={[path + search]}>
+async function renderTopic(search = "") {
+  return renderLazyMarkup(<MemoryRouter initialEntries={[path + search]}>
     <Routes><Route path="/topics/:topicId" element={<TopicPages index={index as unknown as TopicIndex} />} /></Routes>
   </MemoryRouter>);
 }
 
 describe("PD disaggregation topic", () => {
-  it("uses the shared schema, with stable identities and explicit original evidence for every card", () => {
+  it("uses the shared schema, with stable identities and explicit original evidence for every card", async () => {
     expect(validateAclGraphProblems(pdProblems)).toEqual([]);
     for (const problem of pdProblems) {
       expect(problem.papers.length + problem.prs.length).toBeGreaterThan(0);
@@ -29,7 +29,7 @@ describe("PD disaggregation topic", () => {
       for (const card of [...problem.papers, ...problem.prs]) {
         expect(card.url).toMatch(/^https:\/\//);
         expect(card.evidenceRefs.every(ref => ref.sourceUrl?.startsWith("https://"))).toBe(true);
-        const html = renderTopic(`?view=analysis&problem=${problem.id}&card=${card.id}`);
+        const html = await renderTopic(`?view=analysis&problem=${problem.id}&card=${card.id}`);
         expect(html).toContain('role="dialog"');
         expect(html).toContain(card.evidenceRefs[0].sourceUrl);
         expect(html).toContain("效果与边界");
@@ -45,15 +45,15 @@ describe("PD disaggregation topic", () => {
       .toContain("paper-ampd");
   });
 
-  it("still opens the HiSparse card from its original cache-reuse link", () => {
-    const html = renderTopic("?view=analysis&problem=cache-reuse&card=pr-vllm-66502");
+  it("still opens the HiSparse card from its original cache-reuse link", async () => {
+    const html = await renderTopic("?view=analysis&problem=cache-reuse&card=pr-vllm-66502");
     expect(html).toContain('role="dialog"');
     expect(html).toContain('class="acl-modal-breadcrumb">问题 03 · KV 交接协议');
     expect(html).toContain("https://github.com/vllm-project/vllm/pull/66502/files");
   });
 
-  it("keeps guide links and the byte/bandwidth example in the normal topic route", () => {
-    const html = renderTopic();
+  it("keeps guide links and the byte/bandwidth example in the normal topic route", async () => {
+    const html = await renderTopic();
     expect(html).toContain("<h1>PD 分离</h1>");
     expect(html).toContain(`${path}?view=analysis&amp;problem=network-tail`);
     expect(html).toContain("512 MiB");

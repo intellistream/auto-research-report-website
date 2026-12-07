@@ -1,14 +1,11 @@
 import { useEffect } from "react";
 import TopicDetailLayout from "./TopicDetailLayout";
-import TopicDirectoryCard from "./TopicDirectoryCard";
 import { useSearchParams } from "react-router-dom";
 import type { Topic } from "./TopicPages";
 import SpecDecGuide from "./SpecDecGuide";
 import TopicAcademicPaper from "./TopicAcademicPaper";
 import SpecDecCommunity from "./SpecDecCommunity";
 import SpecDecAnalysis from "./SpecDecAnalysis";
-import { specDecProblems } from "./specdec-analysis";
-import { specDecEvidence } from "./specdec-evidence";
 
 const title = "Speculative Decoding";
 const path = "/topics/speculative-decoding";
@@ -16,20 +13,6 @@ const sections = [
   { id: "guide", label: "导引", search: "" },
   { id: "analysis", label: "专题剖析", search: "view=analysis" },
 ] as const;
-
-export function SpecDecTopicCard({ topic }: { topic: Topic }) {
-  return (
-    <TopicDirectoryCard
-      title={title}
-      description="从导引理解推测解码与真实运行时，再按技术问题梳理已有方法、工程进展及适用边界。"
-      path={path}
-      summary={`${specDecProblems.length} 个技术问题 · ${Object.values(specDecEvidence).filter(card=>card.kind==="pr").length} 条工程 PR`}
-      detail={`${Object.values(specDecEvidence).filter(card=>card.kind==="paper").length} 篇论文 · ${topic.entries.length} 条历史社区 PR 线索`}
-      repositories={topic.counts.byRepository}
-      sections={sections}
-    />
-  );
-}
 
 export default function SpecDecTopic({ topic }: { topic: Topic }) {
   const [query] = useSearchParams();

@@ -1,3 +1,4 @@
+import { renderLazyMarkup } from "./render-topic-test";
 import { describe, it, expect, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -19,9 +20,9 @@ const current = actualIndex as unknown as TopicIndex;
 const publishedTopic = current.topics.find((topic) => topic.id === "aclgraph")!;
 const oldTopic = { ...publishedTopic, academicPaper: undefined };
 const nextTopic: Topic = { ...oldTopic, academicPaper: paper };
-function renderRoute(path: string, topic = nextTopic) {
+async function renderRoute(path: string, topic = nextTopic) {
   const index: TopicIndex = { ...current, topics: current.topics.map((item) => item.id === topic.id ? topic : item) };
-  return renderToStaticMarkup(<MemoryRouter initialEntries={[path]}><Routes><Route path="/topics/:topicId?" element={<TopicPages index={index} />} /></Routes></MemoryRouter>);
+  return renderLazyMarkup(<MemoryRouter initialEntries={[path]}><Routes><Route path="/topics/:topicId?" element={<TopicPages index={index} />} /></Routes></MemoryRouter>);
 }
 
 function renderPaper(path: string, topic = nextTopic) {
@@ -36,8 +37,8 @@ describe("academic manuscript branch", () => {
     ["/topics/aclgraph?view=paper", "guide"],
     ["/topics/aclgraph?view=report", "analysis"],
     ["/topics/aclgraph?view=evidence", "analysis"],
-  ])("keeps the two-tab ACL route at %s independent of the frozen manuscript", (path, section) => {
-    const html = renderRoute(path);
+  ])("keeps the two-tab ACL route at %s independent of the frozen manuscript", async (path, section) => {
+    const html = await renderRoute(path);
     expect(html).toContain("<h1>ACL Graph</h1>");
     expect(html).toContain('data-testid="aclgraph-' + section + '"');
     const nav = html.match(/<nav[^>]*aria-label="ACL Graph 专题分区"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? "";
@@ -62,8 +63,8 @@ describe("academic manuscript branch", () => {
     expect(html).toContain("view=report");
   });
 
-  it("names the topic in the directory without exposing archived manuscript content", () => {
-    const html = renderRoute("/topics");
+  it("names the topic in the directory without exposing archived manuscript content", async () => {
+    const html = await renderRoute("/topics");
     expect(html).toContain("ACL Graph");
     expect(html).not.toContain("/topics/aclgraph?view=evidence");
     expect(html).not.toContain(paper.title);
@@ -81,9 +82,9 @@ describe("academic manuscript branch", () => {
     expect(academicPaperHrefs("aclgraph", { ...paper, manifestPath: "https://example.com/manifest.json" })).toBeUndefined();
     expect(academicPaperHrefs("aclgraph", { ...paper, assets: { ...paper.assets, pdf: { ...paper.assets.pdf, sha256: "invalid" } } })).toBeUndefined();
   });
-  it("keeps the topic accessible and reports malformed metadata inside the survey section", () => {
+  it("keeps the topic accessible and reports malformed metadata inside the survey section", async () => {
     const bad = { ...paper, keywords: undefined } as unknown as AcademicPaper;
-    expect(renderRoute("/topics", { ...nextTopic, academicPaper: bad })).toContain("ACL Graph");
+    expect(await renderRoute("/topics", { ...nextTopic, academicPaper: bad })).toContain("ACL Graph");
     expect(renderPaper("/topics/aclgraph?view=paper", { ...nextTopic, academicPaper: bad })).toContain("论文版本元数据无效");
   });
   it("offers a version-bound Word original without accepting an unrelated download", () => {
@@ -117,7 +118,7 @@ describe("academic manuscript branch", () => {
     expect(heading.focus).toHaveBeenCalledWith({ preventScroll: true });
     expect(revealPaperHeading({ getElementById: () => ({ tagName: "H5" }) } as unknown as Document, "unsupported")).toBe(false);
   });
-  it("retains valid frozen v5 archive metadata and same-version downloads", () => {
+  it("retains valid frozen v5 archive metadata and same-version downloads", async () => {
     const actual = publishedTopic.academicPaper!;
     const hrefs = academicPaperHrefs("aclgraph", actual)!;
     const html = renderPaper("/topics/aclgraph?view=paper", publishedTopic);
@@ -135,7 +136,7 @@ describe("academic manuscript branch", () => {
     expect(html).toContain(renderToStaticMarkup(<>{actual.title}</>));
     expect(html).not.toContain("survey-page");
     expect(html).not.toContain("独立审查摘要");
-    const directory = renderRoute("/topics", publishedTopic);
+    const directory = await renderRoute("/topics", publishedTopic);
     expect(directory).not.toContain(renderToStaticMarkup(<>{actual.abstract}</>));
     expect(directory).not.toContain(renderToStaticMarkup(<>{oldTopic.report!.abstract}</>));
   });

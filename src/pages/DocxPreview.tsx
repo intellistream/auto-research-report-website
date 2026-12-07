@@ -3,7 +3,7 @@ import { Link, Route, Routes, useLocation, useMatch, useParams, useSearchParams 
 import type { FlowIndex } from "./chapter-intros";
 import { decodeFlowSummary, type FlowSummary } from "./flow-summary";
 import { localReports, useJson, type Catalog, type OverviewRequests, type Report } from "./report-preview-data";
-import type { TopicIndex } from "./TopicPages";
+import type { TopicDirectoryIndex, TopicIndex } from "./TopicPages";
 import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
 import "../views/report-controls.css";
@@ -79,7 +79,26 @@ export default function DocxPreview({ initialOverview }: { initialOverview?: Ove
   );
   const summary = useMemo(() => decodeFlowSummary(summaryResult?.data, catalog, days), [summaryResult, catalog, days]);
   const flow = useJson<FlowIndex>(overview && catalog && summaryResult && !summary ? "flow-index.json" : undefined);
-  const topics = useJson<TopicIndex>(topicRoute ? "topics.json" : undefined);
+  const topicMatch = useMatch("/topics/:topicId?");
+  const topicId = topicMatch?.params.topicId;
+  const needsTopicIndex = Boolean(topicMatch && topicId !== "pipeline-reordering");
+  const directoryResult = useJson<TopicDirectoryIndex>(needsTopicIndex ? "topics-directory.json" : undefined);
+  const listing = directoryResult?.data;
+  const directory = listing && [1, 2].includes(listing.schemaVersion) && Array.isArray(listing.topics) ? listing : undefined;
+  const topicSummary = directory?.topics.find((topic) => topic?.id === topicId);
+  const detailResult = useJson<TopicIndex & { revision: string }>(
+    needsTopicIndex && topicId && /^[a-z0-9][a-z0-9-]*$/.test(topicId) && (!directory || topicSummary)
+      ? `topic-data/${topicId}.json` : undefined,
+  );
+  const detail = detailResult?.data;
+  const topicDetail = topicSummary && detail && /^[0-9a-f]{64}$/.test(detail.revision) &&
+    detail.revision === topicSummary.revision && detail.schemaVersion === directory?.schemaVersion &&
+    detail.topics?.length === 1 && detail.topics[0]?.id === topicId ? detail : undefined;
+  const fallbackTopics = useJson<TopicIndex>(needsTopicIndex && (
+    (directoryResult && !directory) || (topicSummary && detailResult && !topicDetail)
+  ) ? "topics.json" : undefined);
+  const topicIndex = topicDetail ?? fallbackTopics?.data ?? (topicId && directory && !topicSummary
+    ? { schemaVersion: directory.schemaVersion, topics: [] } : undefined);
 
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
@@ -109,7 +128,7 @@ export default function DocxPreview({ initialOverview }: { initialOverview?: Ove
         </Suspense>
       ) : topicRoute ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开专题…</div>}>
-          <Routes><Route path="/topics/:topicId?" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>
+          <Routes><Route path="/topics/:topicId?" element={<TopicPages index={topicIndex} directory={directory} error={fallbackTopics?.error} />} /></Routes>
         </Suspense>
       ) : result?.error ? (
         <div className="overview-status-card error" role="alert">

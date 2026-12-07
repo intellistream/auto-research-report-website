@@ -1,3 +1,4 @@
+import { renderLazyMarkup } from "./render-topic-test";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -194,8 +195,8 @@ describe("pipeline evidence and navigation", () => {
     expect(resolvePipelineSearch(new URLSearchParams("view=analysis&section=materials&category=operator")).params.toString()).toBe("view=analysis");
   });
 
-  it("serves the static topic even when the generated topic index is unavailable", () => {
-    const html = renderToStaticMarkup(<MemoryRouter initialEntries={[PIPELINE_PATH]}><Routes><Route path="/topics/:topicId" element={<TopicPages error="index unavailable" />} /></Routes></MemoryRouter>);
+  it("serves the static topic even when the generated topic index is unavailable", async () => {
+    const html = await renderLazyMarkup(<MemoryRouter initialEntries={[PIPELINE_PATH]}><Routes><Route path="/topics/:topicId" element={<TopicPages error="index unavailable" />} /></Routes></MemoryRouter>);
     expect(html).toContain("流水线优化专题分区");
     expect(html).toContain("流水线优化完整导引");
     expect(html).not.toContain("暂无可用的专题索引");
