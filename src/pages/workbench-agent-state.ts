@@ -105,6 +105,7 @@ export type AgentWorkspaceAction =
   | { type: "PATCH"; patch: Partial<AgentWorkspaceState> }
   | { type: "COMPOSER"; patch: Partial<AgentWorkspaceState["composer"]> }
   | { type: "BIND_RESEARCH_COMPOSER"; callId: string; sessionId: string; snapshot: AgentWorkspaceState["composer"] }
+  | { type: "RELEASE_RESEARCH_COMPOSER_SOURCE"; callId: string }
   | { type: "CLEAR_SUBMITTED_COMPOSER"; callId: string; sessionId: string }
   | { type: "READER"; patch: Partial<AgentWorkspaceState["reader"]> }
   | { type: "SELECT_PROJECT"; projectId: string | null }
@@ -207,6 +208,11 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
   }
   return { ...state, activeTurn: turn };
 }
+function releaseResearchComposerSource(state: AgentWorkspaceState, callId: string): AgentWorkspaceState {
+  if (!state.researchComposerSources[callId]) return state;
+  const researchComposerSources = { ...state.researchComposerSources }; delete researchComposerSources[callId];
+  return { ...state, researchComposerSources };
+}
 export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentWorkspaceAction): AgentWorkspaceState {
   switch (action.type) {
     case "RESET_ALL": return createInitialAgentWorkspaceState();
@@ -214,6 +220,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "COMPOSER": return { ...state, composer: { ...state.composer, ...action.patch } };
     case "BIND_RESEARCH_COMPOSER": return action.sessionId !== state.activeSessionId ? state : { ...state,
       researchComposerSources: { ...state.researchComposerSources, [action.callId]: { sessionId: action.sessionId, snapshot: action.snapshot } } };
+    case "RELEASE_RESEARCH_COMPOSER_SOURCE": return releaseResearchComposerSource(state, action.callId);
     case "CLEAR_SUBMITTED_COMPOSER": {
       const source = state.researchComposerSources[action.callId];
       if (!source || source.sessionId !== action.sessionId || action.sessionId !== state.activeSessionId) return state;
@@ -260,9 +267,13 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "SCRUB_MEMORY": return !state.activeTurn ? state : { ...state, activeTurn: { ...state.activeTurn,
       memoryProposals: state.activeTurn.memoryProposals.map(item => item.memoryId !== action.memoryId ? item : { ...item,
         body: "", sourceRefs: [], ...(action.permanent ? { state: "retracted" as const, unavailable: true } : { conflict: true }) }) } };
-    case "UPSERT_RESEARCH_CARD":
+    case "UPSERT_RESEARCH_CARD": {
       if (action.card.sessionId !== state.activeSessionId) return state;
-      return { ...state, researchCards: [...state.researchCards.filter(card => card.callId !== action.card.callId), action.card] };
+      const next = { ...state, researchCards: [...state.researchCards.filter(card => card.callId !== action.card.callId), action.card] };
+      // Failed confirmations remain pending/confirming and need their source for a retry.
+      return ["confirmed", "rejected", "expired", "deleted"].includes(action.card.status)
+        ? releaseResearchComposerSource(next, action.card.callId) : next;
+    }
     case "MEMORY_CHANGED": {
       const retracted = action.memory.state === "retracted" || action.memory.status === "retracted" || action.memory.deletedAt != null;
       return !state.activeTurn ? state : { ...state, activeTurn: { ...state.activeTurn,

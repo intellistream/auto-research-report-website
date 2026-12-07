@@ -754,6 +754,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   function finishSupersede(callId: string) {
     supersededCards.current.add(callId); readVersions.current.cards++;
     dispatch({ type: "PATCH", patch: { researchCards: current.current.researchCards.filter(card => card.callId !== callId) } });
+    dispatch({ type: "RELEASE_RESEARCH_COMPOSER_SOURCE", callId });
     dispatch({ type: "CLEAR_FAILURE", key: `research_supersede:${callId}` });
   }
   function reconcileSupersededDraft(card: ResearchCard) {
@@ -796,10 +797,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       readVersions.current.cards++;
       const receipt = await request(next => agentApi.confirmResearchToolCall(card.callId, { ...draft, confirmationHash: card.confirmationHash, argumentsDigest: card.argumentsDigest }, next), signal);
       readVersions.current.cards++;
-      dispatch({ type: "UPSERT_RESEARCH_CARD", card: receipt }); dispatch({ type: "PATCH", patch: { researchCardsLoading: false } }); void loadUsage();
       if (receipt.callId === card.callId && receipt.sessionId === card.sessionId && receipt.status === "confirmed") {
         dispatch({ type: "CLEAR_SUBMITTED_COMPOSER", callId: receipt.callId, sessionId: receipt.sessionId });
       }
+      dispatch({ type: "UPSERT_RESEARCH_CARD", card: receipt }); dispatch({ type: "PATCH", patch: { researchCardsLoading: false } }); void loadUsage();
     }, error => researchFailure(error, "research_confirm", card.callId));
   }
   async function rejectResearch(card?: ResearchCard) {
