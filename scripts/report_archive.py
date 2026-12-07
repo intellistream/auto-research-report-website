@@ -1,5 +1,6 @@
 """Archive layout shared by the Word and pipeline report importers."""
 
+import hashlib
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -101,5 +102,36 @@ def flow_index(root, catalog, incoming=None):
     return {"schemaVersion": 1, "entries": rows, "chapters": chapters}
 
 
-def write_flow_index(root, catalog):
-    write_json(root / "flow-index.json", flow_index(root, catalog), compact=True)
+def write_flow_index(root, catalog, *, index=None):
+    index = flow_index(root, catalog) if index is None else index
+    versions = {day: record["current"] for day, record in sorted(catalog["days"].items(), reverse=True)}
+    days = {day: number for number, day in enumerate(versions)}
+    works = {}
+    stages = {}
+    rows = {}
+    months = {}
+    for key in ("entries", "chapters"):
+        for row in index.get(key, []):
+            month = row["day"][:7]
+            shard = months.setdefault(month, {"schemaVersion": 1, "entries": [], "chapters": []})
+            shard[key].append(row)
+            if key == "entries":
+                stage = stages.setdefault(row["stage"], len(stages))
+                work = works.setdefault(row["workId"], len(works))
+                rows[days[row["day"]], stage, work] = None
+
+    revisions = {}
+    if months:
+        directory = root / "flow-shards"
+        directory.mkdir(exist_ok=True)
+        for month, shard in months.items():
+            content = json.dumps(shard, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            revision = hashlib.sha256(content).hexdigest()
+            revisions[month] = revision
+            write_json(directory / f"{month}.json", {**shard, "revision": revision}, compact=True)
+
+    write_json(root / "flow-index.json", index, compact=True)
+    write_json(root / "flow-summary.json", {
+        "schemaVersion": 1, "versions": versions, "stages": list(stages),
+        "works": list(works), "rows": list(rows), "shards": revisions,
+    }, compact=True)

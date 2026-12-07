@@ -14,8 +14,9 @@ import {
 import { Link, useSearchParams } from "react-router-dom";
 import DirectionDistribution from "../pages/DirectionDistribution";
 import InferenceMap from "../pages/InferenceMap";
-import ReportTrends, { uniquePRs } from "../pages/ReportTrends";
+import ReportTrends from "../pages/ReportTrends";
 import { selectChapterIntros, type FlowIndex } from "../pages/chapter-intros";
+import { createFlowDetailLoader, FlowDetailsContext, uniquePRs, type decodeFlowSummary } from "../pages/flow-summary";
 import { localReports, type Catalog } from "../pages/report-preview-data";
 import { getAclGraphAnalysisStats } from "../pages/aclgraph-analysis";
 import OverviewFilters from "./OverviewFilters";
@@ -34,11 +35,13 @@ export default function OverviewPage({
   catalogError,
   days,
   result,
+  summary,
 }: {
   catalog?: Catalog;
   catalogError?: string;
   days: string[];
   result?: { data?: FlowIndex; error?: string };
+  summary?: ReturnType<typeof decodeFlowSummary>;
 }) {
   const [query, setQuery] = useSearchParams();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -51,6 +54,7 @@ export default function OverviewPage({
   const latest = catalog?.days?.[latestDay];
   const latestCounts = latest?.versions.find((version) => version.sha256 === latest.current)?.counts;
   const data = latest ? result?.data : undefined;
+  const loadDetails = useMemo(() => summary && createFlowDetailLoader(summary), [summary]);
 
   function selectStage(stage: string) {
     const next = new URLSearchParams(query);
@@ -76,7 +80,7 @@ export default function OverviewPage({
   } = useMemo(() => {
     const activeDays = new Set(scopedDays);
     const indexedEntries = Array.isArray(data?.entries) ? data.entries : [];
-    const observations = indexedEntries.filter(
+    const observations = (summary?.observations ?? indexedEntries).filter(
       (entry) => activeDays.has(entry.day) && (!source || entry.workId.split("#")[0] === source),
     );
     const entries = uniquePRs(observations);
@@ -117,7 +121,10 @@ export default function OverviewPage({
       ascendCount,
       topStage,
     };
-  }, [catalog, data, days, scopedDays, source]);
+  }, [catalog, data, days, scopedDays, source, summary]);
+  const detailContext = useMemo(() => summary && loadDetails ? {
+    load: loadDetails, versions: summary.versions, days: scopedDays, source, observations,
+  } : undefined, [loadDetails, observations, scopedDays, source, summary]);
 
   const latestTotal = latestCounts
     ? latestCounts.upstream + latestCounts.ascend + latestCounts.papers
@@ -223,22 +230,22 @@ export default function OverviewPage({
       </section>
 
       {latest && <OverviewFilters contentRef={contentRef} days={days}
-        reportCount={scopedDays.length} prCount={data ? entries.length : undefined} />}
+        reportCount={scopedDays.length} prCount={data || summary ? entries.length : undefined} />}
 
       {!catalog || !latest ? null : result?.error ? (
         <div className="overview-status-card error" role="alert">
           无法读取 PR 索引。{localReports && "请检查本地日报导入结果。"}
         </div>
-      ) : !data ? (
+      ) : !data && !summary ? (
         <div className="overview-status-card" role="status">
           正在读取日报与推理环节索引…
         </div>
-      ) : data.schemaVersion !== 1 || !Array.isArray(data.entries) ? (
+      ) : !summary && (data?.schemaVersion !== 1 || !Array.isArray(data.entries)) ? (
         <div className="overview-status-card error" role="alert">
           PR 索引版本或格式不受支持。
         </div>
       ) : (
-        <>
+        <FlowDetailsContext.Provider value={detailContext}>
           {/* Executive KPI Cards */}
           <dl className="overview-kpi-grid" aria-label="当前筛选范围关键指标">
             <div className="kpi-card">
@@ -444,7 +451,7 @@ export default function OverviewPage({
               </Link>
             </aside>
           </div>
-        </>
+        </FlowDetailsContext.Provider>
       )}
     </div>
   );

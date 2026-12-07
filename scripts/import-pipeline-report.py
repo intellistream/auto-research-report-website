@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from report_archive import CHAPTERS, flow_index, reusable_intro, write_bytes, write_json
+from report_archive import CHAPTERS, flow_index, reusable_intro, write_bytes, write_flow_index, write_json
 
 PUBLIC = Path(__file__).resolve().parents[1] / "public"
 STAGES = CHAPTERS[2:-1]
@@ -250,7 +250,7 @@ def save_report(root, report, figure, *, promote=False, reviewed=False):
     snapshot.mkdir(parents=True, exist_ok=True)
     write_bytes(figure_path, figure)
     write_json(snapshot_path, projected)
-    write_json(root / "flow-index.json", flow, compact=True)
+    write_flow_index(root, catalog, index=flow)
     write_json(index_path, catalog)
     if topics is not None:
         write_json(topic_index_path, topics)
