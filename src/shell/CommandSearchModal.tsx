@@ -5,10 +5,13 @@ import { useModSearchIndex } from "../features/group-mods/search";
 import { searchMods } from "../features/group-mods/selectors";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { TopicIndex } from "../pages/TopicPages";
+import { topicsInDisplayOrder } from "../pages/topic-order";
 import { uniquePRs } from "../pages/ReportTrends";
 import { useJson, type Catalog } from "../pages/report-preview-data";
 import { ACLGRAPH_PROBLEMS, formatRepositoryLabel, getAclGraphAnalysisStats, type AclGraphProblem } from "../pages/aclgraph-analysis";
 import { DISTRIBUTED_PARALLEL_PROBLEMS, DISTRIBUTED_PARALLEL_PATH } from "../pages/distributed-parallel";
+import { matchingReadings } from "../pages/kv-research-reading";
+import { KV_DESCRIPTION, KV_PROBLEMS } from "../pages/kv-reuse";
 
 const pipelineTopicSearchEntry = {
   id: "pipeline-reordering", title: "流水线优化",
@@ -18,6 +21,7 @@ const aclGraphDescription = "导引 · 专题剖析：理解图捕获与重放�
 const topicKeywords: Record<string, string> = {
   "pipeline-reordering": "pipeline optimization reordering 流水线重排 overlap async scheduling DBO microbatch NanoFlow Opara FlashOverlap CloudMatrix384 StreamEP StreamInfer 跨设备执行 主机与设备协同 设备内算子间 TTFT TPOT 流水空泡 64145 66052 63483 19716 19909 66465",
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
+  "kv-reuse": "KV cache prefix caching APC KV复用 前缀复用 片段复用",
   "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
   "distributed-parallel-optimization": "distributed parallel optimization data parallelism tensor parallelism pipeline parallelism expert parallelism context parallelism sequence parallelism DP TP PP EP CP PCP DCP AllReduce AllGather ReduceScatter AllToAll 数据并行 专家并行 专家热点 分布式并行计算优化 跨卡 跨节点 拓扑 通信",
   "kv-quantization": "KV 量化 KV 缓存量化 KV cache quantization",
@@ -85,10 +89,11 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         title: "分布式并行计算优化",
         description: "大模型推理多设备协同：并行配置、集合通信、流水线与专家负载、长上下文分片。",
       },
+      { id: "kv-reuse", title: "KV 复用", description: KV_DESCRIPTION },
     ];
     const topicsWithPipeline = searchTopics.some(t => t.id === pipelineTopicSearchEntry.id)
       ? searchTopics : [...searchTopics, pipelineTopicSearchEntry];
-    for (const t of topicsWithPipeline) {
+    for (const t of topicsInDisplayOrder(topicsWithPipeline)) {
       if (t.id === "distributed-parallel-optimization") {
         const problems = DISTRIBUTED_PARALLEL_PROBLEMS;
         const topicMatch = !needle || `${t.title} ${t.description} ${topicKeywords[t.id]}`.toLowerCase().includes(needle);
@@ -162,6 +167,21 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
           }
         }
         continue;
+      }
+      if (t.id === "kv-reuse" && needle) {
+        for (const { key, paper: [name, venue, year, focus] } of matchingReadings(needle)) {
+          list.push({ id: "kv-reading-" + name, kind: "topic", title: name + " · " + venue + " " + year,
+            subtitle: focus, badge: "代表论文", badgeTone: "topic", to: "/topics/kv-reuse?view=analysis&category=" + key });
+        }
+        for (const problem of KV_PROBLEMS) {
+          const terms = [problem.title, problem.shortTitle, problem.id, ...problem.papers.map(p => p.title),
+            ...problem.prs.flatMap(pr => [String(pr.number), pr.displayTitle])];
+          if (terms.join(" ").toLowerCase().includes(needle)) {
+            list.push({ id: "topic-kv-" + problem.id, kind: "topic", title: t.title + " · " + problem.shortTitle,
+              subtitle: problem.title, badge: "核心问题", badgeTone: "topic",
+              to: "/topics/kv-reuse?view=analysis&problem=" + problem.id });
+          }
+        }
       }
       const hay = `${t.title} ${t.description} ${topicKeywords[t.id] ?? ""}`.toLowerCase();
       if (!needle || hay.includes(needle)) {

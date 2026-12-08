@@ -18,6 +18,7 @@ import {
   type AclGraphProblem,
 } from "./aclgraph-analysis";
 import AclGraphCardModal, { AclGraphBadge, isAclGraphVenueRedundant, type AclGraphModalNavScope } from "./AclGraphCardModal";
+import type { Entry } from "./TopicPages";
 import "./aclgraph-analysis.css";
 
 export type AclGraphCardFilter = "all" | "paper" | "pr";
@@ -32,11 +33,13 @@ function searchText(value: unknown): string {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
 }
 
-export function filterAclGraphProblems(problems: readonly AclGraphProblem[], kindFilter: AclGraphCardFilter, keyword: string) {
+export function filterAclGraphProblems(problems: readonly AclGraphProblem[], kindFilter: AclGraphCardFilter, keyword: string, exactPrSearch = false) {
   const terms = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const exactPr = exactPrSearch && /^#(\d+)$/.exec(keyword.trim())?.[1];
   return problems.map(problem => {
     const context = [problem.id, problem.slug, problem.title, problem.shortTitle, problem.priorityBadge, ...Object.values(problem.gap)].join(" ");
     const matches = (card: AclGraphCard) => {
+      if (exactPr) return card.kind === "pr" && String(card.number) === exactPr;
       const metadata = card.kind === "pr"
         ? `${formatRepositoryLabel(card.repository)} #${card.number} PR ${card.number} ${VLLM_STATUS_BADGES[card.vllmStatus].label} ${ASCEND_APPLICABILITY_BADGES[card.ascendApplicability].label}`
         : `${getVenueBadge(card.venueTier, card.venueName)?.label ?? ""} ${READ_DEPTH_BADGES[card.readDepth].label}`;
@@ -105,6 +108,12 @@ export default function AclGraphAnalysis({
   testId = "aclgraph-analysis",
   problemLabels,
   renderProblemFooter,
+  renderCaseIndex,
+  renderPaperMatches,
+  overviewDetail,
+  repositorySummary,
+  exactPrSearch,
+  dailyEntries,
   globalScopeLabel,
   copy = {},
   renderRelatedEvidence,
@@ -113,6 +122,12 @@ export default function AclGraphAnalysis({
   problems?: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string;
   problemLabels?: Partial<ProblemLabels>;
   globalScopeLabel?: string;
+  renderPaperMatches?: (keyword: string) => ReactNode;
+  renderCaseIndex?: (openCase: (problem: AclGraphProblem) => void) => ReactNode;
+  overviewDetail?: ReactNode;
+  repositorySummary?: string;
+  exactPrSearch?: boolean;
+  dailyEntries?: readonly Pick<Entry, "workId" | "day" | "version" | "number">[];
   renderProblemFooter?: (problem: AclGraphProblem) => ReactNode;
   copy?: AnalysisCopy;
   renderRelatedEvidence?: (problem: AclGraphProblem) => ReactNode;
@@ -134,9 +149,11 @@ export default function AclGraphAnalysis({
   const jumpFrame = useRef<number | undefined>(undefined);
   const stats = getAclGraphAnalysisStats(problems);
   const otherRepositories = Object.entries(getAclGraphRepositoryCounts(problems)).filter(([repository]) => !["vllm-project/vllm", "vllm-project/vllm-ascend"].includes(repository));
-  const filteredProblems = filterAclGraphProblems(problems, kindFilter, keyword);
+  const filteredProblems = filterAclGraphProblems(problems, kindFilter, keyword, exactPrSearch);
   const cardParam = query.get("card");
   const activeEntry = cardParam ? findAclGraphCardById(cardParam, problems) : undefined;
+  const activePrId = activeEntry?.card.kind === "pr" ? activeEntry.card.prId : undefined;
+  const report = dailyEntries?.find(entry => entry.workId === activePrId);
   const problemParam = activeEntry?.problem.id ?? query.get("problem");
   const adjacent = activeEntry ? getAdjacentAclGraphCards(activeEntry.card.id, problems) : undefined;
   const previous = navScope === "problem" ? adjacent?.withinProblem.previous : adjacent?.previous;
@@ -194,6 +211,7 @@ export default function AclGraphAnalysis({
   }
 
   return <div className="acl-analysis" data-testid={testId}>
+    {renderCaseIndex?.(jumpToProblem)}
     <header className="acl-analysis-overview">
       {copy.eyebrow !== "" && <p className="acl-analysis-eyebrow">{copy.eyebrow ?? eyebrow}</p>}
       <h2>{copy.title ?? heading}</h2>
@@ -201,11 +219,12 @@ export default function AclGraphAnalysis({
       <div className="acl-analysis-stats" aria-label="专题剖析统计">
         <span><strong>{stats.problems}</strong> {labels.count}</span>
         <span>{stats.papers === stats.fulltextPapers ? `${stats.fulltextPapers} 篇全文论文` : `${stats.papers} 篇论文（全文 ${stats.fulltextPapers}）`}</span>
-        <span>{stats.prs} 条工程 PR <small>vLLM Ascend {stats.ascendPrs} · vLLM {stats.upstreamPrs}{otherRepositories.map(([repository, count]) => <span key={repository}> · {formatRepositoryLabel(repository)} {count}</span>)}</small></span>
+        <span>{stats.prs} 条工程 PR <small>{repositorySummary ?? <>vLLM Ascend {stats.ascendPrs} · vLLM {stats.upstreamPrs}{otherRepositories.map(([repository, count]) => <span key={repository}> · {formatRepositoryLabel(repository)} {count}</span>)}</>}</small></span>
         <span className="acl-analysis-tip">点击卡片查看完整剖析 <ArrowUpRight size={14} aria-hidden="true" /></span>
       </div>
     </header>
 
+    {overviewDetail}
     <nav className="acl-problem-jump" aria-label={labels.navigation}>
       {problems.map(problem => <button key={problem.id} type="button" aria-current={activeProblemId === problem.id ? "location" : undefined} onClick={() => jumpToProblem(problem)}>
         <span>{formatProblemNumber(problem.index)}</span>{problem.shortTitle}
@@ -227,6 +246,7 @@ export default function AclGraphAnalysis({
       </div>
     </div>
 
+    {kindFilter !== "pr" && keyword.trim() && renderPaperMatches?.(keyword)}
     {problems.length === 0 ? <div className="acl-analysis-empty" role="status">{labels.empty}</div>
       : filteredProblems.length === 0 ? <div className="acl-analysis-empty" role="status">
         <p>当前筛选条件下没有匹配的论文或 PR 卡片</p>
@@ -239,7 +259,7 @@ export default function AclGraphAnalysis({
       >
         <header className="acl-problem-header">
           <div className="acl-problem-meta">
-            <strong className="acl-problem-number">问题 {formatProblemNumber(problem.index)}</strong>
+            <strong className="acl-problem-number">{renderCaseIndex ? "案例" : "问题"} {formatProblemNumber(problem.index)}</strong>
             <span className="acl-badge acl-tone-orange">{problem.priorityBadge}</span>
             <span className="acl-problem-count">{problem.papers.length} 篇论文 · {problem.prs.length} 条 PR</span>
           </div>
@@ -281,6 +301,8 @@ export default function AclGraphAnalysis({
 
     {activeEntry && <AclGraphCardModal
       entry={activeEntry}
+      groupLabel={renderCaseIndex ? "案例" : "问题"}
+      report={report}
       problemCardTotal={activeEntry.problem.papers.length + activeEntry.problem.prs.length}
       globalCardTotal={stats.totalCards}
       globalScopeLabel={globalScopeLabel}

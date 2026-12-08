@@ -10,6 +10,7 @@ import TopicAcademicPaper, { AcademicPaperCard } from "./TopicAcademicPaper";
 import type { AcademicPaper } from "./academic-paper";
 import type { TopicSurvey } from "./topic-survey";
 import ControlPlaneTopic, { ControlPlaneCard } from "./ControlPlaneTopic";
+import KvReuseTopic, { KvReuseTopicCard } from "./KvReuseTopic";
 import AclGraphTopic, { AclGraphTopicCard } from "./AclGraphTopic";
 import { getAclGraphAnalysisStats } from "./aclgraph-analysis";
 import SloExecutionTopic, { SloExecutionCard } from "./SloExecutionTopic";
@@ -80,7 +81,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
 
   return (
     <div className="topic-page">
-      {topic && <RelatedGroupMods topicId={topic.id} />}
+      {topic && topic.id !== "kv-reuse" && <RelatedGroupMods topicId={topic.id} />}
       {topic ? (
         topic.id === "distributed-parallel-optimization" ? (
           <DistributedParallelTopic />
@@ -88,6 +89,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
           <InferenceDiagnosisTopic />
         ) : topic.id === "distributed-inference-control-plane" ? (
           <ControlPlaneTopic topic={topic} />
+        ) : topic.id === "kv-reuse" ? (
+          <KvReuseTopic entries={topic.entries} />
         ) : topic.id === "aclgraph" ? (
           <AclGraphTopic />
         ) : topic.id === "speculative-decoding" ? (
@@ -128,7 +131,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
           </header>
 
           <ul className="topic-directory">
-            {publishedTopics.map((row) =>
+            {publishedTopics.filter(row => row.id !== "kv-reuse").map((row) =>
               row.id === "distributed-parallel-optimization" ? (
                 <DistributedParallelTopicCard key={row.id} />
               ) : row.id === "inference-diagnosis" ? (
@@ -154,6 +157,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
               ),
             )}
             <PipelineReorderingTopicCard />
+            {publishedTopics.some(row => row.id === "kv-reuse") && <KvReuseTopicCard />}
           </ul>
           {error && <p className="overview-status-card error" role="alert">专题索引暂不可用。</p>}
           {!error && !index && <p className="overview-status-card" role="status">正在加载专题…</p>}

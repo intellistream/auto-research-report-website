@@ -17,9 +17,19 @@ function renderDirectory(topics: Topic[], schemaVersion: TopicIndex["schemaVersi
 }
 
 describe("technical topic directory", () => {
+  it("appends KV reuse while preserving the published order of the other cards", () => {
+    const kv = index.topics.find(topic => topic.id === "kv-reuse")!;
+    const others = index.topics.filter(topic => topic.id !== kv.id);
+    expect(index.topics.at(-1)?.id).toBe(kv.id);
+    const earlier = renderDirectory(others);
+    const cards = renderDirectory([kv, ...others]);
+    expect(cards.slice(0, -1)).toEqual(earlier);
+    expect(cards.at(-1)).toContain('href="/topics/kv-reuse?view=analysis"');
+  });
+
   it("appends PD disaggregation after existing published topics without reordering them", () => {
     const cards = renderDirectory(index.topics);
-    const ids = index.topics.map(topic => topic.id);
+    const ids = index.topics.filter(topic => topic.id !== "kv-reuse").map(topic => topic.id);
     expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "slo-inference-execution", "kv-quantization", "distributed-parallel-optimization", "pd-disaggregation"]);
     ids.forEach((id, position) => expect(cards[position]).toContain(`href="/topics/${id}"`));
     const parallelCard = cards.find(card => card.includes('href="/topics/distributed-parallel-optimization"'));
