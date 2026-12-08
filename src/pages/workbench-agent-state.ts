@@ -68,6 +68,7 @@ export interface AgentLiveTurn {
   memoryProposals: AgentTurnMemoryProposal[]; usageRecords: AgentSSEPayloads["usage.recorded"][];
   terminalStatus?: "completed" | "cancelled" | "failed"; settlementState?: AgentSettlementState;
   resumeUnavailable?: boolean; replayIncomplete?: boolean; failure?: AgentFailureRecord;
+  streamRecoveryPending?: boolean; // SSE error on a handle that can still reconnect.
 }
 export interface AgentWorkspaceState {
   projects: Study[]; projectsLoading: boolean; projectsError: string; collapsedProjectIds: ReadonlySet<string>;
@@ -164,7 +165,7 @@ function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorksp
     ? { ...message, requestedSkill: message.sourceRedacted ? null : receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill } : message);
   return { ...state, sessionDetail: { ...detail, messages, turns }, activeTurn: active?.turnId !== receipt.turnId ? active : {
     ...(terminal ? endLiveProgress(active) : active), settlementState: receipt.settlementState,
-    ...(terminal ? { terminalStatus: terminal, streamState: terminal, resumeUnavailable: false,
+    ...(terminal ? { terminalStatus: terminal, streamState: terminal, resumeUnavailable: false, streamRecoveryPending: false,
       failure: terminal === "completed" ? undefined : { key: `turn:${receipt.turnId}`, category: "execution_failed", code: receipt.errorCode || (terminal === "cancelled" ? "cancelled" : "internal_error"),
         message: agentTurnErrorMessage(receipt.errorCode || (terminal === "cancelled" ? "cancelled" : "internal_error")), retryable: receipt.retryable, canResendDraft: false } } : {}),
   } };
@@ -172,20 +173,19 @@ function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorksp
 function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWorkspaceState {
   const active = state.activeTurn;
   if (!active || active.turnId !== event.turnId || active.sessionId !== state.activeSessionId || active.terminalStatus
+    || (event.event === "turn.started" && event.payload.sessionId !== active.sessionId)
     || !Number.isSafeInteger(event.seq) || event.seq <= active.lastSeq) return state;
-  // Buffered progress cannot revive a failed/aborted connection. Evidence and the
-  // final receipt may still arrive; only an explicit reconnect can resume activity.
-  if (!isTurnStreaming(active) && ["thinking.delta", "tool.called"].includes(event.event)) return state;
   const turn = { ...active, lastSeq: event.seq, lastEventId: event.id };
   // A journal gap means deltas are a suffix, never a complete answer.
   if (event.seq > active.lastSeq + 1) { turn.replayIncomplete = true; turn.streamingBody = ""; turn.citations = []; }
   switch (event.event) {
     case "turn.started":
-      if (event.payload.sessionId !== turn.sessionId) return state;
       { const receipt = state.sessionDetail?.turns?.find(item => item.turnId === turn.turnId);
         if (receipt) state = turnStatus(state, { ...receipt, state: "running" }); }
       turn.messageId = event.payload.messageId; break;
     case "thinking.delta": {
+      // Suppress buffered activity after an error, but still consume its cursor.
+      if (!isTurnStreaming(turn)) break;
       const { phase, status } = event.payload;
       if (Object.hasOwn(THINKING_PHASE_LABELS, phase) && ["started", "in_progress", "completed"].includes(status)) {
         turn.thinkingPhase = phase; turn.thinkingStatus = status;
@@ -201,6 +201,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       break;
     }
     case "tool.called": {
+      if (!isTurnStreaming(turn) && event.payload.status === "started") break;
       const previous = turn.toolCalls.find(call => call.callId === event.payload.callId);
       const call = { ...previous, ...event.payload };
       turn.toolCalls = previous ? turn.toolCalls.map(item => item.callId === call.callId ? call : item) : [...turn.toolCalls, call];
@@ -235,10 +236,14 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       const p = event.payload;
       turn.failure = agentFailure(new AgentApiError(p.message, p.code, 500, { retryable: p.retryable, traceId: p.traceId }), { write: false });
       if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; turn.streamingBody = ""; turn.citations = []; turn.streamState = "failed"; }
-      return { ...state, activeTurn: endLiveProgress({ ...turn, streamState: "failed" }) };
+      // An SSE error pauses activity; the same SDK handle can still reconnect.
+      // Transport failures clear this flag and require a fresh connection.
+      return { ...state, activeTurn: endLiveProgress({ ...turn, streamState: "failed",
+        streamRecoveryPending: !turn.resumeUnavailable && (isTurnStreaming(active) || !!active.streamRecoveryPending) }) };
     }
     case "turn.completed":
       turn.terminalStatus = event.payload.status; turn.settlementState = event.payload.settlementState; turn.streamState = event.payload.status;
+      turn.streamRecoveryPending = false;
       const receipt = state.sessionDetail?.turns?.find(item => item.turnId === turn.turnId);
       const finalized = finalizeTurn(state, turn, event.at);
       return receipt ? turnStatus(finalized, { ...receipt, state: event.payload.status, settlementState: event.payload.settlementState,
@@ -333,14 +338,17 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "SSE_EVENT": return reduceEvent(state, action.event);
     case "STREAM_STATE": {
       const turn = state.activeTurn;
-      if (!turn || turn.turnId !== action.turnId || turn.terminalStatus || (!isTurnStreaming(turn) && action.streamState !== "connecting")) return state;
-      const next = { ...turn, streamState: action.streamState,
+      if (!turn || turn.turnId !== action.turnId || turn.terminalStatus) return state;
+      if (!isTurnStreaming(turn) && action.streamState !== "connecting"
+        && !["failed", "cancelled", "completed"].includes(action.streamState)
+        && !(turn.streamRecoveryPending && action.streamState === "reconnecting")) return state;
+      const next = { ...turn, streamState: action.streamState, streamRecoveryPending: false,
         ...(["connecting", "connected"].includes(action.streamState) ? { failure: undefined } : {}) };
       return { ...state, activeTurn: isTurnStreaming(next) ? next : endLiveProgress(next) };
     }
     case "TURN_FAILURE":
       return action.turnId && state.activeTurn?.turnId === action.turnId && !state.activeTurn.terminalStatus
-        ? { ...state, activeTurn: endLiveProgress({ ...state.activeTurn, streamState: "failed", failure: action.failure,
+        ? { ...state, activeTurn: endLiveProgress({ ...state.activeTurn, streamState: "failed", streamRecoveryPending: false, failure: action.failure,
           resumeUnavailable: action.failure.code === "stream_resume_unavailable",
           ...(action.failure.code === "stream_resume_unavailable" ? { replayIncomplete: true, streamingBody: "", citations: [] } : {}) }) }
         : action.turnId ? state : { ...state, pendingFailures: { ...state.pendingFailures, [action.failure.key]: action.failure } };

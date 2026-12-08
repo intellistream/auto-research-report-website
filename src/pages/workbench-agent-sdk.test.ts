@@ -510,6 +510,21 @@ describe("strict fetch SSE transport and byte framing", () => {
 });
 
 describe("SSE bounded resumption and auth failures", () => {
+  it("automatically resumes the same handle after a non-auth SSE error and EOF without emitting connecting", async () => {
+    const first = sse([
+      sseFrame("thinking.delta", 1, { phase: "retrieving", status: "started" }),
+      sseFrame("error", 2, { code: "tool_failed", message: "Tool failed", retryable: false, traceId: "trace" }),
+    ], true);
+    const resumed = sse([sseFrame("thinking.delta", 3, { phase: "searching", status: "started" }), delta(4, "recovered answer"), completed(5)], true);
+    const fetcher = fetchMock().mockResolvedValueOnce(first.response).mockResolvedValueOnce(resumed.response);
+    const events: AgentSSEEvent[] = [], onStateChange = vi.fn(), onError = vi.fn();
+    const { handle } = openStream({ fetchImpl: fetcher, onEvent: event => events.push(event), onStateChange, onError });
+    await expect(handle.done).resolves.toMatchObject({ state: "completed", lastEventId: TURN + ":5" });
+    expect(onStateChange.mock.calls.map(([state]) => state)).toEqual(["connected", "reconnecting", "connected", "completed"]);
+    expect(events.map(event => [event.seq, event.event])).toEqual([[1, "thinking.delta"], [2, "error"], [3, "thinking.delta"], [4, "message.delta"], [5, "turn.completed"]]);
+    expect(requestAt(fetcher, 1).headers.get("Last-Event-ID")).toBe(TURN + ":2");
+    expect(fetcher).toHaveBeenCalledTimes(2); expect(onError).not.toHaveBeenCalled();
+  });
   it.each(["EOF", "reader network error", "fetch network error", "HTTP 503"] as const)("resumes the existing turn after %s", async failure => {
     const first = sse([delta(1)], failure === "EOF"), resume = sse([completed(2)]);
     const fetcher = fetchMock(), received = deferred<void>(), events: AgentSSEEvent[] = [];
