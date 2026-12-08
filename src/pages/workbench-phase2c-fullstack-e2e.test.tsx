@@ -216,15 +216,17 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     await click("新建对话");
     await readyAgent(LIVE_UI_TIMEOUT);
     expect(composer().value).toBe("");
-    fireEvent.change(composer(), { target: { value: "新对话里独立发送的问题" } });
+    fireEvent.change(composer(), { target: { value: "@检索公开资料 重复" } });
     await click("发送");
     await waitFor(() => expect(jar.requests(/\/turns$/, "POST").at(-1)?.status).toBe(201), { timeout: LIVE_UI_TIMEOUT });
     const sent = jar.requests(/\/turns$/, "POST").at(-1)!;
     expect(sent.path).not.toContain(parked.sessionId);
+    await screen.findByText("回答完成", {}, { timeout: 15000 });
     fireEvent.click(parkedLink);
     await readyAgent(LIVE_UI_TIMEOUT);
     expect(screen.getByTestId("phase2c-location").textContent).toContain(parked.sessionId);
     expect(composer().value).toBe("留在原对话的草稿");
+    await agent.deleteSession(sent.path.split("/").at(-2)!);
     await agent.deleteSession(parked.sessionId);
   }, 30000);
   it("authenticates a real local v3 user and renders the untouched PR #111 workspace", async () => {
@@ -262,7 +264,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(jar.requests(/\/sessions\/[^/]+\/turns$/, "POST")).toHaveLength(0);
     expect(composer().value).toContain("嵌套证据"); await click("发送");
     await waitFor(() => expect(jar.requests(/\/sessions\/[^/]+\/turns$/, "POST")[0]?.status).toBe(201), { timeout: 5000 });
-    await screen.findByText("离线集成回答：嵌套证据已核对。", {}, { timeout: 5000 });
+    await screen.findByText("离线集成回答：嵌套证据已核对。", {}, { timeout: 15000 });
     expect(screen.queryByRole("article", { name: "长期记忆提议" })).toBeNull();
     const request = jar.requests(/\/sessions\/[^/]+\/turns$/, "POST")[0];
     expect(JSON.parse(request.body!).references).toEqual([expect.objectContaining({ reportId: v4.reports[0], reportVersion: v4.reportVersions[v4.reports[0]], jsonPointer: NESTED_SECTION })]);
@@ -327,8 +329,10 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     const source: PublicSource = { kind: "daily", id: golden.daily.day, version: golden.daily.sha256 };
     const target = { dailyReportId: sourceIdentity(source), anchor: encodePublicAnchor("/sections/0/blocks/1/paragraphs/0", 1, 2) };
     const own = await api.feedback<{id: string}>("items", "POST", { target, highlightText: "😀", rating: "problem", reason: "other", note: "反馈联调唯一词" }, crypto.randomUUID());
-    mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}`);
-    await readyAgent();
+    const { agent } = clients();
+    const session = await agent.createSession({ studyId: v4.studyId, title: "Feedback query session" });
+    mountWorkbench(`/research?project=${v4.studyId}&session=${session.sessionId}`);
+    await readyAgent(LIVE_UI_TIMEOUT);
     await click("选择技能与引用");
     fireEvent.click(await screen.findByRole("option", { name: "@查询我的反馈" }));
     fireEvent.change(screen.getByLabelText("原文或说明关键词"), { target: { value: "反馈联调唯一词" } });
@@ -343,6 +347,8 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     const request = jar.requests(/\/turns$/, "POST").at(-1)!;
     expect(JSON.parse(request.body!)).toMatchObject({ tool: "feedback_lookup", arguments: { query: "反馈联调唯一词", rating: "problem", offset: 0 } });
     expect(request).toMatchObject({ hasCookie: true, hasCsrf: true });
+    await screen.findByText("回答完成", {}, { timeout: LIVE_UI_TIMEOUT });
+    await agent.deleteSession(session.sessionId);
   }, 30000);
   it("performs real Notes CRUD, code-point selectors, optimistic versions and 409 conflicts", async () => {
     const { notes } = clients(); const event = noteEvent();

@@ -290,7 +290,8 @@ describe("issue 185 existing session project management", () => {
     expect(screen.getByText(/已移入项目/)).toBeTruthy();
     expect(calls("/api/agent/sessions/solo/project", "PATCH")).toHaveLength(1);
     expect(JSON.parse(String(calls("/api/agent/sessions/solo/project", "PATCH")[0][1]?.body))).toEqual({ studyId: "p2", expectedStudyId: null });
-    openSources(); await flush(); expect(allSourceSwitches().every(control => !(control as HTMLInputElement).disabled)).toBe(true);
+    openSources();
+    await waitFor(() => expect(allSourceSwitches().every(control => !(control as HTMLInputElement).disabled)).toBe(true));
   });
   it.each([true, false])("keeps the original draft and reference across move, retry and return (active=%s)", async active => {
     show("/research?project=p1&session=s1&job=j1"); await ready();
