@@ -1,13 +1,18 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUp, GripHorizontal, Minus, MoveDiagonal2, Plus, Square } from "lucide-react";
+import { Link, useLocation } from "react-router-dom";
+import { useWorkbenchSession } from "../pages/WorkbenchSession";
+import { loginRouteFor } from "../pages/workbench-navigation";
 import assistantMascot from "./assistant-mascot.png";
 import { chooseDock, constrainAssistant, resizePanel, viewportSize, type Dock, type Point, type Size } from "./assistant-position";
 import { askAssistant, maxQuestionLength, type ChatHistory } from "./chat-stream";
 import { useFloatingDrag } from "./useFloatingDrag";
 import "./research-assistant.css";
 
-const endpoint = import.meta.env.VITE_CHAT_API_URL?.trim() ||
+const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+const configuredEndpoint = import.meta.env.VITE_CHAT_API_URL?.trim() ||
   (import.meta.env.DEV ? "http://127.0.0.1:8765/api/chat" : "");
+const endpoint = workbench && configuredEndpoint !== "/api/chat" ? "" : configuredEndpoint;
 
 type Turn = ChatHistory & {
   id: number;
@@ -35,6 +40,11 @@ const resizeKeys: Partial<Record<string, Point>> = {
 };
 
 export default function ResearchAssistant({ hidden = false }: { hidden?: boolean }) {
+  const location = useLocation();
+  const state = useWorkbenchSession();
+  const session = state?.session;
+  const clearPrivateChat = workbench ? state?.onClearMemory : undefined;
+  const canAsk = !!endpoint && (!workbench || !!session && session.member.role !== "viewer");
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -90,11 +100,18 @@ export default function ResearchAssistant({ hidden = false }: { hidden?: boolean
   }, [dock, expanded, open, hidden]);
 
   useEffect(() => () => inFlight.current?.controller.abort(), []);
+  useEffect(() => clearPrivateChat?.(() => {
+    inFlight.current?.controller.abort();
+    inFlight.current = null;
+    setTurns([]);
+    setQuestion("");
+    setOpen(false);
+  }), [clearPrivateChat]);
   useEffect(() => {
     if (open && !hidden) {
-      (endpoint ? input.current : panel.current)?.focus({ preventScroll: true });
+      (canAsk ? input.current : panel.current)?.focus({ preventScroll: true });
     }
-  }, [open, hidden]);
+  }, [open, hidden, canAsk]);
   useLayoutEffect(() => {
     if (expanded && open && !hidden) transcript.current?.focus({ preventScroll: true });
   }, [expanded, open, hidden]);
@@ -148,7 +165,7 @@ export default function ResearchAssistant({ hidden = false }: { hidden?: boolean
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const prompt = question.trim();
-    if (!prompt || !endpoint || inFlight.current) return;
+    if (!prompt || !canAsk || inFlight.current) return;
 
     const history = turns.filter((turn) => turn.status === "done" && turn.answer);
     const id = nextId.current++;
@@ -164,7 +181,7 @@ export default function ResearchAssistant({ hidden = false }: { hidden?: boolean
         if (inFlight.current?.id === id) {
           updateTurn(id, (turn) => ({ ...turn, answer: turn.answer + text }));
         }
-      });
+      }, workbench ? session?.csrf_token : undefined);
       if (inFlight.current?.id === id) {
         updateTurn(id, (turn) => ({
           ...turn, status: "done", note: result.truncated ? "回答已达到长度上限，可以继续提问。" : undefined,
@@ -253,9 +270,13 @@ export default function ResearchAssistant({ hidden = false }: { hidden?: boolean
             )}
 
             <form className="research-assistant-form" onSubmit={submit}>
-              {!expanded && (
+              {(!expanded || !canAsk) && (
                 <p className="research-assistant-hint">
-                  {endpoint ? "可粘贴研报片段一起提问。问题将发送给 DeepSeek。" : "提问服务暂未连接。"}
+                  {!endpoint ? "提问服务暂未连接。" : !workbench || canAsk
+                    ? "可粘贴研报片段一起提问。问题将发送给 DeepSeek。"
+                    : state?.checking ? "正在确认登录状态…"
+                    : session ? "当前账号没有提问权限。"
+                    : <Link to={loginRouteFor(location.pathname, location.search)}>登录后提问</Link>}
                 </p>
               )}
               <div className="research-assistant-compose">
@@ -266,7 +287,7 @@ export default function ResearchAssistant({ hidden = false }: { hidden?: boolean
                   maxLength={maxQuestionLength}
                   rows={expanded ? 2 : 3}
                   value={question}
-                  disabled={!endpoint}
+                  disabled={!canAsk}
                   onChange={(event) => setQuestion(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing &&
@@ -281,7 +302,7 @@ export default function ResearchAssistant({ hidden = false }: { hidden?: boolean
                     <Square size={17} aria-hidden />
                   </button>
                 ) : (
-                  <button type="submit" title="发送问题" aria-label="发送问题" disabled={!endpoint || !question.trim()}>
+                  <button type="submit" title="发送问题" aria-label="发送问题" disabled={!canAsk || !question.trim()}>
                     <ArrowUp size={20} aria-hidden />
                   </button>
                 )}
