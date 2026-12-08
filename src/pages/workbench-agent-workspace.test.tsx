@@ -23,6 +23,7 @@ import {
   normalizeResearchQuery, THINKING_PHASE_LABELS, validResearchQuery, type AgentWorkspaceState,
 } from "./workbench-agent-state";
 import * as workspaceState from "./workbench-agent-state";
+import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
 import { parseAgentResearchParams, researchPath, safeNextPath, safeResearchContext, siteLoginReturn } from "./workbench-navigation";
 import "./workbench-agent.css";
 
@@ -166,7 +167,7 @@ beforeEach(async () => {
     }
     match = /^\/api\/agent\/sessions\/([^/]+)\/turns$/.exec(url.pathname);
     if (match) {
-      const turn = recoveryTurn({ turnId: `t${++nextTurn}`, sessionId: match[1], userMessageId: `t${nextTurn}:user`, references: body.references || [] });
+      const turn = recoveryTurn({ turnId: `t${++nextTurn}`, sessionId: match[1], userMessageId: `t${nextTurn}:user`, references: body.references || [], requestedSkill: body.tool ?? null });
       turns[turn.turnId] = turn;
       details[turn.sessionId].messages.push({ messageId: turn.userMessageId!, turnId: turn.turnId, sessionId: turn.sessionId, role: "user", body: body.message, references: turn.references, sourceRefs: [], createdAt: stamp });
       (details[turn.sessionId].turns ||= []).push(turn);
@@ -2255,6 +2256,115 @@ it("restores focus to a visible reader control when memory closes after a deskto
   expect(reader.contains(document.activeElement)).toBe(true);
   expect(document.activeElement?.closest(".wb-agent-mobile-tabs, [inert], [hidden]")).toBeNull();
   expect(within(reader).getByRole("button", { name: "全屏阅读" })).toBe(document.activeElement);
+});
+
+describe("Issue 190 immutable selected skill badges", () => {
+  const userRow = (id: string) => document.querySelector(`[data-message-id="${id}:user"]`) as HTMLElement;
+  function chooseSkill(label: string) {
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.click(screen.getByRole("option", { name: `@${label}` }));
+  }
+  function seedSkill(state: AgentTurn["state"], requestedSkill: AgentTurn["requestedSkill"] = "note_lookup", orphan = false) {
+    const turn = recoveryTurn({ turnId: "skill-history", requestedSkill, state, settlementState: state === "running" || state === "prepared" ? "pending" : "settled" });
+    turns[turn.turnId] = turn;
+    details.s1 = { ...details.s1, turns: [turn], messages: orphan ? [] : [{ messageId: turn.userMessageId!, turnId: turn.turnId,
+      sessionId: "s1", role: "user", body: "持久技能问题", sourceRefs: [], createdAt: stamp }] };
+    return turn;
+  }
+
+  it.each(Object.entries(AGENT_SKILL_LABELS))("renders the Chinese label for registered %s and hides it on assistant messages", (skill, label) => {
+    const message = { messageId: "m", turnId: "t", sessionId: "s1", role: "user" as const, body: "问题", sourceRefs: [], createdAt: stamp, requestedSkill: skill as AgentTurn["requestedSkill"] };
+    const view = render(<WorkbenchAgentMessage message={message} />);
+    expect(screen.getByLabelText(`技能：${label}`).textContent).toBe(`@${label}`);
+    view.rerender(<WorkbenchAgentMessage message={{ ...message, role: "assistant" }} />);
+    expect(screen.queryByLabelText(`技能：${label}`)).toBeNull();
+    view.rerender(<WorkbenchAgentMessage message={{ ...message, sourceRedacted: true }} />);
+    expect(screen.queryByLabelText(`技能：${label}`)).toBeNull();
+  });
+  it.each([null, undefined, "unknown", "__proto__", ["note_lookup"], { secret: "private" }])("does not display unselected or invalid skill %j", requestedSkill => {
+    render(<WorkbenchAgentMessage message={{ messageId: "m", turnId: "t", sessionId: "s1", role: "user", body: "@检索笔记 is ordinary text", sourceRefs: [], createdAt: stamp,
+      requestedSkill: requestedSkill as AgentTurn["requestedSkill"] }} />);
+    expect(document.querySelector("[data-kind=skill]")).toBeNull();
+  });
+  it.each(["拆解报告", "跨报告对比", "检索笔记"])("shows %s immediately and keeps it when the composer switches and the turn fails", async label => {
+    show(); await ready(); chooseSkill(label); const channel = await send("发送技能问题");
+    expect(within(userRow("t1")).getByLabelText(`技能：${label}`)).toBeTruthy();
+    chooseSkill(label === "检索笔记" ? "拆解报告" : "检索笔记");
+    expect(within(userRow("t1")).getByLabelText(`技能：${label}`)).toBeTruthy();
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "settled" });
+    await screen.findByRole("heading", { name: "失败" });
+    expect(within(userRow("t1")).getByLabelText(`技能：${label}`)).toBeTruthy();
+  });
+  it("shows no badge for a plain send even when retrieval runs and the next draft selects a skill", async () => {
+    show(); const channel = await send("普通问题"); chooseSkill("检索笔记");
+    await emit(channel, "tool.called", { callId: "lookup", tool: "kb_decision_search", status: "started" });
+    expect(within(userRow("t1")).queryByLabelText(/^技能：/)).toBeNull();
+    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
+    expect(within(userRow("t1")).queryByLabelText(/^技能：/)).toBeNull();
+  });
+  it.each(["not_sent", "status_unknown"] as const)("keeps the frozen skill on a %s failure before receiving a turn ID", async category => {
+    intercept = (path, init) => {
+      if (!path.endsWith("/turns") || init.method !== "POST") return;
+      if (category === "not_sent") return json({ detail: { code: "invalid_request" } }, 400);
+      seedSkill("prepared", "note_lookup");
+      return Promise.reject(new TypeError("Disconnected before receipt"));
+    };
+    const view = show(); await ready(); chooseSkill("检索笔记");
+    fireEvent.change(composer(), { target: { value: "持久技能问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    const heading = await screen.findByRole("heading", { name: category === "not_sent" ? "未提交，可重试" : "已提交，正在确认" });
+    const card = heading.closest(".wb-agent-failure-card") as HTMLElement;
+    expect(within(card).getByLabelText("技能：检索笔记")).toBeTruthy();
+    if (category === "not_sent") chooseSkill("拆解报告");
+    else expect((screen.getByRole("button", { name: "选择技能与引用" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(card).getByLabelText("技能：检索笔记")).toBeTruthy();
+    if (category === "status_unknown") {
+      view.unmount(); intercept = undefined; show(); await ready();
+      expect(within(userRow("skill-history")).getByLabelText("技能：检索笔记")).toBeTruthy(); expect(turnPosts()).toHaveLength(1);
+    }
+  });
+  it.each(["prepared", "running", "failed", "cancelled", "completed"] as const)("restores %s skill from turns[] through session/project navigation and full remount", async state => {
+    seedSkill(state); let view = show(); await ready();
+    expect(within(userRow("skill-history")).getByLabelText("技能：检索笔记")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    expect(screen.queryByLabelText("技能：检索笔记")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    await waitFor(() => expect(within(userRow("skill-history")).getByLabelText("技能：检索笔记")).toBeTruthy());
+    view.unmount(); view = show("/research?project=p2&session=s3"); await flush();
+    expect(screen.queryByLabelText("技能：检索笔记")).toBeNull(); view.unmount();
+    view = show(); await ready();
+    expect(within(userRow("skill-history")).getByLabelText("技能：检索笔记")).toBeTruthy(); expect(turnPosts()).toHaveLength(0);
+    view.unmount();
+  });
+  it.each(["prepared", "running", "failed", "cancelled"] as const)("keeps a badge on an orphaned %s status card", async state => {
+    seedSkill(state, "research_query", true); show(); await ready();
+    const card = document.querySelector('[data-turn-id="skill-history"]') as HTMLElement;
+    expect(within(card).getByLabelText("技能：深度研究")).toBeTruthy();
+  });
+  it("retains an older message's persistent skill when its turn is outside the first recovery page", async () => {
+    seedSkill("completed"); details.s1.turns = [];
+    details.s1.messages[0].requestedSkill = "compare_reports"; show(); await ready();
+    expect(within(userRow("skill-history")).getByLabelText("技能：跨报告对比")).toBeTruthy();
+  });
+  it.each(["queued", "failed", "ready"] as const)("retains the direct research skill on a restored %s research card", async progressPhase => {
+    cards = [researchCard({ status: "confirmed", progressPhase })]; show(); await ready();
+    const card = screen.getByRole("region", { name: "研究进度" });
+    expect(within(card).getByLabelText("技能：深度研究")).toBeTruthy(); chooseSkill("检索笔记");
+    expect(within(card).getByLabelText("技能：深度研究")).toBeTruthy(); expect(turnPosts()).toHaveLength(0);
+  });
+  it.each(["failed", "cancelled"] as const)("preserves the original %s skill in safe retry", async state => {
+    const turn = seedSkill(state, "decompose_report");
+    Object.assign(turn, { retryable: true, retryInput: { message: "持久技能问题", tool: "decompose_report", references: [] } });
+    show(); await ready(); chooseSkill("检索笔记"); fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body)).tool).toBe("decompose_report");
+    expect(within(userRow("skill-history")).getByLabelText("技能：拆解报告")).toBeTruthy();
+  });
+  it.each(Object.entries(AGENT_SKILL_LABELS))("restores the original %s Chinese label when re-editing a non-retryable cancelled request", async (skill, label) => {
+    seedSkill("cancelled", skill as AgentTurn["requestedSkill"]); show(); await ready(); chooseSkill("检索笔记");
+    fireEvent.click(screen.getByRole("button", { name: "重新编辑" }));
+    expect(composer().value).toBe("持久技能问题"); expect(screen.getByRole("button", { name: `移除技能：${label}` })).toBeTruthy();
+    expect(within(userRow("skill-history")).getByLabelText(`技能：${label}`)).toBeTruthy(); expect(turnPosts()).toHaveLength(0);
+  });
 });
 
 describe("F2 durable per-request recovery and safe retries", () => {

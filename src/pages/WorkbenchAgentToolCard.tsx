@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import WorkbenchMemoryProposal from "./WorkbenchMemoryProposal";
+import { AgentSkillBadge } from "./WorkbenchAgentMessage";
 import type { Study } from "./workbench-api";
 import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
 import { THINKING_PHASE_LABELS, RESEARCH_DAYS, normalizeResearchQuery, validResearchQuery, type AgentFailureRecord, type LocalResearchDraft } from "./workbench-agent-state";
@@ -81,6 +82,7 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
   const [draft, setDraft] = useState<{ query: string; days: ResearchDays; action: string } | null>(null);
   const canOpen = !archived && !deleted && (card.reportReady === true || (card.reportReady !== false && (phase === "ready" || card.jobStatus === "complete")));
   return <section className="wb-agent-research-progress" aria-label="研究进度" data-quality={complete ? quality.qualityStatus : undefined}><h3 style={{ overflowWrap: "anywhere" }}>{title}</h3>
+    <AgentSkillBadge skill={card.toolName} />
     {title !== card.query && <details><summary>完整原提问</summary><p style={{ overflowWrap: "anywhere" }}>{card.query}</p></details>}
     <p role="status">{archived ? "已归档" : deleted ? "已删除" : complete ? copy.status : Object.hasOwn(progressLabels, phase) ? progressLabels[phase] : "等待服务端更新进度"}</p>
     {complete && <div aria-label="研究质量">
@@ -114,6 +116,7 @@ export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRe
   const titles = { not_sent: "未提交，可重试", status_unknown: "已提交，正在确认", execution_failed: "失败", quota_exceeded: "达到使用上限" };
   const message = failure.category === "status_unknown" ? "已提交，正在确认状态。请先刷新查看结果，避免重复提交。" : failure.category === "quota_exceeded" ? "当前请求次数较多，请稍后再试。" : /[\u3400-\u9fff]/.test(failure.message) ? failure.message : "请求未能完成，请稍后重试。";
   return <section role="alert" className="wb-agent-failure-card" data-category={failure.category}><h3>{titles[failure.category]}</h3><p>{message}</p>
+    <AgentSkillBadge skill={failure.requestedSkill} />
     {failure.category === "status_unknown" && <p>请求可能已被执行。请勿盲目重新发送，以免重复执行或重复计费；请先刷新查看状态。</p>}
     {failure.category === "not_sent" && <p>请求尚未进入执行，可明确重新发送。</p>}
     {failure.code === "site_budget_exhausted" ? <p>全站试用额度暂不可用，请稍后重试或联系管理员</p> : failure.category === "quota_exceeded" && <p>请稍后再试，或联系管理员。</p>}

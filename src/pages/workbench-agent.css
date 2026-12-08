@@ -127,6 +127,7 @@
 .wb-agent-workspace .wb-agent-messages { display: grid; gap: 1.6rem; max-width: 48rem; margin: 0 auto; padding: 0; list-style: none; }
 .wb-agent-workspace .wb-agent-message { min-width: 0; }
 .wb-agent-workspace .wb-agent-message-label { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin-bottom: .5rem; color: var(--ink-secondary, #54665e); font-size: .75rem; }
+.wb-agent-workspace .wb-agent-message-skill { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; padding: .15rem .55rem; border: 1px solid var(--border-default, #d0ded5); border-radius: 999px; background: var(--brand-soft, #eaf4ee); color: var(--brand, #14604d); font-size: .75rem; line-height: 1.5; overflow-wrap: anywhere; }
 .wb-agent-workspace .wb-agent-message-user { display: flex; flex-direction: column; align-items: flex-end; }
 .wb-agent-workspace .wb-agent-message-user .wb-agent-message-body { max-width: 92%; padding: .75rem 1rem; border: 1px solid var(--border-default, #d0ded5); border-radius: 1rem 1rem .25rem 1rem; background: var(--brand-soft, #eaf4ee); white-space: pre-wrap; }
 .wb-agent-workspace .wb-agent-message-assistant .wb-agent-message-body { line-height: 1.85; }

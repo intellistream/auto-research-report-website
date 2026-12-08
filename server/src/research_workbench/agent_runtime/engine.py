@@ -107,6 +107,24 @@ _RETRYABLE_TURN_ERRORS = frozenset(
     }
 )
 
+# Public composer/SDK identities only. Internal or injected tools are never labels.
+_PUBLIC_SKILL_NAMES = frozenset(
+    {
+        "kb_decision_search",
+        "report_section_reader",
+        "note_lookup",
+        "public_daily_search",
+        "research_query",
+        "decompose_report",
+        "compare_reports",
+    }
+)
+
+
+def requested_skill(request):
+    name = request.get("tool") if type(request) is dict else None
+    return name if isinstance(name, str) and name in _PUBLIC_SKILL_NAMES else None
+
 
 class SkillNotAllowedError(AgentRuntimeError):
     def __init__(self):
@@ -2239,6 +2257,7 @@ class AgentRuntimeService:
             createdAt=utc_iso(turn["created_at"]),
             completedAt=utc_iso(turn["completed_at"]) if turn["completed_at"] is not None else None,
             userMessageId=data["user"]["message_id"] if data["user"] is not None else None,
+            requestedSkill=requested_skill(request),
             references=references,
             referencesUnavailable=unavailable,
             replayStartSeq=first,
@@ -2276,13 +2295,37 @@ class AgentRuntimeService:
         row = self._recovery_ledger(
             owner, payload["turnId"], dict(turn=dict(session_id=payload["sessionId"]))
         )
+        # Every state must use the current owner-scoped request, including the
+        # storage loader's redacted cold view, rather than a previously built DTO.
+        payload["requestedSkill"] = None
+        if session["archived_at"] is not None:
+            with closing_cold_records(
+                load_cold_session(self.kb_store, owner, payload["sessionId"], now=self.clock())
+            ) as records:
+                data = self._cold_turn_data(records, {payload["turnId"]})[payload["turnId"]]
+        else:
+            try:
+                data = self._turn_data(owner, payload["turnId"], ledger=row)
+            except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+                data = dict(meta={}, user=None)
+        meta = data["meta"] if type(data["meta"]) is dict else {}
+        request = meta.get("request")
+        request_unavailable = (
+            data.get("redacted", False) or type(request) is not dict or "message" not in request
+        )
+        if not request_unavailable:
+            payload["requestedSkill"] = requested_skill(request)
         with self.kb_store.connection(owner) as db:
             if db.execute(
                 "SELECT 1 FROM kb_tombstones WHERE source_type='turn' AND source_id IN (?,?) AND permanently_blocked=1",
                 (payload["turnId"], "turn:" + payload["turnId"]),
             ).fetchone():
                 payload.update(
-                    references=[], referencesUnavailable=True, retryable=False, retryInput=None
+                    references=[],
+                    referencesUnavailable=True,
+                    retryable=False,
+                    retryInput=None,
+                    requestedSkill=None,
                 )
         context = SkillContext(
             self.skills,
@@ -2297,13 +2340,9 @@ class AgentRuntimeService:
             "settled" if row["state"] in {"released", "settled"} else "pending"
         )
         if payload["retryable"]:
-            data = self._turn_data(owner, payload["turnId"])
-            request = data["meta"].get("request", {})
-            payload["referencesUnavailable"] |= (
-                type(request) is not dict or "message" not in request
-            )
+            payload["referencesUnavailable"] |= request_unavailable
             payload["referencesUnavailable"] |= self._report_arguments_unavailable(
-                owner, data["meta"], context
+                owner, meta, context
             )
             payload["retryInput"] = (
                 None
@@ -2448,6 +2487,7 @@ class AgentRuntimeService:
                     sessionId=state.session_id,
                     messageId=f"{state.turn_id}:assistant",
                     reservationId=state.turn_id,
+                    requestedSkill=requested_skill(meta.get("request")),
                 ),
             )
             await self.emit(state, "thinking.delta", dict(phase="retrieving", status="started"))
@@ -3104,6 +3144,16 @@ class AgentRuntimeService:
                 messages = [
                     record["row"] for record in records if record["table"] == "agent_messages"
                 ]
+                skills = {
+                    record["row"]["turn_id"]: requested_skill(
+                        json.loads(record["row"]["output_json"] or "{}").get("request")
+                    )
+                    for record in records
+                    if record["table"] == "agent_tool_calls"
+                    and record["row"]["call_id"] == record["row"]["turn_id"] + ":runtime"
+                }
+                for message in messages:
+                    message["requested_skill"] = skills.get(message["turn_id"])
                 message_count = len(messages)
                 turns, next_cursor = self.sessions.turn_page(
                     owner,
@@ -3118,7 +3168,9 @@ class AgentRuntimeService:
                 messages = [
                     dict(row)
                     for row in db.execute(
-                        "SELECT * FROM agent_messages WHERE session_id=? ORDER BY created_at,message_id",
+                        "SELECT m.*, json_extract(t.output_json, '$.request.tool') AS requested_skill "
+                        "FROM agent_messages m LEFT JOIN agent_tool_calls t ON t.call_id=m.turn_id||':runtime' "
+                        "WHERE m.session_id=? ORDER BY m.created_at,m.message_id",
                         (session_id,),
                     )
                 ]
@@ -3163,6 +3215,9 @@ class AgentRuntimeService:
                 sourceRefs=json.loads(message["source_refs_json"]),
                 createdAt=utc_iso(message["created_at"]),
                 sourceRedacted=bool(message.get("source_redacted", False)),
+                requestedSkill=requested_skill(dict(tool=message.get("requested_skill")))
+                if message["role"] == "user" and not message.get("source_redacted")
+                else None,
             )
             for message in messages
         ]
@@ -3218,5 +3273,5 @@ class AgentRuntimeService:
                         ):
                             raise fail("stream_resume_unavailable")
                 except AgentRuntimeError:
-                    message.update(body="", sourceRefs=[], sourceRedacted=True)
+                    message.update(body="", sourceRefs=[], sourceRedacted=True, requestedSkill=None)
         self._recovery_session(owner, session_id)

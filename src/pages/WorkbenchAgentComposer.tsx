@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } f
 import { ArrowUp } from "lucide-react";
 import type { AgentSkillName, MemberRole, ProjectKnowledgeSettings, StructuredReferenceChip } from "./workbench-agent-contracts";
 import { SKILL_LABELS, type AgentWorkspaceState } from "./workbench-agent-state";
+import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
 import { reportDisplayTitle } from "./workbench-report-presentation";
 
 export type ReportReferenceOption = { reference: StructuredReferenceChip; number: number; title?: string };
@@ -58,7 +59,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
     option.label, option.reference?.label, option.reference?.kind === "report" ? option.description : undefined,
   ].some(label => label?.toLocaleLowerCase().includes(keyword)));
   const active = Math.min(selected, Math.max(0, options.length - 1));
-  const skillLabel = composer.selectedSkill ? SKILL_LABELS[composer.selectedSkill] || composer.selectedSkill : "";
+  const skillLabel = composer.selectedSkill ? AGENT_SKILL_LABELS[composer.selectedSkill] : "";
   function detect(value: string, caret: number) {
     const match = /(?:^|\s)@([^\s@]*)$/u.exec(value.slice(0, caret));
     setMention(match ? { start: caret - match[1].length - 1, end: caret, filter: match[1] } : null); setSelected(0); setBrowsing(false);

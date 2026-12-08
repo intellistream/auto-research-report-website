@@ -4,7 +4,7 @@ import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
 import WorkbenchContentState from "./WorkbenchContentState";
 import { agentTurnErrorMessage, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
 import { isTurnStreaming, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
-import WorkbenchAgentMessage from "./WorkbenchAgentMessage";
+import WorkbenchAgentMessage, { AgentSkillBadge } from "./WorkbenchAgentMessage";
 import { AgentFailureCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
 
 export interface WorkbenchAgentConversationProps {
@@ -27,7 +27,7 @@ export interface WorkbenchAgentConversationProps {
 }
 // Draft edits, streamed deltas and pane widths do not change authoritative history.
 const HistoricalMessage = memo(WorkbenchAgentMessage);
-function TurnStatusCard({ turn, props }: { turn: AgentTurn; props: WorkbenchAgentConversationProps }) {
+function TurnStatusCard({ turn, props, showSkill = false }: { turn: AgentTurn; props: WorkbenchAgentConversationProps; showSkill?: boolean }) {
   if (turn.state === "completed") return null;
   const active = turn.state === "prepared" || turn.state === "running";
   const settled = turn.settlementState === "settled";
@@ -35,6 +35,7 @@ function TurnStatusCard({ turn, props }: { turn: AgentTurn; props: WorkbenchAgen
   const blocked = props.disabled || props.busy || props.recoveryBusy || props.memberRole === "viewer";
   return <section className="wb-agent-failure-card" aria-label="请求状态" data-turn-id={turn.turnId} data-state={turn.state}>
     <h3>{active ? "请求进行中" : turn.state === "cancelled" ? "已取消" : "失败"}</h3>
+    {showSkill && <AgentSkillBadge skill={turn.requestedSkill} />}
     {active ? <p role="status">{turn.state === "prepared" ? "请求已保存，等待连接助手…" : "助手正在回答…"}</p>
       : <><p role="status">{agentTurnErrorMessage(turn.errorCode || (turn.state === "cancelled" ? "cancelled" : "internal_error"))}</p><p>{settled ? "已结算" : "结算确认中"}</p></>}
     {turn.referencesUnavailable && <p>部分引用已不可用，请重新选择资料。</p>}
@@ -55,7 +56,7 @@ const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, p
     {message.role === "user" && turns.filter(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId)).map(turn => {
       attached.add(turn.turnId); return <TurnStatusCard key={turn.turnId} turn={turn} props={props} />;
     })}
-  </div>)}{turns.filter(turn => !attached.has(turn.turnId)).map(turn => <TurnStatusCard key={turn.turnId} turn={turn} props={props} />)}</div>;
+  </div>)}{turns.filter(turn => !attached.has(turn.turnId)).map(turn => <TurnStatusCard key={turn.turnId} turn={turn} props={props} showSkill />)}</div>;
 });
 
 export default function WorkbenchAgentConversation(props: WorkbenchAgentConversationProps) {

@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import Ajv from "ajv";
 import standaloneCode from "ajv/dist/standalone/index.js";
 import groupSchema from "./schemas/GroupResearch.schema.json";
+import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
 
 const validatorId = "virtual:group-research-validator";
 // Compile on the build/dev server; browsers execute only the generated validator.
@@ -18,6 +19,18 @@ const groupValidator = {
     return 'import groupUcs2Length from "ajv/dist/runtime/ucs2length.js";\n' + code;
   },
 };
+
+const aclGraphSummaryId = "virtual:aclgraph-summary";
+const aclGraphSummary = {
+  name: "aclgraph-summary",
+  resolveId(id: string) { if (id === aclGraphSummaryId) return "\0" + id; },
+  load(id: string) {
+    if (id !== "\0" + aclGraphSummaryId) return;
+    const { problems, papers, prs } = getAclGraphAnalysisStats();
+    return `export default ${JSON.stringify({ problems, papers, prs })};`;
+  },
+};
+
 export default defineConfig(({ mode, command, isPreview }) => {
   const localReports = mode === "docx" && command === "serve" && !isPreview;
   const pipelinePreview = mode === "pipeline" && command === "serve" && !isPreview;
@@ -33,7 +46,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), groupValidator],
+    plugins: [react(), groupValidator, aclGraphSummary],
     build: { rollupOptions: { input: { workbench: "index.html", workloads: "workloads/index.html" } } },
     server: { port: 5173, strictPort: true, proxy: researchProxy },
     preview: { port: 5173, strictPort: true, proxy: researchProxy },

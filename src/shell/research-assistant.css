@@ -13,6 +13,10 @@
   font: 0.9rem/1.5 var(--font-sans);
 }
 
+.research-assistant[hidden] {
+  display: none;
+}
+
 .research-assistant button {
   display: inline-grid;
   place-items: center;
@@ -88,6 +92,11 @@
 .research-assistant-panel.is-expanded {
   width: var(--assistant-expanded-width);
   height: var(--assistant-expanded-height);
+}
+
+.research-assistant-load-status {
+  gap: 8px;
+  padding: 12px;
 }
 
 .research-assistant[data-side="below"] .research-assistant-panel {

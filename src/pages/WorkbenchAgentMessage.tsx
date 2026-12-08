@@ -1,4 +1,10 @@
 import type { AgentCitation, AgentMessage, StructuredReferenceChip } from "./workbench-agent-contracts";
+import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
+
+export function AgentSkillBadge({ skill }: { skill: unknown }) {
+  const name = normalizeRequestedSkill(skill);
+  return name ? <span className="wb-agent-message-skill" data-kind="skill" data-skill={name} aria-label={`技能：${AGENT_SKILL_LABELS[name]}`}>@{AGENT_SKILL_LABELS[name]}</span> : null;
+}
 
 export function isSafeHttpUrl(url: string): boolean {
   if (typeof url !== "string" || url !== url.trim() || !/^https?:\/\//i.test(url) || /[\\\u0000-\u0020\u007f-\u009f]/.test(url)) return false;
@@ -23,7 +29,9 @@ export default function WorkbenchAgentMessage({ message, onOpenReport, streaming
   message: AgentMessage; onOpenReport?: (id: string, sectionId?: string) => void; streaming?: boolean;
 }) {
   return <article className={`wb-agent-message wb-agent-message-${message.role}`} data-message-id={message.messageId} aria-label={message.role === "user" ? "你的消息" : "助手消息"}>
-    <div className="wb-agent-message-label">{message.role === "user" ? "你" : message.role === "system" ? "系统" : "助手"}{streaming && " · 正在回答"}</div>
+    <div className="wb-agent-message-label">{message.role === "user" ? "你" : message.role === "system" ? "系统" : "助手"}{streaming && " · 正在回答"}
+      {message.role === "user" && !message.sourceRedacted && <AgentSkillBadge skill={message.requestedSkill} />}
+    </div>
     {message.sourceRedacted ? <p>该消息引用的原始来源已过期或删除，正文已隐藏。</p> : <>
       <div className="wb-agent-message-body" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.body}</div>
       {!!message.references?.length && <AgentReferenceBadges references={message.references} onOpenReport={onOpenReport} />}

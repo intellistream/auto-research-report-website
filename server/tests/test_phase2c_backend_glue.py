@@ -52,6 +52,7 @@ MESSAGE_FIELDS = {
     "sourceRefs",
     "createdAt",
     "sourceRedacted",
+    "requestedSkill",
 }
 SECRET = "qzglueoldprivatebodyb590d25"
 NEW = "xzgluenewprivatebodyf1402a6"
@@ -134,6 +135,7 @@ def test_session_dtos_rename_and_index(env):
         assert message["turnId"] == turn["turnId"] and message["sessionId"] == env.session
         assert message["createdAt"].endswith("Z") and isinstance(message["sourceRefs"], list)
         assert message["sourceRedacted"] is False
+        assert message["requestedSkill"] is None
     with env.kb.connection(OWNER) as db:
         assert (
             db.execute(

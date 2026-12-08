@@ -36,6 +36,7 @@ TURN_FIELDS = {
     "referencesUnavailable",
     "replayStartSeq",
     "retryInput",
+    "requestedSkill",
 }
 
 
@@ -832,6 +833,7 @@ def test_final_retry_check_does_not_invent_options_after_request_erasure(env, ru
     )
     payload = runtime.turn_payload(OWNER, row["turn_id"])
     assert payload["retryable"] is True
+    assert payload["requestedSkill"] == "note_lookup"
     with env.kb.transaction(OWNER) as db:
         db.execute(
             "UPDATE agent_tool_calls SET output_json='{}' WHERE call_id=?",
@@ -840,6 +842,7 @@ def test_final_retry_check_does_not_invent_options_after_request_erasure(env, ru
     runtime.revalidate_turn_payload(OWNER, payload)
     assert payload["retryable"] is False and payload["retryInput"] is None
     assert payload["referencesUnavailable"] is True
+    assert payload["requestedSkill"] is None
 
 
 @pytest.mark.parametrize("kind", ["note", "daily_report"])
