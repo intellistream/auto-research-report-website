@@ -21,6 +21,9 @@ const DailyReportReader = lazy(() => import("./DailyReportReader"));
 const TopicPages = lazy(() => import("./TopicPages"));
 const Contributors = lazy(() => import("./Contributors"));
 const ResearchQuery = lazy(() => import("./ResearchQuery"));
+const ContentFeedback = lazy(() => import("./ContentFeedback"));
+const PageContentFeedback = lazy(() => import("./PageContentFeedback").then(m=>({default:m.PageContentFeedback})));
+const PinnedPublicPage = lazy(() => import("./PageContentFeedback").then(m=>({default:m.PinnedPublicPage})));
 const WorkloadAnalysis = lazy(() => import("./WorkloadAnalysis"));
 const GroupMods = lazy(() => import("./GroupMods"));
 const AuthLoginPage = lazy(() => import("./AuthLoginPage"));
@@ -57,11 +60,13 @@ export default function DocxPreview() {
     const load = pathname === "/" ? loadOverview : pathname === "/reports" ? loadArchive : undefined;
     if (load) void load().catch(() => { /* The local boundary supplies recovery when rendered. */ });
   }, [pathname]);
+  const sourceRoute = /^\/feedback-source\/[a-z0-9-]+$/.test(pathname);
   const authRoute = pathname === "/login" || pathname === "/register";
   const workloadRoute = !!useMatch("/workloads/:slug?");
   const groupRoute = /^\/group-mods(?:\/|$)/.test(pathname);
   const topicRoute = /^\/topics(?:\/|$)/.test(pathname);
-  const result = useJson<Catalog>(authRoute || topicRoute || groupRoute || workloadRoute ? undefined : "catalog.json");
+  const feedbackRoute = pathname === "/feedback" && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+  const result = useJson<Catalog>(sourceRoute || authRoute || topicRoute || groupRoute || feedbackRoute || workloadRoute ? undefined : "catalog.json");
   const catalog = result?.data;
   const days = useMemo(
     () => (catalog?.schemaVersion === 1 ? Object.keys(catalog.days).sort().reverse() : []),
@@ -75,10 +80,12 @@ export default function DocxPreview() {
 
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
-      {authRoute ? (
+      {sourceRoute ? <Suspense fallback={<p role="status">正在打开固定版本…</p>}><Routes><Route path="/feedback-source/:id" element={<PinnedPublicPage/>}/></Routes></Suspense> : authRoute ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开登录页面…</div>}>
           <Routes><Route path="/login" element={<AuthLoginPage />} /><Route path="/register" element={<AuthRegisterPage />} /></Routes>
         </Suspense>
+      ) : feedbackRoute ? (
+        <Suspense fallback={<p role="status">正在打开反馈…</p>}><ContentFeedback /></Suspense>
       ) : workloadRoute ? (
         <Suspense fallback={<div role="status">正在打开负载分析…</div>}>
           <Routes><Route path="/workloads/:slug?" element={<WorkloadAnalysis />} /></Routes>
@@ -127,6 +134,7 @@ export default function DocxPreview() {
           </Routes>
         </Suspense>
       )}
+      {!sourceRoute && !authRoute && !workbenchRoute && !feedbackRoute && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN) && <Suspense fallback={null}><PageContentFeedback /></Suspense>}
     </SiteLayout>
   );
 }

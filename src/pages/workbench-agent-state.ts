@@ -1,6 +1,8 @@
 import type { Job, Study } from "./workbench-api";
 import type { ContentFailure } from "./WorkbenchContentState";
 import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
+import { feedbackLookupPage, type FeedbackLookupPage, type FeedbackLookupArguments } from "./agent-feedback-results";
+import { noteLookupPage, type NoteLookupArguments, type NoteLookupPage } from "./agent-note-results";
 import {
   AgentApiError, agentTurnErrorMessage, classifyAgentFailure as classifyContractFailure,
   type AgentCitation, type AgentFailureCategory, type AgentMemoryItem, type AgentMemoryType,
@@ -21,6 +23,7 @@ export const RESEARCH_DAYS: readonly ResearchDays[] = [7, 30, 90, 180, 365];
 export const SKILL_LABELS: Partial<Record<AgentSkillName, string>> = {
   research_query: AGENT_SKILL_LABELS.research_query, decompose_report: AGENT_SKILL_LABELS.decompose_report,
   compare_reports: AGENT_SKILL_LABELS.compare_reports, note_lookup: AGENT_SKILL_LABELS.note_lookup,
+  auto_retrieval: "自动检索", public_daily_search: "检索公开资料", feedback_lookup: "查询我的反馈",
 };
 export interface AgentFailureRecord {
   key: string; inspected?: boolean; authoritativeUnavailable?: boolean;
@@ -51,6 +54,7 @@ export function validResearchQuery(query: string): boolean {
   return length >= 2 && length <= 120 && /[\p{L}\p{N}]/u.test(normalized) && !/\p{Cc}/u.test(normalized);
 }
 export interface AgentToolCallState {
+  notePage?: NoteLookupPage; feedbackPage?: FeedbackLookupPage;
   callId: string; tool: AgentSkillName; status: "started" | "pending_confirmation" | "completed";
   hits?: RetrievalTraceHit[]; sourceArchived?: boolean; confirmationHash?: string; argumentsDigest?: string;
   projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number; resultSummary?: string;
@@ -80,7 +84,7 @@ export interface AgentWorkspaceState {
   usage: AgentUsageSummary | null; usageError: string;
   researchCards: ResearchCard[]; researchCardsLoading: boolean; researchCardsError: string;
   activeTurn: AgentLiveTurn | null; pendingFailures: Record<string, AgentFailureRecord>; localDraftResearchCard?: LocalResearchDraft | null;
-  composer: { text: string; selectedSkill: AgentSkillName | null; references: StructuredReferenceChip[] };
+  composer: { text: string; selectedSkill: AgentSkillName | null; references: StructuredReferenceChip[]; noteLookup?: NoteLookupArguments; feedbackLookup?: FeedbackLookupArguments };
   localDraftComposer?: AgentWorkspaceState["composer"];
   researchComposerSources: Record<string, { sessionId: string; snapshot: AgentWorkspaceState["composer"] }>;
   reader: { open: boolean; fullscreen: boolean; mobilePane: "chat" | "reader"; jobId?: string; tab: ReportPanelTab;
@@ -200,6 +204,8 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
     case "tool.result": {
       const payload = event.payload;
       turn.toolCalls = turn.toolCalls.map(call => call.callId === payload.callId ? { ...call, status: payload.status,
+        notePage: call.tool === "note_lookup" ? noteLookupPage(payload.result) : undefined,
+        feedbackPage: call.tool === "feedback_lookup" ? feedbackLookupPage(payload.result) : undefined,
         hits: Array.isArray(payload.result.hits) ? payload.result.hits.map(hit => ({ ...hit })) : call.hits,
         sourceArchived: payload.sourceArchived || payload.result.sourceArchived,
         resultSummary: typeof payload.result.summary === "string" ? payload.result.summary : typeof payload.result.resultSummary === "string" ? payload.result.resultSummary : undefined } : call);
@@ -225,7 +231,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
     case "error": {
       const p = event.payload;
       turn.failure = agentFailure(new AgentApiError(p.message, p.code, 500, { retryable: p.retryable, traceId: p.traceId }), { write: false });
-      if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; turn.streamingBody = ""; turn.citations = []; turn.streamState = "failed"; }
+      if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; turn.streamingBody = ""; turn.citations = []; turn.streamState = "failed"; turn.toolCalls = turn.toolCalls.map(call => ({ ...call, notePage: undefined, feedbackPage: undefined })); }
       break;
     }
     case "turn.completed":
@@ -257,7 +263,8 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       const next = { ...state, ...action.patch };
       return action.patch.researchCards ? releaseTerminalResearchComposerSources(next, action.patch.researchCards) : next;
     }
-    case "COMPOSER": return { ...state, composer: { ...state.composer, ...action.patch } };
+    case "COMPOSER": return { ...state, composer: { ...state.composer, noteLookup: undefined,
+      feedbackLookup: state.composer.selectedSkill === "feedback_lookup" && (action.patch.selectedSkill === undefined || action.patch.selectedSkill === "feedback_lookup") && state.composer.feedbackLookup ? { ...state.composer.feedbackLookup, offset: 0 } : undefined, ...action.patch } };
     case "BIND_RESEARCH_COMPOSER": return action.sessionId !== state.activeSessionId ? state : { ...state,
       researchComposerSources: { ...state.researchComposerSources, [action.callId]: { sessionId: action.sessionId, snapshot: action.snapshot } } };
     case "RELEASE_RESEARCH_COMPOSER_SOURCE": return releaseResearchComposerSource(state, action.callId);
@@ -278,7 +285,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     }
     case "ADD_REFERENCE":
       if (action.reference.studyId && action.reference.studyId !== state.activeProjectId) return state;
-      return { ...state, composer: { ...state.composer, references: upsertReference(state.composer.references, action.reference) } };
+      return { ...state, composer: { ...state.composer, noteLookup: undefined, feedbackLookup: undefined, references: upsertReference(state.composer.references, action.reference) } };
     case "SESSION_DETAIL": {
       if (action.detail.sessionId !== state.activeSessionId || action.detail.studyId !== state.activeProjectId) return state;
       const turns = action.detail.turns || [];
