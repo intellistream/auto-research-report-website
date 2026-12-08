@@ -12,16 +12,41 @@ import test_agent_runtime_and_sse as harness
 from research_workbench.agent_runtime import AgentLedgerManager, AgentRuntimeError
 from research_workbench.agent_runtime import reconcile_cli as cli
 from research_workbench.agent_storage import ControlPlaneStore
+from research_workbench.agent_storage import control_schema as schema
 from research_workbench.agent_storage.control_schema import (
     AGENT_CALL_WRITE_OFF_PREFIX,
     UNVERIFIABLE_WRITE_OFF_ERROR,
     verify_control_plane_v4,
 )
+from research_workbench.research.schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, SCHEMA
 from research_workbench.site_budget import SiteBudget, SiteBudgetError
 
-env = harness.env
 no_network = harness.no_network
 PARAMETERS = dict(approval_ref="owner-event-81", reason="Provider has no per-request usage lookup")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    def full_baseline(path):
+        # Rollback replays the whole workbench, including current report columns.
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript(
+                schema._AUTH_BASE_DDL
+                + schema._AUTH_MEMBERS.replace("wb_auth_members_v4_upgrade", "wb_auth_members")
+                + ";"
+                + schema._AUTH_CREDENTIALS
+                + ";"
+                + schema._AUTH_INDEX_DDL
+                + SCHEMA
+                + DELIVERY_SCHEMA
+                + CATALOG_SCHEMA
+            )
+            db.execute("INSERT INTO wb_auth_schema VALUES(3)")
+            db.execute("INSERT INTO wb_research_meta VALUES(3)")
+            db.commit()
+
+    monkeypatch.setattr(harness, "baseline", full_baseline)
+    yield from harness.env.__wrapped__(tmp_path)
 
 
 @pytest.fixture
