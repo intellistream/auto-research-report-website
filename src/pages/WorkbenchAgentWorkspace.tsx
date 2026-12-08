@@ -97,6 +97,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [movingSession, setMovingSession] = useState<AgentSession | null>(null);
   const [moveNotice, setMoveNotice] = useState("");
+  const [sessionScopeRevision, setSessionScopeRevision] = useState(0);
   const newMoveProject = useRef<{ sessionId: string; name: string; key: string; project?: Study } | null>(null);
   const [composerNotice, setComposerNotice] = useState("");
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -366,7 +367,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       } catch (error) { showReadError(error, message => ({ type: "PATCH", patch: { researchCardsLoading: false, researchCardsError: message } })); }
     }).catch(error => showReadError(error, message => ({ type: "PATCH", patch: { sessionLoading: false, researchCardsLoading: false, sessionError: message, sessionFailure: contentFailure(error) } })));
     return () => controller.abort();
-  }, [state.activeSessionId, props.available, params.projectId, agentApi, request, readCards, dispatch, showReadError]);
+  }, [state.activeSessionId, props.available, params.projectId, sessionScopeRevision, agentApi, request, readCards, dispatch, showReadError]);
   useEffect(() => {
     if (!params.legacyConversationId || !props.available || cleared.current) return;
     const controller = new AbortController();
@@ -1190,6 +1191,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   </div>;
   const uncertain = turnUncertain() || state.activeTurn?.failure?.category === "status_unknown" || reconciling;
   const projectSettings = state.activeProjectId ? state.projectSettingsById[state.activeProjectId] ?? DEFAULT_PROJECT_SETTINGS : DEFAULT_PROJECT_SETTINGS;
+  const exampleProject = state.projects.find(project => project.id === state.activeProjectId);
   const renameSession = (id: string, title: string) => perform(async signal => { const item = await request(next => agentApi.renameSession(id, title, next), signal); const detail = current.current.sessionDetail;
     dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === id ? item : old), ...(detail?.sessionId === id ? { sessionDetail: { ...detail, ...item } } : {}) } }); void loadIndex(); });
   async function moveSession(target: AgentSession, projectId: string | null, newProjectName?: string) {
@@ -1213,19 +1215,17 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const item = await request(signal => agentApi.moveSession(target.sessionId, destination, signal, target.studyId));
       if (cleared.current || epoch !== generation.current || context !== contextEpoch.current) return;
       readVersions.current.index++;
-      const detail = current.current.sessionDetail;
       dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === item.sessionId ? item : old),
         collapsedProjectIds: new Set([...current.current.collapsedProjectIds].filter(id => id !== destination)) } });
       if (current.current.activeSessionId === item.sessionId) {
         const { text, selectedSkill, references } = current.current.composer;
         const allowed = references.filter(reference => !reference.studyId || reference.studyId === destination);
-        contextChange();
-        dispatch({ type: "PATCH", patch: { activeProjectId: destination, activeTurn: null,
-          sessionDetail: detail?.sessionId === item.sessionId ? { ...detail, ...item } : null,
-          reader: { ...createInitialAgentWorkspaceState().reader } } });
-        dispatch({ type: "COMPOSER", patch: { text, selectedSkill, references: allowed, noteLookup: undefined, feedbackLookup: undefined } });
+        selectSession(item);
+        // A session-only URL can stay identical when moving out of its project.
+        // Reload history from the server under the new scope in either case.
+        setSessionScopeRevision(value => value + 1);
+        dispatch({ type: "COMPOSER", patch: { text, selectedSkill, references: allowed } });
         if (allowed.length !== references.length) setComposerNotice("已保留输入草稿，原项目的待发送引用已移除。");
-        navigateContext(destination, item.sessionId);
       }
       setMoveNotice(project ? `已移入项目「${project.name}」` : "对话已移出项目。"); setSourcesOpen(false);
       void loadIndex();
@@ -1287,8 +1287,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           examples={props.floating ? null : <WorkbenchAgentExamples key={`${state.activeProjectId}/${state.activeSessionId}`}
             projectName={state.activeProjectId ? state.projects.find(project => project.id === state.activeProjectId)?.name || state.activeProjectId : undefined}
             reports={exampleReports} draft={state.composer} disabled={!props.available || uncertain || !sessionReady || busy || session.member.role === "viewer"}
-            status={state.settingsError || state.reader.projectJobsStatus === "error" ? "error"
-              : state.settingsLoading || state.settingsSaving || !state.projectSettingsById[state.activeProjectId || ""] || state.reader.projectJobsStatus !== "ready" ? "loading"
+            status={state.projectsError || state.settingsError || state.reader.projectJobsStatus === "error" ? "error"
+              : !exampleProject || state.settingsLoading || state.settingsSaving || !state.projectSettingsById[state.activeProjectId || ""] || state.reader.projectJobsStatus !== "ready" ? "loading"
               : projectSettings.use_reports ? "ready" : "excluded"}
             onProjects={() => {
               setSidebarCollapsed(false);

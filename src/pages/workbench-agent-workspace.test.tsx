@@ -281,7 +281,7 @@ describe("issue 185 existing session project management", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p2" } });
     fireEvent.click(screen.getByRole("button", { name: "确认移入" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toContain("project=p2&session=solo"));
-    expect(screen.getByText("保留已有消息与引用")).toBeTruthy(); expect(composer().value).toBe("移动前的未发送内容");
+    expect(await screen.findByText("保留已有消息与引用")).toBeTruthy(); expect(composer().value).toBe("移动前的未发送内容");
     expect(screen.getByText(/已移入项目/)).toBeTruthy();
     expect(calls("/api/agent/sessions/solo/project", "PATCH")).toHaveLength(1);
     expect(JSON.parse(String(calls("/api/agent/sessions/solo/project", "PATCH")[0][1]?.body))).toEqual({ studyId: "p2", expectedStudyId: null });
@@ -3107,13 +3107,15 @@ describe("conversation project movement", () => {
     expect(screen.getByRole("button", { name: "独立对话" }).closest(".wb-agent-standalone")).toBeTruthy();
     expect((await screen.findByRole("alert")).textContent).toContain("项目归属已变更");
   });
-  it("moves the active conversation back to ungrouped without losing the unsent text", async () => {
-    show(); await ready(); fireEvent.change(composer(), { target: { value: "还没有发送的问题" } });
+  it.each(["/research?project=p1&session=s1", "/research?session=s1"])("moves the active conversation out of a project and reloads %s without losing the draft", async path => {
+    show(path); await ready(); fireEvent.change(composer(), { target: { value: "还没有发送的问题" } });
+    const before = calls("/api/agent/sessions/s1", "GET").length;
     const dataTransfer = transfer(); const row = screen.getByRole("button", { name: "A 第一对话" }).closest("li")!;
     fireEvent.dragStart(row, { dataTransfer }); fireEvent.drop(document.querySelector(".wb-agent-standalone")!, { dataTransfer });
     await waitFor(() => expect(calls("/api/agent/sessions/s1/project", "PATCH")).toHaveLength(1));
     await waitFor(() => expect(screen.getByRole("button", { name: "A 第一对话" }).closest(".wb-agent-standalone")).toBeTruthy());
     await waitFor(() => expect(composer().disabled).toBe(false)); expect(composer().value).toBe("还没有发送的问题");
+    expect(calls("/api/agent/sessions/s1", "GET")).toHaveLength(before + 1);
     expect(JSON.parse(String(calls("/api/agent/sessions/s1/project", "PATCH")[0][1]?.body))).toEqual({ studyId: null, expectedStudyId: "p1" });
   });
   it("ignores external drag payloads and shows only one sidebar closing control", async () => {

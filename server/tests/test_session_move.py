@@ -57,11 +57,7 @@ def test_project_move_removes_materialized_retrieval_pages_without_reparenting_e
     source = add_report(env)
     sid = env.kb.create_session(OWNER, study_id=original_project)
     message = env.kb.append_message(OWNER, sid, "Historical answer", source_ids=[source])
-    with env.kb.transaction(OWNER) as db:
-        db.execute(
-            "UPDATE kb_sources SET study_id=? WHERE source_key=?",
-            (original_project, source),
-        )
+    question = env.kb.append_message(OWNER, sid, "Historical question", role="user")
     destination = None if ungroup else str(uuid4())
     if destination:
         with env.control.transaction() as db:
@@ -87,16 +83,19 @@ def test_project_move_removes_materialized_retrieval_pages_without_reparenting_e
         ).fetchone()
 
     with client(env) as api:
+        path = f"/api/agent/sessions/{sid}"
+        original = {m["messageId"]: m for m in api.get(path).json()["messages"]}
+        assert original[message]["sourceRefs"] == [source]
         response = api.patch(
-            f"/api/agent/sessions/{sid}/project",
-            json={"studyId": destination, "expectedStudyId": original_project},
+            f"{path}/project", json={"studyId": destination, "expectedStudyId": original_project}
         )
         assert response.status_code == 200
         assert response.json()["studyId"] == destination
-        messages = api.get(f"/api/agent/sessions/{sid}").json()["messages"]
-        assert [(m["messageId"], m["body"], m["sourceRefs"]) for m in messages] == [
-            (message, "Historical answer", [source])
-        ]
+        messages = {m["messageId"]: m for m in api.get(path).json()["messages"]}
+        assert messages[question]["body"] == "Historical question"
+        # The old report remains in its original project. The new scope must
+        # not promote it into usable evidence or expose an out-of-scope excerpt.
+        assert messages[message]["sourceRedacted"] is True
 
     with env.kb.connection(OWNER) as db:
         assert (
