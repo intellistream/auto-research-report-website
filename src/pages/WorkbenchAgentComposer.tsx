@@ -121,6 +121,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
         onClick={() => { if (!mention) return; const caret = textareaRef.current?.selectionStart ?? 0; if (caret < mention.start || caret > mention.end) dismissMention(); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+          if (mention && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismissMention(true); return; }
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); return; }
           if (mention) {
             if (options.length && ["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); setBrowsing(true); setSelected(browsing ? (active + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length : (event.key === "ArrowDown" ? 0 : options.length - 1)); return; }
