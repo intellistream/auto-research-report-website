@@ -423,9 +423,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       ...(changed ? { job: undefined, error: undefined, loading: true, knownSections: [] } : {}) } });
     propsRef.current.onNavigate(pathForReader({ jobId, tab, sectionId: sectionId ?? "" }));
   }, [dispatch, pathForReader]);
-  function closeReader() {
+  function hideReader() {
     setDefaultReaderOpen(false);
     dispatch({ type: "READER", patch: { open: false, fullscreen: false, mobilePane: "chat" } });
+  }
+  function closeReader() {
+    hideReader();
     propsRef.current.onNavigate(pathForReader({}, true));
     textareaRef.current?.focus();
   }
@@ -1050,7 +1053,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     setDefaultReaderOpen(false);
     const selected = current.current;
     if (selected.activeProjectId !== originJob.studyId || selected.activeSessionId) selectProject(originJob.studyId);
-    else closeReader();
+    else if (params.overview) {
+      hideReader();
+      navigateContext(originJob.studyId);
+    } else closeReader();
     focusComposer();
   }
   useEffect(() => {
@@ -1120,7 +1126,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     deleted: !!state.reader.jobId && props.deletedReports.has(state.reader.job?.reportId || state.reader.jobId), onClose: () => { if (reportContextCurrent()) closeReader(); },
     returnLabel: "收起报告", onSource: canOpenOrigin ? () => void openReportOrigin() : undefined,
     sourcePending: originState === "loading" || busy,
-    sourceNotice: originState === "missing" ? "原生成对话已删除、归档或不可访问。" : originState === "error" ? "来源对话查询失败，请重试。" : undefined,
+    sourceNotice: originState === "missing" ? "未找到可打开的生成对话。" : originState === "error" ? "来源对话查询失败，请重试。" : undefined,
     onNewQuestion: originState === "missing" && canWrite() ? newQuestionFromReport : undefined,
     onSelect: id => { if (reportContextCurrent()) openReport(id); }, onRetry: () => { if (reportContextCurrent()) setRevision(value => value + 1); },
     onCopy: () => { if (reportContextCurrent()) void navigator.clipboard?.writeText(`${window.location.origin}${window.location.pathname}#${pathForReader({})}`).catch(() => undefined); }, agent: reportAgent,

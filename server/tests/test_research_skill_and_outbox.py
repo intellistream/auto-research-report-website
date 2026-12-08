@@ -3145,7 +3145,6 @@ def test_private_journal_replay_prevents_restored_kb_resurrection(env):
     assert_report_purged(env, identity)
 
 
-
 def test_report_origin_uses_exact_confirmed_job_and_owner(env):
     with env.client() as http:
         draft = create_http_draft(env, http)
@@ -3153,13 +3152,25 @@ def test_report_origin_uses_exact_confirmed_job_and_owner(env):
         url = f"/api/agent/projects/{env.study['id']}/jobs/{confirmed['jobId']}/origin"
         response = http.get(url)
         assert response.status_code == 200, response.text
-        assert response.json() == {"source": {
-            "sessionId": env.session, "projectId": None, "callId": draft["callId"],
-        }}
+        assert response.json() == {
+            "source": {
+                "sessionId": env.session,
+                "projectId": None,
+                "callId": draft["callId"],
+            }
+        }
         assert response.headers["cache-control"] == "no-store"
     for owner in (OTHER, ADMIN):
         with env.client(owner) as http:
             assert_error(http.get(url), 404, "not_found")
+    other_study = env.new_study()
+    same_title = env.enqueue(study=other_study, query=draft["query"], days=draft["days"])
+    with env.client() as http:
+        collection = f"/api/agent/projects/{other_study['id']}/jobs"
+        assert_error(http.get(f"{collection}/{confirmed['jobId']}/origin"), 404, "not_found")
+        response = http.get(f"{collection}/{same_title['id']}/origin")
+        assert response.status_code == 200, response.text
+        assert response.json() == {"source": None}
     with env.kb.transaction(OWNER) as db:
         db.execute("UPDATE agent_sessions SET deleted_at=? WHERE session_id=?", (NOW, env.session))
     with env.client() as http:

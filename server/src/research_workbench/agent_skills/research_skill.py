@@ -695,7 +695,11 @@ class ResearchSkillBridge:
         if len(rows) != 1:
             return None
         row = rows[0]
-        return {"sessionId": row["session_id"], "projectId": row["study_id"], "callId": row["call_id"]}
+        return {
+            "sessionId": row["session_id"],
+            "projectId": row["study_id"],
+            "callId": row["call_id"],
+        }
 
     def list_session_research_cards(self, user, session_id):
         owner, _ = self._authz(user)

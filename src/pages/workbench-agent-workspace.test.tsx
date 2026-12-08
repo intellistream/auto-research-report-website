@@ -1209,7 +1209,7 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     fireEvent.click(within(tabs).getByRole("button", { name: "阅读", hidden: true })); expect(root.getAttribute("data-mobile-pane")).toBe("reader");
     fireEvent.click(within(tabs).getByRole("button", { name: "对话", hidden: true })); expect(root.getAttribute("data-mobile-pane")).toBe("chat");
     expect(composer()).toBe(input); expect(input.value).toBe("私密未发送草稿不会丢失"); expect(history.scrollTop).toBe(123); expect(body.scrollTop).toBe(456); expect(screen.getByTitle("当前报告预览")).toBe(frame);
-    fireEvent.click(screen.getByRole("button", { name: "收起报告" })); await flush(); expect(root.querySelector(".wb-report-panel-body")).toBe(body); expect(frame.isConnected).toBe(true);
+    fireEvent.click(screen.getByTitle("收起报告")); await flush(); expect(root.querySelector(".wb-report-panel-body")).toBe(body); expect(frame.isConnected).toBe(true);
     openReportPane(); await flush(); expect(screen.getByTitle("当前报告预览")).toBe(frame); expect(composer()).toBe(input);
   });
   it("traps and restores focus in the memory drawer without discarding the composer", async () => {
@@ -2783,8 +2783,6 @@ describe("F2 durable per-request recovery and safe retries", () => {
   });
 });
 
-
-
 describe("report origin navigation", () => {
   it("restores both drafts and navigates to the exact generating call", async () => {
     jobs[0] = { ...jobs[0], deleteState: "none" };
@@ -2804,7 +2802,7 @@ describe("report origin navigation", () => {
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s1"));
     await ready();
     expect(composer().value).toBe("origin draft");
-    expect(document.querySelector('[data-research-call-id="call1"]')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-research-call-id="call1"]')));
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
     expect(composer().value).toBe("current draft");
     expect(turnPosts()).toHaveLength(0);
@@ -2818,6 +2816,77 @@ describe("report origin navigation", () => {
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s1"));
     await screen.findByRole("region", { name: "研究进度" });
   });
+  it("keeps each project's references with its own draft when opening an origin", async () => {
+    jobs.push(report("j3", "p2", 3));
+    const otherReference = { ...sectionRef, id: "section:j3:other", reportId: "j3", studyId: "p2" };
+    intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin"
+      ? json({ source: { sessionId: "s1", projectId: "p1", callId: "call1" } }) : undefined;
+    let navigate!: ReturnType<typeof useNavigate>;
+    function RouteControl() { navigate = useNavigate(); return <Harness overrides={{ renderReportPanel: reportRenderer }} />; }
+    render(<MemoryRouter initialEntries={["/research?project=p1&session=s1&job=j1"]}><RouteControl /></MemoryRouter>);
+    await ready();
+    await waitFor(() => expect(reportSlot?.job?.id).toBe("j1"));
+    act(() => reportSlot!.agent.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "project A draft" }));
+    expect(document.querySelector('[data-ref-id="section:j1:version-7:stable-section"]')).toBeTruthy();
+
+    act(() => navigate("/research?project=p2&session=s3&job=j3"));
+    await ready();
+    await waitFor(() => expect(reportSlot?.job?.id).toBe("j3"));
+    act(() => reportSlot!.agent.onAskAgentAboutSection!({ reference: otherReference, promptDraft: "project B draft" }));
+    expect(document.querySelector('[data-ref-id="section:j3:other"]')).toBeTruthy();
+    act(() => navigate("/research?project=p2&session=s3&job=j1"));
+    await waitFor(() => expect(reportSlot?.job?.id).toBe("j1"));
+    await act(async () => reportSlot!.onSource!());
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s1"));
+    expect(composer().value).toBe("project A draft");
+    expect(document.querySelector('[data-ref-id="section:j1:version-7:stable-section"]')).toBeTruthy();
+    expect(document.querySelector('[data-ref-id="section:j3:other"]')).toBeNull();
+    act(() => navigate("/research?project=p2&session=s3"));
+    await ready();
+    expect(composer().value).toBe("project B draft");
+    expect(document.querySelector('[data-ref-id="section:j3:other"]')).toBeTruthy();
+    expect(document.querySelector('[data-ref-id="section:j1:version-7:stable-section"]')).toBeNull();
+  });
+
+  it("closes independently and ignores a late lookup after a different report opens", async () => {
+    const origin = deferred<Awaited<ReturnType<WorkbenchAgentApi["getReportOrigin"]>>>();
+    const lookup = vi.spyOn(WorkbenchAgentApi.prototype, "getReportOrigin").mockReturnValueOnce(origin.promise);
+    const verifySession = vi.spyOn(WorkbenchAgentApi.prototype, "getSession");
+    show("/research?project=p1&session=s2&job=j1"); await ready();
+    fireEvent.change(composer(), { target: { value: "unsent while reading" } });
+    fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));
+    expect(lookup.mock.calls[0]?.slice(0, 2)).toEqual(["p1", "j1"]);
+    fireEvent.click(screen.getByTitle("收起报告"));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s2"));
+    openReportPane();
+    fireEvent.change(await screen.findByRole("combobox", { name: "项目报告" }), { target: { value: "j2" } });
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toContain("job=j2"));
+    await act(async () => origin.resolve({ sessionId: "s1", projectId: "p1", callId: "call1" }));
+    expect(verifySession.mock.calls.some(([id]) => id === "s1")).toBe(false);
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s2&job=j2&tab=original");
+    expect(composer().value).toBe("unsent while reading");
+  });
+
+  it("stays on the report when the source is deleted between lookup and session verification", async () => {
+    intercept = path => {
+      if (path === "/api/agent/projects/p1/jobs/j1/origin") return json({ source: { sessionId: "s1", projectId: "p1", callId: "call1" } });
+      if (path === "/api/agent/sessions/s1") return json({ detail: { code: "not_found" } }, 404);
+    };
+    show("/research?project=p1&session=s2&job=j1"); await ready();
+    fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));
+    await screen.findByRole("button", { name: "在项目中新追问" });
+    expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s2&job=j1");
+  });
+
+  it("opens a new question from a project report overview link", async () => {
+    intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin" ? json({ source: null }) : undefined;
+    show("/research?project=p1&job=j1&view=reports");
+    fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));
+    fireEvent.click(await screen.findByRole("button", { name: "在项目中新追问" }));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1"));
+    expect(composer().value).toBe("");
+  });
+
   it("offers a new question when the source is gone without changing the draft", async () => {
     intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin" ? json({ source: null }) : undefined;
     show("/research?project=p1&session=s2&job=j1"); await ready();
