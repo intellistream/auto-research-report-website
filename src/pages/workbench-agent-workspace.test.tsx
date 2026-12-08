@@ -88,6 +88,7 @@ class SSEChannel {
       buffer.seq = seq;
       if (event === "message.delta" && typeof p.text === "string") { buffer.body += p.text; buffer.messageId = String(p.messageId); }
       if (event === "citation.attached") buffer.citations.push(p);
+      if (event === "tool.result") retrievalRecords[this.turnId] = p.result as Record<string, unknown>;
       if (event === "error" && typeof p.code === "string") turn.errorCode = p.code;
       if (event === "turn.completed") {
         turn.state = p.status as AgentTurn["state"]; turn.settlementState = p.settlementState as AgentTurn["settlementState"]; turn.completedAt = stamp;
@@ -109,6 +110,7 @@ let api: WorkbenchApi, serverSession: Session | undefined, sessions: AgentSessio
 let projects: Study[], jobs: Job[], cards: ResearchCard[], memories: AgentMemoryItem[], settings: Record<string, ProjectKnowledgeSettings>;
 let channels: SSEChannel[], turns: Record<string, AgentTurn>, nextTurn: number, nextSession: number;
 let serverBuffers: Record<string, { seq: number; body: string; messageId: string; citations: Record<string, unknown>[] }>;
+let retrievalRecords: Record<string, Record<string, unknown>>;
 let fetcher: ReturnType<typeof vi.fn<typeof fetch>>;
 let intercept: ((path: string, init: RequestInit) => Response | Promise<Response> | undefined) | undefined;
 let sessionState: WorkbenchSessionState | null, reportSlot: WorkbenchAgentReportSlotProps | undefined;
@@ -133,6 +135,7 @@ beforeEach(async () => {
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:agent-fixture") });
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
   vi.stubGlobal("EventSource", vi.fn(() => { throw new Error("EventSource is forbidden"); }));
+  retrievalRecords = {};
   serverSession = login(); sessions = [thread("s1", "p1", "A 第一对话"), thread("s2", "p1", "A 第二对话"), thread("s3", "p2", "B 对话"), thread("solo", null, "独立对话")];
   details = Object.fromEntries(sessions.map(item => [item.sessionId, { ...item, messages: [] }]));
   projects = [project("p1"), project("p2")]; jobs = [report(), report("j2", "p1", 2)]; cards = []; memories = [];
@@ -159,6 +162,8 @@ beforeEach(async () => {
       const result = { sessionId: match[1], memoryMode: body.memoryMode, consentVersion: body.consentVersion ?? null };
       details[match[1]] = { ...details[match[1]], ...result }; return json(result);
     }
+    match = /^\/api\/agent\/turns\/([^/]+)\/sources$/.exec(url.pathname);
+    if (match) return json({ turnId: match[1], sessionId: turns[match[1]]?.sessionId ?? "s1", status: retrievalRecords[match[1]] ? "ready" : "not_recorded", hits: retrievalRecords[match[1]]?.hits ?? [] });
     match = /^\/api\/agent\/sessions\/([^/]+)\/project$/.exec(url.pathname);
     if (match) {
       const id = match[1]; sessions = sessions.map(item => item.sessionId === id ? { ...item, studyId: body.studyId } : item);
@@ -286,6 +291,60 @@ describe("issue 185 existing session project management", () => {
     expect(calls("/api/agent/sessions/solo/project", "PATCH")).toHaveLength(1);
     expect(JSON.parse(String(calls("/api/agent/sessions/solo/project", "PATCH")[0][1]?.body))).toEqual({ studyId: "p2", expectedStudyId: null });
     openSources(); await flush(); expect(allSourceSwitches().every(control => !(control as HTMLInputElement).disabled)).toBe(true);
+  });
+  it.each([true, false])("keeps the original draft and reference across move, retry and return (active=%s)", async active => {
+    show("/research?project=p1&session=s1&job=j1"); await ready();
+    const button = (name: string) => screen.getByRole("button", { name });
+    const openMove = (destination: string) => {
+      fireEvent.click(button("对话操作：A 第一对话"));
+      fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：A 第一对话" }));
+      fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: destination } });
+    };
+    fireEvent.click(button("选择技能与引用"));
+    fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
+    fireEvent.click(button("选择技能与引用"));
+    fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
+    const referenceId = document.querySelector(".wb-agent-composer [data-ref-id]")!.getAttribute("data-ref-id");
+    fireEvent.change(composer(), { target: { value: "跨项目核对原报告" } });
+    if (!active) {
+      fireEvent.click(button("A 第二对话")); await flush();
+      fireEvent.change(composer(), { target: { value: "第二个会话的草稿" } });
+    }
+
+    const move = vi.spyOn(WorkbenchAgentApi.prototype, "moveSession").mockRejectedValueOnce(new AgentApiError("冲突", "state_conflict", 409));
+    openMove("p2"); fireEvent.click(button("确认移入"));
+    await screen.findByText(/对话正在处理回答或已归档/);
+    expect(details.s1.studyId).toBe("p1");
+    expect(composer().value).toBe(active ? "跨项目核对原报告" : "第二个会话的草稿");
+    move.mockRestore(); fireEvent.click(button("确认移入"));
+    await screen.findByText("已移入项目「Project B」");
+    expect(details.s1.studyId).toBe("p2");
+    if (!active) {
+      expect(composer().value).toBe("第二个会话的草稿");
+      fireEvent.click(button("A 第一对话")); await flush();
+    }
+    expect(composer().value).toBe("跨项目核对原报告");
+    expect(button("移除技能：检索笔记")).toBeTruthy();
+    expect(document.querySelector(".wb-agent-composer [data-ref-id]")?.getAttribute("data-ref-id")).toBe(referenceId);
+
+    // Delete the previous owner while S1 is parked, before it can be opened there again.
+    fireEvent.click(button("B 对话")); await flush();
+    if (active) {
+      openMove("p1"); fireEvent.click(button("确认移入"));
+      await screen.findByText("已移入项目「Project A」");
+    }
+    fireEvent.click(button(active ? "项目操作：Project B" : "项目操作：Project A"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除项目" }));
+    fireEvent.click(button("确认删除"));
+    await waitFor(() => expect(api.deleteStudy).toHaveBeenCalledWith(active ? "p2" : "p1"));
+    await flush();
+    fireEvent.click(button("A 第一对话")); await flush();
+    expect(composer().value).toBe("跨项目核对原报告");
+    fireEvent.click(button("发送")); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    const payload = JSON.parse(String(turnPosts()[0][1]?.body));
+    expect(payload.tool).toBe("note_lookup");
+    expect(payload.references).toHaveLength(1);
+    expect(payload.references[0]).toMatchObject({ id: referenceId, studyId: "p1", reportId: "j1" });
   });
   it("reuses the newly created project when the first migration fails", async () => {
     const move = vi.spyOn(WorkbenchAgentApi.prototype, "moveSession").mockRejectedValueOnce(new AgentApiError("当前回答尚未完成", "state_conflict", 409));
@@ -627,6 +686,83 @@ describe("workbench layout and navigation", () => {
 });
 
 describe("project tree, isolation, settings, usage and viewer permissions", () => {
+  it.each(["unsent", "quota", "network"] as const)("restores the %s composer after leaving its conversation (#176)", async scenario => {
+    show(); await ready();
+    const button = (name: string) => screen.getByRole("button", { name });
+    const snapshot = () => ({
+      text: composer().value,
+      skill: !!screen.queryByRole("button", { name: "移除技能：检索笔记" }),
+      reference: !!screen.queryByRole("button", { name: "移除引用：同名报告" }),
+    });
+    const draft = { text: "核对这份报告", skill: true, reference: true };
+    fireEvent.click(button("选择技能与引用")); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
+    fireEvent.click(button("选择技能与引用")); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
+    fireEvent.change(composer(), { target: { value: draft.text } });
+    if (scenario !== "unsent") {
+      intercept = (path, init) => {
+        if (!path.endsWith("/turns") || init.method !== "POST") return;
+        if (scenario === "network") throw new TypeError("connection lost");
+        return json({ detail: { code: "quota_exceeded" } }, 429);
+      };
+      fireEvent.click(button("发送"));
+      await screen.findByRole("heading", { name: scenario === "quota" ? "达到使用上限" : "已提交，正在确认" });
+    }
+    openSources(); fireEvent.click(button("关闭可用资料"));
+    expect(snapshot()).toEqual(draft);
+    if (scenario === "quota") {
+      fireEvent.click(button("项目操作：Project B")); fireEvent.click(screen.getByRole("menuitem", { name: /可用资料/ }));
+      fireEvent.click(button("关闭可用资料"));
+    } else {
+      fireEvent.click(button("A 第二对话"));
+    }
+    await flush();
+    expect(snapshot()).toEqual({ text: "", skill: false, reference: false });
+    fireEvent.change(composer(), { target: { value: "另一份草稿" } });
+    fireEvent.click(button("A 第一对话")); await flush();
+    expect(snapshot()).toEqual(draft);
+    expect(turnPosts()).toHaveLength(scenario === "unsent" ? 0 : 1);
+    if (scenario === "network") expect(composer().disabled).toBe(true);
+    if (scenario === "quota") {
+      intercept = undefined;
+      fireEvent.click(button("发送")); await waitFor(() => expect(turnPosts()).toHaveLength(2));
+      expect(turnPosts()[1][1]?.body).toEqual(turnPosts()[0][1]?.body);
+    }
+  });
+  it("keeps an unsent project draft separate from a newly created conversation (#176)", async () => {
+    show("/research?project=p1"); await ready();
+    fireEvent.change(composer(), { target: { value: "项目中的未发送问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" }));
+    expect(composer().value).toBe("");
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Project A" })); await flush();
+    expect(composer().value).toBe("项目中的未发送问题");
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    await flush(); expect(composer().value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Project A" })); await flush();
+    expect(composer().value).toBe("");
+  });
+  it("retains the draft's exact report reference after browsing a different report and switching projects (#176)", async () => {
+    show("/research?project=p1&session=s1&job=j1"); await ready();
+    const button = (name: string) => screen.getByRole("button", { name });
+    fireEvent.click(button("选择技能与引用")); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
+    fireEvent.click(button("选择技能与引用")); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
+    const referenceId = document.querySelector(".wb-agent-composer [data-ref-id]")!.getAttribute("data-ref-id");
+    expect(referenceId).toMatch(/^report:j1/);
+    fireEvent.change(composer(), { target: { value: "核对第一份报告" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "项目报告" }), { target: { value: "j2" } });
+    await waitFor(() => expect(api.report).toHaveBeenCalledWith("p1", "j2", "html", expect.any(AbortSignal)));
+    fireEvent.click(button("收起报告"));
+    fireEvent.click(button("B 对话")); await flush(); expect(composer().value).toBe("");
+    fireEvent.click(button("A 第一对话")); await ready();
+    expect(composer().value).toBe("核对第一份报告");
+    expect(button("移除技能：检索笔记")).toBeTruthy();
+    expect(document.querySelector(".wb-agent-composer [data-ref-id]")?.getAttribute("data-ref-id")).toBe(referenceId);
+    fireEvent.change(composer(), { target: { value: "继续编辑第一份报告的问题" } });
+    fireEvent.click(button("发送")); await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    const input = JSON.parse(String(turnPosts()[0][1]?.body));
+    expect(input.message).toBe("继续编辑第一份报告的问题"); expect(input.tool).toBe("note_lookup");
+    expect(input.references).toHaveLength(1); expect(input.references[0]).toMatchObject({ id: referenceId, reportId: "j1", studyId: "p1" });
+  });
   it("renders project threads and standalone sessions, and collapses/searches groups", async () => {
     show(); await ready();
     expect(screen.getByRole("button", { name: "A 第一对话" })).toBeTruthy(); expect(screen.getByRole("button", { name: "A 第二对话" })).toBeTruthy();
@@ -1295,6 +1431,37 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
 });
 
 describe("real fetch SSE streaming, cancellation, reconnection and terminal safety", () => {
+  it("renders the persisted Skill badge together with recovered evidence", async () => {
+    details.s1.messages = [
+      { messageId: "skill-user", turnId: "skill-turn", sessionId: "s1", role: "user", body: "Prefill", requestedSkill: "kb_decision_search", sourceRefs: [], createdAt: stamp },
+      { messageId: "skill-answer", turnId: "skill-turn", sessionId: "s1", role: "assistant", body: "Saved answer", sourceRefs: [], createdAt: stamp },
+    ];
+    retrievalRecords["skill-turn"] = { hits: [{ resourceId: "original-node", sourceId: "daily", sourceArchived: false, score: 0.8, modelId: null, sourcePath: "日报", title: "公开资料", text: "PERSISTED_SKILL_EVIDENCE", level: 3 }] };
+    show(); await ready();
+    expect(screen.getByLabelText("技能：检索知识库")).toBeTruthy();
+    fireEvent.click(screen.getByText("查看本次依据"));
+    await screen.findByText("PERSISTED_SKILL_EVIDENCE");
+    expect(screen.getByLabelText("技能：检索知识库")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps per-answer evidence after completion, another turn, session switching and remount", async () => {
+    const view = show(); const channel = await send("第一问");
+    await emit(channel, "tool.called", { callId: "evidence-call", tool: "kb_decision_search", status: "started" });
+    await emit(channel, "tool.result", { callId: "evidence-call", status: "completed", sourceArchived: false,
+      result: { hits: [{ resourceId: "original-node", sourceId: "original-source", sourceArchived: false, score: 0.8, modelId: null, sourcePath: "原始日报路径", title: "本轮原始标题", text: "FIRST_TURN_SAVED_EVIDENCE", level: 3 }] } });
+    await emit(channel, "message.delta", { messageId: "answer-one", text: "第一轮回答" });
+    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" }); await flush();
+    const evidenceForFirst = () => within(screen.getByText("第一轮回答").closest(".wb-agent-message")!.parentElement!);
+    fireEvent.click(evidenceForFirst().getByText("查看本次依据")); await screen.findByText("FIRST_TURN_SAVED_EVIDENCE");
+    const second = await send("第二问"); await emit(second, "message.delta", { messageId: "answer-two", text: "第二轮回答" });
+    await emit(second, "turn.completed", { status: "completed", settlementState: "settled" }); await flush();
+    expect(evidenceForFirst().getByText("FIRST_TURN_SAVED_EVIDENCE")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush(); expect(screen.queryByText("FIRST_TURN_SAVED_EVIDENCE")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await screen.findByText("第一轮回答");
+    fireEvent.click(evidenceForFirst().getByText("查看本次依据")); await screen.findByText("FIRST_TURN_SAVED_EVIDENCE");
+    view.unmount(); show(); await ready(); fireEvent.click(evidenceForFirst().getByText("查看本次依据")); await screen.findByText("FIRST_TURN_SAVED_EVIDENCE");
+    expect(turnPosts()).toHaveLength(2); expect(calls("/api/agent/turns/t1/sources", "GET").length).toBeGreaterThanOrEqual(3);
+  });
   it("streams every structured event incrementally and commits one terminal assistant message", async () => {
     memories = [memory("m1", "conclusion")]; show(); const channel = await send();
     const init = calls("/api/agent/turns/t1/events")[0][1]!;
@@ -1625,6 +1792,332 @@ describe("auth loss, revocation and complete in-memory cleanup", () => {
   });
 });
 
+describe("issue 222 terminal progress cleanup", () => {
+  const hit = { resourceId: "saved-source", sourceId: "source1", text: "已完成的检索摘录", title: "已完成的来源", sourcePath: "reports/j1",
+    sourceArchived: false, score: 0.8, modelId: null, level: 2 };
+  let serverSeq = 0;
+  const event = (type: AgentSSEEventType, payload: unknown, seq = ++serverSeq): AgentSSEEvent => {
+    serverSeq = Math.max(serverSeq, seq);
+    return { id: `t1:${seq}`, v: 1, turnId: "t1", seq, at: stamp, event: type, payload } as AgentSSEEvent;
+  };
+  function apply(state: AgentWorkspaceState, type: AgentSSEEventType, payload: unknown, seq?: number) {
+    return agentWorkspaceReducer(state, { type: "SSE_EVENT", event: event(type, payload, seq) });
+  }
+  function runningState() {
+    // A server journal advances independently of whether the reducer accepts an event.
+    serverSeq = 0;
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: details.s1 });
+    return agentWorkspaceReducer(state, { type: "TURN_START", turn: recoveryTurn() });
+  }
+  function progressState() {
+    let state = runningState();
+    state = apply(state, "tool.called", { callId: "done", tool: "kb_decision_search", status: "started" });
+    state = apply(state, "tool.result", { callId: "done", status: "completed", sourceArchived: false, result: { hits: [hit] } });
+    state = apply(state, "tool.called", { callId: "unfinished", tool: "public_daily_search", status: "started" });
+    return apply(state, "thinking.delta", { phase: "retrieving", status: "in_progress" });
+  }
+  function noLiveProgress(state: AgentWorkspaceState) {
+    expect(state.activeTurn?.thinkingPhase).toBeUndefined(); expect(state.activeTurn?.thinkingStatus).toBeUndefined();
+    expect(state.activeTurn?.toolCalls.some(call => call.status === "started")).toBe(false);
+  }
+  const statusCard = () => document.querySelector('[data-turn-id="t1"]') as HTMLElement;
+  const noThinking = () => expect(document.querySelector(".wb-agent-thinking-card")).toBeNull();
+  function observeLiveTurns() {
+    const snapshots: AgentWorkspaceState["activeTurn"][] = [], reduce = agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => {
+      const next = reduce(state, action); snapshots.push(next.activeTurn); return next;
+    });
+    return snapshots;
+  }
+
+  it.each(["completed", "cancelled", "failed"] as const)("ends %s progress through SSE, a receipt and session hydration", terminal => {
+    for (const source of ["sse", "receipt", "hydrate"] as const) {
+      let state = progressState();
+      const receipt = recoveryTurn({ state: terminal, settlementState: "pending" });
+      state = source === "sse" ? apply(state, "turn.completed", { status: terminal, settlementState: "pending" })
+        : agentWorkspaceReducer(state, source === "receipt" ? { type: "TURN_STATUS", turn: receipt }
+          : { type: "SESSION_DETAIL", detail: { ...details.s1, turns: [receipt] } });
+      noLiveProgress(state); expect(state.activeTurn?.terminalStatus).toBe(terminal); expect(state.activeTurn?.settlementState).toBe("pending");
+      if (source !== "hydrate") expect(state.activeTurn?.toolCalls[0].hits).toEqual([hit]);
+      expect(apply(state, "thinking.delta", { phase: "retrieving", status: "started" })).toBe(state);
+      expect(apply(state, "tool.called", { callId: "late", tool: "kb_decision_search", status: "started" })).toBe(state);
+      expect(agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState: "connected" })).toBe(state);
+    }
+  });
+  it.each(["sse", "http"] as const)("closes progress on %s errors without inventing a server terminal state", source => {
+    let state = progressState();
+    state = source === "sse" ? apply(state, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" })
+      : agentWorkspaceReducer(state, { type: "TURN_FAILURE", turnId: "t1", failure: agentFailure(new AgentApiError("offline", "stream_disconnected", 0)) });
+    noLiveProgress(state); expect(state.activeTurn?.terminalStatus).toBeUndefined();
+    expect(state.sessionDetail?.turns?.[0].state).toBe("running"); expect(state.activeTurn?.toolCalls[0].hits).toEqual([hit]);
+    state = apply(state, "thinking.delta", { phase: "searching", status: "started" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: serverSeq, lastEventId: `t1:${serverSeq}`, replayIncomplete: false }); noLiveProgress(state);
+    state = apply(state, "tool.called", { callId: "late", tool: "kb_decision_search", status: "started" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: serverSeq, lastEventId: `t1:${serverSeq}`, replayIncomplete: false }); noLiveProgress(state);
+    expect(agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState: "connected" })).toBe(state);
+    state = apply(state, "turn.completed", { status: "failed", settlementState: "pending" });
+    expect(state.activeTurn?.terminalStatus).toBe("failed"); noLiveProgress(state);
+  });
+  it("consumes suppressed progress without losing contiguous answer text or citations", () => {
+    let state = apply(runningState(), "message.delta", { messageId: "answer", text: "valid prefix" });
+    state = apply(state, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
+    state = apply(state, "thinking.delta", { phase: "retrieving", status: "started" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: 3, lastEventId: "t1:3", replayIncomplete: false }); noLiveProgress(state);
+    state = apply(state, "message.delta", { messageId: "answer", text: " valid suffix" });
+    const citation = { citationId: "kept", resourceId: "saved-source", title: "保留的引用", url: "https://example.org/source" };
+    state = apply(state, "citation.attached", citation);
+    state = apply(state, "turn.completed", { status: "failed", settlementState: "pending" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: 6, lastEventId: "t1:6", replayIncomplete: false,
+      streamingBody: "valid prefix valid suffix", citations: [citation], terminalStatus: "failed" });
+    expect(state.sessionDetail?.messages.at(-1)).toMatchObject({ body: "valid prefix valid suffix", citations: [citation] }); noLiveProgress(state);
+  });
+  it("still marks a real gap at suppressed progress and rejects its answer suffix", () => {
+    let state = apply(runningState(), "message.delta", { messageId: "answer", text: "prefix" });
+    state = apply(state, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
+    state = apply(state, "thinking.delta", { phase: "retrieving", status: "started" }, 4); // Server seq 3 really is missing.
+    expect(state.activeTurn).toMatchObject({ lastSeq: 4, lastEventId: "t1:4", replayIncomplete: true, streamingBody: "", citations: [] });
+    state = apply(state, "message.delta", { messageId: "answer", text: "incomplete suffix" });
+    state = apply(state, "citation.attached", { citationId: "gap", title: "不完整的引用", url: "https://example.org/gap" });
+    state = apply(state, "turn.completed", { status: "failed", settlementState: "pending" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: 7, replayIncomplete: true, streamingBody: "", citations: [] }); noLiveProgress(state);
+  });
+  it.each(["failed", "cancelled", "completed"] as const)("cannot auto-reconnect a transport that has stopped as %s after an SSE error", streamState => {
+    let state = apply(progressState(), "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
+    expect(state.activeTurn?.streamRecoveryPending).toBe(true);
+    state = agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState });
+    expect(state.activeTurn).toMatchObject({ streamState, streamRecoveryPending: false }); noLiveProgress(state);
+    for (const next of ["reconnecting", "connected"] as const) {
+      expect(agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState: next })).toBe(state);
+    }
+  });
+  it.each(["transport", "resume_unavailable"] as const)("does not auto-reconnect an unrecoverable %s failure", kind => {
+    let state = progressState();
+    state = kind === "transport"
+      ? agentWorkspaceReducer(state, { type: "TURN_FAILURE", turnId: "t1", failure: agentFailure(new AgentApiError("offline", "stream_disconnected", 0)) })
+      : apply(state, "error", { code: "stream_resume_unavailable", message: "无法恢复", retryable: false, traceId: "trace" });
+    for (const streamState of ["reconnecting", "connected"] as const) {
+      expect(agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState })).toBe(state);
+    }
+    noLiveProgress(state);
+  });
+  it("keeps a separate research confirmation prompt when the conversational turn ends", () => {
+    let state = apply(progressState(), "tool.called", { callId: "confirm", tool: "research_query", status: "pending_confirmation" });
+    state = apply(state, "turn.completed", { status: "completed", settlementState: "settled" });
+    noLiveProgress(state); expect(state.activeTurn?.toolCalls.find(call => call.callId === "confirm")?.status).toBe("pending_confirmation");
+    expect(state.activeTurn?.toolCalls[0].hits).toEqual([hit]);
+  });
+  it.each(["cancelled", "failed"] as const)("does not apply a %s turn's old progress, errors and receipts to the next turn", terminal => {
+    let state = apply(progressState(), "turn.completed", { status: terminal, settlementState: "settled" });
+    state = agentWorkspaceReducer(state, { type: "TURN_START", turn: recoveryTurn({ turnId: "t2" }) });
+    noLiveProgress(state); expect(state.activeTurn?.toolCalls).toEqual([]);
+    const nextEvent: AgentSSEEvent = { id: "t2:1", v: 1, turnId: "t2", seq: 1, at: stamp, event: "thinking.delta", payload: { phase: "planning", status: "started" } };
+    state = agentWorkspaceReducer(state, { type: "SSE_EVENT", event: nextEvent });
+    expect(apply(state, "thinking.delta", { phase: "retrieving", status: "started" })).toBe(state);
+    expect(agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState: "connected" })).toBe(state);
+    expect(agentWorkspaceReducer(state, { type: "TURN_FAILURE", turnId: "t1", failure: agentFailure(new Error("late")) })).toBe(state);
+    state = agentWorkspaceReducer(state, { type: "TURN_STATUS", turn: recoveryTurn({ state: "cancelled" }) });
+    expect(state.activeTurn).toMatchObject({ turnId: "t2", thinkingPhase: "planning", thinkingStatus: "started" });
+  });
+
+  it.each(["retrieving", "synthesizing", "finalizing"] as const)("stops %s immediately and keeps completed evidence until authoritative hydration", async phase => {
+    show(); const channel = await send();
+    await emit(channel, "tool.called", { callId: "done", tool: "kb_decision_search", status: "started" });
+    await emit(channel, "tool.result", { callId: "done", status: "completed", sourceArchived: false, result: { hits: [hit] } });
+    await emit(channel, "thinking.delta", { phase, status: "in_progress" });
+    if (phase !== "retrieving") await emit(channel, "message.delta", { messageId: "answer", text: "正在生成的回答" });
+    const detail = deferred<Response>(); intercept = path => path === "/api/agent/sessions/s1" ? detail.promise : undefined;
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "停止" }));
+    await within(statusCard()).findByRole("heading", { name: "已取消" }); noThinking();
+    expect(screen.getByLabelText("检索来源").textContent).toContain(hit.text);
+    expect(calls("/api/agent/turns/t1/events")[0][1]?.signal?.aborted).toBe(true); expect(channel.cancel).toHaveBeenCalled();
+    await act(async () => detail.resolve(json(details.s1))); await flush(); noThinking();
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["failed", "cancelled", "completed"] as const)("ends progress on an automatic SSE %s before the history read finishes", async state => {
+    show(); const channel = await send(); await emit(channel, "thinking.delta", { phase: "retrieving", status: "started" });
+    const detail = deferred<Response>(); intercept = path => path === "/api/agent/sessions/s1" ? detail.promise : undefined;
+    await emit(channel, "turn.completed", { status: state, settlementState: "pending" }); noThinking();
+    if (state !== "completed") { expect(within(statusCard()).getByText("结算确认中")).toBeTruthy(); expect(statusCard().dataset.state).toBe(state); }
+    await act(async () => detail.resolve(json(details.s1))); await flush(); noThinking();
+  });
+  it.each(["failed", "cancelled"] as const)("renders the same %s request after refresh, conversation/project switches and full hydration", async state => {
+    let view = show(); const channel = await send(); await emit(channel, "thinking.delta", { phase: "retrieving", status: "in_progress" });
+    Object.assign(turns.t1, { state, errorCode: state === "failed" ? "tool_failed" : "cancelled", settlementState: "pending" });
+    const detail = deferred<Response>(); intercept = path => path === "/api/agent/sessions/s1" ? detail.promise : undefined;
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    await within(statusCard()).findByRole("heading", { name: state === "failed" ? "失败" : "已取消" }); noThinking();
+    expect(channel.cancel).toHaveBeenCalled(); // The receipt stops the stream even while the detail read is pending.
+    await act(async () => detail.resolve(json(details.s1))); await flush(); intercept = undefined;
+    expect(channel.cancel).toHaveBeenCalled();
+    const snapshot = statusCard().textContent;
+    for (const target of ["A 第二对话", "B 对话"]) {
+      fireEvent.click(screen.getByRole("button", { name: target })); await flush();
+      fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await flush();
+      noThinking(); expect(statusCard().textContent).toBe(snapshot);
+    }
+    view.unmount(); view = show(); await ready(); noThinking(); expect(statusCard().textContent).toBe(snapshot);
+    expect(within(statusCard()).getByText("结算确认中")).toBeTruthy(); expect(turnPosts()).toHaveLength(1); view.unmount();
+  });
+  it("ends progress on an SSE error and ignores late tool/thinking chunks while accepting its final receipt", async () => {
+    show(); const channel = await send(); await emit(channel, "thinking.delta", { phase: "retrieving", status: "started" });
+    await emit(channel, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" }); noThinking();
+    await emit(channel, "thinking.delta", { phase: "searching", status: "started" });
+    await emit(channel, "tool.called", { callId: "late", tool: "kb_decision_search", status: "started" }); noThinking();
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "pending" });
+    expect(statusCard().dataset.state).toBe("failed"); expect(screen.getByText("结算确认中")).toBeTruthy(); noThinking();
+  });
+  it("keeps the full answer and citation through an error and suppressed progress in the real SDK", async () => {
+    const snapshots = observeLiveTurns(); show(); const channel = await send();
+    await emit(channel, "message.delta", { messageId: "answer", text: "valid prefix" });
+    await emit(channel, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
+    await emit(channel, "thinking.delta", { phase: "retrieving", status: "started" }); noThinking();
+    expect(snapshots.at(-1)).toMatchObject({ lastSeq: 3, lastEventId: "t1:3", replayIncomplete: false });
+    await emit(channel, "message.delta", { messageId: "answer", text: " valid suffix" });
+    const citation = { citationId: "kept", title: "保留的引用", url: "https://example.org/source" };
+    await emit(channel, "citation.attached", citation);
+    expect(screen.getByText("valid prefix valid suffix")).toBeTruthy(); expect(screen.getByRole("link", { name: "保留的引用" })).toBeTruthy();
+    const detail = deferred<Response>(); intercept = path => path === "/api/agent/sessions/s1" ? detail.promise : undefined;
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "pending" });
+    expect(snapshots.at(-1)).toMatchObject({ lastSeq: 6, lastEventId: "t1:6", replayIncomplete: false,
+      streamingBody: "valid prefix valid suffix", citations: [citation], terminalStatus: "failed" });
+    expect(screen.getByText("valid prefix valid suffix")).toBeTruthy(); expect(screen.getByRole("link", { name: "保留的引用" })).toBeTruthy();
+    expect(screen.queryByText("执行状态已恢复，部分过程无法回放")).toBeNull(); noThinking();
+    await act(async () => detail.resolve(json(details.s1))); await flush();
+  });
+  it.each([false, true])("loads a research confirmation arriving after an SSE error (answer already saved: %s)", async savedAnswer => {
+    show(); const channel = await send();
+    if (savedAnswer) {
+      details.s1.messages.push({ messageId: "answer", sessionId: "s1", turnId: "t1", role: "assistant", body: "已形成的回答", sourceRefs: [], createdAt: stamp });
+      await emit(channel, "message.delta", { messageId: "answer", text: "已形成的回答" });
+      fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+      fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await flush();
+    }
+    const active = channels.at(-1)!, card = researchCard({ callId: "confirm" }), read = deferred<Response>();
+    intercept = path => path === "/api/agent/tool-calls/confirm" ? read.promise : undefined;
+    // A new handle replays the same server journal when returning to this conversation.
+    if (savedAnswer) await emit(active, "message.delta", { messageId: "answer", text: "已形成的回答" });
+    await emit(active, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
+    await emit(active, "tool.called", { callId: "confirm", tool: "research_query", status: "pending_confirmation" });
+    await waitFor(() => expect(calls("/api/agent/tool-calls/confirm")).toHaveLength(1));
+    await emit(active, "tool.called", { callId: "confirm", tool: "research_query", status: "pending_confirmation" }, active.seq);
+    expect(calls("/api/agent/tool-calls/confirm")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "查看研究请求" })).toBeTruthy();
+    if (savedAnswer) expect(screen.getByText("已形成的回答")).toBeTruthy();
+    await act(async () => read.resolve(json(card))); await flush();
+    const confirmation = await screen.findByRole("region", { name: "深度研究确认" });
+    expect(within(confirmation).getByDisplayValue(card.query)).toBeTruthy();
+    expect(confirmations()).toHaveLength(0); expect(calls(/\/research-drafts$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(1); noThinking();
+  });
+  it("recovers activity and answer text after an SSE error, EOF and automatic SDK reconnect", async () => {
+    const retry = deferred<void>(), sleep = vi.fn((_milliseconds: number, _signal?: AbortSignal) => retry.promise), snapshots = observeLiveTurns();
+    show(undefined, { streamClient: new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher, sleep }) });
+    const first = await send(); await emit(first, "thinking.delta", { phase: "retrieving", status: "started" });
+    await emit(first, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" }); noThinking();
+    expect(snapshots.at(-1)).toMatchObject({ streamState: "failed", lastSeq: 2 });
+    await act(async () => first.close()); await waitFor(() => expect(sleep).toHaveBeenCalledTimes(1));
+    expect(snapshots.at(-1)?.streamState).toBe("reconnecting");
+    expect(screen.getByText("连接中断，正在按已接收事件恢复当前执行。请勿重复发送。")).toBeTruthy();
+    await act(async () => retry.resolve()); await waitFor(() => expect(channels).toHaveLength(2));
+    expect(snapshots.at(-1)?.streamState).toBe("connected");
+    expect(new Headers(calls("/api/agent/turns/t1/events")[1][1]?.headers).get("Last-Event-ID")).toBe("t1:2");
+    await emit(channels[1], "thinking.delta", { phase: "searching", status: "started" }, 3);
+    expect(screen.getByText("搜索相关资料…")).toBeTruthy();
+    await emit(channels[1], "message.delta", { messageId: "answer", text: "自动恢复后的完整回答" }, 4);
+    expect(screen.getByText("自动恢复后的完整回答")).toBeTruthy();
+    expect(snapshots.at(-1)).toMatchObject({ streamState: "connected", lastSeq: 4, lastEventId: "t1:4", replayIncomplete: false, failure: undefined });
+    await emit(channels[1], "turn.completed", { status: "completed", settlementState: "settled" }, 5);
+    expect(screen.getByText("自动恢复后的完整回答")).toBeTruthy(); noThinking(); expect(turnPosts()).toHaveLength(1);
+  });
+  it("fences an old generation after reconnecting the same turn, including late research confirmations", async () => {
+    const options: AgentStreamOptions[] = [], snapshots = observeLiveTurns();
+    const streamTurn = vi.fn((turnId: string, next: Omit<AgentStreamOptions, "turnId"> = {}) => {
+      options.push({ ...next, turnId });
+      return { abort: vi.fn(), cancelTurn: vi.fn(), getLastEventId: () => null, done: new Promise(() => {}) };
+    });
+    const notify = (index: number, type: AgentSSEEventType, payload: unknown, seq: number) => act(() => {
+      options[index].onEvent!({ id: `t1:${seq}`, v: 1, turnId: "t1", seq, at: stamp, event: type, payload } as AgentSSEEvent);
+    });
+    show(undefined, { streamClient: { streamTurn, clear: vi.fn() } as unknown as WorkbenchAgentStreamClient });
+    await ready(); fireEvent.change(composer(), { target: { value: "同一请求的恢复" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(options).toHaveLength(1));
+    notify(0, "thinking.delta", { phase: "retrieving", status: "started" }, 1);
+    act(() => options[0].onError!(new AgentApiError("offline", "stream_disconnected", 0))); noThinking();
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(options).toHaveLength(2)); await flush();
+    expect(options.map(option => option.turnId)).toEqual(["t1", "t1"]); expect(options[1].lastEventId).toBe("t1:1");
+    act(() => options[1].onStateChange!("connected"));
+    notify(1, "thinking.delta", { phase: "planning", status: "started" }, 2);
+    const currentSnapshot = snapshots.at(-1);
+    act(() => { options[0].onStateChange!("reconnecting"); options[0].onStateChange!("connected"); });
+    notify(0, "thinking.delta", { phase: "retrieving", status: "started" }, 3);
+    notify(0, "tool.called", { callId: "stale-confirm", tool: "research_query", status: "pending_confirmation" }, 4);
+    expect(snapshots.at(-1)).toBe(currentSnapshot); expect(calls("/api/agent/tool-calls/stale-confirm")).toHaveLength(0);
+    expect(screen.getByText("规划研究步骤…")).toBeTruthy(); expect(screen.queryByText("检索知识来源…")).toBeNull();
+    notify(1, "message.delta", { messageId: "answer", text: "同一请求已恢复" }, 3);
+    expect(screen.getByText("同一请求已恢复")).toBeTruthy(); expect(snapshots.at(-1)).toMatchObject({ lastSeq: 3, replayIncomplete: false });
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("clears progress after an HTTP stream error and can explicitly reconnect the same server request", async () => {
+    const retry = deferred<void>(), client = new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher, sleep: () => retry.promise });
+    show(undefined, { streamClient: client }); const first = await send();
+    await emit(first, "thinking.delta", { phase: "retrieving", status: "started" });
+    intercept = path => path.endsWith("/events") ? json({ detail: { code: "stream_conflict" } }, 409) : undefined;
+    await act(async () => first.close()); await act(async () => retry.resolve());
+    await screen.findByRole("heading", { name: "已提交，正在确认" }); noThinking(); expect(composer().disabled).toBe(true);
+    intercept = undefined; fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(channels).toHaveLength(2));
+    await emit(channels[1], "thinking.delta", { phase: "searching", status: "started" }, 2);
+    expect(screen.getByText("搜索相关资料…")).toBeTruthy(); expect(turnPosts()).toHaveLength(1);
+  });
+  it("cancels a reconnect timer and never brings the old progress into the next request", async () => {
+    const retry = deferred<void>(), sleep = vi.fn((_milliseconds: number, _signal?: AbortSignal) => retry.promise);
+    show(undefined, { streamClient: new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher, sleep }) });
+    const first = await send(); await emit(first, "thinking.delta", { phase: "retrieving", status: "started" });
+    await act(async () => first.close()); await waitFor(() => expect(sleep).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "停止" }));
+    await within(statusCard()).findByRole("heading", { name: "已取消" }); await flush(); noThinking();
+    expect(sleep.mock.calls[0][1]?.aborted).toBe(true);
+    await act(async () => retry.resolve()); await flush(); expect(calls("/api/agent/turns/t1/events")).toHaveLength(1);
+    await send("紧接着的下一轮"); await waitFor(() => expect(channels).toHaveLength(2)); noThinking();
+    await emit(channels[1], "thinking.delta", { phase: "planning", status: "started" });
+    expect(screen.getByText("规划研究步骤…")).toBeTruthy(); expect(screen.queryByText("检索知识来源…")).toBeNull();
+    expect(calls("/api/agent/turns/t1/events")).toHaveLength(1);
+  });
+  it.each(["cancelled", "failed", "completed"] as const)("fences late callbacks from a %s connection before and after sending the next request", async terminal => {
+    const options: AgentStreamOptions[] = [], snapshots = observeLiveTurns();
+    const stream = vi.fn((turnId: string, next: Omit<AgentStreamOptions, "turnId"> = {}) => {
+      options.push({ ...next, turnId });
+      return { abort: vi.fn(), cancelTurn: vi.fn(), getLastEventId: () => null, done: new Promise(() => {}) };
+    });
+    const notify = (index: number, type: AgentSSEEventType, payload: unknown, seq: number) => act(() => {
+      const turnId = options[index].turnId;
+      options[index].onEvent!({ id: `${turnId}:${seq}`, v: 1, turnId, seq, at: stamp, event: type, payload } as AgentSSEEvent);
+    });
+    show(undefined, { streamClient: { streamTurn: stream, clear: vi.fn() } as unknown as WorkbenchAgentStreamClient });
+    await ready(); fireEvent.change(composer(), { target: { value: "第一轮" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(options).toHaveLength(1));
+    notify(0, "thinking.delta", { phase: "retrieving", status: "started" }, 1);
+    Object.assign(turns.t1, { state: terminal, settlementState: "settled" });
+    notify(0, "turn.completed", { status: terminal, settlementState: "settled" }, 2); await flush(); noThinking();
+    const lateCallbacks = () => {
+      notify(0, "thinking.delta", { phase: "retrieving", status: "in_progress" }, 3);
+      notify(0, "tool.called", { callId: "late", tool: "kb_decision_search", status: "started" }, 4);
+      notify(0, "tool.called", { callId: "stale-confirm", tool: "research_query", status: "pending_confirmation" }, 5);
+      act(() => { options[0].onStateChange!("reconnecting"); options[0].onStateChange!("connected"); options[0].onError!(new AgentApiError("late", "stream_disconnected", 0)); });
+    };
+    const terminalSnapshot = snapshots.at(-1);
+    lateCallbacks(); noThinking(); expect(snapshots.at(-1)).toBe(terminalSnapshot);
+    fireEvent.change(composer(), { target: { value: "第二轮" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(options).toHaveLength(2)); noThinking();
+    notify(1, "thinking.delta", { phase: "planning", status: "started" }, 1);
+    const nextSnapshot = snapshots.at(-1); lateCallbacks(); expect(snapshots.at(-1)).toBe(nextSnapshot);
+    expect(screen.getByText("规划研究步骤…")).toBeTruthy(); expect(screen.queryByText("检索知识来源…")).toBeNull();
+    expect(turnPosts()).toHaveLength(2); expect(options).toHaveLength(2);
+    expect(calls("/api/agent/tool-calls/stale-confirm")).toHaveLength(0);
+  });
+});
+
 describe("state-machine isolation, idempotence and XSS safety", () => {
   function runningState() {
     let state = createInitialAgentWorkspaceState(); state = agentWorkspaceReducer(state, { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
@@ -1632,6 +2125,23 @@ describe("state-machine isolation, idempotence and XSS safety", () => {
     return agentWorkspaceReducer(state, { type: "TURN_START", turn: { turnId: "t1", sessionId: "s1", state: "running" } });
   }
   const event = (type: AgentSSEEventType, payload: unknown, seq = 1): AgentSSEEvent => ({ id: `t1:${seq}`, v: 1, turnId: "t1", seq, at: stamp, event: type, payload }) as AgentSSEEvent;
+  it("preserves source metadata when the old project is deleted and purges drafts with their new owner", () => {
+    const composer = { text: "原报告的章节", references: [sectionRef], selectedSkill: "note_lookup" as const };
+    const parked = {
+      ...createInitialAgentWorkspaceState(),
+      parkedDrafts: [
+        { projectId: "p1", page: "session:s1", composer },
+        { projectId: "p1", page: "project", composer },
+        { projectId: "p1", page: "legacy:c1", composer },
+      ],
+    };
+    const moved = agentWorkspaceReducer(parked, { type: "MOVE_SESSION_DRAFT", sessionId: "s1", projectId: "p2" });
+    const remaining = agentWorkspaceReducer(moved, { type: "FORGET_DRAFTS", projectId: "p1" });
+    expect(remaining.parkedDrafts).toEqual([{ projectId: "p2", page: "session:s1", composer }]);
+    expect(agentWorkspaceReducer(remaining, { type: "SELECT_SESSION", sessionId: "s1", projectId: "p2" }).composer).toEqual(composer);
+    expect(agentWorkspaceReducer(remaining, { type: "FORGET_DRAFTS", projectId: "p2" }).parkedDrafts).toEqual([]);
+    expect(agentWorkspaceReducer(remaining, { type: "FORGET_DRAFTS", sessionId: "s1" }).parkedDrafts).toEqual([]);
+  });
   it("RESET_ALL removes every private field from workbench-agent-state", () => {
     let state = runningState(); state = agentWorkspaceReducer(state, { type: "SSE_EVENT", event: event("message.delta", { messageId: "a1", text: "RESET_PRIVATE_ANSWER" }) });
     state = agentWorkspaceReducer(state, { type: "COMPOSER", patch: { text: "RESET_PRIVATE_DRAFT", references: [sectionRef], selectedSkill: "research_query" } });
@@ -1641,7 +2151,7 @@ describe("state-machine isolation, idempotence and XSS safety", () => {
     state = agentWorkspaceReducer(state, { type: "SSE_EVENT", event: event("memory.proposed", { proposalId: "m1", body: "RESET_PRIVATE_MEMORY" }, 2) });
     const reset = agentWorkspaceReducer(state, { type: "RESET_ALL" }); expect(reset).toEqual(createInitialAgentWorkspaceState()); expect(JSON.stringify(reset)).not.toContain("RESET_PRIVATE");
   });
-  it.each(["SELECT_PROJECT", "SELECT_SESSION", "START_NEW_SESSION"] as const)("%s clears project references, messages, research cards, draft and reader context", type => {
+  it.each(["SELECT_PROJECT", "SELECT_SESSION"] as const)("%s clears project references, messages, research cards, draft and reader context", type => {
     const state: AgentWorkspaceState = { ...runningState(), composer: { text: "private A", references: [sectionRef], selectedSkill: "research_query" }, researchCards: [researchCard()],
       localDraftResearchCard: { projectId: "p1", query: "private A research", days: 30 }, reader: { ...createInitialAgentWorkspaceState().reader, knownSections: [sectionRef], projectJobs: jobs, job: report(), open: true } };
     const next = agentWorkspaceReducer(state, type === "SELECT_SESSION" ? { type, projectId: "p2", sessionId: "s3" } : { type, projectId: "p2" });
@@ -2658,9 +3168,26 @@ describe("Issue 190 immutable selected skill badges", () => {
   });
   it.each(Object.entries(AGENT_SKILL_LABELS))("restores the original %s Chinese label when re-editing a non-retryable cancelled request", async (skill, label) => {
     seedSkill("cancelled", skill as AgentTurn["requestedSkill"]); show(); await ready(); chooseSkill("检索笔记");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
     fireEvent.click(screen.getByRole("button", { name: "重新编辑" }));
     expect(composer().value).toBe("持久技能问题"); expect(screen.getByRole("button", { name: `移除技能：${label}` })).toBeTruthy();
     expect(within(userRow("skill-history")).getByLabelText(`技能：${label}`)).toBeTruthy(); expect(turnPosts()).toHaveLength(0);
+  });
+  it("warns before re-editing a failed request would replace another draft (#176)", async () => {
+    const turn = seedSkill("failed", "decompose_report");
+    turn.references = [sectionRef];
+    show(); await ready(); chooseSkill("检索笔记");
+    fireEvent.change(composer(), { target: { value: "刚写好的另一个问题" } });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const edit = screen.getByRole("button", { name: "重新编辑" });
+    fireEvent.click(edit);
+    expect(composer().value).toBe("刚写好的另一个问题"); expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "移除技能：检索笔记" })).toBeTruthy();
+    confirm.mockReturnValue(true); fireEvent.click(edit);
+    expect(composer().value).toBe("持久技能问题");
+    expect(screen.getByRole("button", { name: "移除技能：拆解报告" })).toBeTruthy();
+    expect(document.querySelector(`.wb-agent-composer [data-ref-id="${sectionRef.id}"]`)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
   });
 });
 

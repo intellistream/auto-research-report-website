@@ -711,6 +711,7 @@ def test_other_unknown_call_stays_pending(stale, monkeypatch):
     other = stale.ledger.prepare_call(stale.turn_id, 5, site_tokens=10, site_cost_nusd=100)
     stale.ledger.mark_call_sent_unknown(other["call_id"])
     stale.clock.now += 901
+
     def forbid_bootstrap(*args, **kwargs):
         pytest.fail("maintenance must use the existing private database read-only")
 

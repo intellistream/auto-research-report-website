@@ -116,7 +116,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const dispatch = useCallback((action: AgentWorkspaceAction) => {
     if (cleared.current && action.type !== "RESET_ALL" && !(action.type === "PATCH" && action.patch.authClearedNotice)) return;
     let next = agentWorkspaceReducer(current.current, action);
-    if (["SELECT_SESSION", "SELECT_PROJECT", "START_NEW_SESSION"].includes(action.type) && next.activeSessionId) {
+    if (["SELECT_SESSION", "SELECT_PROJECT"].includes(action.type) && next.activeSessionId) {
       const pending = pendingTurnOpRef.current.get(next.activeSessionId);
       next = { ...next, pendingFailures: { ...(pending ? { [pending.failure.key]: pending.failure } : {}),
         ...unresolvedBySessionRef.current.get(next.activeSessionId) } };
@@ -158,6 +158,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!propsRef.current.available || (write && !canWrite())) return Promise.reject(new AgentApiError("当前为只读状态，无法修改私人知识。", "readonly", 400, { dispatched: false }));
     return request(work, signal).then(result => { if (!contextCurrent()) throw abortError(); return result; });
   }, [contextCurrent, request]);
+  const loadTurnSources = useCallback((turnId: string, signal: AbortSignal) =>
+    contextRequest(next => agentApi.getTurnSources(turnId, next), signal), [contextRequest, agentApi]);
   // The existing reader/catalog own their fetches. Apply the same revocation
   // fence to those reads without changing the shared Track 1 reader or SDK.
   const renderedReader = readerEpoch.current;
@@ -322,7 +324,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       || (projectId && selected.activeProjectId !== projectId)) {
       contextChange();
       dispatch(sessionId ? { type: "SELECT_SESSION", sessionId, projectId: projectId || selected.sessions.find(item => item.sessionId === sessionId)?.studyId || null }
-        : { type: "SELECT_PROJECT", projectId });
+        : { type: "SELECT_PROJECT", projectId, legacyConversationId: params.legacyConversationId });
     }
     routeConversation.current = params.legacyConversationId;
     setLegacyContext(params.legacyConversationId ? `历史对话 ${params.legacyConversationId}` : params.legacyStudyId ? "历史项目研究" : "");
@@ -374,7 +376,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     void request(signal => api.conversation(params.legacyConversationId!, signal), controller.signal).then(conversation => {
       if (conversation.projectId !== current.current.activeProjectId) {
         const reader = current.current.reader;
-        dispatch({ type: "SELECT_PROJECT", projectId: conversation.projectId });
+        dispatch({ type: "SELECT_PROJECT", projectId: conversation.projectId, legacyConversationId: params.legacyConversationId });
         dispatch({ type: "READER", patch: { ...reader, projectJobs: [], projectJobsStatus: undefined } });
       }
       setLegacyContext(`历史对话：${conversation.name} · ${conversation.projectId ? "项目研究" : "独立研究"}`);
@@ -482,7 +484,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       }
     } finally { if (epoch === generation.current && context === contextEpoch.current) { writeLock.current = false; if (alive.current) setBusy(false); } }
   }
-  async function ensureSession(signal: AbortSignal, navigate = true) {
+  async function ensureSession(signal: AbortSignal) {
     const selected = current.current;
     if (selected.activeSessionId) {
       if (selected.sessionDetail?.sessionId !== selected.activeSessionId || selected.sessionDetail.studyId !== selected.activeProjectId)
@@ -492,18 +494,16 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const item = await request(next => agentApi.createSession({ studyId: selected.activeProjectId, title: "新对话", memoryMode: "confirm_first", reuseEmpty: true }, next), signal);
     dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, sessions: [...current.current.sessions.filter(old => old.sessionId !== item.sessionId), item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
     void loadIndex();
-    if (navigate) {
-      const query = new URLSearchParams(); if (item.studyId) query.set("project", item.studyId); query.set("session", item.sessionId);
-      const reader = current.current.reader;
-      if (reader.open && reader.jobId) { query.set("job", reader.jobId); query.set("tab", reader.tab); if (reader.sectionId) query.set("section", reader.sectionId); }
-      propsRef.current.onNavigate(researchPath(query.toString()));
-    }
+    const query = new URLSearchParams(); if (item.studyId) query.set("project", item.studyId); query.set("session", item.sessionId);
+    const reader = current.current.reader;
+    if (reader.open && reader.jobId) { query.set("job", reader.jobId); query.set("tab", reader.tab); if (reader.sectionId) query.set("section", reader.sectionId); }
+    propsRef.current.onNavigate(researchPath(query.toString()));
     return item.sessionId;
   }
   async function startNewSession(projectId: string | null) {
     if (!canWrite() || writeLock.current) return;
     const selected = current.current;
-    if (selected.activeProjectId === projectId && (!selected.activeSessionId ||
+    if (selected.activeProjectId === projectId && ((!selected.activeSessionId && selected.composerPage === "new") ||
       (selected.sessionDetail?.sessionId === selected.activeSessionId && !selected.sessionDetail.messages.length && !selected.activeTurn))) {
       dispatch({ type: "PATCH", patch: { drawerOpen: false } }); focusComposer(); return;
     }
@@ -639,7 +639,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (inspectTurnId) {
         try {
           const receipt = await request(signal => agentApi.getTurn(inspectTurnId, signal));
-          if (receipt.turnId === inspectTurnId && receipt.sessionId === selected.activeSessionId) dispatch({ type: "TURN_STATUS", turn: receipt });
+          if (receipt.turnId === inspectTurnId && receipt.sessionId === selected.activeSessionId) {
+            dispatch({ type: "TURN_STATUS", turn: receipt });
+            if (current.current.activeTurn?.turnId === receipt.turnId && current.current.activeTurn.terminalStatus) {
+              streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null;
+            }
+          }
         } catch (error) {
           if (cleared.current || context !== contextEpoch.current) throw error;
           showReadError(error, message => ({ type: "PATCH", patch: { sessionError: message } }));
@@ -713,6 +718,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       || !["prepared", "running"].includes(turn.state)) return;
     activeHandle.current?.abort(); activeHandle.current = null;
     const epoch = generation.current, context = contextEpoch.current, stream = ++streamGeneration.current;
+    dispatch({ type: "STREAM_STATE", turnId: turn.turnId, streamState: "connecting" });
     const valid = () => !cleared.current && alive.current && propsRef.current.available && generation.current === epoch && contextEpoch.current === context
       && streamGeneration.current === stream && current.current.activeSessionId === turn.sessionId && current.current.activeTurn?.turnId === turn.turnId;
     const onError = (error: AgentApiError) => {
@@ -809,7 +815,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       dispatch({ type: "CLEAR_FAILURE", key: `turn:${sessionId}` });
       dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill }, userMessage: { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
         role: "user", body: input.message, references: input.references, sourceRefs: [], createdAt: new Date().toISOString() } });
-      dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [] } });
+      if (!retryInput && current.current.composer === selected.composer)
+        dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [] } });
       connectTurn(turn);
       if (["completed", "failed", "cancelled"].includes(turn.state)) await refreshSessionMessages(sessionId);
       void loadIndex();
@@ -873,8 +880,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!canWrite() || writeLock.current || turnUncertain() || isTurnStreaming(selected.activeTurn) || !turn
       || !["failed", "cancelled"].includes(turn.state) || turn.settlementState !== "settled") return;
     const message = selected.sessionDetail?.messages.find(item => item.messageId === turn.userMessageId && item.role === "user" && !item.sourceRedacted);
-    dispatch({ type: "COMPOSER", patch: { text: turn.retryInput?.message || message?.body || "", selectedSkill: turn.requestedSkill ?? turn.retryInput?.tool ?? null,
-      references: turn.referencesUnavailable ? [] : turn.references.map(item => ({ ...item })) } });
+    const restored = { text: turn.retryInput?.message || message?.body || "", selectedSkill: turn.requestedSkill ?? turn.retryInput?.tool ?? null,
+      references: turn.referencesUnavailable ? [] : turn.references.map(item => ({ ...item })) };
+    const draft = selected.composer;
+    const replacesDraft = (draft.text !== "" && draft.text !== restored.text)
+      || (draft.selectedSkill !== null && draft.selectedSkill !== restored.selectedSkill)
+      || draft.references.some(ref => !restored.references.some(item => item.id === ref.id && item.reportVersion === ref.reportVersion));
+    if (replacesDraft && !window.confirm("用原请求替换当前草稿？取消可保留已写的文字、技能和引用。")) return;
+    dispatch({ type: "COMPOSER", patch: restored });
     setComposerNotice(turn.referencesUnavailable ? "部分引用已不可用，请重新选择资料后发送。" : "已填入原问题，请核对后发送。");
     focusComposer();
   }
@@ -1217,15 +1230,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       readVersions.current.index++;
       dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === item.sessionId ? item : old),
         collapsedProjectIds: new Set([...current.current.collapsedProjectIds].filter(id => id !== destination)) } });
-      if (current.current.activeSessionId === item.sessionId) {
-        const { text, selectedSkill, references } = current.current.composer;
-        const allowed = references.filter(reference => !reference.studyId || reference.studyId === destination);
-        selectSession(item);
+      const active = current.current.activeSessionId === item.sessionId;
+      if (active) contextChange();
+      dispatch({ type: "MOVE_SESSION_DRAFT", sessionId: item.sessionId, projectId: destination });
+      if (active) {
+        navigateContext(destination, item.sessionId);
         // Normally the new URL reloads the session. If it already names the
         // destination, trigger the same read without waiting for navigation.
         if (destination === (params.projectId ?? null)) setSessionScopeRevision(value => value + 1);
-        dispatch({ type: "COMPOSER", patch: { text, selectedSkill, references: allowed } });
-        if (allowed.length !== references.length) setComposerNotice("已保留输入草稿，原项目的待发送引用已移除。");
       }
       setMoveNotice(project ? `已移入项目「${project.name}」` : "对话已移出项目。"); setSourcesOpen(false);
       void loadIndex();
@@ -1258,7 +1270,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           dispatch({ type: "PATCH", patch: { projects: [...current.current.projects, project] } }); void loadIndex(); selectProject(project.id);
         }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
         onRenameProject={(id, name) => perform(async signal => { const project = await request(() => api.renameStudy(id, name), signal); dispatch({ type: "PATCH", patch: { projects: current.current.projects.map(item => item.id === id ? project : item) } }); void loadIndex(); }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
-        onDeleteProject={id => perform(async signal => { await request(() => api.deleteStudy(id), signal); if (current.current.activeProjectId === id) selectProject(null); dispatch({ type: "PATCH", patch: { projects: current.current.projects.filter(item => item.id !== id), sessions: current.current.sessions.filter(item => item.studyId !== id) } }); void loadIndex(); }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
+        onDeleteProject={id => perform(async signal => {
+          await request(() => api.deleteStudy(id), signal);
+          if (current.current.activeProjectId === id) selectProject(null);
+          dispatch({ type: "FORGET_DRAFTS", projectId: id });
+          dispatch({ type: "PATCH", patch: { projects: current.current.projects.filter(item => item.id !== id), sessions: current.current.sessions.filter(item => item.studyId !== id) } });
+          void loadIndex();
+        }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
         onRenameSession={renameSession}
         onMoveSession={item => { setSourcesOpen(false); setMovingSession(item); }}
         onDropSession={(item, projectId) => {
@@ -1267,7 +1285,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             if (!cleared.current && context === contextEpoch.current) setMoveNotice(errorMessage(error));
           });
         }}
-        onDeleteSession={id => perform(async signal => { await request(next => agentApi.deleteSession(id, next), signal); if (current.current.activeSessionId === id) selectProject(current.current.activeProjectId); dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.filter(item => item.sessionId !== id) } }); void loadIndex(); })}
+        onDeleteSession={id => perform(async signal => {
+          await request(next => agentApi.deleteSession(id, next), signal);
+          if (current.current.activeSessionId === id) selectProject(current.current.activeProjectId);
+          dispatch({ type: "FORGET_DRAFTS", sessionId: id });
+          dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.filter(item => item.sessionId !== id) } });
+          void loadIndex();
+        })}
         onProjectSettings={id => { if (id !== state.activeProjectId) selectProject(id); setSourcesOpen(true); }}
         onMemory={openMemoryDrawer} onCloseDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
     </aside>
@@ -1309,6 +1333,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           onNextFeedback={callId => prepareFeedback(callId)} onNextNotes={callId => prepareNotes(callId)} onReferenceNote={(callId, noteId) => prepareNotes(callId, noteId)}
           onRefresh={() => void refreshStatus()} onResend={() => void sendTurn()}
           onLoadEarlierTurns={() => void loadEarlierTurns()} onRefreshTurn={turnId => void refreshStatus(undefined, turnId)}
+          onLoadTurnSources={loadTurnSources}
           onRefreshFailure={failure => void refreshStatus(failure.key)}
           onRetryUncertainTurn={sessionId => void retryUncertainTurn(sessionId)}
           onRetryTurn={turnId => void retryTerminalTurn(turnId)} onEditTurn={editTerminalTurn} onStopTurn={turnId => void cancelTurn(turnId)}

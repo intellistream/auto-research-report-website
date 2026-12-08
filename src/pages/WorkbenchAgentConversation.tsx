@@ -2,6 +2,8 @@ import { memo, useEffect, useState, type ReactNode } from "react";
 import { BookOpen, Menu, PanelRightClose, PanelRightOpen, Sparkles } from "lucide-react";
 import { useWorkbenchConversationScroll } from "./useWorkbenchConversationScroll";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
+import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
+import type { TurnEvidence } from "./workbench-agent-contracts";
 import WorkbenchContentState from "./WorkbenchContentState";
 import { agentTurnErrorMessage, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
 import { isTurnStreaming, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
@@ -18,6 +20,7 @@ export interface WorkbenchAgentConversationProps {
   onLoadEarlierTurns?: () => void; onRefreshTurn?: (turnId: string) => void;
   onNextFeedback?: (callId: string) => void;
   onNextNotes?: (callId: string) => void; onReferenceNote?: (callId: string, noteId: string) => void;
+  onLoadTurnSources?: (turnId: string, signal: AbortSignal) => Promise<TurnEvidence>;
   onDismissFailure?: (failure: AgentFailureRecord) => void; onRefreshFailure: (failure: AgentFailureRecord) => void;
   onRetrySupersede: (failure: AgentFailureRecord) => void; recoveryBusy?: boolean;
   onRetryUncertainTurn: (sessionId: string) => void;
@@ -57,6 +60,9 @@ const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, p
   const attached = new Set<string>();
   return <div className="wb-agent-messages">{messages?.map(message => <div key={message.messageId}>
     <HistoricalMessage message={message} onOpenReport={onOpenReport} />
+    {message.role === "assistant" && message.turnId && props.onLoadTurnSources && <WorkbenchTurnEvidence
+      key={`${message.turnId}:${JSON.stringify(props.state.projectSettingsById[props.state.activeProjectId || ""])}`}
+      turnId={message.turnId} load={props.onLoadTurnSources} onOpenReport={onOpenReport} />}
     {message.role === "user" && turns.filter(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId)).map(turn => {
       attached.add(turn.turnId); return <TurnStatusCard key={turn.turnId} turn={turn} props={props} />;
     })}
@@ -96,18 +102,20 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {turn.streamState === "reconnecting" && <div className="wb-agent-stream-warning" role="status">连接中断，正在按已接收事件恢复当前执行。请勿重复发送。</div>}
         {turn.resumeUnavailable && <div className="wb-agent-stream-warning" data-code="resume_unavailable" role="alert">已提交，正在确认状态。连接暂时无法恢复，请刷新查看结果；不会自动重复提交。</div>}
         {turn.replayIncomplete && <p className="wb-agent-stream-warning" role="status">执行状态已恢复，部分过程无法回放</p>}
-        {turn.thinkingPhase && <ThinkingPhaseCard phase={turn.thinkingPhase} status={turn.thinkingStatus} />}
+        {streaming && turn.thinkingPhase && <ThinkingPhaseCard phase={turn.thinkingPhase} status={turn.thinkingStatus} />}
         {turn.toolCalls.map(call => <div key={call.callId}>
           {call.feedbackPage && !turn.failure && !turn.resumeUnavailable && !state.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.sourceRedacted) && <FeedbackLookupCard page={call.feedbackPage} disabled={props.disabled || props.busy || streaming || props.memberRole === "viewer" || !!state.composer.text.trim() || !!state.composer.references.length}
             onNext={props.onNextFeedback ? () => props.onNextFeedback!(call.callId) : undefined} />}
           {call.notePage && !turn.resumeUnavailable && !state.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.sourceRedacted) && <NoteLookupCard page={call.notePage} disabled={props.disabled || props.busy || streaming || !!turn.failure || props.memberRole === "viewer" || !!state.composer.text.trim() || !!state.composer.references.length}
             onNext={props.onNextNotes ? () => props.onNextNotes!(call.callId) : undefined} onReference={props.onReferenceNote ? id => props.onReferenceNote!(call.callId, id) : undefined} />}
-          {(call.hits || call.resultSummary) && <RetrievalTraceCard hits={call.hits || []} sourceArchived={call.sourceArchived} summary={call.resultSummary} onOpenReport={props.onOpenReport} />}
+          {!merged && (call.hits || call.resultSummary) && <RetrievalTraceCard hits={call.hits || []} sourceArchived={call.sourceArchived} summary={call.resultSummary} onOpenReport={props.onOpenReport} />}
           {call.tool === "research_query" && call.status === "pending_confirmation" && !state.researchCards.some(card => card.callId === call.callId) && <div role="status">深度研究等待确认。<button onClick={() => props.onRefreshResearch(call.callId)}>查看研究请求</button></div>}
         </div>)}
         {!merged && !turn.replayIncomplete && (turn.streamingBody || turn.citations.length > 0) && <WorkbenchAgentMessage streaming={streaming} onOpenReport={props.onOpenReport}
           message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations }} />}
         {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p role="status">{turn.terminalStatus === "completed" ? "回答完成" : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
+        {turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
+          turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} />}
         {turn.failure && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} onRefresh={savedTurn ? undefined : props.onRefresh} />}
       </div>}
       {Object.values(state.pendingFailures).map(failure => <AgentFailureCard key={failure.key} failure={failure} onResend={props.onResend}

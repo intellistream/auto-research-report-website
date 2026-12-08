@@ -184,6 +184,28 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
   // sources, streams a real turn and rechecks the session. Match the existing
   // 30-second budget for other multi-request HTTP/SSE journeys on shared CI.
   }, 30000);
+  it("restores a report-section draft when returning from a standalone conversation over real HTTP (#176)", async () => {
+    const { agent } = clients();
+    const other = await agent.createSession({ studyId: null, title: "Draft isolation #176" });
+    mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`);
+    await readyAgent(LIVE_UI_TIMEOUT); await screen.findByRole("article", { name: "结构化报告" });
+    const section = document.querySelector<HTMLElement>(`[data-report-section-anchor="${NESTED_SECTION}"]`)!;
+    fireEvent.click(within(section).getByRole("button", { name: "就这节提问" }));
+    await click("选择技能与引用"); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
+    fireEvent.change(composer(), { target: { value: "请核对这个章节的证据" } });
+    const reference = () => document.querySelector(".wb-agent-composer [data-ref-id]")?.getAttribute("data-ref-id");
+    const id = reference();
+    expect(id).toContain(v4.reports[0]);
+    await click("Draft isolation #176"); await readyAgent(LIVE_UI_TIMEOUT);
+    expect(screen.getByTestId("phase2c-location").textContent).toContain(other.sessionId);
+    expect(composer().value).toBe(""); expect(reference()).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "移除技能：检索笔记" })).toBeNull();
+    await click("Live seeded session"); await readyAgent(LIVE_UI_TIMEOUT);
+    expect(composer().value).toBe("请核对这个章节的证据");
+    expect(screen.getByRole("button", { name: "移除技能：检索笔记" })).toBeTruthy(); expect(reference()).toBe(id);
+    expect(jar.requests(/\/turns$/, "POST")).toHaveLength(0);
+    await agent.deleteSession(other.sessionId);
+  });
   it("authenticates a real local v3 user and renders the untouched PR #111 workspace", async () => {
     const session = await login(v3); expect(session.member.authz_version).toBeUndefined();
     mountWorkbench("/research"); await screen.findByRole("form", { name: "报告请求" });
@@ -419,9 +441,15 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect((await memory.setSessionMemoryMode(v4.viewerSession, { memoryMode: "confirm_first", consentVersion: null })).memoryMode).toBe("confirm_first");
   });
   it("revokes the actual cookie with /api/session/logout and clears mounted private UI on subsequent SSE/API 401", async () => {
-    const app = mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`); await readyAgent(LIVE_UI_TIMEOUT); await screen.findByRole("article", { name: "结构化报告" });
-    fireEvent.change(composer(), { target: { value: "Private unsent live draft" } }); const active = clients(app.state().api);
-    const created = await active.agent.createTurn(v4.sessionId, { message: "Question after logout" }, { idempotencyKey: crypto.randomUUID() });
+    // Other scenarios append turns to the shared session. Give logout its own conversation.
+    const session = await clients().agent.createSession({ studyId: v4.studyId, title: "Logout cleanup" });
+    const app = mountWorkbench(`/research?project=${v4.studyId}&session=${session.sessionId}&job=${v4.reports[0]}`);
+    await screen.findByRole("article", { name: "结构化报告" }, { timeout: LIVE_UI_TIMEOUT });
+    await waitFor(() => expect(composer().disabled).toBe(false), { timeout: LIVE_UI_TIMEOUT });
+    fireEvent.change(composer(), { target: { value: "Private unsent live draft" } });
+    expect(composer().value).toBe("Private unsent live draft");
+    const active = clients(app.state().api);
+    const created = await active.agent.createTurn(session.sessionId, { message: "Question after logout" }, { idempotencyKey: crypto.randomUUID() });
     const response = await jar.fetch("/api/session/logout", { method: "POST", headers: { "X-CSRF-Token": app.state().api.getCsrfToken(), "Content-Type": "application/json" }, body: "{}" });
     expect(response.status).toBe(204); await response.arrayBuffer();
     const handle = active.stream.streamTurn(created.turnId);
