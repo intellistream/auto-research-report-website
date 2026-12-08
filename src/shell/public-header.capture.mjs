@@ -1,4 +1,4 @@
-// Real browser layout guard; run with the existing local Vite workbench fixture.
+// Real browser layout guard; start Vite with VITE_WORKBENCH_MODE=enabled.
 // RESEARCH_UI_PLAYWRIGHT_PATH=/path/to/playwright node src/shell/public-header.capture.mjs
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -30,6 +30,7 @@ try {
           await page.goto(base + '/' + route);
           const account = page.locator(authenticated ? '.site-header .wb-header-account > summary' : '.site-header a.wb-header-signin');
           await account.waitFor();
+          await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
           await page.evaluate(() => document.fonts.ready);
           // Force a classic vertical scrollbar rather than relying on overlay scrollbars.
           await page.addStyleTag({ content: 'html { overflow-y: scroll !important; } html::-webkit-scrollbar { width: 15px; }' });
@@ -39,7 +40,7 @@ try {
             const ring = focus ? Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) : 0;
             return { client: root.clientWidth, scroll: root.scrollWidth, left: rect.left - ring, right: rect.right + ring,
               top: rect.top - ring, bottom: rect.bottom + ring, height: root.clientHeight,
-              focused: el.matches(':focus-visible'), ring };
+              focused: el.matches(':focus-visible'), ring, outlineStyle: style.outlineStyle };
           }, { selector, focus });
           const label = width + ' ' + theme + ' ' + route;
           const assertBounds = (m, name) => {
@@ -53,7 +54,7 @@ try {
           if (width >= 600 && width <= 602) assert.ok(await page.evaluate(() => document.documentElement.clientWidth < innerWidth), label + ' classic scrollbar required');
           for (let n = 0; n < 40 && !(await account.evaluate(el => el.matches(':focus-visible'))); n++) await page.keyboard.press('Tab');
           const focused = await check(selector, true);
-          assert.ok(focused.focused && focused.ring > 0, label + ' keyboard focus ring missing');
+          assert.ok(focused.focused && focused.ring > 0 && !['none', 'hidden'].includes(focused.outlineStyle), label + ' keyboard focus ring missing');
           assertBounds(focused, 'keyboard focus');
           if (authenticated) {
             await page.keyboard.press('Enter');
@@ -62,7 +63,15 @@ try {
             await page.keyboard.press('Escape');
             assert.equal(await account.evaluate(el => el.parentElement.open), false);
           }
-          assert.equal(await page.locator('.site-header').evaluate(el => getComputedStyle(el).position), 'sticky');
+          const scrollY = await page.evaluate(() => {
+            const shell = document.querySelector('.site-shell-root');
+            shell.style.minHeight = '150vh';
+            window.scrollTo({ top: 150, behavior: 'instant' });
+            return window.scrollY;
+          });
+          assert.ok(scrollY > 0, label + ' document did not scroll');
+          const headerTop = await page.locator('.site-header').evaluate(el => el.getBoundingClientRect().top);
+          assert.ok(Math.abs(headerTop) <= 0.5, label + ' header did not stick: ' + headerTop);
         }
         assert.deepEqual(errors, []);
       } finally { await context.close(); }
