@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUp, GripHorizontal, Minus, MoveDiagonal2, Plus, Square } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { useWorkbenchSession } from "../pages/WorkbenchSession";
@@ -7,6 +7,7 @@ import assistantMascot from "./assistant-mascot.png";
 import { chooseDock, constrainAssistant, resizePanel, viewportSize, type Dock, type Point, type Size } from "./assistant-position";
 import { askAssistant, maxQuestionLength, type ChatHistory } from "./chat-stream";
 import { useFloatingDrag } from "./useFloatingDrag";
+import ResearchAssistantAnswer from "./ResearchAssistantAnswer";
 import "./research-assistant.css";
 
 const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
@@ -115,11 +116,12 @@ export default function ResearchAssistant({ hidden = false }: { hidden?: boolean
   useLayoutEffect(() => {
     if (expanded && open && !hidden) transcript.current?.focus({ preventScroll: true });
   }, [expanded, open, hidden]);
-  useLayoutEffect(() => {
+  const scrollToLatest = useCallback(() => {
     if (follow.current && transcript.current) {
       transcript.current.scrollTop = transcript.current.scrollHeight;
     }
-  }, [open, turns]);
+  }, []);
+  useLayoutEffect(scrollToLatest, [open, turns, scrollToLatest]);
 
   function updateTurn(id: number, update: (turn: Turn) => Turn) {
     setTurns((current) => current.map((turn) => turn.id === id ? update(turn) : turn));
@@ -258,7 +260,7 @@ export default function ResearchAssistant({ hidden = false }: { hidden?: boolean
                 {turns.map((turn) => (
                   <article className="research-assistant-turn" key={turn.id}>
                     <p className="research-assistant-question">{turn.question}</p>
-                    {turn.answer && <p className="research-assistant-answer">{turn.answer}</p>}
+                    {turn.answer && <ResearchAssistantAnswer text={turn.answer} onReady={scrollToLatest} />}
                     {turn.status === "streaming" && (
                       <p className="research-assistant-status" role="status">正在生成回答…</p>
                     )}
