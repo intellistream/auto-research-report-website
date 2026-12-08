@@ -232,6 +232,10 @@ def validate_identity(identity):
 
 
 def validate_target(target):
+    if isinstance(target, dict) and "fileId" in target:
+        from ..local_files.notes import validate_target as validate_file_target
+
+        return validate_file_target(target)
     fields(
         target,
         (

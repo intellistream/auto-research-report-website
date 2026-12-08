@@ -499,6 +499,18 @@ def deterministic_answer(evidence, tool="kb_decision_search"):
         from .sse import json_line
 
         text = json_line(evidence.data)
+    pending = [
+        hit
+        for hit in evidence.data.get("hits", [])
+        if hit.get("fileId") and hit.get("representation") == "ocr" and not hit.get("aiReviewed")
+    ]
+    if pending:
+        pages = sorted({hit.get("location", {}).get("page") for hit in pending} - {None})
+        where = "、".join(str(page) for page in pages)
+        text = (
+            f"第 {where} 页的扫描内容尚未完成视觉复核，该表读数待复核。"
+            "以下仅为已入库的 OCR 摘录，不能据此确认数值；请点击回答引用打开原表核对。\n\n" + text
+        )
     return dict(text=text, citations=list(evidence.citations))
 
 

@@ -573,6 +573,13 @@ class EventJournal:
                         and source["study_id"] not in {None, session["study_id"]}
                     ):
                         raise ValueError("foreign study")
+                if kind == "local_file":
+                    from ..local_files.policy import allowed
+
+                    if session_id is None or not allowed(
+                        db, identity, session_id, control=control, owner=owner
+                    ):
+                        raise ValueError("local file outside current scope")
                 archived = False
                 if source is not None:
                     cutoff = source["readable_until"]

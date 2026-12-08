@@ -40,6 +40,7 @@ agent_kb_meta agent_sessions agent_turns agent_messages agent_turn_events
 agent_tool_calls agent_memories agent_memory_schema agent_memory_meta
 agent_memory_runs agent_memory_suppressions kb_sources kb_nodes highlight_notes
 agent_source_refs kb_ingest_outbox kb_tombstones note_sync_cursors note_write_receipts
+local_files local_file_bindings local_file_uploads local_file_jobs local_file_locations local_file_versions
 """.split()
 )
 PRIVATE_FTS_TABLES = {
@@ -162,7 +163,7 @@ def test_reset_generation_excludes_a_real_pre_reset_transaction(tmp_path):
 
 def test_exact_control_private_and_fts_tables_match_documented_contract(control, private):
     private.create_session(OWNER)
-    assert len(CONTROL_TABLES) == 36 and len(PRIVATE_BUSINESS_TABLES) == 19
+    assert len(CONTROL_TABLES) == 36 and len(PRIVATE_BUSINESS_TABLES) == 25
     assert set(EXPECTED_WEBSITE_V4_TABLES) == CONTROL_TABLES
     with control.connection() as db:
         assert {

@@ -18,8 +18,12 @@ function itemPath(externalNoteId: string, sourceApp: string): string {
 }
 export class WorkbenchNotesApi extends AgentHttpClient implements NotesClientLike {
   listItems(params: NotesListParams = {}, signal?: AbortSignal): Promise<PrivateNoteListPage> {
-    const { sourceApp, projectId, reportId, includeTombstones, limit, cursor } = params;
-    return this.request(`/api/notes/v1/items${agentQuery({ sourceApp, projectId, reportId, includeTombstones, limit, cursor })}`, { signal });
+    const { sourceApp, projectId, reportId, fileId, sessionId, includeTombstones, limit, cursor } = params;
+    // The notes service pages authorized notes by original session. A file view
+    // filters this one page and preserves its cursor; never hydrate the full list.
+    return this.request<PrivateNoteListPage>(`/api/notes/v1/items${agentQuery({ sourceApp, projectId, reportId, sessionId, includeTombstones, limit, cursor })}`, { signal }).then(page => fileId ? {
+      ...page, items: page.items.filter(item => item.operation === "upsert" && "fileId" in item.target && item.target.fileId === fileId),
+    } : page);
   }
   getItem(externalNoteId: string, sourceApp: string, signal?: AbortSignal): Promise<PrivateNoteItem> {
     return this.request(itemPath(externalNoteId, sourceApp), { signal });

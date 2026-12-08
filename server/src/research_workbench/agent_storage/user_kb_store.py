@@ -289,9 +289,11 @@ def _execute_schema(db):
             statement = ""
     if statement.strip():
         raise ValueError("incomplete private schema")
+    from ..local_files.schema import install_schema as install_local_files
     from .memory_records import install_schema
 
     install_schema(db)
+    install_local_files(db)
 
 
 def _check_owner(db, owner):
@@ -710,6 +712,9 @@ class UserKBConnectionPool:
                             "SELECT 1 FROM sqlite_master WHERE name='agent_memory_schema'"
                         ).fetchone()
                         and db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE name='local_file_versions'"
+                        ).fetchone()
+                        and db.execute(
                             "SELECT count(*) FROM note_sync_cursors WHERE source_app IN (?,?,?)",
                             migrations,
                         ).fetchone()[0]
@@ -757,6 +762,11 @@ class UserKBConnectionPool:
                                 from .memory_records import install_schema
 
                                 install_schema(db)
+                                from ..local_files.schema import (
+                                    install_schema as install_local_files,
+                                )
+
+                                install_local_files(db)
                                 db.commit()
                             except BaseException:
                                 db.rollback()
@@ -1022,7 +1032,14 @@ class UserKBStore:
             source_type, source_id = source["source_type"], source["source_id"]
         elif source_type is None:
             kind, separator, identity = source_key.partition(":")
-            if separator and kind in {"report", "note", "memory", "session", "kb_node"}:
+            if separator and kind in {
+                "report",
+                "note",
+                "memory",
+                "session",
+                "kb_node",
+                "local_file",
+            }:
                 source_type, source_id = kind, identity
         if db.execute(
             """SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1
@@ -1132,7 +1149,7 @@ class UserKBStore:
         now = self._now(now)
         with self.transaction(owner_user_id) as db:
             self._generation(db, expected_kb_generation)
-            if source_type in {"report", "note", "memory", "session", "kb_node"}:
+            if source_type in {"report", "note", "memory", "session", "kb_node", "local_file"}:
                 self._deny_revoked(db, source_type, source_id)
             old = self._live_source(db, key, source_type=source_type, source_id=source_id)
             if (

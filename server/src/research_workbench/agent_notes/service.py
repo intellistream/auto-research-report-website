@@ -582,8 +582,21 @@ class NotesService:
         return identities - {None}
 
     def _preflight(self, db, owner, event):
+        from ..local_files.notes import preflight as file_note_preflight
+
+        file_note_preflight(self, db, owner, event)
         self.check_project(owner, event.get("projectId"))
         current = self._record(db, event["sourceApp"], event["externalNoteId"])
+        if current and event.get("operation") == "upsert":
+            file_sources = [
+                db.execute(
+                    "SELECT source_id FROM kb_sources WHERE source_key=? AND source_type='local_file'",
+                    (key,),
+                ).fetchone()
+                for key in _source_ancestors(db, [current.get("sourceKey", "")])
+            ]
+            if any(row and row[0] != event.get("target", {}).get("fileId") for row in file_sources):
+                raise NotesError(409, "version_conflict")
         for report in self._reports(db, event, current):
             # Deleted/archived reports are valid owned targets. _commit records
             # their terminal per-item outcomes; only unknown/foreign IDs fail here.
@@ -759,6 +772,8 @@ class NotesService:
                 )
             else:
                 refs = []
+                if event.get("target", {}).get("fileId"):
+                    refs.append("local_file:" + event["target"]["fileId"])
                 for report in report_states:
                     rid = report["report_id"]
                     source = db.execute(
@@ -929,6 +944,8 @@ class NotesService:
         member = self.resolve_identity(integration, payload["identity"])
         owner, events = member["user_id"], payload["events"]
         for event in events:
+            if event.get("target", {}).get("fileId"):
+                raise NotesError(403, "forbidden")
             if event["sourceApp"] != integration.source_app:
                 raise NotesError(403, "forbidden")
             self.current_member(member, writing=event["operation"] == "upsert")
@@ -1621,7 +1638,14 @@ class NotesService:
         )
         _put(db, "lifecycle-checkpoint", {"catalogRevision": revision}, 0)
 
-    def _view(self, db, owner, record):
+    def _view(self, db, owner, record, *, session_id=None, external=False):
+        if external and any(
+            db.execute(
+                "SELECT 1 FROM kb_sources WHERE source_key=? AND source_type='local_file'", (key,)
+            ).fetchone()
+            for key in _source_ancestors(db, [record.get("sourceKey", "")])
+        ):
+            return None
         if record["operation"] == "delete":
             return {
                 k: record[k]
@@ -1644,6 +1668,18 @@ class NotesService:
         ).fetchone()
         if row is None:
             return None
+        metadata = db.execute(
+            "SELECT body FROM kb_nodes WHERE node_id=? AND note_id=?",
+            ("note:" + record["noteId"] + ":wire", record["noteId"]),
+        ).fetchone()
+        if metadata:
+            event = json.loads(metadata[0])
+            if event.get("target", {}).get("fileId"):
+                from ..local_files.notes import view as file_note_view
+
+                return file_note_view(
+                    self, db, owner, record, row, event, session_id=session_id, external=external
+                )
         archived = False
         for rid in self._reports(db, {}, record):
             state = self.report_state(owner, rid, db)
@@ -1678,12 +1714,14 @@ class NotesService:
         )
         return event
 
-    def get_item(self, member, source, external):
+    def get_item(self, member, source, external, *, session_id=None, external_access=False):
         self.current_member(member)
         with self._read_snapshot(member["user_id"]) as db:
             record = self._record(db, source, external, repair=False)
             result = (
-                self._view(db, member["user_id"], record)
+                self._view(
+                    db, member["user_id"], record, session_id=session_id, external=external_access
+                )
                 if record and record["operation"] != "delete"
                 else None
             )
@@ -1750,6 +1788,8 @@ class NotesService:
         limit=50,
         cursor=None,
         integration=None,
+        session_id=None,
+        external_access=False,
     ):
         owner = member["user_id"]
         self.current_member(member)
@@ -1761,6 +1801,8 @@ class NotesService:
                 "SELECT change_seq FROM agent_kb_meta WHERE singleton=1"
             ).fetchone()[0]
             context = [owner, source, project, report, tombstones, integration]
+            if session_id is not None or external_access:
+                context.extend([session_id, external_access])
             after = self._read_cursor(db, cursor, context, maximum, pull=integration is not None)
             values = {"source": source, "project": project, "report": report}
             filters = tuple(field for field in EXPORT_FILTER_FIELDS if values[field] is not None)
@@ -1785,7 +1827,13 @@ class NotesService:
                 )
                 if not tombstones and record["operation"] == "delete":
                     continue
-                item = self._view(db, owner, record)
+                item = self._view(
+                    db,
+                    owner,
+                    record,
+                    session_id=session_id,
+                    external=integration is not None or external_access,
+                )
                 if item is not None:
                     page.append((record["sequence"], item))
                 if len(page) > limit:

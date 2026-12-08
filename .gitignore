@@ -26,3 +26,7 @@ engine/build/
 engine/src/*.egg-info/
 .engine-venv/
 .test-producer/
+
+# Local literature backend validation
+.venv/
+.local-files-dev/

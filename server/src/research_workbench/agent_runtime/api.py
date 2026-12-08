@@ -298,6 +298,8 @@ def build_agent_runtime_router(
         request.state.agent_auth_session_hash = session_hash
         return owner, authoritative["authz_version"], session_hash
 
+    router.authenticate = authenticate
+
     @router.post("/sessions", status_code=201)
     async def create_session(request: Request, member=Depends(member_dependency)):
         owner, epoch, session_hash = authenticate(request, member, write=True)
@@ -396,7 +398,7 @@ def build_agent_runtime_router(
             raise fail("invalid_request")
         key = validate_idempotency_key(keys[0])
         body = await strict_body(
-            request, {"message", "tool", "arguments", "references"}, {"message"}
+            request, {"message", "tool", "arguments", "references", "excludedFileIds"}, {"message"}
         )
         body["message"] = text_field(body["message"])
         if "arguments" in body and "tool" not in body:
@@ -404,7 +406,21 @@ def build_agent_runtime_router(
         if "tool" in body:
             service.skills.registry.resolve(body["tool"], body.get("arguments", {}))
         if "references" in body:
-            body["references"] = service.references.resolve(owner, body["references"])
+            from .engine import SkillContext
+            from .sse import TurnRuntimeState
+
+            reference_context = SkillContext(
+                service.skills, TurnRuntimeState("pending", owner, session_id, epoch)
+            )
+            body["references"] = service.references.resolve(
+                owner, body["references"], context=reference_context
+            )
+        if "excludedFileIds" in body:
+            from ..local_files.retrieval import validate_exclusions
+
+            body["excludedFileIds"] = validate_exclusions(
+                service, owner, session_id, body["excludedFileIds"], body.get("references", [])
+            )
         try:
             report_versions = service.references.snapshot_arguments(
                 owner, body.get("tool"), body.get("arguments", {})

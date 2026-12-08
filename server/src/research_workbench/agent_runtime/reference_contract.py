@@ -26,6 +26,8 @@ _FIELDS = frozenset(
         "noteId",
         "dailyReportId",
         "studyId",
+        "fileId",
+        "parseVersion",
     }
 )
 _UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -68,10 +70,10 @@ def validate_chips(value):
                 item, 500 if key in {"label", "sectionTitle"} else 300, empty=key == "jsonPointer"
             )
         kind = chip["kind"]
-        if kind not in {"report", "section", "note", "daily_report"}:
+        if kind not in {"report", "section", "note", "daily_report", "local_file"}:
             raise fail("invalid_request")
         normalized = dict(chip)
-        for key in ("reportId", "noteId", "studyId"):
+        for key in ("reportId", "noteId", "studyId", "fileId"):
             if key in normalized:
                 normalized[key] = uuid_id(normalized[key])
         if "jsonPointer" in chip:
@@ -81,6 +83,8 @@ def validate_chips(value):
         if kind == "section" and not any(
             key in chip for key in ("jsonPointer", "sectionId", "nodeId")
         ):
+            raise fail("invalid_request")
+        if kind == "local_file" and "fileId" not in chip:
             raise fail("invalid_request")
         if kind == "note" and "noteId" not in chip:
             raise fail("invalid_request")
@@ -427,6 +431,32 @@ class ReferenceResolver:
                     nodeIds=[row["node_id"] for row in found["selected"]],
                     reportVersion=found["report"]["report_version"],
                 )
+            elif chip["kind"] == "local_file":
+                from ..local_files.policy import allowed
+
+                with (
+                    self.service.kb_store.connection(owner) as db,
+                    self.service.control_store.connection() as control,
+                ):
+                    file = db.execute(
+                        "SELECT * FROM local_files WHERE file_id=? AND deleted_at IS NULL AND parse_version IS NOT NULL",
+                        (chip["fileId"],),
+                    ).fetchone()
+                    if (
+                        context is None
+                        or file is None
+                        or not allowed(
+                            db, chip["fileId"], context.session_id, control=control, owner=owner
+                        )
+                    ):
+                        raise fail("not_found")
+                    chosen = chip.get("parseVersion", file["parse_version"])
+                    if not db.execute(
+                        "SELECT 1 FROM local_file_locations WHERE file_id=? AND parse_version=? LIMIT 1",
+                        (chip["fileId"], chosen),
+                    ).fetchone():
+                        raise fail("version_conflict")
+                    chip = dict(chip, label=file["filename"], parseVersion=chosen)
             elif chip["kind"] == "note":
                 with self.service.kb_store.connection(owner) as db:
                     note = db.execute(

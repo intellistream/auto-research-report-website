@@ -136,8 +136,9 @@ Control-Plane v4 的当前精确集合为 **36 表**。
 | Workspace（4） | `wb_workspace_meta`, `wb_research_independent_roots`, `wb_research_conversations`, `wb_research_conversation_jobs` |
 | Agent / integration（12） | `wb_agent_meta`, `wb_project_settings`, `wb_agent_usage_ledger`, `wb_agent_calls`, `wb_agent_stream_leases`, `wb_agent_stream_attempts`, `wb_agent_outbox`, `wb_external_integrations`, `wb_integration_bindings`, `wb_notes_tokens`, `wb_integration_nonces`, `wb_integration_receipts` |
 
-每个 owner 的 Private KB 为 **19 个业务表 + 1 个 FTS5 虚拟表 + 4 个 FTS5 shadow 表**（原 15 个业务表加静默记忆 v2 的 4 个辅助表），
-共 20 个 SQLite table entries；不计入 36 个 Control-Plane 表：
+每个 owner 的 Private KB 当前为 **25 个业务表 + 1 个 FTS5 虚拟表 + 4 个 FTS5 shadow 表**，
+共 30 个 SQLite table entries；不计入 36 个 Control-Plane 表。历史基线为 19 个业务表
+（原 15 个加静默记忆 v2 的 4 个辅助表）；#174 本地文献增加 6 个独立表：
 
 ```text
 agent_kb_meta
@@ -159,6 +160,12 @@ kb_ingest_outbox
 kb_tombstones
 note_sync_cursors
 note_write_receipts
+local_files
+local_file_bindings
+local_file_uploads
+local_file_jobs
+local_file_locations
+local_file_versions
 ```
 
 FTS5 虚拟表为 `kb_nodes_fts`；四个 shadow 表为 `kb_nodes_fts_data`、
@@ -340,3 +347,28 @@ memory consent/undo；notes version/tombstones；30d cutoff 与主动删除全�
 ## 静默记忆 v2 补充
 
 当前自动提炼使用独立的 `silent_auto_v2` 验证提交入口；上述 `memory_mode` / consent 接口保留兼容，不再控制自动提炼。新增表通过 `agent_memory_schema` 独立版本化，`agent_memories.write_policy` 区分旧记录；缺少 v2 元数据时拒绝读取 v2 记忆。控制库与 private KB 原有版本号不改。迁移、来源门禁、默认开启与回滚边界见 [静默记忆 v2 说明](../silent-auto-memory-v2.md)。
+
+
+## #174 本地文献的增量契约
+
+Control-Plane 保持 36 表，站点上传限额保存在 `wb_runtime_meta` 的
+`@local-files:limits:v1`。Private KB 仍使用 schema v1 标记；首次访问时事务安装上述六个
+独立表，不重写既有报告、笔记或会话。离线验证接收完整的旧版 19 表基线，以及完整的
+新版 25 表；不接收缺少部分扩展表的数据库。
+
+`local_files` 保存所有者库内的稳定文件身份、原始字节数与摘要、当前版本、状态和覆盖。
+`local_file_bindings` 表示 session/study/global 三种范围；来源引用不授予读取范围。
+`local_file_uploads` 保存幂等接收、受理时限额快照和并发预留，失败与零关联原件仍占额。
+`local_file_jobs` 使用可恢复租约及领取令牌，发布前重新核对文件与任务。
+`local_file_locations` 为每个版本的片段持久保存位置、表示类型及正文；
+`local_file_versions` 保存各版本的覆盖记录。普通检索使用当前版本；历史选择及回跳固定
+到原版本。知识树、位置、覆盖、FTS 与 ready 状态在同一个事务发布。
+
+`local_file` 来源的每次直接或传递读取都核对当前真实会话及其项目范围；树缓存和磁盘
+FTS 使用同一策略。本轮 excludedFileIds 持久保存，检索、历史及重试不会重新纳入它们。
+文件依赖的笔记在外部同步/导出/PAT 路径不可读；相关研究回答不自动形成长期记忆。
+
+删除通过新增的 local_file 撤销事实写入既有持久日志，再清理所有版本、原件、临时页图、
+树、FTS 和派生摘录，重放旧备份仍执行删除。`sourceNotices` 仅保存无原文的删除提示。
+v4 备份清单使用 `local_file_original`，仅接受指定 owner 下以 UUID 命名、摘要与大小匹配
+的私有原件。未发布的上传和解析暂存不进入备份。

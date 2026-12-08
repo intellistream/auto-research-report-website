@@ -280,7 +280,9 @@ class RequestBoundary:
         if origin_rejected and not notes:
             await reject(403, "origin_rejected", "请从研究工作台发起操作。")
             return
-        if unsafe or notes:
+        local_upload = scope["method"] == "POST" and canonical_path == "/api/agent/local-files"
+        # The authenticated upload route streams to a bounded private file.
+        if (unsafe or notes) and not local_upload:
             lengths = [v for k, v in headers if k == b"content-length"]
             invalid_lengths = lengths and (
                 len(lengths) != 1

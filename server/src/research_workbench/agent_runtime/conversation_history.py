@@ -100,6 +100,11 @@ def conversation_history(service, state, *, max_turns, max_tokens, max_bytes=128
                     continue
                 try:
                     refs, retained = message_sources(service, owner, session_id, db, message)
+                    from types import SimpleNamespace
+
+                    from ..local_files.retrieval import filter_refs
+
+                    filter_refs(SimpleNamespace(state=state), db, refs)
                 except AgentRuntimeError:
                     continue
                 if refs & getattr(state, "memory_replacements", set()):

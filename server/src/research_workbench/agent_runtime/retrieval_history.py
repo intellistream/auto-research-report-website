@@ -23,6 +23,12 @@ FIELDS = (
     "url",
     "reportUrl",
     "day",
+    "fileId",
+    "parseVersion",
+    "locationId",
+    "location",
+    "representation",
+    "aiReviewed",
 )
 
 

@@ -338,6 +338,7 @@ def create_app(
             application.include_router(research.router)
             kb_store = runtime_router = outbox_task = maintenance_task = reports_task = None
             cold_scheduler = pull_runner = unstarted_reconciler = None
+            local_files_task = local_files_worker = None
             owned_clients = []
             application.state.v4 = False
             application.state.notes_pull_sync_runner = None
@@ -463,6 +464,29 @@ def create_app(
                     notes_router = build_agent_notes_router(
                         **shared, integration_secret_resolver=resolver
                     )
+                    from .local_files.api import build_local_files_router
+                    from .local_files.worker import LocalFileWorker
+
+                    local_files_router = build_local_files_router(
+                        runtime_router=runtime_router,
+                        member_dependency=require_agent_member,
+                        control_store=control_store,
+                        kb_store=kb_store,
+                        clock=clock,
+                        tree_cache=tree_cache,
+                    )
+                    local_files_worker = LocalFileWorker(
+                        local_files_router.service,
+                        concurrency=config.local_files.concurrency,
+                        timeout=config.local_files.timeout_seconds,
+                        options=config.local_files.parser_options(),
+                    )
+                    local_files_worker.maintenance = config.maintenance
+                    application.state.local_files_service = local_files_router.service
+                    application.state.local_files_worker = local_files_worker
+                    application.include_router(local_files_router)
+                    await asyncio.to_thread(local_files_worker.recover, startup=True)
+                    local_files_task = asyncio.create_task(local_files_worker.loop())
                     outbox = AgentOutboxWorker(
                         control_store,
                         kb_store,
@@ -525,6 +549,12 @@ def create_app(
                     )
                 yield
             finally:
+                if local_files_worker is not None:
+                    local_files_worker.stop()
+                if local_files_task is not None:
+                    local_files_task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await local_files_task
                 if reports_task is not None:
                     reports_task.cancel()
                     with suppress(asyncio.CancelledError):
@@ -571,6 +601,8 @@ def create_app(
                 application.state.research_worker = None
                 application.state.research_store = None
                 for name in (
+                    "local_files_service",
+                    "local_files_worker",
                     "control_store",
                     "user_kb_store",
                     "agent_runtime",

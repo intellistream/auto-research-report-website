@@ -37,7 +37,15 @@ def _flock(fd, operation):
 
 Pathish = str | os.PathLike[str]
 RevocationKind = Literal[
-    "report", "note", "memory", "session", "kb_node", "pat", "role_epoch", "memory_suppression"
+    "report",
+    "note",
+    "memory",
+    "session",
+    "kb_node",
+    "pat",
+    "role_epoch",
+    "memory_suppression",
+    "local_file",
 ]
 MemberRole = Literal["viewer", "researcher", "maintainer", "admin"]
 MemberStatus = Literal["active", "disabled"]
@@ -47,6 +55,7 @@ KINDS = {
     "memory",
     "session",
     "kb_node",
+    "local_file",
     "pat",
     "role_epoch",
     "memory_suppression",
@@ -57,7 +66,7 @@ ZERO = "0" * 64
 MAX_FRAME = 16 * 1024
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _SELECTOR = re.compile(
-    r"(?:report|note|memory|session|kb_node|pat|role_epoch|memory_suppression|memory_scope|memory_condition):[0-9a-f]{64}\Z"
+    r"(?:report|note|memory|session|kb_node|pat|role_epoch|memory_suppression|memory_scope|memory_condition|local_file):[0-9a-f]{64}\Z"
 )
 _EVENT_KEYS = {
     "event_id",
@@ -1258,6 +1267,11 @@ def _meta_put(db, key, value, *, private=False):
 
 def _private_effect_present(db, event):
     kind, target = event["kind"], event["target_id"]
+    if (
+        kind == "local_file"
+        and not db.execute("SELECT 1 FROM sqlite_master WHERE name='local_files'").fetchone()
+    ):
+        return False
     if kind == "memory_suppression":
         if event["min_version"] <= time():
             return True
@@ -1290,6 +1304,18 @@ def _private_effect_present(db, event):
                 return False
         elif kind == "kb_node":
             if db.execute("SELECT 1 FROM kb_nodes WHERE node_id=?", (identity,)).fetchone():
+                return False
+        elif kind == "local_file":
+            if db.execute(
+                "SELECT 1 FROM local_files WHERE file_id=? AND state!='deleted'", (identity,)
+            ).fetchone():
+                return False
+            database = next(
+                row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"
+            )
+            if _uuid(identity) and os.path.lexists(
+                Path(database).parent / "local-files" / (identity + ".raw")
+            ):
                 return False
         elif kind == "report":
             if db.execute(
@@ -1789,6 +1815,7 @@ def _private_targets(db, event):
         "memory": ("agent_memories", "memory_id"),
         "session": ("agent_sessions", "session_id"),
         "kb_node": ("kb_nodes", "node_id"),
+        "local_file": ("local_files", "file_id"),
     }[kind]
     targets = set(_targets(db, table, column, kind, target))
     if kind == "report" and not _uuid(target):
@@ -1842,6 +1869,10 @@ def _scrub_identity_copies(store, db, identities, now, *, kind=None):
         if row["source_id"] in identities
         or revocation_selector(kind, row["source_id"]) in identities
     }
+    if kind == "local_file":
+        from .user_kb_store import _derived_sources
+
+        sources |= {child for source in tuple(sources) for child in _derived_sources(db, source)}
     typed_identities = {kind: identities, "source": sources}
 
     def linked(target_type, target_id):
@@ -1920,9 +1951,22 @@ def _scrub_identity_copies(store, db, identities, now, *, kind=None):
                     (row["_rowid"],),
                 )
             elif table == "kb_nodes":
+                if kind == "local_file":
+                    note = db.execute(
+                        "SELECT note_id,retention_class,kind FROM kb_nodes WHERE node_id=?",
+                        (target,),
+                    ).fetchone()
+                    if note and note["note_id"] and note["retention_class"] == "user_note":
+                        continue
                 store._delete_nodes(db, [target])
             elif table == "highlight_notes":
-                _scrub_note(store, db, target, now, row["version"])
+                if kind == "local_file":
+                    db.execute(
+                        "UPDATE highlight_notes SET highlight_text='',source_archived=1,updated_at=? WHERE note_id=?",
+                        (now, target),
+                    )
+                else:
+                    _scrub_note(store, db, target, now, row["version"])
 
 
 def _apply_private(db, event, data):
@@ -1937,6 +1981,19 @@ def _apply_private(db, event, data):
     kind, owner, target = event["kind"], event["owner_user_id"], event["target_id"]
     now, version = event["at_ns"] / 1_000_000_000, event["min_version"]
     store = _bound_kb(data, db)
+    if kind == "local_file":
+        from ..local_files.lifecycle import purge_file
+
+        with store.transaction(owner):
+            from ..local_files.schema import install_schema as install_local_files
+
+            install_local_files(db)
+            _tombstone(db, kind, target, now, version)
+            targets = _private_targets(db, event)
+        for identity in targets:
+            purge_file(store, db, owner, identity, now)
+        _rewrite_cold_sessions(store, owner, (kind, target), now=now)
+        return
     if kind == "memory_suppression":
         from .memory_records import replay_suppression
 

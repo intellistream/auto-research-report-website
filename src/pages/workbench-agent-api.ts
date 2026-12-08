@@ -12,6 +12,7 @@ export interface AgentClientOptions {
   fetchImpl?: typeof fetch; onAuthLost?: (error: AgentApiError) => void;
   errorBodyTimeoutMs?: number;
   sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+  xhrFactory?: () => XMLHttpRequest;
 }
 export function agentPathId(value: string): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$/.test(value)) {
@@ -98,6 +99,7 @@ export async function readAgentAuthErrorBody(response: Response, signal: AbortSi
 interface RequestOptions<T> {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown; signal?: AbortSignal;
   idempotencyKey?: string; headers?: Record<string, string>; parse?: (value: unknown) => T;
+  rawBody?: Blob; responseType?: "blob"; onUploadProgress?: (loaded: number, total: number) => void;
 }
 /** Shared in-memory transport for the three private SDKs. It never retries writes. */
 export class AgentHttpClient {
@@ -115,8 +117,31 @@ export class AgentHttpClient {
     this.controllers.clear();
   }
   clear(): void { this.cancelPending(); }
+  private uploadRequest(path: string, init: RequestInit, progress: (loaded: number, total: number) => void): Promise<Response> {
+    return new Promise((resolve, reject) => {
+      const xhr = this.options.xhrFactory?.() ?? new XMLHttpRequest(), signal = init.signal;
+      const abort = () => { xhr.abort(); reject(agentAbortError()); };
+      const cleanup = () => signal?.removeEventListener("abort", abort);
+      xhr.open(init.method || "POST", path); xhr.withCredentials = true; xhr.responseType = "arraybuffer";
+      for (const [key, value] of Object.entries(init.headers || {})) xhr.setRequestHeader(key, String(value));
+      xhr.upload.onprogress = event => { if (!signal?.aborted) progress(event.loaded, event.lengthComputable ? event.total : (init.body as Blob).size); };
+      xhr.onerror = () => { cleanup(); reject(new TypeError("Upload connection failed")); };
+      xhr.onabort = () => { cleanup(); reject(agentAbortError()); };
+      xhr.onload = () => {
+        cleanup();
+        // XHR follows redirects; reject a redirected upload instead of accepting an HTML login page.
+        if (xhr.responseURL && xhr.responseURL !== new URL(path, location.origin).href) { reject(new TypeError("Upload redirected")); return; }
+        resolve(new Response(xhr.response, { status: xhr.status, headers: Object.fromEntries(xhr.getAllResponseHeaders().trim().split(/[\r\n]+/).filter(Boolean).map(line => {
+          const colon = line.indexOf(":"); return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
+        })) }));
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) abort(); else xhr.send(init.body as Blob);
+    });
+  }
+
   protected async request<T>(path: string, options: RequestOptions<T> = {}): Promise<T> {
-    if (!/^\/api\/(agent|notes)\//.test(path) || /[\u0000-\u001f\u007f\\#]/.test(path)) {
+    if (!/^\/api\/(?:agent\/|notes\/|admin\/local-files\/)/.test(path) || /[\u0000-\u001f\u007f\\#]/.test(path)) {
       throw new AgentApiError("Invalid request path.", "invalid_request", 400, { dispatched: false });
     }
     const method = options.method ?? "GET", write = method !== "GET";
@@ -136,7 +161,7 @@ export class AgentHttpClient {
       const headers: Record<string, string> = { Accept: "application/json", ...options.headers };
       if (write) headers["X-CSRF-Token"] = csrf;
       if (options.idempotencyKey !== undefined) headers["Idempotency-Key"] = agentIdempotencyKey(options.idempotencyKey);
-      let body: string | undefined;
+      let body: string | Blob | undefined = options.rawBody;
       if (options.body !== undefined) {
         try { body = JSON.stringify(options.body); }
         catch { throw new AgentApiError("Invalid request body.", "invalid_request", 400, { dispatched: false, write }); }
@@ -144,9 +169,9 @@ export class AgentHttpClient {
       }
       check();
       dispatched = true;
-      const response = await agentAbortable(this.fetchImpl(path, {
-        method, headers, body, signal: controller.signal, credentials: "include", cache: "no-store", redirect: "error",
-      }), controller.signal);
+      const init = { method, headers, body, signal: controller.signal, credentials: "include" as const, cache: "no-store" as const, redirect: "error" as const };
+      const response = await agentAbortable(options.onUploadProgress && options.rawBody
+        ? this.uploadRequest(path, init, options.onUploadProgress) : this.fetchImpl(path, init), controller.signal);
       check();
       if (response.status === 204) return undefined as T;
       if (response.status === 401 || response.status === 403) {
@@ -156,6 +181,9 @@ export class AgentHttpClient {
         // A completed Viewer denial retains its existing contract. An unclosed
         // auth response cannot keep private state and an open request alive.
         throw timedOut ? new AgentApiError(error.message, error.code, error.status, { ...error, authLost: true }) : error;
+      }
+      if (response.ok && options.responseType === "blob") {
+        const blob = await agentAbortable(response.blob(), controller.signal); check(); return blob as T;
       }
       let data: unknown;
       try { data = await agentAbortable(response.json(), controller.signal); }
@@ -169,7 +197,8 @@ export class AgentHttpClient {
       try {
         if (!agentObject(data)) throw new Error("Expected object");
         return options.parse ? options.parse(data) : data as T;
-      } catch {
+      } catch (cause) {
+        if (cause instanceof AgentApiError) throw cause;
         throw new AgentApiError("Invalid server response.", "invalid_response", response.status, { dispatched, write });
       }
     } catch (failure) {
@@ -190,6 +219,10 @@ export class AgentHttpClient {
   }
 }
 
+function stringIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 100 || value.some(id => typeof id !== "string" || !id)) throw new Error("Invalid excluded file IDs");
+  return [...new Set(value)] as string[];
+}
 function requiredString(value: unknown): string {
   if (typeof value !== "string") throw new Error("Expected string");
   return value;
@@ -198,9 +231,9 @@ function normalizeTurnReferences(value: unknown): StructuredReferenceChip[] {
   if (!Array.isArray(value)) throw new Error("Invalid turn references");
   return value.map(ref => {
     if (!agentObject(ref) || typeof ref.id !== "string" || typeof ref.label !== "string"
-      || !["report", "section", "note", "daily_report"].includes(String(ref.kind))) throw new Error("Invalid reference");
+      || !["report", "section", "note", "daily_report", "local_file"].includes(String(ref.kind))) throw new Error("Invalid reference");
     const chip: Record<string, string> = { id: ref.id, label: ref.label, kind: String(ref.kind) };
-    for (const key of ["reportId", "reportVersion", "jsonPointer", "sectionId", "sectionTitle", "nodeId", "noteId", "dailyReportId", "studyId"]) {
+    for (const key of ["reportId", "reportVersion", "jsonPointer", "sectionId", "sectionTitle", "nodeId", "noteId", "dailyReportId", "studyId", "fileId", "parseVersion"]) {
       if (ref[key] !== undefined) chip[key] = requiredString(ref[key]);
     }
     return chip as unknown as StructuredReferenceChip;
@@ -231,13 +264,17 @@ export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, e
       || (input.tool !== undefined && !["kb_decision_search", "report_section_reader", "note_lookup", "public_daily_search", "research_query", "decompose_report", "compare_reports"].includes(String(input.tool)))
       || (input.arguments !== undefined && !agentObject(input.arguments))) throw new Error("Invalid retry input");
     retryInput = { message: input.message, references: normalizeTurnReferences(input.references),
+      ...(input.excludedFileIds !== undefined ? { excludedFileIds: stringIds(input.excludedFileIds) } : {}),
       ...(input.tool !== undefined ? { tool: input.tool as AgentSkillName } : {}), ...(input.arguments !== undefined ? { arguments: input.arguments as Record<string, unknown> } : {}) };
   }
   const retryable = boolean("retryable") && ["failed", "cancelled"].includes(String(state)) && settlementState === "settled" && !referencesUnavailable && retryInput !== null;
   return { turnId, sessionId, state: state as AgentTurn["state"], errorCode: nullableString("errorCode"), retryable,
     settlementState: settlementState as AgentTurn["settlementState"], lastEventId, eventsUrl, createdAt, completedAt,
     userMessageId: nullableString("userMessageId"), requestedSkill: normalizeRequestedSkill(value.requestedSkill),
-    references, referencesUnavailable, replayStartSeq: Number(replayStartSeq), retryInput: retryable ? retryInput : null };
+    ...(value.sourceNotices !== undefined ? { sourceNotices: (() => {
+      if (!Array.isArray(value.sourceNotices) || value.sourceNotices.length > 100 || value.sourceNotices.some(notice => !agentObject(notice) || typeof notice.fileId !== "string" || !["deleted", "scope_unavailable"].includes(String(notice.sourceState)))) throw new Error("Invalid source notices");
+      return value.sourceNotices.map(notice => ({ fileId: notice.fileId, sourceState: notice.sourceState, message: notice.sourceState === "deleted" ? "来源已删除" : "当前范围不可用" }));
+    })() } : {}), references, ...(value.excludedFileIds !== undefined ? { excludedFileIds: stringIds(value.excludedFileIds) } : {}), referencesUnavailable, replayStartSeq: Number(replayStartSeq), retryInput: retryable ? retryInput : null };
 }
 /** Current runtime rows contain UNIX seconds and source_refs_json; Pass 2 DTOs use camelCase. */
 export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: string): AgentSessionDetail {
@@ -267,6 +304,7 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
       requestedSkill: !redacted && row.role === "user" ? normalizeRequestedSkill(row.requestedSkill) : null,
       ...(redacted !== undefined ? { sourceRedacted: redacted } : {}),
       ...(!redacted && row.citations !== undefined ? { citations: row.citations as AgentMessage["citations"] } : {}),
+      ...(!redacted && typeof row.citationNotice === "string" ? { citationNotice: row.citationNotice } : {}),
       ...(!redacted && row.references !== undefined ? { references: row.references as AgentMessage["references"] } : {}),
     };
   });

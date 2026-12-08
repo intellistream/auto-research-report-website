@@ -135,3 +135,40 @@ Filtering happens across both audit sources before total, limit and offset are
 calculated. Loading more uses the same filters. Responses contain operation
 metadata only, never question/report bodies, OAuth tokens or raw exceptions.
 No schema, retention policy, member permissions or usage accounting changed.
+
+
+## Owner-private local files (#174)
+
+The v4 app mounts `/api/agent/local-files` and administrator upload limits.
+Uploads use a raw file body with filename + exactly one sessionId/studyId query parameter,
+Cookie, Origin, CSRF and Idempotency-Key. Limits are stored in wb_runtime_meta; private
+originals live under private-agents/<owner>/local-files, never the static root. The owner
+schema extension is additive and upgraded before access. Versioned locations, coverage,
+knowledge nodes and FTS publish in one transaction; leases survive restart. Reusing files,
+notes and positions never reparses. Explicit retryMissing can publish a new version while
+preserving historical locations. Deletion uses the existing durable revocation authority,
+and v4 backup manifests include validated local_file_original entries.
+
+Install server dependencies, plus Tesseract + required language packs for local OCR.
+Parsing uses at most two child processes by default, each with 1536 MiB address-space,
+150-second CPU and 180-second wall-clock limits, 300 pages and 1,000,000 extracted characters.
+OCR uncertainty is withheld until reviewed; usable text can publish with explicit coverage
+and configuration/service gaps. Pure-scan PDFs are outside the first release.
+
+`WORKBENCH_LOCAL_FILES_CONCURRENCY` (1-4), `WORKBENCH_LOCAL_FILES_TIMEOUT_SECONDS` (1-600),
+`WORKBENCH_LOCAL_FILES_OCR_COMMAND` and `WORKBENCH_LOCAL_FILES_OCR_LANGUAGES` configure
+controlled processing. Optional VISION_URL, VISION_MODEL and VISION_KEY under the same
+WORKBENCH_LOCAL_FILES_ prefix configure an OpenAI-compatible vision provider. Image egress
+is loopback-only unless an authorized operator explicitly sets VISION_REMOTE_APPROVED=1
+after reviewing permission for that endpoint and material. No answer-model endpoint is
+implicitly reused for private images. Missing configuration remains explicit coverage,
+not fabricated OCR or successful visual review.
+
+For isolated development only: `python server/scripts/local-files-dev.py` creates a
+private `.local-files-dev` directory, real local login credentials and an actual app on
+127.0.0.1:8769 for the browser origin http://127.0.0.1:5173. The generated password is
+written only to `.local-files-dev/admin-password.txt`. Configure the frontend proxy for
+/api, /auth and /notes with changeOrigin=false. Generate synthetic fixtures with
+`python server/scripts/local-files-samples.py`, then exercise actual TCP with
+`python server/scripts/verify-local-files-http.py`. These scripts never use production
+configuration, public data, live model credentials or a fake identity request header.
