@@ -2782,3 +2782,50 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(new Headers(calls(turn.eventsUrl).at(-1)![1]?.headers).has("Last-Event-ID")).toBe(false);
   });
 });
+
+
+
+describe("report origin navigation", () => {
+  it("restores both drafts and navigates to the exact generating call", async () => {
+    cards = [researchCard({ status: "confirmed", jobId: "j1", jobStatus: "complete", reportReady: true })];
+    intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin"
+      ? json({ source: { sessionId: "s1", projectId: "p1", callId: "call1" } }) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "origin draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
+    fireEvent.change(composer(), { target: { value: "current draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Project A" })); await flush();
+    // Use the actual project report list and its open action.
+    openReportPane();
+    const reportList = (await screen.findAllByRole("button", { name: /同名报告/ }))[0];
+    fireEvent.click(reportList);
+    fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s1"));
+    await ready();
+    expect(composer().value).toBe("origin draft");
+    expect(document.querySelector('[data-research-call-id="call1"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
+    expect(composer().value).toBe("current draft");
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it.each(["/research?project=p1&job=j1", "/research?project=p1&session=s1&job=j1"])("opens the source from %s", async path => {
+    cards = [researchCard({ status: "confirmed", jobId: "j1", jobStatus: "complete", reportReady: true })];
+    intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin"
+      ? json({ source: { sessionId: "s1", projectId: "p1", callId: "call1" } }) : undefined;
+    show(path); await ready();
+    fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s1"));
+    await screen.findByRole("region", { name: "研究进度" });
+  });
+  it("offers a new question when the source is gone without changing the draft", async () => {
+    intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin" ? json({ source: null }) : undefined;
+    show("/research?project=p1&session=s2&job=j1"); await ready();
+    fireEvent.change(composer(), { target: { value: "unsent current question" } });
+    fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));
+    fireEvent.click(await screen.findByRole("button", { name: "在项目中新追问" }));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1"));
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
+    expect(composer().value).toBe("unsent current question");
+    expect(turnPosts()).toHaveLength(0);
+  });
+});

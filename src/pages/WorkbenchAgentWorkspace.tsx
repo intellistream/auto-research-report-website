@@ -31,6 +31,7 @@ import WorkbenchProjectReports from "./WorkbenchProjectReports";
 export interface WorkbenchAgentReportSlotProps {
   api: WorkbenchApi; available: boolean; job?: Job; jobId?: string; jobs: Job[]; error?: string | ContentFailure; context: string;
   deleted?: boolean; onClose: () => void; onSelect?: (jobId: string) => void; onRetry?: () => void; onCopy?: () => void;
+  onSource?: () => void; sourcePending?: boolean; sourceNotice?: string; onNewQuestion?: () => void; returnLabel?: string;
   agent: WorkbenchReportPanelAgentProps;
   onFullscreen?: () => void; readerFullscreen?: boolean;
 }
@@ -86,6 +87,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [composerNotice, setComposerNotice] = useState("");
+  const [originStatus, setOriginStatus] = useState<{ key: number; state: "loading" | "missing" | "error" } | null>(null);
+  const [originTarget, setOriginTarget] = useState<{ sessionId: string; callId: string } | null>(null);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [defaultReaderOpen, setDefaultReaderOpen] = useState(() => window.innerWidth >= 1440);
   const readerRef = useRef<HTMLElement>(null);
@@ -246,7 +249,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     cardReads.current.clear();
     streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null; streamClient.clear();
     for (const [controller, contextual] of controllers.current) if (contextual) { controller.abort(); controllers.current.delete(controller); }
-    writeLock.current = false; setBusy(false); setReconciling(false); setFocusRequest(0);
+    writeLock.current = false; setBusy(false); setReconciling(false); setFocusRequest(0); setOriginStatus(null); setOriginTarget(null); setComposerNotice("");
   }, [streamClient, dispatch]);
   const showReadError = useCallback((error: unknown, patch: (message: string) => AgentWorkspaceAction) => {
     if (!cleared.current && !isAgentAbortError(error)) dispatch(patch(localizedRequestMessage(error)));
@@ -998,6 +1001,56 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   };
   const reportJobId = state.reader.jobId;
   const reportContextCurrent = () => contextCurrent() && reportJobId === current.current.reader.jobId;
+  const originKey = readerEpoch.current;
+  const originState = originStatus?.key === originKey ? originStatus.state : undefined;
+  const originJob = state.reader.job;
+  const canOpenOrigin = !!originJob && originJob.status === "complete" && !originJob.deleteState
+    && !props.deletedReports.has(originJob.reportId || originJob.id) && !state.reader.error;
+  async function openReportOrigin() {
+    if (!canOpenOrigin || !originJob || !propsRef.current.available || writeLock.current || !reportContextCurrent() || originState === "loading") return;
+    const key = readerEpoch.current;
+    const stillReading = () => reportContextCurrent() && key === readerEpoch.current && current.current.reader.open && propsRef.current.available;
+    setOriginStatus({ key, state: "loading" });
+    try {
+      const source = await request(signal => agentApi.getReportOrigin(originJob.studyId, originJob.id, signal));
+      if (!stillReading()) return;
+      if (!source) { setOriginStatus({ key, state: "missing" }); return; }
+      // Verify the session through the existing owner-authorized session endpoint.
+      const target = await request(signal => agentApi.getSession(source.sessionId, signal));
+      if (!stillReading()) return;
+      if (target.studyId !== source.projectId || target.sessionId !== source.sessionId) {
+        setOriginStatus({ key, state: "missing" }); return;
+      }
+      setOriginStatus(null);
+      setDefaultReaderOpen(false);
+      const selected = current.current;
+      if (selected.activeSessionId !== source.sessionId || selected.activeProjectId !== source.projectId) selectSession(target);
+      else {
+        dispatch({ type: "READER", patch: { open: false, fullscreen: false, mobilePane: "chat" } });
+        navigateContext(source.projectId, source.sessionId);
+      }
+      setOriginTarget({ sessionId: source.sessionId, callId: source.callId });
+    } catch (error) {
+      if (stillReading() && !isAgentAbortError(error)) setOriginStatus({ key, state: error instanceof AgentApiError && error.status === 404 ? "missing" : "error" });
+    } finally {
+      setOriginStatus(old => old?.key === key && old.state === "loading" ? null : old);
+    }
+  }
+  function newQuestionFromReport() {
+    if (!canOpenOrigin || !originJob || !canWrite() || writeLock.current || !reportContextCurrent()) return;
+    setDefaultReaderOpen(false);
+    const selected = current.current;
+    if (selected.activeProjectId !== originJob.studyId || selected.activeSessionId) selectProject(originJob.studyId);
+    else closeReader();
+    focusComposer();
+  }
+  useEffect(() => {
+    if (!originTarget || originTarget.sessionId !== state.activeSessionId || state.researchCardsLoading) return;
+    if (!state.researchCards.some(card => card.callId === originTarget.callId)) return;
+    const target = Array.from(splitRef.current?.querySelectorAll<HTMLElement>("[data-research-call-id]") ?? [])
+      .find(element => element.dataset.researchCallId === originTarget.callId);
+    if (target) { target.scrollIntoView?.({ block: "nearest" }); target.focus({ preventScroll: true }); setOriginTarget(null); }
+  }, [originTarget, state.activeSessionId, state.researchCards, state.researchCardsLoading]);
   function prefillFromReport(referenceProject: string | undefined, projectId: string | undefined, apply: (target: string | null) => void) {
     if (!parseAgentResearchParams(propsRef.current.researchSearch).overview) { apply(current.current.activeProjectId); focusComposer(); return; }
     if (writeLock.current) return;
@@ -1056,6 +1109,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     jobs: state.reader.projectJobs.filter(job => !props.deletedReports.has(job.reportId || job.id)), error: state.reader.error,
     context: [state.projects.find(project => project.id === state.activeProjectId)?.name || "未归入项目的对话", legacyContext || state.sessionDetail?.title].filter(Boolean).join(" · "),
     deleted: !!state.reader.jobId && props.deletedReports.has(state.reader.job?.reportId || state.reader.jobId), onClose: () => { if (reportContextCurrent()) closeReader(); },
+    returnLabel: "收起报告", onSource: canOpenOrigin ? () => void openReportOrigin() : undefined,
+    sourcePending: originState === "loading" || busy,
+    sourceNotice: originState === "missing" ? "原生成对话已删除、归档或不可访问。" : originState === "error" ? "来源对话查询失败，请重试。" : undefined,
+    onNewQuestion: originState === "missing" && canWrite() ? newQuestionFromReport : undefined,
     onSelect: id => { if (reportContextCurrent()) openReport(id); }, onRetry: () => { if (reportContextCurrent()) setRevision(value => value + 1); },
     onCopy: () => { if (reportContextCurrent()) void navigator.clipboard?.writeText(`${window.location.origin}${window.location.pathname}#${pathForReader({})}`).catch(() => undefined); }, agent: reportAgent,
   };

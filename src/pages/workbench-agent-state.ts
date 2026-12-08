@@ -81,6 +81,8 @@ export interface AgentWorkspaceState {
   researchCards: ResearchCard[]; researchCardsLoading: boolean; researchCardsError: string;
   activeTurn: AgentLiveTurn | null; pendingFailures: Record<string, AgentFailureRecord>; localDraftResearchCard?: LocalResearchDraft | null;
   composer: { text: string; selectedSkill: AgentSkillName | null; references: StructuredReferenceChip[] };
+  /** In-memory only; each inactive composer is keyed by exact project/session. */
+  composerDrafts: Record<string, AgentWorkspaceState["composer"]>;
   localDraftComposer?: AgentWorkspaceState["composer"];
   researchComposerSources: Record<string, { sessionId: string; snapshot: AgentWorkspaceState["composer"] }>;
   reader: { open: boolean; fullscreen: boolean; mobilePane: "chat" | "reader"; jobId?: string; tab: ReportPanelTab;
@@ -93,7 +95,7 @@ export function createInitialAgentWorkspaceState(): AgentWorkspaceState {
     sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", activeProjectId: null, activeSessionId: null,
     sessionDetail: null, sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
     usage: null, usageError: "", researchCards: [], researchCardsLoading: false, researchCardsError: "", activeTurn: null,
-    pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, researchComposerSources: {},
+    pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, composerDrafts: {}, researchComposerSources: {},
     reader: { open: false, fullscreen: false, mobilePane: "chat", tab: "original", loading: false, projectJobs: [], knownSections: [] },
     memoryDrawerOpen: false, drawerOpen: false,
   };
@@ -132,10 +134,23 @@ export type AgentWorkspaceAction =
   | { type: "MEMORY_CHANGED"; memory: AgentMemoryItem };
 
 function selectContext(state: AgentWorkspaceState, projectId: string | null, sessionId: string | null): AgentWorkspaceState {
-  // Clear before any network request starts. A standalone session is its own context.
-  return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
+  // Save the inactive draft, and restore only the exact target context.
+  // Do not carry references from a different project, even for standalone sessions.
+  const previousKey = JSON.stringify([state.activeProjectId, state.activeSessionId]);
+  const nextKey = JSON.stringify([projectId, sessionId]);
+  const composerDrafts = { ...state.composerDrafts };
+  const empty = { text: "", references: [], selectedSkill: null };
+  let composer: AgentWorkspaceState["composer"] = empty;
+  if (previousKey !== nextKey) {
+    if (state.composer.text || state.composer.references.length || state.composer.selectedSkill) composerDrafts[previousKey] = state.composer;
+    else delete composerDrafts[previousKey];
+    const saved = composerDrafts[nextKey];
+    if (saved) composer = { ...saved, references: saved.references.filter(ref => !ref.studyId || ref.studyId === projectId) };
+    delete composerDrafts[nextKey];
+  }
+  return { ...state, composerDrafts, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
     sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
-    researchCards: [], researchCardsLoading: false, researchCardsError: "", composer: { text: "", references: [], selectedSkill: null },
+    researchCards: [], researchCardsLoading: false, researchCardsError: "", composer,
     localDraftComposer: undefined, researchComposerSources: {},
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,
     reader: projectId !== state.activeProjectId ? createInitialAgentWorkspaceState().reader : state.reader };

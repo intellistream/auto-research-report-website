@@ -42,9 +42,10 @@ export async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Pr
     });
   } finally { signal.removeEventListener("abort", abort); }
 }
-export default function WorkbenchReportPanel({ api, available, job, jobId, jobs = [], error, context, onClose, onSelect, onSource, onRetry, onCopy, onBack, onFullscreen, readerFullscreen, deleted, returnLabel = "返回对话", agent }: {
+export default function WorkbenchReportPanel({ api, available, job, jobId, jobs = [], error, context, onClose, onSelect, onSource, onRetry, onCopy, onBack, onFullscreen, readerFullscreen, deleted, returnLabel = "返回对话", agent, sourcePending, sourceNotice, onNewQuestion }: {
   api: WorkbenchApi; available: boolean; job?: Job; jobId?: string; jobs?: Job[]; error?: string | ContentFailure; context: string; onClose: () => void;
   onSelect?: (id: string) => void; onSource?: () => void; onRetry?: () => void; onCopy?: () => void; deleted?: boolean; returnLabel?: string; agent?: WorkbenchReportPanelAgentProps;
+  sourcePending?: boolean; sourceNotice?: string; onNewQuestion?: () => void;
   onBack?: () => void;
   onFullscreen?: () => void; readerFullscreen?: boolean;
 }) {
@@ -54,7 +55,8 @@ export default function WorkbenchReportPanel({ api, available, job, jobId, jobs 
     <header className="wb-report-panel-heading">{onBack && <button className="wb-icon-button" aria-label="返回项目报告" title="返回项目报告" onClick={onBack}><ArrowLeft size={18} aria-hidden="true" /></button>}<div><h2>{displayTitle}</h2><p className="wb-meta">{context}</p></div>{onFullscreen && <button className="wb-icon-button" aria-label={readerFullscreen ? "退出全屏" : "全屏阅读"} title={readerFullscreen ? "退出全屏" : "全屏阅读"} onClick={onFullscreen}>{readerFullscreen ? <Minimize2 size={17} aria-hidden="true" /> : <Maximize2 size={17} aria-hidden="true" />}</button>}<button className="wb-icon-button" aria-label="收起报告" title="收起报告" onClick={onClose}><PanelRightClose size={19} aria-hidden="true" /></button></header>
     {onSelect && options.length > 0 && <div className="wb-report-selector"><label className="wb-sr-only" htmlFor="wb-report-select">{agent?.enabled ? "项目报告" : "当前对话的报告"}</label><select id="wb-report-select" value={options.some(item => item.id === jobId) ? jobId : ""} onChange={event => onSelect(event.target.value)}>{!options.some(item => item.id === jobId) && <option value="" disabled>选择一份报告</option>}{options.map(item => <option key={item.id} value={item.id}>报告 #{item.number} · {reportDisplayTitle(item.query)}</option>)}</select></div>}
     <div className={`wb-report-panel-body${agent?.enabled && job && !error ? " wb-report-panel-body-agent" : ""}`}>
-      {onSource && <button className="wb-source-conversation" onClick={onSource}>来源对话</button>}
+      {onSource && <button className="wb-source-conversation" disabled={!available || sourcePending} onClick={onSource}>{agent?.enabled ? (sourcePending ? "正在查找生成对话…" : "打开生成对话") : "来源对话"}</button>}
+      {sourceNotice && <p role="status">{sourceNotice}{onNewQuestion && <button onClick={onNewQuestion}>在项目中新追问</button>}</p>}
       {agent?.enabled && job && !error ? <AgentReportReader key={JSON.stringify([job.id, job.reportId, job.studyId, deleted, agent.projectId, agent.memberRole, readerAuthKey(api, agent.notesApi)])}
         api={api} available={available} job={job} deleted={deleted} agent={agent}
         actions={<><button onClick={onClose}>{returnLabel}</button>{onCopy && <button onClick={onCopy}>复制报告链接</button>}</>} /> : deleted ? <Notice>报告删除已确认，内容不可再读。</Notice> : error ? <WorkbenchContentState failure={typeof error === "string" ? contentFailure(undefined) : error} onRetry={onRetry} /> : job ? <WorkbenchReport key={job.id} api={api} job={job} available={available} actions={<><button onClick={onClose}>{returnLabel}</button>{onCopy && <button onClick={onCopy}>复制报告链接</button>}</>} />
