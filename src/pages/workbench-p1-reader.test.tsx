@@ -348,11 +348,12 @@ describe("report overview", () => {
   it("puts existing findings, limitations and source links before navigation, and jumps to the exact excerpt", async () => {
     const tldr = "在固定并发下观察到缓存占用变化，跨设备效果待验证。";
     const limits = "该实验仅覆盖单卡环境。";
+    const secondLimit = "性能结论仅适用于固定批大小。";
     vi.mocked(api.report).mockResolvedValue(new Blob([JSON.stringify({
       ...sparse,
       tldr: { text: tldr, sourceIds: ["fixture-pr-1", "unregistered"] },
       summary: "供读者向下查阅的详细总结。",
-      limitations: [limits],
+      limitations: [limits, secondLimit],
     })]));
     const { container } = render(panel());
     await loaded();
@@ -363,6 +364,7 @@ describe("report overview", () => {
     expect(reading.getByRole("heading", { name: "核心发现" })).toBeTruthy();
     expect(reading.getByText(tldr)).toBeTruthy();
     expect(reading.getByText(limits)).toBeTruthy();
+    expect(reading.getByText(secondLimit)).toBeTruthy();
     expect(reading.getByText(sparse.gaps[0].question)).toBeTruthy();
     expect(reading.getByText("unregistered · 来源待核对")).toBeTruthy();
     expect(reading.getAllByRole("link", { name: /fixture-pr-1/ })[0].getAttribute("href")).toBe(sparse.prProgress[0].url);
@@ -375,6 +377,11 @@ describe("report overview", () => {
     fireEvent.click(within(finding).getByRole("button", { name: "定位原文" }));
     expect(screen.getByRole("tab", { name: "正文" }).getAttribute("aria-selected")).toBe("true");
     expect(scrollIntoView.mock.instances.at(-1)).toBe(container.querySelector('[data-report-pointer="/tldr/text"]'));
+    fireEvent.click(screen.getByRole("tab", { name: "要点" }));
+    const restoredOverview = within(screen.getByRole("region", { name: "核心发现与证据边界" }));
+    const secondBoundary = restoredOverview.getByText(secondLimit).parentElement!;
+    fireEvent.click(within(secondBoundary).getByRole("button", { name: "定位原文" }));
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(container.querySelector('[data-report-pointer="/limitations/1"]'));
   });
 
   it("states the gap for a sparse report and keeps its research questions separate from findings", () => {

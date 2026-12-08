@@ -99,8 +99,11 @@ function ReportOverview({ report, onJumpToSection, onOpenFilters, onOpenDirector
       : bodySections.has(claim.sectionPointer));
     return { summarySection, excerpt };
   }, [report.claims, report.sections]);
-  const boundaries = [report.scopeSummary, report.limitations, report.coverageNotice]
-    .filter(block => block !== undefined).filter(hasExcerptText);
+  const boundaries = report.singletonSections.flatMap(section => {
+    if (!["/scopeSummary", "/limitations", "/coverage_notice", "/coverageNotice"].includes(section.pointer)) return [];
+    const excerpts = section.paragraphs.filter(hasExcerptText);
+    return excerpts.length ? [{ section, excerpts }] : [];
+  });
   const openQuestion = report.gaps.find(gap => gap.question.trim());
   const excerptTarget = excerpt && claimTarget(excerpt);
 
@@ -123,14 +126,16 @@ function ReportOverview({ report, onJumpToSection, onOpenFilters, onOpenDirector
     </article>}
     {(boundaries.length > 0 || openQuestion) && <div className="wb-outline-boundaries">
       <h3>证据边界与待验证问题</h3>
-      {boundaries.map(block => {
-        const title = reportLabel(block.sectionTitle);
-        return <div key={block.pointer}>
+      {boundaries.map(({ section, excerpts }) => {
+        const title = reportLabel(section.title);
+        return <div key={section.pointer}>
           <h4>{title}</h4>
-          <OverviewExcerpt text={reportDisplayText(block.canonicalText, block.runs)} />
-          <ReportSourceChips report={report} sourceIds={block.sourceIds} />
-          <OutlineActions onJumpToSection={onJumpToSection}
-            target={{ sectionId: block.sectionPointer, blockPointer: block.pointer, title, sourceIds: block.sourceIds }} />
+          {excerpts.map(block => <div key={block.pointer}>
+            <OverviewExcerpt text={reportDisplayText(block.canonicalText, block.runs)} />
+            <ReportSourceChips report={report} sourceIds={block.sourceIds} />
+            <OutlineActions onJumpToSection={onJumpToSection}
+              target={{ sectionId: block.sectionPointer, blockPointer: block.pointer, title, sourceIds: block.sourceIds }} />
+          </div>)}
         </div>;
       })}
       {openQuestion && <div>
