@@ -162,6 +162,7 @@ class SkillOutput:
     citations: tuple[dict, ...] = ()
     source_archived: bool = False
     retained_source_ids: tuple[str, ...] = ()
+    hit_sources: dict = field(default_factory=dict)
 
     @property
     def excerpt_source_ids(self):
@@ -515,6 +516,22 @@ class SkillRuntime:
                 db.execute(
                     "UPDATE agent_tool_calls SET output_json=?,source_refs_json=? WHERE call_id=?",
                     (json_line(output.data), json_line(sorted(refs)), context.call_id),
+                )
+                # Persist the original roots and their retention class atomically
+                # with the tool receipt. SSE replay metadata alone can expire.
+                provenance = self.service.journal.metadata(db, state.turn_id).get(
+                    "toolProvenance", {}
+                )
+                roots = set(output.source_refs)
+                retained = roots & set(output.retained_source_ids)
+                provenance[context.call_id] = dict(
+                    version=1,
+                    sources=sorted(roots),
+                    retained=sorted(retained),
+                    excerpts=sorted(roots - retained),
+                )
+                self.service.journal.update_metadata(
+                    owner, state.turn_id, toolProvenance=provenance
                 )
         self.service.track_sources(state, refs, output.retained_source_ids)
         project_required = draft and output.data.get("status") == "project_required"
@@ -931,6 +948,71 @@ class SkillRuntime:
     async def kb_decision_search(self, context, query):
         if not isinstance(query, str) or not query.strip():
             raise fail("invalid_request")
+        settings = self.settings(context)
+        if (
+            not settings["use_public_daily"]
+            or self.service.public_daily_provider is None
+            or context.state.references
+        ):
+            return await self._private_decision_search(context, query)
+        public = await self.public_daily_search(context, query, catalog_only=True)
+        exclusive = not any(
+            settings[key] for key in ("use_reports", "use_notes", "use_global_memory")
+        ) or (
+            "日报" in query
+            and not any(
+                word in query for word in ("项目", "归档", "摘要", "笔记", "记忆", "混合", "同时")
+            )
+        )
+        if exclusive:
+            return public
+        private = await self._private_decision_search(context, query)
+        facts = [
+            hit
+            for hit in private.data.get("hits", [])
+            if hit.get("sourceType") not in {"session", "history", "public_daily"}
+        ]
+        candidates = public.data["hits"][:5] + facts[:5] if public.data.get("hits") else facts
+        data = self.bounded_items(
+            "hits",
+            candidates,
+            mode="published_and_private",
+            coverage=public.data.get("coverage"),
+        )
+        return self._selected_search_output(
+            SkillOutput(
+                data,
+                citations=public.citations + private.citations,
+                hit_sources={**public.hit_sources, **private.hit_sources},
+            ),
+            data,
+        )
+
+    @staticmethod
+    def _selected_search_output(output, data):
+        refs, excerpts, selected = set(), set(), {}
+        for hit in data["hits"]:
+            # Generated from authorized nodes, never from client input.
+            own, retained = output.hit_sources[hit["resourceId"]]
+            refs.update(own)
+            excerpts.update(set(own) - set(retained))
+            selected[hit["resourceId"]] = (own, retained)
+        urls = {hit.get("url") for hit in data["hits"]} - {None}
+        citations = tuple(
+            c for c in output.citations if c.get("resourceId") in selected or c.get("url") in urls
+        )
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            citations,
+            any(hit.get("sourceArchived") for hit in data["hits"]),
+            tuple(sorted(refs - excerpts)),
+            selected,
+        )
+
+    async def _private_decision_search(self, context, query):
+        if not isinstance(query, str) or not query.strip():
+            raise fail("invalid_request")
         await context.checkpoint()
         reports = [
             chip for chip in context.state.references if chip["kind"] in {"report", "section"}
@@ -1037,6 +1119,7 @@ class SkillRuntime:
                                 text=row["body"][:31000],
                                 textTruncated=len(row["body"]) > 31000,
                                 sourceId=row["source_id"],
+                                sourceType=row["source_type"],
                                 sourceArchived=archived,
                                 score=None,
                                 scoreKind="retrieval_relevance",
@@ -1075,6 +1158,7 @@ class SkillRuntime:
             tuple(dict(resourceId=hit["resourceId"]) for hit in data["hits"]),
             data["sourceArchived"],
             tuple(sorted(retained)),
+            {hit["resourceId"]: lineage[hit["resourceId"]] for hit in data["hits"]},
         )
 
     async def _search_tree(self, context, query, tree, policy, index):
@@ -1138,6 +1222,13 @@ class SkillRuntime:
             tuple(dict(resourceId=node.node_id) for node in hit_nodes),
             archived,
             tuple(sorted(hit_refs - hit_excerpts)),
+            {
+                node.node_id: (
+                    tuple(node.source_ids),
+                    tuple(node.source_ids) if node.retention_class != "source_excerpt" else (),
+                )
+                for node in hit_nodes
+            },
         )
 
     @staticmethod
@@ -1388,6 +1479,7 @@ class SkillRuntime:
             resourceId=hit.node_id,
             text=hit.node.body,
             sourceId=hit.source_key,
+            sourceType=hit.node.source_type,
             sourceArchived=bool(hit.node.metadata.get("sourceArchived")),
             score=score,
             scoreKind="retrieval_relevance",
@@ -1664,7 +1756,8 @@ class SkillRuntime:
         urls = {
             row.get("url")
             for source in sources
-            for row in source.get("data", {}).get("results", [])
+            for key in ("hits", "results")
+            for row in source.get("data", {}).get(key, [])
         }
         citations = list(
             {
@@ -1739,13 +1832,13 @@ class SkillRuntime:
         self.service.verify_sources(context.state, (key,))
         return SkillOutput(data, (key,))
 
-    async def public_daily_search(self, context, query):
+    async def public_daily_search(self, context, query, *, catalog_only=False):
         if not self.settings(context)["use_public_daily"] or not isinstance(query, str):
             raise SkillNotAllowedError()
         if not query.strip() or len(query) > 4000:
             raise fail("invalid_request")
         provider = self.service.public_daily_provider
-        if provider is None and self.service.public_source_resolver is not None:
+        if not catalog_only and self.service.public_source_resolver is not None:
             try:
                 page = await asyncio.to_thread(
                     search_publications, self.service.public_source_resolver, query
@@ -1787,6 +1880,54 @@ class SkillRuntime:
             rows = provider(query)
             if inspect.isawaitable(rows):
                 rows = await rows
+            if isinstance(rows, dict):
+                hits, refs, citations = [], set(), []
+                with self.service.kb_store.transaction(context.owner_user_id):
+                    self.service.check_side_effects(context.state)
+                    for row in rows.get("results", [])[:10]:
+                        source_id = (
+                            "public-daily:" + hashlib.sha256(row["resourceId"].encode()).hexdigest()
+                        )
+                        self.service.kb_store.upsert_kb_source(
+                            context.owner_user_id,
+                            source_id,
+                            source_key=source_id,
+                            source_type="public_daily",
+                            source_version=row["version"],
+                            title=f"{row['day']} · {row['title']}",
+                        )
+                        url = public_url(row["url"]) if row.get("url") else None
+                        refs.add(source_id)
+                        hits.append(
+                            dict(
+                                resourceId=row["resourceId"],
+                                sourceId=source_id,
+                                sourceType="public_daily",
+                                title=row["title"],
+                                day=row["day"],
+                                text=f"{row['day']} · {row['title']}\n{row['text']}",
+                                url=url,
+                                reportUrl=row["reportUrl"],
+                                sourcePath=f"公开日报 > {row['day']} > {row['title']}",
+                                sourceArchived=False,
+                                score=row["score"],
+                                scoreKind="retrieval_relevance",
+                                modelId="published_catalog",
+                                level=3,
+                            )
+                        )
+                        if url:
+                            citations.append(dict(url=url))
+                data = self.bounded_items(
+                    "hits", hits, mode="published_catalog", coverage=rows.get("coverage")
+                )
+                output = SkillOutput(
+                    data,
+                    tuple(sorted(refs)),
+                    tuple(citations),
+                    hit_sources={hit["resourceId"]: ((hit["sourceId"],), ()) for hit in hits},
+                )
+                return self._selected_search_output(output, data)
             for row in rows[:20]:
                 refs, archived = self.service.journal.verify_sources(
                     context.owner_user_id, row.get("source_ids", ()), session_id=context.session_id
@@ -1980,6 +2121,7 @@ class AgentRuntimeService:
         disconnect_grace_seconds=15.0,
         research_draft_creator=None,
         tree_cache=None,
+        public_daily_provider=None,
         revocation_recorder=None,
     ):
         self.control_store, self.kb_store, self.research_store = (
@@ -1999,7 +2141,7 @@ class AgentRuntimeService:
         self.memory_client = memory_client
         self.legacy_memory_proposals = legacy_memory_proposals
         self.clock, self.states = clock, {}
-        self.public_daily_provider = None
+        self.public_daily_provider = public_daily_provider
         self.public_source_resolver = None
         self.feedback_store = None
         self.circuit_breaker = CircuitBreaker(clock=clock)

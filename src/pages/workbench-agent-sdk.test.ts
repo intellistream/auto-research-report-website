@@ -1049,6 +1049,35 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     expectRequest(fetcher, "/api/agent/sessions/session-a", "PATCH", { title: "New name" });
     expectRequest(fetcher, "/api/agent/sessions/session-a", "DELETE", undefined, 1);
   });
+  it("moves the existing session with CSRF and a project ID", async () => {
+    const moved = { ...session, studyId: "study-b" };
+    const fetcher = fetchMock().mockResolvedValue(json(moved));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    await expect(api.moveSession(session.sessionId, "study-b", new AbortController().signal)).resolves.toEqual(moved);
+    expectRequest(fetcher, "/api/agent/sessions/session-a/project", "PATCH", { studyId: "study-b" });
+  });
+  it("honors the legacy third-argument signal for an in-flight project move", async () => {
+    const fetcher = fetchMock().mockImplementation(() => new Promise(() => {}));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const controller = new AbortController();
+    const pending = api.moveSession(session.sessionId, "study-b", controller.signal);
+    expectRequest(fetcher, "/api/agent/sessions/session-a/project", "PATCH", { studyId: "study-b" });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  });
+  it("sends an optional expected scope while ungrouping without shifting the signal", async () => {
+    const moved = { ...session, studyId: null };
+    const fetcher = fetchMock().mockResolvedValue(json(moved));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    await expect(api.moveSession(session.sessionId, null, new AbortController().signal, "study-a")).resolves.toEqual(moved);
+    expectRequest(fetcher, "/api/agent/sessions/session-a/project", "PATCH", { studyId: null, expectedStudyId: "study-a" });
+  });
+  it.each([{ sessionId: "other-session" }, { studyId: "other-study" }])("rejects a mismatched project move receipt %j", async patch => {
+    const fetcher = fetchMock().mockResolvedValue(json({ ...session, studyId: "study-b", ...patch }));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    await expect(api.moveSession(session.sessionId, "study-b")).rejects.toMatchObject({ code: "invalid_response", failureCategory: "status_unknown" });
+  });
   it("creates a turn with idempotency, CSRF, optional tool arguments, and structured @report/@section chips", async () => {
     const fetcher = fetchMock().mockResolvedValue(json(turn, 201)), api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
     const input: CreateAgentTurnInput = {

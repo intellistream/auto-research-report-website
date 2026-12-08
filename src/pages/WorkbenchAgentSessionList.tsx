@@ -12,7 +12,9 @@ export interface WorkbenchAgentSessionListProps {
   onSearch: (query: string) => void; onToggleProject: (id: string) => void; onSelectProject: (id: string) => void;
   onSelectSession: (session: AgentSession) => void; onNewSession: (projectId: string | null) => void;
   onCreateProject: (name: string) => Promise<void>; onRenameProject: (id: string, name: string) => Promise<void>; onDeleteProject: (id: string) => Promise<void>;
-  onMoveSession: (id: string, projectId: string | null) => Promise<void>; onRenameSession: (id: string, name: string) => Promise<void>; onDeleteSession: (id: string) => Promise<void>;
+  onRenameSession: (id: string, name: string) => Promise<void>; onDeleteSession: (id: string) => Promise<void>;
+  onMoveSession?: (session: AgentSession) => void;
+  onDropSession: (session: AgentSession, projectId: string | null) => void;
   onProjectSettings: (id: string) => void; onToggleSidebar: () => void;
   onMemory: () => void; onCloseDrawer: () => void;
 }
@@ -22,12 +24,10 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
   const [removing, setRemoving] = useState<{ kind: "project" | "session"; id: string; title: string } | null>(null);
   const dragging = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [moving, setMoving] = useState<AgentSession | null>(null);
-  const [destination, setDestination] = useState("");
   const dragType = "application/x-workbench-session";
   function canDrop(projectId: string | null) {
     const item = state.sessions.find(item => item.sessionId === dragging.current);
-    return !writeDisabled && !!item && item.studyId !== projectId;
+    return !writeDisabled && !!item && !item.archivedAt && item.studyId !== projectId;
   }
   function over(event: DragEvent, projectId: string | null) {
     if (!canDrop(projectId)) return;
@@ -35,8 +35,8 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
   }
   function drop(event: DragEvent, projectId: string | null) {
     event.preventDefault(); event.stopPropagation();
-    const id = dragging.current;
-    if (id && event.dataTransfer.getData(dragType) === id && canDrop(projectId)) void props.onMoveSession(id, projectId);
+    const item = state.sessions.find(session => session.sessionId === dragging.current);
+    if (item && event.dataTransfer.getData(dragType) === item.sessionId && canDrop(projectId)) props.onDropSession(item, projectId);
     dragging.current = null; setDropTarget(null);
   }
   const query = state.searchQuery.trim().toLocaleLowerCase();
@@ -48,8 +48,8 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
       onDragEnd={() => { dragging.current = null; setDropTarget(null); }}>
       <button className="wb-agent-session-link" aria-current={state.activeSessionId === item.sessionId ? "page" : undefined} title={item.title} onClick={() => props.onSelectSession(item)}><MessageSquare size={15} aria-hidden="true" /><span>{item.title || "新对话"}</span></button>
       <WorkbenchAgentMenu label={`对话操作：${item.title}`}>
-        <button role="menuitem" disabled={writeDisabled || !!item.archivedAt} aria-label={`移动对话：${item.title}`} onClick={() => { setMoving(item); setDestination(item.studyId ?? ""); }}><Folder size={15} aria-hidden="true" />移入项目…</button>
         <button role="menuitem" disabled={writeDisabled} aria-label={`重命名对话：${item.title}`} onClick={() => edit("session", item.sessionId, item.title)}><Pencil size={15} aria-hidden="true" />改名</button>
+        {props.onMoveSession && <button role="menuitem" disabled={writeDisabled || !!item.archivedAt} aria-label={`移入项目：${item.title}`} onClick={() => props.onMoveSession?.(item)}><Folder size={15} aria-hidden="true" />移入项目…</button>}
         <button role="menuitem" className="wb-agent-danger" disabled={writeDisabled} aria-label={`删除对话：${item.title}`} onClick={() => setRemoving({ kind: "session", id: item.sessionId, title: item.title })}><Trash2 size={15} aria-hidden="true" />删除对话</button>
       </WorkbenchAgentMenu>
     </li>)}</ul>;
@@ -99,10 +99,6 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
       </div>
       <footer className="wb-agent-sidebar-footer"><button onClick={props.onMemory}><Library size={18} aria-hidden="true" />我的记忆<ChevronRight size={15} aria-hidden="true" /></button><WorkbenchAccount /></footer>
     </div>
-    {moving && <WorkbenchAgentDialog title="移动对话" onClose={() => setMoving(null)}><form onSubmit={event => { event.preventDefault(); if (!writeDisabled) void props.onMoveSession(moving.sessionId, destination || null).then(() => setMoving(null)); }}>
-      <label>目标项目<select value={destination} disabled={writeDisabled} onChange={event => setDestination(event.target.value)}><option value="">未归入项目</option>{state.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
-      <p className="wb-agent-meta">后续提问使用目标项目的资料范围；已有报告和笔记保留原归属。</p><div className="wb-agent-dialog-actions"><button type="button" onClick={() => setMoving(null)}>取消移动</button><button className="wb-agent-primary" disabled={writeDisabled || (destination || null) === moving.studyId}>移动对话</button></div>
-    </form></WorkbenchAgentDialog>}
     {editing && <WorkbenchAgentDialog title={editing.kind === "create" ? "新建项目" : editLabel} onClose={() => setEditing(null)}>
       <form onSubmit={event => { event.preventDefault(); if (!name.trim() || writeDisabled) return;
         const operation = editing.kind === "create" ? props.onCreateProject(name.trim()) : (editing.kind === "project" ? props.onRenameProject : props.onRenameSession)(editing.id, name.trim());

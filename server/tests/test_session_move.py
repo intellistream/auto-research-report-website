@@ -1,5 +1,9 @@
 """Conversation grouping is persisted without moving historical report sources."""
 
+import json
+from dataclasses import asdict
+from uuid import uuid4
+
 import pytest
 import test_agent_runtime_and_sse as fixtures
 from test_agent_runtime_and_sse import (
@@ -8,10 +12,13 @@ from test_agent_runtime_and_sse import (
     OWNER,
     VIEWER,
     OfflineClient,
+    add_report,
     app_for,
     headers,
     reserve,
 )
+
+from research_workbench.retrieval.decision_rag import NotepadPage
 
 env = fixtures.env
 no_network = fixtures.no_network
@@ -40,6 +47,87 @@ def test_move_and_ungroup_persist_and_preserve_messages(env):
         == 200
     )
     assert client(env).get(f"/api/agent/sessions/{sid}").json()["studyId"] is None
+
+
+@pytest.mark.parametrize("ungroup", [False, True])
+def test_project_move_removes_materialized_retrieval_pages_without_reparenting_evidence(
+    env, ungroup
+):
+    original_project = env.studies[OWNER]
+    source = add_report(env)
+    sid = env.kb.create_session(OWNER, study_id=original_project)
+    message = env.kb.append_message(OWNER, sid, "Historical answer", source_ids=[source])
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE kb_sources SET study_id=? WHERE source_key=?",
+            (original_project, source),
+        )
+    destination = None if ungroup else str(uuid4())
+    if destination:
+        with env.control.transaction() as db:
+            db.execute(
+                "INSERT INTO wb_research_studies VALUES(?,?,?,?,?,?,1)",
+                (destination, OWNER, "Destination", "", env.clock(), env.clock()),
+            )
+    page = NotepadPage(source + ":leaf", source, "1", env.clock(), "Evidence")
+    env.kb.update_session_notepad(OWNER, sid, {"pages": [asdict(page)]}, source_ids=[source])
+
+    with env.kb.connection(OWNER) as db:
+        before = db.execute(
+            "SELECT * FROM agent_messages WHERE message_id=?", (message,)
+        ).fetchone()
+        assert json.loads(
+            db.execute(
+                "SELECT notepad_json FROM agent_sessions WHERE session_id=?", (sid,)
+            ).fetchone()[0]
+        )["pages"] == [asdict(page)]
+        assert db.execute(
+            "SELECT 1 FROM agent_source_refs WHERE target_type='notepad' AND target_id=?",
+            (sid,),
+        ).fetchone()
+
+    with client(env) as api:
+        response = api.patch(
+            f"/api/agent/sessions/{sid}/project",
+            json={"studyId": destination, "expectedStudyId": original_project},
+        )
+        assert response.status_code == 200
+        assert response.json()["studyId"] == destination
+        messages = api.get(f"/api/agent/sessions/{sid}").json()["messages"]
+        assert [(m["messageId"], m["body"], m["sourceRefs"]) for m in messages] == [
+            (message, "Historical answer", [source])
+        ]
+
+    with env.kb.connection(OWNER) as db:
+        assert (
+            db.execute(
+                "SELECT notepad_json FROM agent_sessions WHERE session_id=?", (sid,)
+            ).fetchone()[0]
+            == "{}"
+        )
+        assert not db.execute(
+            "SELECT 1 FROM agent_source_refs WHERE target_type='notepad' AND target_id=?",
+            (sid,),
+        ).fetchone()
+        assert (
+            db.execute("SELECT study_id FROM kb_sources WHERE source_key=?", (source,)).fetchone()[
+                0
+            ]
+            == original_project
+        )
+        assert (
+            db.execute(
+                "SELECT study_id FROM kb_nodes WHERE node_id=?", (source + ":leaf",)
+            ).fetchone()[0]
+            == original_project
+        )
+        assert db.execute(
+            "SELECT 1 FROM agent_source_refs WHERE target_type='message' AND target_id=? AND source_id=?",
+            (message, source),
+        ).fetchone()
+        assert tuple(
+            db.execute("SELECT * FROM agent_messages WHERE message_id=?", (message,)).fetchone()
+        ) == tuple(before)
 
 
 def test_foreign_target_foreign_session_and_viewer_are_rejected(env):
@@ -88,6 +176,8 @@ def test_reserved_turn_and_archived_session_cannot_move(env):
     "body",
     [
         {"studyId": None},
+        {"studyId": "invalid"},
+        {"studyId": None, "expectedStudyId": "not-a-uuid"},
         {"studyId": [], "expectedStudyId": None},
         {"studyId": "", "expectedStudyId": None},
     ],
