@@ -136,8 +136,10 @@ _PUBLIC_SKILL_NAMES = frozenset(
 
 def requested_skill(request):
     name = request.get("tool") if type(request) is dict else None
-    if name == "auto_retrieval" and (request.get("arguments") or {}).get("automatic") is True:
-        return None
+    if name == "auto_retrieval":
+        arguments = request.get("arguments", {})
+        if type(arguments) is not dict or arguments.get("automatic") is True:
+            return None
     return name if isinstance(name, str) and name in _PUBLIC_SKILL_NAMES else None
 
 
@@ -3524,6 +3526,7 @@ class AgentRuntimeService:
             if first:
                 session = dict(session, title=summarize_title(first[0]))
         cold_data = {}
+        initial_cold_links = None
         if not include_messages:
             if session["archived_at"] is not None:
                 # Stream only a count; never materialize cold turn/request bodies
@@ -3564,6 +3567,14 @@ class AgentRuntimeService:
                     records=records,
                 )
                 cold_data = self._cold_turn_data(records, {turn["turn_id"] for turn in turns})
+                cold_index = index_cold_history_links(records)
+                initial_cold_links = {
+                    message["message_id"]: restore_links(
+                        self, owner, session, message, cold_index=cold_index
+                    )
+                    for message in messages
+                }
+                del cold_index
         else:
             with self.kb_store.connection(owner) as db:
                 messages = [
@@ -3634,10 +3645,10 @@ class AgentRuntimeService:
             turns=turn_payloads,
             turnsNextCursor=next_cursor,
         )
-        self.revalidate_session_detail(owner, result)
+        self.revalidate_session_detail(owner, result, initial_cold_links=initial_cold_links)
         return result
 
-    def revalidate_session_detail(self, owner, result):
+    def revalidate_session_detail(self, owner, result, *, initial_cold_links=None):
         """Last content gate, also called after the router's final auth check."""
         session_id = result["sessionId"]
         session = self._recovery_session(owner, session_id)
@@ -3645,7 +3656,8 @@ class AgentRuntimeService:
             self.revalidate_turn_payload(owner, turn)
         with ExitStack() as resources:
             cold_index = None
-            if session["archived_at"] is not None:
+            archived = session["archived_at"] is not None
+            if archived and initial_cold_links is None and result["messages"]:
                 records = resources.enter_context(
                     closing_cold_records(
                         load_cold_session(self.kb_store, owner, session_id, now=self.clock())
@@ -3674,7 +3686,7 @@ class AgentRuntimeService:
                 )
                 try:
                     message_sources(self, owner, session_id, db, source)
-                    if cold_index is None:
+                    if not archived:
                         current = db.execute(
                             "SELECT body,source_refs_json FROM agent_messages WHERE message_id=? AND session_id=?",
                             (message["messageId"], session_id),
@@ -3685,9 +3697,14 @@ class AgentRuntimeService:
                             or json.loads(current["source_refs_json"]) != message["sourceRefs"]
                         ):
                             raise fail("stream_resume_unavailable")
-                    message.update(
-                        restore_links(self, owner, session, source, cold_index=cold_index)
-                    )
+                    if message["sourceRedacted"]:
+                        message.update(citations=[], references=[])
+                    elif archived and initial_cold_links is not None:
+                        message.update(initial_cold_links[message["messageId"]])
+                    else:
+                        message.update(
+                            restore_links(self, owner, session, source, cold_index=cold_index)
+                        )
                 except AgentRuntimeError:
                     message.update(
                         body="",

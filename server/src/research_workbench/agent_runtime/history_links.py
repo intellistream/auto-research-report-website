@@ -30,21 +30,27 @@ def restore_links(service, owner, session, message, *, cold_index=None):
     state = TurnRuntimeState(turn_id, owner, session_id, 0)
     context = SkillContext(service.skills, state)
     with service.kb_store.connection(owner) as db:
-        if cold_index is None:
-            events = [
-                dict(row)
-                for row in db.execute(
+        try:
+            if cold_index is None:
+                events = db.execute(
                     "SELECT * FROM agent_turn_events WHERE turn_id=? AND event_type='citation.attached' ORDER BY seq",
                     (turn_id,),
-                )
-            ]
-            meta = service.journal.metadata(db, turn_id)
-        else:
-            citations, runtime_metadata = cold_index
-            events = citations.get(turn_id, ())
-            meta = json.loads(runtime_metadata.get(turn_id) or "{}")
+                ).fetchall()
+                meta = service.journal.metadata(db, turn_id)
+            else:
+                citations, runtime_metadata = cold_index
+                events = citations.get(turn_id, ())
+                meta = json.loads(runtime_metadata.get(turn_id) or "{}")
+        except (ValueError, TypeError, RecursionError):
+            return result
+        if type(meta) is not dict:
+            return result
         if message["role"] == "user":
-            for chip in meta.get("request", {}).get("references", []):
+            request = meta.get("request")
+            references = request.get("references") if type(request) is dict else None
+            if type(references) is not list:
+                return result
+            for chip in references:
                 try:
                     result["references"].extend(
                         service.references.resolve(owner, [chip], context=context, resolved=True)
@@ -52,10 +58,16 @@ def restore_links(service, owner, session, message, *, cold_index=None):
                 except (AgentRuntimeError, ValueError, TypeError, KeyError):
                     continue
         else:
+            retained = meta.get("retainedEvents", {})
+            if type(retained) is not dict:
+                return result
             for event in events:
                 try:
                     payload = json.loads(event["payload_json"])
-                    if not payload or payload.get("messageId") != message["message_id"]:
+                    if (
+                        type(payload) is not dict
+                        or payload.get("messageId") != message["message_id"]
+                    ):
                         continue
                     if cold_index is None:
                         service.journal.event_provenance(db, turn_id, event)
@@ -63,9 +75,7 @@ def restore_links(service, owner, session, message, *, cold_index=None):
                         service.journal.verify_sources(
                             owner,
                             json.loads(event["source_refs_json"]),
-                            retained_source_ids=meta.get("retainedEvents", {}).get(
-                                str(event["seq"]), []
-                            ),
+                            retained_source_ids=retained.get(str(event["seq"]), []),
                             session_id=session_id,
                             db=db,
                         )

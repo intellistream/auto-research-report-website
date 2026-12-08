@@ -103,11 +103,21 @@ def test_list_counts_archived_messages_without_loading_history_links(env, monkey
     assert "messages" not in item
 
 
-def test_archived_detail_restores_the_right_citations_and_revalidates_them(env):
+def test_archived_detail_restores_the_right_citations_and_revalidates_them(env, monkeypatch):
     session, citations = archive_messages(env, 2)
     runtime = harness.service(env)
+    builds = []
+    index_history = engine.index_cold_history_links
+
+    def count_index(records):
+        builds.append(True)
+        return index_history(records)
+
+    monkeypatch.setattr(engine, "index_cold_history_links", count_index)
     details = runtime.session_detail(OWNER, session)
     assert {item["messageId"]: item["citations"] for item in details["messages"]} == citations
+    assert builds == [True]
 
     runtime.revalidate_session_detail(OWNER, details)
+    assert builds == [True, True]
     assert {item["messageId"]: item["citations"] for item in details["messages"]} == citations
