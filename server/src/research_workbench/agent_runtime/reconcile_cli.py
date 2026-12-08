@@ -36,6 +36,17 @@ class _ReconciliationStore(ControlPlaneStore):
             yield db
 
 
+class _RedactedParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2)
+
+    def exit(self, status=0, message=None):
+        if status:
+            print(json.dumps(dict(ok=False, error_code="invalid_arguments")))
+            raise SystemExit(status)
+        super().exit(status, message)
+
+
 def inspect_candidates(database_path, *, min_age_seconds=900, clock=time):
     """Return opaque digests and accounting fields only; no private DB is opened.
 
@@ -78,7 +89,7 @@ def inspect_candidates(database_path, *, min_age_seconds=900, clock=time):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _RedactedParser(prog="agent-reconcile", description=__doc__, allow_abbrev=False)
     parser.add_argument("--database", required=True, type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inspect", "--check", action="store_true")
@@ -87,14 +98,29 @@ def main(argv=None):
     parser.add_argument("--call-id")
     parser.add_argument("--approval-ref")
     parser.add_argument("--reason")
+    parser.add_argument(
+        "--confirm-upgraded-writers",
+        action="store_true",
+        help="Confirm all control-database writers are upgraded or stopped; keep old writers stopped",
+    )
     parser.add_argument("--min-age-seconds", type=int, default=900)
     args = parser.parse_args(argv)
     if args.min_age_seconds < 300:
         parser.error("--min-age-seconds must be at least 300")
     if args.apply:
-        if not all((args.data_dir, args.call_id, args.approval_ref, args.reason)):
-            parser.error("--apply requires --data-dir, --call-id, --approval-ref and --reason")
-    elif any((args.call_id, args.approval_ref, args.reason, args.data_dir)):
+        if not all(
+            (
+                args.data_dir,
+                args.call_id,
+                args.approval_ref,
+                args.reason,
+                args.confirm_upgraded_writers,
+            )
+        ):
+            parser.error("apply prerequisites missing")
+    elif any(
+        (args.call_id, args.approval_ref, args.reason, args.data_dir, args.confirm_upgraded_writers)
+    ):
         parser.error("write-off parameters require --apply")
     try:
         if args.apply:

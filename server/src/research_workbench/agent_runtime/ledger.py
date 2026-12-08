@@ -998,17 +998,31 @@ class AgentLedgerManager:
             ).fetchone()
             prior = db.execute("SELECT value FROM wb_runtime_meta WHERE key=?", (key,)).fetchone()
             if prior:
-                audit = json.loads(prior[0])
+                try:
+                    audit = json.loads(prior[0])
+                except (ValueError, TypeError):
+                    raise fail("idempotency_conflict") from None
                 reservation = wallet._read(db, "call:" + call_id)
                 if (
-                    audit["parameters"] != parameters
-                    or dict(call) != audit["original_call"]
+                    not isinstance(audit, dict)
+                    or audit.get("kind") != "unverifiable_write_off"
+                    or audit.get("usage_verified") is not False
+                    or audit.get("parameters") != parameters
+                    or dict(call) != audit.get("original_call")
                     or call["state"] != "sent_unknown"
-                    or not reservation
+                    or not isinstance(reservation, dict)
+                    or not isinstance(audit.get("site_reservation"), dict)
                     or reservation["state"] != "settled"
                     or reservation.get("settlement_kind") != "unverifiable_write_off"
                     or reservation.get("write_off")
                     != dict(approval_ref=approval_ref, reason=reason)
+                    or reservation.get("usage_verified") is not False
+                    or reservation.get("actual") != dict(tokens=0, cost_nusd=0)
+                    or {k: reservation.get(k) for k in ("day", "track", "tokens", "cost_nusd")}
+                    != {
+                        k: audit["site_reservation"].get(k)
+                        for k in ("day", "track", "tokens", "cost_nusd")
+                    }
                 ):
                     raise fail("idempotency_conflict")
                 return self._write_off_result(db, call, audit, wallet)

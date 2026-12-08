@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -105,6 +105,7 @@ def test_full_incident_inspect_apply_replay_and_real_usage_retained(stale, capsy
         "--database",
         str(stale.control.database_path),
         "--apply",
+        "--confirm-upgraded-writers",
         "--data-dir",
         str(stale.kb.data_dir),
         "--call-id",
@@ -137,6 +138,353 @@ def test_active_private_turn_hard_refusal_without_writes(stale, state):
     with pytest.raises(AgentRuntimeError):
         write_off(stale)
     assert snapshot(stale) == before
+
+
+@pytest.mark.parametrize("column", ["input_tokens", "output_tokens", "cached_tokens", "cost_nusd"])
+def test_each_nonzero_unknown_usage_field_refused(stale, column):
+    with stale.control.transaction() as db:
+        db.execute(f"UPDATE wb_agent_calls SET {column}=1 WHERE call_id=?", (stale.call_id,))
+    before = snapshot(stale)
+    with pytest.raises(AgentRuntimeError):
+        write_off(stale)
+    assert snapshot(stale) == before
+
+
+@pytest.mark.parametrize("problem", ["research", "missing", "fake"])
+def test_invalid_wallet_binding_or_reservation_refused(stale, problem):
+    if problem == "fake":
+        stale.control.site_budget = object()
+    else:
+        with stale.control.transaction() as db:
+            wallet = stale.control.site_budget
+            if problem == "missing":
+                db.execute(
+                    "DELETE FROM wb_runtime_meta WHERE key=?",
+                    ("site_budget:v1:call:" + stale.call_id,),
+                )
+            else:
+                row = wallet._read(db, "call:" + stale.call_id)
+                row["track"] = "research"
+                wallet._write(db, "call:" + stale.call_id, row)
+    before = snapshot(stale)
+    with pytest.raises(AgentRuntimeError):
+        write_off(stale)
+    assert snapshot(stale) == before
+
+
+def test_exact_minimum_age_boundary_allowed(stale):
+    with stale.control.transaction() as db:
+        db.execute(
+            "UPDATE wb_agent_calls SET created_at=?,updated_at=? WHERE call_id=?",
+            (stale.clock() - 300, stale.clock() - 300, stale.call_id),
+        )
+    result = write_off(stale, min_age_seconds=300)
+    assert result["turn_state"] == "settled"
+    assert result["site_after"]["held"] == dict(tokens=0, cost_nusd=0)
+    assert audit(stale)["parameters"]["min_age_seconds"] == 300
+
+
+def private_path(stale):
+    return stale.kb.data_dir / "private-agents" / harness.OWNER / "agent_kb.sqlite3"
+
+
+def raw_dump(path):
+    with closing(sqlite3.connect(path)) as db:
+        return list(db.iterdump())
+
+
+def test_private_owner_metadata_mismatch_refused_without_writes(stale):
+    with stale.kb.transaction(harness.OWNER) as db:
+        db.execute("UPDATE agent_kb_meta SET owner_user_id=?", (harness.OTHER,))
+    before = raw_dump(stale.control.database_path), raw_dump(private_path(stale))
+    with pytest.raises(ValueError):
+        write_off(stale)
+    assert (raw_dump(stale.control.database_path), raw_dump(private_path(stale))) == before
+
+
+def test_missing_private_file_refused_without_creation(stale):
+    stale.kb.pool.close_all()
+    private_path(stale).unlink()
+    before = raw_dump(stale.control.database_path)
+    with pytest.raises((ValueError, OSError)):
+        write_off(stale)
+    assert raw_dump(stale.control.database_path) == before
+    assert not private_path(stale).exists()
+
+
+def test_private_readonly_gate_never_uses_pool_or_mutating_connection(stale, monkeypatch):
+    before = raw_dump(private_path(stale))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("write-off opened a mutating private connection")
+
+    monkeypatch.setattr(stale.kb, "connection", forbidden)
+    monkeypatch.setattr(stale.kb.pool, "acquire", forbidden)
+    write_off(stale)
+    assert raw_dump(private_path(stale)) == before
+
+
+def test_written_off_call_rejects_direct_reconcile_and_raw_record(stale):
+    write_off(stale)
+    before = snapshot(stale)
+    with pytest.raises(AgentRuntimeError):
+        stale.ledger.reconcile_call_usage(
+            stale.call_id, input_tokens=0, output_tokens=0, cost_nusd=0
+        )
+    call = stale.ledger.get_call(stale.call_id)
+    with pytest.raises(ValueError):
+        stale.control.record_agent_call(
+            **{key: value for key, value in call.items() if key not in {"created_at", "updated_at"}}
+        )
+    assert snapshot(stale) == before
+
+
+@pytest.mark.parametrize("target", ["audit", "wallet"])
+def test_tampered_receipt_or_wallet_refuses_idempotent_replay(stale, target):
+    write_off(stale)
+    with stale.control.transaction() as db:
+        if target == "audit":
+            receipt = audit(stale)
+            receipt["usage_verified"] = True
+            db.execute(
+                "UPDATE wb_runtime_meta SET value=? WHERE key=?",
+                (json.dumps(receipt), AGENT_CALL_WRITE_OFF_PREFIX + stale.call_id),
+            )
+        else:
+            wallet = stale.control.site_budget
+            receipt = wallet._read(db, "call:" + stale.call_id)
+            receipt["actual"]["tokens"] = 1
+            wallet._write(db, "call:" + stale.call_id, receipt)
+    before = snapshot(stale)
+    with pytest.raises(AgentRuntimeError):
+        write_off(stale)
+    assert snapshot(stale) == before
+
+
+def test_new_turn_and_site_reservation_admitted_after_writeoff(stale):
+    write_off(stale)
+    turn = harness.reserve(stale, reserved_tokens=20, reserved_cost_nusd=200)
+    call = stale.ledger.prepare_call(turn["turn_id"], 1, site_tokens=20, site_cost_nusd=200)
+    assert turn["state"] == "reserved"
+    with stale.control.connection() as db:
+        wallet = stale.control.site_budget
+        assert wallet._read(db, "held") == dict(tokens=20, cost_nusd=200)
+        assert wallet._read(db, "call:" + call["call_id"])["state"] == "reserved"
+    assert stale.ledger.turn(stale.turn_id)["state"] == "settled"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--call-idd", "ARGV_SECRET_81"],
+        ["--min-age-seconds", "ARGV_SECRET_81"],
+        ["--call-id", "ARGV_SECRET_81"],
+        ["--apply", "--call-id", "ARGV_SECRET_81"],
+        ["--apply", "ARGV_SECRET_81"],
+    ],
+)
+def test_cli_parse_errors_redact_both_streams(args, capsys):
+    # Also covers the missing required --database argument.
+    with pytest.raises(SystemExit) as error:
+        cli.main(args)
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == dict(ok=False, error_code="invalid_arguments")
+    assert captured.err == ""
+    assert "ARGV_SECRET_81" not in captured.out
+    assert "ARGV_SECRET_81" not in captured.err
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--call-idd", "ARGV_SECRET_81"],
+        ["--min-age-seconds", "ARGV_SECRET_81"],
+        ["--apply", "--call-id", "ARGV_SECRET_81"],
+    ],
+)
+def test_cli_parse_errors_with_database_are_redacted(stale, args, capsys):
+    before = snapshot(stale)
+    with pytest.raises(SystemExit) as error:
+        cli.main(["--database", str(stale.control.database_path), *args])
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == dict(ok=False, error_code="invalid_arguments")
+    assert captured.err == ""
+    assert "ARGV_SECRET_81" not in captured.out + captured.err
+    assert snapshot(stale) == before
+
+
+def test_cli_requires_writer_isolation_confirmation(stale, capsys):
+    before = snapshot(stale)
+    with pytest.raises(SystemExit) as error:
+        cli.main(
+            [
+                "--database",
+                str(stale.control.database_path),
+                "--apply",
+                "--data-dir",
+                str(stale.kb.data_dir),
+                "--call-id",
+                stale.call_id,
+                "--approval-ref",
+                PARAMETERS["approval_ref"],
+                "--reason",
+                PARAMETERS["reason"],
+            ]
+        )
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["error_code"] == "invalid_arguments"
+    assert captured.err == ""
+    assert snapshot(stale) == before
+
+
+def test_cli_help_is_safe(capsys):
+    with pytest.raises(SystemExit) as error:
+        cli.main(["--help"])
+    assert error.value.code == 0
+    captured = capsys.readouterr()
+    assert "--confirm-upgraded-writers" in captured.out and captured.err == ""
+
+
+def test_cli_apply_runtime_failure_redacts_both_streams(stale, capsys, monkeypatch):
+    sentinel = "APPLY_SECRET_81"
+    before = snapshot(stale)
+
+    def fail(*args, **kwargs):
+        raise ValueError(sentinel)
+
+    monkeypatch.setattr(cli, "_ReconciliationStore", fail)
+    assert (
+        cli.main(
+            [
+                "--database",
+                str(stale.control.database_path),
+                "--apply",
+                "--confirm-upgraded-writers",
+                "--data-dir",
+                str(stale.kb.data_dir),
+                "--call-id",
+                sentinel,
+                "--approval-ref",
+                sentinel,
+                "--reason",
+                sentinel,
+            ]
+        )
+        == 2
+    )
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == dict(error="reconciliation_refused")
+    assert captured.err == ""
+    assert sentinel not in captured.out + captured.err
+    assert snapshot(stale) == before
+
+
+@pytest.fixture
+def rollback_tools(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
+    from scripts.phase2d import rollback
+
+    return rollback
+
+
+def copy_accounting_snapshot(stale, destination):
+    sources = [
+        stale.control.database_path,
+        *stale.kb.data_dir.glob("private-agents/*/agent_kb.sqlite3"),
+    ]
+    for source in sources:
+        target = destination / source.relative_to(stale.kb.data_dir)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(target)) as dst:
+            src.backup(dst)
+        target.chmod(0o600)
+
+
+def test_rollback_replays_complete_writeoff_accounting_without_settings_drift(
+    stale, tmp_path, rollback_tools
+):
+    rollback = rollback_tools
+    before, preserved = tmp_path / "backup-a", tmp_path / "snapshot-b"
+    with stale.control.transaction() as db:
+        db.execute("INSERT INTO wb_runtime_meta VALUES('test:setting','backup')")
+    copy_accounting_snapshot(stale, before)
+    result = write_off(stale)
+    with stale.control.transaction() as db:
+        db.execute("UPDATE wb_runtime_meta SET value='latest' WHERE key='test:setting'")
+    copy_accounting_snapshot(stale, preserved)
+    rollback.c.write_json(before / rollback.c.BLOCK, {"status": "pending"})
+    rollback.replay(before, preserved, [])
+    rollback.verify_replay(before, preserved)
+    with (
+        rollback.c.db(before / "workbench.sqlite3") as db,
+        rollback.c.db(preserved / "workbench.sqlite3") as latest,
+    ):
+        assert rollback.accounting_meta(db) == rollback.accounting_meta(latest)
+        assert (
+            db.execute("SELECT value FROM wb_runtime_meta WHERE key='test:setting'").fetchone()[0]
+            == "backup"
+        )
+    (before / rollback.c.BLOCK).unlink()
+    store = cli._ReconciliationStore(before / "workbench.sqlite3", clock=stale.clock)
+    store.site_budget = SiteBudget(store, clock=stale.clock)
+    ledger = AgentLedgerManager(store, stale.kb, clock=stale.clock)
+    recovered = raw_dump(store.database_path)
+    assert ledger.write_off_unverifiable_cancelled_call(stale.call_id, **PARAMETERS) == result
+    assert raw_dump(store.database_path) == recovered
+    assert store.site_budget.summary()["reserved"] == dict(tokens=0, cost_nusd=0)
+
+
+@pytest.mark.parametrize("target", ["audit", "missing_audit", "wallet", "held", "day", "turn"])
+def test_rollback_rejects_tampered_accounting_atomically(stale, tmp_path, rollback_tools, target):
+    rollback = rollback_tools
+    before, preserved = tmp_path / "backup-a", tmp_path / "snapshot-b"
+    copy_accounting_snapshot(stale, before)
+    write_off(stale)
+    copy_accounting_snapshot(stale, preserved)
+    with rollback.c.db(preserved / "workbench.sqlite3", readonly=False) as db, db:
+        wallet = stale.control.site_budget
+        if target == "audit":
+            db.execute(
+                "UPDATE wb_runtime_meta SET value='{}' WHERE key=?",
+                (AGENT_CALL_WRITE_OFF_PREFIX + stale.call_id,),
+            )
+        elif target == "missing_audit":
+            db.execute(
+                "DELETE FROM wb_runtime_meta WHERE key=?",
+                (AGENT_CALL_WRITE_OFF_PREFIX + stale.call_id,),
+            )
+        elif target == "wallet":
+            receipt = wallet._read(db, "call:" + stale.call_id)
+            receipt["settlement_kind"] = "provider_receipt"
+            wallet._write(db, "call:" + stale.call_id, receipt)
+        elif target == "held":
+            wallet._write(db, "held", dict(tokens=1, cost_nusd=0))
+        elif target == "day":
+            day = wallet._read(db, "call:" + stale.call_id)["day"]
+            wallet._write(db, "day:" + day, dict(tokens=0, cost_nusd=0))
+        else:
+            db.execute(
+                "UPDATE wb_agent_usage_ledger SET actual_tokens=1 WHERE turn_id=?", (stale.turn_id,)
+            )
+    unchanged = raw_dump(before / "workbench.sqlite3")
+    with pytest.raises(rollback.c.Refused, match="writeoff_accounting_inconsistent"):
+        rollback.replay(before, preserved, [])
+    assert raw_dump(before / "workbench.sqlite3") == unchanged
+
+
+def test_rollback_verification_rejects_restored_wallet_drift(stale, tmp_path, rollback_tools):
+    rollback = rollback_tools
+    restored, preserved = tmp_path / "restored", tmp_path / "preserved"
+    write_off(stale)
+    copy_accounting_snapshot(stale, restored)
+    copy_accounting_snapshot(stale, preserved)
+    with rollback.c.db(restored / "workbench.sqlite3", readonly=False) as db, db:
+        stale.control.site_budget._write(db, "held", dict(tokens=1, cost_nusd=0))
+    with pytest.raises(rollback.c.Refused, match="writeoff_accounting_inconsistent"):
+        rollback.verify_replay(restored, preserved)
 
 
 @pytest.mark.parametrize("state", ["failed", "completed"])
