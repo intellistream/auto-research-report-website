@@ -28,7 +28,7 @@ try {
         await page.route('**/api/session', route => route.fulfill({ json: authenticated ? login : { authenticated: false } }));
         for (const route of ['#/reports', '#/reports/2026-11-11']) {
           await page.goto(base + '/' + route);
-          const account = page.locator(authenticated ? '.site-header .wb-header-account > summary' : '.site-header .wb-header-signin');
+          const account = page.locator(authenticated ? '.site-header .wb-header-account > summary' : '.site-header a.wb-header-signin');
           await account.waitFor();
           await page.evaluate(() => document.fonts.ready);
           // Force a classic vertical scrollbar rather than relying on overlay scrollbars.
@@ -48,7 +48,7 @@ try {
               label + ' ' + name + ' clipped: ' + JSON.stringify(m));
           };
           assertBounds(await check('.site-header .site-header-actions'), 'actions');
-          const selector = authenticated ? '.site-header .wb-header-account > summary' : '.site-header .wb-header-signin';
+          const selector = authenticated ? '.site-header .wb-header-account > summary' : '.site-header a.wb-header-signin';
           assertBounds(await check(selector), 'account');
           if (width >= 600 && width <= 602) assert.ok(await page.evaluate(() => document.documentElement.clientWidth < innerWidth), label + ' classic scrollbar required');
           for (let n = 0; n < 40 && !(await account.evaluate(el => el.matches(':focus-visible'))); n++) await page.keyboard.press('Tab');
