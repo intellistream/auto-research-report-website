@@ -22,7 +22,18 @@ const support = [
   { key: "pd_transfer", icon: Cable, note: "可选" },
   { key: "speculative", icon: Sparkles, note: "可选" },
 ] as const;
-type Wire = { name: "main" | "branch" | "return"; d: string; label?: string; x?: number; y?: number };
+const edges = [
+  { from: "scheduling", to: "prefill", kind: "main" },
+  { from: "prefill", to: "decode", kind: "main" },
+  { from: "decode", to: "output_return", kind: "main" },
+  { from: "startup", to: "scheduling", kind: "main" },
+  { from: "prefill", to: "pd_transfer", kind: "branch" },
+  { from: "pd_transfer", to: "decode", kind: "branch" },
+  { from: "speculative", to: "decode", kind: "branch" },
+  { from: "output_return", to: "resource_reclaim", kind: "return" },
+  { from: "resource_reclaim", to: "scheduling", kind: "return" },
+] as const satisfies readonly { from: Stage; to: Stage; kind: "main" | "branch" | "return" }[];
+type Wire = typeof edges[number] & { d: string; label?: string; x?: number; y?: number };
 const wireColors = { main: "#32806a", branch: "#8b78af", return: "#ae8950" };
 
 function Connections({ wires }: { wires: Wire[] }) {
@@ -36,11 +47,11 @@ function Connections({ wires }: { wires: Wire[] }) {
           </marker>
         ))}
       </defs>
-      {wires.map(({ name, d, label, x, y }, index) => (
-        <g key={index}>
-          <path className={`flow-${name}-path`} d={d} markerEnd={`url(#${id + name})`} />
-          {name === "main" && <path className="flow-moving-path" d={d} />}
-          {label && <text className={`flow-wire-label flow-${name}-label`} x={x} y={y}>{label}</text>}
+      {wires.map(({ from, to, kind, d, label, x, y }) => (
+        <g key={`${from}-${to}`} data-from={from} data-to={to} data-kind={kind}>
+          <path className={`flow-${kind}-path`} d={d} markerEnd={`url(#${id + kind})`} />
+          {kind === "main" && <path className="flow-moving-path" d={d} />}
+          {label && <text className={`flow-wire-label flow-${kind}-label`} x={x} y={y}>{label}</text>}
         </g>
       ))}
     </svg>
@@ -114,33 +125,44 @@ export default function InferenceFlow({ entries }: { entries: FlowEntry[] }) {
         const top = r.top - origin.top - element!.clientTop;
         return { left, top, right: left + r.width, bottom: top + r.height, x: left + r.width / 2, y: top + r.height / 2 };
       }
-      const next: Wire[] = [];
       const vertical = getComputedStyle(element).getPropertyValue("--flow-vertical").trim() === "1";
-      if (vertical) {
-        const sequence: Stage[] = ["startup", "scheduling", "prefill", "pd_transfer", "speculative", "decode", "output_return", "resource_reclaim"];
-        sequence.slice(1).forEach((stage, i) => {
-          const from = rect(sequence[i]), to = rect(stage);
-          next.push({ name: stage === "resource_reclaim" ? "return" : stage === "pd_transfer" || stage === "speculative" || stage === "decode" ? "branch" : "main", d: `M${from.x} ${from.bottom + 2}V${to.top - 4}` });
-        });
-      } else {
-        main.slice(1).forEach((stage, i) => {
-          const from = rect(main[i], true), to = rect(stage, true);
-          next.push({ name: "main", d: `M${from.right} ${from.y}H${to.left - 4}`, label: ["批次", "KV 缓存", "新 token"][i], x: (from.right + to.left) / 2, y: from.y - 12 });
-        });
-        const startup = rect("startup"), scheduling = rect("scheduling");
-        next.push({ name: "main", d: `M${startup.x} ${startup.bottom + 2}V${scheduling.top - 12}H${scheduling.x}V${scheduling.top - 4}` });
-        for (const [fromStage, toStage] of [["prefill", "pd_transfer"], ["pd_transfer", "decode"], ["speculative", "decode"]] as const) {
-          const from = rect(fromStage), to = rect(toStage);
+      const next = edges.map((edge): Wire => {
+        const { from: fromStage, to: toStage, kind } = edge;
+        const from = rect(fromStage), to = rect(toStage);
+        if (vertical) {
+          if (kind === "return" && fromStage === "resource_reclaim") {
+            return { ...edge, d: `M${from.left - 2} ${from.y}H12V${to.y}H${to.left - 4}` };
+          }
+          // Bypass optional cards in the reserved outer lanes, never through their content.
+          if (fromStage === "prefill" && toStage === "decode" || fromStage === "pd_transfer") {
+            const lane = kind === "main" ? from.left - 14 : from.right + 14;
+            const endX = to.x + (kind === "main" ? -18 : 18);
+            return { ...edge, d: `M${from.x} ${from.bottom + 2}V${from.bottom + 14}H${lane}V${to.top - 14}H${endX}V${to.top - 4}` };
+          }
+          return { ...edge, d: `M${from.x} ${from.bottom + 2}V${to.top - 4}` };
+        }
+        if (kind === "main" && fromStage !== "startup") {
+          const fromArt = rect(fromStage, true), toArt = rect(toStage, true);
+          const label = { scheduling: "批次", prefill: "KV 缓存", decode: "新 token" }[fromStage];
+          return { ...edge, d: `M${fromArt.right} ${fromArt.y}H${toArt.left - 4}`, label, x: (fromArt.right + toArt.left) / 2, y: fromArt.y - 12 };
+        }
+        if (fromStage === "startup") {
+          return { ...edge, d: `M${from.x} ${from.bottom + 2}V${to.top - 12}H${to.x}V${to.top - 4}` };
+        }
+        if (kind === "branch") {
           const up = fromStage === "prefill";
           const startY = up ? from.top - 2 : from.bottom + 2;
           const endY = up ? to.bottom + 4 : to.top - 4;
           const endX = to.x + (fromStage === "speculative" ? 18 : 0);
-          next.push({ name: "branch", d: `M${from.x} ${startY}V${(startY + endY) / 2}H${endX}V${endY}` });
+          return { ...edge, d: `M${from.x} ${startY}V${(startY + endY) / 2}H${endX}V${endY}` };
         }
-      }
-      const output = rect("output_return", !vertical), reclaim = rect("resource_reclaim"), scheduling = rect("scheduling", !vertical);
-      if (!vertical) next.push({ name: "return", d: `M${output.right} ${output.y}H${element.clientWidth - 12}V${reclaim.y}H${reclaim.right + 4}` });
-      next.push({ name: "return", d: `M${reclaim.left - 2} ${reclaim.y}H12V${scheduling.y}H${scheduling.left - 4}` });
+        if (fromStage === "output_return") {
+          const output = rect(fromStage, true);
+          return { ...edge, d: `M${output.right} ${output.y}H${element.clientWidth - 12}V${to.y}H${to.right + 4}` };
+        }
+        const scheduling = rect("scheduling", true);
+        return { ...edge, d: `M${from.left - 2} ${from.y}H12V${scheduling.y}H${scheduling.left - 4}` };
+      });
       setWires(next);
     }
     const observer = new ResizeObserver(connect);

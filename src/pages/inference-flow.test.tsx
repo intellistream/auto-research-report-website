@@ -21,6 +21,7 @@ const positions: Record<string, [number, number, number, number]> = {
   scheduling: [28, 160, 165, 196], prefill: [201, 160, 165, 196], decode: [374, 160, 165, 196],
   output_return: [547, 160, 165, 196], resource_reclaim: [201, 388, 338, 104],
 };
+const verticalOrder = ["startup", "scheduling", "prefill", "pd_transfer", "speculative", "decode", "output_return", "resource_reclaim"];
 
 beforeEach(() => {
   vertical = false;
@@ -34,7 +35,9 @@ beforeEach(() => {
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(callback, 0));
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     const stage = this.closest<HTMLElement>("[data-stage]")?.dataset.stage;
-    const [x, y, width, height] = stage ? positions[stage] : [0, 0, 742, 510];
+    const [x, y, width, height] = stage
+      ? vertical ? [40, 16 + verticalOrder.indexOf(stage) * 224, 220, 196] : positions[stage]
+      : [0, 0, 742, 510];
     return DOMRect.fromRect({ x: x + offset, y, width, height });
   });
   const computed = window.getComputedStyle.bind(window);
@@ -69,10 +72,40 @@ describe("responsive daily inference flow", () => {
     expect(container.querySelector(".flow-main-path")?.getAttribute("d")).toBe("M193 258H197");
     vertical = true;
     act(() => resize([], {} as ResizeObserver));
-    expect(container.querySelector(".flow-main-path")?.getAttribute("d")).toBe("M138 130V156");
+    expect(container.querySelector('[data-from="startup"] .flow-main-path')?.getAttribute("d")).toBe("M150 214V236");
     expect(container.querySelectorAll(".flow-wire-label")).toHaveLength(0);
     unmount();
     expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the same directed topology in desktop and narrow layouts, with independent optional branches", () => {
+    const { container } = render(<MemoryRouter><InferenceFlow entries={entries} /></MemoryRouter>);
+    const topology = () => [...container.querySelectorAll<SVGGElement>(".flow-connections > g")]
+      .map(wire => [wire.dataset.from, wire.dataset.to, wire.dataset.kind]).sort();
+    const desktop = topology();
+    expect(desktop).toEqual([
+      ["startup", "scheduling", "main"],
+      ["scheduling", "prefill", "main"],
+      ["prefill", "decode", "main"],
+      ["decode", "output_return", "main"],
+      ["prefill", "pd_transfer", "branch"],
+      ["pd_transfer", "decode", "branch"],
+      ["speculative", "decode", "branch"],
+      ["output_return", "resource_reclaim", "return"],
+      ["resource_reclaim", "scheduling", "return"],
+    ].sort());
+    vertical = true;
+    act(() => resize([], {} as ResizeObserver));
+    expect(topology()).toEqual(desktop);
+    expect(topology()).toContainEqual(["prefill", "decode", "main"]);
+    expect(topology()).toContainEqual(["prefill", "pd_transfer", "branch"]);
+    expect(topology()).toContainEqual(["pd_transfer", "decode", "branch"]);
+    expect(topology()).toContainEqual(["speculative", "decode", "branch"]);
+    expect(container.querySelector('[data-from="pd_transfer"][data-to="speculative"]')).toBeNull();
+    expect(container.querySelector('[data-from="prefill"][data-to="decode"] path')?.getAttribute("d"))
+      .toBe("M150 662V674H26V1122H132V1132");
+    expect(container.querySelector('[data-from="pd_transfer"][data-to="decode"] path')?.getAttribute("d"))
+      .toBe("M150 886V898H274V1122H168V1132");
   });
 
   it("preserves PR destinations, expanded lists and focus restoration", async () => {

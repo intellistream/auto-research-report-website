@@ -359,7 +359,8 @@
     --flow-vertical: 1;
     grid-template-columns: minmax(0, 1fr);
     gap: 28px;
-    padding: 16px 24px;
+    /* Separate the green bypass and amber return on the left, purple bypass on the right. */
+    padding: 16px 40px;
   }
   .flow-stage {
     grid-column: 1;
