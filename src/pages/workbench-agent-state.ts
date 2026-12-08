@@ -297,7 +297,11 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       for (const receipt of action.detail.turns || []) next = turnStatus(next, receipt) as typeof next;
       const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
       if (next.activeTurn && (next.activeTurn.terminalStatus || receipt?.referencesUnavailable)) next = { ...next, activeTurn: {
-        ...next.activeTurn, streamingBody: "", citations: [], toolCalls: [],
+        ...next.activeTurn, streamingBody: "", citations: [],
+        toolCalls: next.activeTurn.terminalStatus === "completed" && !next.activeTurn.replayIncomplete
+          && !receipt?.referencesUnavailable && !messages.some(message => message.turnId === next.activeTurn?.turnId && message.sourceRedacted)
+          ? next.activeTurn.toolCalls.filter(call => call.notePage || call.feedbackPage).map(call => ({ ...call, hits: undefined, resultSummary: undefined }))
+          : [],
         ...(receipt?.referencesUnavailable ? { replayIncomplete: true } : {}),
       } };
       return next;

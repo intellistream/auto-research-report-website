@@ -743,7 +743,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     } catch (error) { onError(error instanceof AgentApiError ? error : new AgentApiError("执行流连接未能确认。", "stream_failed", 0, { failureCategory: "status_unknown" })); }
   }
   function composerInput(composer: typeof state.composer, draft = composer.text): CreateAgentTurnInput {
-    return { message: draft.trim(), tool: composer.selectedSkill ?? (!draft.trim().startsWith("@") ? "auto_retrieval" : undefined),
+    const message = draft.trim();
+    const automatic = !composer.selectedSkill && !message.startsWith("@");
+    return { message, tool: automatic ? "auto_retrieval" : composer.selectedSkill ?? undefined,
+      ...(automatic ? { arguments: { query: message, automatic: true } } : {}),
       ...(composer.selectedSkill === "note_lookup" && composer.noteLookup ? { arguments: { ...composer.noteLookup } } : {}),
       ...(composer.selectedSkill === "feedback_lookup" ? { arguments: composer.feedbackLookup ? { ...composer.feedbackLookup } : { query: "", offset: 0, limit: 10 } } : {}),
       references: composer.references.map(item => ({ ...item })) };
@@ -789,7 +792,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const turn = await request(next => agentApi.createTurn(sessionId, input, { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
       pendingTurnOpRef.current.delete(sessionId);
       dispatch({ type: "CLEAR_FAILURE", key: `turn:${sessionId}` });
-      dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill ?? input.tool ?? null }, userMessage: { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
+      dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill }, userMessage: { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
         role: "user", body: input.message, references: input.references, sourceRefs: [], createdAt: new Date().toISOString() } });
       dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [] } });
       connectTurn(turn);
@@ -819,7 +822,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const composer = current.current.composer;
       if (JSON.stringify(composerInput(composer)) === operation.requestFingerprint)
         dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [] } });
-      dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill ?? operation.input.tool ?? null }, userMessage: current.current.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.role === "user")
+      dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill }, userMessage: current.current.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.role === "user")
         ? undefined : { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
           role: "user", body: operation.input.message, references: operation.input.references, sourceRefs: [], createdAt: new Date().toISOString() } });
       activeHandle.current?.abort(); connectTurn(turn);

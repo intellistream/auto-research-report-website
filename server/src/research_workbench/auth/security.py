@@ -126,8 +126,8 @@ class AuthSecurityMiddleware:
                     message["headers"].append((b"vary", b"Cookie"))
             await send(message)
 
-        # Apply policy before all API routers, including independently authenticated
-        # integrations. A browser cannot bypass it by choosing another write route.
+        # Apply policy to authenticated sessions before dispatch. Independently
+        # authenticated Notes routes check the owner after resolving credentials.
         if (
             self.config.read_only_user_ids
             and protected

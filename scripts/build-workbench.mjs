@@ -28,6 +28,12 @@ export function deterministicGzip(buffer) {
 }
 
 const allowedWebsiteOrigins = new Set([
+  "https://github.com/XilingGao/auto-research-report-website.git",
+  "https://github.com/XilingGao/auto-research-report-website",
+  "git@github.com:XilingGao/auto-research-report-website.git",
+  "git@github.com:XilingGao/auto-research-report-website",
+  "ssh://git@github.com:XilingGao/auto-research-report-website.git",
+  "ssh://git@github.com:XilingGao/auto-research-report-website",
   "https://github.com/KazzeMaru/auto-research-report-website.git",
   "https://github.com/KazzeMaru/auto-research-report-website",
   "git@github.com:KazzeMaru/auto-research-report-website.git",

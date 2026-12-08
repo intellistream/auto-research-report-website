@@ -29,6 +29,7 @@ MESSAGES = {
     "timestamp_out_of_window": "Timestamp is outside the allowed window.",
     "authz_stale": "Authentication authorization is stale.",
     "forbidden": "Operation is forbidden.",
+    "read_only_account": "This account can read but cannot change notes.",
     "scope_denied": "Required scope is missing.",
     "origin_rejected": "Origin is not allowed.",
     "csrf_invalid": "Invalid CSRF token.",

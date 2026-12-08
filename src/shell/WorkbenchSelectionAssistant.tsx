@@ -8,7 +8,7 @@ import type { StructuredReferenceChip } from "../pages/workbench-agent-contracts
 import { ArrowUpRight, Quote, MoveDiagonal2, X } from "lucide-react";
 import { resizePanel, viewportSize, type Point, type Size } from "./assistant-position";
 import { useFloatingDrag } from "./useFloatingDrag";
-import mascot from "./assistant-mascot.png";
+import mascot from "./assistant-mascot.webp";
 import "../pages/workbench.css";
 import "../pages/workbench-agent.css";
 import "../pages/workbench-agent-layout.css";

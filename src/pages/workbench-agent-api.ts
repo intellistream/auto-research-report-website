@@ -1,5 +1,5 @@
 import { WorkbenchApi } from "./workbench-api";
-import { normalizeRequestedSkill } from "./workbench-agent-skills";
+import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
   AgentApiError, createAgentAuthProvider, isAgentAbortError,
   type AgentClientAuthProvider, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
@@ -198,9 +198,9 @@ function normalizeTurnReferences(value: unknown): StructuredReferenceChip[] {
   if (!Array.isArray(value)) throw new Error("Invalid turn references");
   return value.map(ref => {
     if (!agentObject(ref) || typeof ref.id !== "string" || typeof ref.label !== "string"
-      || !["report", "section", "note", "daily_report"].includes(String(ref.kind))) throw new Error("Invalid reference");
+      || !["report", "section", "note", "daily_report", "public_selection"].includes(String(ref.kind))) throw new Error("Invalid reference");
     const chip: Record<string, string> = { id: ref.id, label: ref.label, kind: String(ref.kind) };
-    for (const key of ["reportId", "reportVersion", "jsonPointer", "sectionId", "sectionTitle", "nodeId", "noteId", "dailyReportId", "studyId"]) {
+    for (const key of ["reportId", "reportVersion", "jsonPointer", "sectionId", "sectionTitle", "nodeId", "noteId", "dailyReportId", "studyId", "anchor"]) {
       if (ref[key] !== undefined) chip[key] = requiredString(ref[key]);
     }
     return chip as unknown as StructuredReferenceChip;
@@ -228,7 +228,7 @@ export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, e
   if (value.retryInput != null) {
     const input = value.retryInput;
     if (!agentObject(input) || typeof input.message !== "string" || !input.message.trim()
-      || (input.tool !== undefined && !["kb_decision_search", "report_section_reader", "note_lookup", "public_daily_search", "research_query", "decompose_report", "compare_reports"].includes(String(input.tool)))
+      || (input.tool !== undefined && (typeof input.tool !== "string" || !Object.hasOwn(AGENT_SKILL_LABELS, input.tool)))
       || (input.arguments !== undefined && !agentObject(input.arguments))) throw new Error("Invalid retry input");
     retryInput = { message: input.message, references: normalizeTurnReferences(input.references),
       ...(input.tool !== undefined ? { tool: input.tool as AgentSkillName } : {}), ...(input.arguments !== undefined ? { arguments: input.arguments as Record<string, unknown> } : {}) };

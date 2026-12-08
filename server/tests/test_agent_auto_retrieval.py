@@ -61,6 +61,20 @@ def test_feedback_natural_question_uses_owner_and_real_filters(feedback_world):
     assert "未调用回答模型" in response.text
 
 
+@pytest.mark.parametrize("automatic", [True, False])
+def test_retrieval_badge_records_an_explicit_skill_only(feedback_world, automatic):
+    world, _ = feedback_world
+    query = "我的反馈"
+    turn, _ = world.run_turn(
+        query, tool="auto_retrieval", arguments={"query": query, "automatic": automatic}
+    )
+    expected = None if automatic else "auto_retrieval"
+    assert turn["requestedSkill"] == expected
+    detail = world.request("GET", f"/api/agent/sessions/{turn['sessionId']}").json()
+    assert detail["turns"][0]["requestedSkill"] == expected
+    assert next(m for m in detail["messages"] if m["role"] == "user")["requestedSkill"] == expected
+
+
 def test_combined_lookup_preserves_sources_and_feedback_revocation(
     worlds, publication, monkeypatch
 ):

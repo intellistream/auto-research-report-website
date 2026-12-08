@@ -121,9 +121,11 @@ _RETRYABLE_TURN_ERRORS = frozenset(
 # Public composer/SDK identities only. Internal or injected tools are never labels.
 _PUBLIC_SKILL_NAMES = frozenset(
     {
+        "auto_retrieval",
         "kb_decision_search",
         "report_section_reader",
         "note_lookup",
+        "feedback_lookup",
         "public_daily_search",
         "research_query",
         "decompose_report",
@@ -134,6 +136,8 @@ _PUBLIC_SKILL_NAMES = frozenset(
 
 def requested_skill(request):
     name = request.get("tool") if type(request) is dict else None
+    if name == "auto_retrieval" and (request.get("arguments") or {}).get("automatic") is True:
+        return None
     return name if isinstance(name, str) and name in _PUBLIC_SKILL_NAMES else None
 
 
@@ -407,7 +411,7 @@ class SkillRuntime:
         self.registry = registry or SkillRegistry(
             [
                 SkillSpec("kb_decision_search", self.kb_decision_search, frozenset({"query"})),
-                SkillSpec("auto_retrieval", self.auto_retrieval, frozenset({"query"})),
+                SkillSpec("auto_retrieval", self.auto_retrieval, frozenset({"query", "automatic"})),
                 SkillSpec(
                     "report_section_reader",
                     self.report_section_reader,
@@ -1553,7 +1557,9 @@ class SkillRuntime:
             retained_source_ids=tuple(sorted(refs - excerpts)),
         )
 
-    async def auto_retrieval(self, context, query):
+    async def auto_retrieval(self, context, query, automatic=False):
+        if type(automatic) is not bool:
+            raise fail("invalid_request")
         settings = self.settings(context)
         selected = []
         for chip in context.state.references:
@@ -3563,7 +3569,8 @@ class AgentRuntimeService:
                 messages = [
                     dict(row)
                     for row in db.execute(
-                        "SELECT m.*, json_extract(t.output_json, '$.request.tool') AS requested_skill "
+                        "SELECT m.*, json_extract(t.output_json, '$.request.tool') AS requested_skill, "
+                        "json_type(t.output_json, '$.request.arguments.automatic') = 'true' AS automatic_skill "
                         "FROM agent_messages m LEFT JOIN agent_tool_calls t ON t.call_id=m.turn_id||':runtime' "
                         "WHERE m.session_id=? ORDER BY m.created_at,m.message_id",
                         (session_id,),
@@ -3610,7 +3617,12 @@ class AgentRuntimeService:
                 sourceRefs=json.loads(message["source_refs_json"]),
                 createdAt=utc_iso(message["created_at"]),
                 sourceRedacted=bool(message.get("source_redacted", False)),
-                requestedSkill=requested_skill(dict(tool=message.get("requested_skill")))
+                requestedSkill=requested_skill(
+                    dict(
+                        tool=message.get("requested_skill"),
+                        arguments={"automatic": bool(message.get("automatic_skill"))},
+                    )
+                )
                 if message["role"] == "user" and not message.get("source_redacted")
                 else None,
             )

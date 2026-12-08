@@ -243,6 +243,11 @@ class NotesService:
         uuid_value(current["user_id"])
         return current
 
+    def require_mutable_owner(self, owner, *, config=None):
+        policy = self.auth_config if config is None else config
+        if owner in getattr(policy, "read_only_user_ids", ()):
+            raise NotesError(403, "read_only_account")
+
     async def authenticate_user(self, request, *, session_only=False):
         config = self.auth_config or getattr(
             getattr(request.app.state, "workbench_auth", None), "config", None
@@ -282,7 +287,12 @@ class NotesService:
                 if token is None:
                     raise NotesError(401, "unauthenticated")
                 check_csrf(request, config, token)
-        return await run_in_threadpool(self.current_member, member, writing=request.method == "PUT")
+        member = await run_in_threadpool(
+            self.current_member, member, writing=request.method == "PUT"
+        )
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            self.require_mutable_owner(member["user_id"], config=config)
+        return member
 
     def _invalid_pat(self, bucket):
         allowed, retry = self.pat_invalid_rate_limiter.check_and_consume(bucket)
@@ -717,6 +727,7 @@ class NotesService:
         self, db, member, event, *, direct_delete=False, raw_event=None, trusted_retention=False
     ):
         owner = member["user_id"]
+        self.require_mutable_owner(owner)
         self.current_member(member, writing=event["operation"] == "upsert")
         if "target" in event:
             event = {**event, "target": sanitize_report_target(event["target"])}
@@ -957,6 +968,7 @@ class NotesService:
     def ingest_batch(self, integration, payload, raw_body):
         member = self.resolve_identity(integration, payload["identity"])
         owner, events = member["user_id"], payload["events"]
+        self.require_mutable_owner(owner)
         for event in events:
             if event["sourceApp"] != integration.source_app:
                 raise NotesError(403, "forbidden")
@@ -1024,6 +1036,7 @@ class NotesService:
         self, member, source, external, key, raw_body, path, *, event=None, version=None
     ):
         owner = member["user_id"]
+        self.require_mutable_owner(owner)
         with self.kb.transaction(owner) as db:
             self.current_member(member, writing=event is not None)
             method = "PUT" if event is not None else "DELETE"
@@ -1117,7 +1130,9 @@ class NotesService:
             ).fetchone()
         if not row or not row["enabled"] or row["source_app"] != integration.source_app:
             raise NotesError(401, "invalid_signature")
-        return self.resolve_identity(integration, {"kind": "workbench_user_id", "value": owner})
+        member = self.resolve_identity(integration, {"kind": "workbench_user_id", "value": owner})
+        self.require_mutable_owner(member["user_id"])
+        return member
 
     def start_pull_reconciliation(self, integration, owner_user_id):
         member = self._pull_member(integration, owner_user_id)
