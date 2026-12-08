@@ -707,13 +707,24 @@ def test_settlement_failure_rolls_back_audit_and_held_release(stale, monkeypatch
     assert snapshot(stale) == before
 
 
-def test_other_unknown_call_stays_pending(stale):
+def test_other_unknown_call_stays_pending(stale, monkeypatch):
     other = stale.ledger.prepare_call(stale.turn_id, 5, site_tokens=10, site_cost_nusd=100)
     stale.ledger.mark_call_sent_unknown(other["call_id"])
     stale.clock.now += 901
-    result = write_off(stale)
+    def forbid_bootstrap(*args, **kwargs):
+        pytest.fail("maintenance must use the existing private database read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stale.kb, "connection", forbid_bootstrap)
+        result = write_off(stale)
     assert result["turn_state"] == "running" and result["agentRunning"] == 1
     assert result["site_after"]["held"] == dict(tokens=10, cost_nusd=100)
+    with stale.control.connection() as db:
+        marker = db.execute(
+            "SELECT value FROM wb_runtime_meta WHERE key=?",
+            ("agent_execution_finished:" + stale.turn_id,),
+        ).fetchone()
+        assert marker[0] == "true"
     stale.ledger.reconcile_call_usage(
         other["call_id"], input_tokens=1, output_tokens=2, cost_nusd=10
     )

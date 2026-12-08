@@ -152,8 +152,8 @@ class AgentLedgerManager:
                 raise fail("forbidden")
         return dict(member)
 
-    def turn(self, turn_id, *, owner_user_id=None):
-        with self.control_store.connection() as db:
+    def turn(self, turn_id, *, owner_user_id=None, _db=None):
+        with self.control_store.connection() if _db is None else nullcontext(_db) as db:
             row = db.execute(
                 "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
             ).fetchone()
@@ -873,13 +873,18 @@ class AgentLedgerManager:
             self._settle_site(identity, 0, 0, not_sent=True, db=db)
             self._release_optional(db, identity)
 
-    def mark_execution_finished(self, turn_id):
+    def mark_execution_finished(self, turn_id, *, _db=None):
         """Release only concurrency, after durable terminal/deletion proof.
 
         Unknown provider costs remain reserved in both financial ledgers.
         """
-        turn = self.turn(turn_id)
-        with self.kb_store.connection(turn["owner_user_id"]) as db:
+        turn = self.turn(turn_id, _db=_db)
+        # The maintenance path already holds the control writer. Read the
+        # existing private database without triggering bootstrap or replay.
+        connection = (
+            self.kb_store.connection if _db is None else self.kb_store.existing_readonly_connection
+        )
+        with connection(turn["owner_user_id"]) as db:
             terminal = db.execute(
                 "SELECT 1 FROM agent_turns WHERE turn_id=? AND state IN ('completed','failed','cancelled')",
                 (turn_id,),
@@ -896,7 +901,7 @@ class AgentLedgerManager:
             )
         if not terminal and not deleted:
             return False
-        with self.control_store.transaction() as db:
+        with self.control_store.transaction() if _db is None else nullcontext(_db) as db:
             db.execute(
                 "INSERT OR IGNORE INTO wb_runtime_meta(key,value) VALUES(?,?)",
                 ("agent_execution_finished:" + turn_id, "true"),
@@ -937,7 +942,7 @@ class AgentLedgerManager:
                     (turn_id,),
                 ).fetchone()
             if totals[2]:
-                self.mark_execution_finished(turn_id)
+                self.mark_execution_finished(turn_id, _db=_db)
                 return turn | {"settlement_state": "pending"}
             if turn["state"] == "reserved" and not turn["started"] and error_code == "cancelled":
                 # release_unstarted_turn rechecks state and paid intents under its
