@@ -2787,6 +2787,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
 
 describe("report origin navigation", () => {
   it("restores both drafts and navigates to the exact generating call", async () => {
+    jobs[0] = { ...jobs[0], deleteState: "none" };
     cards = [researchCard({ status: "confirmed", jobId: "j1", jobStatus: "complete", reportReady: true })];
     intercept = path => path === "/api/agent/projects/p1/jobs/j1/origin"
       ? json({ source: { sessionId: "s1", projectId: "p1", callId: "call1" } }) : undefined;
@@ -2797,7 +2798,7 @@ describe("report origin navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Project A" })); await flush();
     // Use the actual project report list and its open action.
     openReportPane();
-    const reportList = (await screen.findAllByRole("button", { name: /同名报告/ }))[0];
+    const reportList = await screen.findByRole("button", { name: "报告 #1 · 同名报告" });
     fireEvent.click(reportList);
     fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/research?project=p1&session=s1"));

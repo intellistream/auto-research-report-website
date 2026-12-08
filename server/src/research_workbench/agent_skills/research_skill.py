@@ -676,7 +676,7 @@ class ResearchSkillBridge:
         _identifier(study_id)
         _identifier(job_id)
         job = self.research_store.get_job(user, study_id, job_id)
-        if job.get("deleteState") is not None or job.get("status") == "deleted":
+        if job.get("deleteState") not in (None, "none") or job.get("status") == "deleted":
             raise ResearchSkillError("not_found", status=404)
         with self.kb_store.connection(owner) as db:
             rows = db.execute(

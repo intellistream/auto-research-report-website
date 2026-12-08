@@ -64,7 +64,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const [state, reactDispatch] = useReducer(agentWorkspaceReducer, undefined, createInitialAgentWorkspaceState);
   const current = useRef(state), propsRef = useRef(props); current.current = state; propsRef.current = props;
   const alive = useRef(true), cleared = useRef(false), generation = useRef(0), contextEpoch = useRef(0);
-  const readerEpoch = useRef(0);
+  const readerEpoch = useRef(0), originEpoch = useRef(0);
+  const originFlight = useRef<number | null>(null);
   const controllers = useRef(new Map<AbortController, boolean>()), activeHandle = useRef<AgentTurnStreamHandle | null>(null);
   const streamGeneration = useRef(0);
   const authLostRef = useRef<(error: AgentApiError | WorkbenchError) => void>(() => undefined);
@@ -115,7 +116,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (next.activeTurn) next = { ...next, activeTurn: { ...next.activeTurn, memoryProposals: next.activeTurn.memoryProposals.map(item =>
       deadMemoryIdsRef.current.has(item.memoryId) ? { ...item, body: "", sourceRefs: [], state: "retracted", unavailable: true } : item) } };
     if (next.activeProjectId !== current.current.activeProjectId || next.activeSessionId !== current.current.activeSessionId
-      || next.reader.jobId !== current.current.reader.jobId) readerEpoch.current++;
+      || next.reader.jobId !== current.current.reader.jobId) { readerEpoch.current++; originEpoch.current++; }
+    else if (next.reader.open !== current.current.reader.open) originEpoch.current++;
     current.current = next;
     if (alive.current) reactDispatch({ type: "PATCH", patch: next });
   }, []);
@@ -225,7 +227,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     routeConversation.current = undefined;
     readVersions.current = { usage: 0, index: 0, detail: 0, cards: 0, cardList: 0 }; cardReads.current.clear();
     dispatch({ type: "RESET_ALL" });
-    if (alive.current) { setBusy(false); setReconciling(false); setOverviewDismissed(false); setFocusRequest(0); setLegacyContext(""); dispatch({ type: "PATCH", patch: { authClearedNotice: "私人工作区已清空，请重新确认登录状态。" } }); }
+    if (alive.current) { setBusy(false); setReconciling(false); setOverviewDismissed(false); setFocusRequest(0); setLegacyContext(""); setOriginStatus(null); setOriginTarget(null); setComposerNotice(""); dispatch({ type: "PATCH", patch: { authClearedNotice: "私人工作区已清空，请重新确认登录状态。" } }); }
   }, [api, agentApi, streamClient, rawNotesApi, rawMemoryApi, dispatch]);
   authLostRef.current = error => {
     if (!alive.current) return;
@@ -1001,15 +1003,18 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   };
   const reportJobId = state.reader.jobId;
   const reportContextCurrent = () => contextCurrent() && reportJobId === current.current.reader.jobId;
-  const originKey = readerEpoch.current;
+  const originKey = originEpoch.current;
   const originState = originStatus?.key === originKey ? originStatus.state : undefined;
   const originJob = state.reader.job;
-  const canOpenOrigin = !!originJob && originJob.status === "complete" && !originJob.deleteState
+  const canOpenOrigin = !!originJob && originJob.status === "complete" && (!originJob.deleteState || originJob.deleteState === "none")
     && !props.deletedReports.has(originJob.reportId || originJob.id) && !state.reader.error;
   async function openReportOrigin() {
     if (!canOpenOrigin || !originJob || !propsRef.current.available || writeLock.current || !reportContextCurrent() || originState === "loading") return;
-    const key = readerEpoch.current;
-    const stillReading = () => reportContextCurrent() && key === readerEpoch.current && current.current.reader.open && propsRef.current.available;
+    const key = originEpoch.current;
+    if (originFlight.current === key) return;
+    originFlight.current = key;
+    const stillReading = () => reportContextCurrent() && key === originEpoch.current && current.current.reader.open && propsRef.current.available
+      && !writeLock.current && !propsRef.current.deletedReports.has(originJob.reportId || originJob.id);
     setOriginStatus({ key, state: "loading" });
     try {
       const source = await request(signal => agentApi.getReportOrigin(originJob.studyId, originJob.id, signal));
@@ -1024,7 +1029,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       setOriginStatus(null);
       setDefaultReaderOpen(false);
       const selected = current.current;
-      if (selected.activeSessionId !== source.sessionId || selected.activeProjectId !== source.projectId) selectSession(target);
+      if (selected.activeSessionId !== source.sessionId || selected.activeProjectId !== source.projectId) {
+        selectSession(target);
+        dispatch({ type: "READER", patch: { open: false, fullscreen: false, mobilePane: "chat" } });
+      }
       else {
         dispatch({ type: "READER", patch: { open: false, fullscreen: false, mobilePane: "chat" } });
         navigateContext(source.projectId, source.sessionId);
@@ -1033,6 +1041,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     } catch (error) {
       if (stillReading() && !isAgentAbortError(error)) setOriginStatus({ key, state: error instanceof AgentApiError && error.status === 404 ? "missing" : "error" });
     } finally {
+      if (originFlight.current === key) originFlight.current = null;
       setOriginStatus(old => old?.key === key && old.state === "loading" ? null : old);
     }
   }
@@ -1181,9 +1190,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           dispatch({ type: "PATCH", patch: { projects: [...current.current.projects, project] } }); void loadIndex(); selectProject(project.id);
         }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
         onRenameProject={(id, name) => perform(async signal => { const project = await request(() => api.renameStudy(id, name), signal); dispatch({ type: "PATCH", patch: { projects: current.current.projects.map(item => item.id === id ? project : item) } }); void loadIndex(); }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
-        onDeleteProject={id => perform(async signal => { await request(() => api.deleteStudy(id), signal); if (current.current.activeProjectId === id) selectProject(null); dispatch({ type: "PATCH", patch: { projects: current.current.projects.filter(item => item.id !== id), sessions: current.current.sessions.filter(item => item.studyId !== id) } }); void loadIndex(); }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
+        onDeleteProject={id => perform(async signal => { await request(() => api.deleteStudy(id), signal); if (current.current.activeProjectId === id) selectProject(null); dispatch({ type: "DISCARD_COMPOSER_DRAFTS", projectId: id }); dispatch({ type: "PATCH", patch: { projects: current.current.projects.filter(item => item.id !== id), sessions: current.current.sessions.filter(item => item.studyId !== id) } }); void loadIndex(); }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
         onRenameSession={renameSession}
-        onDeleteSession={id => perform(async signal => { await request(next => agentApi.deleteSession(id, next), signal); if (current.current.activeSessionId === id) selectProject(current.current.activeProjectId); dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.filter(item => item.sessionId !== id) } }); void loadIndex(); })}
+        onDeleteSession={id => perform(async signal => { await request(next => agentApi.deleteSession(id, next), signal); if (current.current.activeSessionId === id) selectProject(current.current.activeProjectId); dispatch({ type: "DISCARD_COMPOSER_DRAFTS", sessionId: id }); dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.filter(item => item.sessionId !== id) } }); void loadIndex(); })}
         onProjectSettings={id => { if (id !== state.activeProjectId) selectProject(id); setSourcesOpen(true); }}
         onMemory={openMemoryDrawer} onCloseDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
     </aside>

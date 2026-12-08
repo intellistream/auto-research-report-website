@@ -109,6 +109,7 @@ export function isTurnStreaming(turn: AgentLiveTurn | null): boolean {
 export type AgentWorkspaceAction =
   | { type: "RESET_ALL" }
   | { type: "PATCH"; patch: Partial<AgentWorkspaceState> }
+  | { type: "DISCARD_COMPOSER_DRAFTS"; projectId?: string; sessionId?: string }
   | { type: "COMPOSER"; patch: Partial<AgentWorkspaceState["composer"]> }
   | { type: "BIND_RESEARCH_COMPOSER"; callId: string; sessionId: string; snapshot: AgentWorkspaceState["composer"] }
   | { type: "RELEASE_RESEARCH_COMPOSER_SOURCE"; callId: string }
@@ -268,6 +269,13 @@ function releaseTerminalResearchComposerSources(state: AgentWorkspaceState, card
 export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentWorkspaceAction): AgentWorkspaceState {
   switch (action.type) {
     case "RESET_ALL": return createInitialAgentWorkspaceState();
+    case "DISCARD_COMPOSER_DRAFTS": {
+      const composerDrafts = Object.fromEntries(Object.entries(state.composerDrafts).filter(([key]) => {
+        const [projectId, sessionId] = JSON.parse(key);
+        return !(action.projectId !== undefined && projectId === action.projectId) && !(action.sessionId !== undefined && sessionId === action.sessionId);
+      }));
+      return { ...state, composerDrafts };
+    }
     case "PATCH": {
       const next = { ...state, ...action.patch };
       return action.patch.researchCards ? releaseTerminalResearchComposerSources(next, action.patch.researchCards) : next;
