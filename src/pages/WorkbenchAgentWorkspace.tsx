@@ -620,7 +620,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (inspectTurnId) {
         try {
           const receipt = await request(signal => agentApi.getTurn(inspectTurnId, signal));
-          if (receipt.turnId === inspectTurnId && receipt.sessionId === selected.activeSessionId) dispatch({ type: "TURN_STATUS", turn: receipt });
+          if (receipt.turnId === inspectTurnId && receipt.sessionId === selected.activeSessionId) {
+            dispatch({ type: "TURN_STATUS", turn: receipt });
+            if (current.current.activeTurn?.turnId === receipt.turnId && current.current.activeTurn.terminalStatus) {
+              streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null;
+            }
+          }
         } catch (error) {
           if (cleared.current || context !== contextEpoch.current) throw error;
           showReadError(error, message => ({ type: "PATCH", patch: { sessionError: message } }));
@@ -694,6 +699,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       || !["prepared", "running"].includes(turn.state)) return;
     activeHandle.current?.abort(); activeHandle.current = null;
     const epoch = generation.current, context = contextEpoch.current, stream = ++streamGeneration.current;
+    dispatch({ type: "STREAM_STATE", turnId: turn.turnId, streamState: "connecting" });
     const valid = () => !cleared.current && alive.current && propsRef.current.available && generation.current === epoch && contextEpoch.current === context
       && streamGeneration.current === stream && current.current.activeSessionId === turn.sessionId && current.current.activeTurn?.turnId === turn.turnId;
     const onError = (error: AgentApiError) => {
