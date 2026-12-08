@@ -1,19 +1,13 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { Boxes } from "lucide-react";
 import { Badge, Empty, External, QuestionCollection } from "./components";
-import { comparisonEntries, comparisonLabels, comparisonReviewedOn, researchComparisons } from "./research-comparisons";
-import { researchAtlas, researchHref } from "./research-atlas";
+import { comparisonDescriptions, comparisonEntries, comparisonLabels, comparisonReviewedOn, comparisonTypes, researchComparisons } from "./research-comparisons";
+import { researchAtlas, researchDirectoryQuery, researchHref } from "./research-atlas";
 import { useGroupData } from "./data";
 
 export function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
   const [query] = useSearchParams();
-  const state = new URLSearchParams(query.get("directory") ?? "");
-  const directory = new URLSearchParams({view: "research-community"});
-  if (query.has("directory") && !state.has("view")) directory.delete("view");
-  for (const key of ["category", "team", "search", "registryStatus", "comparison"]) {
-    const value = state.get(key);
-    if (value) directory.set(key, value);
-  }
+  const directory = researchDirectoryQuery(query);
   const back = researchHref(directory, {});
   const questions = page === "questions";
   const querySuffix = query.has("directory") ? "?" + new URLSearchParams({directory: query.get("directory")!}) : "";
@@ -29,28 +23,40 @@ export function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
       <Link aria-current={!questions ? "page" : undefined} to={"/group-mods/sources" + querySuffix}>来源与口径</Link>
     </nav>
     <Link className="gm-back" to={back}>返回 MOD 目录与筛选</Link>
-    {questions ? <ResearchQuestions /> : <ResearchSources />}
+    {questions ? <ResearchQuestions directory={directory} /> : <ResearchSources />}
   </div>;
 }
 
-function ResearchQuestions() {
+function ResearchQuestions({ directory }: { directory: URLSearchParams }) {
   const [query] = useSearchParams();
-  const { bundle, error } = useGroupData(null);
+  const snapshot = query.get("snapshot");
+  const { bundle, error } = useGroupData(snapshot);
   const selected = query.get("question");
   const modFilter = query.get("mod");
-  const proposed = comparisonEntries.filter(entry => !modFilter || entry.modId === modFilter);
-  const questions = bundle?.payload.questions.filter(q => !modFilter || q.modIds.includes("mod:vllm-hust:" + modFilter)) ?? [];
+  const proposed = snapshot ? [] : comparisonEntries.filter(entry =>
+    entry.next && (!selected || entry.previousQuestion?.id === selected) && (!modFilter || entry.modId === modFilter));
+  const questions = bundle?.payload.questions.filter(q =>
+    (!selected || q.id === selected) && (!modFilter || q.modIds.includes("mod:vllm-hust:" + modFilter))
+    && (snapshot || !comparisonEntries.some(entry => entry.previousQuestion?.id === q.id))) ?? [];
   return <div className="gm-profile">
-    {!selected && proposed.map(entry => {
+    {snapshot && <p className="gm-notice">历史问题快照 · {bundle?.payload.asOf ?? "正在读取"} · {snapshot.slice(0, 8)}。以下保留当时的表述与验证前提。</p>}
+    {proposed.map(entry => {
       const mod = researchAtlas.mods.find(item => item.id === entry.modId);
+      const previous = entry.previousQuestion;
       return <section className="gm-panel" key={entry.modId}>
         <Badge tone="warn">待实验验证</Badge>
-        <h2><Link to={researchHref(new URLSearchParams(), {researchMod: entry.modId, section: "compare"})}>{mod?.displayName}</Link></h2>
+        <h2><Link to={researchHref(directory, {researchMod: entry.modId, section: "compare"})}>{mod?.displayName}</Link></h2>
         <p>{entry.next}</p>
+        {previous && <Link to={"/group-mods/questions?" + new URLSearchParams({
+          directory: directory.toString(), snapshot: previous.snapshot, question: previous.id,
+        })}>查看历史问题记录</Link>}
       </section>;
     })}
     {error && <p role="status">部分研究问题的原始记录暂不可用。</p>}
-    {bundle && (selected || questions.length > 0) && <QuestionCollection questions={questions} bundle={bundle} query={query} selectedQuestion={selected} />}
+    {bundle && questions.length > 0 && <>
+      {!snapshot && <p className="gm-muted">早期问题记录 · {bundle.payload.asOf} · {bundle.payloadSha256.slice(0, 8)}</p>}
+      <QuestionCollection questions={questions} bundle={bundle} query={query} selectedQuestion={selected} />
+    </>}
     {!proposed.length && !questions.length && bundle && <Empty>该 MOD 尚未登记后续研究问题。</Empty>}
   </div>;
 }
@@ -66,12 +72,9 @@ function ResearchSources() {
     <section className="gm-panel">
       <h2>社区对照如何判定</h2>
       <dl>
-        <dt>{comparisonLabels.direct}</dt><dd>双方原文能定位到同一具体决策点或实现边界，并能说明触发条件、操作对象和动作差异。</dd>
-        <dt>{comparisonLabels.provenance}</dt><dd>能追溯采用的算法、父项目或宿主实现，说明继承内容、下游增量和适配验证。</dd>
-        <dt>{comparisonLabels.context}</dt><dd>只对得上相邻执行阶段、接口或同类瓶颈，或者缺少可比的本地实现证据。</dd>
-        <dt>{comparisonLabels.no}</dt><dd>关键决策规则或实际实现尚无法从现有材料确认，详情列出已查来源和缺项。</dd>
+        {comparisonTypes.map(kind => <div key={kind}><dt>{comparisonLabels[kind]}</dt><dd>{comparisonDescriptions[kind]}</dd></div>)}
       </dl>
-      <p>全部 {researchComparisons.size} 项可在目录查看。PR 状态核查日期为 {comparisonReviewedOn}。源码和官方文档可用于核对机制，性能数字仅适用于各自原文给出的实验条件。本轮材料中暂无可直接比较双方性能的同条件配对实验。</p>
+      <p>全部 {researchComparisons.size} 项可在目录查看。PR 状态核查日期为 {comparisonReviewedOn}。关系标签描述可比范围，每项的验证结果以原文给出的配置和负载为准。程序限流与官方 ThunderAgent 有同引擎、同输入的顺序验收。FastServe 与程序限流、EAGLE-2 与 vSpec 属于机制或控制粒度的跨项目参照，现有材料未提供这些配对的同条件性能测试。</p>
     </section>
   </div>;
 }

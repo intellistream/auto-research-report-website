@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Badge, Empty, External } from "./components";
-import { comparisonLabels } from "./research-comparisons";
+import { comparisonDescriptions, comparisonLabels } from "./research-comparisons";
 import type { ComparisonSource, ResearchComparison } from "./research-comparisons";
 import type { ResearchMod } from "./research-atlas";
 
@@ -32,8 +32,11 @@ export function ResearchComparisonDetail({ mod, comparison, relation }: {
   return <article className="gm-profile" aria-label={mod.displayName + "社区对照"}>
     <section className="gm-panel">
       <div className="gm-card-top"><Badge>{mod.classification}</Badge><ComparisonStatusBadge comparison={comparison} /></div>
-      <h2>{comparison.axis}</h2>
-      <h3>{comparison.kind === "no" ? "为什么暂未建立对照" : "判定理由"}</h3>
+      <h2>社区对照结论与依据</h2>
+      <p>说明这项 MOD 与社区方案的关系、可以比较的部分，以及判断依据。</p>
+      <p className="gm-muted">{comparisonDescriptions[comparison.kind]} 关系标签描述证据支持的比较范围。</p>
+      <h3>{comparison.axis}</h3>
+      <h4>{comparison.kind === "no" ? "为什么暂未建立对照" : "判定理由"}</h4>
       <p>{comparison.reason}</p>
     </section>
     <section className="gm-panel">
@@ -68,8 +71,9 @@ export function ResearchComparisonDetail({ mod, comparison, relation }: {
             <th scope="row">{dimension}</th><td>{local}</td><td>{community}</td>
           </tr>)}</tbody>
         </table>
+        <ul>{item.sources.map(source => <li key={source.url}><External href={source.url}>{source.label}</External></li>)}</ul>
       </section>)}
     </details>}
-    {entry && <section className="gm-panel"><h2>后续研究问题</h2><p>{entry.next}</p><Badge tone="warn">待实验验证</Badge></section>}
+    {entry?.next && <section className="gm-panel"><h2>后续研究问题</h2><p>{entry.next}</p><Badge tone="warn">待实验验证</Badge></section>}
   </article>;
 }

@@ -548,7 +548,7 @@
       "background": "外部前缀 KV 在请求生成前需要经过存储读取和主机到设备拷贝，不同会话的回载数据量相差较大。",
       "problem": "按完整请求 FIFO 推进回载时，低回载量请求会等待高回载量请求占用的通路，使 KV 就绪时间和首 token 尾延迟增加。",
       "idea": "把读取和设备拷贝组织为两个有界阶段，在两阶段分别优先推进已到达的低回载量请求，并调整传输块大小，在小请求等待与大块传输效率之间取舍。",
-      "effect": "单张 910B2、Qwen2.5-3B BF16、ShareGPT 续接、每配置六轮中，变块相对固定 2 页 FIFO 将低回载量 TTFT P95 从 1678.01 降至 523.45 ms。相对固定 8 页方案，低回载量 P95 再降 10.6%，高回载量 P95 增 16.6%，吞吐降 4.8%。192 个计时请求输出 token 与完整预填充一致。",
+      "effect": "单张 910B2、Qwen2.5-3B BF16、ShareGPT 续接、相同 378 MiB 主机缓冲预算下，四个配置各运行六轮。固定 2 页时，从 FIFO 改为两阶段优先级，低回载量 TTFT P95 从 1,678.01 降到 563.46 ms，生成吞吐从 44.43 增至 47.23 token/s。保留优先级改用固定 8 页时，低／高回载量 P95 为 585.20／1,379.53 ms，吞吐为 52.07 token/s。相对固定 8 页，变块 2／8／28 页将低回载量 P95 再降 10.6% 至 523.45 ms，高回载量 P95 增 16.6%，生成吞吐降 4.8%。192 个计时请求的输出词元与完整预填充一致。",
       "scope": "单卡、标准连续 K/V、同请求计划与 378 MiB 主机缓冲预算。",
       "caveats": "收益对象是低回载量请求，块大小选择存在吞吐和高回载量请求延迟代价。",
       "team": "ours",
@@ -563,12 +563,12 @@
       "effectHighlight": "低回载量请求尾延迟显著下降，变块与大块方案之间存在吞吐取舍。",
       "sources": [
         {
-          "url": "https://github.com/vLLM-HUST/SuperLoad/blob/main/docs/library.md",
+          "url": "https://github.com/vLLM-HUST/SuperLoad/blob/1584a3d3baeefd6aa7cdec4b127e83f2241f87ab/docs/library.md",
           "role": "两阶段优先级及变块机制",
           "availability": "repository"
         },
         {
-          "url": "https://github.com/vLLM-HUST/SuperLoad/blob/main/docs/evidence.md",
+          "url": "https://github.com/vLLM-HUST/SuperLoad/blob/1584a3d3baeefd6aa7cdec4b127e83f2241f87ab/docs/evidence.md",
           "role": "四配置同预算对照结果",
           "availability": "repository"
         }
@@ -579,7 +579,7 @@
         "idea": "把回载分成存储读取和设备拷贝两段，两段都优先处理回载量小的请求。",
         "result": "523.45 ms",
         "interpretation": "低回载量请求的首字时延 P95，基线为 1678.01 ms。",
-        "conditions": "单卡 910B2，Qwen2.5-3B BF16，ShareGPT 续接，六轮对照固定 2 页 FIFO。"
+        "conditions": "单卡 910B2、Qwen2.5-3B BF16、ShareGPT 续接，每配置六轮。固定 2 页的调度与变块的额外收益在详情分别列出。"
       }
     },
     {
@@ -588,10 +588,10 @@
       "subcategory": "KV 压力下的抢占对象选择",
       "background": "KV 缓存接近容量上限时，服务引擎需要暂停部分请求并回收空间；随后恢复请求通常需要重算。",
       "problem": "只按固定请求顺序或占用大小选择抢占对象，难以同时权衡释放空间和被打断请求的扰动代价，可能引发反复抢占及重算。",
-      "idea": "为候选请求建立释放空间与代理扰动代价的效用分数，优先选择单位代价能释放更多 KV 的请求。策略通过宿主抢占接口返回对象，引擎执行原生抢占与回滚；有界进展守卫处理反复抢占，失败或弃权回到宿主策略。",
+      "idea": "BidKV 的论文成果以效用引导 KV 压力下的抢占。所核维护版 vLLM-HUST 选择器用已计算词元数估计可释放量，用请求完成度和历史抢占次数构造扰动分数，优先选择单位扰动可释放更多缓存的请求。分数使用运行状态代理抢占扰动，实际重算耗时需要另测。宿主执行抢占与回滚，选择器失败或弃权时回到宿主策略。",
       "effect": "插件登记的 Qwen3.5 TP4、C12、每 NPU 512 MiB KV 单元，两轮吞吐变化为 +17.11% 和 +10.65%，各执行 10、7 次选择且零策略失败。README 另保留 Qwen3.8 交互 C8 的 -25.31% 负向结果及未触发单元。",
-      "scope": "已接收论文原成果与后续维护版实验分别记录，代理扰动分数也需要按模型和负载解释。",
-      "caveats": "Qwen3.5数字依据公开效果摘要，原始配对记录待核。",
+      "scope": "SC 2026 论文与后续维护实验分别记录。具体打分规则对应所引用的 vLLM-HUST 选择器。",
+      "caveats": "相同输出量的两轮配对中，抢占分别从 850 次降至 786 与 711 次。几何平均增幅按两轮吞吐比计算，原报告也列出了算术平均增幅。结果适用于这一高缓存压力工况。",
       "team": "ours",
       "displayName": "BidKV 缓存抢占策略",
       "englishName": "BidKV Cache Preemption",
@@ -604,20 +604,30 @@
       "effectHighlight": "已登记TP4压力单元两轮吞吐+17.11%/+10.65%，其他工况有负向或未触发。",
       "sources": [
         {
-          "url": "https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/main/README.md",
+          "url": "https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/a55d5a8b3733fa59e2980b726f7b2230d6d2f63e/README.md",
           "role": "效用、抢占接口与负向边界",
           "availability": "repository"
         },
         {
-          "url": "https://vllm-hust.sage.org.ai/data/ecosystem.json",
-          "role": "Qwen3.5 两轮效果摘要",
+          "url": "https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/e759add873a1f0a3d2f54b004c2eb650fc811245/archive/mod-git-20261022/website-source-vllm-hust-bidkv/snapshot/results/qwen35-evoscientist-20260929/README.md#L123-L150",
+          "role": "Qwen3.5 TP4 压力回放：两轮吞吐、抢占和策略调用",
+          "availability": "repository"
+        },
+        {
+          "url": "https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/a55d5a8b3733fa59e2980b726f7b2230d6d2f63e/src/bidkv/adapters/vllm_hust/selector.py#L720-L765",
+          "role": "维护版 vLLM-HUST 选择器：释放量估计与扰动分数",
+          "availability": "repository"
+        },
+        {
+          "url": "https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/a55d5a8b3733fa59e2980b726f7b2230d6d2f63e/paper/bidkv.pdf",
+          "role": "SC 2026 BidKV 原论文",
           "availability": "repository"
         }
       ],
       "legacyAvailable": true,
       "summary": {
         "problem": "KV 缓存紧张时，选错要暂停的请求会造成反复抢占和重算。",
-        "idea": "比较每个请求能释放多少缓存、会付出多少重算代价，再选抢占对象。",
+        "idea": "维护版按已计算词元估计可释放量，结合完成度和历史抢占次数给扰动打分，再选暂停对象。",
         "result": "+13.83%",
         "interpretation": "两轮输出吞吐相对基线的几何平均增幅。",
         "conditions": "Qwen3.5，TP4，并发 12，每卡 KV 512 MiB，两轮分别 +17.11% 和 +10.65%。"
@@ -671,9 +681,9 @@
       "background": "投机解码每轮先生成若干草稿 token，再由目标模型验证；草稿长度影响接受收益、验证成本以及循环状态保存。",
       "problem": "固定草稿长度难以适应不同接受率和执行开销，而动态切换还可能破坏 GDN 历史、补位及图规格之间的对应关系。",
       "idea": "在 Draft、EAGLE、MTP 等路径中提供动态 gamma 控制，结合在线/离线 profile 选择草稿长度，并为每次深度切换配套状态衔接、图和后端适配。0.15.3 对无 draft 步的 GDN 历史和固定深度 prefix bridge 等行为进行了修订。",
-      "effect": "页面保留 Qwen2.5、GSM8K、B128 同卡历史恢复验证 1.518×。当前 README 描述 0.15.3 的正确性修订和冻结题单入口，复现指南明确设备组件验证不能授予模型级速度或质量结果。",
+      "effect": "历史 Qwen2.5-14B／0.5B BF16、GSM8K 200 题、B128 离线对照中，Draft Adaptive（长度 1–4）相对仅用目标模型（Target-only），输出词元吞吐为 1.518×，生成阶段耗时为 38.54 → 25.71 秒（基线／候选为 1.499×），答对数为 188/200 → 182/200。两组实际输出量不同。v0.15.3 对 Qwen3.5 的状态与补位机制做了正确性修订，其单轮得分另见验证记录。",
       "scope": "实验 Qwen3.5 组件需要匹配双 910B2、CANN 9.1、后端补丁和本机构建算子。",
-      "caveats": "首次编译与图捕获可能耗时数十分钟，稳态吞吐与冷启动分别计量；旧 R10 固定 MTP2 诊断不能代表当前动态实现。",
+      "caveats": "这组历史对照以 Target-only 为基线。动态长度相对最佳固定长度的增量、200 题正确数差异的统计意义，以及 0.15.3／Qwen3.5 的性能，需要各自的对照。稳态吞吐与首次编译、图捕获分别计量。",
       "team": "other",
       "displayName": "vSpec 投机解码",
       "englishName": "vSpec",
@@ -683,21 +693,31 @@
       "sourceDifference": "",
       "primaryMaterial": true,
       "registryStatus": "qualification_pending",
-      "effectHighlight": "旧Qwen2.5配置记录1.518×，当前动态路径的性能与质量按版本另验。",
+      "effectHighlight": "历史 Qwen2.5 对 Target-only 输出吞吐 1.518×，答对 188/200 → 182/200。",
       "sources": [
         {
-          "url": "https://github.com/vLLM-HUST/vllm-hust-vSpec/blob/main/README.md",
+          "url": "https://github.com/vLLM-HUST/vllm-hust-vSpec/blob/4f6dc9ce7236a2ef9d122382529fc7c2b6e26aaf/README.md",
           "role": "0.15.3 算法路径及修订",
           "availability": "repository"
         },
         {
-          "url": "https://github.com/vLLM-HUST/vllm-hust-vSpec/blob/main/docs/v0.15.1-reproduction.md",
+          "url": "https://github.com/vLLM-HUST/vllm-hust-vSpec/blob/4f6dc9ce7236a2ef9d122382529fc7c2b6e26aaf/docs/v0.15.1-reproduction.md",
           "role": "状态适配、构建和冷启动边界",
           "availability": "repository"
         },
         {
           "url": "https://vllm-hust.sage.org.ai/data/ecosystem.json",
           "role": "历史恢复验证摘要",
+          "availability": "repository"
+        },
+        {
+          "url": "https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/9b81690f767aca56524ec6651535a9b8d484a4c3/archive/mod-git-20261022/website-source-vllm-hust-vSpec/snapshot/docs/gsm8k_b128_recovery_and_arc_easy_20260913.md#L19-L31",
+          "role": "历史 Qwen2.5 GSM8K：吞吐、耗时与正确数原表",
+          "availability": "repository"
+        },
+        {
+          "url": "https://github.com/vLLM-HUST/vllm-hust-vSpec/pull/20",
+          "role": "0.15.3 正确性修订及 Qwen3.5 单轮得分",
           "availability": "repository"
         }
       ],
@@ -706,8 +726,8 @@
         "problem": "投机解码的接受率会变化，固定草稿长度容易多算或少算。",
         "idea": "根据运行记录选择每轮草稿长度，并同步切换对应的历史状态与计算图。",
         "result": "1.518×",
-        "interpretation": "历史 Qwen2.5 实验记录的加速比。",
-        "conditions": "GSM8K，批大小 128，当前动态路径需另验。"
+        "interpretation": "历史 Draft Adaptive 对 Target-only 的输出词元吞吐，生成耗时比 1.499×，答对 188/200 → 182/200。",
+        "conditions": "Qwen2.5，GSM8K 200 题，B128 离线对照。"
       }
     },
     {
@@ -801,7 +821,7 @@
       "idea": "适配 TriAttention 的校准打分和 V3 位置策略，保护开头与近期窗口、给中间各段分配保留预算；scheduler 与 worker 以事务提交压缩结果，缩短物理 KV 长度并保持语义位置。GDN 状态由宿主继续管理。",
       "effect": "v0.10 的 Qwen3.5 BF16 TP2、SWE C4／900秒单对照记录每卡输出吞吐 +1.33%、decode P90 改善 1.62%，TTFT P95 恶化 8.65%。此前 v0.9 和组织五点观察另有负向吞吐结果，均按各自版本读取。",
       "scope": "严格版本绑定的 Ascend 全注意力 KV 路径，混合模型仅压缩其中全注意力层。",
-      "caveats": "单对照尚未证明重复性和任务质量。当前默认分支为 master，",
+      "caveats": "该单次对照未验证重复性和任务质量。仓库默认分支为 master，实测结果对应 v0.10 发布载体。",
       "team": "other",
       "displayName": "昇腾 KV 缓存压缩",
       "englishName": "Ascend KV Cache Compression",
@@ -814,13 +834,18 @@
       "effectHighlight": "TriAttention 昇腾单对照呈现解码收益与首字延迟代价。",
       "sources": [
         {
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-kvcompress-hust/blob/master/README.md",
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-kvcompress-hust/blob/d6de5765fd992b5a130519d2086d12c4afca7885/README.md",
           "role": "TriAttention 来源、团队及单对照结果",
           "availability": "repository"
         },
         {
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-kvcompress-hust/blob/master/docs/design/methods.md",
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-kvcompress-hust/blob/d6de5765fd992b5a130519d2086d12c4afca7885/docs/design/methods.md",
           "role": "选择、事务和混合状态机制",
+          "availability": "repository"
+        },
+        {
+          "url": "https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/evidence/kvcompress-qwen35-20261017-v010-swe-pair.json",
+          "role": "TP2 SWE C4 固定结果：每卡输出吞吐与首词元时延",
           "availability": "repository"
         }
       ],
@@ -829,7 +854,7 @@
         "problem": "长上下文占用大量 KV 显存，删除错误的位置又会损失重要历史。",
         "idea": "保护开头和最近的词元，按重要性保留中段缓存并同步更新物理位置。",
         "result": "+1.33%",
-        "interpretation": "单卡输出吞吐变化，首字时延 P95 同时增加 8.65%。",
+        "interpretation": "TP2 部署的每卡输出吞吐变化，首字时延 P95 同时增加 8.65%。",
         "conditions": "v0.10，Qwen3.5 BF16，TP2，SWE 并发 4，单次对照。"
       }
     },
@@ -975,7 +1000,7 @@
       "idea": "采用 PyramidKV 的逐层非均匀预算，利用末端查询窗口给历史 KV 打分；独立适配器为保留结果分配私有目标块，以双 worker 确认的事务切换物理长度与槽位，保护共享 APC 源块。",
       "effect": "独立 0.4.0rc1 的 1834 请求评测中，LongBench 300 题回归选择的留出平均 F1 下降 0.2555 点。8 GiB KV 预算的各服务单元均变慢；2 GiB、24K／C4 预注册压力单元吞吐 +7.93%，每个 OFF 进程 33 次抢占降为零，其他 2 GiB 单元变慢。采样 HBM 峰值增加。",
       "scope": "Qwen3.5-35B-A3B BF16 TP2、0.4.0rc1 固定 wheel，APC／MTP2／异步／混合图。",
-      "caveats": "每臂每预算仅两个进程重复。rc1 结果不能转记到 rc2。插件页的共享 KVCompress 说法已过时，当前 0.4 独立。",
+      "caveats": "每臂每预算仅两个进程重复。有收益的 2 GiB／24K／C4 工况中，关闭压缩组发生抢占，开启后降至零。其余 2 GiB 工况和全部 8 GiB 工况的吞吐下降，采样 HBM 峰值也更高。结果提示需要同时评估抢占压力与压缩开销。rc1 实测只适用于该测试 wheel，0.4 独立适配器的原理见宿主合同。",
       "team": "other",
       "displayName": "PyramidKV 缓存压缩",
       "englishName": "PyramidKV Cache Compression",
@@ -988,7 +1013,7 @@
       "effectHighlight": "受限 KV 预算的长上下文压力单元获益，宽松预算下服务吞吐回退。",
       "sources": [
         {
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-pyramidkv-hust/blob/main/docs/host-contract.md",
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-pyramidkv-hust/blob/ea713133e92e8507b86c97212a18bdd9c8c917ed/docs/host-contract.md",
           "role": "独立适配器及事务机制",
           "availability": "repository"
         },
@@ -1183,17 +1208,17 @@
       "effectHighlight": "INT8 与 INT4 已有功能路径，容量布局收益与在线速度、任务质量仍需分别验证。",
       "sources": [
         {
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-quantized-kv-cache-hust/blob/main/README.md",
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-quantized-kv-cache-hust/blob/a04488dd1304117e40a188b3a3354ee28ec8c51b/README.md",
           "role": "两方案机制与功能表",
           "availability": "repository"
         },
         {
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-quantized-kv-cache-hust/blob/main/docs/int8-host-integration.md",
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-quantized-kv-cache-hust/blob/a04488dd1304117e40a188b3a3354ee28ec8c51b/docs/int8-host-integration.md",
           "role": "当前 INT8 接入边界",
           "availability": "repository"
         },
         {
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-quantized-kv-cache-hust/blob/main/CONTRIBUTIONS.md",
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-quantized-kv-cache-hust/blob/a04488dd1304117e40a188b3a3354ee28ec8c51b/CONTRIBUTIONS.md",
           "role": "代码、集成和实验贡献",
           "availability": "repository"
         }
@@ -2115,9 +2140,9 @@
       "background": "Agent 或多轮程序会交替发起推理和等待工具，同一程序的模型请求彼此关联。",
       "problem": "把所有调用独立放入引擎，无法表达程序的暂停、恢复与完成状态，可能使过多程序同时争用服务并延长整批任务完成时间。",
       "idea": "在外部限流层保留 program 身份和放行状态，通过独立 Router 转发请求，按程序进行暂停、恢复及结束释放。当前默认调度核心复用固定官方 ThunderAgent，RIDE 单独负责进程和模型生命周期。",
-      "effect": "已读有限集合验收报告，Qwen2.5-14B 真 NPU、32 并发、128 program/3885 轮全部完成，较直接 vLLM 总耗时减少30.31%，完成速率1.435×，为官方 ThunderAgent 的96.49%，三方零请求错误和 token 偏差。",
+      "effect": "在同一 Qwen2.5-14B 昇腾引擎、同输入、并发 32 的一次顺序验收中，三个系统均完成 128 个程序、3,885 轮调用，请求错误及词元偏差均为零。直接 vLLM、官方 ThunderAgent 与 HUST 实现的整批耗时分别为 7,427.39、4,994.27、5,176.06 秒。HUST 相对直接 vLLM 少用 30.31% 的时间，反映这一程序级控制方式在本负载的效果；完成速率为官方的 96.49%，反映复用官方调度核心后的适配结果。",
       "scope": "同输入完整集合的一轮顺序测试，比较对象包含原版官方实现。",
-      "caveats": "产品复用官方调度核心，该结果体现薄适配实现与验收；多轮重复和长尾保证待独立证据。",
+      "caveats": "结果适用于该次顺序验收。跨轮稳定性、其他并发和长尾表现需各自验证。",
       "team": "ours",
       "displayName": "请求限流控制器",
       "englishName": "Request Throttling Controller",
@@ -2130,13 +2155,13 @@
       "effectHighlight": "128个program单轮完成速率为直接vLLM的1.435×，达官方96.49%。",
       "sources": [
         {
-          "url": "https://github.com/vLLM-HUST/request-throttling-controller/blob/main/README.md",
+          "url": "https://github.com/vLLM-HUST/request-throttling-controller/blob/0d8560a405a80c6f9cd7606e783749770a65ae55/README.md",
           "role": "Program 状态与系统分工",
           "availability": "repository"
         },
         {
-          "url": "https://github.com/vLLM-HUST/request-throttling-controller/blob/main/docs/archive/FINITE_PROGRAM_ACCEPTANCE_20261012.md",
-          "role": "完整集合结果与条件",
+          "url": "https://github.com/vLLM-HUST/request-throttling-controller/blob/0d8560a405a80c6f9cd7606e783749770a65ae55/docs/FINITE_PROGRAM_ACCEPTANCE_20261012.md#L3-L18",
+          "role": "同引擎同输入三方验收：整批耗时与适配结果",
           "availability": "repository"
         }
       ],
@@ -2145,8 +2170,8 @@
         "problem": "多个智能体同时运行时，逐条放行模型请求会让过多任务争抢同一服务。",
         "idea": "按程序统一暂停、恢复和放行请求，任务完成后再把容量让给下一项。",
         "result": "−30.31%",
-        "interpretation": "相对直接使用 vLLM 的整批完成耗时。",
-        "conditions": "Qwen2.5-14B，NPU 并发 32，128 个程序共 3885 轮。"
+        "interpretation": "相对直接 vLLM 的整批耗时变化，完成速率为官方 ThunderAgent 的 96.49%。",
+        "conditions": "同引擎同输入三方顺序验收，Qwen2.5-14B，昇腾，并发 32，128 个程序共 3,885 轮。"
       }
     },
     {
@@ -2156,7 +2181,7 @@
       "background": "Core需要在一个batch中区分decode、extend和prefill，并计算每段请求数和token总数供注意力路径使用。",
       "problem": "边界计算涉及query/sequence长度、标量读取和张量转换，重排这些动作时必须保持短extend、均匀模式与空输入的一致语义。",
       "idea": "集中计算query长度和阶段掩码，定位首个extend及prefill，再一次组装各段请求数与token数。当前源码的首真值辅助函数采用逐项扫描，不能笼统写成二分搜索或注意力算法选择。",
-      "effect": "冻结R10十题同卡诊断吞吐+8.57%，整批耗时+3.74%，答对10→8，两个rank的正式搜索分支生效未证实。旧C1/C2/C4/C8/C16各一点观察按协议证据保留。",
+      "effect": "冻结 R10 同卡十题诊断中，输出量从 24,696 增至 27,814 个词元，整批耗时从 67.98 增至 70.52 秒，答对数从 10/10 降至 8/10。输出词元速率提高 8.57%，同批题实际多用 2.54 秒。正式窗口内两个 rank 的目标搜索分支是否生效尚未证实，性能变化归因待验证。旧 C1/C2/C4/C8/C16 观察各按原协议阅读。",
       "scope": "当前公开preview及固定移植诊断，运行时边界元数据优化。",
       "caveats": "运行诊断和质量变化需一起保留。该组数据尚不能证明分支导致了性能变化。",
       "team": "ours",
@@ -2171,18 +2196,18 @@
       "effectHighlight": "",
       "sources": [
         {
-          "url": "https://github.com/xmdhb/vllm-hust-core-attention-boundary/blob/main/README.md",
+          "url": "https://github.com/xmdhb/vllm-hust-core-attention-boundary/blob/b5bc92a513a4ad043e39c7e2e3d6c4f4351114ff/README.md",
           "role": "项目定位、当前状态与责任说明",
           "availability": "repository"
         },
         {
-          "url": "https://github.com/xmdhb/vllm-hust-core-attention-boundary/blob/main/src/vllm_hust_core_attention_boundary/boundary.py",
+          "url": "https://github.com/xmdhb/vllm-hust-core-attention-boundary/blob/b5bc92a513a4ad043e39c7e2e3d6c4f4351114ff/src/vllm_hust_core_attention_boundary/boundary.py",
           "role": "decode/extend/prefill边界源码",
           "availability": "repository"
         },
         {
-          "url": "https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/47bf093e51616353a39fb0fd45567f1b8da4d200/website-publication/data/r10-attention-boundaries-20261124/summary.json#L11",
-          "role": "登记所引效果或交付证据",
+          "url": "https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/47bf093e51616353a39fb0fd45567f1b8da4d200/website-publication/data/r10-attention-boundaries-20261124/summary.json#L31-L82",
+          "role": "十题诊断原始计数、用时、得分与分支检查",
           "availability": "repository"
         }
       ],
@@ -2191,8 +2216,8 @@
         "problem": "调度混合批次时，反复读取标量和转换张量会增加阶段划分的成本。",
         "idea": "集中计算查询长度与阶段掩码，一次组装各阶段的请求数和词元数。",
         "result": "+8.57%",
-        "interpretation": "十题诊断吞吐提高，整批耗时增加 3.74%，答对 10 降至 8。",
-        "conditions": "冻结 R10，正式阶段的双卡分支生效待证。"
+        "interpretation": "十题诊断的输出词元速率。输出 24,696 → 27,814 词元，整批用时 67.98 → 70.52 秒，答对 10/10 → 8/10。",
+        "conditions": "冻结 R10 同卡诊断。正式阶段的双 rank 搜索分支生效待证。"
       }
     },
     {
@@ -3034,6 +3059,11 @@
           "url": "https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/main/reports/traceloom-tp2-20261027/README.md",
           "role": "TP2结构恢复及比较证据",
           "availability": "repository"
+        },
+        {
+          "url": "https://github.com/intellistream/traceloom-paper/blob/94f15d7d5a366402b825783c2f51391be5587134/submission/osdi-rewritten-main.tex#L821-L863",
+          "role": "论文 RQ5：同题答案、CPU 分析耗时与适配代码量",
+          "availability": "repository"
         }
       ],
       "legacyAvailable": true,
@@ -3216,7 +3246,7 @@
       "effectHighlight": "历史实验确认生命周期安全，零命中窗口尚未证明复用收益。",
       "sources": [
         {
-          "url": "https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/bd50b07b39d4f5e836348f4f5f1e9c2a9e548ced/archive/mod-git-20261021/stateaxis-automatic-prefix-cache/snapshot/README.md",
+          "url": "https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/bd50b07b39d4f5e836348f4f5f1e9c2a9e548ced/archive/mod-git-20261021/stateaxis-automatic-prefix-cache/snapshot/README.md#L13-L21",
           "role": "内容寻址、租约机制及历史关闭结果",
           "availability": "repository"
         }
@@ -3225,8 +3255,8 @@
       "summary": {
         "problem": "缓存淘汰与前缀命中同时发生时，请求可能读到已回收的状态。",
         "idea": "以内容索引和碰撞校验识别前缀，再用租约保护使用中的缓存。",
-        "result": "8 次插入，0 次命中",
-        "interpretation": "历史实验通过生命周期和输出一致性检查。",
+        "result": "8 次插入，6 次淘汰，0 次命中",
+        "interpretation": "历史实验在该工况通过生命周期和输出一致性检查。",
         "conditions": "验证窗口中没有可用于测量复用收益的命中。"
       }
     },

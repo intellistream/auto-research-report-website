@@ -11,7 +11,7 @@ import "../features/group-mods/group-mods.css";
 import ResearchAtlas from "../features/group-mods/ResearchAtlas";
 import { ResearchCompanion } from "../features/group-mods/ResearchCompanion";
 import { findComparisonByRelation } from "../features/group-mods/research-comparisons";
-import { isResearchAtlasRoute, researchAtlas, researchHref } from "../features/group-mods/research-atlas";
+import { isResearchAtlasRoute, researchAtlas, researchDirectoryQuery, researchHref } from "../features/group-mods/research-atlas";
 
 export default function GroupMods() {
  const location=useLocation();const [query]=useSearchParams();
@@ -22,12 +22,17 @@ export default function GroupMods() {
  if (["changes","sources"].includes(segment) || !segment && view==="history") return <ResearchCompanion page="sources"/>;
  if (!segment && query.has("relation")) {
    const record=findComparisonByRelation(query.get("relation")!);
-   if(record)return <Navigate replace to={researchHref(new URLSearchParams(),{researchMod:record.modId,section:"compare",relation:query.get("relation")})}/>;
+   if(record)return <Navigate replace to={researchHref(query.has("directory") ? researchDirectoryQuery(query) : new URLSearchParams(),{researchMod:record.modId,section:"compare",relation:query.get("relation")})}/>;
  }
  if (segment && researchAtlas.mods.some(mod=>mod.id===segment)) {
    if(query.has("snapshot"))return <SnapshotGroupMods/>;
-   if (view==="questions" || query.has("question")) return <Navigate replace to={"/group-mods/questions?"+new URLSearchParams({mod:segment,...(query.get("question")?{question:query.get("question")!}:{})})}/>;
-   return <Navigate replace to={researchHref(new URLSearchParams(), {
+   if (view==="questions" || query.has("question")) {
+     const companionQuery = new URLSearchParams(query);
+     companionQuery.delete("view");
+     companionQuery.set("mod", segment);
+     return <Navigate replace to={"/group-mods/questions?" + companionQuery}/>;
+   }
+   return <Navigate replace to={researchHref(query.has("directory") ? researchDirectoryQuery(query) : new URLSearchParams(), {
      researchMod: segment,
      section: view==="compare" || query.has("relation") ? "compare" : null,
      relation: query.get("relation"),
@@ -76,13 +81,7 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
  const modQuestions=mod?p.questions.filter(q=>q.modIds.includes(mod.id)):[];
  const questions=p.questions.filter(q=>(!mod||q.modIds.includes(mod.id))&&(!query.get("mod")||q.modIds.includes("mod:vllm-hust:"+query.get("mod")))&&(!query.get("kind")||!Object.hasOwn(questionKinds,query.get("kind")!)||q.kind===query.get("kind"))&&(!query.get("status")||q.status===query.get("status"))&&(!query.get("review")||q.reviewNeeded));
  const linkQuery=new URLSearchParams();if(query.has("snapshot"))linkQuery.set("snapshot",query.get("snapshot")!);
- const returnSearch=new URLSearchParams(query.get("directory")||"");
- const directoryState=new URLSearchParams({view:"research-community"});
- for (const key of ["search","category","team","registryStatus","comparison"]) {
-   const value=returnSearch.get(key);
-   if(value)directoryState.set(key,value);
- }
- const directoryHref=researchHref(directoryState,{});
+ const directoryHref=researchHref(researchDirectoryQuery(query),{});
  if(query.has("directory"))linkQuery.set("directory",query.get("directory")!);
  function globalHref(path:string){return "/group-mods"+path+(linkQuery.size?"?"+linkQuery.toString():"");}
  return <div className="gm-page">

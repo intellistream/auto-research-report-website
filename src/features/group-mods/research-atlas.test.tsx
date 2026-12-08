@@ -129,7 +129,7 @@ describe("research overview and preserved snapshot routes", () => {
   });
 
   it("applies the new review counts to every comparison filter and direction", () => {
-    const expected = { direct: 27, provenance: 11, context: 43, no: 2 };
+    const expected = { direct: 27, provenance: 12, context: 42, no: 2 };
     expect(countResearchComparisons()).toEqual(expected);
     const directory = render("/group-mods?view=research-community");
     expect(directory).not.toContain("有据对照");
@@ -143,5 +143,25 @@ describe("research overview and preserved snapshot routes", () => {
     const relevant = countResearchComparisons(otherKv.map(mod => mod.id));
     const filtered = render("/group-mods?" + query);
     for (const kind of comparisonTypes) expect(filtered).toContain(comparisonLabels[kind] + "（" + relevant[kind] + "）");
+  });
+
+  it("explains what each comparison label represents", () => {
+    for (const modId of ["bidkv", "request-throttling-controller", "traceloom", "ascend-adaptive-quantized-kv"]) {
+      const html = render("/group-mods?researchMod=" + modId + "&section=compare");
+      expect(html).toContain("社区对照结论与依据");
+      expect(html).toContain("可以比较的部分");
+    }
+  });
+
+  it("keeps the comparator, workload results and pinned evidence together", () => {
+    const throttling = render("/group-mods?researchMod=request-throttling-controller&section=compare");
+    for (const text of ["7,427.39", "4,994.27", "5,176.06", "96.49%", "0d8560a405a80c6f9cd7606e783749770a65ae55"]) {
+      expect(throttling).toContain(text);
+    }
+    expect(throttling).toContain(comparisonLabels.provenance);
+    const vspec = render("/group-mods?researchMod=vspec&section=compare");
+    for (const text of ["Target-only", "1.518×", "1.499×", "188/200 → 182/200"]) expect(vspec).toContain(text);
+    const core = render("/group-mods?researchMod=core-attention-boundary&section=compare");
+    for (const text of ["24,696 → 27,814", "67.98 → 70.52", "10/10 → 8/10", "双 rank 搜索分支生效待证"]) expect(core).toContain(text);
   });
 });

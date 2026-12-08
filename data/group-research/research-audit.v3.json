@@ -5,23 +5,31 @@
       "modId": "bidkv",
       "kind": "direct",
       "axis": "显存紧张时的抢占对象",
-      "reason": "可用 vLLM 原生调度器作为抢占对象的机制基线。原生路径按优先级/队尾选择，BidKV 按释放块数和重算代价排序。FastServe 是抢占时机背景，不能用其吞吐衡量本策略。",
+      "reason": "vLLM 原生调度器可作为抢占对象的机制基线，按优先级或运行队列尾部选择。所核 BidKV 维护版用已计算词元估计释放量，按请求完成度和历史抢占次数估计扰动；实际重算耗时需要另测。原论文成果与该宿主维护路径分别引用。",
       "localSources": [
         {
           "label": "效用、抢占接口与负向边界",
-          "url": "https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/main/README.md"
+          "url": "https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/a55d5a8b3733fa59e2980b726f7b2230d6d2f63e/README.md"
         },
         {
-          "label": "Qwen3.5 两轮效果摘要",
-          "url": "https://vllm-hust.sage.org.ai/data/ecosystem.json"
+          "label": "Qwen3.5 TP4 压力回放：两轮吞吐、抢占和策略调用",
+          "url": "https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/e759add873a1f0a3d2f54b004c2eb650fc811245/archive/mod-git-20261022/website-source-vllm-hust-bidkv/snapshot/results/qwen35-evoscientist-20260929/README.md#L123-L150"
+        },
+        {
+          "label": "维护版 vLLM-HUST 选择器：释放量估计与扰动分数",
+          "url": "https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/a55d5a8b3733fa59e2980b726f7b2230d6d2f63e/src/bidkv/adapters/vllm_hust/selector.py#L720-L765"
+        },
+        {
+          "label": "SC 2026 BidKV 原论文",
+          "url": "https://github.com/vLLM-HUST/vllm-hust-bidkv/blob/a55d5a8b3733fa59e2980b726f7b2230d6d2f63e/paper/bidkv.pdf"
         }
       ],
       "sources": [
         {
           "label": "vLLM 调度器 · 优先级与抢占源码",
-          "url": "https://github.com/vllm-project/vllm/blob/main/vllm/v1/core/sched/scheduler.py",
+          "url": "https://github.com/vllm-project/vllm/blob/d81a40fe7403d8d8a04dc5d1d08df4c6c5e1eb24/vllm/v1/core/sched/scheduler.py",
           "kind": "官方源码",
-          "version": "源码内容 SHA 1e5355c846",
+          "version": "提交 d81a40fe · 源码内容 SHA 0eebefeca6",
           "condition": "查 vLLM V1 Scheduler.schedule 的 allocate_slots 失败分支，优先级策略取排序最末的请求、FCFS 从运行队尾抢占，且检查是否能释放块。源码可证行为，文件未提供硬件负载或性能对照。",
           "decisive": true
         },
@@ -159,34 +167,34 @@
     },
     {
       "modId": "request-throttling-controller",
-      "kind": "context",
-      "axis": "限流与暂停的控制粒度",
-      "reason": "客户端或程序级统一暂停/续跑与引擎内每 token 抢占不是同一个控制点。本站 128 个程序的运行时间不能与 FastServe 的引擎负载比较。",
+      "kind": "provenance",
+      "axis": "复用 ThunderAgent 调度核心的效果与接入差异",
+      "reason": "HUST 复用固定版本官方 ThunderAgent 的程序级调度核心。以直接 vLLM 为基线，HUST 整批耗时下降 30.31%，反映程序级控制在该负载的整体效果。以官方实现为基线，HUST 完成速率达到其 96.49%，反映接入后的效果。FastServe 仅用于理解引擎内逐词抢占的控制粒度。",
       "localSources": [
         {
           "label": "Program 状态与系统分工",
-          "url": "https://github.com/vLLM-HUST/request-throttling-controller/blob/main/README.md"
+          "url": "https://github.com/vLLM-HUST/request-throttling-controller/blob/0d8560a405a80c6f9cd7606e783749770a65ae55/README.md"
         },
         {
-          "label": "完整集合结果与条件",
-          "url": "https://github.com/vLLM-HUST/request-throttling-controller/blob/main/docs/archive/FINITE_PROGRAM_ACCEPTANCE_20261012.md"
+          "label": "同引擎同输入三方验收：整批耗时与适配结果",
+          "url": "https://github.com/vLLM-HUST/request-throttling-controller/blob/0d8560a405a80c6f9cd7606e783749770a65ae55/docs/FINITE_PROGRAM_ACCEPTANCE_20261012.md#L3-L18"
         }
       ],
       "sources": [
+        {
+          "label": "HUST、官方 ThunderAgent 与直接 vLLM 三方验收",
+          "url": "https://github.com/vLLM-HUST/request-throttling-controller/blob/0d8560a405a80c6f9cd7606e783749770a65ae55/docs/FINITE_PROGRAM_ACCEPTANCE_20261012.md#L3-L18",
+          "kind": "上游实现与适配验收",
+          "version": "报告修订 0d8560a · 官方调度核心 7ddc861",
+          "condition": "同一 Qwen2.5-14B 昇腾引擎、同输入、并发 32，128 个程序和 3,885 轮调用。直接 vLLM 7,427.39 秒、官方 ThunderAgent 4,994.27 秒、HUST 5,176.06 秒，各完成一次，零请求错误和词元偏差。",
+          "decisive": true
+        },
         {
           "label": "FastServe · NSDI 2026",
           "url": "https://www.usenix.org/conference/nsdi26/presentation/wu-bingyang",
           "kind": "论文实验",
           "condition": "以 NSDI 2026 正式论文为准，逐输出 token 抢占、按输入长度加入反馈队列并换入换出 GPU/主机中间状态。作者报告相对 vLLM 最高 6.1×，不是早期预印本倍率，也不证明显存耗尽时哪个受害请求最优。",
-          "decisive": true
-        },
-        {
-          "label": "vLLM 调度器 · 优先级与抢占源码",
-          "url": "https://github.com/vllm-project/vllm/blob/main/vllm/v1/core/sched/scheduler.py",
-          "kind": "官方源码",
-          "version": "源码内容 SHA 1e5355c846",
-          "condition": "查 vLLM V1 Scheduler.schedule 的 allocate_slots 失败分支，优先级策略取排序最末的请求、FCFS 从运行队尾抢占，且检查是否能释放块。源码可证行为，文件未提供硬件负载或性能对照。",
-          "decisive": true
+          "decisive": false
         }
       ]
     },
@@ -494,11 +502,11 @@
       "localSources": [
         {
           "label": "两阶段优先级及变块机制",
-          "url": "https://github.com/vLLM-HUST/SuperLoad/blob/main/docs/library.md"
+          "url": "https://github.com/vLLM-HUST/SuperLoad/blob/1584a3d3baeefd6aa7cdec4b127e83f2241f87ab/docs/library.md"
         },
         {
           "label": "四配置同预算对照结果",
-          "url": "https://github.com/vLLM-HUST/SuperLoad/blob/main/docs/evidence.md"
+          "url": "https://github.com/vLLM-HUST/SuperLoad/blob/1584a3d3baeefd6aa7cdec4b127e83f2241f87ab/docs/evidence.md"
         }
       ],
       "sources": [
@@ -526,11 +534,15 @@
       "localSources": [
         {
           "label": "TriAttention 来源、团队及单对照结果",
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-kvcompress-hust/blob/master/README.md"
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-kvcompress-hust/blob/d6de5765fd992b5a130519d2086d12c4afca7885/README.md"
         },
         {
           "label": "选择、事务和混合状态机制",
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-kvcompress-hust/blob/master/docs/design/methods.md"
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-kvcompress-hust/blob/d6de5765fd992b5a130519d2086d12c4afca7885/docs/design/methods.md"
+        },
+        {
+          "label": "TP2 SWE C4 固定结果：每卡输出吞吐与首词元时延",
+          "url": "https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/aa041953616fa170014a0c7f43fb06bf1c59b846/archive/mod-targeted-20261023/compress-history/snapshot/docs/results/evidence/kvcompress-qwen35-20261017-v010-swe-pair.json"
         }
       ],
       "sources": [
@@ -618,7 +630,7 @@
       "localSources": [
         {
           "label": "独立适配器及事务机制",
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-pyramidkv-hust/blob/main/docs/host-contract.md"
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-pyramidkv-hust/blob/ea713133e92e8507b86c97212a18bdd9c8c917ed/docs/host-contract.md"
         },
         {
           "label": "rc1 质量、服务及容量完整报告",
@@ -643,11 +655,11 @@
       "localSources": [
         {
           "label": "两方案机制与功能表",
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-quantized-kv-cache-hust/blob/main/README.md"
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-quantized-kv-cache-hust/blob/a04488dd1304117e40a188b3a3354ee28ec8c51b/README.md"
         },
         {
           "label": "当前 INT8 接入边界",
-          "url": "https://github.com/vLLM-HUST/vllm-ascend-quantized-kv-cache-hust/blob/main/docs/int8-host-integration.md"
+          "url": "https://github.com/vLLM-HUST/vllm-ascend-quantized-kv-cache-hust/blob/a04488dd1304117e40a188b3a3354ee28ec8c51b/docs/int8-host-integration.md"
         }
       ],
       "sources": [
@@ -973,11 +985,11 @@
       "modId": "stateaxis-automatic-prefix-cache",
       "kind": "direct",
       "axis": "内容索引、匹配和保护正在使用的缓存",
-      "reason": "可直接对照精确块索引、命中、引用保护和逐出；本项租约与碰撞校验有独立语义。本地 8 插入、0 命中只证明覆盖到插入。",
+      "reason": "可以对照精确块索引、命中、引用保护与逐出；本项另有租约与碰撞校验。历史实验观察到 8 次插入、6 次淘汰、0 次命中，覆盖插入与淘汰的生命周期检查。命中后的复用路径和性能收益待验证。",
       "localSources": [
         {
           "label": "内容寻址、租约机制及历史关闭结果",
-          "url": "https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/bd50b07b39d4f5e836348f4f5f1e9c2a9e548ced/archive/mod-git-20261021/stateaxis-automatic-prefix-cache/snapshot/README.md"
+          "url": "https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/bd50b07b39d4f5e836348f4f5f1e9c2a9e548ced/archive/mod-git-20261021/stateaxis-automatic-prefix-cache/snapshot/README.md#L13-L21"
         }
       ],
       "sources": [
@@ -1085,15 +1097,23 @@
       "modId": "vspec",
       "kind": "direct",
       "axis": "复杂负载下动态决定草稿规模",
-      "reason": "可在每轮动态分配草稿预算这一轴直接比较。EAGLE-2 按上下文置信度扩展候选树，本项按运行记录切换长度和图；历史 GSM8K 结果不证明当前动态实现有效。",
+      "reason": "在动态草稿预算这一轴上可以比较机制。EAGLE-2 按上下文置信度扩展候选树，vSpec 按运行记录切换长度和图。历史 GSM8K 使用 Target-only 基线，动态长度相对最佳固定长度的增量和新版 Qwen3.5 性能需要各自的对照。",
       "localSources": [
         {
           "label": "0.15.3 算法路径及修订",
-          "url": "https://github.com/vLLM-HUST/vllm-hust-vSpec/blob/main/README.md"
+          "url": "https://github.com/vLLM-HUST/vllm-hust-vSpec/blob/4f6dc9ce7236a2ef9d122382529fc7c2b6e26aaf/README.md"
         },
         {
           "label": "状态适配、构建和冷启动边界",
-          "url": "https://github.com/vLLM-HUST/vllm-hust-vSpec/blob/main/docs/v0.15.1-reproduction.md"
+          "url": "https://github.com/vLLM-HUST/vllm-hust-vSpec/blob/4f6dc9ce7236a2ef9d122382529fc7c2b6e26aaf/docs/v0.15.1-reproduction.md"
+        },
+        {
+          "label": "历史 Qwen2.5 GSM8K：吞吐、耗时与正确数原表",
+          "url": "https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/9b81690f767aca56524ec6651535a9b8d484a4c3/archive/mod-git-20261022/website-source-vllm-hust-vSpec/snapshot/docs/gsm8k_b128_recovery_and_arc_easy_20260913.md#L19-L31"
+        },
+        {
+          "label": "0.15.3 正确性修订及 Qwen3.5 单轮得分",
+          "url": "https://github.com/vLLM-HUST/vllm-hust-vSpec/pull/20"
         }
       ],
       "sources": [
@@ -1628,15 +1648,19 @@
       "modId": "core-attention-boundary",
       "kind": "direct",
       "axis": "阶段边界计算与设备边界复用",
-      "reason": "直接对照成立只针对原生元数据 builder 的切分/计数组装。#21191 是复用 device query_start_loc、避免 H2D，不能证明本项 CPU 侧计数收益。",
+      "reason": "直接对照成立只针对原生元数据 builder 的切分/计数组装。#21191 是复用 device query_start_loc、避免 H2D，不能证明本项 CPU 侧计数收益。 冻结十题诊断的输出量和整批用时均增加，正式窗口中双 rank 目标分支生效待证，暂无归因结论。",
       "localSources": [
         {
           "label": "项目定位、当前状态与责任说明",
-          "url": "https://github.com/xmdhb/vllm-hust-core-attention-boundary/blob/main/README.md"
+          "url": "https://github.com/xmdhb/vllm-hust-core-attention-boundary/blob/b5bc92a513a4ad043e39c7e2e3d6c4f4351114ff/README.md"
         },
         {
           "label": "decode/extend/prefill边界源码",
-          "url": "https://github.com/xmdhb/vllm-hust-core-attention-boundary/blob/main/src/vllm_hust_core_attention_boundary/boundary.py"
+          "url": "https://github.com/xmdhb/vllm-hust-core-attention-boundary/blob/b5bc92a513a4ad043e39c7e2e3d6c4f4351114ff/src/vllm_hust_core_attention_boundary/boundary.py"
+        },
+        {
+          "label": "十题诊断原始计数、用时、得分与分支检查",
+          "url": "https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/47bf093e51616353a39fb0fd45567f1b8da4d200/website-publication/data/r10-attention-boundaries-20261124/summary.json#L31-L82"
         }
       ],
       "sources": [
@@ -2405,6 +2429,10 @@
         {
           "label": "论文摘要与引言",
           "url": "https://github.com/intellistream/traceloom-paper/blob/94f15d7d5a366402b825783c2f51391be5587134/submission/osdi-rewritten-main.tex"
+        },
+        {
+          "label": "论文 RQ5：同题答案、CPU 分析耗时与适配代码量",
+          "url": "https://github.com/intellistream/traceloom-paper/blob/94f15d7d5a366402b825783c2f51391be5587134/submission/osdi-rewritten-main.tex#L821-L863"
         }
       ],
       "sources": [

@@ -2,7 +2,7 @@
   {
     "modId": "quantized-kv-cache-migration",
     "title": "KV 缓存量化研究对照",
-    "question": "低位表示能增加可缓存的历史长度，但容量、读取成本和回答质量分别受缓存布局、解码内核和负载影响。这里比较三种方案如何处理这些条件。",
+    "question": "已有 KIVI INT4 宿主适配和端到端服务记录。下一步要回答的是，在计划部署的同一目标宿主上，低位历史区与近期高精度窗口能在哪些输入长度、并发和质量门槛下改善服务？",
     "versions": "昇腾实现固定在 a04488dd；论文使用 arXiv v2；Octave 使用 vLLM 已合并的 PR #59774。",
     "comparisons": [
       {
@@ -76,7 +76,11 @@
         ]
       }
     ],
-    "next": "固定同一模型、宿主、硬件与请求轨迹，分别比较 FP16、INT8 和具备宿主接入的 INT4。记录历史 KV 字节数、实际显存峰值、稳定并发、逐词时延和任务质量，找出容量收益能抵消读取开销的条件。"
+    "next": "固定插件提交 a04488dd 的已有记录覆盖 vLLM-HUST ba82f2122 与 Ascend b0613602f 上的 KIVI INT4 服务（双 910B2、Qwen2.5-1.5B、TP2、eager）。下一步先锁定目标 Qwen3.5-35B-A3B TP2 宿主、插件 wheel 和 FP16／INT8／KIVI INT4 接入，核对三组实际激活与回退。再用相同长上下文负载和 KV 预算配对，分别测历史区字节、实际 HBM、稳定并发、出词时延和任务质量，找出容量收益抵消读取开销的条件。",
+    "previousQuestion": {
+      "id": "q-quant-profile",
+      "snapshot": "02168a73bd33f8eae8f307f7984c859e0ada7e9c9f32727847c8a899e5b468c7"
+    }
   },
   {
     "modId": "slicegpt-migration",
@@ -204,8 +208,8 @@
           ],
           [
             "已有证据",
-            "论文报告了昇腾轨迹上的关系核对；变更对服务的影响由独立服务测量给出。",
-            "文档说明采集方法与分析入口。同一轨迹上仍可使用手工标注或 SQL 完成特定分析。"
+            "论文 RQ5 已对齐原始记录，比较原始 SQLite、适配 Hatchet 与论文工具在受支持问题上的答案、CPU 分析耗时及适配代码量。",
+            "vLLM 文档说明采集入口；原始 SQLite 和适配 Hatchet 的对照结果见论文 RQ5。"
           ]
         ],
         "sources": [
@@ -216,11 +220,15 @@
           {
             "label": "vLLM 性能采集指南",
             "url": "https://docs.vllm.ai/en/latest/contributing/profiling/"
+          },
+          {
+            "label": "论文 RQ5 · 已有同题对照",
+            "url": "https://github.com/intellistream/traceloom-paper/blob/94f15d7d5a366402b825783c2f51391be5587134/submission/osdi-rewritten-main.tex#L821-L863"
           }
         ]
       }
     ],
-    "next": "固定同一组轨迹和核查问题，比较原生查看、SQL 和 TraceLoom 判断的一致率、人工步骤及总分析耗时。"
+    "next": "论文已比较受支持问题的答案、CPU 耗时与适配代码量。下一步可让分析人员在同一组带配对记录的轨迹上，盲判一次引擎改动后首词元时延上升源于哪些调度步骤，并提交可回查的设备操作。用配对记录核查定位是否正确，分别记录人工操作时间、任务适配代码量和 CPU 分析时间。"
   },
   {
     "modId": "vllm-production-stack",
@@ -299,5 +307,35 @@
       }
     ],
     "next": "固定模型、批次、并行配置和图模式，观察实际重叠时间，并对照服务吞吐、首字及逐词时延。"
+  },
+  {
+    "modId": "request-throttling-controller",
+    "title": "程序限流与官方 ThunderAgent",
+    "question": "程序级调度在本次负载中改善了什么，HUST 适配相对官方实现保留了多少完成速率？",
+    "versions": "固定验收报告 0d8560a，官方 ThunderAgent 调度核心 7ddc861。",
+    "comparisons": [
+      {
+        "title": "同引擎同输入的三方顺序验收",
+        "conclusion": "128 个程序、3,885 轮调用、并发 32。三方均完整执行且词元一致。直接 vLLM 用于判断程序级控制方式在本负载中的整体效果，官方 ThunderAgent 用于判断适配结果。",
+        "rows": [
+          [
+            "整体方法效果",
+            "HUST：5,176.06 秒，较直接 vLLM 耗时下降 30.31%。",
+            "直接 vLLM：7,427.39 秒。"
+          ],
+          [
+            "适配结果",
+            "HUST：5,176.06 秒，完成速率达到官方的 96.49%。",
+            "官方 ThunderAgent：4,994.27 秒。"
+          ]
+        ],
+        "sources": [
+          {
+            "label": "固定三方验收报告 · 配置、完成时间与词元对照",
+            "url": "https://github.com/vLLM-HUST/request-throttling-controller/blob/0d8560a405a80c6f9cd7606e783749770a65ae55/docs/FINITE_PROGRAM_ACCEPTANCE_20261012.md#L3-L18"
+          }
+        ]
+      }
+    ]
   }
 ]
