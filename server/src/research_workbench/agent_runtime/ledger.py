@@ -18,7 +18,12 @@ from datetime import datetime, timedelta, timezone
 from time import monotonic, sleep, time
 from uuid import uuid4
 
-from ..agent_storage.control_schema import ControlStoreError
+from ..agent_storage.control_schema import (
+    AGENT_CALL_WRITE_OFF_PREFIX,
+    UNRECONCILED_AGENT_CALL,
+    UNVERIFIABLE_WRITE_OFF_ERROR,
+    ControlStoreError,
+)
 from ..agent_storage.optional_work import lock_scope
 from .sse import (
     ERROR_STATUS,
@@ -651,6 +656,7 @@ class AgentLedgerManager:
             old = db.execute("SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)).fetchone()
             if old is None:
                 raise fail("not_found")
+            self._reject_written_off_call(db, call_id)
             if state == "not_started" and old["state"] not in {"prepared", "not_started"}:
                 raise fail("idempotency_conflict")
             if state == "completed" and old["state"] not in {"sent_unknown", "completed"}:
@@ -699,6 +705,7 @@ class AgentLedgerManager:
         # SUM may then overflow or lose precision. Bound all day totals using
         # Python integers before committing any definitive usage.
         with self.control_store.transaction() if db is None else nullcontext(db) as db:
+            self._reject_written_off_call(db, call_id)
             old = db.execute("SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)).fetchone()
             if old["state"] == "completed":
                 if any(old[key] != value for key, value in usage.items()):
@@ -775,6 +782,7 @@ class AgentLedgerManager:
                 ).fetchone()
                 if old is None:
                     raise fail("not_found")
+                self._reject_written_off_call(db, call_id)
                 if old[0] not in {"prepared", "sent_unknown", "not_started"}:
                     raise fail("idempotency_conflict")
                 db.execute(
@@ -845,6 +853,11 @@ class AgentLedgerManager:
             if marker is None:
                 return
             identity = json.loads(marker[0])["call_id"]
+            if db.execute(
+                "SELECT 1 FROM wb_runtime_meta WHERE key=?",
+                (AGENT_CALL_WRITE_OFF_PREFIX + identity,),
+            ).fetchone():
+                return
             call = db.execute(
                 "SELECT state FROM wb_agent_calls WHERE call_id=? AND turn_id=?",
                 (identity, turn_id),
@@ -861,19 +874,36 @@ class AgentLedgerManager:
             self._release_optional(db, identity)
 
     def settle_turn_if_reconciled(
-        self, turn_id, *, error_code=None, finalize_optional=False, provably_unsent=()
+        self, turn_id, *, error_code=None, finalize_optional=False, provably_unsent=(), _db=None
     ):
-        if error_code is not None and error_code not in {*ERROR_STATUS, "cancelled"}:
+        if error_code is not None and error_code not in {
+            *ERROR_STATUS,
+            "cancelled",
+            UNVERIFIABLE_WRITE_OFF_ERROR,
+        }:
             raise fail("invalid_request")
         with lock_scope(_LEDGER_LOCK):
             if finalize_optional:
                 self._finalize_optional_call(turn_id, provably_unsent)
-            turn = self.turn(turn_id)
+            with self.control_store.connection() if _db is None else nullcontext(_db) as db:
+                row = db.execute(
+                    "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
+                ).fetchone()
+                if row is None:
+                    raise fail("not_found")
+                turn = dict(row)
+                if db.execute(
+                    "SELECT 1 FROM wb_agent_calls c JOIN wb_runtime_meta w ON w.key=?||c.call_id WHERE c.turn_id=?",
+                    (AGENT_CALL_WRITE_OFF_PREFIX, turn_id),
+                ).fetchone():
+                    error_code = UNVERIFIABLE_WRITE_OFF_ERROR
             if turn["state"] == "released":
                 return turn | {"settlement_state": "settled"}
-            with self.control_store.connection() as db:
+            with self.control_store.connection() if _db is None else nullcontext(_db) as db:
                 totals = db.execute(
-                    "SELECT COALESCE(SUM(input_tokens+output_tokens),0),COALESCE(SUM(cost_nusd),0),COALESCE(SUM(state IN ('prepared','sent_unknown')),0) FROM wb_agent_calls WHERE turn_id=?",
+                    "SELECT COALESCE(SUM(input_tokens+output_tokens),0),COALESCE(SUM(cost_nusd),0),COALESCE(SUM("
+                    + UNRECONCILED_AGENT_CALL
+                    + "),0) FROM wb_agent_calls c WHERE turn_id=?",
                     (turn_id,),
                 ).fetchone()
             if totals[2]:
@@ -902,19 +932,169 @@ class AgentLedgerManager:
                     actual_tokens=totals[0],
                     actual_cost_nusd=totals[1],
                     error_code=error_code,
+                    **({"db": _db} if _db is not None else {}),
                 )
             except AgentRuntimeError as exc:
                 # Another process may have prepared a call between the read and
                 # settlement. Its durable intent wins; leave the reservation live.
                 if exc.code == "idempotency_conflict":
-                    with self.control_store.connection() as db:
+                    with self.control_store.connection() if _db is None else nullcontext(_db) as db:
                         if db.execute(
-                            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+                            "SELECT 1 FROM wb_agent_calls c WHERE turn_id=? AND "
+                            + UNRECONCILED_AGENT_CALL,
                             (turn_id,),
                         ).fetchone():
                             return self.turn(turn_id) | {"settlement_state": "pending"}
                 raise
             return result | {"settlement_state": "settled"}
+
+    @staticmethod
+    def _reject_written_off_call(db, call_id):
+        if db.execute(
+            "SELECT 1 FROM wb_runtime_meta WHERE key=?",
+            (AGENT_CALL_WRITE_OFF_PREFIX + call_id,),
+        ).fetchone():
+            raise fail("idempotency_conflict")
+
+    def write_off_unverifiable_cancelled_call(
+        self, call_id, *, approval_ref, reason, min_age_seconds=900
+    ):
+        """Administrative closure, explicitly distinct from provider reconciliation.
+
+        The original sent_unknown call and its zero placeholders remain intact.
+        A namespaced receipt closes its accounting without extending the SQLite
+        CHECK enum. Eligibility, held release and turn settlement are atomic.
+        """
+        from ..site_budget import SiteBudget, SiteBudgetError
+
+        if (
+            not isinstance(call_id, str)
+            or not call_id
+            or not isinstance(approval_ref, str)
+            or not approval_ref.strip()
+            or len(approval_ref) > 256
+            or not isinstance(reason, str)
+            or not reason.strip()
+            or len(reason) > 4000
+            or type(min_age_seconds) not in (int, float)
+            or not math.isfinite(min_age_seconds)
+            or min_age_seconds < 300
+        ):
+            raise fail("invalid_request")
+        wallet = getattr(self.control_store, "site_budget", None)
+        if (
+            not isinstance(wallet, SiteBudget)
+            or wallet.store.database_path.resolve() != self.control_store.database_path.resolve()
+        ):
+            raise fail("state_conflict")
+        parameters = dict(approval_ref=approval_ref, reason=reason, min_age_seconds=min_age_seconds)
+        key = AGENT_CALL_WRITE_OFF_PREFIX + call_id
+        with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as db:
+            call = db.execute("SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)).fetchone()
+            if call is None:
+                raise fail("not_found")
+            turn = db.execute(
+                "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (call["turn_id"],)
+            ).fetchone()
+            prior = db.execute("SELECT value FROM wb_runtime_meta WHERE key=?", (key,)).fetchone()
+            if prior:
+                audit = json.loads(prior[0])
+                reservation = wallet._read(db, "call:" + call_id)
+                if (
+                    audit["parameters"] != parameters
+                    or dict(call) != audit["original_call"]
+                    or call["state"] != "sent_unknown"
+                    or not reservation
+                    or reservation["state"] != "settled"
+                    or reservation.get("settlement_kind") != "unverifiable_write_off"
+                    or reservation.get("write_off")
+                    != dict(approval_ref=approval_ref, reason=reason)
+                ):
+                    raise fail("idempotency_conflict")
+                return self._write_off_result(db, call, audit, wallet)
+            now = self.clock()
+            if (
+                call["state"] != "sent_unknown"
+                or turn["state"] != "running"
+                or any(
+                    call[k] != 0
+                    for k in ("input_tokens", "output_tokens", "cached_tokens", "cost_nusd")
+                )
+                or not math.isfinite(now)
+                or any(
+                    not math.isfinite(call[k]) or now - call[k] < min_age_seconds
+                    for k in ("created_at", "updated_at")
+                )
+                or db.execute(
+                    "SELECT 1 FROM wb_agent_stream_leases WHERE turn_id=? AND lease_until>?",
+                    (call["turn_id"], now),
+                ).fetchone()
+            ):
+                raise fail("state_conflict")
+            # Read only an existing owner-bound private DB: no bootstrap, replay,
+            # migration, prompt or event metadata access. Terminal turns cannot restart.
+            with self.kb_store.existing_readonly_connection(turn["owner_user_id"]) as private_db:
+                private = private_db.execute(
+                    "SELECT state FROM agent_turns WHERE turn_id=?", (call["turn_id"],)
+                ).fetchone()
+                if private is None or private[0] not in {"cancelled", "failed", "completed"}:
+                    raise fail("state_conflict")
+            reservation = wallet._read(db, "call:" + call_id)
+            if not reservation or reservation["track"] != "agent" or reservation["state"] != "sent":
+                raise fail("state_conflict")
+            audit = dict(
+                kind="unverifiable_write_off",
+                usage_verified=False,
+                at=now,
+                parameters=parameters,
+                original_call=dict(call),
+                private_turn_state=private[0],
+                turn_reservation={
+                    k: turn[k] for k in ("reserved_tokens", "reserved_cost_nusd", "price_version")
+                },
+                site_reservation=reservation,
+                site_before=self._write_off_budget_snapshot(db, wallet),
+            )
+            db.execute(
+                "INSERT INTO wb_runtime_meta(key,value) VALUES(?,?)", (key, json.dumps(audit))
+            )
+            try:
+                wallet.write_off_unverifiable(
+                    call_id, approval_ref=approval_ref, reason=reason, db=db
+                )
+            except SiteBudgetError:
+                raise fail("state_conflict") from None
+            self.settle_turn_if_reconciled(
+                call["turn_id"], error_code=UNVERIFIABLE_WRITE_OFF_ERROR, _db=db
+            )
+            return self._write_off_result(db, call, audit, wallet)
+
+    @staticmethod
+    def _write_off_budget_snapshot(db, wallet):
+        return dict(
+            held=wallet._read(db, "held", dict(tokens=0, cost_nusd=0)),
+            breach=bool(wallet._read(db, "breach", False)),
+        )
+
+    def _write_off_result(self, db, call, audit, wallet):
+        turn = db.execute(
+            "SELECT state,actual_tokens,actual_cost_nusd,error_code FROM wb_agent_usage_ledger WHERE turn_id=?",
+            (call["turn_id"],),
+        ).fetchone()
+        return dict(
+            call_state="written_off",
+            original_call_state=call["state"],
+            usage_verified=False,
+            turn_state=turn["state"],
+            actual_tokens=turn["actual_tokens"],
+            actual_cost_nusd=turn["actual_cost_nusd"],
+            error_code=turn["error_code"],
+            site_before=audit["site_before"],
+            site_after=self._write_off_budget_snapshot(db, wallet),
+            agentRunning=db.execute(
+                "SELECT count(*) FROM wb_agent_usage_ledger WHERE state='running'"
+            ).fetchone()[0],
+        )
 
     def reconcile_call_usage(
         self,

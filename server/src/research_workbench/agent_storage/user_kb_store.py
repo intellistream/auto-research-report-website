@@ -21,7 +21,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from ..runtime import open_private_directory
-from .control_schema import _ControlPathGuard, _proc_fd_available
+from .control_schema import _ControlPathGuard, _open_control, _proc_fd_available
 from .history_refs import history_message
 from .note_sync import (
     EXPIRY_MIGRATION,
@@ -955,6 +955,16 @@ class UserKBStore:
 
     def connection(self, owner_user_id):
         return self.pool.acquire(owner_user_id)
+
+    @contextmanager
+    def existing_readonly_connection(self, owner_user_id):
+        """Maintenance reads never create a private DB, migrate it or replay writes."""
+        owner = validate_strict_user_id(owner_user_id)
+        path = self.data_dir / "private-agents" / owner / "agent_kb.sqlite3"
+        with _open_control(path, readonly=True) as db:
+            db.execute("PRAGMA query_only=ON")
+            _check_owner(db, owner)
+            yield db
 
     @contextmanager
     def transaction(self, owner_user_id):
