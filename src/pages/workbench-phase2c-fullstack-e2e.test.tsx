@@ -206,6 +206,27 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(jar.requests(/\/turns$/, "POST")).toHaveLength(0);
     await agent.deleteSession(other.sessionId);
   });
+  it("does not reuse an empty conversation that has its own unsent draft", async () => {
+    const { agent } = clients();
+    const parked = await agent.createSession({ studyId: v4.studyId, title: "新对话" });
+    mountWorkbench(`/research?project=${v4.studyId}&session=${parked.sessionId}`);
+    await readyAgent(LIVE_UI_TIMEOUT);
+    const parkedLink = await screen.findByRole("button", { name: "新对话", current: "page" });
+    fireEvent.change(composer(), { target: { value: "留在原对话的草稿" } });
+    await click("新建对话");
+    await readyAgent(LIVE_UI_TIMEOUT);
+    expect(composer().value).toBe("");
+    fireEvent.change(composer(), { target: { value: "新对话里独立发送的问题" } });
+    await click("发送");
+    await waitFor(() => expect(jar.requests(/\/turns$/, "POST").at(-1)?.status).toBe(201), { timeout: LIVE_UI_TIMEOUT });
+    const sent = jar.requests(/\/turns$/, "POST").at(-1)!;
+    expect(sent.path).not.toContain(parked.sessionId);
+    fireEvent.click(parkedLink);
+    await readyAgent(LIVE_UI_TIMEOUT);
+    expect(screen.getByTestId("phase2c-location").textContent).toContain(parked.sessionId);
+    expect(composer().value).toBe("留在原对话的草稿");
+    await agent.deleteSession(parked.sessionId);
+  }, 30000);
   it("authenticates a real local v3 user and renders the untouched PR #111 workspace", async () => {
     const session = await login(v3); expect(session.member.authz_version).toBeUndefined();
     mountWorkbench("/research"); await screen.findByRole("form", { name: "报告请求" });

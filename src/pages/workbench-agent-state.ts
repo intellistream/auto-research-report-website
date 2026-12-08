@@ -111,6 +111,9 @@ export function upsertReference(references: StructuredReferenceChip[], reference
 export function isTurnStreaming(turn: AgentLiveTurn | null): boolean {
   return !!turn && !turn.terminalStatus && ["connecting", "connected", "reconnecting"].includes(turn.streamState);
 }
+export function hasComposerDraft(composer: AgentWorkspaceState["composer"]): boolean {
+  return !!(composer.text || composer.selectedSkill || composer.references.length);
+}
 export type AgentWorkspaceAction =
   | { type: "RESET_ALL" }
   | { type: "PATCH"; patch: Partial<AgentWorkspaceState> }
@@ -146,7 +149,7 @@ function selectContext(state: AgentWorkspaceState, projectId: string | null, ses
   const departing = state.activeSessionId ? `session:${state.activeSessionId}` : state.composerPage;
   const arriving = sessionId ? `session:${sessionId}` : composerPage;
   const parkedDrafts = [...state.parkedDrafts];
-  if (state.composer.text || state.composer.selectedSkill || state.composer.references.length) {
+  if (hasComposerDraft(state.composer)) {
     parkedDrafts.push({ projectId: state.activeProjectId, page: departing, composer: state.composer });
   }
   const index = parkedDrafts.findIndex(draft => draft.projectId === projectId && draft.page === arriving);
