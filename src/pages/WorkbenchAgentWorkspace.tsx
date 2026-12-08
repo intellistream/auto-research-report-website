@@ -1221,9 +1221,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         const { text, selectedSkill, references } = current.current.composer;
         const allowed = references.filter(reference => !reference.studyId || reference.studyId === destination);
         selectSession(item);
-        // A session-only URL can stay identical when moving out of its project.
-        // Reload history from the server under the new scope in either case.
-        setSessionScopeRevision(value => value + 1);
+        // Normally the new URL reloads the session. If it already names the
+        // destination, trigger the same read without waiting for navigation.
+        if (destination === (params.projectId ?? null)) setSessionScopeRevision(value => value + 1);
         dispatch({ type: "COMPOSER", patch: { text, selectedSkill, references: allowed } });
         if (allowed.length !== references.length) setComposerNotice("已保留输入草稿，原项目的待发送引用已移除。");
       }
