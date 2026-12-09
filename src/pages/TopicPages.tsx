@@ -5,6 +5,8 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import "./topics.css";
 import RelatedGroupMods from "../features/group-mods/RelatedGroupMods";
 import TopicResearchReport, { TopicReportCard } from "./TopicResearchReport";
+import { PinnedAnalysis } from "./AnalysisSelection";
+import PublicTopicVersion from "./PublicTopicVersion";
 import type { ResearchReport } from "./topic-report";
 import TopicAcademicPaper, { AcademicPaperCard } from "./TopicAcademicPaper";
 import type { AcademicPaper } from "./academic-paper";
@@ -82,7 +84,11 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
     <div className="topic-page">
       {topic && <RelatedGroupMods topicId={topic.id} />}
       {topic ? (
-        topic.id === "distributed-parallel-optimization" ? (
+        view === "analysis-source" ? (
+          <PinnedAnalysis topic={topic.id} version={query.get("version") ?? ""} />
+        ) : view === "report" && query.has("version") ? (
+          <PublicTopicVersion topic={topic} version={query.get("version")!} />
+        ) : topic.id === "distributed-parallel-optimization" ? (
           <DistributedParallelTopic />
         ) : topic.id === "inference-diagnosis" ? (
           <InferenceDiagnosisTopic />

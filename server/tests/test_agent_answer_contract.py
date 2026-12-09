@@ -286,6 +286,129 @@ def test_payload_reasoning_is_defaulted_only_for_reviewed_go_deepseek(options, e
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("model,default", [("glm-5.3", "low"), ("deepseek-v4.1-flash", "none")])
+@pytest.mark.parametrize("effort", [None, "none", "low", "medium", "high"])
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_model_reasoning_defaults_and_env_override(tmp_path, model, default, effort, json_mode):
+    values = dict(
+        WORKBENCH_ORIGIN=harness.ORIGIN,
+        WORKBENCH_DATA_DIR=str(tmp_path / "data"),
+        WORKBENCH_ANSWER_LLM_API_KEY=SECRET,
+        WORKBENCH_ANSWER_LLM_MODEL=model,
+    )
+    if effort is not None:
+        values["WORKBENCH_ANSWER_LLM_REASONING_EFFORT"] = effort
+    config = WorkbenchConfig.from_env(values)
+
+    async def scenario():
+        payloads = []
+
+        def upstream(request):
+            payloads.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse(
+                    dict(choices=[dict(delta={"content": "{}"}, finish_reason="stop")]),
+                    usage_frame(reasoning=0),
+                ),
+            )
+
+        async with OpenAICompatibleAnswerLLMClient(
+            config.answer_llm, transport=httpx.MockTransport(upstream)
+        ) as client:
+            budgeted_payload = client.payload([], json_mode=json_mode)
+            chunks = [chunk async for chunk in client.stream([], json_mode=json_mode)]
+        assert payloads == [budgeted_payload]
+        assert payloads[0]["reasoning_effort"] == (effort if effort is not None else default)
+        assert payloads[0].get("response_format") == (
+            {"type": "json_object"} if json_mode else None
+        )
+        assert chunks[-1].done and chunks[-1].cost_nusd == 12000
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("model,effort", [("glm-5.3", "low"), ("deepseek-v4.1-flash", "none")])
+@pytest.mark.parametrize("finish", ["stop", "length"])
+@pytest.mark.parametrize("text", [" \n\t" * 50, "evidence 😀" * 20 + " \n"])
+def test_coalesced_answer_keeps_whitespace_guard_and_exact_billing(
+    env, model, effort, finish, text
+):
+    async def scenario():
+        requests = []
+
+        def upstream(request):
+            requests.append(json.loads(request.content))
+            frames = [dict(choices=[dict(delta={"content": char})]) for char in text]
+            frames += [
+                dict(choices=[dict(delta={}, finish_reason=finish)]),
+                usage_frame(reasoning=0),
+            ]
+            return httpx.Response(
+                200, content=sse(*frames), headers={"content-type": "text/event-stream"}
+            )
+
+        async with OpenAICompatibleAnswerLLMClient(
+            AnswerLLMConfig(api_key=SECRET, model=model), transport=httpx.MockTransport(upstream)
+        ) as client:
+            events, meta, turn, answers, calls, ledger = await execute(env, client)
+        assert len(requests) == len(calls) == 1
+        assert requests[0]["reasoning_effort"] == effort
+        fragments = [event["payload"]["text"] for event in events if "text" in event["payload"]]
+        assert "".join(fragments) == text and fragments[0] == text[0]
+        assert any(len(fragment) > 1 for fragment in fragments)
+        assert calls[0]["state"] == "completed"
+        assert calls[0]["input_tokens"] == 10 and calls[0]["output_tokens"] == 2048
+        assert calls[0]["cost_nusd"] == ledger["actual_cost_nusd"] == 12000
+        assert ledger["actual_tokens"] == 2058 and ledger["state"] == "settled"
+        assert sum("usageId" in event["payload"] for event in events) == 1
+        assert meta["answerDiagnostics"]["finish_reason"] == finish
+        if text.strip():
+            assert turn["state"] == events[-1]["payload"]["status"] == "completed"
+            assert answers == [text] and meta["answerPersisted"]
+        else:
+            assert turn["state"] == events[-1]["payload"]["status"] == "failed"
+            assert answers == [] and not meta.get("answerPersisted")
+            assert meta["answerDiagnostics"]["error_kind"] == (
+                "truncated_empty_answer" if finish == "length" else "empty_answer"
+            )
+
+    asyncio.run(scenario())
+
+
+def test_planning_receipt_settles_without_marking_main_answer_complete(env):
+    async def scenario():
+        plan = '{"queries":["KV cache"]}'
+        async with OpenAICompatibleAnswerLLMClient(
+            AnswerLLMConfig(api_key=SECRET, model="glm-5.3"),
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    content=sse(
+                        dict(choices=[dict(delta={"content": plan}, finish_reason="stop")]),
+                        usage_frame(reasoning=0),
+                    ),
+                )
+            ),
+        ) as client:
+            planner = build_answer_generator(client)
+
+            async def generate(*, context, **_):
+                assert await planner.plan_query(context=context, query="KV cache") == plan
+                assert not getattr(context.state, "main_answer_reconciled", False)
+                yield {"text": "answer from local evidence"}
+
+            events, _, turn, answers, calls, ledger = await execute(env, generator=generate)
+        assert turn["state"] == events[-1]["payload"]["status"] == "completed"
+        assert answers == ["answer from local evidence"]
+        assert len(calls) == 1 and calls[0]["state"] == "completed"
+        assert ledger["actual_cost_nusd"] == 12000 and ledger["state"] == "settled"
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("failure", [401, 429, 503, "connect"])
 def test_failure_category_survives_public_error_mapping(env, failure):
     async def scenario():

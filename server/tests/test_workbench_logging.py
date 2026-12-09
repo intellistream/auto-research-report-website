@@ -5,6 +5,8 @@ import json
 import logging
 import logging.config
 
+import pytest
+
 from research_workbench.logging import MetadataOnlyFormatter
 
 
@@ -27,7 +29,8 @@ def test_metadata_only_formatter_discards_oauth_urls_private_bodies_and_tracebac
     assert "callback" not in result
 
 
-def test_answer_diagnostics_allow_only_safe_scalars_and_never_exception_contents():
+@pytest.mark.parametrize("model", ["deepseek-v4.1-flash", "glm-5.3"])
+def test_answer_diagnostics_allow_only_safe_scalars_and_never_exception_contents(model):
     logger = logging.Logger("diagnostic-secret-check")
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
@@ -41,7 +44,7 @@ def test_answer_diagnostics_allow_only_safe_scalars_and_never_exception_contents
         turn_id="11111111-1111-4111-8111-111111111111",
         call_id="22222222-2222-4222-8222-222222222222",
         stage="answer",
-        model="deepseek-v4.1-flash",
+        model=model,
         http_status=200,
         finish_reason="length",
         elapsed_ms=45000,

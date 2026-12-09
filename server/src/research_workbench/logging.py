@@ -28,7 +28,7 @@ class MetadataOnlyFormatter(logging.Formatter):
     # Names alone are insufficient: reject arbitrary text even in approved fields.
     SCALAR_VALUES = {
         "stage": {"answer"},
-        "model": {"deepseek-v4.1-flash", "kimi-k2.5", "jev-1.14"},
+        "model": {"deepseek-v4.1-flash", "glm-5.3", "kimi-k2.5", "jev-1.14"},
         "finish_reason": {
             "stop",
             "length",
