@@ -1,3 +1,4 @@
+import type { LocalFileAnchor } from "./workbench-local-files-types";
 import { useState, type ReactNode } from "react";
 import WorkbenchMemoryProposal from "./WorkbenchMemoryProposal";
 import { AgentSkillBadge } from "./WorkbenchAgentMessage";
@@ -10,8 +11,8 @@ export function ThinkingPhaseCard({ phase, status }: { phase: AgentThinkingPhase
   if (!Object.hasOwn(THINKING_PHASE_LABELS, phase)) return null;
   return <details className="wb-agent-thinking-card"><summary role="status">{THINKING_PHASE_LABELS[phase]}{status === "completed" ? " · 已完成" : "…"}</summary></details>;
 }
-export function RetrievalTraceCard({ hits, sourceArchived, summary, onOpenReport }: {
-  hits: RetrievalTraceHit[]; sourceArchived?: boolean; summary?: string; onOpenReport?: (id: string, sectionId?: string) => void;
+export function RetrievalTraceCard({ hits, sourceArchived, summary, onOpenReport, onOpenLocalFile }: {
+  hits: RetrievalTraceHit[]; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; sourceArchived?: boolean; summary?: string; onOpenReport?: (id: string, sectionId?: string) => void;
 }) {
   return <details className="wb-agent-retrieval-card" aria-label="检索来源"><summary>已检索 {hits.length} 条资料</summary>
     <p className="wb-agent-meta">检索相关性表示资料与查询的匹配程度，不代表事实准确性。</p>
@@ -23,6 +24,7 @@ export function RetrievalTraceCard({ hits, sourceArchived, summary, onOpenReport
       <span className="wb-agent-relevance-badge">检索相关性：{typeof hit.score === "number" && Number.isFinite(hit.score) ? hit.score.toFixed(3) : "未提供"}</span>
       {hit.sourceArchived && <span className="wb-agent-archived-badge">原文已归档</span>}
       <p>{hit.text}</p>
+      {hit.fileId && hit.parseVersion && hit.locationId && onOpenLocalFile && <button onClick={() => onOpenLocalFile(hit as LocalFileAnchor)}>查看文件原文</button>}
       {hit.reportId && onOpenReport && <button onClick={() => onOpenReport(hit.reportId!, hit.sectionId)}>查看来源章节</button>}
     </li>)}</ul>
   </details>;

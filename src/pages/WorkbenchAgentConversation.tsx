@@ -1,3 +1,4 @@
+import type { LocalFileAnchor } from "./workbench-local-files-types";
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { BookOpen, Menu, PanelRightClose, PanelRightOpen, Sparkles } from "lucide-react";
 import { useWorkbenchConversationScroll } from "./useWorkbenchConversationScroll";
@@ -13,6 +14,7 @@ import { AgentFailureCard, ResearchConfirmCard, ResearchProgressCard, RetrievalT
 export interface WorkbenchAgentConversationProps {
   state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; legacyContext?: string;
   hidden?: boolean; onOpenReport: (id: string, sectionId?: string) => void; onToggleReader: () => void;
+  onOpenLocalFile?: (anchor: LocalFileAnchor) => void; onLocalFiles?: () => void; onProjectFiles?: () => void; onManageFiles?: () => void;
   readerOpen?: boolean; examples: ReactNode;
   knowledgeCount: number; onAvailableSources: () => void; onRenameTitle: (title: string) => Promise<void>;
   onToggleDrawer: () => void; onRefresh: () => void; onResend?: () => void;
@@ -31,14 +33,15 @@ export interface WorkbenchAgentConversationProps {
 }
 // Draft edits, streamed deltas and pane widths do not change authoritative history.
 const HistoricalMessage = memo(WorkbenchAgentMessage);
+function SourceNotices({ turn }: { turn: AgentTurn }) { return <>{turn.sourceNotices?.map(notice => <p role="status" key={`${notice.fileId}:${notice.sourceState}`}>{notice.sourceState === "deleted" ? "来源已删除" : "当前范围不可用"}</p>)}</>; }
 function TurnStatusCard({ turn, props, showSkill = false }: { turn: AgentTurn; props: WorkbenchAgentConversationProps; showSkill?: boolean }) {
-  if (turn.state === "completed") return null;
+  if (turn.state === "completed") return <SourceNotices turn={turn} />;
   const active = turn.state === "prepared" || turn.state === "running";
   const settled = turn.settlementState === "settled";
   const retry = !active && settled && turn.retryable && !turn.referencesUnavailable && !!turn.retryInput;
   const blocked = props.disabled || props.busy || props.recoveryBusy || props.memberRole === "viewer";
   return <section className="wb-agent-failure-card" aria-label="请求状态" data-turn-id={turn.turnId} data-state={turn.state}>
-    <h3>{active ? "请求进行中" : turn.state === "cancelled" ? "已取消" : "失败"}</h3>
+    <SourceNotices turn={turn} /><h3>{active ? "请求进行中" : turn.state === "cancelled" ? "已取消" : "失败"}</h3>
     {showSkill && <AgentSkillBadge skill={turn.requestedSkill} />}
     {active ? <p role="status">{turn.state === "prepared" ? "请求已保存，等待连接助手…" : "助手正在回答…"}</p>
       : <><p role="status">{agentTurnErrorMessage(turn.errorCode || (turn.state === "cancelled" ? "cancelled" : "internal_error"))}</p><p>{settled ? "已结算" : "结算确认中"}</p></>}
@@ -56,10 +59,10 @@ const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, p
 }) {
   const attached = new Set<string>();
   return <div className="wb-agent-messages">{messages?.map(message => <div key={message.messageId}>
-    <HistoricalMessage message={message} onOpenReport={onOpenReport} />
+    <HistoricalMessage message={message} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />
     {message.role === "assistant" && message.turnId && props.onLoadTurnSources && <WorkbenchTurnEvidence
       key={`${message.turnId}:${JSON.stringify(props.state.projectSettingsById[props.state.activeProjectId || ""])}`}
-      turnId={message.turnId} load={props.onLoadTurnSources} onOpenReport={onOpenReport} />}
+      turnId={message.turnId} load={props.onLoadTurnSources} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
     {message.role === "user" && turns.filter(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId)).map(turn => {
       attached.add(turn.turnId); return <TurnStatusCard key={turn.turnId} turn={turn} props={props} />;
     })}
@@ -81,6 +84,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
       <h2><button className="wb-agent-title-edit" aria-label="重命名当前对话" title="重命名对话" disabled={!state.sessionDetail || props.disabled || props.memberRole === "viewer"} onClick={() => setRename(state.sessionDetail?.title || "新对话")}>{state.sessionDetail?.title || "新对话"}</button></h2>
       {props.legacyContext && <p className="wb-agent-meta">{props.legacyContext}</p>}
     </div><div className="wb-agent-actions">
+      {props.onLocalFiles && <button type="button" onClick={props.onLocalFiles}>本地文献</button>}{props.onProjectFiles && state.activeProjectId && <button type="button" onClick={props.onProjectFiles}>项目资料</button>}{props.onManageFiles && <button type="button" onClick={props.onManageFiles}>文件管理</button>}
       <button className="wb-agent-sources-chip" onClick={props.onAvailableSources} title="设置本项目回答时可参考的资料" aria-haspopup="dialog"><BookOpen size={14} aria-hidden="true" />可用资料 {props.knowledgeCount}/4</button>
       <button className="wb-agent-icon-button" aria-label={props.readerOpen ? "收起报告栏" : "打开报告栏"} title={props.readerOpen ? "收起报告栏" : "打开报告栏"} aria-controls="wb-agent-reader" aria-expanded={props.readerOpen} onClick={props.onToggleReader}>{props.readerOpen ? <PanelRightClose size={18} aria-hidden="true" /> : <PanelRightOpen size={18} aria-hidden="true" />}</button>
     </div></header>
@@ -101,14 +105,14 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {turn.replayIncomplete && <p className="wb-agent-stream-warning" role="status">执行状态已恢复，部分过程无法回放</p>}
         {streaming && turn.thinkingPhase && <ThinkingPhaseCard phase={turn.thinkingPhase} status={turn.thinkingStatus} />}
         {turn.toolCalls.map(call => <div key={call.callId}>
-          {!merged && (call.hits || call.resultSummary) && <RetrievalTraceCard hits={call.hits || []} sourceArchived={call.sourceArchived} summary={call.resultSummary} onOpenReport={props.onOpenReport} />}
+          {!merged && (call.hits || call.resultSummary) && <RetrievalTraceCard hits={call.hits || []} sourceArchived={call.sourceArchived} summary={call.resultSummary} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
           {call.tool === "research_query" && call.status === "pending_confirmation" && !state.researchCards.some(card => card.callId === call.callId) && <div role="status">深度研究等待确认。<button onClick={() => props.onRefreshResearch(call.callId)}>查看研究请求</button></div>}
         </div>)}
-        {!merged && !turn.replayIncomplete && (turn.streamingBody || turn.citations.length > 0) && <WorkbenchAgentMessage streaming={streaming} onOpenReport={props.onOpenReport}
+        {!merged && !turn.replayIncomplete && (turn.streamingBody || turn.citations.length > 0) && <WorkbenchAgentMessage streaming={streaming} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile}
           message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations }} />}
         {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p role="status">{turn.terminalStatus === "completed" ? "回答完成" : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
         {turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
-          turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} />}
+          turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
         {turn.failure && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} onRefresh={savedTurn ? undefined : props.onRefresh} />}
       </div>}
       {Object.values(state.pendingFailures).map(failure => <AgentFailureCard key={failure.key} failure={failure} onResend={props.onResend}
