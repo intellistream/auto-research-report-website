@@ -1,6 +1,6 @@
 import { AgentHttpClient, agentObject, agentPathId, agentQuery } from "./workbench-agent-api";
 import { AgentApiError } from "./workbench-agent-contracts";
-import type { LocalFileAnchor, LocalFileContent, LocalFileContext, LocalFileLimits, LocalFileList, LocalFileQuota, LocalFileRecord, LocalFileSegment, NewFileBinding } from "./workbench-local-files-types";
+import type { LocalFileAnchor, LocalFileContent, LocalFileContext, LocalFileLimits, LocalFileList, LocalFileQuota, LocalFileReaderMetadata, LocalFileRecord, LocalFileSegment, NewFileBinding } from "./workbench-local-files-types";
 function fileRecord(value: unknown): LocalFileRecord {
   if (!agentObject(value) || typeof value.fileId !== "string" || typeof value.filename !== "string" || !["pdf", "txt", "md", "html"].includes(String(value.format))
     || typeof value.byteLength !== "number" || !["processing", "ready", "failed", "deleted"].includes(String(value.state)) || !Array.isArray(value.bindings) || !agentObject(value.coverage)
@@ -10,6 +10,16 @@ function fileRecord(value: unknown): LocalFileRecord {
 }
 function wrappedFile(value: unknown): LocalFileRecord {
   if (!agentObject(value)) throw new Error("Invalid file response"); return fileRecord(value.file);
+}
+function readerMetadata(value: unknown): LocalFileReaderMetadata {
+  if (!agentObject(value) || !agentObject(value.file)) throw new Error("Invalid reader response");
+  const file = value.file;
+  if (typeof file.fileId !== "string" || !file.fileId || typeof file.filename !== "string" || !file.filename
+    || !["pdf", "txt", "md", "html"].includes(String(file.format))
+    || typeof file.byteLength !== "number" || !Number.isSafeInteger(file.byteLength) || file.byteLength < 0
+    || (file.parseVersion !== null && (typeof file.parseVersion !== "string" || !file.parseVersion))
+    || typeof file.totalPages !== "number" || !Number.isSafeInteger(file.totalPages) || file.totalPages < 0) throw new Error("Invalid reader metadata");
+  return { fileId: file.fileId, filename: file.filename, format: file.format as LocalFileReaderMetadata["format"], byteLength: file.byteLength, parseVersion: file.parseVersion, totalPages: file.totalPages };
 }
 function wrappedLimits(value: unknown): LocalFileLimits {
   if (!agentObject(value) || !agentObject(value.limits) || !agentObject(value.limits.singleFileBytes)
@@ -24,6 +34,7 @@ export class WorkbenchLocalFilesApi extends AgentHttpClient {
   saveLimits(limits: LocalFileLimits, signal?: AbortSignal): Promise<LocalFileLimits> { return this.request("/api/admin/local-files/limits", { method: "PUT", body: limits, signal, parse: wrappedLimits }); }
   list(params: { sessionId?: string; studyId?: string; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<LocalFileList> { return this.request(`${root}${agentQuery(params)}`, { signal, parse: value => { if (!agentObject(value) || !Array.isArray(value.files) || !Number.isSafeInteger(value.total)) throw new Error("Invalid file list"); return { ...value, files: value.files.map(fileRecord) } as LocalFileList; } }); }
   detail(fileId: string, context?: LocalFileContext, signal?: AbortSignal): Promise<LocalFileRecord> { return this.request(`${path(fileId)}${agentQuery(context?.manage ? {} : context ?? {})}`, { signal, parse: wrappedFile }); }
+  reader(fileId: string, context: LocalFileContext, signal?: AbortSignal): Promise<LocalFileReaderMetadata> { return this.request(`${path(fileId)}/reader${agentQuery(context.manage ? {} : context)}`, { signal, parse: readerMetadata }); }
   upload(file: File, target: { sessionId: string; studyId?: never } | { studyId: string; sessionId?: never }, key: string, progress: (loaded: number, total: number) => void, signal?: AbortSignal): Promise<{ file: LocalFileRecord; reused: boolean }> {
     if ((!target.sessionId && !target.studyId) || (target.sessionId && target.studyId)) return Promise.reject(new AgentApiError("请选择一个上传目标。", "invalid_request", 400));
     return this.request(`${root}${agentQuery({ filename: file.name, ...target })}`, { method: "POST", rawBody: file,
@@ -40,6 +51,16 @@ export class WorkbenchLocalFilesApi extends AgentHttpClient {
       return value.segment as unknown as LocalFileSegment;
     } }); }
   originalUrl(fileId: string, context: LocalFileContext): string { return `${path(fileId)}/original${agentQuery(context)}`; }
+  private pdfPageUrl(fileId: string, context: LocalFileContext, page: number, parseVersion: string): string {
+    if (!Number.isSafeInteger(page) || page < 1 || !parseVersion) throw new AgentApiError("原位置不可用，请核对解析版本。", "location_unavailable", 409);
+    return `${path(fileId)}/pages/${page}${agentQuery({ ...context, parseVersion })}`;
+  }
+  pdfPage(fileId: string, context: LocalFileContext, page: number, parseVersion: string, signal?: AbortSignal, priority: "auto" | "low" = "auto"): Promise<Blob> {
+    return this.request(this.pdfPageUrl(fileId, context, page, parseVersion), { responseType: "blob", headers: { Accept: "application/pdf" }, signal, priority });
+  }
+  checkPdfPage(fileId: string, context: LocalFileContext, page: number, parseVersion: string, signal?: AbortSignal): Promise<void> {
+    return this.request(this.pdfPageUrl(fileId, context, page, parseVersion), { method: "HEAD", responseType: "none", headers: { Accept: "application/pdf" }, signal });
+  }
   async originalRange(fileId: string, context: LocalFileContext, begin: number, end: number, signal?: AbortSignal): Promise<Blob> {
     const blob = await this.request<Blob>(this.originalUrl(fileId, context), { headers: { Range: `bytes=${begin}-${end - 1}` }, responseType: "blob", signal });
     if (blob.size !== end - begin) throw new AgentApiError("原件分段读取失败，请重新打开文件。", "invalid_response", 502);

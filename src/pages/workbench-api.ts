@@ -4,11 +4,14 @@ import { parseReportInfo, parseResearchQuality, researchTitle, type ReportInfo, 
 export type MemberRole = "viewer" | "researcher" | "maintainer" | "admin";
 export type Member = {
   role?: MemberRole;
+  read_only?: boolean;
   authz_version?: number;
   user_id: string; auth_provider: "github" | "local"; auth_kind?: "github" | "local"; github_id: number | null; github_login: string | null;
   username: string; display_name: string; is_admin: boolean; status: string;
+  local_file_bytes_limit?: number; local_file_count_limit?: number;
   daily_generation_limit: number; active_job_limit: number; created_at?: number; last_login_at?: number | null;
 };
+export type MemberPatch = { status?: string; daily_generation_limit?: number; active_job_limit?: number; local_file_bytes_limit?: number; local_file_count_limit?: number };
 export type Session = { authenticated: true; member: Member; csrf_token: string; expires_at: string };
 export type Study = {
   id: string; name: string; description: string; createdAt: string; updatedAt: string;
@@ -98,6 +101,9 @@ function submissionParseError(error: unknown, creating = false) {
 export const errorMessage = (error: unknown) => error instanceof WorkbenchError ? error.message : unavailable;
 function authErrorMessage(code: string, status = 0, retryAfter: string | null = null) {
   const messages: Record<string, string> = {
+    read_only_account: "当前账号仅供浏览验收，不能修改数据或启动任务。",
+    local_only: "此本地验收环境仅支持本地账号登录。",
+    registration_disabled: "本地验收账号由负责人创建。",
     invalid_credentials: "用户名或密码不正确，请重新输入。", member_disabled: "当前账号已停用，请联系管理员。",
     username_taken: "该用户名已被使用，请换一个用户名。", account_locked: "登录尝试次数过多，账号暂时锁定，请稍后重试。",
     rate_limited: "操作过于频繁，请稍后重试。", origin_rejected: "无法验证请求来源，请从本站重新打开登录页面。",
@@ -126,6 +132,11 @@ export function parseMember(value: unknown): Member {
     || (data.auth_provider !== undefined && data.auth_kind !== undefined && data.auth_provider !== data.auth_kind)) {
     throw new WorkbenchError(unavailable, "invalid_response");
   }
+  for (const key of ["local_file_bytes_limit", "local_file_count_limit"]) {
+    if (data[key] !== undefined && data[key] !== null && (!Number.isSafeInteger(data[key]) || data[key] < 1)) {
+      throw new WorkbenchError(unavailable, "invalid_response");
+    }
+  }
   const provider = data.auth_provider ?? data.auth_kind ?? (typeof data.github_id === "number" && str(data.github_login) ? "github" : undefined);
   const username = str(data.username) || (provider === "github" ? str(data.github_login) : "");
   const displayName = str(data.display_name).replace(/[\p{Cf}\p{Z}\u034F]/gu, "").trim() ? str(data.display_name).trim() : username;
@@ -135,12 +146,15 @@ export function parseMember(value: unknown): Member {
   if (!validId(data.user_id) || !validIdentity
     || (data.username !== undefined && typeof data.username !== "string") || (data.display_name !== undefined && typeof data.display_name !== "string")
     || /[\u0000-\u001f\u007f]/.test(username + displayName + str(data.github_login))
+    || (data.read_only !== undefined && typeof data.read_only !== "boolean")
     || typeof data.is_admin !== "boolean" || !str(data.status)
     || !Number.isInteger(data.daily_generation_limit) || !Number.isInteger(data.active_job_limit)) {
     throw new WorkbenchError(unavailable, "invalid_response");
   }
-  return { ...(data.role !== undefined ? { role: data.role } : {}),
+  return { ...(data.read_only !== undefined ? { read_only: data.read_only } : {}), ...(data.role !== undefined ? { role: data.role } : {}),
     ...(data.authz_version !== undefined ? { authz_version: data.authz_version } : {}),
+    ...(data.local_file_bytes_limit != null ? { local_file_bytes_limit: data.local_file_bytes_limit } : {}),
+    ...(data.local_file_count_limit != null ? { local_file_count_limit: data.local_file_count_limit } : {}),
     user_id: data.user_id, auth_provider: provider, auth_kind: provider, github_id: data.github_id, github_login: data.github_login,
     username: username || data.github_login, display_name: displayName,
     is_admin: data.is_admin, status: data.status, daily_generation_limit: data.daily_generation_limit,
@@ -308,6 +322,13 @@ export class WorkbenchApi {
   hasPendingAuth(): boolean { return !!this.authController; }
   hasCsrf(): boolean { return !!this.csrf; }
   getCsrfToken(): string { return this.csrf; }
+  feedback<T>(route: string, method = "GET", body?: unknown, key?: string, query?: URLSearchParams, signal?: AbortSignal): Promise<T> {
+    if (!/^(access|receipt|review\/stats|review\/ai-jobs(?:\/[a-f0-9-]{36}(?:\/(?:evaluation|reconcile|improvement(?:\/(?:approve|export))?))?)?|review\/batches(?:\/[a-f0-9-]{36})?|(?:review\/)?items(?:\/[a-f0-9-]{36}(?:\/(?:withdraw|decisions))?)?)$/.test(route)) {
+      throw new Error("反馈接口路径无效。");
+    }
+    const params = query?.toString();
+    return this.request("/api/feedback/v1/" + route + (params ? "?" + params : ""), method, body, key, signal);
+  }
   getSessionOwner(): string { return this.sessionOwner; }
   notifySessionRejected(error: WorkbenchError): void { this.onSessionRejected?.(error); }
   currentAuthEpoch(): number { return this.authEpoch; }
@@ -563,11 +584,18 @@ export class WorkbenchApi {
     return { github_id: identity.github_id, github_login: identity.github_login, confirmation_token: data.confirmation_token };
   }
   async admit(confirmation_token: string) { return this.request("/api/admin/members", "POST", { confirmation_token }); }
-  async updateMember(id: string, patch: { status?: string; daily_generation_limit?: number; active_job_limit?: number }): Promise<Member> {
+  async updateMember(id: string, patch: MemberPatch): Promise<Member> {
+    for (const key of ["local_file_bytes_limit", "local_file_count_limit"] as const) {
+      const value = patch[key];
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) throw new WorkbenchError("上传额度须为正整数。", "invalid_input");
+    }
     const data = await this.request(`/api/admin/members/${identifier(id)}`, "PATCH", patch);
     try {
       const member = parseMember(data?.member);
       if (member.user_id !== id) throw new Error("target mismatch");
+      for (const key of ["local_file_bytes_limit", "local_file_count_limit"] as const) {
+        if (patch[key] !== undefined && member[key] === undefined) throw new Error("missing upload limit confirmation");
+      }
       return member;
     } catch {
       throw new WorkbenchError("保存结果待确认，请刷新核对。", "invalid_response", 200, true);

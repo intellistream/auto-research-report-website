@@ -1,10 +1,18 @@
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 import type { AgentCitation, AgentMessage, StructuredReferenceChip } from "./workbench-agent-contracts";
+import { Link } from "react-router-dom";
+import { publicSelectionPath } from "./public-content-source";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 
 export function AgentSkillBadge({ skill }: { skill: unknown }) {
   const name = normalizeRequestedSkill(skill);
   return name ? <span className="wb-agent-message-skill" data-kind="skill" data-skill={name} aria-label={`技能：${AGENT_SKILL_LABELS[name]}`}>@{AGENT_SKILL_LABELS[name]}</span> : null;
+}
+
+function publicReferencePath(reference: StructuredReferenceChip): string | undefined {
+  if (reference.kind !== "public_selection" || !reference.dailyReportId || !reference.anchor) return;
+  try { return publicSelectionPath({ dailyReportId: reference.dailyReportId, anchor: reference.anchor }); }
+  catch { return; }
 }
 
 export function isSafeHttpUrl(url: string): boolean {
@@ -15,15 +23,17 @@ export function isSafeHttpUrl(url: string): boolean {
 export function AgentCitations({ citations, onOpenReport, onOpenLocalFile }: { citations: AgentCitation[]; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; onOpenReport?: (id: string, sectionId?: string) => void }) {
   return <ul className="wb-agent-citations" aria-label="回答引用">{citations.map((citation: AgentCitation & { jobId?: string }, index) => {
     const id = citation.jobId || citation.reportId, title = citation.title || citation.sourcePath || `来源 ${index + 1}`;
+    let publicPath: string | undefined;
+    try { if (citation.publicTarget) publicPath = publicSelectionPath(citation.publicTarget); } catch { /* Invalid targets cannot become links. */ }
     return <li key={citation.citationId || citation.resourceId || citation.url || `${id}:${index}`}>
-      {citation.sourceDeleted ? <span>来源已删除</span> : citation.fileId && citation.parseVersion && citation.locationId && onOpenLocalFile ? <button type="button" onClick={() => onOpenLocalFile(citation as LocalFileAnchor)}>{title}</button> : id && onOpenReport ? <button type="button" onClick={() => onOpenReport(id, citation.sectionId)}>{title}</button>
+      {citation.sourceDeleted ? <span>来源已删除</span> : citation.fileId && citation.parseVersion && citation.locationId && onOpenLocalFile ? <button type="button" onClick={() => onOpenLocalFile(citation as LocalFileAnchor)}>{title}</button> : publicPath ? <Link to={publicPath}>{title} · 定位原文</Link> : id && onOpenReport ? <button type="button" onClick={() => onOpenReport(id, citation.sectionId)}>{title}</button>
         : citation.url && isSafeHttpUrl(citation.url) ? <a href={citation.url} rel="noopener noreferrer" target="_blank">{title}</a> : <span>{title}</span>}
     </li>;
   })}</ul>;
 }
 export function AgentReferenceBadges({ references, onOpenReport }: { references: StructuredReferenceChip[]; onOpenReport?: (id: string, sectionId?: string) => void }) {
   return <div className="wb-agent-reference-bar">{references.map(reference => <span key={reference.id} data-ref-id={reference.id} data-kind={reference.kind} className="wb-agent-reference-chip">
-    {reference.reportId && onOpenReport ? <button type="button" onClick={() => onOpenReport(reference.reportId!, reference.sectionId)}>{reference.label}</button> : <span>{reference.label}</span>}
+    {publicReferencePath(reference) ? <Link to={publicReferencePath(reference)!}>{reference.label} · 定位原文</Link> : reference.reportId && onOpenReport ? <button type="button" onClick={() => onOpenReport(reference.reportId!, reference.sectionId)}>{reference.label}</button> : <span>{reference.label}</span>}
   </span>)}</div>;
 }
 export default function WorkbenchAgentMessage({ message, onOpenReport, onOpenLocalFile, streaming = false }: {

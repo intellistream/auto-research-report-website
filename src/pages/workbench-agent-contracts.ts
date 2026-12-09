@@ -113,12 +113,12 @@ export const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 export function agentTurnErrorMessage(code: string | null): string {
   return code && Object.hasOwn(SAFE_ERROR_MESSAGES, code) ? SAFE_ERROR_MESSAGES[code] : SAFE_ERROR_MESSAGES.internal_error;
 }
-export type AgentSkillName = "kb_decision_search" | "report_section_reader" | "note_lookup" | "public_daily_search" | "research_query" | "decompose_report" | "compare_reports";
-export type StructuredReferenceKind = "report" | "section" | "note" | "daily_report" | "local_file";
+export type AgentSkillName = "auto_retrieval" | "kb_decision_search" | "report_section_reader" | "note_lookup" | "feedback_lookup" | "public_daily_search" | "research_query" | "decompose_report" | "compare_reports";
+export type StructuredReferenceKind = "report" | "section" | "note" | "daily_report" | "public_selection" | "local_file";
 export interface StructuredReferenceChip {
   id: string; kind: StructuredReferenceKind; label: string; reportId?: string; reportVersion?: string;
   jsonPointer?: string; sectionId?: string; sectionTitle?: string; nodeId?: string; noteId?: string;
-  dailyReportId?: string; studyId?: string; fileId?: string; parseVersion?: string;
+  dailyReportId?: string; studyId?: string; anchor?: string; fileId?: string; parseVersion?: string;
 }
 export interface RetrievalTraceHit extends Partial<LocalFileAnchor> {
   resourceId: string; text: string; sourceId: string; sourceArchived: boolean; score: number | null;
@@ -132,6 +132,7 @@ export interface TurnEvidence {
 }
 export interface AgentCitation extends Partial<LocalFileAnchor> {
   sourceDeleted?: boolean;
+  publicTarget?: { dailyReportId: string; anchor: string };
   citationId?: string; messageId?: string; resourceId?: string; url?: string; title?: string;
   sourcePath?: string; reportId?: string; sectionId?: string; jsonPointer?: string;
 }
@@ -222,10 +223,11 @@ export interface PrivateNoteUpsertEvent extends PrivateNoteIdentity {
 export type PrivateNoteIndexState = "pending" | "indexed" | "deleted" | "not_indexed";
 export type PrivateNoteItem = (PrivateNoteUpsertEvent | (PrivateNoteIdentity & { operation: "delete"; deletedAt: string }))
   & { noteId: string; indexState: PrivateNoteIndexState; sourceDeleted?: boolean; sourceUnavailable?: boolean; sourceState?: "available" | "deleted" | "scope_unavailable"; sourceMessage?: string | null };
-export interface PrivateNoteListPage { items: PrivateNoteItem[]; nextCursor: string | null; hasMore: boolean; }
+export interface NoteQuota { used: number; limit: number; remaining: number; }
+export interface PrivateNoteListPage { quota?: NoteQuota; items: PrivateNoteItem[]; nextCursor: string | null; hasMore: boolean; }
 export interface PrivateNoteWriteReceipt {
   requestId: string; externalNoteId: string; sourceApp: string; version: number;
-  status: "applied" | "deleted" | "duplicate" | "ignored_stale" | "version_conflict" | "source_deleted" | "report_archived";
+  status: "applied" | "deleted" | "duplicate" | "ignored_stale" | "version_conflict" | "source_deleted" | "report_archived" | "note_limit_reached";
   noteId: string | null; indexState: PrivateNoteIndexState; currentVersion?: number; errorCode?: string;
 }
 export type NotesPatScope = "notes:read" | "notes:write";
@@ -255,6 +257,7 @@ export interface NotesListParams { sourceApp?: string; projectId?: string; repor
 export interface MemoryListParams { status?: "proposed" | "committed" | "confirmed" | "retracted"; studyId?: string; projectId?: string; limit?: number; offset?: number; q?: string; kind?: "preference" | "research_finding"; }
 export interface AgentWriteOptions { idempotencyKey: string; signal?: AbortSignal; }
 export interface NotesClientLike {
+  getQuota?(signal?: AbortSignal): Promise<NoteQuota | undefined>;
   listItems(params?: NotesListParams, signal?: AbortSignal): Promise<PrivateNoteListPage>;
   getItem(externalNoteId: string, sourceApp: string, signal?: AbortSignal): Promise<PrivateNoteItem>;
   upsertItem(event: PrivateNoteUpsertEvent, options: AgentWriteOptions): Promise<PrivateNoteWriteReceipt>;

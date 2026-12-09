@@ -1,15 +1,17 @@
 import WorkbenchLocalNotesLibrary from "./WorkbenchLocalNotesLibrary";
 import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import { useWorkbenchLocalFiles } from "./useWorkbenchLocalFiles";
-import WorkbenchLocalFilesPanel from "./WorkbenchLocalFilesPanel";
+import WorkbenchLocalFilesPanel, { fileReference } from "./WorkbenchLocalFilesPanel";
+import WorkbenchLocalFileUploadPanel from "./WorkbenchLocalFileUploadPanel";
 import WorkbenchLocalFileStatus from "./WorkbenchLocalFileStatus";
 import { FileTransfers } from "./WorkbenchLocalFileUpload";
 import WorkbenchLocalFileReader from "./WorkbenchLocalFileReader";
 import WorkbenchNoteReferencePicker from "./WorkbenchNoteReferencePicker";
 import { fileHasPublishedContent } from "./workbench-local-files-types";
-import type { LocalFileAnchor, LocalFileContext, LocalFileRecord } from "./workbench-local-files-types";
+import type { LocalFileAnchor, LocalFileContext, LocalFileRecord, LocalFileUploadTarget } from "./workbench-local-files-types";
 import "./workbench-local-files.css";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { FileText, Maximize2, Minimize2, X } from "lucide-react";
 import { WorkbenchError, errorMessage, validId, type Job, type Session, type Study, type WorkbenchApi } from "./workbench-api";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
@@ -24,7 +26,7 @@ import {
   type WorkbenchMemoryPanelProps, type WorkbenchMemoryProposalProps, type WorkbenchReportPanelAgentProps,
 } from "./workbench-agent-contracts";
 import {
-  agentFailure, agentWorkspaceReducer, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, isTurnStreaming, normalizeResearchQuery,
+  agentFailure, agentWorkspaceReducer, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
   upsertReference, validResearchQuery, type AgentWorkspaceAction, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
 import { parseAgentResearchParams, researchPath, validSectionParam } from "./workbench-navigation";
@@ -41,6 +43,7 @@ import { contentFailure, localizedRequestMessage, type ContentFailure } from "./
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
 import WorkbenchAgentProjectSettings from "./WorkbenchAgentProjectSettings";
 import WorkbenchProjectReports from "./WorkbenchProjectReports";
+import type { AgentSelectionDraft } from "./AgentSelectionContext";
 
 export interface WorkbenchAgentReportSlotProps {
   api: WorkbenchApi; available: boolean; job?: Job; jobId?: string; jobs: Job[]; error?: string | ContentFailure; context: string;
@@ -49,6 +52,8 @@ export interface WorkbenchAgentReportSlotProps {
   onFullscreen?: () => void; readerFullscreen?: boolean;
 }
 export interface WorkbenchAgentWorkspaceProps {
+  floating?: boolean; initialSelection?: AgentSelectionDraft;
+  selectionPreviewContainer?: HTMLElement | null;
   api: WorkbenchApi; session: Session; available: boolean; researchSearch: string; onNavigate: (path: string) => void;
   onArchives: () => void; deletedReports: ReadonlySet<string>; onReportDeleted: (id: string) => void;
   onClearMemory?: (listener: () => void) => () => void; notifyAuthRejected?: (error: WorkbenchError) => void;
@@ -74,10 +79,13 @@ export default function WorkbenchAgentWorkspace(props: WorkbenchAgentWorkspacePr
 }
 function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const { api, session } = props;
+  const sidebarId = props.floating ? "wb-floating-agent-sidebar" : "wb-agent-sidebar";
+  const readerId = props.floating ? "wb-floating-agent-reader" : "wb-agent-reader";
   const [state, reactDispatch] = useReducer(agentWorkspaceReducer, undefined, createInitialAgentWorkspaceState);
   const current = useRef(state), propsRef = useRef(props); current.current = state; propsRef.current = props;
   const alive = useRef(true), cleared = useRef(false), generation = useRef(0), contextEpoch = useRef(0);
   const readerEpoch = useRef(0);
+  const appliedSelection = useRef<string | null>(null);
   const controllers = useRef(new Map<AbortController, boolean>()), activeHandle = useRef<AgentTurnStreamHandle | null>(null);
   const streamGeneration = useRef(0);
   const authLostRef = useRef<(error: AgentApiError | WorkbenchError) => void>(() => undefined);
@@ -100,14 +108,17 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [filesMode, setFilesMode] = useState<"session" | "study" | "manage" | null>(null);
-  const [fileReader, setFileReader] = useState<{ fileId: string; context: LocalFileContext; anchor?: LocalFileAnchor }>();
+  const [fileListOpened, setFileListOpened] = useState(false);
+  const [fileUpload, setFileUpload] = useState<{ target: LocalFileUploadTarget; returnMode: "session" | "study" | "manage" | null; batchId: string }>();
+  const [fileReader, setFileReader] = useState<{ fileId: string; context: LocalFileContext; anchor?: LocalFileAnchor; visible?: boolean; fromAnswer?: boolean }>();
   const [filesRevision, setFilesRevision] = useState(0);
   const [movingSession, setMovingSession] = useState<AgentSession | null>(null);
   const [moveNotice, setMoveNotice] = useState("");
+  const [sessionScopeRevision, setSessionScopeRevision] = useState(0);
   const newMoveProject = useRef<{ sessionId: string; name: string; key: string; project?: Study } | null>(null);
   const [composerNotice, setComposerNotice] = useState("");
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
-  const [defaultReaderOpen, setDefaultReaderOpen] = useState(() => window.innerWidth >= 1440);
+  const [defaultReaderOpen, setDefaultReaderOpen] = useState(() => !props.floating && window.innerWidth >= 1440);
   const readerRef = useRef<HTMLElement>(null);
   const splitRef = useRef<HTMLDivElement>(null), textareaRef = useRef<HTMLTextAreaElement>(null);
   const sidebarRef = useRef<HTMLElement>(null), memoryDrawerRef = useRef<HTMLDivElement>(null), memoryBackdropRef = useRef<HTMLButtonElement>(null);
@@ -140,6 +151,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const agentApi = useMemo(() => props.agentApi ?? new WorkbenchAgentApi(auth), [props.agentApi, auth]);
   const localFilesApi = useMemo(() => props.localFilesApi ?? new WorkbenchLocalFilesApi(auth), [props.localFilesApi, auth]);
   const localFiles = useWorkbenchLocalFiles(localFilesApi, state.activeSessionId, props.available && !cleared.current);
+  useEffect(() => { if (!fileUpload) localFiles.clearCompletedTransfers(); }, [fileUpload, localFiles.transfers, localFiles.clearCompletedTransfers]);
   const streamClient = useMemo(() => props.streamClient ?? new WorkbenchAgentStreamClient(auth), [props.streamClient, auth]);
   const rawNotesApi = useMemo(() => props.notesApi ?? new WorkbenchNotesApi(auth), [props.notesApi, auth]);
   const rawMemoryApi = useMemo(() => props.memoryApi ?? new WorkbenchMemoryApi(auth), [props.memoryApi, auth]);
@@ -246,7 +258,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     routeConversation.current = undefined;
     readVersions.current = { usage: 0, index: 0, detail: 0, cards: 0, cardList: 0 }; cardReads.current.clear();
     dispatch({ type: "RESET_ALL" });
-    if (alive.current) { setFilesMode(null); setFileReader(undefined); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null; setBusy(false); setReconciling(false); setOverviewDismissed(false); setFocusRequest(0); setLegacyContext(""); dispatch({ type: "PATCH", patch: { authClearedNotice: "私人工作区已清空，请重新确认登录状态。" } }); }
+    if (alive.current) { setFilesMode(null); setFileListOpened(false); setFileUpload(undefined); setFileReader(undefined); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null; setBusy(false); setReconciling(false); setOverviewDismissed(false); setFocusRequest(0); setLegacyContext(""); dispatch({ type: "PATCH", patch: { authClearedNotice: "私人工作区已清空，请重新确认登录状态。" } }); }
   }, [api, agentApi, localFilesApi, streamClient, rawNotesApi, rawMemoryApi, dispatch]);
   authLostRef.current = error => {
     if (!alive.current) return;
@@ -258,6 +270,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   };
   useEffect(() => {
     alive.current = true; cleared.current = false; authNotified.current = false;
+    // RESET_ALL also discards the composer reference. Replay its incoming draft
+    // when React reinitializes this lifetime (including StrictMode effect replay).
+    // Ordinary removal, sending and context changes must not reapply the draft.
+    appliedSelection.current = null;
     dispatch({ type: "RESET_ALL" });
     const unsubscribe = props.onClearMemory?.(wipeAllMemory);
     return () => { unsubscribe?.(); alive.current = false; wipeAllMemory(); };
@@ -265,7 +281,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
 
   const contextChange = useCallback(() => {
     contextEpoch.current++;
-    setFilesMode(null); setFileReader(undefined); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null;
+    setFilesMode(null); setFileListOpened(false); setFileUpload(undefined); setFileReader(undefined); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null;
     dispatch({ type: "PATCH", patch: { localDraftComposer: undefined, researchComposerSources: {} } });
     detailRefreshing.current = false;
     cardReads.current.clear();
@@ -303,7 +319,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           page.sessions.forEach(item => rows.set(item.sessionId, item)); offset += page.sessions.length;
           if (signal.aborted) throw abortError();
           if (!page.sessions.length || rows.size === before || page.hasMore === false || (page.total !== undefined ? offset >= page.total : !page.hasMore)) return [...rows.values()]; }
-      }, undefined, false).then(sessions => publish({ type: "PATCH", patch: { sessions, sessionsLoading: false } }))
+      }, undefined, false).then(sessions => {
+        const detail = current.current.sessionDetail, summary = sessions.find(item => item.sessionId === detail?.sessionId);
+        publish({ type: "PATCH", patch: { sessions, sessionsLoading: false,
+          ...(detail && summary ? { sessionDetail: { ...detail, title: summary.title } } : {}) } });
+      })
         .catch(error => { if (version === readVersions.current.index) showReadError(error, message => ({ type: "PATCH", patch: { sessionsError: message, sessionsLoading: false } })); }),
     ]);
   }, [api, agentApi, request, dispatch, showReadError]);
@@ -369,7 +389,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       } catch (error) { showReadError(error, message => ({ type: "PATCH", patch: { researchCardsLoading: false, researchCardsError: message } })); }
     }).catch(error => showReadError(error, message => ({ type: "PATCH", patch: { sessionLoading: false, researchCardsLoading: false, sessionError: message, sessionFailure: contentFailure(error) } })));
     return () => controller.abort();
-  }, [state.activeSessionId, props.available, params.projectId, agentApi, request, readCards, dispatch, showReadError]);
+  }, [state.activeSessionId, props.available, params.projectId, sessionScopeRevision, agentApi, request, readCards, dispatch, showReadError]);
   useEffect(() => {
     if (!params.legacyConversationId || !props.available || cleared.current) return;
     const controller = new AbortController();
@@ -484,30 +504,33 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       }
     } finally { if (epoch === generation.current && context === contextEpoch.current) { writeLock.current = false; if (alive.current) setBusy(false); } }
   }
-  async function ensureSession(signal: AbortSignal, fresh?: { projectId: string | null }) {
+  async function ensureSession(signal: AbortSignal) {
     const selected = current.current;
-    if (!fresh && selected.activeSessionId) {
+    if (selected.activeSessionId) {
       if (selected.sessionDetail?.sessionId !== selected.activeSessionId || selected.sessionDetail.studyId !== selected.activeProjectId)
         throw new AgentApiError("请先重新读取并确认当前项目的对话。", "context_mismatch", 400, { dispatched: false });
       return selected.activeSessionId;
     }
-    const projectId = fresh ? fresh.projectId : selected.activeProjectId;
-    const item = await request(next => agentApi.createSession({ studyId: projectId, title: "新对话", memoryMode: "confirm_first" }, next), signal);
-    if (fresh) {
-      contextChange();
-      dispatch({ type: "SELECT_SESSION", projectId, sessionId: item.sessionId });
-    }
-    dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, sessionLoading: false, sessionError: "", sessionFailure: undefined, researchCardsLoading: false, sessions: [...current.current.sessions, item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
+    const projectId = selected.activeProjectId;
+    const reuseEmpty = !selected.parkedDrafts.some(draft => draft.projectId === projectId && draft.page.startsWith("session:"));
+    const item = await request(next => agentApi.createSession({ studyId: projectId, title: "新对话", memoryMode: "confirm_first", reuseEmpty }, next), signal);
+    dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, sessionLoading: false, sessionError: "", sessionFailure: undefined, researchCardsLoading: false, sessions: [...current.current.sessions.filter(old => old.sessionId !== item.sessionId), item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
     void loadIndex();
     const query = new URLSearchParams(); if (item.studyId) query.set("project", item.studyId); query.set("session", item.sessionId);
     const reader = current.current.reader;
-    if (!fresh && reader.open && reader.jobId) { query.set("job", reader.jobId); query.set("tab", reader.tab); if (reader.sectionId) query.set("section", reader.sectionId); }
+    if (reader.open && reader.jobId) { query.set("job", reader.jobId); query.set("tab", reader.tab); if (reader.sectionId) query.set("section", reader.sectionId); }
     propsRef.current.onNavigate(researchPath(query.toString()));
     return item.sessionId;
   }
   async function startNewSession(projectId: string | null) {
-    if (!canWrite()) return;
-    await perform(async signal => { await ensureSession(signal, { projectId }); });
+    if (!canWrite() || writeLock.current) return;
+    const selected = current.current;
+    if (selected.activeProjectId === projectId && ((!selected.activeSessionId && selected.composerPage === "new") ||
+      (selected.sessionDetail?.sessionId === selected.activeSessionId && !selected.sessionDetail.messages.length && !selected.activeTurn && !hasComposerDraft(selected.composer)))) {
+      dispatch({ type: "PATCH", patch: { drawerOpen: false } }); focusComposer(); return;
+    }
+    contextChange(); dispatch({ type: "START_NEW_SESSION", projectId }); navigateContext(projectId);
+    focusComposer();
   }
   async function updateSettings(patch: Partial<ProjectKnowledgeSettings>) {
     const id = current.current.activeProjectId;
@@ -763,6 +786,38 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         .finally(() => { if (activeHandle.current === handle) activeHandle.current = null; });
     } catch (error) { onError(error instanceof AgentApiError ? error : new AgentApiError("执行流连接未能确认。", "stream_failed", 0, { failureCategory: "status_unknown" })); }
   }
+  function composerInput(composer: typeof state.composer, draft = composer.text): CreateAgentTurnInput {
+    const message = draft.trim();
+    const automatic = !composer.selectedSkill && !message.startsWith("@");
+    return { ...(composer.excludedFileIds?.length ? { excludedFileIds: [...composer.excludedFileIds] } : {}), message, tool: automatic ? "auto_retrieval" : composer.selectedSkill ?? undefined,
+      ...(automatic ? { arguments: { query: message, automatic: true } } : {}),
+      ...(composer.selectedSkill === "note_lookup" && composer.noteLookup ? { arguments: { ...composer.noteLookup } } : {}),
+      ...(composer.selectedSkill === "feedback_lookup" ? { arguments: composer.feedbackLookup ? { ...composer.feedbackLookup } : { query: "", offset: 0, limit: 10 } } : {}),
+      references: composer.references.map(item => ({ ...item })) };
+  }
+  function prepareFeedback(callId: string) {
+    const selected = current.current, page = selected.activeTurn?.toolCalls.find(call => call.callId === callId)?.feedbackPage;
+    if (!page?.hasMore || page.nextOffset === null || !canWrite() || isTurnStreaming(selected.activeTurn) || selected.activeTurn?.failure || selected.activeTurn?.resumeUnavailable || turnUncertain() || writeLock.current || selected.composer.text.trim() || selected.composer.references.length) return;
+    dispatch({ type: "COMPOSER", patch: { text: "继续查询我的反馈", selectedSkill: "feedback_lookup", feedbackLookup: { ...page.lookup, offset: page.nextOffset } } });
+    setComposerNotice("已准备下一页反馈；发送后查询，修改问题会从第一页重新查询。");
+    focusComposer();
+  }
+  function prepareNotes(callId: string, noteId?: string) {
+    const selected = current.current, page = selected.activeTurn?.toolCalls.find(call => call.callId === callId)?.notePage;
+    if (!page || !canWrite() || isTurnStreaming(selected.activeTurn) || selected.activeTurn?.failure || selected.activeTurn?.resumeUnavailable || turnUncertain() || writeLock.current || selected.composer.text.trim() || selected.composer.references.length) return;
+    if (noteId) {
+      if (!page.notes.some(note => note.noteId === noteId)) return;
+      dispatch({ type: "ADD_REFERENCE", reference: { id: `note:${noteId}`, kind: "note", label: "我的笔记", noteId } });
+      setComposerNotice("已引用笔记，请输入问题后发送。");
+    } else {
+      if (!page.hasMore || page.nextOffset === null) return;
+      dispatch({ type: "COMPOSER", patch: { text: page.lookup.query ? `继续检索我的笔记：${page.lookup.query}` : "继续检索我的笔记", selectedSkill: "note_lookup",
+        noteLookup: { ...page.lookup, offset: page.nextOffset } } });
+      setComposerNotice("已准备下一页；发送后沿用原关键词，编辑问题或引用会重新开始检索。");
+    }
+    focusComposer();
+  }
+
   async function sendTurn(retryInput?: CreateAgentTurnInput, text?: string) {
     const selected = current.current, draft = text ?? selected.composer.text;
     if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
@@ -773,8 +828,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!retryInput && localFiles.files.some(file => file.state === "processing" && !file.parseVersion && !selected.composer.excludedFileIds?.includes(file.fileId))) {
       setComposerNotice("有文件正在处理，请选择“本轮略过”后发送，或等待入库。"); return;
     }
-    const input: CreateAgentTurnInput = retryInput ? structuredClone(retryInput) : { message: draft.trim(), tool: selected.composer.selectedSkill ?? undefined, references: selected.composer.references.map(item => ({ ...item })),
-      ...(selected.composer.excludedFileIds?.length ? { excludedFileIds: [...selected.composer.excludedFileIds] } : {}) };
+    const input: CreateAgentTurnInput = retryInput ? structuredClone(retryInput) : composerInput(selected.composer, draft);
     await perform(async signal => {
       readVersions.current.detail++;
       const sessionId = await ensureSession(signal);
@@ -786,12 +840,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const turn = await request(next => agentApi.createTurn(sessionId, input, { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
       pendingTurnOpRef.current.delete(sessionId);
       dispatch({ type: "CLEAR_FAILURE", key: `turn:${sessionId}` });
-      dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill ?? input.tool ?? null }, userMessage: { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
+      dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill }, userMessage: { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
         role: "user", body: input.message, references: input.references, sourceRefs: [], createdAt: new Date().toISOString() } });
       if (!retryInput && current.current.composer === selected.composer)
         dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
       connectTurn(turn);
       if (["completed", "failed", "cancelled"].includes(turn.state)) await refreshSessionMessages(sessionId);
+      void loadIndex();
     }, error => {
       const sessionId = current.current.activeSessionId, operation = sessionId ? pendingTurnOpRef.current.get(sessionId) : undefined;
       const failure: AgentFailureRecord = { ...agentFailure(error), key: `turn:${sessionId || "new"}`, operationKind: "turn", requestedSkill: input.tool ?? null, sessionId: sessionId || undefined, ...(operation ? {
@@ -814,9 +869,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       pendingTurnOpRef.current.delete(sessionId);
       dispatch({ type: "CLEAR_FAILURE", key: `turn:${sessionId}` });
       const composer = current.current.composer;
-      if (JSON.stringify({ message: composer.text.trim(), tool: composer.selectedSkill ?? undefined, references: composer.references, ...(composer.excludedFileIds?.length ? { excludedFileIds: composer.excludedFileIds } : {}) }) === operation.requestFingerprint)
+      if (JSON.stringify(composerInput(composer)) === operation.requestFingerprint)
         dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
-      dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill ?? operation.input.tool ?? null }, userMessage: current.current.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.role === "user")
+      dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill }, userMessage: current.current.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.role === "user")
         ? undefined : { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
           role: "user", body: operation.input.message, references: operation.input.references, sourceRefs: [], createdAt: new Date().toISOString() } });
       activeHandle.current?.abort(); connectTurn(turn);
@@ -1127,7 +1182,16 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   });
   const reports = exampleReports.map(item => item.reference);
   exampleReports.sort((a, b) => Date.parse(b.finished) - Date.parse(a.finished) || b.number - a.number);
-  const readerOpen = state.reader.open || defaultReaderOpen;
+  useEffect(() => {
+    const draft = props.initialSelection;
+    if (!draft || appliedSelection.current === draft.id || !props.available || cleared.current || session.member.role === "viewer") return;
+    if (draft.reference.studyId && draft.reference.studyId !== state.activeProjectId) return;
+    appliedSelection.current = draft.id;
+    dispatch({ type: "ADD_REFERENCE", reference: { ...draft.reference } });
+    setComposerNotice("已放入选文，请输入问题后发送。");
+    focusComposer();
+  }, [props.initialSelection, props.available, session.member.role, state.activeProjectId, dispatch]);
+  const readerOpen = !props.floating && (state.reader.open || defaultReaderOpen);
   const readerDrawer = readerOpen && viewportWidth < 1280;
   useEffect(() => {
     if (!state.memoryDrawerOpen && !state.drawerOpen && !readerDrawer) return;
@@ -1161,38 +1225,85 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }, [state.memoryDrawerOpen, state.drawerOpen, readerDrawer, dispatch]);
   async function openFiles(mode: "session" | "study" | "manage") {
     if (!propsRef.current.available || cleared.current) return;
+    setFileListOpened(true);
     if (mode === "session" && !current.current.activeSessionId) {
       if (!canWrite()) return;
       await perform(async signal => { await ensureSession(signal); setFilesMode(mode); setFileReader(undefined); });
     } else { setFilesMode(mode); setFileReader(undefined); }
   }
+  function uploadScope(returnMode: "session" | "study" | "manage" | null): "session" | "study" {
+    const active = current.current;
+    return returnMode === "study" || returnMode === "manage" && active.activeProjectId && !active.activeSessionId ? "study" : "session";
+  }
+  function uploadTargetReady(scope: "session" | "study") {
+    if (!canWrite() || writeLock.current) return false;
+    const active = current.current;
+    const projectReady = !active.activeProjectId || !active.projectsLoading && !active.projectsError && active.projects.some(project => project.id === active.activeProjectId);
+    if (scope === "study") return !!active.activeProjectId && projectReady;
+    if (!active.activeSessionId) return !active.sessionLoading && projectReady;
+    return !active.sessionLoading && active.sessionDetail?.sessionId === active.activeSessionId && active.sessionDetail.studyId === active.activeProjectId;
+  }
+  async function openFileUpload(returnMode: "session" | "study" | "manage" | null, scope?: "session" | "study") {
+    const targetScope = scope ?? uploadScope(returnMode);
+    if (!uploadTargetReady(targetScope)) return;
+    const active = current.current;
+    const show = (target: LocalFileUploadTarget) => {
+      localFiles.clearCompletedTransfers();
+      setFilesMode(returnMode); setFileReader(undefined);
+      setFileUpload({ target, returnMode, batchId: crypto.randomUUID() });
+    };
+    if (targetScope === "study") { if (active.activeProjectId) show({ studyId: active.activeProjectId }); }
+    else await perform(async signal => { const id = await ensureSession(signal); show({ sessionId: id }); });
+  }
+  function returnFromUpload() {
+    setFilesMode(fileUpload?.returnMode ?? null); setFileUpload(undefined); localFiles.clearCompletedTransfers();
+  }
+  function selectLocalFileReference(reference: StructuredReferenceChip) {
+    dispatch({ type: "COMPOSER", patch: { excludedFileIds: current.current.composer.excludedFileIds?.filter(id => id !== reference.fileId) } });
+    dispatch({ type: "ADD_REFERENCE", reference });
+    setFilesMode(null); focusComposer();
+  }
+  async function referenceUploadedFile(file: LocalFileRecord, signal: AbortSignal) {
+    const active = current.current, sessionId = active.activeSessionId;
+    if (!sessionId || !uploadTargetReady("session") || !contextCurrent() || signal.aborted) return;
+    // Recheck the actual conversation scope; upload ownership alone does not grant use here.
+    const latest = await localFilesApi.detail(file.fileId, { sessionId }, signal);
+    if (!contextCurrent() || signal.aborted || !uploadTargetReady("session") || current.current.activeSessionId !== sessionId) return;
+    if (latest.fileId !== file.fileId || latest.state !== "ready" || !latest.parseVersion)
+      throw new AgentApiError("文件尚未入库或已不可用，请核对当前状态。", "file_not_ready", 409);
+    setFileUpload(undefined); localFiles.clearCompletedTransfers();
+    selectLocalFileReference(fileReference(latest));
+  }
   const openLocalFile = useCallback((anchor: LocalFileAnchor) => {
     const id = current.current.activeSessionId;
     if (!id || cleared.current) return;
-    setFilesMode("session"); setFileReader({ fileId: anchor.fileId, anchor, context: { sessionId: id } });
+    setFileUpload(undefined); setFilesMode("session"); setFileReader({ fileId: anchor.fileId, anchor, context: { sessionId: id }, fromAnswer: true });
   }, []);
+  function uploadsChanged() { localFiles.refresh(); setFilesRevision(value => value + 1); }
   function filesChanged() {
-    localFiles.refresh(); setFilesRevision(value => value + 1);
+    uploadsChanged();
     if (current.current.activeSessionId) void refreshSessionMessages(current.current.activeSessionId);
   }
   async function uploadFiles(files: File[]) {
-    if (!canWrite()) return;
-    if (filesMode === "study" && current.current.activeProjectId) await localFiles.upload(files, { studyId: current.current.activeProjectId });
-    else {
-      let id = current.current.activeSessionId;
-      if (!id) { await perform(async signal => { id = await ensureSession(signal); }); }
-      if (!id) throw new Error("请先建立对话。");
-      await localFiles.upload(files, { sessionId: id });
-    }
-    filesChanged();
+    if (!canWrite() || !fileUpload) return;
+    await localFiles.upload(files, fileUpload.target, fileUpload.batchId);
+    uploadsChanged();
   }
   function openManagedFile(file: LocalFileRecord, context: LocalFileContext) {
+    if (context.manage) {
+      const active = current.current, id = active.activeSessionId;
+      const currentAllowed = id && file.bindings.some(binding => binding.scope === "global" || binding.sessionId === id || binding.studyId && binding.studyId === active.activeProjectId);
+      const other = file.bindings.find(binding => binding.sessionId && active.sessions.some(item => item.sessionId === binding.sessionId));
+      const sessionId = currentAllowed ? id : other?.sessionId;
+      if (sessionId) { setFileReader({ fileId: file.fileId, context: { sessionId } }); return; }
+    }
     if (context.studyId) {
       const active = current.current;
       if (active.sessionDetail?.sessionId === active.activeSessionId && active.sessionDetail?.studyId === context.studyId && active.activeSessionId) setFileReader({ fileId: file.fileId, context: { sessionId: active.activeSessionId } });
       else void perform(async signal => { const id = await ensureSession(signal); setFileReader({ fileId: file.fileId, context: { sessionId: id } }); });
     } else setFileReader({ fileId: file.fileId, context });
   }
+  const readingFile = !!fileReader && fileReader.visible !== false;
   if (state.authClearedNotice) return <section className="wb-agent-workspace"><p role="status">{state.authClearedNotice}</p></section>;
   const mobileTabs = <div className="wb-agent-mobile-tabs" aria-label="工作区面板">
     <button aria-pressed={!readerOpen} onClick={closeReader}>对话</button>
@@ -1201,53 +1312,64 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   </div>;
   const uncertain = turnUncertain() || state.activeTurn?.failure?.category === "status_unknown" || reconciling;
   const projectSettings = state.activeProjectId ? state.projectSettingsById[state.activeProjectId] ?? DEFAULT_PROJECT_SETTINGS : DEFAULT_PROJECT_SETTINGS;
+  const exampleProject = state.projects.find(project => project.id === state.activeProjectId);
   const renameSession = (id: string, title: string) => perform(async signal => { const item = await request(next => agentApi.renameSession(id, title, next), signal); const detail = current.current.sessionDetail;
     dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === id ? item : old), ...(detail?.sessionId === id ? { sessionDetail: { ...detail, ...item } } : {}) } }); void loadIndex(); });
-  async function moveSession(projectId: string | null, newProjectName?: string) {
-    const target = movingSession;
-    if (!target || !canWrite() || writeLock.current || turnUncertain()) throw new Error("请等待当前操作完成后再移动对话。");
+  async function moveSession(target: AgentSession, projectId: string | null, newProjectName?: string) {
+    if (!canWrite() || writeLock.current || turnUncertain()) throw new Error("请等待当前操作完成后再移动对话。");
     const epoch = generation.current, context = contextEpoch.current;
     writeLock.current = true; setBusy(true);
     try {
       let project = current.current.projects.find(item => item.id === projectId);
-      if (!project) {
-        if (!newProjectName) throw new Error("请选择一个可用项目。");
+      if (projectId !== null && !project && !newProjectName) throw new Error("请选择一个可用项目。");
+      if (newProjectName) {
         if (newMoveProject.current?.sessionId !== target.sessionId || newMoveProject.current.name !== newProjectName)
           newMoveProject.current = { sessionId: target.sessionId, name: newProjectName, key: crypto.randomUUID() };
         const attempt = newMoveProject.current;
         project = attempt.project ?? await request(() => api.createStudy(newProjectName, "", attempt.key));
+        if (cleared.current || epoch !== generation.current || context !== contextEpoch.current) return;
         attempt.project = project;
         dispatch({ type: "PATCH", patch: { projects: [...current.current.projects.filter(item => item.id !== project!.id), project] } });
       }
-      const item = await request(signal => agentApi.moveSession(target.sessionId, project.id, signal));
-      dispatch({ type: "MOVE_SESSION_DRAFT", sessionId: item.sessionId, projectId: project.id });
+      const destination = project?.id ?? null;
+      if (destination === target.studyId) return;
+      const item = await request(signal => agentApi.moveSession(target.sessionId, destination, signal, target.studyId));
+      if (cleared.current || epoch !== generation.current || context !== contextEpoch.current) return;
       readVersions.current.index++;
-      const detail = current.current.sessionDetail;
       dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === item.sessionId ? item : old),
-        collapsedProjectIds: new Set([...current.current.collapsedProjectIds].filter(id => id !== project.id)) } });
-      if (current.current.activeSessionId === item.sessionId) {
-        contextChange();
-        dispatch({ type: "PATCH", patch: { activeProjectId: project.id,
-          sessionDetail: detail?.sessionId === item.sessionId ? { ...detail, ...item } : null,
-          reader: { ...createInitialAgentWorkspaceState().reader } } });
-        navigateContext(project.id, item.sessionId);
+        collapsedProjectIds: new Set([...current.current.collapsedProjectIds].filter(id => id !== destination)) } });
+      const active = current.current.activeSessionId === item.sessionId;
+      if (active) contextChange();
+      dispatch({ type: "MOVE_SESSION_DRAFT", sessionId: item.sessionId, projectId: destination });
+      if (active) {
+        navigateContext(destination, item.sessionId);
+        // Normally the new URL reloads the session. If it already names the
+        // destination, trigger the same read without waiting for navigation.
+        if (destination === (params.projectId ?? null)) setSessionScopeRevision(value => value + 1);
       }
-      setMoveNotice(`已移入项目「${project.name}」`); setSourcesOpen(false);
+      setMoveNotice(project ? `已移入项目「${project.name}」` : "对话已移出项目。"); setSourcesOpen(false);
       void loadIndex();
     } catch (error) {
-      if (error instanceof AgentApiError && error.status === 409) throw new Error("对话正在处理回答或已归档，请完成当前回答后重试。");
+      if (error instanceof AgentApiError && error.status === 409) {
+        void loadIndex();
+        throw new Error("对话正在处理回答或已归档，或项目归属已变更。请核对当前状态后重试。");
+      }
       throw new Error(localizedRequestMessage(error, "移动失败，请重试；也可刷新侧栏确认当前归属。"));
     } finally {
       if (!cleared.current && epoch === generation.current && context === contextEpoch.current) { writeLock.current = false; if (alive.current) setBusy(false); }
     }
   }
   const returnToReportList = () => { setDefaultReaderOpen(true); dispatch({ type: "READER", patch: { jobId: undefined, job: undefined, error: undefined, open: true, fullscreen: false } }); props.onNavigate(pathForReader({}, true)); };
+  const selectionPreview = props.initialSelection && state.composer.references.some(item => item.id === props.initialSelection?.reference.id)
+    ? <details key={props.initialSelection.id} className="wb-agent-selection-preview" open><summary>待提问的选文</summary><blockquote>{props.initialSelection.quote}</blockquote><p className="wb-agent-meta">发送时由服务端核验固定版本。</p></details> : null;
+  const selectionPreviewSlot = props.selectionPreviewContainer === undefined ? selectionPreview
+    : props.selectionPreviewContainer && createPortal(selectionPreview, props.selectionPreviewContainer);
   const sessionReady = !state.activeSessionId || (state.sessionDetail?.sessionId === state.activeSessionId && state.sessionDetail.studyId === state.activeProjectId);
   return <section className={`wb-agent-workspace${state.drawerOpen ? " wb-agent-drawer-open" : ""}`} aria-label="个人 Agent 研究工作区"
     style={{ ...sidebarWidth.style, ...readerWidth.style }} data-reader-open={readerOpen} data-reader-fullscreen={state.reader.fullscreen} data-sidebar-collapsed={sidebarCollapsed && !state.drawerOpen}
     data-mobile-pane={state.reader.mobilePane} data-memory-open={state.memoryDrawerOpen}>
     <button className="wb-agent-drawer-backdrop" hidden={!state.drawerOpen} tabIndex={-1} aria-label="关闭项目抽屉" onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
-    <aside id="wb-agent-sidebar" ref={sidebarRef} className="wb-agent-sidebar" aria-label="项目与对话" role={state.drawerOpen ? "dialog" : undefined} aria-modal={state.drawerOpen || undefined} tabIndex={-1} inert={state.memoryDrawerOpen || (readerDrawer && !state.drawerOpen) || (viewportWidth < 1024 && !state.drawerOpen)}>
+    <aside id={sidebarId} ref={sidebarRef} className="wb-agent-sidebar" aria-label="项目与对话" role={state.drawerOpen ? "dialog" : undefined} aria-modal={state.drawerOpen || undefined} tabIndex={-1} inert={state.memoryDrawerOpen || (readerDrawer && !state.drawerOpen) || (viewportWidth < 1024 && !state.drawerOpen)}>
       <WorkbenchAgentSessionList state={state} memberRole={session.member.role} disabled={!props.available} busy={busy} collapsed={sidebarCollapsed && !state.drawerOpen} onToggleSidebar={() => setSidebarCollapsed(value => !value)}
         onSearch={searchQuery => dispatch({ type: "PATCH", patch: { searchQuery } })} onToggleProject={projectId => dispatch({ type: "TOGGLE_PROJECT", projectId })}
         onSelectProject={selectProject} onSelectSession={selectSession} onNewSession={id => void startNewSession(id)}
@@ -1265,6 +1387,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
         onRenameSession={renameSession}
         onMoveSession={item => { setSourcesOpen(false); setMovingSession(item); }}
+        onDropSession={(item, projectId) => {
+          const context = contextEpoch.current;
+          void moveSession(item, projectId).catch(error => {
+            if (!cleared.current && context === contextEpoch.current) setMoveNotice(errorMessage(error));
+          });
+        }}
         onDeleteSession={id => perform(async signal => {
           await request(next => agentApi.deleteSession(id, next), signal);
           if (current.current.activeSessionId === id) selectProject(current.current.activeProjectId);
@@ -1275,7 +1403,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         onProjectSettings={id => { if (id !== state.activeProjectId) selectProject(id); setSourcesOpen(true); }}
         onMemory={openMemoryDrawer} onCloseDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
     </aside>
-    <WorkbenchWorkspaceResize width={sidebarWidth.width} onChange={sidebarWidth.change} label="调整左侧栏宽度" min={184} max={360} edge="left" unit="px" ariaControls="wb-agent-sidebar" />
+    <WorkbenchWorkspaceResize width={sidebarWidth.width} onChange={sidebarWidth.change} label="调整左侧栏宽度" min={184} max={360} edge="left" unit="px" ariaControls={sidebarId} />
     <div className="wb-agent-split" ref={splitRef} inert={state.drawerOpen || state.memoryDrawerOpen}>
       <main className="wb-agent-main" inert={readerDrawer}>{mobileTabs}
         {moveNotice && <p className="wb-agent-meta" role="status">{moveNotice}</p>}
@@ -1286,13 +1414,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           <WorkbenchReportOverview api={readerApi} available={props.available} revision={revision} deletedReports={props.deletedReports}
             onOpen={(_conversation, jobId) => openReport(jobId)} onClose={closeReader} onSource={(conversation, job) => props.onNavigate(researchPath(new URLSearchParams({ conversation, ...(job ? { job } : {}) }).toString()))} onArchives={props.onArchives} /></>}
         <WorkbenchAgentConversation state={state} hidden={params.overview && !overviewDismissed} memberRole={session.member.role} disabled={!props.available || uncertain || !sessionReady} busy={busy} legacyContext={legacyContext}
+          hideReaderToggle={props.floating} sidebarId={sidebarId} readerId={readerId}
           onOpenLocalFile={openLocalFile} onLocalFiles={() => void openFiles("session")} onProjectFiles={() => void openFiles("study")} onManageFiles={() => void openFiles("manage")}
           knowledgeCount={[projectSettings.use_reports, projectSettings.use_notes, projectSettings.use_public_daily, projectSettings.use_global_memory].filter(Boolean).length} onAvailableSources={() => setSourcesOpen(true)} onRenameTitle={title => state.activeSessionId ? renameSession(state.activeSessionId, title) : Promise.resolve()}
-          examples={<WorkbenchAgentExamples key={`${state.activeProjectId}/${state.activeSessionId}`}
+          examples={props.floating ? null : <WorkbenchAgentExamples key={`${state.activeProjectId}/${state.activeSessionId}`}
             projectName={state.activeProjectId ? state.projects.find(project => project.id === state.activeProjectId)?.name || state.activeProjectId : undefined}
             reports={exampleReports} draft={state.composer} disabled={!props.available || uncertain || !sessionReady || busy || session.member.role === "viewer"}
-            status={state.settingsError || state.reader.projectJobsStatus === "error" ? "error"
-              : state.settingsLoading || state.settingsSaving || !state.projectSettingsById[state.activeProjectId || ""] || state.reader.projectJobsStatus !== "ready" ? "loading"
+            status={state.projectsError || state.settingsError || state.reader.projectJobsStatus === "error" ? "error"
+              : !exampleProject || state.settingsLoading || state.settingsSaving || !state.projectSettingsById[state.activeProjectId || ""] || state.reader.projectJobsStatus !== "ready" ? "loading"
               : projectSettings.use_reports ? "ready" : "excluded"}
             onProjects={() => {
               setSidebarCollapsed(false);
@@ -1310,6 +1439,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             else dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
           }}
           onToggleDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: !state.drawerOpen } })}
+          onNextFeedback={callId => prepareFeedback(callId)} onNextNotes={callId => prepareNotes(callId)} onReferenceNote={(callId, noteId) => prepareNotes(callId, noteId)}
           onRefresh={() => void refreshStatus()} onResend={() => void sendTurn()}
           onLoadEarlierTurns={() => void loadEarlierTurns()} onRefreshTurn={turnId => void refreshStatus(undefined, turnId)}
           onLoadTurnSources={loadTurnSources}
@@ -1321,8 +1451,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           onPrepareResearch={(draft, card) => void prepareResearch(draft, card)} onConfirmResearch={(card, draft) => void confirmResearch(card, draft)} onRejectResearch={card => void rejectResearch(card)} onRefreshResearch={id => void refreshResearch(id)}
           onStartResearch={(draft, card) => void startResearch(draft, card)}
           memoryProposalProps={proposalProps} renderMemoryProposal={props.renderMemoryProposal} />
-        <div hidden={params.overview && !overviewDismissed} className="wb-agent-composer-slot">
-          <FileTransfers transfers={localFiles.transfers} onRetry={item => void localFiles.retryTransfer(item)} onDismiss={localFiles.dismissTransfer} />
+        <div hidden={params.overview && !overviewDismissed} className="wb-agent-composer-slot">{selectionPreviewSlot}
+          {!fileUpload && <FileTransfers transfers={localFiles.transfers} onRetry={item => void localFiles.retryTransfer(item)} onDismiss={localFiles.dismissTransfer} />}
           {localFiles.error && <p role="alert" className="wb-agent-composer-notice">{localFiles.error}<button type="button" onClick={localFiles.refresh}>重试读取文件</button></p>}
           <div className="wb-composer-files">{localFiles.files.filter(file => file.state === "processing" || file.state === "failed" || state.composer.excludedFileIds?.includes(file.fileId)).map(file => <article key={file.fileId}>
             <strong>{file.filename}</strong><WorkbenchLocalFileStatus file={file} />
@@ -1331,15 +1461,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
               dispatch({ type: "COMPOSER", patch: { excludedFileIds: [...ids], references: current.current.composer.references.filter(ref => !ids.has(ref.fileId || "")) } });
             }} />本轮略过</label>}
             {file.state === "failed" && file.error?.retryable !== false && <button type="button" onClick={() => void localFilesApi.retry(file.fileId).then(filesChanged).catch(() => setComposerNotice("重试处理失败，请从文件管理查看详情。"))}>重试处理</button>}
-          </article>)}</div>{composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<WorkbenchAgentComposer composer={state.composer} memberRole={session.member.role} disabled={!props.available || busy || state.sessionLoading || uncertain || !sessionReady}
-          settings={projectSettings} onUpload={() => void openFiles("session")} localReferences={localFiles.files.filter(fileHasPublishedContent).map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, parseVersion: file.parseVersion || undefined, label: file.filename }))}
+          </article>)}</div>{composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer composer={state.composer} memberRole={session.member.role} disabled={!props.available || busy || state.sessionLoading || uncertain || !sessionReady}
+          settings={projectSettings} autoRetrieval={props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, parseVersion: file.parseVersion || undefined, label: file.filename }))}
           streaming={isTurnStreaming(state.activeTurn) || hasActiveServerTurn()} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}
           onChange={patch => { setComposerNotice(""); dispatch({ type: "COMPOSER", patch }); }} onSelectSkill={skill => {
             dispatch({ type: "COMPOSER", patch: { selectedSkill: skill } });
-          }} onAddReference={reference => { if (reference.fileId && state.composer.excludedFileIds?.includes(reference.fileId)) { setComposerNotice("该文件已选择本轮略过，请先取消略过。"); return; } dispatch({ type: "ADD_REFERENCE", reference }); }} onSend={text => void sendTurn(undefined, text)} onCancelTurn={() => void cancelTurn()} /></div>
+          }} onAddReference={reference => { if (reference.fileId && state.composer.excludedFileIds?.includes(reference.fileId)) { setComposerNotice("该文件已选择本轮略过，请先取消略过。"); return; } dispatch({ type: "ADD_REFERENCE", reference }); }} onSend={text => void sendTurn(undefined, text)} onCancelTurn={() => void cancelTurn()} /></div></div>
       </main>
-      <WorkbenchWorkspaceResize width={readerWidth.width} onChange={readerWidth.change} label="调整右侧报告栏宽度" min={30} max={62} step={2} shiftStep={5} edge="right" unit="%" containerWidth={() => splitRef.current?.getBoundingClientRect().width || window.innerWidth || 1280} className="wb-agent-reader-resizer" ariaControls="wb-agent-reader" />
-      <section ref={readerRef} className="wb-agent-reader" id="wb-agent-reader" role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}>{mobileTabs}<header className="wb-agent-reader-heading" hidden={!!state.reader.jobId}><h2><FileText size={17} aria-hidden="true" />项目报告</h2><div className="wb-agent-actions">
+      <WorkbenchWorkspaceResize width={readerWidth.width} onChange={readerWidth.change} label="调整右侧报告栏宽度" min={30} max={62} step={2} shiftStep={5} edge="right" unit="%" containerWidth={() => splitRef.current?.getBoundingClientRect().width || window.innerWidth || 1280} className="wb-agent-reader-resizer" ariaControls={readerId} />
+      <section ref={readerRef} className="wb-agent-reader" id={readerId} role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}>{mobileTabs}<header className="wb-agent-reader-heading" hidden={!!state.reader.jobId}><h2><FileText size={17} aria-hidden="true" />项目报告</h2><div className="wb-agent-actions">
         <button className="wb-agent-icon-button" aria-label={state.reader.fullscreen ? "退出全屏" : "全屏阅读"} title={state.reader.fullscreen ? "退出全屏" : "全屏阅读"} onClick={() => dispatch({ type: "READER", patch: { fullscreen: !state.reader.fullscreen, open: true } })}>{state.reader.fullscreen ? <Minimize2 size={17} aria-hidden="true" /> : <Maximize2 size={17} aria-hidden="true" />}</button>
         <button className="wb-agent-icon-button" aria-label="关闭报告栏" title="关闭报告栏" onClick={closeReader}><X size={18} aria-hidden="true" /></button></div></header>
         {props.renderReportPanel ? props.renderReportPanel(slotProps) : state.reader.jobId ? <WorkbenchReportPanel {...slotProps} onBack={returnToReportList} /> : <WorkbenchProjectReports key={state.activeProjectId || "all"} api={readerApi} projectId={state.activeProjectId} jobs={slotProps.jobs} available={props.available} onOpen={openReport} onDeleted={props.onReportDeleted} />}
@@ -1351,22 +1481,35 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       {state.memoryDrawerOpen && (props.renderMemoryPanel ? props.renderMemoryPanel(memoryPanelProps) : <WorkbenchMemoryPanel {...memoryPanelProps} />)}
     </div>
     {movingSession && <WorkbenchSessionProjectDialog title={movingSession.title} projects={state.projects} currentProjectId={movingSession.studyId}
-      onMove={moveSession} onClose={() => setMovingSession(null)} />}
+      onMove={(projectId, newProjectName) => moveSession(movingSession, projectId, newProjectName)} onClose={() => setMovingSession(null)} />}
     {sourcesOpen && <WorkbenchAgentDialog title="可用资料" onClose={() => setSourcesOpen(false)}><p className="wb-agent-meta">{state.activeProjectId ? `对 ${state.projects.find(project => project.id === state.activeProjectId)?.name || "当前"} 项目中的所有对话生效` : "未归入项目的对话使用默认资料范围；移入项目后可调整。"}</p>
       {!state.activeProjectId && (state.sessionDetail ? <button type="button" disabled={busy || uncertain || !props.available || session.member.role === "viewer"}
         onClick={() => { setSourcesOpen(false); setMovingSession(state.sessionDetail); }}>移入项目</button>
         : <p>请先建立对话，或关闭此窗口并在新建对话菜单中选择项目。</p>)}
       <div className="wb-file-actions"><button type="button" onClick={() => { setSourcesOpen(false); void openFiles("session"); }}>本地文献与笔记</button>{state.activeProjectId && <button type="button" onClick={() => { setSourcesOpen(false); void openFiles("study"); }}>项目资料页</button>}<button type="button" onClick={() => { setSourcesOpen(false); void openFiles("manage"); }}>文件管理</button></div>
       <WorkbenchAgentProjectSettings settings={projectSettings} memberRole={session.member.role} loading={state.settingsLoading} saving={state.settingsSaving} error={state.settingsError} disabled={!state.activeProjectId || !props.available} onChange={patch => void updateSettings(patch)} /></WorkbenchAgentDialog>}
-    {filesMode && <WorkbenchAgentDialog title={fileReader ? "本地文献阅读" : filesMode === "manage" ? "文件管理" : filesMode === "study" ? "项目资料" : "本地文献与引用"} onClose={() => { setFilesMode(null); setFileReader(undefined); }}>
-      {fileReader ? <><button type="button" onClick={() => setFileReader(undefined)}>返回文件列表</button><WorkbenchLocalFileReader key={`${fileReader.fileId}:${filesRevision}`} api={localFilesApi} notesApi={rawNotesApi} fileId={fileReader.fileId} context={fileReader.context} anchor={fileReader.anchor} canWrite={canWrite()} onChanged={() => { if (current.current.activeSessionId) void refreshSessionMessages(current.current.activeSessionId); }} /></>
-        : <><WorkbenchLocalFilesPanel key={`${filesMode}:${filesRevision}`} api={localFilesApi} context={filesMode === "manage" ? { manage: true } : filesMode === "study" && state.activeProjectId ? { studyId: state.activeProjectId } : { sessionId: state.activeSessionId! }}
-          projects={state.projects} sessions={state.sessions} canWrite={canWrite()} onChanged={filesChanged} onOpen={openManagedFile} onUpload={filesMode === "manage" ? undefined : uploadFiles}
-          selectedIds={state.composer.references.flatMap(ref => ref.fileId ? [ref.fileId] : [])} onSelect={filesMode === "session" ? reference => { dispatch({ type: "COMPOSER", patch: { excludedFileIds: state.composer.excludedFileIds?.filter(id => id !== reference.fileId) } }); dispatch({ type: "ADD_REFERENCE", reference }); setFilesMode(null); focusComposer(); } : undefined} />
+    {(filesMode || fileUpload) && <WorkbenchAgentDialog title={fileUpload ? "上传文献" : readingFile ? "本地文献阅读" : filesMode === "manage" ? "文件管理" : filesMode === "study" ? "项目资料" : "本地文献与引用"} compactHeader={readingFile && !fileUpload} onClose={() => { if (fileUpload) returnFromUpload(); else { setFilesMode(null); setFileReader(undefined); } }}>
+      {fileUpload ? <WorkbenchLocalFileUploadPanel api={localFilesApi} target={fileUpload.target}
+        targetLabel={fileUpload.target.studyId ? `项目 · ${state.projects.find(project => project.id === fileUpload.target.studyId)?.name || "当前项目"}` : `对话 · ${state.sessions.find(item => item.sessionId === fileUpload.target.sessionId)?.title || "当前对话"}`}
+        targetOptions={fileUpload.returnMode === "manage" && state.activeProjectId ? [{ scope: "session", label: `对话 · ${state.sessionDetail?.title || "当前新对话"}` }, { scope: "study", label: `项目 · ${state.projects.find(project => project.id === state.activeProjectId)?.name || "当前项目"}` }] : undefined}
+        onTargetChange={scope => void openFileUpload(fileUpload.returnMode, scope)} canWrite={canWrite()} transfers={localFiles.transfers.filter(item => item.batchId === fileUpload.batchId)}
+        returnLabel={fileUpload.returnMode === "manage" ? "返回文件管理" : fileUpload.returnMode === "study" ? "返回项目资料" : fileUpload.returnMode === "session" ? "返回本地文献" : undefined}
+        referenceContext={state.activeSessionId && uploadTargetReady("session") ? { sessionId: state.activeSessionId, studyId: state.activeProjectId } : undefined}
+        onReference={referenceUploadedFile}
+        onReturn={returnFromUpload} onUpload={uploadFiles} onRetry={item => void localFiles.retryTransfer(item)} onDismiss={localFiles.dismissTransfer} onChanged={uploadsChanged} />
+      : <>
+        {fileReader && <div hidden={!readingFile} className="wb-file-reader-view"><WorkbenchLocalFileReader key={fileReader.fileId} api={localFilesApi} notesApi={rawNotesApi} fileId={fileReader.fileId} context={fileReader.context} anchor={fileReader.anchor} backLabel={fileReader.fromAnswer ? "返回回答" : "文件管理"} active={readingFile} canWrite={canWrite()}
+          onBack={() => { if (fileReader.fromAnswer) { setFilesMode(null); setFileReader(undefined); } else { setFileListOpened(true); setFilesMode("manage"); setFileReader(previous => previous && { ...previous, visible: false }); } }}
+          onChanged={() => { if (current.current.activeSessionId) void refreshSessionMessages(current.current.activeSessionId); }} /></div>}
+        <div hidden={readingFile}>{fileListOpened && <>
+        <WorkbenchLocalFilesPanel key={filesMode} api={localFilesApi} context={filesMode === "manage" ? { manage: true } : filesMode === "study" && state.activeProjectId ? { studyId: state.activeProjectId } : { sessionId: state.activeSessionId! }}
+          projects={state.projects} sessions={state.sessions} canWrite={canWrite()} onChanged={filesChanged} onOpen={openManagedFile} onUpload={() => void openFileUpload(filesMode)} uploadDisabled={!uploadTargetReady(uploadScope(filesMode))}
+          selectedIds={state.composer.references.flatMap(ref => ref.fileId ? [ref.fileId] : [])} onSelect={filesMode === "session" ? selectLocalFileReference : undefined} />
           {filesMode === "manage" && <WorkbenchLocalNotesLibrary key={filesRevision} api={rawNotesApi} onOpen={(anchor, sessionId) => setFileReader({ fileId: anchor.fileId, anchor, context: { sessionId } })} />}
           {filesMode === "session" && state.activeSessionId && <WorkbenchNoteReferencePicker notesApi={rawNotesApi} sessionId={state.activeSessionId} projectId={state.activeProjectId || undefined} onSelect={reference => { dispatch({ type: "ADD_REFERENCE", reference }); setFilesMode(null); focusComposer(); }} />}
         </>}
-      <FileTransfers transfers={localFiles.transfers} onRetry={item => void localFiles.retryTransfer(item)} onDismiss={localFiles.dismissTransfer} />
+        </div>
+      </>}
     </WorkbenchAgentDialog>}
   </section>;
 }

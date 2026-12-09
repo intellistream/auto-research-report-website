@@ -87,3 +87,46 @@ it("requests supplementary parsing only explicitly and preserves sanitized sourc
   const turn = normalizeAgentTurn({ turnId: "t1", sessionId: "s1", state: "completed", sourceNotices: [{ fileId: "f1", sourceState: "deleted", message: "untrusted excerpt must not echo", ignoredExcerpt: "private" }] });
   expect(turn.sourceNotices).toEqual([{ fileId: "f1", sourceState: "deleted", message: "来源已删除" }]);
 });
+
+
+describe("physical PDF page transport", () => {
+  it("fetches only one complete page with the saved version, private credentials and low priority when asked", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response("%PDF-one-page", { headers: { "Content-Type": "application/pdf" } }));
+    const api = new WorkbenchLocalFilesApi({ getCsrfToken: () => "csrf-test" }, { fetchImpl });
+    const controller = new AbortController();
+    expect((await api.pdfPage("f1", { sessionId: "s1" }, 17, "old-v1", controller.signal, "low")).type).toBe("application/pdf");
+    expect(fetchImpl.mock.calls[0][0]).toBe("/api/agent/local-files/f1/pages/17?sessionId=s1&parseVersion=old-v1");
+    expect(fetchImpl.mock.calls[0][1]).toMatchObject({ method: "GET", credentials: "include", cache: "no-store", redirect: "error", priority: "low", headers: { Accept: "application/pdf" } });
+    expect(fetchImpl.mock.calls[0][1]?.headers).not.toHaveProperty("Range");
+  });
+  it("reauthorizes a cached page with HEAD and accepts a bodyless response without CSRF or JSON", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+    const api = new WorkbenchLocalFilesApi({ getCsrfToken: () => "" }, { fetchImpl });
+    await expect(api.checkPdfPage("f1", { manage: true }, 2, "v1")).resolves.toBeUndefined();
+    expect(fetchImpl.mock.calls[0][0]).toBe("/api/agent/local-files/f1/pages/2?manage=true&parseVersion=v1");
+    expect(fetchImpl.mock.calls[0][1]).toMatchObject({ method: "HEAD", credentials: "include", cache: "no-store" });
+    expect(fetchImpl.mock.calls[0][1]?.headers).not.toHaveProperty("X-CSRF-Token");
+  });
+  it.each([403, 404, 410, 503])("preserves bodyless HEAD status %i for authorization and fallback decisions", async status => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status }));
+    const api = new WorkbenchLocalFilesApi({ getCsrfToken: () => "" }, { fetchImpl });
+    await expect(api.checkPdfPage("f1", { sessionId: "s1" }, 2, "v1")).rejects.toMatchObject({ status });
+  });
+  it.each([0, -1, 1.5, Number.NaN])("rejects invalid physical page %s before dispatch", async page => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const api = new WorkbenchLocalFilesApi({ getCsrfToken: () => "" }, { fetchImpl });
+    expect(() => api.pdfPage("f1", { manage: true }, page, "v1")).toThrow();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+  it("requires a parse version and cancels an obsolete page response", async () => {
+    let resolve!: (response: Response) => void;
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(() => new Promise<Response>(yes => { resolve = yes; }));
+    const api = new WorkbenchLocalFilesApi({ getCsrfToken: () => "" }, { fetchImpl });
+    expect(() => api.pdfPage("f1", { manage: true }, 2, "")).toThrow();
+    const controller = new AbortController();
+    const request = api.pdfPage("f1", { manage: true }, 2, "v1", controller.signal);
+    const rejected = expect(request).rejects.toMatchObject({ name: "AbortError" });
+    controller.abort(); resolve(new Response("old private bytes")); await rejected;
+    expect(fetchImpl.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  });
+});

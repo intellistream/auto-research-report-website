@@ -37,7 +37,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
   const pipelinePreview = mode === "pipeline" && command === "serve" && !isPreview;
   const env = loadEnv(mode, ".", "");
   const researchProxy = env.RESEARCH_API_PROXY
-    ? Object.fromEntries(["/api/research", "/api/agent", "/api/notes", "/api/admin/local-files", "/auth", "/api/session"]
+    ? Object.fromEntries(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]
       .map(prefix => [prefix, { target: env.RESEARCH_API_PROXY, changeOrigin: false }]))
     : undefined;
   if (pipelinePreview && !env.VITE_DAILY_REPORTS_DIR) {

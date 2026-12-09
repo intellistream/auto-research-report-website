@@ -17,6 +17,12 @@ function itemPath(externalNoteId: string, sourceApp: string): string {
   catch { throw new AgentApiError("Invalid note identity.", "validation_failed", 422, { dispatched: false }); }
 }
 export class WorkbenchNotesApi extends AgentHttpClient implements NotesClientLike {
+  resolvePublicSource(target: { dailyReportId: string; anchor: string }, signal?: AbortSignal): Promise<{
+    target: { dailyReportId: string; anchor: string }; highlightText: string;
+    projectionVersion: string; artifactSha256: string; blockPointer: string; endBlockPointer?: string; start: number; end: number;
+  }> {
+    return this.request(`/api/notes/v1/public-source${agentQuery({ dailyReportId: target.dailyReportId, anchor: target.anchor })}`, { signal });
+  }
   listItems(params: NotesListParams = {}, signal?: AbortSignal): Promise<PrivateNoteListPage> {
     const { sourceApp, projectId, reportId, fileId, sessionId, includeTombstones, limit, cursor } = params;
     // The notes service pages authorized notes by original session. A file view
@@ -25,6 +31,7 @@ export class WorkbenchNotesApi extends AgentHttpClient implements NotesClientLik
       ...page, items: page.items.filter(item => item.operation === "upsert" && "fileId" in item.target && item.target.fileId === fileId),
     } : page);
   }
+  async getQuota(signal?: AbortSignal) { return (await this.listItems({limit: 1}, signal)).quota; }
   getItem(externalNoteId: string, sourceApp: string, signal?: AbortSignal): Promise<PrivateNoteItem> {
     return this.request(itemPath(externalNoteId, sourceApp), { signal });
   }
