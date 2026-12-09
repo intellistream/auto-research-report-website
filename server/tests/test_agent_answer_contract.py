@@ -167,7 +167,9 @@ def test_normal_sse_persists_complete_body_and_safe_diagnostics(env):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failure", ["deadline", "read_timeout", "read_error", "eof", "invalid_response"])
+@pytest.mark.parametrize(
+    "failure", ["deadline", "read_timeout", "read_error", "eof", "invalid_response"]
+)
 @pytest.mark.parametrize("known_usage", [True, False])
 def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, failure, known_usage):
     async def scenario():
@@ -207,14 +209,24 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
             events, meta, turn, answers, calls, ledger = await execute(env, client)
         assert turn["state"] == events[-1]["payload"]["status"] == "failed"
         assert any(e["payload"].get("text") == "partial body" for e in events)
-        code = "answer_timeout" if failure in {"deadline", "read_timeout"} else "answer_invalid_response" if failure == "invalid_response" else "answer_stream_interrupted"
+        code = (
+            "answer_timeout"
+            if failure in {"deadline", "read_timeout"}
+            else "answer_invalid_response"
+            if failure == "invalid_response"
+            else "answer_stream_interrupted"
+        )
         assert not meta.get("answerPersisted")
         assert answers == ["未完成草稿（流式中断，不可作为最终结论）\n\npartial body"]
         assert meta["answerDraft"] == dict(state="incomplete", errorCode=code)
         assert any(e["payload"].get("code") == code for e in events)
         assert len(requests) == len(calls) == 1 and closed
         assert meta["answerDiagnostics"]["error_kind"] == (
-            "timeout" if failure in {"deadline", "read_timeout"} else "invalid_response" if failure == "invalid_response" else "stream_error"
+            "timeout"
+            if failure in {"deadline", "read_timeout"}
+            else "invalid_response"
+            if failure == "invalid_response"
+            else "stream_error"
         )
         assert meta["answerDiagnostics"]["http_status"] == 200
         if known_usage:
@@ -453,7 +465,13 @@ def test_failure_category_survives_public_error_mapping(env, failure):
                 env, client, allow_fallback=False
             )
         assert turn["state"] == "failed" and answers == [] and not meta.get("answerPersisted")
-        expected = "answer_stream_interrupted" if failure == "connect" else "rate_limited" if failure == 429 else "provider_unavailable"
+        expected = (
+            "answer_stream_interrupted"
+            if failure == "connect"
+            else "rate_limited"
+            if failure == 429
+            else "provider_unavailable"
+        )
         assert any(e["payload"].get("code") == expected for e in events)
         assert meta["answerDiagnostics"]["error_kind"] == (
             "connection_error" if failure == "connect" else "upstream_http_error"
@@ -468,7 +486,9 @@ def test_failure_category_survives_public_error_mapping(env, failure):
 
 
 @pytest.mark.parametrize("revoke_before_save", [False, True])
-def test_interrupted_draft_keeps_source_authorization_and_redacts_after_expiry(env, revoke_before_save):
+def test_interrupted_draft_keeps_source_authorization_and_redacts_after_expiry(
+    env, revoke_before_save
+):
     source = harness.add_report(env)
 
     async def generate(*, context, **_):
@@ -476,7 +496,10 @@ def test_interrupted_draft_keeps_source_authorization_and_redacts_after_expiry(e
         yield {"text": "source-bound partial answer"}
         if revoke_before_save:
             with env.kb.transaction(OWNER) as db:
-                db.execute("UPDATE kb_sources SET readable_until=? WHERE source_key=?", (env.clock(), source))
+                db.execute(
+                    "UPDATE kb_sources SET readable_until=? WHERE source_key=?",
+                    (env.clock(), source),
+                )
         raise fail("answer_stream_interrupted")
 
     async def scenario():
@@ -485,17 +508,27 @@ def test_interrupted_draft_keeps_source_authorization_and_redacts_after_expiry(e
         if revoke_before_save:
             assert not answers and not meta.get("answerDraft")
             return
-        assert "source-bound partial answer" in answers[0] and meta["answerDraft"]["state"] == "incomplete"
+        assert (
+            "source-bound partial answer" in answers[0]
+            and meta["answerDraft"]["state"] == "incomplete"
+        )
         recovered = harness.service(env)
         try:
             saved = recovered.session_detail(OWNER, turn["session_id"])
             assistant = next(m for m in saved["messages"] if m["role"] == "assistant")
             assert source in assistant["sourceRefs"] and not assistant["sourceRedacted"]
             with env.kb.transaction(OWNER) as db:
-                db.execute("UPDATE kb_sources SET readable_until=? WHERE source_key=?", (env.clock(), source))
+                db.execute(
+                    "UPDATE kb_sources SET readable_until=? WHERE source_key=?",
+                    (env.clock(), source),
+                )
             saved = recovered.session_detail(OWNER, turn["session_id"])
             assistant = next(m for m in saved["messages"] if m["role"] == "assistant")
-            assert assistant["sourceRedacted"] and not assistant["body"] and not assistant["sourceRefs"]
+            assert (
+                assistant["sourceRedacted"]
+                and not assistant["body"]
+                and not assistant["sourceRefs"]
+            )
         finally:
             await recovered.aclose()
 

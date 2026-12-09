@@ -3142,13 +3142,17 @@ class AgentRuntimeService:
                     async for piece in answer:
                         await consume(piece)
                 except AgentRuntimeError as exc:
-                    if exc.code not in {
-                        "answer_timeout",
-                        "answer_stream_interrupted",
-                        "answer_invalid_response",
-                        "provider_unavailable",
-                        "rate_limited",
-                    } or not "".join(pieces).strip():
+                    if (
+                        exc.code
+                        not in {
+                            "answer_timeout",
+                            "answer_stream_interrupted",
+                            "answer_invalid_response",
+                            "provider_unavailable",
+                            "rate_limited",
+                        }
+                        or not "".join(pieces).strip()
+                    ):
                         raise
                     answer_error = exc
                 finally:
@@ -3239,7 +3243,11 @@ class AgentRuntimeService:
                             state.owner_user_id,
                             state.turn_id,
                             **(
-                                {"answerDraft": dict(state="incomplete", errorCode=answer_error.code)}
+                                {
+                                    "answerDraft": dict(
+                                        state="incomplete", errorCode=answer_error.code
+                                    )
+                                }
                                 if answer_error is not None
                                 else {"answerPersisted": True}
                             ),
@@ -3649,7 +3657,9 @@ class AgentRuntimeService:
                 state.owner_user_id,
                 state.turn_id,
                 errorCode=ledger_code,
-                publicErrorCode=error_code if error_code in SAFE_ERROR_MESSAGES else "internal_error",
+                publicErrorCode=error_code
+                if error_code in SAFE_ERROR_MESSAGES
+                else "internal_error",
                 completionPending=True,
             )
             db.execute(

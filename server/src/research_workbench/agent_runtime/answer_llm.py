@@ -943,7 +943,10 @@ def build_answer_generator(client, *, allow_fallback=True):
                     "empty_answer": "answer_empty",
                     "truncated_empty_answer": "answer_empty",
                     "rate_limited": "rate_limited",
-                }.get(exc.error_kind, "rate_limited" if exc.code == "rate_limited" else "provider_unavailable")
+                }.get(
+                    exc.error_kind,
+                    "rate_limited" if exc.code == "rate_limited" else "provider_unavailable",
+                )
                 raise fail(code) from None
         finally:
             try:
