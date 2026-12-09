@@ -33,6 +33,7 @@ from .agent_runtime.workers import (
     seed_default_quotas,
     writer_metrics_snapshot,
 )
+from .agent_storage.control_schema import ControlSchemaError
 from .archive_backup import RECOVERY_GENERATION_BLOCK
 from .archive_contract import (
     ARCHIVE_MIGRATION_PENDING,
@@ -229,11 +230,21 @@ async def _agent_outbox_loop(config, worker, interval):
                 try:
                     await task
                 except Exception as exc:
-                    LOG.error("Agent outbox failed (%s)", type(exc).__name__)
+                    LOG.error(
+                        "Agent outbox failed (%s)",
+                        type(exc).__name__,
+                        extra={"error_code": exc.code}
+                        if isinstance(exc, ControlSchemaError)
+                        else {},
+                    )
                 raise
             except Exception as exc:
                 worker.record_failure()
-                LOG.error("Agent outbox failed (%s)", type(exc).__name__)
+                LOG.error(
+                    "Agent outbox failed (%s)",
+                    type(exc).__name__,
+                    extra={"error_code": exc.code} if isinstance(exc, ControlSchemaError) else {},
+                )
             await asyncio.sleep(interval)
     finally:
         worker.set_running(False)

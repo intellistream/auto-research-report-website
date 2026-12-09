@@ -20,6 +20,14 @@ export const THINKING_PHASE_LABELS: Record<AgentThinkingPhase, string> = {
 export const DEFAULT_PROJECT_SETTINGS: ProjectKnowledgeSettings = {
   use_reports: true, use_notes: true, use_global_memory: true, use_public_daily: true,
 };
+export function researchReportAvailability(card: ResearchCard) {
+  const phase = card.progressPhase || card.stage || card.jobStatus || card.status;
+  const archived = card.reportArchived || phase === "archived" || (!!card.userReadableUntil && Date.parse(card.userReadableUntil) <= Date.now());
+  const deleted = card.status === "deleted" || phase === "deleted";
+  const complete = !archived && !deleted && (card.reportReady === true || phase === "ready" || card.jobStatus === "complete");
+  const readableId = complete && card.reportReady !== false ? card.jobId || card.reportId : undefined;
+  return { phase, archived, deleted, complete, readableId };
+}
 export const RESEARCH_DAYS: readonly ResearchDays[] = [7, 30, 90, 180, 365];
 export const SKILL_LABELS: Partial<Record<AgentSkillName, string>> = {
   research_query: AGENT_SKILL_LABELS.research_query, decompose_report: AGENT_SKILL_LABELS.decompose_report,

@@ -5,7 +5,7 @@ import { AgentSkillBadge } from "./WorkbenchAgentMessage";
 import type { NoteLookupPage } from "./agent-note-results";
 import type { Study } from "./workbench-api";
 import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
-import { THINKING_PHASE_LABELS, RESEARCH_DAYS, normalizeResearchQuery, validResearchQuery, type AgentFailureRecord, type LocalResearchDraft } from "./workbench-agent-state";
+import { THINKING_PHASE_LABELS, RESEARCH_DAYS, researchReportAvailability, normalizeResearchQuery, validResearchQuery, type AgentFailureRecord, type LocalResearchDraft } from "./workbench-agent-state";
 import { parseResearchQuality, researchQualityCopy, researchReasonLabel, researchRequirementLabel, researchTitle } from "./workbench-quality";
 
 export function ThinkingPhaseCard({ phase, status }: { phase: AgentThinkingPhase; status?: AgentThinkingStatus }) {
@@ -92,16 +92,11 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
 }
 const progressLabels: Record<string, string> = { queued: "排队中", searching: "搜索", synthesizing: "综合", supplementing: "补充检索", reviewing: "审阅", revising: "修订", rendering: "渲染", ready: "研究文件已生成", archived: "已归档", failed: "执行失败", deleted: "已删除", confirming: "正在确认研究状态", confirmed: "已确认，等待调度", rejected: "已取消研究草稿", expired: "确认已过期" };
 export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: ResearchCard; onOpenReport: (id: string) => void; onRefresh?: () => void }) {
-  const reportedPhase = card.progressPhase || card.stage || card.jobStatus || card.status;
+  const { phase: reportedPhase, archived, deleted, complete, readableId } = researchReportAvailability(card);
   const phase = /^supplementing(?:_\d+)?$/.test(reportedPhase) ? "supplementing" : reportedPhase;
-  const reportId = card.jobId || card.reportId;
-  const archived = card.reportArchived || phase === "archived" || (!!card.userReadableUntil && Date.parse(card.userReadableUntil) <= Date.now());
-  const deleted = card.status === "deleted" || phase === "deleted";
-  const complete = !archived && !deleted && (card.jobStatus === "complete" || phase === "ready" || card.reportReady === true);
   const quality = parseResearchQuality(card), copy = researchQualityCopy[quality.qualityStatus];
   const title = researchTitle(card.title, card.query);
   const [draft, setDraft] = useState<{ query: string; days: ResearchDays; action: string } | null>(null);
-  const canOpen = !archived && !deleted && (card.reportReady === true || (card.reportReady !== false && (phase === "ready" || card.jobStatus === "complete")));
   return <section className="wb-agent-research-progress" aria-label="研究进度" data-call-id={card.callId} tabIndex={-1} data-quality={complete ? quality.qualityStatus : undefined}><h3 style={{ overflowWrap: "anywhere" }}>{title}</h3>
     <AgentSkillBadge skill={card.toolName} />
     {title !== card.query && <details><summary>完整原提问</summary><p style={{ overflowWrap: "anywhere" }}>{card.query}</p></details>}
@@ -119,7 +114,7 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
       {(card.reportArchived || phase === "archived") && <span className="wb-agent-archived-badge">原文已归档</span>}</div>
     {(card.errorCode || card.lastErrorCode) && <><p role="alert">报告生成暂时失败，请刷新查看任务状态。</p><details><summary>诊断详情</summary>{card.errorCode || card.lastErrorCode}</details></>}
     {card.reason && <p>{/[\u3400-\u9fff]/.test(card.reason) ? card.reason : "任务未能完成，请稍后重试。"}</p>}
-    {reportId && canOpen && <button className="wb-agent-open-report" onClick={() => onOpenReport(reportId)}>{copy.open}</button>}
+    {readableId && <button className="wb-agent-open-report" onClick={() => onOpenReport(readableId)}>{copy.open}</button>}
     {complete && quality.nextActions.length > 0 && <div aria-label="后续研究建议"><p>后续建议（仅准备草稿）</p>{quality.nextActions.map(item => <button key={item.action} onClick={() => setDraft({ query: card.query,
       days: item.action === "expand_days" ? RESEARCH_DAYS.find(days => days > card.days) ?? 365 : card.days, action: item.action })}>{item.label}</button>)}</div>}
     {complete && draft && <section aria-label="新研究草稿"><h4>新研究草稿</h4>
