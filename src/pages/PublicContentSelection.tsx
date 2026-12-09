@@ -1,7 +1,7 @@
 import LocalFileContentSelection, { type LocalContentSelectionProps } from "./LocalFileContentSelection";
 import { ChevronUp } from "lucide-react";
 import PublicNotesMarks from "./PublicNotesMarks";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { usesReportSelection } from "./public-page-dom";
 import { revealPublicSelection } from "./public-selection-range";
@@ -95,7 +95,9 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
     const timer = window.setTimeout(() => setFadingContent(null), 180);
     return () => window.clearTimeout(timer);
   }, [toolsOpen, active, message]);
-  useEffect(() => {
+  // Reset the previous authority before the new selection can be interacted with.
+  // A passive reset can otherwise undo the first click after snapshot verification.
+  useLayoutEffect(() => {
     const clear = () => {
       generation.current++; setSelected(null); setLocalMessage("");
       setFadingContent(null);

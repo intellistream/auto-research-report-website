@@ -10,7 +10,7 @@ export default function OriginalNotesDrawer({ open, onOpen, onClose, onCollapse,
   const generatedId = useId(), id = suppliedId || generatedId;
   const panel = useRef<HTMLElement>(null), ownTab = useRef<HTMLButtonElement>(null), closeButton = useRef<HTMLButtonElement>(null);
   const tab = triggerRef || ownTab;
-  const [width, setWidth] = useState(380), [viewport, setViewport] = useState(() => window.innerWidth);
+  const [width, setWidth] = useState(380), [viewport, setViewport] = useState(() => typeof window === "undefined" ? 1024 : window.innerWidth);
   const resize = useRef<{ id: number; x: number; width: number } | null>(null), restore = useRef(true);
   const callbacks = useRef({ onClose, onCollapse, onEscape }); callbacks.current = { onClose, onCollapse, onEscape };
   const limit = Math.min(960, viewport), minimum = Math.min(320, limit), displayed = Math.max(minimum, Math.min(width, limit));

@@ -19,7 +19,7 @@ npm ci
 VITE_WORKBENCH_MODE=enabled RESEARCH_API_PROXY=http://127.0.0.1:8769 npm run dev
 ```
 
-浏览器使用 `http://127.0.0.1:5173/#/research`。Vite 保留 Host 和 Origin，同源代理 Cookie、CSRF、Agent、Notes 和管理员文件限额接口。不要将 localhost 和 127.0.0.1 混用；服务端的 origin 必须与浏览器入口相同。
+浏览器使用 `http://127.0.0.1:5173/#/research`。Vite 保留 Host 和 Origin，同源代理 Cookie、CSRF、Agent、Notes 及 `/api/admin` 下的成员与文件限额接口。不要将 localhost 和 127.0.0.1 混用；服务端的 origin 必须与浏览器入口相同。
 
 ## 客户端约定
 
@@ -29,7 +29,7 @@ VITE_WORKBENCH_MODE=enabled RESEARCH_API_PROXY=http://127.0.0.1:8769 npm run dev
 - PDF 先提取文字层，图像／扫描／矢量图区域尝试 OCR 并使用已配置的视觉能力复核或生成分开标记的图像说明；存疑 OCR 替换为“待复核”。整篇纯扫描 PDF 在处理图像前被拒绝，不将 OCR 或视觉支持表述为整篇扫描支持。缺少 OCR／视觉能力时保留能识别的内容，并显示未识别／未复核问题。
 - 补充解析仅由“重试未完成的解析”主动触发。补充处理中已有内容仍可使用，旧引用继续指向原解析版本。阅读、做笔记和增加关联不请求解析接口。
 - 关联及读取资格由服务端决定。回答和历史依据必须提供 fileId、parseVersion、locationId；客户端不从文件名、resourceId 或 sourceId 拼凑位置。打开位置时再次向原会话核权，并逐项核对返回的文件、版本和位置。
-- 原文阅读按页取解析片段；已知位置直接读取 location。PDF.js 按 HTTP Range 取原件，优先渲染目标物理页，并映射服务端提供的左上原点 PDF point 区域及旋转。HTML 仅显示服务端离线提取的文字。
+- 阅读器先取 `/reader` 的轻量元数据；已知位置直接读取 location。PDF 先通过 `/pages/{page}` 读取命中的完整物理页，再由 PDF.js 显示并映射服务端给出的左上原点 PDF point 区域及旋转。高亮绘制后，可在空闲时低优先预读相邻一页；使用内存页前以 HEAD 重新核权。只有页接口明确返回 503 才退回受控原件 Range 读取。解析详情展开后才读取片段，普通翻页清除原引用框。TXT 连续显示鉴权后的完整原件，MD/HTML 仅显示服务端安全提取的文字，并可继续读取前后文。
 - 文件笔记复用 WorkbenchNoteEditor，分开保存摘录与自写批注。选区使用 Unicode code point。AI 图像说明可关联自写批注，不作为逐字原文摘录。笔记列表只读取当前页；文件视图保留授权列表游标并匹配当前 fileId，不遍历全量或下载 PDF。
 - 删除后以服务端 sourceNotices / sourceState 展示“来源已删除”，隐藏摘录并保留服务端允许读取的自写批注。范围不可用、原位置不可用与来源已删除分别显示。页面重新取得焦点时重新核对文件及笔记读取结果。
 
