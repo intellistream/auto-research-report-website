@@ -137,8 +137,8 @@ Control-Plane v4 的当前精确集合为 **36 表**。
 | Agent / integration（12） | `wb_agent_meta`, `wb_project_settings`, `wb_agent_usage_ledger`, `wb_agent_calls`, `wb_agent_stream_leases`, `wb_agent_stream_attempts`, `wb_agent_outbox`, `wb_external_integrations`, `wb_integration_bindings`, `wb_notes_tokens`, `wb_integration_nonces`, `wb_integration_receipts` |
 
 每个 owner 的 Private KB 当前为 **27 个业务表 + 1 个 FTS5 虚拟表 + 4 个 FTS5 shadow 表**，
-共 30 个 SQLite table entries；不计入 36 个 Control-Plane 表。历史基线为 19 个业务表
-（原 15 个加静默记忆 v2 的 4 个辅助表）；#174 本地文献增加 6 个独立表：
+共 32 个 SQLite table entries；不计入 36 个 Control-Plane 表。历史基线为 19 个业务表
+（原 15 个加静默记忆 v2 的 4 个辅助表）；#174 本地文献增加 8 个独立表：
 
 ```text
 agent_kb_meta
