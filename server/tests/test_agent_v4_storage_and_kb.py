@@ -3538,6 +3538,7 @@ def test_verified_chain_rejects_wrong_type_or_identity(monkeypatch, damage):
 @pytest.mark.parametrize("entries", [False, True])
 def test_no_proc_watch_registration_checks_identity_after_add(monkeypatch, entries):
     watch = object.__new__(control_module._ControlPathWatch)
+    watch._invalidated = False
     watch.fd, watch._watches, watch._entry_names, watch._entries = 123, set(), {}, set()
     calls = []
     pinned = SimpleNamespace(st_mode=stat.S_IFDIR, st_dev=1, st_ino=2)
@@ -3680,7 +3681,9 @@ def test_no_proc_initial_instance_exhaustion_fails_closed(tmp_path, no_proc, mon
             pytest.fail("resource exhaustion must fail closed")
 
 
-def test_no_proc_fork_uses_independent_watch(tmp_path, no_proc):
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_no_proc_fork_uses_independent_watch(tmp_path, no_proc, exhausted):
+    import ctypes
     import signal
     from threading import Event, Thread
 
@@ -3690,6 +3693,7 @@ def test_no_proc_fork_uses_independent_watch(tmp_path, no_proc):
     with control_module._open_control(path):
         pass
     parent_watch = control_module._control_path_watch(os.getpid())
+    old_fd = parent_watch.fd
     locked, release = Event(), Event()
 
     def hold_parent_lock():
@@ -3704,6 +3708,33 @@ def test_no_proc_fork_uses_independent_watch(tmp_path, no_proc):
     if child == 0:
         signal.alarm(10)
         try:
+            with pytest.raises(OSError) as closed:
+                os.fstat(old_fd)
+            assert closed.value.errno == errno.EBADF
+            assert parent_watch.fd == -1 and not parent_watch._finalize.alive
+            for operation in (
+                parent_watch.__enter__,
+                parent_watch.__exit__,
+                parent_watch._initialize,
+                parent_watch.close,
+                lambda: parent_watch.check(path.name),
+                lambda: parent_watch.add(-1),
+            ):
+                with pytest.raises(control_module.ControlPathError, match="invalidated"):
+                    operation()
+            if exhausted:
+                _, add, remove = control_module._inotify_functions()
+
+                def initialize(flags):
+                    ctypes.set_errno(errno.EMFILE)
+                    return -1
+
+                control_module._inotify_functions = lambda: (initialize, add, remove)
+                with pytest.raises(control_module.ControlPathResourceError) as failure:
+                    with control_module._open_control(path):
+                        pytest.fail("child initialization must fail closed")
+                assert failure.value.code == str(failure.value) == "inotify_emfile"
+                os._exit(0)
             with control_module._open_control(path) as db:
                 assert db.execute("SELECT 1").fetchone() == (1,)
             assert control_module._control_path_watch(os.getpid()) is not parent_watch
@@ -3715,6 +3746,8 @@ def test_no_proc_fork_uses_independent_watch(tmp_path, no_proc):
     assert not thread.is_alive()
     _, status = os.waitpid(child, 0)
     assert os.waitstatus_to_exitcode(status) == 0
+    assert parent_watch.fd == old_fd and parent_watch._finalize.alive
+    os.fstat(old_fd)
     with control_module._open_control(path) as db:
         assert db.execute("SELECT 1").fetchone() == (1,)
 

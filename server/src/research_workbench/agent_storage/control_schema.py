@@ -592,6 +592,7 @@ def _check_sidecars(directory, basename):
 
 
 _CONTROL_DESCRIPTOR_LOCK = threading.RLock()
+_SHARED_CONTROL_WATCHES = weakref.WeakSet()
 
 
 @lru_cache(maxsize=1)
@@ -612,7 +613,9 @@ def _control_path_watch(pid):
     # Calls are serialized by _CONTROL_DESCRIPTOR_LOCK. Key by PID so a forked
     # child never consumes the parent's notifications. Finalization closes the
     # anonymous inotify fd on cache eviction/process exit, never a SQLite fd.
-    return _ControlPathWatch()
+    watch = _ControlPathWatch()
+    _SHARED_CONTROL_WATCHES.add(watch)
+    return watch
 
 
 def _reset_control_watch_after_fork():
@@ -620,6 +623,12 @@ def _reset_control_watch_after_fork():
     # does not exist in the child, and the parent's queue must never be drained.
     global _CONTROL_DESCRIPTOR_LOCK
     _CONTROL_DESCRIPTOR_LOCK = threading.RLock()
+    # Cache eviction does not close an object still referenced by an active
+    # opener. Close child copies explicitly, without removing kernel watches
+    # (the parent's descriptor still refers to the same inotify group).
+    for watch in list(_SHARED_CONTROL_WATCHES):
+        watch._invalidate_after_fork()
+    _SHARED_CONTROL_WATCHES.clear()
     _control_path_watch.cache_clear()
 
 
@@ -631,12 +640,26 @@ class _ControlPathWatch:
     """Keep evidence of rename-away/restore races until SQLite is verified."""
 
     def __init__(self):
+        self._invalidated = False
         self._watches = set()
         self._entry_names: dict[int, set[bytes]] = {}
         self._entries = set()
         self._initialize()
 
+    def _require_valid(self):
+        if self._invalidated:
+            raise ControlPathError("Control-Plane path watch invalidated after fork")
+
+    def _invalidate_after_fork(self):
+        self._invalidated = True
+        self._finalize()
+        self.fd = -1
+        self._watches.clear()
+        self._entry_names.clear()
+        self._entries.clear()
+
     def _initialize(self):
+        self._require_valid()
         initialize, self._add, self._remove = _inotify_functions()
         self.fd = initialize(os.O_NONBLOCK | os.O_CLOEXEC)
         if self.fd < 0:
@@ -649,11 +672,13 @@ class _ControlPathWatch:
         self._finalize = weakref.finalize(self, os.close, self.fd)
 
     def __enter__(self):
+        self._require_valid()
         if not self._finalize.alive:
             self._initialize()
         return self
 
     def __exit__(self, *_):
+        self._require_valid()
         # Keep the anonymous queue, but no watches/events, between opens. Closing
         # an inotify group each time waits for kernel teardown and serializes
         # otherwise independent requests for several milliseconds per open.
@@ -677,12 +702,14 @@ class _ControlPathWatch:
             self._entries.clear()
 
     def close(self):
+        self._require_valid()
         self._finalize()
         self._watches.clear()
         self._entry_names.clear()
         self._entries.clear()
 
     def add(self, directory, *, entries=False, entry_name=None, verified_path=None):
+        self._require_valid()
         # IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR. Watch the pinned directory
         # inode, so moving any ancestor leaves evidence even after restoration.
         mask = 0x400 | 0x800 | 0x01000000
@@ -708,6 +735,7 @@ class _ControlPathWatch:
         return watch
 
     def check(self, basename):
+        self._require_valid()
         while True:
             try:
                 events = os.read(self.fd, 65536)
