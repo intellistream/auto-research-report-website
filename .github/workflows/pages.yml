@@ -44,6 +44,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Install local-file OCR runtime for backend regressions
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          tesseract --list-langs | grep -Fx eng
       - name: Install the independent website backend
         run: |
           python3 -c "import sys; assert sys.version_info >= (3, 11)"
