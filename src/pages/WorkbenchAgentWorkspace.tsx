@@ -15,7 +15,7 @@ import {
 } from "./workbench-agent-contracts";
 import {
   agentFailure, agentWorkspaceReducer, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
-  upsertReference, validResearchQuery, type AgentWorkspaceAction, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
+  researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
 import { parseAgentResearchParams, researchPath, validSectionParam } from "./workbench-navigation";
 import WorkbenchWorkspaceResize, { useAgentReaderWidth, useAgentSidebarWidth } from "./WorkbenchWorkspaceResize";
@@ -81,6 +81,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const writeLock = useRef(false), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0);
   const readVersions = useRef({ usage: 0, index: 0, detail: 0, cards: 0, cardList: 0 });
   const detailRefreshing = useRef(false);
+  const projectJobsRequest = useRef<AbortController | null>(null);
+  const returnedDuringRead = useRef<string | undefined>(undefined);
+  const observedReportIds = useRef(new Set<string>());
   const cardReads = useRef(new Map<string, number>());
   // Keep uncertain writes (and their original keys) in memory across session navigation.
   const pendingTurnOpRef = useRef(new Map<string, PendingTurnOperation>());
@@ -392,6 +395,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     void request(signal => agentApi.getProjectSettings(id, signal), controller.signal).then(settings => dispatch({ type: "PATCH", patch: {
       projectSettingsById: { ...current.current.projectSettingsById, [id]: settings }, settingsLoading: false,
     } })).catch(error => showReadError(error, message => ({ type: "PATCH", patch: { settingsLoading: false, settingsError: message } })));
+    return () => controller.abort();
+  }, [state.activeProjectId, renderedContext, props.available, agentApi, request, dispatch, showReadError, revision]);
+
+  const refreshProjectJobs = useCallback(() => {
+    const id = state.activeProjectId;
+    if (!id || !props.available || !contextCurrent() || projectJobsRequest.current) return;
+    const controller = new AbortController();
+    projectJobsRequest.current = controller;
     dispatch({ type: "READER", patch: { projectJobsStatus: "loading" } });
     void request(async signal => {
       const rows = new Map<string, Job>(); let offset = 0;
@@ -401,10 +412,43 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (rows.size >= page.total) return [...rows.values()];
         if (offset >= page.total || before === rows.size) throw new WorkbenchError("项目报告列表不完整，请重新加载。", "invalid_response");
       }
-    }, controller.signal).then(projectJobs => dispatch({ type: "READER", patch: { projectJobs, projectJobsStatus: "ready" } }))
-      .catch(error => showReadError(error, () => ({ type: "READER", patch: { projectJobs: [], projectJobsStatus: "error", error: contentFailure(error) } })));
-    return () => controller.abort();
-  }, [state.activeProjectId, renderedContext, props.available, agentApi, api, request, dispatch, showReadError, revision]);
+    }, controller.signal).finally(() => {
+      if (projectJobsRequest.current === controller) projectJobsRequest.current = null;
+    }).then(projectJobs => {
+      if (!controller.signal.aborted) dispatch({ type: "READER", patch: { projectJobs, projectJobsStatus: "ready" } });
+    }).catch(error => {
+      if (!controller.signal.aborted) showReadError(error, () => ({ type: "READER", patch: { projectJobsStatus: "error" } }));
+    });
+  }, [state.activeProjectId, props.available, contextCurrent, api, request, dispatch, showReadError]);
+
+  useEffect(() => {
+    returnedDuringRead.current = undefined;
+    observedReportIds.current.clear();
+    refreshProjectJobs();
+    return () => {
+      projectJobsRequest.current?.abort();
+      projectJobsRequest.current = null;
+    };
+  }, [refreshProjectJobs, revision]);
+
+  useEffect(() => {
+    // A list read started before a card completed can still return its old snapshot.
+    // Compare after the read settles so the completion triggers one catch-up read.
+    if (!state.reader.projectJobsStatus || state.reader.projectJobsStatus === "loading") return;
+    const includesReport = (id: string) => state.reader.projectJobs.some(job =>
+      job.status === "complete" && (job.id === id || job.reportId === id));
+    const returnedId = returnedDuringRead.current;
+    returnedDuringRead.current = undefined;
+    let needsRefresh = !!returnedId && state.reader.projectJobsStatus === "ready" && !includesReport(returnedId);
+    for (const card of state.researchCards) {
+      if (card.projectId !== state.activeProjectId) continue;
+      const id = researchReportAvailability(card).readableId;
+      if (!id || observedReportIds.current.has(id)) continue;
+      observedReportIds.current.add(id);
+      if (!includesReport(id)) needsRefresh = true;
+    }
+    if (needsRefresh) refreshProjectJobs();
+  }, [state.researchCards, state.activeProjectId, state.reader.projectJobsStatus, state.reader.projectJobs, refreshProjectJobs]);
   useEffect(() => {
     const id = state.reader.jobId;
     if (!id || !props.available || cleared.current || props.deletedReports.has(id)) return;
@@ -1253,7 +1297,16 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (!cleared.current && epoch === generation.current && context === contextEpoch.current) { writeLock.current = false; if (alive.current) setBusy(false); }
     }
   }
-  const returnToReportList = () => { setDefaultReaderOpen(true); dispatch({ type: "READER", patch: { jobId: undefined, job: undefined, error: undefined, open: true, fullscreen: false } }); props.onNavigate(pathForReader({}, true)); };
+  const returnToReportList = () => {
+    setDefaultReaderOpen(true);
+    const { job } = current.current.reader;
+    if (projectJobsRequest.current && job?.status === "complete" && job.studyId === current.current.activeProjectId) {
+      returnedDuringRead.current = job.id;
+    }
+    refreshProjectJobs();
+    dispatch({ type: "READER", patch: { jobId: undefined, job: undefined, error: undefined, open: true, fullscreen: false } });
+    props.onNavigate(pathForReader({}, true));
+  };
   const selectionPreview = props.initialSelection && state.composer.references.some(item => item.id === props.initialSelection?.reference.id)
     ? <details key={props.initialSelection.id} className="wb-agent-selection-preview" open><summary>待提问的选文</summary><blockquote>{props.initialSelection.quote}</blockquote><p className="wb-agent-meta">发送时由服务端核验固定版本。</p></details> : null;
   const selectionPreviewSlot = props.selectionPreviewContainer === undefined ? selectionPreview
@@ -1355,7 +1408,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       <section ref={readerRef} className="wb-agent-reader" id={readerId} role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}>{mobileTabs}<header className="wb-agent-reader-heading" hidden={!!state.reader.jobId}><h2><FileText size={17} aria-hidden="true" />项目报告</h2><div className="wb-agent-actions">
         <button className="wb-agent-icon-button" aria-label={state.reader.fullscreen ? "退出全屏" : "全屏阅读"} title={state.reader.fullscreen ? "退出全屏" : "全屏阅读"} onClick={() => dispatch({ type: "READER", patch: { fullscreen: !state.reader.fullscreen, open: true } })}>{state.reader.fullscreen ? <Minimize2 size={17} aria-hidden="true" /> : <Maximize2 size={17} aria-hidden="true" />}</button>
         <button className="wb-agent-icon-button" aria-label="关闭报告栏" title="关闭报告栏" onClick={closeReader}><X size={18} aria-hidden="true" /></button></div></header>
-        {props.renderReportPanel ? props.renderReportPanel(slotProps) : state.reader.jobId ? <WorkbenchReportPanel {...slotProps} onBack={returnToReportList} /> : <WorkbenchProjectReports key={state.activeProjectId || "all"} api={readerApi} projectId={state.activeProjectId} jobs={slotProps.jobs} available={props.available} onOpen={openReport} onDeleted={props.onReportDeleted} />}
+        {props.renderReportPanel ? props.renderReportPanel(slotProps) : state.reader.jobId ? <WorkbenchReportPanel {...slotProps} onBack={returnToReportList} /> : <WorkbenchProjectReports key={state.activeProjectId || "all"} api={readerApi} projectId={state.activeProjectId} jobs={slotProps.jobs} status={state.reader.projectJobsStatus} onRetry={refreshProjectJobs} available={props.available} onOpen={openReport} onDeleted={props.onReportDeleted} />}
       </section>
     </div>
     <button className="wb-agent-reader-backdrop" hidden={!readerDrawer} tabIndex={-1} aria-label="关闭报告抽屉" onClick={closeReader} />
