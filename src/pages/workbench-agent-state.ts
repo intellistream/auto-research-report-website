@@ -68,6 +68,33 @@ export interface AgentToolCallState {
   hits?: RetrievalTraceHit[]; sourceArchived?: boolean; confirmationHash?: string; argumentsDigest?: string;
   projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number; resultSummary?: string;
 }
+// Public search and automatic retrieval wrap the same evidence at different paths.
+function retrievalHits(result: Record<string, unknown>): RetrievalTraceHit[] | undefined {
+  const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+  const groups = [result, ...(Array.isArray(result.sources) ? result.sources.flatMap(source => record(source) && record(source.data) ? [source.data] : []) : [])];
+  const arrays = groups.flatMap(group => [group.hits, group.results].filter(Array.isArray));
+  if (!arrays.length) return;
+  const seen = new Set<string>();
+  return arrays.flat().filter(record).flatMap(hit => {
+    const text = (key: string) => typeof hit[key] === "string" ? hit[key] as string : "";
+    const [id, sourceId, reportId, title, url, reportUrl] = ["resourceId", "sourceId", "reportId", "title", "url", "reportUrl"].map(key => text(key).trim());
+    // Text or a score alone does not identify a source. Empty objects are not hits.
+    if (![id, sourceId, reportId, title, url, reportUrl].some(Boolean)) return [];
+    const key = id ? JSON.stringify(["id", id]) : JSON.stringify(["source", sourceId, reportId, title, url, reportUrl, text("sourcePath").trim(), text("day").trim()]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ resourceId: id || `retrieval:${key}`, text: text("text"), sourceId,
+      sourceArchived: hit.sourceArchived === true, score: typeof hit.score === "number" && Number.isFinite(hit.score) ? hit.score : null,
+      modelId: text("modelId") || null, sourcePath: text("sourcePath"), title,
+      level: typeof hit.level === "number" ? hit.level : 0,
+      ...(typeof hit.reportId === "string" ? { reportId: hit.reportId } : {}),
+      ...(typeof hit.sectionId === "string" ? { sectionId: hit.sectionId } : {}),
+      ...(typeof hit.url === "string" ? { url: hit.url } : {}),
+      ...(typeof hit.fileId === "string" && typeof hit.parseVersion === "string" && typeof hit.locationId === "string"
+        ? { fileId: hit.fileId, parseVersion: hit.parseVersion, locationId: hit.locationId } : {}),
+    }];
+  });
+}
 export interface AgentTurnMemoryProposal {
   proposalId: string; memoryId: string; body: string; state: "proposed" | "confirmed" | "retracted" | "updated";
   version?: number; memoryType?: AgentMemoryType; sourceRefs?: string[]; autoCommitted?: boolean;
@@ -178,14 +205,23 @@ function endLiveProgress(turn: AgentLiveTurn): AgentLiveTurn {
 function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: string): AgentWorkspaceState {
   turn = endLiveProgress(turn);
   const detail = state.sessionDetail;
-  if (!detail || detail.sessionId !== turn.sessionId || turn.replayIncomplete || !turn.streamingBody.trim()
+  if (turn.terminalStatus !== "completed" || !detail || detail.sessionId !== turn.sessionId || turn.replayIncomplete || !turn.streamingBody.trim()
     || detail.messages.some(message => message.messageId === turn.messageId || (message.turnId === turn.turnId && message.role === "assistant"))) return { ...state, activeTurn: turn };
   const message: AgentMessage = { messageId: turn.messageId || `${turn.turnId}:assistant`, turnId: turn.turnId,
     sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: messageParagraphs(turn.paragraphs) } : {}), createdAt: at };
   return { ...state, activeTurn: turn, sessionDetail: { ...detail, messages: [...detail.messages, message] } };
 }
+export function turnContentUnavailable(receipt?: Partial<AgentTurn> | null, needsReplay = true): boolean {
+  return !!receipt && (!!receipt.referencesUnavailable
+    || ["unauthenticated", "authz_stale", "forbidden", "not_found", "stream_resume_unavailable"].includes(receipt.errorCode || "")
+    || (needsReplay && (receipt.replayStartSeq ?? 1) > 1));
+}
 function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorkspaceState {
-  if (receipt.sessionId !== state.activeSessionId || !state.sessionDetail) return state;
+  if (receipt.sessionId !== state.activeSessionId) return state;
+  if (state.activeTurn?.turnId === receipt.turnId && turnContentUnavailable(receipt)) state = { ...state, activeTurn: {
+    ...state.activeTurn, streamingBody: "", citations: [], paragraphs: undefined, toolCalls: [], replayIncomplete: true,
+  } };
+  if (!state.sessionDetail) return state;
   const detail = state.sessionDetail;
   const turns = [...(detail.turns || []).filter(item => item.turnId !== receipt.turnId), receipt];
   const active = state.activeTurn;
@@ -261,7 +297,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       turn.toolCalls = turn.toolCalls.map(call => call.callId === payload.callId ? { ...call, status: payload.status,
         notePage: call.tool === "note_lookup" ? noteLookupPage(payload.result) : undefined,
         feedbackPage: call.tool === "feedback_lookup" ? feedbackLookupPage(payload.result) : undefined,
-        hits: Array.isArray(payload.result.hits) ? payload.result.hits.map(hit => ({ ...hit })) : call.hits,
+        hits: retrievalHits(payload.result) ?? call.hits,
         sourceArchived: payload.sourceArchived || payload.result.sourceArchived,
         resultSummary: typeof payload.result.summary === "string" ? payload.result.summary : typeof payload.result.resultSummary === "string" ? payload.result.resultSummary : undefined } : call);
       break;
@@ -372,8 +408,12 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       let next = { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
       for (const receipt of action.detail.turns || []) next = turnStatus(next, receipt) as typeof next;
       const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
+      const keepDraft = next.activeTurn?.terminalStatus === "failed" && !next.activeTurn.replayIncomplete
+        && !turnContentUnavailable(receipt || { errorCode: next.activeTurn.failure?.code })
+        && !messages.some(message => message.turnId === next.activeTurn?.turnId && (message.role === "assistant" || message.sourceRedacted));
       if (next.activeTurn && (next.activeTurn.terminalStatus || receipt?.referencesUnavailable)) next = { ...next, activeTurn: {
-        ...next.activeTurn, streamingBody: "", citations: [], paragraphs: undefined,
+        ...next.activeTurn, streamingBody: keepDraft ? next.activeTurn.streamingBody : "", citations: keepDraft ? next.activeTurn.citations : [],
+        paragraphs: keepDraft ? next.activeTurn.paragraphs : undefined,
         toolCalls: next.activeTurn.terminalStatus === "completed" && !next.activeTurn.replayIncomplete
           && !receipt?.referencesUnavailable && !messages.some(message => message.turnId === next.activeTurn?.turnId && message.sourceRedacted)
           ? next.activeTurn.toolCalls.filter(call => call.notePage || call.feedbackPage).map(call => ({ ...call, hits: undefined, resultSummary: undefined }))

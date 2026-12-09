@@ -7,7 +7,7 @@ import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
 import type { TurnEvidence } from "./workbench-agent-contracts";
 import WorkbenchContentState from "./WorkbenchContentState";
 import { agentTurnErrorMessage, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
-import { isTurnStreaming, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
+import { isTurnStreaming, turnContentUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
 import { FeedbackLookupCard } from "./agent-feedback-results";
 import WorkbenchAgentMessage, { AgentSkillBadge } from "./WorkbenchAgentMessage";
 import { AgentFailureCard, NoteLookupCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
@@ -61,15 +61,20 @@ const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, p
   messages?: AgentMessage[]; turns: AgentTurn[]; props: WorkbenchAgentConversationProps; onOpenReport: WorkbenchAgentConversationProps["onOpenReport"];
 }) {
   const attached = new Set<string>();
-  return <div className="wb-agent-messages">{messages?.map(message => <div key={message.messageId}>
-    <HistoricalMessage message={message} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />
-    {message.role === "assistant" && !message.sourceRedacted && message.paragraphs === undefined && message.turnId && props.onLoadTurnSources && <WorkbenchTurnEvidence
-      key={`${message.turnId}:${JSON.stringify(props.state.projectSettingsById[props.state.activeProjectId || ""])}`}
-      turnId={message.turnId} load={props.onLoadTurnSources} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
-    {message.role === "user" && turns.filter(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId)).map(turn => {
-      attached.add(turn.turnId); return <TurnStatusCard key={turn.turnId} turn={turn} props={props} />;
-    })}
-  </div>)}{turns.filter(turn => !attached.has(turn.turnId)).map(turn => <TurnStatusCard key={turn.turnId} turn={turn} props={props} showSkill />)}</div>;
+  return <div className="wb-agent-messages">{messages?.map(message => {
+    const receipt = turns.find(turn => turn.turnId === message.turnId);
+    // Stored completed messages do not need SSE replay; source/auth checks still apply.
+    const unavailable = turnContentUnavailable(receipt, receipt?.state !== "completed");
+    return <div key={message.messageId}>
+      <HistoricalMessage message={unavailable ? { ...message, sourceRedacted: true } : message} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />
+      {!unavailable && message.role === "assistant" && !message.sourceRedacted && message.paragraphs === undefined && message.turnId && props.onLoadTurnSources && <WorkbenchTurnEvidence
+        key={`${message.turnId}:${JSON.stringify(props.state.projectSettingsById[props.state.activeProjectId || ""])}`}
+        turnId={message.turnId} load={props.onLoadTurnSources} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
+      {message.role === "user" && turns.filter(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId)).map(turn => {
+        attached.add(turn.turnId); return <TurnStatusCard key={turn.turnId} turn={turn} props={props} />;
+      })}
+    </div>;
+  })}{turns.filter(turn => !attached.has(turn.turnId)).map(turn => <TurnStatusCard key={turn.turnId} turn={turn} props={props} showSkill />)}</div>;
 });
 
 export default function WorkbenchAgentConversation(props: WorkbenchAgentConversationProps) {
@@ -81,6 +86,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
   const merged = !!turn && state.sessionDetail?.messages.some(message => message.role === "assistant" && message.turnId === turn.turnId);
   const turns = state.sessionDetail?.turns || [], savedTurn = turns.find(item => item.turnId === turn?.turnId);
   const paragraphAnswer = turn?.paragraphs !== undefined || state.sessionDetail?.messages.some(message => message.turnId === turn?.turnId && message.role === "assistant" && message.paragraphs !== undefined);
+  const contentUnavailable = !!turn?.replayIncomplete || turnContentUnavailable(savedTurn);
   return <>
     <header className="wb-agent-heading" hidden={props.hidden}><button className="wb-agent-icon-button wb-agent-drawer-toggle" aria-label="打开项目与对话" title="打开项目与对话" aria-controls={props.sidebarId || "wb-agent-sidebar"} onClick={props.onToggleDrawer}><Menu size={18} aria-hidden="true" /></button><div className="wb-agent-breadcrumb">
       <span className="wb-agent-meta">{project?.name || (state.activeProjectId ? "项目" : "未归入项目")}</span>
@@ -108,18 +114,21 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {turn.resumeUnavailable && <div className="wb-agent-stream-warning" data-code="resume_unavailable" role="alert">已提交，正在确认状态。连接暂时无法恢复，请刷新查看结果；不会自动重复提交。</div>}
         {turn.replayIncomplete && <p className="wb-agent-stream-warning" role="status">执行状态已恢复，部分过程无法回放</p>}
         {streaming && turn.thinkingPhase && <ThinkingPhaseCard phase={turn.thinkingPhase} status={turn.thinkingStatus} />}
-        {turn.toolCalls.map(call => <div key={call.callId}>
+        {!contentUnavailable && turn.toolCalls.map(call => <div key={call.callId}>
           {call.feedbackPage && (!paragraphAnswer || savedTurn?.requestedSkill === "feedback_lookup") && !turn.failure && !turn.resumeUnavailable && !state.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.sourceRedacted) && <FeedbackLookupCard page={call.feedbackPage} disabled={props.disabled || props.busy || streaming || props.memberRole === "viewer" || !!state.composer.text.trim() || !!state.composer.references.length}
             onNext={props.onNextFeedback ? () => props.onNextFeedback!(call.callId) : undefined} />}
           {call.notePage && (!paragraphAnswer || savedTurn?.requestedSkill === "note_lookup") && !turn.resumeUnavailable && !state.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.sourceRedacted) && <NoteLookupCard page={call.notePage} disabled={props.disabled || props.busy || streaming || !!turn.failure || props.memberRole === "viewer" || !!state.composer.text.trim() || !!state.composer.references.length}
             onNext={props.onNextNotes ? () => props.onNextNotes!(call.callId) : undefined} onReference={props.onReferenceNote ? id => props.onReferenceNote!(call.callId, id) : undefined} />}
-          {!paragraphAnswer && !merged && (call.hits || call.resultSummary) && <RetrievalTraceCard hits={call.hits || []} sourceArchived={call.sourceArchived} summary={call.resultSummary} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
+          {!paragraphAnswer && !merged && (call.hits || call.resultSummary) && <RetrievalTraceCard hits={call.hits} sourceArchived={call.sourceArchived} summary={call.resultSummary} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
           {call.tool === "research_query" && call.status === "pending_confirmation" && !state.researchCards.some(card => card.callId === call.callId) && <div role="status">深度研究等待确认。<button onClick={() => props.onRefreshResearch(call.callId)}>查看研究请求</button></div>}
         </div>)}
-        {!merged && (!turn.replayIncomplete || turn.paragraphs !== undefined) && (turn.streamingBody || turn.citations.length > 0) && <WorkbenchAgentMessage streaming={streaming} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile}
-          message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: turn.paragraphs } : {}) }} />}
+        {!contentUnavailable && !merged && !turn.replayIncomplete && (turn.streamingBody || turn.citations.length > 0) && <>
+          {turn.terminalStatus === "failed" && <p role="note">未完成草稿（流式中断，不可作为最终结论）</p>}
+          <WorkbenchAgentMessage streaming={streaming} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile}
+            message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: turn.paragraphs } : {}) }} />
+        </>}
         {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p role="status">{turn.terminalStatus === "completed" ? "回答完成" : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
-        {!paragraphAnswer && turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
+        {!contentUnavailable && !paragraphAnswer && turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
           turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
         {turn.failure && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} onRefresh={savedTurn ? undefined : props.onRefresh} />}
       </div>}

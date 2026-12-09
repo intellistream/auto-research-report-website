@@ -86,7 +86,8 @@ it("sparse paragraph numbers do not allocate a huge array and do not duplicate b
 it.each(["cancelled","failed"] as const)("keeps identified paragraphs when the stream terminates as %s", status => {
   let state=running();state=agentWorkspaceReducer(state,{type:"SSE_EVENT",event:event("message.delta",{messageId:"m1",text:"Identified partial text",paragraphIndex:0},1)});
   state=agentWorkspaceReducer(state,{type:"SSE_EVENT",event:event("turn.completed",{status,settlementState:"settled"},2)});
-  expect(state.sessionDetail!.messages[1].paragraphs).toEqual([{text:"Identified partial text",citations:[]}]);expect(state.activeTurn!.terminalStatus).toBe(status);
+  expect(state.sessionDetail!.messages.filter(message=>message.role==="assistant")).toEqual([]);
+  expect(state.activeTurn!.paragraphs).toMatchObject([{text:"Identified partial text",citations:[]}]);expect(state.activeTurn!.terminalStatus).toBe(status);
 });
 it("retains only the known prefix on a journal gap and clears private paragraphs on revocation, context switch and auth reset", () => {
   let state=running();state=agentWorkspaceReducer(state,{type:"SSE_EVENT",event:event("message.delta",{messageId:"m1",text:"PRIVATE_PARAGRAPH",paragraphIndex:0},1)});

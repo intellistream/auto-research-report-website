@@ -203,8 +203,8 @@ export function WorkbenchReportOutline({
       && (filter !== "unresolved" || section.sources.some(source => !source.resolved)));
     if (!visible.length) return null;
     return <ul className="wb-outline-toc" aria-label="子章节">{visible.map(section => <li key={section.pointer}>
-      <button type="button" disabled={!onJumpToSection} onClick={() => onJumpToSection?.(section.pointer)}>{section.title}</button>
-      <p><code>{section.pointer}</code></p>
+      <button type="button" disabled={!onJumpToSection} onClick={() => onJumpToSection?.(section.pointer)}>{reportLabel(section.title)}</button>
+      <details><summary>报告信息</summary><code>{section.pointer}</code></details>
       <ReportSourceChips report={report} sourceIds={section.sourceIds} />
       {subsectionList(section.subsections)}
     </li>)}</ul>;
@@ -297,8 +297,8 @@ export function WorkbenchReportOutline({
           const noteCount = noteCountBySection?.[entry.sectionId] ?? 0;
           const isActive = activeSectionPointer === entry.sectionId || (activeSectionPointer != null && report.blocksByPointer[activeSectionPointer]?.sectionPointer === entry.sectionId);
           return <li key={entry.sectionId} className="wb-outline-claim" aria-current={isActive ? "location" : undefined}>
-            <h4>{entry.title}</h4>
-            <p><code>{entry.sectionId}</code></p>
+            <h4>{reportLabel(entry.title)}</h4>
+            <details><summary>报告信息</summary><code>{entry.sectionId}</code></details>
             <div className="wb-outline-actions">
               <span className="wb-retention-badge">条目 {entry.itemCount}</span>
               <SourceCounts report={report} sourceIds={entry.sourceIds} materialUrls={materialUrlsBySection.get(entry.sectionId)} />

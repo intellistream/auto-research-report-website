@@ -391,7 +391,7 @@ describe("report overview", () => {
     expect(overview.getByRole("heading", { name: "待验证问题" })).toBeTruthy();
     expect(overview.getByText(sparse.gaps[0].question)).toBeTruthy();
     expect(overview.queryByRole("article")).toBeNull();
-    expect(screen.getByRole("region", { name: "目录（TOC）" }).textContent).toContain("PR Progress");
+    expect(screen.getByRole("region", { name: "目录（TOC）" }).textContent).toContain("PR 进展");
   });
 
   it("labels a body-only report's excerpts and missing source attribution", () => {
@@ -592,7 +592,7 @@ describe("P1 tab scrolling", () => {
     fireEvent.change(search(), { target: { value: "效果与边界" } });
     const entries = toc().getAllByRole("listitem");
     expect(entries).toHaveLength(1);
-    expect(entries[0].textContent).toContain("PR Progress");
+    expect(entries[0].textContent).toContain("PR 进展");
     fireEvent.click(within(entries[0]).getByRole("button", { name: "定位原文" }));
     expect(scrollIntoView.mock.instances.at(-1)).toBe(view.container.querySelector('[data-section-pointer="/prProgress"]'));
     tab();

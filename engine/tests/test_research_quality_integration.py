@@ -143,7 +143,7 @@ def assert_metered(env, report, fixture):
 
 
 def test_reviewed_wheel_verifies_and_covers_every_stage_a_module():
-    assert producer.verify_producer()["commit"] == "808f5a0f794a6f335a2f0ea76acf52fd297a034e"
+    assert producer.verify_producer()["commit"] == "70e0d5b2c5933fba2aa6726c7e99679f4bc426e5"
     lock = json.loads(Path(producer.__file__).with_name("producer-lock.json").read_text())
     assert {
         "topics/" + name + ".py"

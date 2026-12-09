@@ -933,7 +933,21 @@ def build_answer_generator(client, *, allow_fallback=True):
                 await context.checkpoint()
                 yield deterministic_answer(evidence, tool)
             else:
-                raise fail("provider_unavailable") from None
+                # Only closed, user-safe categories cross the runtime boundary.
+                code = {
+                    "timeout": "answer_timeout",
+                    "connection_error": "answer_stream_interrupted",
+                    "stream_error": "answer_stream_interrupted",
+                    "invalid_response": "answer_invalid_response",
+                    "response_too_large": "answer_invalid_response",
+                    "empty_answer": "answer_empty",
+                    "truncated_empty_answer": "answer_empty",
+                    "rate_limited": "rate_limited",
+                }.get(
+                    exc.error_kind,
+                    "rate_limited" if exc.code == "rate_limited" else "provider_unavailable",
+                )
+                raise fail(code) from None
         finally:
             try:
                 await stream.aclose()

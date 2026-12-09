@@ -13,13 +13,13 @@ export function ThinkingPhaseCard({ phase, status }: { phase: AgentThinkingPhase
   return <details className="wb-agent-thinking-card"><summary role="status">{THINKING_PHASE_LABELS[phase]}{status === "completed" ? " · 已完成" : "…"}</summary></details>;
 }
 export function RetrievalTraceCard({ hits, sourceArchived, summary, onOpenReport, onOpenLocalFile }: {
-  hits: RetrievalTraceHit[]; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; sourceArchived?: boolean; summary?: string; onOpenReport?: (id: string, sectionId?: string) => void;
+  hits?: RetrievalTraceHit[]; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; sourceArchived?: boolean; summary?: string; onOpenReport?: (id: string, sectionId?: string) => void;
 }) {
-  return <details className="wb-agent-retrieval-card" aria-label="检索来源"><summary>已检索 {hits.length} 条资料</summary>
+  return <details className="wb-agent-retrieval-card" aria-label="检索来源"><summary>{hits ? `已检索 ${hits.length} 条资料` : "检索结果待确认"}</summary>
     <p className="wb-agent-meta">检索相关性表示资料与查询的匹配程度，不代表事实准确性。</p>
     {summary && <p>{summary}</p>}
     {sourceArchived && <span className="wb-agent-archived-badge">原文已归档</span>}
-    <ul>{hits.map((hit, index) => <li key={`${hit.resourceId}:${index}`}>
+    <ul>{hits?.map((hit, index) => <li key={`${hit.resourceId}:${index}`}>
       <strong>{hit.title || "未命名来源"}</strong><p>{hit.sourcePath}</p>
       <p className="wb-agent-meta">模型 {hit.modelId || "未提供"} · 层级 {hit.level}</p>
       <span className="wb-agent-relevance-badge">检索相关性：{typeof hit.score === "number" && Number.isFinite(hit.score) ? hit.score.toFixed(3) : "未提供"}</span>
