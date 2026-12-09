@@ -69,9 +69,81 @@ describe("P2.5 retrieval result shapes", () => {
     state = emit(state, "tool.result", { callId: "c", status: "completed", result: { results: [] }, sourceArchived: false });
     render(conversation(state)); expect(screen.getByText("已检索 0 条资料")).toBeTruthy();
   });
+  it.each(["hits", "results", "sources"])("filters malformed %s entries instead of counting unnamed sources", shape => {
+    const rows = [null, false, 1, "invalid", [], [{ title: "nested array" }], {}, { text: "not a source" },
+      { title: {} }, { resourceId: "  ", title: "\n", url: null }, { url: 42 },
+      { title: "有效公开来源", url: "https://example.org/source", text: "有效摘录" }];
+    const result = shape === "sources" ? { sources: [{ data: { results: rows } }] } : { [shape]: rows };
+    let state = emit(start(), "tool.called", { callId: "c", tool: "auto_retrieval", status: "started" });
+    state = emit(state, "tool.result", { callId: "c", status: "completed", result, sourceArchived: false });
+    render(conversation(state)); const card = screen.getByLabelText("检索来源");
+    fireEvent.click(within(card).getByText("已检索 1 条资料"));
+    expect(within(card).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(card).getByText("有效摘录")).toBeTruthy(); expect(within(card).queryByText("未命名来源")).toBeNull();
+  });
+  it("deduplicates public sources without resourceId and keeps their identity stable across ordering", () => {
+    const publicHit = { title: "公共资料", url: "https://example.org/public", day: "2026-12-01", text: "原始摘录" };
+    const collect = (result: Record<string, unknown>) => {
+      let state = emit(start(), "tool.called", { callId: "c", tool: "auto_retrieval", status: "started" });
+      return emit(state, "tool.result", { callId: "c", status: "completed", result, sourceArchived: false });
+    };
+    const state = collect({ results: [publicHit, { ...publicHit, text: "同来源的另一段摘录" }],
+      sources: [{ data: { hits: [{ ...publicHit }] } }] });
+    const hits = state.activeTurn!.toolCalls[0].hits!; expect(hits).toHaveLength(1);
+    const reordered = collect({ results: [{ title: "其他来源" }, publicHit] });
+    expect(reordered.activeTurn!.toolCalls[0].hits!.find(hit => hit.title === publicHit.title)?.resourceId).toBe(hits[0].resourceId);
+    render(conversation(state)); const card = screen.getByLabelText("检索来源");
+    fireEvent.click(within(card).getByText("已检索 1 条资料")); expect(within(card).getAllByRole("listitem")).toHaveLength(1);
+  });
 });
 
 describe("P2.5 interrupted draft", () => {
+  const unavailableReceipts: { name: string; patch: Partial<AgentTurn> }[] = [
+    { name: "source revocation", patch: { referencesUnavailable: true } },
+    ...["unauthenticated", "authz_stale", "forbidden", "not_found", "stream_resume_unavailable"].map(errorCode => ({ name: errorCode, patch: { errorCode } })),
+    { name: "unavailable replay prefix", patch: { replayStartSeq: 4 } },
+  ];
+  function sourcedDraft() {
+    let state = emit(start(), "tool.called", { callId: "source", tool: "public_daily_search", status: "started" });
+    state = emit(state, "tool.result", { callId: "source", status: "completed", sourceArchived: false,
+      result: { results: [{ resourceId: "private-source", title: "旧来源工具内容", text: "旧检索摘录" }] } });
+    state = emit(state, "message.delta", { messageId: "a", text: draft });
+    return emit(state, "citation.attached", { citationId: "citation", title: "旧引用标题", url: "https://example.org/private" });
+  }
+  it.each(unavailableReceipts.flatMap(test => ["running", "failed", "completed"].map(state => ({ ...test, state: state as AgentTurn["state"] }))))(
+    "immediately scrubs $name on a $state TURN_STATUS while session detail is delayed or fails", ({ patch, state: turnState }) => {
+      const initial = sourcedDraft(), view = render(conversation(initial)); expect(screen.getByText(draft)).toBeTruthy();
+      let state = agentWorkspaceReducer(initial, { type: "TURN_STATUS", turn: { ...receipt, state: turnState, ...patch } });
+      expect(state.activeTurn).toMatchObject({ streamingBody: "", citations: [], toolCalls: [], replayIncomplete: true });
+      for (const followup of [{ sessionLoading: true }, { sessionLoading: false, sessionError: "会话详情加载失败" }]) {
+        state = agentWorkspaceReducer(state, { type: "PATCH", patch: followup }); view.rerender(conversation(state));
+        expect(screen.queryByText(draft)).toBeNull(); expect(screen.queryByText("旧引用标题")).toBeNull();
+        expect(screen.queryByLabelText("检索来源")).toBeNull();
+      }
+      state = emit(state, "message.delta", { messageId: "a", text: "迟到正文" });
+      state = emit(state, "citation.attached", { citationId: "late", title: "迟到引用" });
+      expect(state.activeTurn).toMatchObject({ streamingBody: "", citations: [], replayIncomplete: true });
+    },
+  );
+  it.each(unavailableReceipts)("blocks stale live and saved draft rendering from an authoritative $name receipt", ({ patch }) => {
+    const initial = sourcedDraft(), turn = { ...receipt, state: "failed" as const, ...patch };
+    // Deliberately retain stale local bytes to exercise the independent render guard.
+    const state = { ...initial, sessionDetail: { ...initial.sessionDetail!, turns: [turn] } };
+    const view = render(conversation(state)); expect(screen.queryByText(draft)).toBeNull();
+    expect(screen.queryByText("旧引用标题")).toBeNull(); expect(screen.queryByLabelText("检索来源")).toBeNull();
+    view.rerender(conversation({ ...state, sessionDetail: { ...state.sessionDetail, messages: [{ messageId: "a", turnId: "t", sessionId: "s",
+      role: "assistant", body: draft, sourceRefs: ["private-source"], createdAt: at, citations: initial.activeTurn!.citations }] } }));
+    expect(screen.queryByText(draft)).toBeNull(); expect(screen.queryByText("旧引用标题")).toBeNull();
+  });
+  it("scrubs an invalidated active turn even while the session detail is absent", () => {
+    const state = agentWorkspaceReducer({ ...sourcedDraft(), sessionDetail: null }, { type: "TURN_STATUS", turn: { ...receipt, referencesUnavailable: true } });
+    expect(state.activeTurn).toMatchObject({ streamingBody: "", citations: [], toolCalls: [], replayIncomplete: true });
+  });
+  it("keeps authorized completed history readable after its replay journal is shortened", () => {
+    const state = sync(start(), { state: "completed", replayStartSeq: 4, errorCode: null }, [{ messageId: "a", turnId: "t", sessionId: "s",
+      role: "assistant", body: "完整且仍有权限的回答", sourceRefs: [], createdAt: at }]);
+    render(conversation(state)); expect(screen.getByText("完整且仍有权限的回答")).toBeTruthy();
+  });
   it("retains and labels partial output after a failed terminal sync with no replacement", () => {
     const state = sync(failedDraft()); render(conversation(state));
     expect(state.activeTurn?.streamingBody).toBe(draft);

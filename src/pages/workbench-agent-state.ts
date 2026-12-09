@@ -74,14 +74,17 @@ function retrievalHits(result: Record<string, unknown>): RetrievalTraceHit[] | u
   const arrays = groups.flatMap(group => [group.hits, group.results].filter(Array.isArray));
   if (!arrays.length) return;
   const seen = new Set<string>();
-  return arrays.flat().filter(record).flatMap((hit, index) => {
+  return arrays.flat().filter(record).flatMap(hit => {
     const text = (key: string) => typeof hit[key] === "string" ? hit[key] as string : "";
-    const id = text("resourceId");
-    if (id && seen.has(id)) return [];
-    if (id) seen.add(id);
-    return [{ resourceId: id || `retrieval:${index}`, text: text("text"), sourceId: text("sourceId"),
+    const [id, sourceId, reportId, title, url, reportUrl] = ["resourceId", "sourceId", "reportId", "title", "url", "reportUrl"].map(key => text(key).trim());
+    // Text or a score alone does not identify a source. Empty objects are not hits.
+    if (![id, sourceId, reportId, title, url, reportUrl].some(Boolean)) return [];
+    const key = id ? JSON.stringify(["id", id]) : JSON.stringify(["source", sourceId, reportId, title, url, reportUrl, text("sourcePath").trim(), text("day").trim()]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ resourceId: id || `retrieval:${key}`, text: text("text"), sourceId,
       sourceArchived: hit.sourceArchived === true, score: typeof hit.score === "number" && Number.isFinite(hit.score) ? hit.score : null,
-      modelId: text("modelId") || null, sourcePath: text("sourcePath"), title: text("title"),
+      modelId: text("modelId") || null, sourcePath: text("sourcePath"), title,
       level: typeof hit.level === "number" ? hit.level : 0,
       ...(typeof hit.reportId === "string" ? { reportId: hit.reportId } : {}),
       ...(typeof hit.sectionId === "string" ? { sectionId: hit.sectionId } : {}),
@@ -205,8 +208,17 @@ function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: strin
     sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], citations: turn.citations, createdAt: at };
   return { ...state, activeTurn: turn, sessionDetail: { ...detail, messages: [...detail.messages, message] } };
 }
+export function turnContentUnavailable(receipt?: Partial<AgentTurn> | null, needsReplay = true): boolean {
+  return !!receipt && (!!receipt.referencesUnavailable
+    || ["unauthenticated", "authz_stale", "forbidden", "not_found", "stream_resume_unavailable"].includes(receipt.errorCode || "")
+    || (needsReplay && (receipt.replayStartSeq ?? 1) > 1));
+}
 function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorkspaceState {
-  if (receipt.sessionId !== state.activeSessionId || !state.sessionDetail) return state;
+  if (receipt.sessionId !== state.activeSessionId) return state;
+  if (state.activeTurn?.turnId === receipt.turnId && turnContentUnavailable(receipt)) state = { ...state, activeTurn: {
+    ...state.activeTurn, streamingBody: "", citations: [], toolCalls: [], replayIncomplete: true,
+  } };
+  if (!state.sessionDetail) return state;
   const detail = state.sessionDetail;
   const turns = [...(detail.turns || []).filter(item => item.turnId !== receipt.turnId), receipt];
   const active = state.activeTurn;
@@ -367,8 +379,8 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       let next = { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
       for (const receipt of action.detail.turns || []) next = turnStatus(next, receipt) as typeof next;
       const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
-      const keepDraft = next.activeTurn?.terminalStatus === "failed" && !next.activeTurn.replayIncomplete && !receipt?.referencesUnavailable
-        && !["unauthenticated", "authz_stale", "forbidden", "not_found"].includes(receipt?.errorCode || next.activeTurn.failure?.code || "")
+      const keepDraft = next.activeTurn?.terminalStatus === "failed" && !next.activeTurn.replayIncomplete
+        && !turnContentUnavailable(receipt || { errorCode: next.activeTurn.failure?.code })
         && !messages.some(message => message.turnId === next.activeTurn?.turnId && (message.role === "assistant" || message.sourceRedacted));
       if (next.activeTurn && (next.activeTurn.terminalStatus || receipt?.referencesUnavailable)) next = { ...next, activeTurn: {
         ...next.activeTurn, streamingBody: keepDraft ? next.activeTurn.streamingBody : "", citations: keepDraft ? next.activeTurn.citations : [],
