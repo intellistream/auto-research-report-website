@@ -279,6 +279,10 @@ function showResearch(path = "/research") { return render(<MemoryRouter initialE
 describe("issue 185 existing session project management", () => {
   it.each(["sources", "menu"])("moves the same standalone conversation via %s and preserves messages and draft", async entry => {
     details.solo.messages = [{ messageId: "keep-message", turnId: "t0", sessionId: "solo", role: "assistant", body: "保留已有消息与引用", sourceRefs: [], createdAt: stamp }];
+    const targetSettings = deferred<void>();
+    settings.p2 = { ...DEFAULT_PROJECT_SETTINGS, use_reports: false };
+    intercept = (path, init) => path === "/api/agent/projects/p2/settings" && (init.method || "GET") === "GET"
+      ? targetSettings.promise.then(() => json(settings.p2)) : undefined;
     show("/research?session=solo"); await ready();
     fireEvent.change(composer(), { target: { value: "移动前的未发送内容" } });
     if (entry === "sources") { openSources(); fireEvent.click(screen.getByRole("button", { name: "移入项目" })); }
@@ -290,8 +294,27 @@ describe("issue 185 existing session project management", () => {
     expect(screen.getByText(/已移入项目/)).toBeTruthy();
     expect(calls("/api/agent/sessions/solo/project", "PATCH")).toHaveLength(1);
     expect(JSON.parse(String(calls("/api/agent/sessions/solo/project", "PATCH")[0][1]?.body))).toEqual({ studyId: "p2", expectedStudyId: null });
+    await waitFor(() => expect(calls("/api/agent/projects/p2/settings", "GET").length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "确认移入" })).toBeNull());
     openSources();
-    await waitFor(() => expect(allSourceSwitches().every(control => !(control as HTMLInputElement).disabled)).toBe(true));
+    const dialog = await screen.findByRole("dialog", { name: "可用资料" });
+    expect(within(dialog).getByText("对 Project B 项目中的所有对话生效")).toBeTruthy();
+    const region = within(dialog).getByRole("region", { name: "可用资料" });
+    const controls = within(region).getAllByRole("switch") as HTMLButtonElement[];
+    expect(controls).toHaveLength(4);
+    expect(region.getAttribute("aria-busy")).toBe("true");
+    expect(controls.every(control => control.disabled)).toBe(true);
+    await act(async () => { targetSettings.resolve(); await targetSettings.promise; });
+    await waitFor(() => {
+      expect(region.getAttribute("aria-busy")).toBe("false");
+      expect(controls.every(control => !control.disabled)).toBe(true);
+      expect(within(region).getByRole("switch", { name: "项目报告" }).getAttribute("aria-checked")).toBe("false");
+    });
+    fireEvent.click(within(region).getByRole("switch", { name: "项目报告" }));
+    await waitFor(() => expect(within(region).getByRole("switch", { name: "项目报告" }).getAttribute("aria-checked")).toBe("true"));
+    expect(calls("/api/agent/projects/p2/settings", "PATCH")).toHaveLength(1);
+    expect(JSON.parse(String(calls("/api/agent/projects/p2/settings", "PATCH")[0][1]?.body))).toEqual({ use_reports: true });
+    expect(calls("/api/agent/projects/p1/settings", "PATCH")).toHaveLength(0);
   });
   it.each([true, false])("keeps the original draft and reference across move, retry and return (active=%s)", async active => {
     show("/research?project=p1&session=s1&job=j1"); await ready();

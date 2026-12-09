@@ -391,12 +391,20 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }, [params.legacyConversationId, props.available, api, request, dispatch, showReadError]);
   useEffect(() => {
     const id = state.activeProjectId;
-    if (!id || !props.available || cleared.current) return;
+    // A route effect earlier in this commit may already have changed the context.
+    if (!id || !props.available || cleared.current || renderedContext !== contextEpoch.current || current.current.activeProjectId !== id) return;
     const controller = new AbortController();
+    const scopeCurrent = () => !controller.signal.aborted && !cleared.current
+      && renderedContext === contextEpoch.current && current.current.activeProjectId === id;
     dispatch({ type: "PATCH", patch: { settingsLoading: true, settingsError: "" } });
-    void request(signal => agentApi.getProjectSettings(id, signal), controller.signal).then(settings => dispatch({ type: "PATCH", patch: {
-      projectSettingsById: { ...current.current.projectSettingsById, [id]: settings }, settingsLoading: false,
-    } })).catch(error => showReadError(error, message => ({ type: "PATCH", patch: { settingsLoading: false, settingsError: message } })));
+    void request(signal => agentApi.getProjectSettings(id, signal), controller.signal).then(settings => {
+      if (scopeCurrent()) dispatch({ type: "PATCH", patch: {
+        projectSettingsById: { ...current.current.projectSettingsById, [id]: settings }, settingsLoading: false,
+      } });
+    }).catch(error => {
+      if (scopeCurrent()) dispatch({ type: "PATCH", patch: { settingsLoading: false,
+        settingsError: localizedRequestMessage(error, "知识配置读取中断，请刷新后重试。") } });
+    });
     dispatch({ type: "READER", patch: { projectJobsStatus: "loading" } });
     void request(async signal => {
       const rows = new Map<string, Job>(); let offset = 0;
@@ -406,10 +414,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (rows.size >= page.total) return [...rows.values()];
         if (offset >= page.total || before === rows.size) throw new WorkbenchError("项目报告列表不完整，请重新加载。", "invalid_response");
       }
-    }, controller.signal).then(projectJobs => dispatch({ type: "READER", patch: { projectJobs, projectJobsStatus: "ready" } }))
-      .catch(error => showReadError(error, () => ({ type: "READER", patch: { projectJobs: [], projectJobsStatus: "error", error: contentFailure(error) } })));
+    }, controller.signal).then(projectJobs => {
+      if (scopeCurrent()) dispatch({ type: "READER", patch: { projectJobs, projectJobsStatus: "ready" } });
+    }).catch(error => {
+      if (scopeCurrent()) dispatch({ type: "READER", patch: { projectJobs: [], projectJobsStatus: "error", error: contentFailure(error) } });
+    });
     return () => controller.abort();
-  }, [state.activeProjectId, renderedContext, props.available, agentApi, api, request, dispatch, showReadError, revision]);
+  }, [state.activeProjectId, renderedContext, props.available, agentApi, api, request, dispatch, revision, sessionScopeRevision]);
   useEffect(() => {
     const id = state.reader.jobId;
     if (!id || !props.available || cleared.current || props.deletedReports.has(id)) return;
