@@ -16,12 +16,13 @@ export default function WorkbenchSessionProjectDialog({ title, projects, current
     <form className="wb-session-project-form" onSubmit={event => {
       event.preventDefault(); if (submitting.current || (target === "new" && !name.trim())) return;
       submitting.current = true; setBusy(true); setError("");
-      void onMove(target === "new" ? null : target, target === "new" ? name.trim() : undefined)
+      void onMove(target === "new" || target === "" ? null : target, target === "new" ? name.trim() : undefined)
         .then(onClose).catch(cause => setError(cause instanceof Error ? cause.message : "移动失败，请重试。"))
         .finally(() => { submitting.current = false; setBusy(false); });
     }}>
       <label>目标项目<select aria-label="目标项目" value={target} disabled={busy} onChange={event => setTarget(event.target.value)}>
         {projects.filter(project => project.id !== currentProjectId).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+        {currentProjectId !== null && <option value="">未归入项目</option>}
         <option value="new">创建新项目…</option>
       </select></label>
       {target === "new" && <label>新项目名称<input value={name} maxLength={120} disabled={busy} required onChange={event => setName(event.target.value)} /></label>}

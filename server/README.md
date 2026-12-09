@@ -172,3 +172,39 @@ written only to `.local-files-dev/admin-password.txt`. Configure the frontend pr
 `python server/scripts/local-files-samples.py`, then exercise actual TCP with
 `python server/scripts/verify-local-files-http.py`. These scripts never use production
 configuration, public data, live model credentials or a fake identity request header.
+
+### Member limits, retry and page-first readers
+
+`GET /api/admin/members` and the existing member PATCH return
+`local_file_bytes_limit` and `local_file_count_limit` as saved positive integers.
+Omitting a field preserves it; null is rejected atomically with 422. Site
+`accountBytes`/`accountFiles` are defaults for newly created members only, while
+`singleFileBytes` continues to govern new uploads for every member. The additive
+`@local-files:member-limits:v2` migration fills only missing components once and
+preserves existing explicit values, member identities and sessions. Lowering a
+member limit does not remove originals or their existing reading permissions.
+
+Explicit `retryMissing: true` records a base version and a bounded page/region
+plan on the existing parse job. Successful regions are reused; the new locations,
+coverage, FTS and current-version pointer publish atomically. Old versioned
+citations remain valid. When the recorded gaps cannot define a trustworthy
+partial plan, the job records its reason and falls back to full parsing. Worker
+slots refill independently without increasing the configured concurrency limit.
+
+`GET /api/agent/local-files/{fileId}/reader` returns only
+`{file:{fileId,filename,format,byteLength,parseVersion,totalPages}}`.
+It accepts `sessionId` or `studyId`; omitting both means owner management.
+The normal detail route retains complete processing diagnostics.
+
+`GET`/`HEAD /api/agent/local-files/{fileId}/pages/{page}` requires a published
+`parseVersion` and either the original `sessionId` or explicit `manage=true`.
+It rechecks authentication, current scope, deletion and version validity before
+returning a disposable single-page PDF. Page numbers remain physical pages of the
+original, with the same coordinates, fonts, crop box and rotation. Extraction
+runs in a bounded child with two non-queued slots, a 12-second timeout, 512 MiB
+address-space and 16 MiB output limit. It does not run OCR or create a parse
+version or persistent page cache. Unsupported structure or resource pressure
+returns 503 `page_unavailable` with a reason; the client may then use the existing
+controlled `/original` Range endpoint. Authorization, deletion and unavailable
+version errors must stop display rather than trigger an access bypass. Full text
+reading and versioned location/note routes remain available.

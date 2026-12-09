@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import PublicContentSelection from "./PublicContentSelection";
+import { WorkbenchSessionProvider, useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
+import WorkbenchSelectionAssistant from "../shell/WorkbenchSelectionAssistant";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import golden from "../../docs/contracts/public-content-selection/golden.json";
+import { FeedbackSubmission } from "./SelectionFeedback";
+import { encodePublicAnchor, sourceIdentity, type PublicSource, type PublicSelection } from "./public-content-source";
+import type { FeedbackPage } from "./content-feedback-types";
 import { WorkbenchApi } from "./workbench-api";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import { WorkbenchAgentStreamClient } from "./workbench-agent-stream";
@@ -90,6 +98,92 @@ afterEach(() => {
 });
 
 describe("Phase 2C live create_app HTTP/SSE full stack", () => {
+  it.each(["daily", "topic"] as const)("passes %s public selection through the floating assistant and real sealed publication search", async kind => {
+    const source: PublicSource = kind === "daily"
+      ? { kind, id: golden.daily.day, version: golden.daily.sha256 }
+      : { kind, id: "sample", version: golden.topic.version };
+    const pointer = kind === "daily" ? "/sections/0/blocks/0/parts" : "/sections/0/paragraphs/0";
+    const block = kind === "daily" ? "普通段落" : "重复 重复";
+    const anchor = encodePublicAnchor(pointer, 0, 2);
+    let sessionState: WorkbenchSessionState | null = null;
+    function ObserveSession() { sessionState = useWorkbenchSession(); return null; }
+    render(<MemoryRouter initialEntries={[`/reports?selection=${encodeURIComponent(anchor)}`]}><WorkbenchSessionProvider>
+      <ObserveSession />
+      <WorkbenchSelectionAssistant><PublicContentSelection source={source} blocks={new Map([[pointer, block]])}>
+        <p data-report-pointer={pointer}>{block}</p>
+      </PublicContentSelection></WorkbenchSelectionAssistant>
+    </WorkbenchSessionProvider></MemoryRouter>);
+    // Login above sets the cookie; the mounted provider must still confirm its own session.
+    // Opening under the anonymous scope is correctly cleared when that identity changes.
+    await waitFor(() => expect(sessionState).toMatchObject({
+      checking: false, validating: false, checkError: "", session: { authenticated: true },
+    }));
+    await screen.findByText("已定位到该版本的原文");
+    fireEvent.click(screen.getByRole("button", { name: "展开选文面板" }));
+    fireEvent.click(screen.getByRole("button", { name: "放入AI助手" }));
+    const dialog = await screen.findByRole("dialog", { name: "小马 AI 检索" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "查看选文原文" }));
+    await within(screen.getByRole("complementary", { name: "小马选文原文" })).findByText(block.slice(0, 2));
+    expect(within(dialog).queryByText(block.slice(0, 2))).toBeNull();
+    const input = within(dialog).getByRole("textbox", { name: "消息" });
+    await waitFor(() => expect((input as HTMLTextAreaElement).disabled).toBe(false));
+    const before = jar.requests(/\/turns$/, "POST").length;
+    fireEvent.change(input, { target: { value: "@检索公开资料 重复" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "发送" }));
+    await within(dialog).findByText(/公开资料的关键词检索结果（未调用回答模型）/, {}, { timeout: 15000 });
+    const answer = within(dialog).getByRole("article", { name: "助手消息" });
+    expect(answer.textContent).toContain("重复 重复");
+    await waitFor(() => expect(within(answer).getAllByRole("link").length).toBeGreaterThanOrEqual(2));
+    const sent = jar.requests(/\/turns$/, "POST").slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ status: 201, hasCookie: true, hasCsrf: true });
+    const reference = JSON.parse(sent[0].body!).references[0];
+    expect(reference).toMatchObject({ kind: "public_selection", anchor, dailyReportId: `${kind}:${source.id}@${source.version}` });
+    expect(reference).not.toHaveProperty("quote");
+    expect(within(dialog).getAllByRole("link").some(link => link.getAttribute("href")?.includes("selection="))).toBe(true);
+  });
+  it("hands a precise private selection to the floating workspace and completes authenticated HTTP/SSE without sending client quote text", async () => {
+    const mounted = mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`, true);
+    await readyAgent(); await screen.findByRole("article", { name: "结构化报告" });
+    const before = jar.requests(/\/turns$/, "POST").length;
+    expect(selectNestedText()).toBe("📝乙🚀𠀀");
+    // The reader loads notes independently; selection actions stay disabled until it settles.
+    await waitFor(() => expect((screen.getByRole("button", { name: "就这段提问" }) as HTMLButtonElement).disabled).toBe(false));
+    await click("就这段提问");
+    const dialog = await screen.findByRole("dialog", { name: "小马 AI 检索" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "查看选文原文" }));
+    await within(screen.getByRole("complementary", { name: "小马选文原文" })).findByText("📝乙🚀𠀀");
+    expect(within(dialog).queryByText("📝乙🚀𠀀")).toBeNull();
+    expect(jar.requests(/\/turns$/, "POST")).toHaveLength(before);
+    const input = within(dialog).getByRole("textbox", { name: "消息" });
+    await waitFor(() => expect((input as HTMLTextAreaElement).disabled).toBe(false));
+    fireEvent.change(input, { target: { value: "@" } });
+    expect(within(dialog).getByRole("listbox")).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "小马 AI 检索" })).toBe(dialog);
+    expect(within(dialog).queryByRole("listbox")).toBeNull();
+    expect((input as HTMLTextAreaElement).value).toBe("@");
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(screen.getByRole("dialog", { name: "小马 AI 检索" })).toBe(dialog);
+    fireEvent.change(input, { target: { value: "@检索笔记 中文研究" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "发送" }));
+    await within(dialog).findByText(/离线集成回答：嵌套证据已核对。/, {}, { timeout: 15000 });
+    const sent = jar.requests(/\/turns$/, "POST").slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ status: 201, hasCookie: true, hasCsrf: true });
+    const payload = JSON.parse(sent[0].body!);
+    expect(payload.references[0]).toMatchObject({ kind: "section", reportId: v4.reports[0], jsonPointer: NESTED_BLOCK });
+    expect(payload.references[0].anchor).toMatch(/^wb-sel:v1\?/);
+    expect(sent[0].body).not.toContain("📝乙🚀𠀀");
+    const cancelMain = vi.spyOn(mounted.state().api, "cancelPending");
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭 AI 检索" }));
+    expect(cancelMain).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "小马 AI 检索" })).toBeNull();
+    expect((await api.session()).member.user_id).toBe(v4.users["owner-a"]);
+  // This journey mounts the reader and floating workspace, reads authenticated
+  // sources, streams a real turn and rechecks the session. Match the existing
+  // 30-second budget for other multi-request HTTP/SSE journeys on shared CI.
+  }, 30000);
   it("restores a report-section draft when returning from a standalone conversation over real HTTP (#176)", async () => {
     const { agent } = clients();
     const other = await agent.createSession({ studyId: null, title: "Draft isolation #176" });
@@ -112,6 +206,29 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(jar.requests(/\/turns$/, "POST")).toHaveLength(0);
     await agent.deleteSession(other.sessionId);
   });
+  it("does not reuse an empty conversation that has its own unsent draft", async () => {
+    const { agent } = clients();
+    const parked = await agent.createSession({ studyId: v4.studyId, title: "新对话" });
+    mountWorkbench(`/research?project=${v4.studyId}&session=${parked.sessionId}`);
+    await readyAgent(LIVE_UI_TIMEOUT);
+    const parkedLink = await screen.findByRole("button", { name: "新对话", current: "page" });
+    fireEvent.change(composer(), { target: { value: "留在原对话的草稿" } });
+    await click("新建对话");
+    await readyAgent(LIVE_UI_TIMEOUT);
+    expect(composer().value).toBe("");
+    fireEvent.change(composer(), { target: { value: "@检索公开资料 重复" } });
+    await click("发送");
+    await waitFor(() => expect(jar.requests(/\/turns$/, "POST").at(-1)?.status).toBe(201), { timeout: LIVE_UI_TIMEOUT });
+    const sent = jar.requests(/\/turns$/, "POST").at(-1)!;
+    expect(sent.path).not.toContain(parked.sessionId);
+    await screen.findByText("回答完成", {}, { timeout: 15000 });
+    fireEvent.click(parkedLink);
+    await readyAgent(LIVE_UI_TIMEOUT);
+    expect(screen.getByTestId("phase2c-location").textContent).toContain(parked.sessionId);
+    expect(composer().value).toBe("留在原对话的草稿");
+    await agent.deleteSession(sent.path.split("/").at(-2)!);
+    await agent.deleteSession(parked.sessionId);
+  }, 30000);
   it("authenticates a real local v3 user and renders the untouched PR #111 workspace", async () => {
     const session = await login(v3); expect(session.member.authz_version).toBeUndefined();
     mountWorkbench("/research"); await screen.findByRole("form", { name: "报告请求" });
@@ -147,7 +264,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(jar.requests(/\/sessions\/[^/]+\/turns$/, "POST")).toHaveLength(0);
     expect(composer().value).toContain("嵌套证据"); await click("发送");
     await waitFor(() => expect(jar.requests(/\/sessions\/[^/]+\/turns$/, "POST")[0]?.status).toBe(201), { timeout: 5000 });
-    await screen.findByText("离线集成回答：嵌套证据已核对。", {}, { timeout: 5000 });
+    await screen.findByText("离线集成回答：嵌套证据已核对。", {}, { timeout: 15000 });
     expect(screen.queryByRole("article", { name: "长期记忆提议" })).toBeNull();
     const request = jar.requests(/\/sessions\/[^/]+\/turns$/, "POST")[0];
     expect(JSON.parse(request.body!).references).toEqual([expect.objectContaining({ reportId: v4.reports[0], reportVersion: v4.reportVersions[v4.reports[0]], jsonPointer: NESTED_SECTION })]);
@@ -155,6 +272,83 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(jar.requests(/^\/api\/agent\/memories\?/)[0]).toMatchObject({ status: 200, hasCookie: true });
   // This journey performs report reads, a note write, an SSE turn and a memory
   // read over real HTTP; allow resource-limited runners time for all assertions.
+  }, 30000);
+  it("recovers a committed feedback response after refresh without posting again", async () => {
+    const source: PublicSource = { kind: "daily", id: golden.daily.day, version: golden.daily.sha256 };
+    const blockPointer = "/sections/0/blocks/1/paragraphs/0";
+    const selection: PublicSelection = { source, blockPointer, start: 1, end: 2, highlightText: "😀",
+      target: { dailyReportId: sourceIdentity(source), anchor: encodePublicAnchor(blockPointer, 1, 2) } };
+    const mount = () => render(<MemoryRouter><FeedbackSubmission api={api} owner={api.getSessionOwner()} selection={selection} /></MemoryRouter>);
+    const ownItems = () => api.feedback<FeedbackPage>("items");
+    const before = await ownItems();
+    let loseResponse = true;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await jar.fetch(input, init);
+      if (loseResponse && init?.method === "POST" && String(input).endsWith("/feedback/v1/items")) {
+        expect(response.status).toBe(201);
+        await response.arrayBuffer();
+        loseResponse = false;
+        throw new TypeError("test transport dropped the committed response");
+      }
+      return response;
+    });
+    const first = mount();
+    fireEvent.change(await screen.findByLabelText("补充说明"), {target: {value: "private feedback text"}});
+    fireEvent.click(screen.getByRole("button", {name: "提交反馈"}));
+    await screen.findByRole("button", {name: "核对回执"});
+    first.unmount();
+    const keys = Object.keys(sessionStorage);
+    expect(keys).toHaveLength(1);
+    try {
+      expect(JSON.stringify(sessionStorage)).not.toMatch(/private feedback text|😀/);
+      const second = mount();
+      const link = await screen.findByRole("link", {name: "查看我的反馈"});
+      const page = await ownItems();
+      expect(page.total).toBe(before.total + 1);
+      expect(link.getAttribute("href")).toBe("/feedback?id=" + page.items[0].id);
+      expect(jar.requests(/^\/api\/feedback\/v1\/items$/, "POST")).toHaveLength(1);
+      expect(jar.requests(/^\/api\/feedback\/v1\/receipt$/, "GET")).toHaveLength(1);
+      second.unmount();
+      await login(v4, "owner-b");
+      const other = mount();
+      expect(await screen.findByRole("button", {name: "提交反馈"})).toBeTruthy();
+      expect(screen.queryByRole("link", {name: "查看我的反馈"})).toBeNull();
+      expect((await ownItems()).items.some(item => item.id === page.items[0].id)).toBe(false);
+      other.unmount();
+      await login();
+      mount();
+      fireEvent.click(await screen.findByRole("button", {name: "再次评价这段内容"}));
+      fireEvent.click(screen.getByRole("button", {name: "提交反馈"}));
+      await screen.findByRole("link", {name: "查看我的反馈"});
+      expect((await ownItems()).total).toBe(before.total + 2);
+    } finally {
+      sessionStorage.removeItem(keys[0]);
+    }
+  });
+  it("queries real owner feedback through the assistant with filters and truthful result links", async () => {
+    const source: PublicSource = { kind: "daily", id: golden.daily.day, version: golden.daily.sha256 };
+    const target = { dailyReportId: sourceIdentity(source), anchor: encodePublicAnchor("/sections/0/blocks/1/paragraphs/0", 1, 2) };
+    const own = await api.feedback<{id: string}>("items", "POST", { target, highlightText: "😀", rating: "problem", reason: "other", note: "反馈联调唯一词" }, crypto.randomUUID());
+    const { agent } = clients();
+    const session = await agent.createSession({ studyId: v4.studyId, title: "Feedback query session" });
+    mountWorkbench(`/research?project=${v4.studyId}&session=${session.sessionId}`);
+    await readyAgent(LIVE_UI_TIMEOUT);
+    await click("选择技能与引用");
+    fireEvent.click(await screen.findByRole("option", { name: "@查询我的反馈" }));
+    fireEvent.change(screen.getByLabelText("原文或说明关键词"), { target: { value: "反馈联调唯一词" } });
+    fireEvent.change(screen.getByLabelText("评价", { selector: "select" }), { target: { value: "problem" } });
+    fireEvent.change(composer(), { target: { value: "这条反馈目前处理到哪里了？" } });
+    expect((screen.getByLabelText("原文或说明关键词") as HTMLInputElement).value).toBe("反馈联调唯一词");
+    await click("发送");
+    const panel = await screen.findByRole("region", { name: "本人反馈查询结果" }, { timeout: 15000 });
+    expect(within(panel).getByText("反馈联调唯一词")).toBeTruthy();
+    expect(within(panel).getByRole("link", { name: "查看反馈详情" }).getAttribute("href")).toContain(own.id);
+    expect(within(panel).getByRole("link", { name: "查看原文" }).getAttribute("href")).toContain("selection=");
+    const request = jar.requests(/\/turns$/, "POST").at(-1)!;
+    expect(JSON.parse(request.body!)).toMatchObject({ tool: "feedback_lookup", arguments: { query: "反馈联调唯一词", rating: "problem", offset: 0 } });
+    expect(request).toMatchObject({ hasCookie: true, hasCsrf: true });
+    await screen.findByText("回答完成", {}, { timeout: LIVE_UI_TIMEOUT });
+    await agent.deleteSession(session.sessionId);
   }, 30000);
   it("performs real Notes CRUD, code-point selectors, optimistic versions and 409 conflicts", async () => {
     const { notes } = clients(); const event = noteEvent();
@@ -189,8 +383,11 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(JSON.stringify(result.payload)).toContain('"scoreKind":"retrieval_relevance"'); expect(JSON.stringify(result.payload)).toContain(NESTED_TEXT);
     const request = jar.requests(new RegExp(`/turns/${created.turnId}/events$`))[0]; expect(request).toMatchObject({ status: 200, hasCookie: true, hasCsrf: true, accept: "text/event-stream", contentType: "text/event-stream; charset=utf-8" });
     const replay: AgentSSEEvent[] = []; const first = events[0].id;
+    const eventPath = new RegExp(`/turns/${created.turnId}/events$`);
+    // Automatic reconnects advance Last-Event-ID; assert the first explicit replay request.
+    const beforeReplay = jar.requests(eventPath).length;
     await stream.streamTurn(created.turnId, { lastEventId: first, onEvent: event => replay.push(event) }).done;
-    expect(replay[0].seq).toBeGreaterThan(events[0].seq); expect(jar.requests(/\/events$/).at(-1)?.lastEventId).toBe(first); expect(globalThis.EventSource).not.toHaveBeenCalled();
+    expect(replay[0].seq).toBeGreaterThan(events[0].seq); expect(jar.requests(eventPath)[beforeReplay]?.lastEventId).toBe(first); expect(globalThis.EventSource).not.toHaveBeenCalled();
   }, 15000);
   it.each(["summary", "compare"] as const)("sends the %s welcome example with the chosen live report versions", async example => {
     const { agent } = clients();

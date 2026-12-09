@@ -154,6 +154,15 @@ beforeEach(async () => {
   fetcher = vi.fn(async (input, init = {}) => {
     const url = new URL(String(input), "http://fixture.test"), path = url.pathname, method = init.method ?? "GET";
     const body = init.body ? JSON.parse(String(init.body)) : {};
+    // Serve only the actual published index and content-addressed documents.
+    // Other feedback endpoints still reach the unexpected-request assertion.
+    if (method === "GET" && /^\/feedback-pages\/(?:index\.json|documents\/[a-f0-9]{64}\.json)$/.test(path)) {
+      const bytes = publicText(path.slice(1));
+      const response = new Response(bytes, { headers: { "Content-Type": "application/json" } });
+      // Native Blob buffers share Node WebCrypto's realm; keep real SHA-256 verification.
+      response.arrayBuffer = () => new FetchBlob([bytes]).arrayBuffer();
+      return response;
+    }
     if (/^\/(word-reports|group-research|topic-assets|data|evidence)\//.test(path)) {
       return new Response(publicText(path.slice(1)), { headers: { "Content-Type": path.endsWith(".json") ? "application/json" : "text/plain" } });
     }
@@ -249,9 +258,9 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
     expect(bundle.payload.mods.find(item => item.id === "mod:vllm-hust:traceloom"))
       .toMatchObject({ displayName: "TraceLoom 推理时间线分析", componentId: "traceloom" });
   });
-  it("shares all five private API proxies between dev and preview", () => {
+  it("shares all private API proxies between dev and preview", () => {
     const prefixes = JSON.parse(viteConfig.match(/Object\.fromEntries\((\[[^\]]+\])/s)![1]);
-    expect(prefixes).toEqual(["/api/research", "/api/agent", "/api/notes", "/auth", "/api/session"]);
+    expect(prefixes).toEqual(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/auth", "/api/session"]);
     expect(viteConfig).toMatch(/\.map\(prefix => \[prefix, \{ target: env\.RESEARCH_API_PROXY, changeOrigin: true \}\]\)/);
     for (const server of ["server", "preview"]) expect(viteConfig).toMatch(new RegExp(`${server}: \\{[^}]*proxy: researchProxy`));
   });

@@ -327,9 +327,11 @@ def pdf_document(path, options):
         raise ParseError("invalid_content") from None
     plan = options.get("retryPlan", {})
     partial = plan.get("mode") == "partial"
-    targets = {t["page"]: t["regions"] for t in plan["targets"]} if partial else {
-        page: None for page in range(1, len(doc) + 1)
-    }
+    targets = (
+        {t["page"]: t["regions"] for t in plan["targets"]}
+        if partial
+        else {page: None for page in range(1, len(doc) + 1)}
+    )
     if partial and (plan.get("totalPages") != len(doc) or not targets):
         raise ParseError("parser_failed", "service", retryable=True)
     native = {page: doc[page - 1].get_text("blocks", sort=True) for page in targets}
@@ -498,7 +500,13 @@ def pdf_document(path, options):
                             or not 0 <= box[1] < box[3] <= image.height
                         ):
                             # An invalid model location cannot assert full coverage.
-                            missing.append({**issue("unrecognized_region", "unrecognized"), **loc, **diagnostic})
+                            missing.append(
+                                {
+                                    **issue("unrecognized_region", "unrecognized"),
+                                    **loc,
+                                    **diagnostic,
+                                }
+                            )
                             continue
                         mapped = [
                             rect.x0 + box[0] / scale,
@@ -507,7 +515,11 @@ def pdf_document(path, options):
                             rect.y0 + box[3] / scale,
                         ]
                         missing.append(
-                            {**issue("unrecognized_region", "unrecognized"), **location(mapped), **diagnostic}
+                            {
+                                **issue("unrecognized_region", "unrecognized"),
+                                **location(mapped),
+                                **diagnostic,
+                            }
                         )
                 elif text and (vproblem is not None):
                     # Retain verified OCR tokens on the same page, with every suspect
@@ -544,7 +556,9 @@ def pdf_document(path, options):
                         }
                     )
             except Exception:
-                missing.append({**issue("parser_failed", "service", retryable=True), **loc, **diagnostic})
+                missing.append(
+                    {**issue("parser_failed", "service", retryable=True), **loc, **diagnostic}
+                )
         if len(segments) > before:
             usable.append(page_no)
         elif not region_only and not any(m.get("page") == page_no for m in missing):
@@ -560,7 +574,13 @@ def pdf_document(path, options):
         raise ParseError("invalid_content")
     return dict(
         segments=segments,
-        coverage=dict(totalPages=total_pages, usablePages=usable, missing=missing, issues=issues, regions=region_frames),
+        coverage=dict(
+            totalPages=total_pages,
+            usablePages=usable,
+            missing=missing,
+            issues=issues,
+            regions=region_frames,
+        ),
         parserVersion=PARSER_VERSION,
         metrics=metrics,
     )

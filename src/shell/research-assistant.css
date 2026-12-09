@@ -13,6 +13,8 @@
   font: 0.9rem/1.5 var(--font-sans);
 }
 
+.research-assistant[data-raised="true"] { bottom: calc(max(20px, env(safe-area-inset-bottom)) + 54px); }
+
 .research-assistant[hidden] {
   display: none;
 }
