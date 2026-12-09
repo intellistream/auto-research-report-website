@@ -678,6 +678,32 @@ describe("workbench layout and navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "收起报告栏" }));
     expect(currentWorkspace().getAttribute("data-reader-open")).toBe("false");
   });
+  it.each([
+    ["active_execution_limit", "已有问答正在执行或收尾，请等它结束后再发送。"],
+    ["daily_quota_limit", "今日剩余问答额度不足，请在每日额度重置后再发送。"],
+    ["future_reason", "当前可用额度不足，请查看用量或联系管理员。"],
+  ])("shows the admission reason %s returned by the create endpoint", async (reason, message) => {
+    intercept = (path, init) => path.endsWith("/turns") && init.method === "POST"
+      ? json({ detail: { code: "quota_exceeded", message: "The configured quota has been reached.", reason } }, 429) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "测试问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(1);
+    expect(calls(/\/events$/)).toHaveLength(0);
+    expect(composer().value).toBe("测试问题");
+  });
+  it("shows a stream rate limit on the accepted turn without resending", async () => {
+    intercept = path => path.endsWith("/events")
+      ? json({ detail: { code: "rate_limited", message: "Please wait before trying again." } }, 429) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "测试问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("原请求已提交，回答流连接过于频繁。请稍后恢复这个请求。")).toBeTruthy();
+    expect(calls(/\/events$/)).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull();
+  });
   it("keeps a friendly backend quota failure after quota cards are removed", async () => {
     intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? json({ detail: { code: "quota_exceeded", message: "当前请求次数较多，请稍后再试。" } }, 429) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "测试问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));

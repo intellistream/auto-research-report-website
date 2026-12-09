@@ -43,7 +43,19 @@ export function agentFailure(error: unknown, options: { dispatched?: boolean; wr
   const explicit = failure.code.startsWith("daily_limit") || ["quota_exceeded", "active_job_limit", "internal_error", "tool_failed", "provider_unavailable", "execution_failed", "stream_resume_unavailable"].includes(failure.code);
   const category = failure.failureCategory === "status_unknown" ? "status_unknown" : explicit || (options.write && failure.status === 408)
     ? classifyAgentFailure(failure.status, failure.code, options) : failure.failureCategory;
-  return { key: "general", category, code: failure.code, message: failure.message, retryable: category !== "status_unknown" && failure.retryable,
+  let message = failure.message;
+  if (failure.code === "quota_exceeded") {
+    switch (failure.details?.reason) {
+      case "active_execution_limit": message = "已有问答正在执行或收尾，请等它结束后再发送。"; break;
+      case "daily_quota_limit": message = "今日剩余问答额度不足，请在每日额度重置后再发送。"; break;
+      default: message = agentTurnErrorMessage(failure.code);
+    }
+  } else if (failure.code === "rate_limited" || failure.code === "site_budget_exhausted") {
+    message = agentTurnErrorMessage(failure.code);
+  } else if (category === "quota_exceeded") {
+    message = agentTurnErrorMessage("quota_exceeded");
+  }
+  return { key: "general", category, code: failure.code, message, retryable: category !== "status_unknown" && failure.retryable,
     traceId: failure.traceId, retryAfterSeconds: failure.retryAfterSeconds,
     canResendDraft: category === "not_sent" };
 }
