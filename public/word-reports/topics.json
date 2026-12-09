@@ -6053,11 +6053,11 @@
     {
       "id": "pd-disaggregation",
       "title": "PD 分离",
-      "description": "从一次在线请求理解 Prefill–Decode 分离，按问题追踪两端配置、路由、KV 交接与复用、灵活执行和故障回收。",
+      "description": "从在线请求理解 Prefill–Decode 分离，按问题追踪两端配置、路由、KV 交接与复用、灵活执行、故障回收，以及多轮增量 Prefill 的跨实例接力。",
       "labels": {},
       "coverage": {
         "firstDay": "2026-12-03",
-        "lastDay": "2026-12-03",
+        "lastDay": "2026-12-07",
         "days": 0,
         "prs": 0
       },
