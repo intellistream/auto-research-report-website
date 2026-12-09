@@ -6066,6 +6066,45 @@
         "byRepository": {}
       },
       "entries": []
+    },
+    {
+      "id": "rsi",
+      "title": "推理引擎自进化（RSI）",
+      "description": "算子部分覆盖搜索、集成与异构迁移，框架部分覆盖瓶颈诊断、在线更新与服务验收。",
+      "entries": [],
+      "labels": {},
+      "counts": {
+        "total": 8,
+        "byRepository": {
+          "open-agent-infra/RSInfer": 3,
+          "sgl-project/sglang": 3,
+          "InternLM/lmdeploy": 1,
+          "flashinfer-ai/flashinfer": 1
+        }
+      },
+      "coverage": {
+        "firstDay": "2026-02-11",
+        "lastDay": "2026-11-30",
+        "days": 7,
+        "prs": 8
+      }
+    },
+    {
+      "id": "sparse-kv",
+      "title": "稀疏 KV",
+      "description": "原生稀疏注意力模型怎样选择、存放和回载历史 KV。以 DeepSeek-V4-Flash 为例，解读精确选集、分层缓存、无损预取与 Agent 工具窗口。",
+      "labels": {},
+      "coverage": {
+        "firstDay": "2026-12-08",
+        "lastDay": "2026-12-08",
+        "days": 0,
+        "prs": 0
+      },
+      "counts": {
+        "total": 0,
+        "byRepository": {}
+      },
+      "entries": []
     }
   ]
 }
