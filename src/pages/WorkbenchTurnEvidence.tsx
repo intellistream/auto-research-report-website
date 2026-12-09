@@ -1,13 +1,12 @@
-import type { LocalFileAnchor } from "./workbench-local-files-types";
 import { useEffect, useState } from "react";
 import { AgentApiError, type TurnEvidence } from "./workbench-agent-contracts";
 import { isSafeHttpUrl } from "./WorkbenchAgentMessage";
 
-const SOURCE_TYPES: Record<string, string> = { public_daily: "公开日报", report: "项目报告", session: "历史对话", history: "历史对话", note: "笔记", notes: "笔记", local_file: "本地文献", memory: "记忆" };
+const SOURCE_TYPES: Record<string, string> = { public_daily: "公开日报", report: "项目报告", session: "历史对话", history: "历史对话", note: "笔记", notes: "笔记", memory: "记忆" };
 
-export default function WorkbenchTurnEvidence({ turnId, load, onOpenReport, onOpenLocalFile }: {
+export default function WorkbenchTurnEvidence({ turnId, load, onOpenReport }: {
   turnId: string; load: (turnId: string, signal: AbortSignal) => Promise<TurnEvidence>;
-  onOpenReport?: (id: string, sectionId?: string) => void; onOpenLocalFile?: (anchor: LocalFileAnchor) => void;
+  onOpenReport?: (id: string, sectionId?: string) => void;
 }) {
   const [open, setOpen] = useState(false), [revision, setRevision] = useState(0);
   const [result, setResult] = useState<TurnEvidence | null>(null), [error, setError] = useState("");
@@ -39,7 +38,7 @@ export default function WorkbenchTurnEvidence({ turnId, load, onOpenReport, onOp
             <p>{hit.sourcePath}</p>{hit.day && <p>{hit.day}</p>}
             <p className="wb-agent-meta">检索相关性：{typeof hit.score === "number" && Number.isFinite(hit.score) ? hit.score.toFixed(3) : "未提供"}</p>
             <p>{hit.text}</p>
-            <div className="wb-agent-actions">{hit.fileId && hit.parseVersion && hit.locationId && onOpenLocalFile && <button type="button" onClick={() => onOpenLocalFile(hit as LocalFileAnchor)}>查看文件原文</button>}{hit.reportId && onOpenReport && <button type="button" onClick={() => onOpenReport(hit.reportId!, hit.sectionId)}>查看来源章节</button>}
+            <div className="wb-agent-actions">{hit.reportId && onOpenReport && <button type="button" onClick={() => onOpenReport(hit.reportId!, hit.sectionId)}>查看来源章节</button>}
             {hit.url && isSafeHttpUrl(hit.url) && <a href={hit.url} target="_blank" rel="noopener noreferrer">打开原始来源</a>}
             {hit.reportUrl && /^\/#\/reports\/\d{4}-\d{2}-\d{2}\?section=[A-Za-z0-9_-]+$/.test(hit.reportUrl) && <a href={hit.reportUrl}>打开公开日报</a>}</div>
           </li>)}</ul>

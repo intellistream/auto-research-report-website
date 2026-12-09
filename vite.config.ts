@@ -1,6 +1,5 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
-import { localFileUploadProxy } from "./scripts/local-file-upload-proxy";
 import Ajv from "ajv";
 import standaloneCode from "ajv/dist/standalone/index.js";
 import groupSchema from "./schemas/GroupResearch.schema.json";
@@ -37,8 +36,8 @@ export default defineConfig(({ mode, command, isPreview }) => {
   const pipelinePreview = mode === "pipeline" && command === "serve" && !isPreview;
   const env = loadEnv(mode, ".", "");
   const researchProxy = env.RESEARCH_API_PROXY
-    ? Object.fromEntries(["/api/research", "/api/agent", "/api/notes", "/api/admin/local-files", "/auth", "/api/session"]
-      .map(prefix => [prefix, { target: env.RESEARCH_API_PROXY, changeOrigin: false }]))
+    ? Object.fromEntries(["/api/research", "/api/agent", "/api/notes", "/auth", "/api/session"]
+      .map(prefix => [prefix, { target: env.RESEARCH_API_PROXY, changeOrigin: true }]))
     : undefined;
   if (pipelinePreview && !env.VITE_DAILY_REPORTS_DIR) {
     throw new Error("Set VITE_DAILY_REPORTS_DIR to the pipeline import --output directory.");
@@ -47,7 +46,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), groupValidator, aclGraphSummary, localFileUploadProxy(env.RESEARCH_API_PROXY)],
+    plugins: [react(), groupValidator, aclGraphSummary],
     build: { rollupOptions: { input: { workbench: "index.html", workloads: "workloads/index.html" } } },
     server: { port: 5173, strictPort: true, proxy: researchProxy },
     preview: { port: 5173, strictPort: true, proxy: researchProxy },

@@ -81,7 +81,7 @@ export interface AgentWorkspaceState {
   usage: AgentUsageSummary | null; usageError: string;
   researchCards: ResearchCard[]; researchCardsLoading: boolean; researchCardsError: string;
   activeTurn: AgentLiveTurn | null; pendingFailures: Record<string, AgentFailureRecord>; localDraftResearchCard?: LocalResearchDraft | null;
-  composer: { excludedFileIds?: string[]; text: string; selectedSkill: AgentSkillName | null; references: StructuredReferenceChip[] };
+  composer: { text: string; selectedSkill: AgentSkillName | null; references: StructuredReferenceChip[] };
   composerPage: string;
   parkedDrafts: { projectId: string | null; page: string; composer: AgentWorkspaceState["composer"] }[];
   localDraftComposer?: AgentWorkspaceState["composer"];
@@ -141,7 +141,7 @@ function selectContext(state: AgentWorkspaceState, projectId: string | null, ses
   const departing = state.activeSessionId ? `session:${state.activeSessionId}` : state.composerPage;
   const arriving = sessionId ? `session:${sessionId}` : composerPage;
   const parkedDrafts = [...state.parkedDrafts];
-  if (state.composer.text || state.composer.selectedSkill || (state.composer.references.length || state.composer.excludedFileIds?.length)) {
+  if (state.composer.text || state.composer.selectedSkill || state.composer.references.length) {
     parkedDrafts.push({ projectId: state.activeProjectId, page: departing, composer: state.composer });
   }
   const index = parkedDrafts.findIndex(draft => draft.projectId === projectId && draft.page === arriving);

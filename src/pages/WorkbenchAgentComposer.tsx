@@ -6,8 +6,7 @@ import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
 
 export interface WorkbenchAgentComposerProps {
   composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; streaming: boolean;
-  textareaRef: RefObject<HTMLTextAreaElement | null>; localReferences?: StructuredReferenceChip[]; onUpload?: () => void;
-  reports: StructuredReferenceChip[]; sections: StructuredReferenceChip[];
+  textareaRef: RefObject<HTMLTextAreaElement | null>; reports: StructuredReferenceChip[]; sections: StructuredReferenceChip[];
   onChange: (patch: Partial<AgentWorkspaceState["composer"]>) => void;
   onSelectSkill: (skill: AgentSkillName) => void; onAddReference: (reference: StructuredReferenceChip) => void;
   onSend: (text?: string) => void; onCancelTurn: () => void;
@@ -47,7 +46,6 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
     ...Object.entries(SKILL_LABELS).map(([skill, label]) => ({ id: skill, label: `@${label}`, description: skillDescriptions[skill], group: "操作" as const, skill: skill as AgentSkillName,
       reason: ["decompose_report", "compare_reports"].includes(skill) && !props.settings.use_reports ? "请先在可用资料中开启项目报告" : skill === "note_lookup" && !props.settings.use_notes ? "请先在可用资料中开启笔记" : undefined })),
     ...props.reports.map(reference => ({ id: reference.id, label: `@报告：${reference.label}`, group: "引用" as const, reference, reason: !props.settings.use_reports ? "请先在可用资料中开启项目报告" : undefined })),
-    ...(props.localReferences || []).map(reference => ({ id: reference.id, label: `@${reference.kind === "note" ? "笔记" : "文件"}：${reference.label}`, group: "引用" as const, reference, reason: reference.kind === "note" && !props.settings.use_notes ? "请先在可用资料中开启笔记" : undefined })),
     ...props.sections.map(reference => ({ id: reference.id, label: `@章节：${reference.sectionTitle || reference.label}`, group: "引用" as const, reference, reason: !props.settings.use_reports ? "请先在可用资料中开启项目报告" : undefined })),
   ].filter(option => !mention?.filter || option.label.toLocaleLowerCase().includes(mention.filter.toLocaleLowerCase()));
   const active = Math.min(selected, Math.max(0, options.length - 1));
@@ -77,7 +75,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
           <button className="wb-agent-reference-remove" type="button" aria-label={`移除引用：${reference.label}`} onClick={() => props.onChange({ references: composer.references.filter(item => item.id !== reference.id) })}>×</button></span>)}
       </div>
       <label className="wb-sr-only" htmlFor={`${listId}-text`}>消息</label>
-      <textarea id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder="提出问题，或输入 @ 选择技能与资料引用" disabled={disabled}
+      <textarea id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder="提出问题，或输入 @ 选择技能与报告引用" disabled={disabled}
         aria-autocomplete="list" aria-expanded={!!mention} aria-controls={mention ? listId : undefined}
         aria-activedescendant={mention && browsing && options.length ? `${listId}-${active}` : undefined}
         onChange={event => { props.onChange({ text: event.target.value }); detect(event.target.value, event.target.selectionStart); }}
@@ -98,7 +96,6 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
       <div className="wb-agent-composer-controls"><div className="wb-agent-composer-tools">
         <button type="button" className="wb-agent-composer-at" title="选择技能与引用" aria-label="选择技能与引用" aria-haspopup="listbox" aria-expanded={!!mention} aria-controls={mention ? listId : undefined} disabled={disabled}
           onClick={() => { if (mention) { dismissMention(true); return; } const caret = textareaRef.current?.selectionStart ?? composer.text.length; setMention({ start: caret, end: caret, filter: "" }); setSelected(0); setBrowsing(false); textareaRef.current?.focus(); }}>@</button>
-        {props.onUpload && <button type="button" disabled={disabled} onClick={props.onUpload}>上传文献</button>}
         {composer.selectedSkill && <span className="wb-agent-skill-pill" data-kind="skill">
           <span className="wb-agent-skill-pill-label">{skillLabel}</span><span className="wb-agent-skill-pill-divider" aria-hidden="true" />
           <button type="button" className="wb-agent-skill-pill-remove" aria-label={`移除技能：${skillLabel}`} onClick={() => props.onChange({ selectedSkill: null })}>×</button>

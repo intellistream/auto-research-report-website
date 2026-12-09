@@ -1,4 +1,3 @@
-import type { LocalFileRecord } from "./workbench-local-files-types";
 // @vitest-environment jsdom
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -111,7 +110,6 @@ let api: WorkbenchApi, serverSession: Session | undefined, sessions: AgentSessio
 let projects: Study[], jobs: Job[], cards: ResearchCard[], memories: AgentMemoryItem[], settings: Record<string, ProjectKnowledgeSettings>;
 let channels: SSEChannel[], turns: Record<string, AgentTurn>, nextTurn: number, nextSession: number;
 let serverBuffers: Record<string, { seq: number; body: string; messageId: string; citations: Record<string, unknown>[] }>;
-let localFileFixtures: LocalFileRecord[] = [];
 let retrievalRecords: Record<string, Record<string, unknown>>;
 let fetcher: ReturnType<typeof vi.fn<typeof fetch>>;
 let intercept: ((path: string, init: RequestInit) => Response | Promise<Response> | undefined) | undefined;
@@ -137,7 +135,7 @@ beforeEach(async () => {
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:agent-fixture") });
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
   vi.stubGlobal("EventSource", vi.fn(() => { throw new Error("EventSource is forbidden"); }));
-  retrievalRecords = {}; localFileFixtures = [];
+  retrievalRecords = {};
   serverSession = login(); sessions = [thread("s1", "p1", "A 第一对话"), thread("s2", "p1", "A 第二对话"), thread("s3", "p2", "B 对话"), thread("solo", null, "独立对话")];
   details = Object.fromEntries(sessions.map(item => [item.sessionId, { ...item, messages: [] }]));
   projects = [project("p1"), project("p2")]; jobs = [report(), report("j2", "p1", 2)]; cards = []; memories = [];
@@ -150,8 +148,6 @@ beforeEach(async () => {
     if (url.pathname === "/api/session") return serverSession ? json(serverSession) : json({ detail: { code: "authentication_required" } }, 401);
     if (/^\/api\/session\/logout/.test(path)) { serverSession = undefined; return json({ ok: true }); }
     if (url.pathname === "/api/agent/usage") return json(usage);
-    if (url.pathname === "/api/agent/local-files") return json({ files: localFileFixtures, total: localFileFixtures.length, limit: 100, offset: 0 });
-    if (url.pathname === "/api/agent/local-files/limits") return json({ limits: { singleFileBytes: { pdf: 20971520, txt: 2097152, md: 2097152, html: 2097152 }, accountBytes: 209715200, accountFiles: 100 }, usage: { bytes: 0, files: 0 }, remaining: { bytes: 209715200, files: 100 } });
     if (url.pathname === "/api/agent/sessions") {
       if (method === "POST") { const item = thread(`new${++nextSession}`, body.studyId ?? null, body.title || "新对话"); sessions.push(item); details[item.sessionId] = { ...item, messages: [] }; return json(item); }
       const offset = Number(url.searchParams.get("offset") || 0);
@@ -3479,49 +3475,4 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(sessionState?.session?.member.user_id).toBe("owner-a"); expect(turnPosts()).toHaveLength(0);
     expect(new Headers(calls(turn.eventsUrl).at(-1)![1]?.headers).has("Last-Event-ID")).toBe(false);
   });
-});
-
-describe("local file composer integration", () => {
-  const sample = (state: LocalFileRecord["state"]): LocalFileRecord => ({ fileId: "f1", filename: "无敏感延迟样例.txt", format: "txt", byteLength: 70, state, phase: state === "processing" ? "queued" : "complete", parseVersion: state === "processing" ? null : "v1", error: null, bindings: [{ bindingId: "b1", scope: "session", sessionId: "s1" }], coverage: { totalPages: 0, usablePages: [], missing: [], issues: [] }, createdAt: 0, updatedAt: 0 });
-  it("requires explicit skip and keeps it for the entire turn even if parsing finishes", async () => {
-    localFileFixtures = [sample("processing")]; show(); await ready(); await screen.findByLabelText("本轮略过");
-    fireEvent.change(composer(), { target: { value: "这轮先问其他资料" } }); fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
-    expect(turnPosts()).toHaveLength(0); expect(screen.getByText(/有文件正在处理/)).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("本轮略过"));
-    localFileFixtures = [sample("ready")]; fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await waitFor(() => expect(turnPosts()).toHaveLength(1));
-    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({ excludedFileIds: ["f1"], references: [] });
-  });
-  it("lets a ready local file and an existing report share one normal message", async () => {
-    localFileFixtures = [sample("ready")]; show(); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
-    fireEvent.click(await screen.findByRole("option", { name: "@文件：无敏感延迟样例.txt" }));
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
-    const option = screen.getAllByRole("option").find(item => item.textContent?.includes("@报告："))!; fireEvent.click(option);
-    await send("对照报告与本地文件");
-    const body = JSON.parse(String(turnPosts()[0][1]?.body)); expect(body.references.map((ref: StructuredReferenceChip) => ref.kind).sort()).toEqual(["local_file", "report"]);
-  });
-  it("creates a real session before presenting the upload target for a new conversation", async () => {
-    show("/research"); await ready(); fireEvent.click(screen.getByRole("button", { name: "上传文献" }));
-    await screen.findByRole("dialog", { name: "本地文献与引用" }); expect(calls("/api/agent/sessions", "POST")).toHaveLength(1);
-    await waitFor(() => expect(fetcher.mock.calls.some(call => new URL(String(call[0]), "https://fixture.test").searchParams.get("sessionId") === "new1")).toBe(true));
-  });
-});
-
-it("opens upload after leaving a project without retaining an old session loading flag", async () => {
-  let go!: (path: string) => void;
-  function NavigationHarness() { go = useNavigate(); return <Harness />; }
-  render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><NavigationHarness /></MemoryRouter>);
-  await ready(); act(() => go("/research"));
-  fireEvent.click(await screen.findByRole("button", { name: "上传文献" }));
-  await screen.findByRole("dialog", { name: "本地文献与引用" });
-  fireEvent.click(screen.getByRole("button", { name: "关闭本地文献与引用" }));
-  await waitFor(() => expect(composer().disabled).toBe(false));
-  expect(calls("/api/agent/sessions", "POST")).toHaveLength(1);
-});
-
-it("shows a completed turn's deletion notice without retaining the answer excerpt", async () => {
-  const gone = recoveryTurn({ state: "completed", settlementState: "settled", sourceNotices: [{ fileId: "f1", sourceState: "deleted", message: "来源已删除" }] });
-  details.s1 = { ...details.s1, turns: [gone], messages: [{ messageId: gone.userMessageId!, turnId: gone.turnId, sessionId: "s1", role: "user", body: "核对来源", sourceRefs: [], createdAt: stamp }, { messageId: "deleted-answer", turnId: gone.turnId, sessionId: "s1", role: "assistant", body: "OLD EXCERPT", sourceRefs: [], sourceRedacted: true, createdAt: stamp }] };
-  show(); await ready(); expect(screen.getByText("来源已删除")).toBeTruthy(); expect(screen.queryByText("OLD EXCERPT")).toBeNull();
 });

@@ -1,4 +1,3 @@
-import WorkbenchLocalFileLimits from "./WorkbenchLocalFileLimits";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { WorkbenchError, errorMessage, isAbort, validUsageDay, type WorkbenchApi, type Member, type MemberResolution, type QueueItem, type AdminUsage } from "./workbench-api";
 import { ConfirmDialog, Notice, listDateText } from "./workbench-ui";
@@ -10,8 +9,8 @@ type MemberDraft = { daily: string; active: string; baselineDaily: number; basel
 type MemberResult = { error: boolean; message: string; uncertain?: boolean };
 type MemberPatch = { status?: string; daily_generation_limit?: number; active_job_limit?: number };
 type MemberAction = "quota" | "status";
-type Tab = "members" | "queue" | "usage" | "audit" | "research" | "files";
-const titles: Record<Tab, string> = { files: "上传限额", members: "成员与额度", queue: "生成队列", usage: "用量统计", audit: "操作记录", research: "研究记录与存档" };
+type Tab = "members" | "queue" | "usage" | "audit" | "research";
+const titles: Record<Tab, string> = { members: "成员与额度", queue: "生成队列", usage: "用量统计", audit: "操作记录", research: "研究记录与存档" };
 export default function WorkbenchAdmin({ api, available }: { api: WorkbenchApi; available: boolean }) {
   const [tab, setTab] = useState<Tab>("members"), [loading, setLoading] = useState(true), [error, setError] = useState(""), [revision, setRevision] = useState(0);
   const [members, setMembers] = useState<Member[]>([]), [queue, setQueue] = useState<QueueItem[]>([]);
@@ -39,7 +38,7 @@ export default function WorkbenchAdmin({ api, available }: { api: WorkbenchApi; 
   useEffect(() => {
     const epoch = ++readEpoch.current, controller = new AbortController();
     readController.current = controller; moreController.current?.abort(); setMoreBusy(false);
-    if (tab === "research" || tab === "audit" || tab === "files") { setLoading(false); setError(""); return () => controller.abort(); }
+    if (tab === "research" || tab === "audit") { setLoading(false); setError(""); return () => controller.abort(); }
     if (!available || (tab === "usage" && !validUsageDay(usageDay))) { setLoading(false); return () => controller.abort(); }
     setLoading(true); setError("");
     const current = () => alive.current && !controller.signal.aborted && epoch === readEpoch.current;
@@ -115,7 +114,7 @@ export default function WorkbenchAdmin({ api, available }: { api: WorkbenchApi; 
   const moreButton = (label: string) => <button disabled={!available || moreBusy || loading} onClick={() => void more()}>{moreBusy ? "正在加载…" : label}</button>;
   return <section className="wb-card wb-admin"><h2>工作台管理</h2><p className="wb-muted">管理成员资格、生成上限和运行状态，并只读查看研究记录与未删除的报告存档。</p>
     <nav className="wb-tabs" aria-label="管理分类">{(Object.keys(titles) as Tab[]).map((key) => <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)}>{titles[key]}</button>)}</nav>
-    {tab !== "research" && tab !== "audit" && tab !== "files" && <div className="wb-section-heading"><h3>{titles[tab]}</h3><div className="wb-admin-tools">
+    {tab !== "research" && tab !== "audit" && <div className="wb-section-heading"><h3>{titles[tab]}</h3><div className="wb-admin-tools">
       {tab === "usage" && <label className="wb-admin-date">统计日期<input type="date" value={usageDay} onChange={(event) => setUsageDay(event.target.value)} /><span>北京时间</span></label>}
       {tab === "queue" && readAt.queue && <small className="wb-muted">读取于 {listDateText(readAt.queue)}</small>}
       <button disabled={!available || loading} onClick={() => setRevision((v) => v + 1)}>刷新</button></div></div>}
@@ -134,7 +133,7 @@ export default function WorkbenchAdmin({ api, available }: { api: WorkbenchApi; 
       </div>}
       {memberOffset !== undefined && <button disabled={!available || moreBusy || loading} onClick={() => void more()}>加载更多成员</button>}
     </div>
-    {tab === "members" ? null : tab === "files" ? <WorkbenchLocalFileLimits api={api} available={available} /> : tab === "research" ? <WorkbenchAdminResearch api={api} available={available} /> : tab === "queue" ? <>
+    {tab === "members" ? null : tab === "research" ? <WorkbenchAdminResearch api={api} available={available} /> : tab === "queue" ? <>
       {!queue.length && !loading && !error && <p className="wb-empty">当前没有排队或运行的任务</p>}
       {!!queue.length && <QueueTable items={queue} />}{queue.length < queueTotal && moreButton("加载更多队列")}
     </> : tab === "usage" ? <>
