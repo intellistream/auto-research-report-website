@@ -37,13 +37,14 @@ const HistoricalMessage = memo(WorkbenchAgentMessage);
 function TurnStatusCard({ turn, props, showSkill = false }: { turn: AgentTurn; props: WorkbenchAgentConversationProps; showSkill?: boolean }) {
   if (turn.state === "completed") return null;
   const active = turn.state === "prepared" || turn.state === "running";
+  const cancellation = props.state.cancellation?.turnId === turn.turnId ? props.state.cancellation : undefined;
   const settled = turn.settlementState === "settled";
   const retry = !active && settled && turn.retryable && !turn.referencesUnavailable && !!turn.retryInput;
   const blocked = props.disabled || props.busy || props.recoveryBusy || props.memberRole === "viewer";
   return <section className="wb-agent-failure-card" aria-label="请求状态" data-turn-id={turn.turnId} data-state={turn.state}>
-    <h3>{active ? "请求进行中" : turn.state === "cancelled" ? "已取消" : "失败"}</h3>
+    <h3>{active ? (cancellation ? "取消执行" : "请求进行中") : turn.state === "cancelled" ? "已取消" : "失败"}</h3>
     {showSkill && <AgentSkillBadge skill={turn.requestedSkill} />}
-    {active ? <p role="status">{turn.state === "prepared" ? "请求已保存，等待连接助手…" : "助手正在回答…"}</p>
+    {active ? <p role="status">{cancellation?.message ?? (turn.state === "prepared" ? "请求已保存，等待连接助手…" : "助手正在回答…")}</p>
       : <><p role="status">{agentTurnErrorMessage(turn.errorCode || (turn.state === "cancelled" ? "cancelled" : "internal_error"))}</p><p>{settled ? "已结算" : "结算确认中"}</p></>}
     {turn.referencesUnavailable && <p>部分引用已不可用，请重新选择资料。</p>}
     <div className="wb-agent-actions">

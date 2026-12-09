@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type Rea
 import { createPortal } from "react-dom";
 import { FileText, Maximize2, Minimize2, X } from "lucide-react";
 import { WorkbenchError, errorMessage, validId, type Job, type Session, type Study, type WorkbenchApi } from "./workbench-api";
-import { WorkbenchAgentApi } from "./workbench-agent-api";
+import { agentAbortable, WorkbenchAgentApi } from "./workbench-agent-api";
 import WorkbenchSessionProjectDialog from "./WorkbenchSessionProjectDialog";
-import { WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
+import { sleepWithAbort, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
 import {
@@ -56,6 +56,17 @@ function authLoss(error: unknown): error is AgentApiError | WorkbenchError {
 }
 function clearClient(client: object) { const clear = (client as { clear?: () => void }).clear; if (typeof clear === "function") clear.call(client); }
 function abortError() { return new DOMException("Aborted", "AbortError"); }
+// Bound the write acknowledgement and each verification read, including clients
+// that do not settle their promise when their signal is aborted.
+async function cancellationRequest<T>(parent: AbortSignal, timeoutMs: number, work: (signal: AbortSignal) => Promise<T>) {
+  if (parent.aborted) throw abortError();
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  parent.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, timeoutMs);
+  try { return await agentAbortable(work(controller.signal), controller.signal); }
+  finally { clearTimeout(timer); parent.removeEventListener("abort", abort); }
+}
 interface PendingTurnOperation {
   idempotencyKey: string; sessionId: string; baselineTurnIds: ReadonlySet<string>; requestFingerprint: string;
   input: CreateAgentTurnInput; checkedTerminalTurnIds: Set<string>;
@@ -544,7 +555,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (cleared.current || !propsRef.current.available || !propsRef.current.session.authenticated
       || detail.sessionId !== selected.activeSessionId || detail.studyId !== selected.activeProjectId) return;
     dispatch({ type: "SESSION_DETAIL", detail });
-    const active = (detail.turns || []).find(turn => ["prepared", "running"].includes(turn.state));
+    const active = current.current.sessionDetail?.turns?.find(turn => ["prepared", "running"].includes(turn.state));
     if (!active) {
       if (current.current.activeTurn?.terminalStatus) { streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null; }
       return;
@@ -620,7 +631,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     dispatch({ type: "PATCH", patch: { turnsPageLoading: false, turnsPageError: "" } });
     try {
       const detail = await readExpandedSession(sessionId);
-      if (version === readVersions.current.detail && current.current.activeSessionId === sessionId) applySessionDetail(detail, false);
+      if (version !== readVersions.current.detail || current.current.activeSessionId !== sessionId) return;
+      applySessionDetail(detail, false);
     } catch (error) { showReadError(error, message => ({ type: "PATCH", patch: { sessionError: message } })); }
     finally { if (version === readVersions.current.detail) detailRefreshing.current = false; }
   }
@@ -643,6 +655,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           const receipt = await request(signal => agentApi.getTurn(inspectTurnId, signal));
           if (receipt.turnId === inspectTurnId && receipt.sessionId === selected.activeSessionId) {
             dispatch({ type: "TURN_STATUS", turn: receipt });
+            if (current.current.cancellation?.turnId === receipt.turnId) {
+              const observed = current.current.sessionDetail?.turns?.find(turn => turn.turnId === receipt.turnId);
+              const message = observed?.state === "running" ? "任务仍在运行，取消尚未确认。" : "任务仍在等待执行，取消尚未确认。";
+              dispatch({ type: "PATCH", patch: { cancellation: { turnId: receipt.turnId, message } } });
+            }
             if (current.current.activeTurn?.turnId === receipt.turnId && current.current.activeTurn.terminalStatus) {
               streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null;
             }
@@ -905,11 +922,58 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const turn = turnId ? current.current.sessionDetail?.turns?.find(item => item.turnId === turnId) : current.current.activeTurn;
     if (!turn || ("state" in turn ? !["prepared", "running"].includes(turn.state) : turn.terminalStatus)) return;
     await perform(async signal => {
-      const receipt = await request(next => activeHandle.current && current.current.activeTurn?.turnId === turn.turnId ? activeHandle.current.cancelTurn() : agentApi.cancelTurn(turn.turnId, next), signal);
-      if (current.current.activeTurn?.turnId === turn.turnId) { streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null; }
-      if (receipt && receipt.turnId === turn.turnId && receipt.sessionId === current.current.activeSessionId) dispatch({ type: "TURN_STATUS", turn: receipt });
-      await refreshSessionMessages(turn.sessionId);
-    }, error => dispatch({ type: "TURN_FAILURE", turnId: turn.turnId, failure: agentFailure(error) }));
+      const { turnId: id, sessionId } = turn;
+      const notice = (message: string) => dispatch({ type: "PATCH", patch: { cancellation: { turnId: id, message } } });
+      const handle = current.current.activeTurn?.turnId === id ? activeHandle.current : null;
+      if (handle) {
+        // Closing the local stream says nothing about the server's execution state.
+        streamGeneration.current++;
+        activeHandle.current = null;
+        dispatch({ type: "STREAM_STATE", turnId: id, streamState: "cancelled" });
+      }
+      let lastObserved: AgentTurn | undefined;
+      const applyReceipt = (receipt: AgentTurn) => {
+        if (receipt.turnId !== id || receipt.sessionId !== sessionId) return undefined;
+        dispatch({ type: "TURN_STATUS", turn: receipt });
+        return current.current.sessionDetail?.turns?.find(item => item.turnId === id);
+      };
+      const isTerminal = (observed: AgentTurn) => observed.state !== "prepared" && observed.state !== "running";
+      notice("正在发送取消请求…");
+      try {
+        const receipt = await cancellationRequest(signal, 8000, next =>
+          handle ? handle.cancelTurn(next) : agentApi.cancelTurn(id, next));
+        if (signal.aborted) return;
+        if (receipt) lastObserved = applyReceipt(receipt);
+        if (lastObserved && isTerminal(lastObserved)) { void refreshSessionMessages(sessionId); return; }
+      } catch (error) {
+        if (authLoss(error)) throw error;
+        if (signal.aborted) return;
+        // The stream has been closed even if the server rejected the write.
+        // Only a receipt for this turn can tell us what is running now.
+      }
+      notice("取消结果尚未确认，正在核实执行状态…");
+      for (const delay of [0, 500, 1500, 3000]) {
+        if (delay) await sleepWithAbort(delay, signal);
+        try {
+          const receipt = await cancellationRequest(signal, 3000, next => agentApi.getTurn(id, next));
+          if (signal.aborted) return;
+          const observed = receipt && applyReceipt(receipt);
+          if (!observed) continue;
+          lastObserved = observed;
+          if (isTerminal(observed)) { void refreshSessionMessages(sessionId); return; }
+          notice(observed.state === "running" ? "任务仍在运行，正在核实取消结果…" : "任务仍在等待执行，正在核实取消结果…");
+        } catch (error) {
+          if (authLoss(error)) throw error;
+          if (signal.aborted) return;
+        }
+      }
+      if (lastObserved) {
+        notice(lastObserved.state === "running" ? "最近一次核实显示任务仍在运行，取消尚未确认。" : "最近一次核实显示任务仍在等待执行，取消尚未确认。");
+        if (current.current.activeTurn?.turnId === id) connectTurn(lastObserved, current.current.activeTurn.lastEventId);
+      } else {
+        notice("暂时无法核实取消结果，可稍后查看此请求的状态。");
+      }
+    });
   }
   async function prepareResearch(draft: LocalResearchDraft, previous?: ResearchCard) {
     if (researchLocked(previous?.callId) || !validResearchQuery(draft.query) || !current.current.projects.some(project => project.id === draft.projectId)) return;
