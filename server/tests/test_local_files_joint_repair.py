@@ -44,6 +44,47 @@ def assistant(files, turn):
     )
 
 
+@pytest.mark.parametrize("with_model", [False, True])
+def test_ordinary_file_question_displays_only_the_answer_and_source_links(files, with_model):
+    client, _, _, runtime, session = files
+    file = ready(files)
+    query = "哪种方案的延迟是 9 ms？"
+    expected = "暂时无法生成回答。"
+    if with_model:
+        expected = "方案乙的延迟为 9 ms。"
+
+        def generate(*, context, query, evidence):
+            return dict(text=expected, citations=list(evidence.citations[:1]))
+
+        runtime.answer_generator = generate
+    created = client.post(
+        f"/api/agent/sessions/{session}/turns",
+        json=dict(
+            message=query,
+            tool="auto_retrieval",
+            arguments=dict(query=query, automatic=True),
+            references=[
+                dict(
+                    id=file["fileId"],
+                    kind="local_file",
+                    fileId=file["fileId"],
+                    label=file["filename"],
+                )
+            ],
+        ),
+        headers={"Idempotency-Key": str(uuid4())},
+    )
+    assert created.status_code == 201
+    turn = created.json()
+    assert client.get(turn["eventsUrl"]).status_code == 200
+    message = assistant(files, turn)
+    assert message["body"] == expected
+    assert any(
+        c.get("fileId") == file["fileId"] and c.get("locationId") and c.get("parseVersion")
+        for c in message["citations"]
+    )
+
+
 def test_answer_citations_are_durable_and_distinct_from_retrieved_hits(files):
     file = ready(files)
 

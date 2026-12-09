@@ -23,6 +23,7 @@ from uuid import UUID, uuid4
 from ..runtime import open_private_directory
 from .control_schema import _ControlPathGuard, _open_control, _proc_fd_available
 from .history_refs import history_message
+from .note_quota import QUOTA_KEY, active_note_count, install_note_quota
 from .note_sync import (
     EXPIRY_MIGRATION,
     EXPORT_READ_INDEXES,
@@ -34,6 +35,7 @@ from .note_sync import (
     migrate_before_redaction,
 )
 from .note_targets import sanitize_report_target
+from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
 from .writer_metrics import writer_attempt
 
 Pathish = str | os.PathLike[str]
@@ -63,6 +65,14 @@ class SourceDeletedError(ValueError):
 
 class SourceArchivedError(ValueError):
     code = "source_archived"
+
+
+MAX_ACTIVE_NOTES = 1000
+
+
+class NoteLimitError(ValueError):
+    code = "note_limit_reached"
+    status_code = 409
 
 
 class VersionConflictError(ValueError):
@@ -703,19 +713,24 @@ class UserKBConnectionPool:
                         "@notes-v1:migration:wire-fts-v2",
                         "@notes-v1:migration:repair-tracking-v1",
                         EXPIRY_MIGRATION,
+                        QUOTA_KEY,
                     )
                     if exists:
                         _check_owner(db, owner)
                     initialized = (
                         exists
+                        and "title_origin"
+                        in {row[1] for row in db.execute("PRAGMA table_info(agent_sessions)")}
                         and db.execute(
                             "SELECT 1 FROM sqlite_master WHERE name='agent_memory_schema'"
                         ).fetchone()
                         and db.execute(
                             "SELECT 1 FROM sqlite_master WHERE name='local_file_versions'"
                         ).fetchone()
+                        and "retry_plan_json"
+                        in {row[1] for row in db.execute("PRAGMA table_info(local_file_jobs)")}
                         and db.execute(
-                            "SELECT count(*) FROM note_sync_cursors WHERE source_app IN (?,?,?)",
+                            "SELECT count(*) FROM note_sync_cursors WHERE source_app IN (?,?,?,?)",
                             migrations,
                         ).fetchone()[0]
                         == len(migrations)
@@ -762,6 +777,8 @@ class UserKBConnectionPool:
                                 from .memory_records import install_schema
 
                                 install_schema(db)
+                                install_session_titles(db)
+                                install_note_quota(db)
                                 from ..local_files.schema import (
                                     install_schema as install_local_files,
                                 )
@@ -1485,8 +1502,16 @@ class UserKBStore:
         with self.transaction(owner_user_id) as db:
             self._deny_revoked(db, "session", session_id)
             db.execute(
-                "INSERT INTO agent_sessions(session_id,study_id,title,summary,created_at,last_active_at) VALUES(?,?,?,?,?,?)",
-                (session_id, study_id, title, summary[:MAX_RETAINED_SUMMARY_CHARS], now, now),
+                "INSERT INTO agent_sessions(session_id,study_id,title,summary,created_at,last_active_at,title_origin) VALUES(?,?,?,?,?,?,?)",
+                (
+                    session_id,
+                    study_id,
+                    title,
+                    summary[:MAX_RETAINED_SUMMARY_CHARS],
+                    now,
+                    now,
+                    "pending" if title in DEFAULT_TITLES else "manual",
+                ),
             )
             self._refs(db, source_ids, "session", session_id, now)
             self._bump(db)
@@ -1556,6 +1581,12 @@ class UserKBStore:
                 "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?)",
                 (message_id, session_id, turn_id, role, body, _json(sorted(set(source_ids))), now),
             )
+            if role == "user" and body.strip():
+                first = db.execute(
+                    "SELECT body FROM agent_messages WHERE session_id=? AND role='user' AND trim(body)<>'' ORDER BY created_at,message_id LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+                apply_initial_title(db, session_id, first[0], now)
             db.execute(
                 "UPDATE agent_sessions SET last_active_at=? WHERE session_id=?", (now, session_id)
             )
@@ -1956,6 +1987,10 @@ class UserKBStore:
                     return self._note_result(
                         db, idempotency_key, digest, "duplicate", note_id, version, now
                     )
+            # The owner-local writer transaction serializes create/import/sync.
+            # Existing notes and idempotent retries never consume another slot.
+            if not old and active_note_count(db) >= MAX_ACTIVE_NOTES:
+                raise NoteLimitError("Active note limit reached")
             note_id = note_id or str(uuid4())
             db.execute(
                 "INSERT INTO highlight_notes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(note_id) DO UPDATE SET highlight_text=excluded.highlight_text,note_markdown=excluded.note_markdown,version=excluded.version,source_archived=excluded.source_archived,content_digest=excluded.content_digest,updated_at=excluded.updated_at",

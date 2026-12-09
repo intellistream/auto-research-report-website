@@ -9,6 +9,7 @@ import pytest
 import test_agent_runtime_and_sse as harness
 
 from research_workbench.auth.models import AuthConfig
+from research_workbench.auth.store import AuthStore
 from research_workbench.local_files.api import build_local_files_router
 from research_workbench.local_files.parsing import parse_document
 from research_workbench.local_files.service import DEFAULT_LIMITS
@@ -184,12 +185,18 @@ def test_quota_snapshot_concurrency_and_capacity_dedup(files):
     settings = json.loads(json.dumps(DEFAULT_LIMITS))
     settings["accountFiles"] = 1
     service.set_limits(settings)
+    AuthStore(service.control.database_path).update_member(
+        ADMIN, OWNER, {"local_file_count_limit": 1}
+    )
     file = ready(files)
     assert upload(files).json()["file"]["fileId"] == file["fileId"]
     denied = upload(files, text="new content")
     assert denied.status_code == 413 and denied.json()["detail"]["code"] == "account_files_exceeded"
     settings["accountBytes"] = 1
     service.set_limits(settings)
+    AuthStore(service.control.database_path).update_member(
+        ADMIN, OWNER, {"local_file_bytes_limit": 1}
+    )
     assert service.content(OWNER, file["fileId"], session_id=a)["segments"]
     service.bind(OWNER, file["fileId"], dict(scope="global"))
     assert upload(files, text="another file").status_code == 413
@@ -432,6 +439,9 @@ def test_two_concurrent_uploads_cannot_overdraw_reserved_bytes(files):
     settings = json.loads(json.dumps(DEFAULT_LIMITS))
     settings["accountBytes"] = 40
     service.set_limits(settings)
+    AuthStore(service.control.database_path).update_member(
+        ADMIN, OWNER, {"local_file_bytes_limit": 40}
+    )
     barrier = Barrier(2)
 
     def transfer(index):
@@ -487,6 +497,9 @@ def test_accepted_limit_snapshot_and_restart_reclaims_abandoned_upload(files):
     settings["singleFileBytes"]["txt"] = 1
     settings["accountBytes"] = 1
     service.set_limits(settings)
+    AuthStore(service.control.database_path).update_member(
+        ADMIN, OWNER, {"local_file_bytes_limit": 1}
+    )
     with service.directory(OWNER) as fd:
         stream = os.open(
             admission["uploadId"] + ".part", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=fd
@@ -497,6 +510,9 @@ def test_accepted_limit_snapshot_and_restart_reclaims_abandoned_upload(files):
     service.abort(OWNER, admission)
     assert result["file"]["byteLength"] == len(raw)
     service.set_limits(DEFAULT_LIMITS)
+    AuthStore(service.control.database_path).update_member(
+        ADMIN, OWNER, {"local_file_bytes_limit": DEFAULT_LIMITS["accountBytes"]}
+    )
     service.begin(
         OWNER,
         "abandoned.txt",

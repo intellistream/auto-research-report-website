@@ -2,19 +2,22 @@
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import stat
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
 from .errors import fail
+from .page_transport import extract_page, page_unavailable
 from .service import LocalFileService
 
 
@@ -225,6 +228,16 @@ def build_local_files_router(
             owner, file_id, session_id=params.get("sessionId"), study_id=params.get("studyId")
         )
 
+    @router.get("/api/agent/local-files/{file_id}/reader")
+    async def reader(file_id: str, request: Request, member=Depends(member_dependency)):
+        owner = authenticate(request, member)
+        params = parameters(request, {"sessionId", "studyId"})
+        if "sessionId" in params and "studyId" in params:
+            raise fail("invalid_request")
+        return service.reader(
+            owner, file_id, session_id=params.get("sessionId"), study_id=params.get("studyId")
+        )
+
     @router.post("/api/agent/local-files/{file_id}/bindings")
     async def bind(file_id: str, request: Request, member=Depends(member_dependency)):
         owner = authenticate(request, member)
@@ -277,21 +290,20 @@ def build_local_files_router(
         params = parameters(request, {"sessionId", "manage"})
         return service.location(owner, file_id, location_id, **read_context(params))
 
-    @router.get("/api/agent/local-files/{file_id}/original")
-    async def original(file_id: str, request: Request, member=Depends(member_dependency)):
-        owner = authenticate(request, member)
-        params = parameters(request, {"sessionId", "manage", "parseVersion"})
-        context = read_context(params)
+    def authorized_original(owner, file_id, context, version):
         with kb_store.connection(owner) as db:
             file = service.authorize(owner, db, file_id, **context)
             if (
-                params.get("parseVersion")
+                version
                 and not db.execute(
                     "SELECT 1 FROM local_file_locations WHERE file_id=? AND parse_version=? LIMIT 1",
-                    (file_id, params["parseVersion"]),
+                    (file_id, version),
                 ).fetchone()
             ):
                 raise fail("location_unavailable")
+            return file
+
+    def original_descriptor(owner, file_id, file):
         with service.directory(owner) as directory:
             try:
                 descriptor = os.open(
@@ -299,14 +311,147 @@ def build_local_files_router(
                 )
             except FileNotFoundError:
                 raise fail("not_found") from None
-        info = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_nlink != 1
-            or info.st_size != file["byte_length"]
-        ):
+        try:
+            info = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_size != file["byte_length"]
+            ):
+                raise fail("storage_unavailable")
+            return descriptor, info
+        except BaseException:
             os.close(descriptor)
-            raise fail("storage_unavailable")
+            raise
+
+    @router.api_route("/api/agent/local-files/{file_id}/pages/{page}", methods=["GET", "HEAD"])
+    async def page_original(
+        file_id: str, page: str, request: Request, member=Depends(member_dependency)
+    ):
+        owner = authenticate(request, member)
+        params = parameters(request, {"sessionId", "manage", "parseVersion"})
+        context = read_context(params)
+        version = params.get("parseVersion")
+        if (
+            not version
+            or not page.isascii()
+            or not page.isdigit()
+            or len(page) > 8
+            or int(page) < 1
+        ):
+            raise fail("invalid_request")
+        page_no = int(page)
+        file = authorized_original(owner, file_id, context, version)
+        if file["format"] != "pdf":
+            raise page_unavailable("unsupported_format")
+        # Published coverage is the cheap physical page-count check. Old versions
+        # without that metadata are probed in the same bounded child, not parsed
+        # in the API process. Do not infer total pages from indexed text alone.
+        with kb_store.connection(owner) as db:
+            coverage = db.execute(
+                "SELECT coverage_json FROM local_file_versions WHERE file_id=? AND parse_version=?",
+                (file_id, version),
+            ).fetchone()
+        metadata = (
+            json.loads(coverage[0])
+            if coverage
+            else (json.loads(file["coverage_json"]) if file["parse_version"] == version else {})
+        )
+        total_pages = metadata.get("totalPages")
+        known_count = type(total_pages) is int and total_pages > 0
+        if known_count and page_no > total_pages:
+            raise fail("not_found")
+        descriptor, info = original_descriptor(owner, file_id, file)
+        output = None
+
+        def close():
+            nonlocal descriptor, output
+            original_fd, artifact = descriptor, output
+            descriptor = output = None
+            try:
+                if artifact is not None:
+                    artifact.close()
+            finally:
+                if original_fd is not None:
+                    os.close(original_fd)
+
+        async def produce(*, probe=False):
+            # A cancelled HTTP task may stop awaiting its thread. Give that
+            # thread an independently owned duplicate, so closing the request's
+            # FD cannot make a delayed child inherit an unrelated reused FD.
+            original = os.fdopen(os.dup(descriptor), "rb")
+
+            def work():
+                try:
+                    return extract_page(original.fileno(), page_no, probe=probe)
+                finally:
+                    original.close()
+
+            # If abandoned, PageOutput's finalizer also closes its anonymous
+            # output and releases the slot when the worker's result is dropped.
+            return await run_in_threadpool(work)
+
+        def revalidate():
+            authenticate(request, member)
+            authorized_original(owner, file_id, context, version)
+            current = os.fstat(descriptor)
+            if (
+                current.st_nlink != 1
+                or current.st_size != info.st_size
+                or current.st_mtime_ns != info.st_mtime_ns
+                or current.st_ctime_ns != info.st_ctime_ns
+            ):
+                raise fail("storage_unavailable")
+
+        try:
+            if request.method == "HEAD":
+                if not known_count:
+                    await produce(probe=True)
+                revalidate()
+                response = Response(media_type="application/pdf")
+                del response.headers["Content-Length"]
+                close()
+                return response
+            output = await produce()
+            # A delete, revoked binding, expired login or retired version during
+            # extraction must be rejected before any PDF response is returned.
+            revalidate()
+            size = os.fstat(output.descriptor).st_size
+
+            async def stream():
+                try:
+                    offset = 0
+                    while offset < size:
+                        revalidate()
+                        chunk = os.pread(output.descriptor, min(65536, size - offset), offset)
+                        if not chunk:
+                            raise fail("storage_unavailable")
+                        offset += len(chunk)
+                        yield chunk
+                finally:
+                    close()
+
+            return StreamingResponse(
+                stream(),
+                media_type="application/pdf",
+                headers={
+                    "Content-Length": str(size),
+                    "Content-Disposition": "inline; filename*=UTF-8''"
+                    + quote(f"{file['filename']}-page-{page_no}.pdf", safe=""),
+                },
+                background=BackgroundTask(close),
+            )
+        except BaseException:
+            close()
+            raise
+
+    @router.get("/api/agent/local-files/{file_id}/original")
+    async def original(file_id: str, request: Request, member=Depends(member_dependency)):
+        owner = authenticate(request, member)
+        params = parameters(request, {"sessionId", "manage", "parseVersion"})
+        context = read_context(params)
+        file = authorized_original(owner, file_id, context, params.get("parseVersion"))
+        descriptor, info = original_descriptor(owner, file_id, file)
         start, end = 0, info.st_size - 1
         status = 200
         if "range" in request.headers:

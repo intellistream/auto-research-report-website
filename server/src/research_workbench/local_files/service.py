@@ -71,13 +71,25 @@ class LocalFileService:
                 (json_text(DEFAULT_LIMITS),),
             )
 
-    def limits(self):
+    def limits(self, owner=None):
         with self.control.connection() as db:
-            return json.loads(
+            limits = json.loads(
                 db.execute(
                     "SELECT value FROM wb_runtime_meta WHERE key='@local-files:limits:v1'"
                 ).fetchone()[0]
             )
+            if owner is not None:
+                member = db.execute(
+                    "SELECT local_file_bytes_limit,local_file_count_limit FROM wb_auth_members WHERE user_id=?",
+                    (owner,),
+                ).fetchone()
+                if member is None:
+                    raise fail("not_found")
+                for field, value in zip(("accountBytes", "accountFiles"), member):
+                    if type(value) is not int or value < 1:
+                        raise fail("storage_unavailable")
+                    limits[field] = value
+            return limits
 
     def set_limits(self, value):
         value = checked_limits(value)
@@ -89,7 +101,7 @@ class LocalFileService:
         return dict(limits=value)
 
     def usage(self, owner):
-        limits = self.limits()
+        limits = self.limits(owner)
         with self.kb.connection(owner) as db:
             used = db.execute(
                 "SELECT COALESCE(sum(byte_length),0),count(*) FROM local_files WHERE deleted_at IS NULL"
@@ -226,6 +238,34 @@ class LocalFileService:
             )
             return dict(file=self._view(db, row))
 
+    def reader(self, owner, file_id, *, session_id=None, study_id=None):
+        """Reading metadata only; management diagnostics stay on the detail route."""
+        with self.kb.connection(owner) as db:
+            row = self.authorize(
+                owner,
+                db,
+                file_id,
+                session_id=session_id,
+                study_id=study_id,
+                manage=session_id is None and study_id is None,
+            )
+            # Project the count inside SQLite instead of materializing all coverage issues.
+            total_pages = db.execute(
+                "SELECT COALESCE(json_extract(coverage_json, '$.totalPages'), 0) "
+                "FROM local_files WHERE file_id=?",
+                (row["file_id"],),
+            ).fetchone()[0]
+            return dict(
+                file=dict(
+                    fileId=row["file_id"],
+                    filename=row["filename"],
+                    format=row["format"],
+                    byteLength=row["byte_length"],
+                    parseVersion=row["parse_version"],
+                    totalPages=total_pages,
+                )
+            )
+
     def list(self, owner, *, session_id=None, study_id=None, limit=50, offset=0):
         if session_id:
             self.target(owner, dict(scope="session", sessionId=session_id))
@@ -341,7 +381,7 @@ class LocalFileService:
         if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
             raise fail("invalid_request")
         scope, target_id = self.target(owner, target)
-        limits = self.limits()
+        limits = self.limits(owner)
         descriptor = json_text([filename, fmt, scope, target_id])
         request_key = hashlib.sha256(key.encode()).hexdigest()
         upload_id = uuid4().hex
@@ -533,7 +573,7 @@ class LocalFileService:
                 pass
         return dict(file=self.detail(owner, file_id)["file"], reused=reused)
 
-    def _enqueue(self, db, file_id):
+    def _enqueue(self, db, file_id, *, plan=None):
         version = "v" + str(
             db.execute(
                 "SELECT count(*)+1 FROM local_file_jobs WHERE file_id=?", (file_id,)
@@ -541,8 +581,8 @@ class LocalFileService:
         )
         now = self.clock()
         db.execute(
-            "INSERT INTO local_file_jobs(job_id,file_id,parse_version,state,created_at,updated_at) VALUES(?,?,?,'queued',?,?)",
-            (str(uuid4()), file_id, version, now, now),
+            "INSERT INTO local_file_jobs(job_id,file_id,parse_version,state,created_at,updated_at,retry_plan_json) VALUES(?,?,?,'queued',?,?,?)",
+            (str(uuid4()), file_id, version, now, now, json_text(plan or {})),
         )
 
     def retry(self, owner, file_id, *, retry_missing=False):
@@ -567,7 +607,24 @@ class LocalFileService:
                     "UPDATE local_files SET state='processing',phase='queued',error_json=NULL,updated_at=? WHERE file_id=?",
                     (self.clock(), file_id),
                 )
-                self._enqueue(db, file_id)
+                from .retry import full_retry, retry_plan
+
+                locations = [
+                    dict(
+                        location=json.loads(item["location_json"]),
+                        representation=item["representation"],
+                    )
+                    for item in db.execute(
+                        "SELECT location_json,representation FROM local_file_locations WHERE file_id=? AND parse_version=? ORDER BY ordinal",
+                        (file_id, row["parse_version"]),
+                    )
+                ]
+                plan = (
+                    retry_plan(row["format"], row["parse_version"], coverage, locations)
+                    if retry_missing
+                    else full_retry("previous_parse_failed", row["parse_version"])
+                )
+                self._enqueue(db, file_id, plan=plan)
         return self.detail(owner, file_id)
 
     def location(self, owner, file_id, location_id, *, session_id=None, manage=False):

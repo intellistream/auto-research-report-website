@@ -22,10 +22,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8769)
     parser.add_argument("--origin", default="http://127.0.0.1:5173")
+    parser.add_argument(
+        "--data-dir", type=Path, help="Existing marked #174 isolated development data directory"
+    )
     parser.add_argument("--init-only", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
-    data = root / ".local-files-dev"
+    data = args.data_dir.resolve() if args.data_dir else root / ".local-files-dev"
     data.mkdir(mode=0o700, exist_ok=True)
     os.chmod(data, 0o700)
     marker = data / "174-isolated-dev.json"

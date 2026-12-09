@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from .errors import ParseError, issue
 
-PARSER_VERSION = "local-files-1"
+PARSER_VERSION = "local-files-2"
 MAX_CHARS = 1_000_000
 MAX_PAGES = 300
 
@@ -325,7 +325,14 @@ def pdf_document(path, options):
         raise
     except Exception:
         raise ParseError("invalid_content") from None
-    native = [page.get_text("blocks", sort=True) for page in doc]
+    plan = options.get("retryPlan", {})
+    partial = plan.get("mode") == "partial"
+    targets = {t["page"]: t["regions"] for t in plan["targets"]} if partial else {
+        page: None for page in range(1, len(doc) + 1)
+    }
+    if partial and (plan.get("totalPages") != len(doc) or not targets):
+        raise ParseError("parser_failed", "service", retryable=True)
+    native = {page: doc[page - 1].get_text("blocks", sort=True) for page in targets}
 
     # Ignore page labels, watermarks and lone headers when deciding scan support.
     def body_candidate(block):
@@ -336,17 +343,20 @@ def pdf_document(path, options):
         )
         return block[6] == 0 and not watermark and len(re.findall(r"[^\W\d_]", text)) >= 20
 
-    substantive = sum(len(b[4]) for blocks in native for b in blocks if body_candidate(b))
-    if substantive < 40:
+    substantive = sum(len(b[4]) for blocks in native.values() for b in blocks if body_candidate(b))
+    # Only an already published successful PDF can receive a partial scope.
+    if not partial and substantive < 40:
         raise ParseError("pure_scan_unsupported")
     segments = []
     missing = []
     issues = []
     usable = []
-    metrics = dict(ocrCalls=0, visionCalls=0)
+    metrics = dict(ocrCalls=0, visionCalls=0, processedPages=sorted(targets), processedRegions=0)
+    region_frames = []
     chars = 0
-    for index, page in enumerate(doc):
-        page_no = index + 1
+    for page_no in sorted(targets):
+        page = doc[page_no - 1]
+        region_only = targets[page_no] is not None
         before = len(segments)
         # PyMuPDF text/image geometry is unrotated, crop-relative, top-left points.
         width, height = page.cropbox.width, page.cropbox.height
@@ -362,12 +372,12 @@ def pdf_document(path, options):
             )
 
         page_text = []
-        for block in native[index]:
+        for block in native[page_no]:
             if block[6] != 0 or not block[4].strip():
                 continue
             text = block[4].strip()
             page_text.append(text)
-            for start in range(0, len(text), 3000):
+            for start in range(0, len(text), 3000) if not region_only else ():
                 segments.append(
                     dict(
                         text=text[start : start + 3000],
@@ -381,48 +391,61 @@ def pdf_document(path, options):
                         },
                     )
                 )
-        regions = []
-        for image in page.get_image_info():
-            rect = fitz.Rect(image["bbox"]) & fitz.Rect(0, 0, width, height)
-            if rect.width >= 40 and rect.height >= 25:
-                regions.append(rect)
-        drawings = page.get_drawings()
-        # Vector charts have no image XObject; collect the substantive drawing area.
-        meaningful = [
-            d["rect"]
-            for d in drawings
-            if d["rect"].width > 10
-            and d["rect"].height > 10
-            and not (
-                d.get("fill")
-                and all(c >= 0.99 for c in d["fill"])
-                and d["rect"].get_area() > 0.8 * width * height
-            )
-        ]
-        if meaningful:
-            union = fitz.Rect(meaningful[0])
-            for rect in meaningful[1:]:
-                union |= rect
-            if union.width >= 80 and union.height >= 50:
-                # Include nearby labels, units and legend in a vector-figure crop.
-                union = fitz.Rect(union.x0 - 30, union.y0 - 40, union.x1 + 30, union.y1 + 40)
-                regions.append(union & fitz.Rect(0, 0, width, height))
-        if not page_text and not regions:
-            regions = [fitz.Rect(0, 0, width, height)]
-        # Merge overlapping regions once, preserving content outside them.
-        merged = []
-        for rect in regions:
-            overlaps = [
-                r
-                for r in merged
-                if (r & rect).get_area() > 0.15 * min(r.get_area(), rect.get_area())
+        if region_only:
+            from .retry import rectangle
+
+            merged = []
+            for box in targets[page_no]:
+                valid = rectangle(box)
+                if valid is None or valid[2] > width or valid[3] > height:
+                    raise ParseError("parser_failed", "service", retryable=True)
+                merged.append(fitz.Rect(valid))
+        else:
+            regions = []
+            for image in page.get_image_info():
+                rect = fitz.Rect(image["bbox"]) & fitz.Rect(0, 0, width, height)
+                if rect.width >= 40 and rect.height >= 25:
+                    regions.append(rect)
+            drawings = page.get_drawings()
+            # Vector charts have no image XObject; collect the substantive drawing area.
+            meaningful = [
+                d["rect"]
+                for d in drawings
+                if d["rect"].width > 10
+                and d["rect"].height > 10
+                and not (
+                    d.get("fill")
+                    and all(c >= 0.99 for c in d["fill"])
+                    and d["rect"].get_area() > 0.8 * width * height
+                )
             ]
-            for previous in overlaps:
-                rect |= previous
-                merged.remove(previous)
-            merged.append(rect)
+            if meaningful:
+                union = fitz.Rect(meaningful[0])
+                for rect in meaningful[1:]:
+                    union |= rect
+                if union.width >= 80 and union.height >= 50:
+                    # Include nearby labels, units and legend in a vector-figure crop.
+                    union = fitz.Rect(union.x0 - 30, union.y0 - 40, union.x1 + 30, union.y1 + 40)
+                    regions.append(union & fitz.Rect(0, 0, width, height))
+            if not page_text and not regions:
+                regions = [fitz.Rect(0, 0, width, height)]
+            # Merge overlapping regions once, preserving content outside them.
+            merged = []
+            for rect in regions:
+                overlaps = [
+                    r
+                    for r in merged
+                    if (r & rect).get_area() > 0.15 * min(r.get_area(), rect.get_area())
+                ]
+                for previous in overlaps:
+                    rect |= previous
+                    merged.remove(previous)
+                merged.append(rect)
         for rect in merged:
             loc = location(rect)
+            region_frames.append(loc)
+            metrics["processedRegions"] += 1
+            diagnostic = dict(regionBBox=loc["bbox"])
             try:
                 scale = min(2.0, (8_000_000 / max(1, rect.get_area())) ** 0.5)
                 # Explicit matrix maps unrotated source points to a de-rotated region.
@@ -438,7 +461,7 @@ def pdf_document(path, options):
                 text, uncertain, problem = ocr_image(image, options)
                 metrics["ocrCalls"] += int(problem is None or problem["code"] != "ocr_unconfigured")
                 if problem:
-                    issues.append({**problem, **loc})
+                    issues.append({**problem, **loc, **diagnostic})
                 # All visual regions receive classification/description. OCR uncertainty
                 # is included with headers and neighboring native text for review.
                 visual, vproblem = vision_image(
@@ -448,7 +471,7 @@ def pdf_document(path, options):
                     vproblem is None or vproblem["code"] == "vision_service_failed"
                 )
                 if vproblem:
-                    issues.append({**vproblem, **loc})
+                    issues.append({**vproblem, **loc, **diagnostic})
                 if visual and visual["verified"] and visual["text"].strip():
                     representation = (
                         "visual_description" if visual["type"] == "visual_description" else "ocr"
@@ -475,7 +498,7 @@ def pdf_document(path, options):
                             or not 0 <= box[1] < box[3] <= image.height
                         ):
                             # An invalid model location cannot assert full coverage.
-                            missing.append({**issue("unrecognized_region", "unrecognized"), **loc})
+                            missing.append({**issue("unrecognized_region", "unrecognized"), **loc, **diagnostic})
                             continue
                         mapped = [
                             rect.x0 + box[0] / scale,
@@ -484,7 +507,7 @@ def pdf_document(path, options):
                             rect.y0 + box[3] / scale,
                         ]
                         missing.append(
-                            {**issue("unrecognized_region", "unrecognized"), **location(mapped)}
+                            {**issue("unrecognized_region", "unrecognized"), **location(mapped), **diagnostic}
                         )
                 elif text and (vproblem is not None):
                     # Retain verified OCR tokens on the same page, with every suspect
@@ -499,7 +522,7 @@ def pdf_document(path, options):
                             rect.x0 + box[2] / scale,
                             rect.y0 + box[3] / scale,
                         ]
-                        missing.append({**vproblem, **location(mapped)})
+                        missing.append({**vproblem, **location(mapped), **diagnostic})
                     segments.append(
                         dict(
                             text=text,
@@ -517,25 +540,27 @@ def pdf_document(path, options):
                         {
                             **(vproblem or problem or issue("unrecognized_region", "unrecognized")),
                             **loc,
+                            **diagnostic,
                         }
                     )
             except Exception:
-                missing.append({**issue("parser_failed", "service", retryable=True), **loc})
+                missing.append({**issue("parser_failed", "service", retryable=True), **loc, **diagnostic})
         if len(segments) > before:
             usable.append(page_no)
-        elif not any(m.get("page") == page_no for m in missing):
+        elif not region_only and not any(m.get("page") == page_no for m in missing):
             missing.append(
                 {**issue("unrecognized_region", "unrecognized"), **location([0, 0, width, height])}
             )
         chars = sum(len(s["text"]) for s in segments)
         if chars > MAX_CHARS:
             raise ParseError("character_limit")
+    total_pages = len(doc)
     doc.close()
-    if not segments:
+    if not segments and not partial:
         raise ParseError("invalid_content")
     return dict(
         segments=segments,
-        coverage=dict(totalPages=len(native), usablePages=usable, missing=missing, issues=issues),
+        coverage=dict(totalPages=total_pages, usablePages=usable, missing=missing, issues=issues, regions=region_frames),
         parserVersion=PARSER_VERSION,
         metrics=metrics,
     )

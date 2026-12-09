@@ -15,7 +15,7 @@ from .parsing import parse_document  # noqa: E402
 
 def main():
     try:
-        options = json.loads(sys.stdin.read(16384))
+        options = json.loads(sys.stdin.read(262144))
         result = parse_document(sys.argv[1], sys.argv[2], options)
         output = dict(ok=True, result=result)
     except ParseError as error:

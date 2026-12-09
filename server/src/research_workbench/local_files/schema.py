@@ -37,6 +37,9 @@ def install_schema(db):
     for statement in DDL:
         db.execute(statement)
 
+    if "retry_plan_json" not in {r[1] for r in db.execute("PRAGMA table_info(local_file_jobs)")}:
+        db.execute("ALTER TABLE local_file_jobs ADD COLUMN retry_plan_json TEXT NOT NULL DEFAULT '{}'")
+
     db.execute(
         "INSERT OR IGNORE INTO local_file_versions SELECT file_id,parse_version,coverage_json FROM local_files WHERE parse_version IS NOT NULL AND deleted_at IS NULL"
     )

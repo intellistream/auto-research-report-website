@@ -9,7 +9,15 @@ def validate_target(target):
 
     fields(
         target,
-        ("fileId", "parseVersion", "locationId", "sessionId", "selection", "title"),
+        (
+            "fileId",
+            "parseVersion",
+            "locationId",
+            "sessionId",
+            "selection",
+            "textSelection",
+            "title",
+        ),
         ("fileId", "parseVersion", "locationId", "sessionId"),
     )
     target["fileId"] = uuid_value(target["fileId"])
@@ -18,10 +26,12 @@ def validate_target(target):
     string(target["locationId"], 1, 100)
     if "title" in target:
         string(target["title"], 0, 500)
-    if "selection" in target:
-        selection = target["selection"]
-        fields(selection, ("start", "end"), ("start", "end"))
-        require(integer(selection["end"]) > integer(selection["start"], 0))
+    require(not ("selection" in target and "textSelection" in target))
+    for name in ("selection", "textSelection"):
+        if name in target:
+            selection = target[name]
+            fields(selection, ("start", "end"), ("start", "end"))
+            require(integer(selection["end"]) > integer(selection["start"], 0))
     return target
 
 
@@ -44,12 +54,44 @@ def preflight(service, db, owner, event):
         raise NotesError(409, "version_conflict")
     text = loc["text"]
     selection = target.get("selection")
-    if selection:
+    original_selection = target.get("textSelection")
+    if original_selection:
+        # TXT coordinates use the immutable original, never OCR or regenerated text.
+        import os
+        import stat
+
+        from .parsing import decode
+        from .service import LocalFileService
+
+        if file["format"] != "txt" or loc["representation"] != "native":
+            raise NotesError(400, "validation_failed")
+        with LocalFileService(service.control, service.kb).directory(owner) as directory:
+            try:
+                descriptor = os.open(
+                    target["fileId"] + ".raw", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
+                )
+            except OSError:
+                raise NotesError(409, "source_deleted") from None
+        with os.fdopen(descriptor, "rb") as original:
+            info = os.fstat(original.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_size != file["byte_length"]
+            ):
+                raise NotesError(409, "source_deleted")
+            text = decode(original.read())
+        if original_selection["end"] > len(text):
+            raise NotesError(400, "validation_failed")
+        text = text[original_selection["start"] : original_selection["end"]]
+    elif selection:
         if selection["end"] > len(text):
             raise NotesError(400, "validation_failed")
         text = text[selection["start"] : selection["end"]]
     highlight = event.get("highlightText", "")
-    if highlight and (highlight != text if selection else highlight not in text):
+    if highlight and (
+        highlight != text if selection or original_selection else highlight not in text
+    ):
         raise NotesError(400, "validation_failed")
 
 
@@ -74,7 +116,8 @@ def view(service, db, owner, record, row, event, *, session_id=None, external=Fa
         event["target"] = {
             k: v
             for k, v in target.items()
-            if k in {"fileId", "parseVersion", "locationId", "sessionId", "selection"}
+            if k
+            in {"fileId", "parseVersion", "locationId", "sessionId", "selection", "textSelection"}
         }
     event.update(
         version=record["version"],

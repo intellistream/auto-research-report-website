@@ -914,6 +914,13 @@ def _verify_private(db, owner):
         raise OperationError("private_schema_invalid", 4) from None
     with closing(sqlite3.connect(":memory:")) as expected:
         _execute_schema(expected)
+        # Title metadata is an additive live-store migration. Validate its exact
+        # definition when present, while accepting complete pre-title backups.
+        # Never migrate or repair the backup being verified.
+        if "title_origin" in {row[1] for row in db.execute("PRAGMA table_info(agent_sessions)")}:
+            from .session_titles import install_session_titles
+
+            install_session_titles(expected)
 
         def tables(conn):
             return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -950,6 +957,11 @@ def _verify_private(db, owner):
                 "local_files",
             ):
                 expected.execute(f"DROP TABLE {name}")
+        if tables(db) & local_tables and "retry_plan_json" not in {
+            row[1] for row in db.execute("PRAGMA table_info(local_file_jobs)")
+        }:
+            # Validate complete pre-scope #174 backups without modifying them.
+            expected.execute("ALTER TABLE local_file_jobs DROP COLUMN retry_plan_json")
         if tables(db) != tables(expected):
             raise OperationError("private_schema_invalid", 4)
         for table in tables(expected):

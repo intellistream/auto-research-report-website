@@ -130,7 +130,11 @@ class LocalFileWorker:
                 if self.stopping.is_set():
                     os.killpg(process.pid, signal.SIGKILL)
             try:
-                raw, _ = process.communicate(json_text(self.options).encode(), timeout=self.timeout)
+                options = dict(self.options)
+                plan = json.loads(job.get("retry_plan_json") or "{}")
+                if plan.get("mode") == "partial":
+                    options["retryPlan"] = plan
+                raw, _ = process.communicate(json_text(options).encode(), timeout=self.timeout)
                 if process.returncode or len(raw) > 20 * 1024 * 1024:
                     return dict(
                         ok=False, error=issue("parse_resource_limit", "service", retryable=True)
@@ -159,6 +163,39 @@ class LocalFileWorker:
         now = service.clock()
         file_id = job["file_id"]
         version = job["parse_version"]
+        plan = json.loads(job.get("retry_plan_json") or "{}")
+        # Read immutable base units and merge outside the publication transaction.
+        if output.get("ok") and plan.get("mode") == "partial":
+            from .retry import merge_result
+
+            with kb.connection(owner) as db:
+                saved = db.execute(
+                    "SELECT coverage_json FROM local_file_versions WHERE file_id=? AND parse_version=?",
+                    (file_id, plan["baseVersion"]),
+                ).fetchone()
+                rows = db.execute(
+                    "SELECT * FROM local_file_locations WHERE file_id=? AND parse_version=? ORDER BY ordinal",
+                    (file_id, plan["baseVersion"]),
+                ).fetchall()
+                filename = db.execute(
+                    "SELECT filename FROM local_files WHERE file_id=?", (file_id,)
+                ).fetchone()
+            if saved is None or not rows or filename is None:
+                return False
+            prefix = filename[0] + " · "
+            base = [
+                dict(
+                    text=r["text"],
+                    title=r["title"].removeprefix(prefix),
+                    location=json.loads(r["location_json"]),
+                    representation=r["representation"],
+                    aiReviewed=bool(r["ai_reviewed"]),
+                )
+                for r in rows
+            ]
+            output = output | dict(
+                result=merge_result(base, json.loads(saved[0]), output["result"], plan)
+            )
         with kb.transaction(owner) as db:
             current = db.execute(
                 "SELECT * FROM local_file_jobs WHERE job_id=?", (job["job_id"],)
@@ -167,8 +204,10 @@ class LocalFileWorker:
             if (
                 file is None
                 or file["deleted_at"] is not None
+                or current is None
                 or current["state"] != "running"
                 or current["claim_token"] != job["claim_token"]
+                or (plan.get("mode") == "partial" and file["parse_version"] != plan["baseVersion"])
             ):
                 return False
             if not output.get("ok"):
@@ -271,6 +310,13 @@ class LocalFileWorker:
             coverage = result["coverage"] | dict(
                 parserVersion=result.get("parserVersion"), metrics=result.get("metrics", {})
             )
+            if plan:
+                coverage["retry"] = dict(
+                    mode=plan["mode"],
+                    reason=plan["reason"],
+                    baseVersion=plan.get("baseVersion"),
+                    pages=[t["page"] for t in plan.get("targets", [])],
+                )
             db.execute(
                 "INSERT INTO local_file_versions VALUES(?,?,?)",
                 (file_id, version, json_text(coverage)),
@@ -363,23 +409,27 @@ class LocalFileWorker:
             self.service.prune_bindings(owner)
 
     async def loop(self):
-        while not self.stopping.is_set():
-            # Two fixed slots, not one thread per user or per upload.
-            tasks = [
-                asyncio.create_task(asyncio.to_thread(self.run_once))
-                for _ in range(self.concurrency)
-            ]
-            try:
-                # A transient owner-store failure must not terminate the queue
-                # supervisor or leave the other parser slot undrained.
-                await asyncio.gather(
-                    *(asyncio.shield(task) for task in tasks), return_exceptions=True
-                )
-            except asyncio.CancelledError:
-                self.stop()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                raise
-            await asyncio.sleep(1)
+        async def slot():
+            while not self.stopping.is_set():
+                try:
+                    worked = await asyncio.to_thread(self.run_once)
+                except Exception:
+                    # A transient claim/store failure backs off only this slot.
+                    worked = False
+                if not worked and not self.stopping.is_set():
+                    await asyncio.sleep(1)
+
+        # Keep exactly the configured number of slots. Each successful job frees
+        # its own slot immediately, even while another parser is still running.
+        tasks = [asyncio.create_task(slot()) for _ in range(self.concurrency)]
+        try:
+            await asyncio.gather(*(asyncio.shield(task) for task in tasks))
+        except asyncio.CancelledError:
+            # Shield the slots so cancellation cannot abandon a to_thread job.
+            # stop kills child groups; run_once requeues before the stores close.
+            self.stop()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
     def stop(self):
         self.stopping.set()

@@ -16,6 +16,7 @@ MESSAGES = {
     "idempotency_conflict": "上传标识已用于不同请求。",
     "upload_in_progress": "同一次上传正在接收，请稍后查询或重试。",
     "storage_unavailable": "文件存储暂不可用。",
+    "page_unavailable": "单页原文暂不可用，请使用受控原件读取。",
     "forbidden": "当前账号无权执行此操作。",
     "parse_timeout": "解析达到时间上限。",
     "parse_resource_limit": "解析达到资源保护上限。",
@@ -45,6 +46,7 @@ STATUS = {
     "account_bytes_exceeded": 413,
     "account_files_exceeded": 413,
     "storage_unavailable": 503,
+    "page_unavailable": 503,
 }
 
 
