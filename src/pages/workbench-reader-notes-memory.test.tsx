@@ -756,12 +756,27 @@ describe("section and selection callbacks", () => {
     const chip = { id: "section:r1:/sections/0", kind: "section", label: "证据章节", reportId: "r1", reportVersion: "catalog-revision-27",
       jsonPointer: "/sections/0", sectionId: "/sections/0", sectionTitle: "证据章节", studyId: "s1" };
     expect(onAskAgentAboutSection.mock.calls[0][0]).toMatchObject({ reference: chip, promptDraft: expect.any(String) });
-    fireEvent.click(within(section).getByRole("button", { name: "基于此节再做深度研究" })); await settle();
-    expect(onDeriveSubResearch).toHaveBeenCalledWith({ projectId: "project-1", queryDraft: "证据章节", days: 30, sourceReference: chip });
+    const outlineResearch = within(section).getByRole<HTMLButtonElement>("button", { name: "基于此节再做深度研究" });
+    fireEvent.click(outlineResearch); await settle();
+    expect(outlineResearch.disabled).toBe(true);
+    expect(onDeriveSubResearch).not.toHaveBeenCalled();
+    expect(within(section).getByText(/暂不支持携带报告章节来源/)).toBeTruthy();
+    expect(document.getElementById(outlineResearch.getAttribute("aria-describedby")!)?.textContent)
+      .toContain("暂不支持携带报告章节来源");
     fireEvent.click(within(section).getByRole("button", { name: "关联笔记 (1)" })); await settle();
     expect(screen.getByText("/sections/0")).toBeTruthy(); expect(screen.getByText("我的私有想法")).toBeTruthy();
     await click("跳转原文"); expect(onSelectSection).toHaveBeenCalledWith(chip);
     expect(screen.getByRole("button", { name: "阅读与笔记" }).getAttribute("aria-pressed")).toBe("true");
+    const bodyResearch = screen.getAllByRole<HTMLButtonElement>("button", { name: "基于此节再做深度研究" });
+    const descriptions = bodyResearch.map(button => button.getAttribute("aria-describedby"));
+    expect(new Set(descriptions).size).toBe(bodyResearch.length);
+    for (const button of bodyResearch) {
+      expect(button.disabled).toBe(true);
+      expect(document.getElementById(button.getAttribute("aria-describedby")!)?.textContent)
+        .toContain("暂不支持携带报告章节来源");
+      fireEvent.click(button);
+    }
+    expect(onDeriveSubResearch).not.toHaveBeenCalled();
     selectInReader(view.container); await click("就这段提问"); expect(onAskAgentAboutSection.mock.calls.at(-1)?.[0]).toMatchObject({ reference: { ...chip, id: expect.any(String), jsonPointer: pointer, sectionId: pointer, anchor: selection().anchor }, quote: selection().exact });
     expect(onAskAgentAboutSection.mock.calls.at(-1)?.[0].promptDraft).not.toContain(selection().exact);
     expect(fetcher).not.toHaveBeenCalled(); expect(notesApi.upsertItem).not.toHaveBeenCalled();
@@ -788,12 +803,12 @@ describe("section and selection callbacks", () => {
       target: { reportId: "r1", reportVersion: "v1", sectionId: "/sections/0", anchor: selection().anchor },
     });
   });
-  it.each([7, 30, 90, 180, 365])("preserves valid research days %s and bounds long Unicode query drafts", async days => {
+  it.each([7, 30, 90, 180, 365])("keeps unsupported section research disabled for report window %s", async days => {
     reportRead.mockImplementation(async () => blob({ sections: [{ title: "  " + "𠀀".repeat(160) + "\n\u0000", paragraphs: ["body"] }] }));
     const onDeriveSubResearch = vi.fn(); render(display({ enabled: true, onDeriveSubResearch }, job({ days })));
     await settle(); await click("阅读与笔记"); await click("基于此节再做深度研究");
-    expect(onDeriveSubResearch.mock.calls[0][0].days).toBe(days); expect(Array.from(onDeriveSubResearch.mock.calls[0][0].queryDraft)).toHaveLength(120);
-    expect(onDeriveSubResearch.mock.calls[0][0].queryDraft).not.toMatch(/[\u0000-\u001f]/);
+    expect((screen.getByRole("button", { name: "基于此节再做深度研究" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(onDeriveSubResearch).not.toHaveBeenCalled();
   });
 });
 
@@ -977,10 +992,11 @@ describe("request races and recovery regressions", () => {
     if (status === "version_conflict") expect(screen.getByText(/笔记版本冲突/)).toBeTruthy();
     else { await click(/笔记/, "tab"); expect(screen.getByText(status === "report_archived" ? "原文已归档" : "报告已永久删除，无法继续读取或写入笔记。")).toBeTruthy(); }
   });
-  it("normalizes an absent days value and a one-code-point title", async () => {
+  it("does not derive an unbound draft for an absent window or a one-code-point title", async () => {
     reportRead.mockImplementation(async () => blob({ sections: [{ title: "🚀", paragraphs: ["内容"] }] })); const onDeriveSubResearch = vi.fn();
     render(display({ enabled: true, onDeriveSubResearch }, job({ days: undefined }))); await settle(); await click("阅读与笔记"); await click("基于此节再做深度研究");
-    expect(onDeriveSubResearch.mock.calls[0][0].days).toBe(30); expect(Array.from(onDeriveSubResearch.mock.calls[0][0].queryDraft).length).toBeGreaterThanOrEqual(2);
+    expect((screen.getByRole("button", { name: "基于此节再做深度研究" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(onDeriveSubResearch).not.toHaveBeenCalled();
   });
 });
 
