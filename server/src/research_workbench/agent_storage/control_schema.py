@@ -592,6 +592,7 @@ def _check_sidecars(directory, basename):
 
 
 _CONTROL_DESCRIPTOR_LOCK = threading.RLock()
+_SHARED_WATCH_LIFECYCLE_LOCK = threading.Lock()
 _SHARED_CONTROL_WATCHES = weakref.WeakSet()
 
 
@@ -613,15 +614,22 @@ def _control_path_watch(pid):
     # Calls are serialized by _CONTROL_DESCRIPTOR_LOCK. Key by PID so a forked
     # child never consumes the parent's notifications. Finalization closes the
     # anonymous inotify fd on cache eviction/process exit, never a SQLite fd.
-    watch = _ControlPathWatch()
-    _SHARED_CONTROL_WATCHES.add(watch)
-    return watch
+    return _ControlPathWatch(shared=True)
+
+
+def _before_control_watch_fork():
+    _SHARED_WATCH_LIFECYCLE_LOCK.acquire()
+
+
+def _after_control_watch_fork_parent():
+    _SHARED_WATCH_LIFECYCLE_LOCK.release()
 
 
 def _reset_control_watch_after_fork():
     # A sibling thread may have held the inherited mutex at fork. Its owner
     # does not exist in the child, and the parent's queue must never be drained.
-    global _CONTROL_DESCRIPTOR_LOCK
+    global _CONTROL_DESCRIPTOR_LOCK, _SHARED_WATCH_LIFECYCLE_LOCK
+    _SHARED_WATCH_LIFECYCLE_LOCK = threading.Lock()
     _CONTROL_DESCRIPTOR_LOCK = threading.RLock()
     # Cache eviction does not close an object still referenced by an active
     # opener. Close child copies explicitly, without removing kernel watches
@@ -633,13 +641,18 @@ def _reset_control_watch_after_fork():
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_reset_control_watch_after_fork)
+    os.register_at_fork(
+        before=_before_control_watch_fork,
+        after_in_parent=_after_control_watch_fork_parent,
+        after_in_child=_reset_control_watch_after_fork,
+    )
 
 
 class _ControlPathWatch:
     """Keep evidence of rename-away/restore races until SQLite is verified."""
 
-    def __init__(self):
+    def __init__(self, *, shared=False):
+        self._shared = shared
         self._invalidated = False
         self._watches = set()
         self._entry_names: dict[int, set[bytes]] = {}
@@ -661,15 +674,29 @@ class _ControlPathWatch:
     def _initialize(self):
         self._require_valid()
         initialize, self._add, self._remove = _inotify_functions()
-        self.fd = initialize(os.O_NONBLOCK | os.O_CLOEXEC)
-        if self.fd < 0:
-            error = ctypes.get_errno()
-            if error in (errno.EMFILE, errno.ENFILE):
-                raise ControlPathResourceError(
-                    "inotify_emfile" if error == errno.EMFILE else "inotify_enfile"
-                )
-            raise OSError(error, "cannot watch Control-Plane path")
-        self._finalize = weakref.finalize(self, os.close, self.fd)
+        # Leaf lock: no descriptor mutex, SQL, business callbacks or fork here.
+        # Publish the FD, its finalizer and registry entry as one fork boundary.
+        with _SHARED_WATCH_LIFECYCLE_LOCK if self._shared else nullcontext():
+            self._require_valid()
+            self.fd = initialize(os.O_NONBLOCK | os.O_CLOEXEC)
+            if self.fd < 0:
+                error = ctypes.get_errno()
+                if error in (errno.EMFILE, errno.ENFILE):
+                    raise ControlPathResourceError(
+                        "inotify_emfile" if error == errno.EMFILE else "inotify_enfile"
+                    )
+                raise OSError(error, "cannot watch Control-Plane path")
+            try:
+                self._finalize = weakref.finalize(self, os.close, self.fd)
+                if self._shared:
+                    _SHARED_CONTROL_WATCHES.add(self)
+            except BaseException:
+                finalizer = getattr(self, "_finalize", None)
+                if finalizer is not None:
+                    finalizer.detach()
+                os.close(self.fd)
+                self.fd = -1
+                raise
 
     def __enter__(self):
         self._require_valid()
@@ -694,7 +721,7 @@ class _ControlPathWatch:
                 except BlockingIOError:
                     break
         except BaseException:
-            self._finalize()
+            self.close()
             raise
         finally:
             self._watches.clear()
@@ -703,7 +730,9 @@ class _ControlPathWatch:
 
     def close(self):
         self._require_valid()
-        self._finalize()
+        with _SHARED_WATCH_LIFECYCLE_LOCK if self._shared else nullcontext():
+            self._require_valid()
+            self._finalize()
         self._watches.clear()
         self._entry_names.clear()
         self._entries.clear()
