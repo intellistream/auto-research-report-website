@@ -41,6 +41,7 @@ SAFE_ERROR_MESSAGES = {
     "rate_limited": "Please wait before trying again.",
     "provider_unavailable": "The model provider is unavailable.",
     "tool_failed": "The tool could not complete the operation.",
+    "local_file_context_too_large": "本轮引用内容过长，请减少选中的文件后重试",
     "internal_error": "The operation could not be completed.",
     "cancelled": "The turn was cancelled.",
 }
@@ -61,6 +62,7 @@ ERROR_STATUS = dict(
     rate_limited=429,
     provider_unavailable=502,
     tool_failed=502,
+    local_file_context_too_large=413,
     internal_error=500,
 )
 SSE_HEADERS = {
@@ -242,7 +244,8 @@ def safe_error_payload(code):
     return dict(
         code=code,
         message=SAFE_ERROR_MESSAGES[code],
-        retryable=code in {"rate_limited", "provider_unavailable", "tool_failed"},
+        retryable=code
+        in {"rate_limited", "provider_unavailable", "tool_failed", "local_file_context_too_large"},
         traceId=str(uuid4()),
     )
 
@@ -285,6 +288,10 @@ def validate_event(event_type, payload):
     if event_type == "error" and (
         payload.get("code") not in SAFE_ERROR_MESSAGES
         or payload.get("message") != SAFE_ERROR_MESSAGES[payload["code"]]
+    ):
+        raise fail("invalid_request")
+    if "paragraphIndex" in payload and (
+        type(payload["paragraphIndex"]) is not int or not 0 <= payload["paragraphIndex"] < 4096
     ):
         raise fail("invalid_request")
     if event_type == "message.delta" and not isinstance(payload.get("text"), str):

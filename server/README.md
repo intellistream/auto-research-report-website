@@ -208,3 +208,44 @@ returns 503 `page_unavailable` with a reason; the client may then use the existi
 controlled `/original` Range endpoint. Authorization, deletion and unavailable
 version errors must stop display rather than trigger an access bypass. Full text
 reading and versioned location/note routes remain available.
+
+### Explicit file context and paragraph sources (#174)
+
+An explicit `local_file` selection snapshots a published parse version. The answer
+request receives every available position, in selection and original ordinal order,
+including OCR and visual descriptions. File text bypasses lexical routing, search
+pagination and evidence compaction. Merely binding a file to a scope does not select
+it. Other selected reports/notes keep their existing switches and selection rules;
+a valid explicit file can answer with all four corpus switches disabled.
+
+The existing metered answer adapter asks for ordered paragraphs and IDs from the
+source catalog in the actual request. It does not attach the candidate citation
+list by default. Invalid/unknown IDs are ignored; live revocation still denies the
+answer. Plain supplier text remains readable with no inferred sources. Text deltas
+contain no JSON framing. New `message.delta` and `citation.attached` events carry
+optional zero-based `paragraphIndex`; the first delta of a subsequent paragraph
+includes two newlines for old clients. A paragraph deduplicates source identities,
+while the same source may be attached to several paragraphs.
+
+New message DTOs have optional `paragraphs: [{text, citations}]`; `body` joins those
+texts with two newlines. Old messages are not assigned guessed paragraph sources.
+Durable metadata stores answer character boundaries and verified attachments, not
+another copy of file text. Hot/cold reads recheck the original source dependencies.
+Missing citations never remove the body permissions. Interruptions preserve already
+displayed, still-authorized paragraphs and keep the existing failed/cancelled and
+settled/pending accounting states. Full selected-file text is cleared from the
+in-memory turn at the end of execution.
+
+`WORKBENCH_ANSWER_LLM_MAX_REQUEST_BYTES` (default 131072) and
+`WORKBENCH_ANSWER_LLM_CONTEXT_WINDOW_TOKENS` (default 128000) bound requests.
+Operators must verify the context cap for the configured provider/model. The
+reviewed text path uses UTF-8 request bytes as a conservative token upper bound,
+plus 1024 for framing and the configured output reservation; this is not a claim
+that file bytes equal actual model tokens. Request encoding matches the HTTP JSON
+body. Older optional history and automatic supplements may be reduced; mandatory
+selected contents are never silently truncated. If they still do not fit,
+`local_file_context_too_large` is reported before planning/answer calls. The normal
+turn route may already have returned 201: the SSE error and turn `errorCode` carry
+the same code, with settled zero model usage and preserved retry input. Its HTTP
+error mapping is 413. Actual billable usage always comes from the supplier receipt;
+unknown delivery stays pending and is never implicitly resent.

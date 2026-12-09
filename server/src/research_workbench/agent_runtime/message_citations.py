@@ -17,6 +17,8 @@ FIELDS = (
     "location",
     "representation",
     "aiReviewed",
+    "publicTarget",
+    "paragraphIndex",
 )
 
 

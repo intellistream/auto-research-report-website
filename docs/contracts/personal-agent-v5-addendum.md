@@ -391,3 +391,18 @@ v4 备份清单使用 `local_file_original`，仅接受指定 owner 下以 UUID 
 阅读元数据 `/reader` 只投影身份、格式、字节、当前版本与物理总页数；完整覆盖诊断仍在
 原详情接口。按物理页的 `/pages/{page}?parseVersion=...` 传输为受权限控制的临时原页，
 不新增存储表或公开缓存；它与 `/original`、位置及笔记采用相同所有者和当前范围规则。
+
+
+### #174 全文取材与逐段来源
+
+本轮不新增业务表或控制库版本。运行记录的 selectedFileVersions 保存已选文件及解析版本、
+位置数与摘要；answerSourceCatalog 只保存本轮发送过的来源编号与真实入口，answerContext
+保存字节数、保守 token 上界、输出预留及请求摘要，不复制文件全文。answerParagraphs
+保存 body 中的 Unicode code point 起止边界；answerCitations 及 citation.attached 增加
+可选 paragraphIndex。读取端用已核权的正文边界与来源回执恢复可选 paragraphs，旧记录保持
+原格式。跨段来源复用不会因为段内去重而丢失。
+
+local_file_context_too_large 为新增安全错误码；超限不准备/发送回答或规划模型调用，已有
+轮次按零模型用量结算并保留输入。原请求字节限额继续生效，不能通过截掉显式文件正文满足
+旧检索预算。中断的已展示正文保存为 answerPartialPersisted，仍以原轮次失败/取消状态及
+真实费用回执或 pending 状态回读，不能把未完成正文标成 answerPersisted 成功。

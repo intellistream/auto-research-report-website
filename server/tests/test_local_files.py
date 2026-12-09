@@ -80,6 +80,27 @@ def ready(files, **options):
     return file
 
 
+def controlled_file_answer(*, context, query, evidence):
+    """Echo supplied test evidence; exercise provenance without claiming model quality."""
+    segments = [
+        segment for file in evidence.data.get("selectedFiles", []) for segment in file["segments"]
+    ]
+    segments.extend(evidence.data.get("hits", []))
+    selected = segments
+    import re
+
+    page = re.search("第 ([0-9]+) 页", query)
+    if page:
+        selected = [s for s in segments if s.get("location", {}).get("page") == int(page[1])]
+    text = chr(10).join(s["text"] for s in selected)
+    if any(s.get("representation") == "ocr" and not s.get("aiReviewed") for s in selected):
+        text = "该表读数待复核。" + text
+    return dict(
+        text=text or "No matching evidence.",
+        citations=[dict(resourceId=s["resourceId"]) for s in selected],
+    )
+
+
 def test_upload_parse_locations_range_and_scope(files, env):
     client, service, worker, runtime, a = files
     file = ready(files)
@@ -234,6 +255,7 @@ def test_source_delete_purges_and_blocks_late_publication(files):
 
 
 def test_actual_qa_evidence_selection_exclusion_and_history(files, env):
+    files[3].answer_generator = controlled_file_answer
     file = ready(files)
     client, service, worker, runtime, a = files
     chip = dict(
@@ -664,6 +686,7 @@ def test_visual_endpoint_policy_and_openai_payload(monkeypatch):
 
 
 def test_supplemental_retry_preserves_old_version_and_navigation(files, env):
+    files[3].answer_generator = controlled_file_answer
     file = ready(files)
     identity = file["fileId"]
     client, service, worker, runtime, a = files
@@ -1105,6 +1128,7 @@ def test_exclusion_identity_survives_file_deletion_for_retry(files):
 
 
 def test_selected_note_and_local_document_are_both_evidence(files, env):
+    files[3].answer_generator = controlled_file_answer
     from research_workbench.agent_notes import build_agent_notes_router
 
     file_a = ready(files, text="Alpha 12 ms is the selected document evidence.", filename="a.txt")

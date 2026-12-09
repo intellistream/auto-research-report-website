@@ -11,7 +11,9 @@ no_network, pdf_samples = harness.no_network, harness.pdf_samples
 
 
 def ask(files, file, query="32 ms latency"):
-    client, _, _, _, session = files
+    client, _, _, runtime, session = files
+    if runtime.answer_generator is None:
+        runtime.answer_generator = harness.controlled_file_answer
     created = client.post(
         f"/api/agent/sessions/{session}/turns",
         json=dict(
@@ -79,7 +81,8 @@ def test_ordinary_file_question_displays_only_the_answer_and_source_links(files,
     assert client.get(turn["eventsUrl"]).status_code == 200
     message = assistant(files, turn)
     assert message["body"] == expected
-    assert any(
+    assert bool(message["citations"]) is with_model
+    assert all(
         c.get("fileId") == file["fileId"] and c.get("locationId") and c.get("parseVersion")
         for c in message["citations"]
     )
@@ -89,7 +92,11 @@ def test_answer_citations_are_durable_and_distinct_from_retrieved_hits(files):
     file = ready(files)
 
     async def generate(**kwargs):
-        hits = kwargs["evidence"].data["hits"]
+        hits = [
+            segment
+            for file in kwargs["evidence"].data["selectedFiles"]
+            for segment in file["segments"]
+        ]
         assert len(hits) > 1
         return dict(text=hits[0]["text"], citations=[dict(resourceId=hits[0]["resourceId"])])
 

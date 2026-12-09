@@ -29,7 +29,7 @@ from ..retrieval.transport_security import (
     validate_proxy,
 )
 from .answer_send import authorize_answer_send
-from .conversation_history import conversation_history
+from .conversation_history import conversation_history as conversation_history
 from .sse import AgentRuntimeError
 
 LOG = logging.getLogger(__name__)
@@ -103,6 +103,8 @@ class AnswerLLMConfig:
     max_line_bytes: int = 64 * 1024
     max_chunk_bytes: int = 256 * 1024
     max_request_bytes: int = 128 * 1024
+    # Operator context cap; verify this value against the configured provider.
+    context_window_tokens: int = 128_000
     # Conservative per-call reservation, never a substituted actual price.
     max_cost_nusd: int = 250_000_000
 
@@ -154,6 +156,13 @@ class AnswerLLMConfig:
                     self, name, bounded_integer(getattr(self, name), 64, 16 * 1024 * 1024)
                 )
             bounded_integer(self.max_cost_nusd, 1, 2**63 - 1)
+            object.__setattr__(
+                self,
+                "context_window_tokens",
+                bounded_integer(self.context_window_tokens, 64, 2_000_000),
+            )
+            if self.context_window_tokens <= self.max_tokens + 1024:
+                raise ValueError
         except (ValueError, TypeError):
             raise AnswerLLMError("invalid_configuration", delivery_state="not_sent") from None
         if self.strict_zdr and (self.base_url not in ZDR_BASE_URLS or self.model not in ZDR_MODELS):
@@ -336,7 +345,9 @@ class OpenAICompatibleAnswerLLMClient:
         if effort is not None:
             payload["reasoning_effort"] = effort
         try:
-            encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+            encoded = json.dumps(
+                payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            ).encode()
         except (TypeError, ValueError, UnicodeError, RecursionError):
             raise AnswerLLMError("invalid_request", delivery_state="not_sent") from None
         if len(encoded) > self.config.max_request_bytes:
@@ -726,22 +737,6 @@ def build_answer_generator(client, *, allow_fallback=True):
         from .sse import fail
 
         service, state = context.runtime.service, context.state
-        # Use the recorded request solely in private memory to preserve deterministic skill output.
-        with service.kb_store.connection(context.owner_user_id) as db:
-            request = service.journal.metadata(db, context.turn_id).get("request", {})
-            tool = request.get("tool", "kb_decision_search")
-            if "tool" not in request:
-                for mention, name in (
-                    ("@研究查询", "research_query"),
-                    ("@拆解报告", "decompose_report"),
-                    ("@跨报告对比", "compare_reports"),
-                    ("@检索笔记", "note_lookup"),
-                    ("@检索公开资料", "public_daily_search"),
-                    ("@查询我的反馈", "feedback_lookup"),
-                ):
-                    if query.startswith(mention):
-                        tool = name
-                        break
         await context.checkpoint()
         async with state.lock:
             service.check_side_effects(state)
@@ -781,17 +776,18 @@ def build_answer_generator(client, *, allow_fallback=True):
                     },
                     {"role": "user", "content": json.dumps({"query": query}, ensure_ascii=False)},
                 ]
-            base_bytes = len(json.dumps(client.payload(messages), ensure_ascii=False).encode())
-            history = conversation_history(
-                service,
-                state,
-                max_turns=0 if _planning else client.config.history_max_turns,
-                max_tokens=client.config.history_max_tokens,
-                max_bytes=client.config.max_request_bytes - base_bytes,
-            )
-            service.verify_sources(state, state.source_ids)
-            messages[1:1] = history
-            encoded = json.dumps(client.payload(messages), ensure_ascii=False).encode()
+            if not _planning:
+                from .answer_context import request_messages
+
+                messages, catalog, encoded = request_messages(client, context, query, evidence)
+            else:
+                catalog = {}
+                encoded = json.dumps(
+                    client.payload(messages),
+                    ensure_ascii=False,
+                    allow_nan=False,
+                    separators=(",", ":"),
+                ).encode()
             # Budget the complete request, including history. Reviewed text-only
             # models use the same conservative $10 / million ceiling as other calls.
             if client.config.model not in ZDR_MODELS or client.config.base_url not in ZDR_BASE_URLS:
@@ -807,8 +803,8 @@ def build_answer_generator(client, *, allow_fallback=True):
             state.call_index += 1
             service.ledger.extend_turn_reservation(
                 state.turn_id,
-                additional_tokens=len(encoded) + client.config.max_tokens,
-                additional_cost_nusd=client.config.max_cost_nusd,
+                additional_tokens=site_tokens,
+                additional_cost_nusd=site_cost,
             )
             call = service.ledger.prepare_call(
                 state.turn_id,
@@ -885,6 +881,13 @@ def build_answer_generator(client, *, allow_fallback=True):
             try:
                 authorize_answer_send(service, state, call["call_id"])
                 send_admitted = True
+                if not _planning:
+                    service.journal.update_metadata(
+                        state.owner_user_id,
+                        state.turn_id,
+                        answerContextSent=True,
+                        answerInputCallId=call["call_id"],
+                    )
             except AgentRuntimeError as exc:
                 send_error = exc
                 raise
@@ -902,6 +905,11 @@ def build_answer_generator(client, *, allow_fallback=True):
         # otherwise backpressure the paid stream until its absolute deadline.
         buffered = ""
         last_flush = time.monotonic()
+        from .answer_paragraphs import ParagraphDecoder
+
+        decoder = None if _planning else ParagraphDecoder(catalog)
+        visible = []
+
         try:
             async for chunk in stream:
                 last = chunk
@@ -920,7 +928,12 @@ def build_answer_generator(client, *, allow_fallback=True):
                     await context.checkpoint()
                     service.verify_sources(state, state.source_ids)
                     emitted = True
-                    yield {"text": buffered}
+                    if decoder is None:
+                        yield {"text": buffered}
+                    else:
+                        for value in decoder.feed(buffered):
+                            visible.append(value.get("text", ""))
+                            yield value
                     buffered = ""
                     # Exclude the consumer's disk-write time from the flush timer.
                     last_flush = time.monotonic()
@@ -928,8 +941,17 @@ def build_answer_generator(client, *, allow_fallback=True):
                 await context.checkpoint()
                 service.verify_sources(state, state.source_ids)
                 emitted = True
-                yield {"text": buffered}
-            if not "".join(pieces).strip():
+                if decoder is None:
+                    yield {"text": buffered}
+                else:
+                    for value in decoder.feed(buffered):
+                        visible.append(value.get("text", ""))
+                        yield value
+            if decoder is not None:
+                for value in decoder.feed("", final=True):
+                    visible.append(value.get("text", ""))
+                    yield value
+            if not "".join(pieces if decoder is None else visible).strip():
                 # Authoritative usage above remains settled. An empty provider
                 # answer is not a successful user turn, and must not be retried
                 # implicitly or replaced by an invented answer.
@@ -938,7 +960,8 @@ def build_answer_generator(client, *, allow_fallback=True):
                     delivery_state="completed",
                     usage=last,
                 )
-            yield {"citations": list(evidence.citations)}
+            # ParagraphDecoder only attaches IDs selected by the model from this request.
+
         except asyncio.CancelledError:
             if not send_admitted:
                 service.ledger.mark_call_provably_unsent(call["call_id"])
@@ -957,7 +980,7 @@ def build_answer_generator(client, *, allow_fallback=True):
             if allow_fallback and not _planning and exc.retryable and not emitted:
                 LOG.info("answer_llm_fallback", extra=metadata)
                 await context.checkpoint()
-                yield deterministic_answer(evidence, tool, request=request)
+                yield {"text": "暂时无法生成回答。", "paragraphIndex": 0}
             else:
                 raise fail("provider_unavailable") from None
         finally:
@@ -988,5 +1011,16 @@ def build_answer_generator(client, *, allow_fallback=True):
             await stream.aclose()
         return "".join(chunks)
 
+    def preflight(*, context, query):
+        from types import SimpleNamespace
+
+        from .answer_context import request_messages
+
+        request_messages(
+            client, context, query, SimpleNamespace(data={}, citations=()), preflight=True
+        )
+
     generate.plan_query = plan_query
+    generate.preflight = preflight
+    generate.config = client.config
     return generate

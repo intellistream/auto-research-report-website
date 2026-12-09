@@ -520,6 +520,8 @@ class WorkbenchConfig:
                     "reasoning_effort",
                     "history_max_turns",
                     "history_max_tokens",
+                    "context_window_tokens",
+                    "max_request_bytes",
                     "strict_zdr",
                     "allow_private_http",
                 ),

@@ -73,7 +73,9 @@ def selected_hits(runtime, context, query):
 
     expression = build_safe_fts_query(query)
     with runtime.service.kb_store.connection(context.owner_user_id) as db:
-        for file_id in sorted(selected):
+        for file_id in (
+            [] if getattr(context.state, "full_file_context", None) else sorted(selected)
+        ):
             chosen = next(
                 c.get("parseVersion")
                 for c in context.state.references
@@ -239,7 +241,9 @@ def enrich_output(runtime, context, output):
     if coverage:
         data["fileCoverage"] = coverage
         data["coverageNotice"] = (
-            "本轮仅取材下列片段；概述整篇时说明取材范围，问到缺失页/区域时说明缺口。文件的已识别总页数不代表本轮已取材的页数。无命中时说明未找到依据。"
+            "本轮显式文件的全部可用位置由 selectedFiles 提供；已识别页数不代表缺失区域已经可读，须依据各版本的 coverage 说明缺口。"
+            if getattr(context.state, "full_file_context", None)
+            else "本轮仅取材下列片段；概述整篇时说明取材范围，问到缺失页/区域时说明缺口。文件的已识别总页数不代表本轮已取材的页数。无命中时说明未找到依据。"
         )
     # Preserve the existing 32 KB tool evidence budget including new locations.
     while len(json.dumps(data, ensure_ascii=False).encode()) > 29000 and data["hits"]:
@@ -253,7 +257,9 @@ def enrich_output(runtime, context, output):
             0, data.get("totalSections", len(data["hits"])) - len(data["hits"])
         )
         data["truncated"] = bool(data.get("truncated") or data["omittedSections"])
-    context.state.local_file_evidence = {h["resourceId"] for h in data["hits"] if h.get("fileId")}
+    context.state.local_file_evidence = set(getattr(context.state, "local_file_evidence", ())) | {
+        h["resourceId"] for h in data["hits"] if h.get("fileId")
+    }
     # Bound lineage to text actually supplied to the answer model.
     result = runtime._selected_search_output(
         SkillOutput(

@@ -428,7 +428,10 @@ def build_agent_runtime_router(
         body = await strict_body(
             request, {"message", "tool", "arguments", "references", "excludedFileIds"}, {"message"}
         )
-        body["message"] = text_field(body["message"])
+        text_field(body["message"])
+        if len(body["message"]) > 32000:
+            raise fail("invalid_request")
+        # Validate without rewriting the original question sent to the model.
         if "arguments" in body and "tool" not in body:
             raise fail("invalid_request")
         if "tool" in body:

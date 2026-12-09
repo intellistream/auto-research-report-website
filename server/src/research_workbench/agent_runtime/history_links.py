@@ -88,7 +88,14 @@ def restore_links(service, owner, session, message, *, cold_index=None):
                     if "url" in payload:
                         public_url(payload["url"])
                     elif "publicTarget" not in payload:
-                        service.validate_citation(state, {"resourceId": payload["resourceId"]})
+                        node = db.execute(
+                            "SELECT * FROM kb_nodes WHERE node_id=?", (payload["resourceId"],)
+                        ).fetchone()
+                        if node is None:
+                            continue
+                        # Historical reads use current source permissions, without
+                        # inventing an active paid-turn authorization version.
+                        service.skills.authorize_node(context, db, node)
                     result["citations"].append(
                         {
                             key: payload[key]
@@ -99,6 +106,7 @@ def restore_links(service, owner, session, message, *, cold_index=None):
                                 "url",
                                 "title",
                                 "publicTarget",
+                                "paragraphIndex",
                             )
                             if key in payload
                         }
@@ -135,4 +143,10 @@ def restore_links(service, owner, session, message, *, cold_index=None):
                     result["citations"].append(
                         {key: citation[key] for key in FIELDS if key in citation}
                     )
+    if message["role"] == "assistant":
+        from .answer_paragraphs import restore_paragraphs
+
+        paragraphs = restore_paragraphs(meta, message.get("body", ""), result["citations"])
+        if paragraphs is not None:
+            result["paragraphs"] = paragraphs
     return result
