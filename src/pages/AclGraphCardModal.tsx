@@ -11,11 +11,14 @@ import {
   type AclGraphBadgeSpec,
   type AclGraphModalEntry,
 } from "./aclgraph-analysis";
+import type { LifecycleBrief } from "./aclgraph-lifecycle-brief";
 import "./aclgraph-analysis.css";
 
 export type AclGraphModalNavScope = "problem" | "global";
 export type AclGraphCardModalProps = {
   entry: AclGraphModalEntry;
+  brief?: LifecycleBrief;
+  opener?: HTMLElement | null;
   problemCardTotal: number;
   globalCardTotal: number;
   globalScopeLabel?: string;
@@ -63,10 +66,11 @@ function FieldGrid({ fields }: { fields: readonly (readonly [string, string])[] 
 }
 
 export default function AclGraphCardModal({
-  entry, problemCardTotal, globalCardTotal, navScope, onNavScopeChange,
+  entry, brief, opener, problemCardTotal, globalCardTotal, navScope, onNavScopeChange,
   previous, next, onSelectEntry, onClose, globalScopeLabel = "全专题",
 }: AclGraphCardModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const openingControl = useRef(opener);
   const bodyRef = useRef<HTMLDivElement>(null);
   const dismissFromBackdrop = useRef(false);
   const { card, problem } = entry;
@@ -80,7 +84,7 @@ export default function AclGraphCardModal({
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const opener = openingControl.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     dialogRef.current?.focus({ preventScroll: true });
@@ -142,7 +146,7 @@ export default function AclGraphCardModal({
       dismissFromBackdrop.current = false;
     }}>
     <div
-      className={`acl-card-modal acl-modal-${card.kind}`}
+      className={`acl-card-modal acl-modal-${card.kind}${brief ? " acl-brief-modal" : ""}`}
       ref={dialogRef}
       role="dialog"
       aria-modal="true"
@@ -156,7 +160,7 @@ export default function AclGraphCardModal({
           <span className="acl-modal-position">{position}</span>
           <button type="button" className="acl-modal-close" aria-label="关闭卡片详情" onClick={onClose}>×</button>
         </div>
-        <div className="acl-modal-card-heading">
+        {!brief && <div className="acl-modal-card-heading">
           {card.kind === "pr" && <a className="acl-modal-repository" href={safeAnalysisUrl(card.url)} target="_blank" rel="noopener noreferrer">
             {formatRepositoryLabel(card.repository)} #{card.number}
           </a>}
@@ -180,10 +184,27 @@ export default function AclGraphCardModal({
           {sourceUrl && <a className="acl-modal-source-link" href={sourceUrl} target="_blank" rel="noopener noreferrer">
             {card.kind === "paper" ? "查看 arXiv / 论文原文" : "查看 GitHub PR"} <ExternalLink size={14} aria-hidden="true" />
           </a>}
-        </div>
+        </div>}
       </header>
 
       <div className="acl-modal-body" ref={bodyRef}>
+        {brief && <section className="acl-evidence-brief" aria-label="材料证据摘要">
+          <header>
+            <div><h2 id="acl-card-modal-title">{brief.name}</h2><p>{card.kind === "pr" ? card.displayTitle : card.title}</p>
+              {card.kind === "pr" && card.title !== card.displayTitle && <small lang="en">{card.title}</small>}
+              <small>{card.kind === "paper" ? [card.venueOrYear, card.authors.join("、"), READ_DEPTH_BADGES[card.readDepth].label].filter(Boolean).join(" · ")
+                : formatRepositoryLabel(card.repository) + " · " + formatPrStateBadge(card.state, card.mergedAt).label + " · " + ASCEND_APPLICABILITY_BADGES[card.ascendApplicability].label}</small>
+            </div>
+            {sourceUrl && <a href={sourceUrl} target="_blank" rel="noopener noreferrer">{card.kind === "paper" ? "打开论文" : "打开 PR"} <ExternalLink size={14} aria-hidden="true" /></a>}
+          </header>
+          <div className="acl-brief-claim"><h3>{brief.label}</h3><p>{brief.claim}</p></div>
+          <dl>
+            {brief.motivation && <div><dt>问题有多大</dt><dd>{brief.motivation}</dd></div>}
+            <div><dt>作者报告的结果</dt><dd>{brief.result}</dd></div>
+            <div><dt>测量条件</dt><dd>{brief.conditions}</dd></div>
+            <div><dt>证据边界</dt><dd>{brief.boundary}</dd></div>
+          </dl>
+        </section>}
         {card.kind === "paper" ? <>
           <section className="acl-v2-section" aria-labelledby="acl-v2-problem">
             {"question" in card.problem ? <>
