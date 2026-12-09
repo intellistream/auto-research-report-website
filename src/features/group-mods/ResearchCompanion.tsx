@@ -29,17 +29,15 @@ export function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
 
 function ResearchQuestions({ directory }: { directory: URLSearchParams }) {
   const [query] = useSearchParams();
-  const snapshot = query.get("snapshot");
-  const { bundle, error } = useGroupData(snapshot);
+  const { bundle, error } = useGroupData(null);
   const selected = query.get("question");
   const modFilter = query.get("mod");
-  const proposed = snapshot ? [] : comparisonEntries.filter(entry =>
+  const proposed = comparisonEntries.filter(entry =>
     entry.next && (!selected || entry.previousQuestion?.id === selected) && (!modFilter || entry.modId === modFilter));
   const questions = bundle?.payload.questions.filter(q =>
     (!selected || q.id === selected) && (!modFilter || q.modIds.includes("mod:vllm-hust:" + modFilter))
-    && (snapshot || !comparisonEntries.some(entry => entry.previousQuestion?.id === q.id))) ?? [];
+    && !comparisonEntries.some(entry => entry.previousQuestion?.id === q.id)) ?? [];
   return <div className="gm-profile">
-    {snapshot && <p className="gm-notice">历史问题快照 · {bundle?.payload.asOf ?? "正在读取"} · {snapshot.slice(0, 8)}。以下保留当时的表述与验证前提。</p>}
     {proposed.map(entry => {
       const mod = researchAtlas.mods.find(item => item.id === entry.modId);
       const previous = entry.previousQuestion;
@@ -54,7 +52,7 @@ function ResearchQuestions({ directory }: { directory: URLSearchParams }) {
     })}
     {error && <p role="status">部分研究问题的原始记录暂不可用。</p>}
     {bundle && questions.length > 0 && <>
-      {!snapshot && <p className="gm-muted">早期问题记录 · {bundle.payload.asOf} · {bundle.payloadSha256.slice(0, 8)}</p>}
+      <p className="gm-muted">早期问题记录 · {bundle.payload.asOf} · {bundle.payloadSha256.slice(0, 8)}</p>
       <QuestionCollection questions={questions} bundle={bundle} query={query} selectedQuestion={selected} />
     </>}
     {!proposed.length && !questions.length && bundle && <Empty>该 MOD 尚未登记后续研究问题。</Empty>}

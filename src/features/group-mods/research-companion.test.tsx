@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import archivedIndex from "../../../public/group-research/index.json";
 import archivedBundle from "../../../public/group-research/versions/02168a73bd33f8eae8f307f7984c859e0ada7e9c9f32727847c8a899e5b468c7/bundle.json";
 import GroupMods from "../../pages/GroupMods";
 
@@ -9,6 +10,7 @@ vi.mock("./data", async importOriginal => ({
   ...await importOriginal<typeof import("./data")>(),
   useGroupData: (snapshot: string | null) => ({
     bundle: snapshot === null || snapshot === archivedBundle.payloadSha256 ? archivedBundle : undefined,
+    index: archivedIndex,
   }),
 }));
 
@@ -21,6 +23,13 @@ function open(url: string) {
 }
 
 describe("research questions in the current MOD directory", () => {
+  it("renders a pinned directory with its original archive navigation", () => {
+    const router = open("/group-mods?snapshot=" + archivedBundle.payloadSha256);
+    expect(screen.getByRole("heading", { name: "MOD 与社区 PR 对照", level: 1 })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "MOD 与社区 PR" })).toBeTruthy();
+    expect(new URLSearchParams(router.state.location.search).get("snapshot")).toBe(archivedBundle.payloadSha256);
+  });
+
   it("restores all active filters after following a research question to a different MOD", () => {
     const state = new URLSearchParams({
       search: "BidKV", team: "ours", view: "research-community", comparison: "direct", category: "请求路由与调度",
@@ -42,7 +51,7 @@ describe("research questions in the current MOD directory", () => {
     expect(screen.queryByText(/当前未实现，不直接加入成绩/)).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "查看历史问题记录" }));
     expect(new URLSearchParams(router.state.location.search).get("snapshot")).toBe(archivedBundle.payloadSha256);
-    expect(screen.getByText(/历史问题快照.*02168a73/)).toBeTruthy();
+    expect(screen.getByText("资料版本 02168a73")).toBeTruthy();
     expect(screen.getByText(/当前未实现，不直接加入成绩/)).toBeTruthy();
   });
 });
