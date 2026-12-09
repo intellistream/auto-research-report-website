@@ -80,7 +80,19 @@ EXPECTED_WEBSITE_V4_TABLES = EXPECTED_WEBSITE_TABLES | CONTROL_PLANE_V4_TABLES
 
 
 class ControlSchemaError(ValueError):
-    pass
+    code = "control_integrity_failed"
+
+
+class ControlPathError(ControlSchemaError):
+    code = "control_path_unsafe"
+
+
+class ControlPathResourceError(ControlSchemaError):
+    """Content-free classification of inotify instance exhaustion."""
+
+    def __init__(self, code):
+        self.code = code if code in {"inotify_emfile", "inotify_enfile"} else "path_watch_failed"
+        super().__init__(self.code)
 
 
 class ControlStoreError(ValueError):
@@ -533,7 +545,7 @@ def _columns(db, table):
 def _path(database_path):
     path = Path(database_path)
     if not path.is_absolute() or path == Path(path.anchor) or ".." in path.parts:
-        raise ControlSchemaError("explicit absolute database path required")
+        raise ControlPathError("explicit absolute database path required")
     return path
 
 
@@ -544,7 +556,7 @@ def _safe_file(info):
         or info.st_mode & 0o7133
         or not info.st_mode & stat.S_IRUSR
     ):
-        raise ControlSchemaError("unsafe Control-Plane file type, links, or permissions")
+        raise ControlPathError("unsafe Control-Plane file type, links, or permissions")
 
 
 def _proc_fd_available():
@@ -555,7 +567,7 @@ def _proc_fd_available():
             return False
         raise
     if not stat.S_ISDIR(info.st_mode):
-        raise ControlSchemaError("/proc/self/fd must be a directory")
+        raise ControlPathError("/proc/self/fd must be a directory")
     return True
 
 
@@ -603,6 +615,18 @@ def _control_path_watch(pid):
     return _ControlPathWatch()
 
 
+def _reset_control_watch_after_fork():
+    # A sibling thread may have held the inherited mutex at fork. Its owner
+    # does not exist in the child, and the parent's queue must never be drained.
+    global _CONTROL_DESCRIPTOR_LOCK
+    _CONTROL_DESCRIPTOR_LOCK = threading.RLock()
+    _control_path_watch.cache_clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_control_watch_after_fork)
+
+
 class _ControlPathWatch:
     """Keep evidence of rename-away/restore races until SQLite is verified."""
 
@@ -616,7 +640,12 @@ class _ControlPathWatch:
         initialize, self._add, self._remove = _inotify_functions()
         self.fd = initialize(os.O_NONBLOCK | os.O_CLOEXEC)
         if self.fd < 0:
-            raise OSError(ctypes.get_errno(), "cannot watch Control-Plane path")
+            error = ctypes.get_errno()
+            if error in (errno.EMFILE, errno.ENFILE):
+                raise ControlPathResourceError(
+                    "inotify_emfile" if error == errno.EMFILE else "inotify_enfile"
+                )
+            raise OSError(error, "cannot watch Control-Plane path")
         self._finalize = weakref.finalize(self, os.close, self.fd)
 
     def __enter__(self):
@@ -685,7 +714,7 @@ class _ControlPathWatch:
             except BlockingIOError:
                 return
             if not events:
-                raise ControlSchemaError("Control-Plane path watch lost")
+                raise ControlPathError("Control-Plane path watch lost")
             offset = 0
             while offset < len(events):
                 wd, mask, _, size = struct.unpack_from("iIII", events, offset)
@@ -699,7 +728,7 @@ class _ControlPathWatch:
                     or name in self._entry_names.get(wd, ())
                     or (wd in self._entries and name == os.fsencode(basename))
                 ):
-                    raise ControlSchemaError("Control-Plane database path changed during open")
+                    raise ControlPathError("Control-Plane database path changed during open")
 
 
 def _is_root_immutable_dir(info):
@@ -721,18 +750,24 @@ def _verify_directory_chain(chain):
             or not stat.S_ISDIR(current.st_mode)
             or (pinned.st_dev, pinned.st_ino) != (current.st_dev, current.st_ino)
         ):
-            raise ControlSchemaError("Control-Plane database path changed during open")
+            raise ControlPathError("Control-Plane database path changed during open")
 
 
 class _ControlPathGuard:
-    """Own a no-/proc watch queue and pinned descriptors for the full path."""
+    """Pin the full path, using an owned queue or a serialized borrowed queue.
 
-    def __init__(self, verified_dir, *, entries=False):
+    A borrowed queue belongs to the caller's watch context. It must remain
+    exclusively held through all checks; closing this guard never resets it.
+    Long-lived private-KB guards retain their own queue and lifecycle.
+    """
+
+    def __init__(self, verified_dir, *, entries=False, watch=None):
         self.verified_dir = Path(verified_dir)
         if not self.verified_dir.is_absolute() or ".." in self.verified_dir.parts:
-            raise ControlSchemaError("explicit absolute directory path required")
+            raise ControlPathError("explicit absolute directory path required")
         self.chain = []
-        self.watch = _ControlPathWatch()
+        self._owns_watch = watch is None
+        self.watch = _ControlPathWatch() if watch is None else watch
         try:
             ancestor_flags = (
                 getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -750,7 +785,7 @@ class _ControlPathGuard:
                 if parent_info.st_mode & 0o022 and not (
                     parent_info.st_mode & stat.S_ISVTX and parent_info.st_uid == 0
                 ):
-                    raise ControlSchemaError("unsafe writable ancestor directory")
+                    raise ControlPathError("unsafe writable ancestor directory")
                 leaf = index == len(self.verified_dir.parts) - 2
                 child = os.open(component, leaf_flags if leaf else ancestor_flags, dir_fd=directory)
                 child_path = verified_path / component
@@ -774,7 +809,7 @@ class _ControlPathGuard:
                     child_wd = None
                 directory, verified_path, parent_wd = child, child_path, child_wd
             if os.fstat(directory).st_mode & 0o022:
-                raise ControlSchemaError("unsafe writable database parent")
+                raise ControlPathError("unsafe writable database parent")
             self.directory = directory
             self.verify()
         except BaseException:
@@ -792,7 +827,8 @@ class _ControlPathGuard:
 
     def close(self):
         try:
-            self.watch.close()
+            if self._owns_watch:
+                self.watch.close()
         finally:
             while self.chain:
                 descriptor, _ = self.chain.pop()
@@ -803,7 +839,7 @@ def _check_sqlite_inode(path, directory, identity, *, connection, verified_dir=N
     current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
     _safe_file(current)
     if (current.st_dev, current.st_ino) != identity:
-        raise ControlSchemaError("Control-Plane database replaced during open")
+        raise ControlPathError("Control-Plane database replaced during open")
     canonical = (
         os.readlink(f"/proc/self/fd/{directory}") + "/" + path.name
         if verified_dir is None
@@ -817,10 +853,10 @@ def _check_sqlite_inode(path, directory, identity, *, connection, verified_dir=N
         or os.path.realpath(main) != canonical
         or (verified_dir is not None and os.path.normpath(main) != canonical)
     ):
-        raise ControlSchemaError("SQLite opened a different database path")
+        raise ControlPathError("SQLite opened a different database path")
     if verified_dir is not None:
         if not chain:
-            raise ControlSchemaError("verified database directory chain required")
+            raise ControlPathError("verified database directory chain required")
         _verify_directory_chain(chain)
         return
     # The caller watches every ancestor and the DB entry from BEFORE stat/open
@@ -837,7 +873,7 @@ def _check_sqlite_inode(path, directory, identity, *, connection, verified_dir=N
         if (info.st_dev, info.st_ino) == identity:
             _safe_file(info)
             return
-    raise ControlSchemaError("SQLite database descriptor did not match expected inode")
+    raise ControlPathError("SQLite database descriptor did not match expected inode")
 
 
 @contextmanager
@@ -848,8 +884,11 @@ def _open_control(database_path, *, readonly=False):
     try:
         proc_fd = _proc_fd_available()
         if not proc_fd:
-            with _CONTROL_DESCRIPTOR_LOCK:
-                guard = _ControlPathGuard(path.parent, entries=True)
+            # Only the anonymous instance is cached. Rebuild the complete watch
+            # set for this path under the mutex, then remove watches and drain
+            # events before releasing it. No directory trust crosses requests.
+            with _CONTROL_DESCRIPTOR_LOCK, _control_path_watch(os.getpid()) as watch:
+                guard = _ControlPathGuard(path.parent, entries=True, watch=watch)
                 directory = guard.directory
                 info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
                 _safe_file(info)
@@ -888,7 +927,7 @@ def _open_control(database_path, *, readonly=False):
             for index, component in enumerate(path.parts[1:-1]):
                 mode = os.fstat(directory).st_mode
                 if mode & 0o022 and not (mode & stat.S_ISVTX and os.fstat(directory).st_uid == 0):
-                    raise ControlSchemaError("unsafe writable ancestor directory")
+                    raise ControlPathError("unsafe writable ancestor directory")
                 leaf = index == len(path.parts) - 3
                 child = os.open(component, leaf_flags if leaf else ancestor_flags, dir_fd=directory)
                 try:
@@ -912,7 +951,7 @@ def _open_control(database_path, *, readonly=False):
                 directory = child
                 parent_wd = child_wd
             if os.fstat(directory).st_mode & 0o022:
-                raise ControlSchemaError("unsafe writable database parent")
+                raise ControlPathError("unsafe writable database parent")
             info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
             _safe_file(info)
             _check_sidecars(directory, path.name)
@@ -928,7 +967,7 @@ def _open_control(database_path, *, readonly=False):
             watch.check(path.name)
         yield db
     except OSError as exc:
-        raise ControlSchemaError("unsafe Control-Plane database path") from exc
+        raise ControlPathError("unsafe Control-Plane database path") from exc
     finally:
         try:
             if db is not None:

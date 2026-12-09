@@ -3585,6 +3585,8 @@ def no_proc(monkeypatch):
         patch.setattr(os, "readlink", without_proc(original_readlink))
         yield
     gc.collect()
+    control_module._control_path_watch.cache_clear()
+    gc.collect()
     assert len(original_listdir("/proc/self/fd")) == before
     assert None not in kb_module._REUSABLE_SQLITE_FDS
 
@@ -3602,6 +3604,148 @@ def test_no_proc_control_read_write_migrate_and_reopen(tmp_path, no_proc):
             "yes",
         )
     assert not migrate_control_plane_to_v4(path).upgraded
+
+
+def test_no_proc_shared_watch_survives_instance_exhaustion(tmp_path, no_proc, monkeypatch):
+    path = tmp_path / "workbench.sqlite3"
+    baseline(path)
+    path.chmod(0o600)
+    with control_module._open_control(path):
+        pass
+    watch = control_module._control_path_watch(os.getpid())
+    descriptor = watch.fd
+
+    def exhausted():
+        raise AssertionError("a primed process must not initialize another inotify instance")
+
+    monkeypatch.setattr(control_module, "_inotify_functions", exhausted)
+    for _ in range(200):
+        with control_module._open_control(path) as db:
+            assert db.execute("SELECT 1").fetchone() == (1,)
+    assert watch.fd == descriptor
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def open_once(_):
+        with control_module._open_control(path) as db:
+            return db.execute("SELECT 1").fetchone()
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        assert list(executor.map(open_once, range(200))) == [(1,)] * 200
+
+
+def test_no_proc_shared_watch_overflow_fails_closed(tmp_path, no_proc, monkeypatch):
+    import struct
+
+    path = tmp_path / "workbench.sqlite3"
+    baseline(path)
+    path.chmod(0o600)
+    with control_module._open_control(path):
+        pass
+    watch = control_module._control_path_watch(os.getpid())
+    original = os.read
+    injected = False
+
+    def overflow(fd, size):
+        nonlocal injected
+        if fd == watch.fd and not injected:
+            injected = True
+            return struct.pack("iIII", -1, 0x4000, 0, 0)
+        return original(fd, size)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "read", overflow)
+        with pytest.raises(ControlSchemaError, match="path changed"):
+            with control_module._open_control(path):
+                pytest.fail("overflow must fail closed")
+    with control_module._open_control(path) as db:
+        assert db.execute("SELECT 1").fetchone() == (1,)
+
+
+def test_no_proc_initial_instance_exhaustion_fails_closed(tmp_path, no_proc, monkeypatch):
+    import ctypes
+
+    path = tmp_path / "workbench.sqlite3"
+    baseline(path)
+    path.chmod(0o600)
+    _, add, remove = control_module._inotify_functions()
+
+    def exhausted(flags):
+        ctypes.set_errno(errno.EMFILE)
+        return -1
+
+    monkeypatch.setattr(control_module, "_inotify_functions", lambda: (exhausted, add, remove))
+    with pytest.raises(control_module.ControlPathResourceError, match="^inotify_emfile$"):
+        with control_module._open_control(path):
+            pytest.fail("resource exhaustion must fail closed")
+
+
+def test_no_proc_fork_uses_independent_watch(tmp_path, no_proc):
+    import signal
+    from threading import Event, Thread
+
+    path = tmp_path / "workbench.sqlite3"
+    baseline(path)
+    path.chmod(0o600)
+    with control_module._open_control(path):
+        pass
+    parent_watch = control_module._control_path_watch(os.getpid())
+    locked, release = Event(), Event()
+
+    def hold_parent_lock():
+        with control_module._CONTROL_DESCRIPTOR_LOCK:
+            locked.set()
+            release.wait(10)
+
+    thread = Thread(target=hold_parent_lock)
+    thread.start()
+    assert locked.wait(10)
+    child = os.fork()
+    if child == 0:
+        signal.alarm(10)
+        try:
+            with control_module._open_control(path) as db:
+                assert db.execute("SELECT 1").fetchone() == (1,)
+            assert control_module._control_path_watch(os.getpid()) is not parent_watch
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    release.set()
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    _, status = os.waitpid(child, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+    with control_module._open_control(path) as db:
+        assert db.execute("SELECT 1").fetchone() == (1,)
+
+
+@pytest.mark.parametrize(
+    "error,code",
+    [
+        (control_module.ControlPathResourceError("inotify_emfile"), "inotify_emfile"),
+        (control_module.ControlPathResourceError("inotify_enfile"), "inotify_enfile"),
+        (control_module.ControlPathError("secret-path"), "control_path_unsafe"),
+        (ControlSchemaError("secret-sql"), "control_integrity_failed"),
+    ],
+)
+def test_control_open_error_metadata_is_content_free(tmp_path, monkeypatch, error, code):
+    import logging
+
+    from research_workbench.agent_storage import revocation_log
+    from research_workbench.logging import MetadataOnlyFormatter
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(revocation_log, "resolve_recovery_layout", fail)
+    status = revocation_log.recovery_ready(tmp_path)
+    assert status["ready"] is False and status["code"] == code
+    record = logging.LogRecord(
+        "test", logging.ERROR, "", 0, "Agent outbox failed (%s)", (error,), None
+    )
+    record.error_code = error.code
+    rendered = MetadataOnlyFormatter().format(record)
+    assert code in rendered and "secret" not in rendered
 
 
 def test_no_proc_kb_first_create_reuse_reopen_replay_and_eviction(tmp_path, no_proc):
