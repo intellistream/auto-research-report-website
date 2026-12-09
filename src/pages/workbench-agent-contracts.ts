@@ -79,9 +79,11 @@ export interface AgentSession {
   consentVersion?: string | null; createdAt?: string; lastActiveAt?: string; archivedAt?: string | null; messageCount?: number;
 }
 export interface AgentSessionListPage { sessions: AgentSession[]; total?: number; limit?: number; offset?: number; hasMore?: boolean; }
+export interface AgentParagraph { text: string; citations: AgentCitation[]; }
 export interface AgentMessage {
   messageId: string; turnId: string; sessionId: string; role: "user" | "assistant" | "system";
   body: string; sourceRefs: string[]; createdAt: string; sourceRedacted?: boolean;
+  paragraphs?: AgentParagraph[];
   citations?: AgentCitation[]; citationNotice?: string | null; references?: StructuredReferenceChip[];
   requestedSkill?: AgentSkillName | null;
 }
@@ -109,6 +111,7 @@ export const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   rate_limited: "请求较频繁，请稍后再试。", provider_unavailable: "回答服务暂不可用，请稍后重试。",
   tool_failed: "工具未能完成执行，请稍后重试。", internal_error: "请求未能完成，请稍后重试。",
   cancelled: "已取消，未记录更细原因",
+  local_file_context_too_large: "本轮引用内容过长，请减少选中的文件后重试",
 };
 export function agentTurnErrorMessage(code: string | null): string {
   return code && Object.hasOwn(SAFE_ERROR_MESSAGES, code) ? SAFE_ERROR_MESSAGES[code] : SAFE_ERROR_MESSAGES.internal_error;
@@ -147,8 +150,8 @@ export interface AgentSSEPayloads {
   "tool.called": { callId: string; tool: AgentSkillName; status: "started" | "pending_confirmation";
     confirmationHash?: string; argumentsDigest?: string; projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number };
   "tool.result": { callId: string; status: "completed" | "pending_confirmation"; result: Record<string, unknown> & { hits?: RetrievalTraceHit[]; mode?: string; sourceArchived?: boolean }; sourceArchived: boolean };
-  "message.delta": { messageId: string; text: string; sourceArchived?: boolean };
-  "citation.attached": AgentCitation;
+  "message.delta": { messageId: string; text: string; sourceArchived?: boolean; paragraphIndex?: number };
+  "citation.attached": AgentCitation & { paragraphIndex?: number };
   "memory.proposed": { proposalId: string; body: string; memoryType?: AgentMemoryType; sourceRefs?: string[] };
   "memory.updated": { memoryId: string; version: number; operation: "created" | "updated" | "confirmed" | "retracted" };
   "usage.recorded": { usageId: string; inputTokens: number; outputTokens: number; cachedTokens: number; tokens: number;

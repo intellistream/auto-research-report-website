@@ -88,8 +88,20 @@ class SSEChannel {
     if (turn && seq > (serverBuffers[this.turnId]?.seq || 0)) {
       const buffer = serverBuffers[this.turnId] ||= { seq: 0, body: "", messageId: `${this.turnId}:assistant`, citations: [] };
       buffer.seq = seq;
-      if (event === "message.delta" && typeof p.text === "string") { buffer.body += p.text; buffer.messageId = String(p.messageId); }
-      if (event === "citation.attached") buffer.citations.push(p);
+      if ((event === "message.delta" || event === "citation.attached") && typeof p.paragraphIndex === "number") {
+        buffer.paragraphs ||= new Map();
+        const part = buffer.paragraphs.get(p.paragraphIndex) || { text: "", citations: [], started: false };
+        if (event === "message.delta" && typeof p.text === "string") {
+          part.text += !part.started && p.paragraphIndex > 0 && p.text.startsWith("\n\n") ? p.text.slice(2) : p.text;
+          part.started = part.started || p.text.length > 0;
+          buffer.messageId = String(p.messageId);
+        } else { const { paragraphIndex: _index, ...citation } = p; part.citations.push(citation); }
+        buffer.paragraphs.set(p.paragraphIndex, part);
+        buffer.body = [...buffer.paragraphs].sort(([a], [b]) => a - b).map(([, part]) => part.text).join("\n\n");
+      } else {
+        if (event === "message.delta" && typeof p.text === "string") { buffer.body += p.text; buffer.messageId = String(p.messageId); }
+        if (event === "citation.attached") buffer.citations.push(p);
+      }
       if (event === "tool.result") retrievalRecords[this.turnId] = p.result as Record<string, unknown>;
       if (event === "error" && typeof p.code === "string") turn.errorCode = p.code;
       if (event === "turn.completed") {
@@ -97,7 +109,7 @@ class SSEChannel {
         const detail = details[turn.sessionId];
         if (detail && buffer.body && !detail.messages.some(message => message.turnId === this.turnId && message.role === "assistant")) detail.messages.push({
           messageId: buffer.messageId, turnId: this.turnId, sessionId: turn.sessionId, role: "assistant", body: buffer.body,
-          citations: buffer.citations, sourceRefs: [], createdAt: stamp,
+          citations: buffer.citations, ...(buffer.paragraphs ? { paragraphs: [...buffer.paragraphs].sort(([a], [b]) => a - b).map(([, part]) => ({ text: part.text, citations: part.citations })) } : {}), sourceRefs: [], createdAt: stamp,
         });
       }
     }
@@ -111,7 +123,7 @@ class SSEChannel {
 let api: WorkbenchApi, serverSession: Session | undefined, sessions: AgentSession[], details: Record<string, AgentSessionDetail>;
 let projects: Study[], jobs: Job[], cards: ResearchCard[], memories: AgentMemoryItem[], settings: Record<string, ProjectKnowledgeSettings>;
 let channels: SSEChannel[], turns: Record<string, AgentTurn>, nextTurn: number, nextSession: number;
-let serverBuffers: Record<string, { seq: number; body: string; messageId: string; citations: Record<string, unknown>[] }>;
+let serverBuffers: Record<string, { seq: number; body: string; messageId: string; citations: Record<string, unknown>[]; paragraphs?: Map<number, { text: string; citations: Record<string, unknown>[]; started: boolean }> }>;
 let localFileFixtures: LocalFileRecord[] = [];
 let retrievalRecords: Record<string, Record<string, unknown>>;
 let fetcher: ReturnType<typeof vi.fn<typeof fetch>>;
@@ -4140,5 +4152,50 @@ describe("report origin navigation", () => {
     expect(composer().value).toBe("unsent current question");
     expect(turnPosts()).toHaveLength(0);
 
+  });
+});
+
+
+describe("paragraph sources in the normal workspace", () => {
+  const citation = { citationId: "part-source", url: "https://example.org/paper", title: "Backend source title" };
+  const paper: LocalFileRecord = { fileId: "raw-paper", filename: "Selected paper.txt", format: "txt", byteLength: 80, state: "ready", phase: "complete", parseVersion: "v1", error: null,
+    bindings: [{ bindingId: "bind", scope: "session", sessionId: "s1" }], coverage: { totalPages: 0, usablePages: [], missing: [], issues: [] }, createdAt: 0, updatedAt: 0 };
+  async function selectPaper() {
+    localFileFixtures = [paper]; await ready();
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));fireEvent.click(await screen.findByRole("option", { name: "@文件：Selected paper.txt" }));
+  }
+  it("streams paragraph sources, hides round evidence and tool output, and keeps the same display through switching and remount", async () => {
+    const view=show();const channel=await send("A normal question without source instructions.");
+    await emit(channel,"tool.called",{callId:"paragraph-search",tool:"kb_decision_search",status:"started"});
+    await emit(channel,"tool.result",{callId:"paragraph-search",status:"completed",sourceArchived:false,result:{summary:"DO_NOT_REPEAT_TOOL_RESULT",hits:[]}});
+    await emit(channel,"message.delta",{messageId:"paragraph-answer",text:"An introduction without a source.",paragraphIndex:0});
+    expect(screen.queryByText("DO_NOT_REPEAT_TOOL_RESULT")).toBeNull();
+    await emit(channel,"message.delta",{messageId:"paragraph-answer",text:"\n\nAn evidence-backed paragraph.",paragraphIndex:1});
+    await emit(channel,"citation.attached",{...citation,paragraphIndex:1});
+    await emit(channel,"message.delta",{messageId:"paragraph-answer",text:"\n\nAnother paragraph reusing evidence.",paragraphIndex:2});
+    await emit(channel,"citation.attached",{...citation,citationId:"cross-paragraph",paragraphIndex:2});
+    expect(screen.getAllByRole("link",{name:"来源 1"})).toHaveLength(2);expect(screen.queryByLabelText("第 1 段来源")).toBeNull();
+    await emit(channel,"turn.completed",{status:"completed",settlementState:"settled"});await flush();
+    expect(screen.getAllByRole("link",{name:"来源 1"})).toHaveLength(2);expect(screen.queryByText("查看本次依据")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"A 第二对话"}));await ready();expect(screen.queryByText("An evidence-backed paragraph.")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"A 第一对话"}));await screen.findByText("An evidence-backed paragraph.");
+    expect(screen.getAllByRole("link",{name:"来源 1"})).toHaveLength(2);view.unmount();show();await ready();expect(screen.getAllByRole("link",{name:"来源 1"})).toHaveLength(2);expect(turnPosts()).toHaveLength(1);
+  });
+  it("keeps the original question and selected file after pre-acceptance capacity rejection", async () => {
+    localFileFixtures=[paper];show();await selectPaper();const question="  KIVI 是怎么量化 KV 缓存的？\n";
+    intercept=(path,init)=>init?.method==="POST"&&path.endsWith("/turns")?json({detail:{code:"local_file_context_too_large",message:"Backend diagnostic",retryable:false}},413):undefined;
+    fireEvent.change(composer(),{target:{value:question}});fireEvent.click(screen.getByRole("button",{name:"发送"}));
+    await screen.findByText("本轮引用内容过长，请减少选中的文件后重试");
+    expect(composer().value).toBe(question);expect(document.querySelector('[data-ref-id="local:raw-paper"]')).toBeTruthy();
+    const posted=JSON.parse(String(turnPosts()[0][1]?.body));expect(posted.message).toBe(question);expect(posted.arguments.query).toBe(question);
+    expect(posted.references).toEqual([{id:"local:raw-paper",kind:"local_file",label:paper.filename,fileId:paper.fileId,parseVersion:"v1"}]);
+    expect(turnPosts()).toHaveLength(1);await waitFor(()=>expect(composer().disabled).toBe(false));
+  });
+  it("restores the submitted question and selection when capacity feedback arrives on the accepted turn stream", async () => {
+    localFileFixtures=[paper];show();await selectPaper();const channel=await send("KIVI is the unchanged question.");expect(composer().value).toBe("");
+    await emit(channel,"error",{code:"local_file_context_too_large",message:"Backend diagnostic",retryable:false,traceId:"trace"});
+    expect(composer().value).toBe("KIVI is the unchanged question.");expect(document.querySelector('[data-ref-id="local:raw-paper"]')).toBeTruthy();
+    await emit(channel,"turn.completed",{status:"failed",settlementState:"settled"});await flush();
+    expect(composer().value).toBe("KIVI is the unchanged question.");expect(turnPosts()).toHaveLength(1);
   });
 });

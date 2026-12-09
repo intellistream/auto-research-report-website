@@ -808,8 +808,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     } catch (error) { onError(error instanceof AgentApiError ? error : new AgentApiError("执行流连接未能确认。", "stream_failed", 0, { failureCategory: "status_unknown" })); }
   }
   function composerInput(composer: typeof state.composer, draft = composer.text): CreateAgentTurnInput {
-    const message = draft.trim();
-    const automatic = !composer.selectedSkill && !message.startsWith("@");
+    const message = draft;
+    const automatic = !composer.selectedSkill && !message.trimStart().startsWith("@");
     return { ...(composer.excludedFileIds?.length ? { excludedFileIds: [...composer.excludedFileIds] } : {}), message, tool: automatic ? "auto_retrieval" : composer.selectedSkill ?? undefined,
       ...(automatic ? { arguments: { query: message, automatic: true } } : {}),
       ...(composer.selectedSkill === "note_lookup" && composer.noteLookup ? { arguments: { ...composer.noteLookup } } : {}),
@@ -899,7 +899,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (["completed", "failed", "cancelled"].includes(turn.state)) await refreshSessionMessages(sessionId);
     }, error => {
       const failure: AgentFailureRecord = { ...agentFailure(error), key: `turn:${sessionId}`, operationKind: "turn", requestedSkill: operation.input.tool ?? null, sessionId, idempotencyKey: operation.idempotencyKey };
-      if (error instanceof AgentApiError && [400, 403, 404, 410, 422, 429].includes(error.status)
+      if (error instanceof AgentApiError && [400, 403, 404, 410, 413, 422, 429].includes(error.status)
         && error.code !== "idempotency_conflict" && error.code !== "stream_conflict" && failure.category !== "status_unknown")
         pendingTurnOpRef.current.delete(operation.sessionId);
       else {

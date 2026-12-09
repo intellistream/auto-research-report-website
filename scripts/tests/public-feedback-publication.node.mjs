@@ -192,7 +192,7 @@ test("real publisher preserves pinned images and links while accepting current p
         filter: path => !path.endsWith("feedback-pages") });
     await symlink(join(root, "node_modules"), join(dir, "node_modules"), "junction");
     await mkdir(join(dir, "scripts"));
-    for (const file of ["freeze-public-pages.mjs", "check-public-pages.mjs", "public-feedback-release.mjs"])
+    for (const file of ["freeze-public-pages.mjs", "check-public-pages.mjs", "public-feedback-release.mjs", "local-file-upload-proxy.ts"])
       await cp(join(root, "scripts", file), join(dir, "scripts", file));
     await write("src/main.tsx", shell);
     await write("src/publication-history-fixture.json", JSON.stringify(historyFixture()));

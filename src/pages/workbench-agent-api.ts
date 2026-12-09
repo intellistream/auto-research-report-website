@@ -1,3 +1,4 @@
+import { normalizeAgentParagraphs } from "./workbench-agent-paragraphs";
 import { WorkbenchApi } from "./workbench-api";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
@@ -60,7 +61,7 @@ export function parseAgentApiError(response: Response, body: unknown, options: {
     if (Number.isFinite(seconds)) retryAfterSeconds = Math.max(0, Math.ceil(seconds));
   }
   if (retryAfterSeconds !== undefined && (!Number.isFinite(retryAfterSeconds) || retryAfterSeconds < 0)) retryAfterSeconds = undefined;
-  return new AgentApiError(typeof detail.message === "string" ? detail.message : "The request could not be completed.", code, response.status, {
+  return new AgentApiError(code === "local_file_context_too_large" ? "本轮引用内容过长，请减少选中的文件后重试" : typeof detail.message === "string" ? detail.message : "The request could not be completed.", code, response.status, {
     ...options, retryAfterSeconds,
     retryable: typeof detail.retryable === "boolean" ? detail.retryable : undefined,
     requestId: typeof detail.requestId === "string" ? detail.requestId : response.headers.get("X-Request-ID") ?? undefined,
@@ -304,6 +305,7 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
       body: redacted ? "" : requiredString(row.body), sourceRefs: redacted ? [] : refs, createdAt,
       requestedSkill: !redacted && row.role === "user" ? normalizeRequestedSkill(row.requestedSkill) : null,
       ...(redacted !== undefined ? { sourceRedacted: redacted } : {}),
+      ...(!redacted && row.paragraphs !== undefined ? { paragraphs: normalizeAgentParagraphs(row.paragraphs) } : {}),
       ...(!redacted && row.citations !== undefined ? { citations: row.citations as AgentMessage["citations"] } : {}),
       ...(!redacted && typeof row.citationNotice === "string" ? { citationNotice: row.citationNotice } : {}),
       ...(!redacted && row.references !== undefined ? { references: row.references as AgentMessage["references"] } : {}),

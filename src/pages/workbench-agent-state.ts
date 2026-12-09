@@ -1,3 +1,4 @@
+import { agentCitationIdentity, messageParagraphs, updateAgentParagraph, type AgentLiveParagraph } from "./workbench-agent-paragraphs";
 import type { Job, Study } from "./workbench-api";
 import type { ContentFailure } from "./WorkbenchContentState";
 import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
@@ -68,7 +69,7 @@ export interface AgentLiveTurn {
   turnId: string; sessionId: string; messageId: string;
   streamState: "connecting" | "connected" | "reconnecting" | "completed" | "cancelled" | "failed";
   lastEventId: string | null; lastSeq: number; thinkingPhase?: AgentThinkingPhase; thinkingStatus?: AgentThinkingStatus;
-  streamingBody: string; citations: AgentCitation[]; toolCalls: AgentToolCallState[];
+  streamingBody: string; citations: AgentCitation[]; paragraphs?: AgentLiveParagraph[]; toolCalls: AgentToolCallState[];
   memoryProposals: AgentTurnMemoryProposal[]; usageRecords: AgentSSEPayloads["usage.recorded"][];
   terminalStatus?: "completed" | "cancelled" | "failed"; settlementState?: AgentSettlementState;
   resumeUnavailable?: boolean; replayIncomplete?: boolean; failure?: AgentFailureRecord;
@@ -172,7 +173,7 @@ function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: strin
   if (!detail || detail.sessionId !== turn.sessionId || turn.replayIncomplete || !turn.streamingBody.trim()
     || detail.messages.some(message => message.messageId === turn.messageId || (message.turnId === turn.turnId && message.role === "assistant"))) return { ...state, activeTurn: turn };
   const message: AgentMessage = { messageId: turn.messageId || `${turn.turnId}:assistant`, turnId: turn.turnId,
-    sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], citations: turn.citations, createdAt: at };
+    sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: messageParagraphs(turn.paragraphs) } : {}), createdAt: at };
   return { ...state, activeTurn: turn, sessionDetail: { ...detail, messages: [...detail.messages, message] } };
 }
 function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorkspaceState {
@@ -197,7 +198,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
     || !Number.isSafeInteger(event.seq) || event.seq <= active.lastSeq) return state;
   const turn = { ...active, lastSeq: event.seq, lastEventId: event.id };
   // A journal gap means deltas are a suffix, never a complete answer.
-  if (event.seq > active.lastSeq + 1) { turn.replayIncomplete = true; turn.streamingBody = ""; turn.citations = []; }
+  if (event.seq > active.lastSeq + 1) { turn.replayIncomplete = true; if (turn.paragraphs === undefined) { turn.streamingBody = ""; turn.citations = []; } }
   switch (event.event) {
     case "turn.started":
       { const receipt = state.sessionDetail?.turns?.find(item => item.turnId === turn.turnId);
@@ -212,12 +213,32 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       }
       break;
     }
-    case "message.delta":
-      if (!turn.replayIncomplete && typeof event.payload.text === "string") { turn.streamingBody += event.payload.text; turn.messageId = event.payload.messageId; }
+    case "message.delta": {
+      if (turn.replayIncomplete || typeof event.payload.text !== "string") break;
+      const { paragraphIndex, text } = event.payload;
+      turn.messageId = event.payload.messageId;
+      if (paragraphIndex === undefined) { if (turn.paragraphs === undefined) turn.streamingBody += text; }
+      else if (Number.isSafeInteger(paragraphIndex) && paragraphIndex >= 0) {
+        turn.paragraphs = updateAgentParagraph(turn.paragraphs, paragraphIndex, paragraph => ({ ...paragraph,
+          text: paragraph.text + (!paragraph.started && paragraphIndex > 0 && text.startsWith("\n\n") ? text.slice(2) : text),
+          started: paragraph.started || text.length > 0,
+        }));
+        turn.streamingBody = turn.paragraphs.map(paragraph => paragraph.text).join("\n\n");
+      }
       break;
+    }
     case "citation.attached": {
-      const citation = event.payload, key = citation.citationId || citation.resourceId || citation.url;
-      if (!turn.replayIncomplete && key && !turn.citations.some(item => (item.citationId || item.resourceId || item.url) === key)) turn.citations = [...turn.citations, citation];
+      if (turn.replayIncomplete) break;
+      const { paragraphIndex, ...citation } = event.payload;
+      if (paragraphIndex === undefined) {
+        const key = citation.citationId || citation.resourceId || citation.url;
+        if (turn.paragraphs === undefined && key && !turn.citations.some(item => (item.citationId || item.resourceId || item.url) === key)) turn.citations = [...turn.citations, citation];
+      } else if (Number.isSafeInteger(paragraphIndex) && paragraphIndex >= 0) {
+        turn.paragraphs = updateAgentParagraph(turn.paragraphs, paragraphIndex, paragraph => {
+          const key = agentCitationIdentity(citation);
+          return !key || paragraph.citations.some(item => agentCitationIdentity(item) === key) ? paragraph : { ...paragraph, citations: [...paragraph.citations, citation] };
+        });
+      }
       break;
     }
     case "tool.called": {
@@ -256,8 +277,14 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       break;
     case "error": {
       const p = event.payload;
-      turn.failure = agentFailure(new AgentApiError(p.message, p.code, 500, { retryable: p.retryable, traceId: p.traceId }), { write: false });
-      if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; turn.streamingBody = ""; turn.citations = []; turn.streamState = "failed"; turn.toolCalls = turn.toolCalls.map(call => ({ ...call, notePage: undefined, feedbackPage: undefined })); }
+      if (p.code === "local_file_context_too_large" && !hasComposerDraft(state.composer)) {
+        const user = state.sessionDetail?.messages.find(message => message.turnId === turn.turnId && message.role === "user" && !message.sourceRedacted);
+        const receipt = state.sessionDetail?.turns?.find(receipt => receipt.turnId === turn.turnId);
+        if (user) state = { ...state, composer: { text: user.body, selectedSkill: user.requestedSkill ?? receipt?.requestedSkill ?? null,
+          references: [...(user.references || receipt?.references || [])], excludedFileIds: [...(receipt?.excludedFileIds || [])] } };
+      }
+      turn.failure = agentFailure(new AgentApiError(p.code === "local_file_context_too_large" ? agentTurnErrorMessage(p.code) : p.message, p.code, 500, { retryable: p.retryable, traceId: p.traceId }), { write: false });
+      if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; if (turn.paragraphs === undefined) { turn.streamingBody = ""; turn.citations = []; } turn.streamState = "failed"; turn.toolCalls = turn.toolCalls.map(call => ({ ...call, notePage: undefined, feedbackPage: undefined })); }
       // An SSE error pauses activity; the same SDK handle can still reconnect.
       // Transport failures clear this flag and require a fresh connection.
       return { ...state, activeTurn: endLiveProgress({ ...turn, streamState: "failed",
@@ -338,7 +365,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       for (const receipt of action.detail.turns || []) next = turnStatus(next, receipt) as typeof next;
       const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
       if (next.activeTurn && (next.activeTurn.terminalStatus || receipt?.referencesUnavailable)) next = { ...next, activeTurn: {
-        ...next.activeTurn, streamingBody: "", citations: [],
+        ...next.activeTurn, streamingBody: "", citations: [], paragraphs: undefined,
         toolCalls: next.activeTurn.terminalStatus === "completed" && !next.activeTurn.replayIncomplete
           && !receipt?.referencesUnavailable && !messages.some(message => message.turnId === next.activeTurn?.turnId && message.sourceRedacted)
           ? next.activeTurn.toolCalls.filter(call => call.notePage || call.feedbackPage).map(call => ({ ...call, hits: undefined, resultSummary: undefined }))
@@ -388,7 +415,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       return action.turnId && state.activeTurn?.turnId === action.turnId && !state.activeTurn.terminalStatus
         ? { ...state, activeTurn: endLiveProgress({ ...state.activeTurn, streamState: "failed", streamRecoveryPending: false, failure: action.failure,
           resumeUnavailable: action.failure.code === "stream_resume_unavailable",
-          ...(action.failure.code === "stream_resume_unavailable" ? { replayIncomplete: true, streamingBody: "", citations: [] } : {}) }) }
+          ...(action.failure.code === "stream_resume_unavailable" ? { replayIncomplete: true, ...(state.activeTurn.paragraphs === undefined ? { streamingBody: "", citations: [] } : {}) } : {}) }) }
         : action.turnId ? state : { ...state, pendingFailures: { ...state.pendingFailures, [action.failure.key]: action.failure } };
     case "SET_FAILURE": return { ...state, pendingFailures: { ...state.pendingFailures, [action.failure.key]: action.failure } };
     case "CLEAR_FAILURE": {

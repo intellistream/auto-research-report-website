@@ -319,3 +319,9 @@
 
 .wb-agent-workspace .wb-agent-composer textarea { width: 100%; clear: both; }
 .wb-selection-assistant-panel .wb-agent-composer-slot { max-height: 68%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; flex-shrink: 0; }
+
+/* Paragraph sources keep the existing message width and reading flow. */
+.wb-agent-workspace .wb-agent-paragraph + .wb-agent-paragraph { margin-top: 1rem; }
+.wb-agent-workspace .wb-agent-paragraph-citations { list-style: none; padding: 0; margin: .3rem 0 0; }
+.wb-agent-workspace .wb-agent-paragraph-citations li { display: inline-flex; }
+.wb-agent-workspace .wb-agent-citation-unavailable { font-size: .75rem; color: var(--text-muted, #62756c); }
