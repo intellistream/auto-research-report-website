@@ -7,7 +7,6 @@ from uuid import uuid4
 
 import httpx
 import pytest
-
 from research_execution.budget_recovery import BudgetJournal
 from research_execution.site_budget import BudgetTransport
 from research_execution.storage import EngineStore
@@ -155,9 +154,8 @@ def test_cancel_after_reserving_refunds_without_sending(budget_context):
 
 
 def test_startup_replays_callbacks_without_reexecuting_provider(budget_context, monkeypatch):
-    from fastapi.testclient import TestClient
-
     import research_execution.app as application
+    from fastapi.testclient import TestClient
     from research_execution.budget_recovery import BudgetClient
 
     journal, task = budget_context

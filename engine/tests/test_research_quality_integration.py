@@ -17,13 +17,12 @@ import pytest
 from fastapi.testclient import TestClient
 from frozen_research_http import PAPER_ID, PR_ID, FrozenResearchHTTP
 from pypdf import PdfReader
-from sage_vllm_daily.topics import query as upstream_query
-
 from research_execution import app as application
 from research_execution import producer
 from research_execution.budget_recovery import PREFIX
 from research_execution.protocol import GENERATION_CONFIG, request_digest
 from research_execution.storage import STAGES, EngineStore
+from sage_vllm_daily.topics import query as upstream_query
 
 TOKEN = "controlled-quality-integration-token-32bytes"
 HEADERS = {"Authorization": "Bearer " + TOKEN}
@@ -144,7 +143,7 @@ def assert_metered(env, report, fixture):
 
 
 def test_reviewed_wheel_verifies_and_covers_every_stage_a_module():
-    assert producer.verify_producer()["commit"] == "82f280ce7026001ae560981095e307c03c1ff42e"
+    assert producer.verify_producer()["commit"] == "62a5394f0e928844f0dedc0a3798748e757b21f9"
     lock = json.loads(Path(producer.__file__).with_name("producer-lock.json").read_text())
     assert {
         "topics/" + name + ".py"

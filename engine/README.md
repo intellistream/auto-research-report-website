@@ -6,9 +6,9 @@ daily PR87 at 16a8b5392eeb56e6de9755d2a72e7e3065be454c.
 [Migration provenance and operating boundary](MIGRATION.md) records the exact source.
 
 ResearchWorker, run_query, html_report and render_pdf come from the reviewed daily
-program at 82f280ce7026001ae560981095e307c03c1ff42e. No daily PR87 service package,
+program at 62a5394f0e928844f0dedc0a3798748e757b21f9. No daily PR87 service package,
 website account package or copied generation algorithm is required. The packaged
-producer-lock.json checks all 276 packaged producer code/resource files before opening an
+producer-lock.json checks all 286 packaged producer code/resource files before opening an
 execution database or listener. Modified producers, including an old internal_engine
 package, are refused. The website in ../server installs without this package,
 the daily program or SAGE. Browser requests still go only to the website.
@@ -28,7 +28,7 @@ Or use a clean daily checkout at the fixed baseline:
 ~~~sh
 git -C /absolute/daily-program rev-parse HEAD
 git -C /absolute/daily-program status --porcelain
-# HEAD must be 82f280ce7026001ae560981095e307c03c1ff42e; status must be empty.
+# HEAD must be 62a5394f0e928844f0dedc0a3798748e757b21f9; status must be empty.
 /absolute/new/engine-venv/bin/python -m pip install '/absolute/daily-program[api]' ./engine
 /absolute/new/engine-venv/bin/python -m pip check
 /absolute/new/engine-venv/bin/python -I -c 'from research_execution.producer import verify_producer; print(verify_producer())'
@@ -65,7 +65,7 @@ are refused. The query deadline, HTTP deadlines and website checkpoints reject
 late results, including a result returned after the total deadline.
 The wallet's inner HTTP transport uses the connection-closing deadline helper
 vendored from reviewed upstream `0c70717c710ea8100a898376754e2da7c3b8a4b0`.
-This bounds DNS/TCP/TLS and slow responses even with the older locked producer;
+This bounds DNS/TCP/TLS and slow responses through the website wallet transport;
 it does not modify that producer or its lock.
 
 `RESEARCH_STAGE_POLICY="1"` explicitly enables the upstream P2
@@ -90,13 +90,14 @@ pre-reserves at the existing conservative $10/M-token ceiling and settles the
 provider's definitive paid-Go usage and list cost. Uncertain usage stays held;
 the global site limits and breach freeze remain authoritative.
 
-The default switch is `0` to support the currently locked producer. In that
-mode the producer retains its legacy stage/attempt limits, even though the
-adapter's output and total timeout caps are larger. An explicit P2 opt-in on an
-old producer fails at startup without opening a listener or sending a model
-request. Deploying P2 requires a separately reviewed producer-lock update after
-its mainline merge, plus matching generation identities on both services. This
-change does not update that lock or enable P2 on production.
+The default switch remains `0`, retaining the producer's legacy stage/attempt
+limits even though the adapter's output and total timeout caps are larger.
+The reviewed producer includes upstream PR #134 (P2 retrieval and synthesis)
+and PR #135 (daily paper-domain Gate 0). Set the private switch to `1` to use
+the P2 stage policy; an explicit opt-in on an old producer still fails at
+startup without opening a listener or sending a model request. Deploying P2
+also requires matching generation identities on both services. Updating this
+lock does not enable P2 on production.
 
 ## Reproducible producer lock
 
@@ -110,8 +111,8 @@ The only unshipped package-tree file is workflow/README.md (documentation).
 
 ~~~sh
 git clone https://github.com/intellistream/auto-research-report.git /tmp/reviewed-producer
-git -C /tmp/reviewed-producer checkout --detach 82f280ce7026001ae560981095e307c03c1ff42e
-test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = 82f280ce7026001ae560981095e307c03c1ff42e
+git -C /tmp/reviewed-producer checkout --detach 62a5394f0e928844f0dedc0a3798748e757b21f9
+test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = 62a5394f0e928844f0dedc0a3798748e757b21f9
 ENGINE_PY=/absolute/engine-venv/bin/python
 $ENGINE_PY -m pip wheel --no-deps /tmp/reviewed-producer --wheel-dir /tmp/producer-wheels
 $ENGINE_PY engine/scripts/update-producer-lock.py --source /tmp/reviewed-producer --wheel /tmp/producer-wheels/auto_research_report-2.0.0-py3-none-any.whl

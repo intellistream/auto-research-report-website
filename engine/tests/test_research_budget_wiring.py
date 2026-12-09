@@ -9,15 +9,14 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from sage_vllm_daily.agents import harness
-from sage_vllm_daily.config import ModelConfig
-from sage_vllm_daily.topics import query
-
 from research_execution import app as application
 from research_execution.budget_recovery import BudgetJournal
 from research_execution.runner import load_configuration
 from research_execution.site_budget import BudgetTransport
 from research_execution.storage import EngineStore
+from sage_vllm_daily.agents import harness
+from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.topics import query
 
 
 def settings(**overrides):
