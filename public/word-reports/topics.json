@@ -20,11 +20,11 @@
       },
       "coverage": {
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-06",
-        "days": 44,
-        "prs": 1151,
-        "distinctPrs": 1119,
-        "calendarDays": 46,
+        "lastDay": "2026-12-08",
+        "days": 48,
+        "prs": 1305,
+        "distinctPrs": 1270,
+        "calendarDays": 48,
         "scope": "catalog_current_daily_reports; days=archived days; prs=flow occurrences, not selected candidates"
       },
       "description": "研究昇腾捕获与回放如何削减主机开销，以及动态元数据、执行顺序、图资源和证据归因的边界。",
@@ -2314,7 +2314,7 @@
         "selectionSource": "topics/aclgraph/candidates.json",
         "boundary": "明确选入的日报候选，不是穷尽检索，也不是已核验科研结论。外部固定版本继承 PR1 卡片核验记录，本次只做索引对账，不冒充重新核验上游。",
         "dailyFrom": "2026-11-12",
-        "dailyThrough": "2026-12-06",
+        "dailyThrough": "2026-12-08",
         "analysisCounts": {
           "problems": 6,
           "papers": 26,
@@ -3016,26 +3016,68 @@
     {
       "counts": {
         "byLabel": {
-          "methods": 79,
-          "verification": 37,
+          "methods": 81,
+          "verification": 38,
           "runtime": 33
         },
         "byRepository": {
-          "vllm-ascend": 54,
-          "vllm": 95
+          "vllm": 98,
+          "vllm-ascend": 54
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 149
+        "total": 152
       },
       "coverage": {
-        "days": 46,
+        "days": 48,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-06",
-        "prs": 1128
+        "lastDay": "2026-12-08",
+        "prs": 1305
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-12-08",
+          "label": "methods",
+          "method": "rule",
+          "number": "V35",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "预填充实例可在推测解码配置中开启跳过草稿验证，把目标验证预算置零，Mamba 分配器据此不再预留草稿状态块，但仍计算运行状态和供解码实例使用的草稿 KV 并传输过去。该开关为可选，因为预填充实例也可能承担本地生成，开启后这些本地请求将失去推测解码。",
+          "title": "让预填充节点跳过 Mamba 草稿状态块分配",
+          "url": "https://github.com/vllm-project/vllm/pull/70829",
+          "version": "9616fda87fac3d8d2bc3d10c9a4fe73949035539c29c615f8030b806331fe770",
+          "workId": "github:vllm-project/vllm#70829"
+        },
+        {
+          "day": "2026-12-08",
+          "label": "methods",
+          "method": "rule",
+          "number": "V36",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "准备输入时将查询位置低于上下文上限加入可写条件，达到或超过上限的草稿行直接标为无槽可写，与空块行采用相同保护，不再落入末块的旧位置。未越界且块号有效的行仍沿用原缓存槽映射，因此只阻断非法写入，不改变正常上下文的准备方式。",
+          "title": "禁止越界草稿行分配缓存槽以避免覆写上下文",
+          "url": "https://github.com/vllm-project/vllm/pull/71874",
+          "version": "9616fda87fac3d8d2bc3d10c9a4fe73949035539c29c615f8030b806331fe770",
+          "workId": "github:vllm-project/vllm#71874"
+        },
+        {
+          "day": "2026-12-08",
+          "label": "verification",
+          "method": "rule",
+          "number": "V37",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "本研究为SM120新增元数据构建器子类，返回解码阶段的最大查询长度，并让SM120后端改用该子类。该内核把每个查询令牌当作独立单令牌请求处理，逐令牌请求编号取自设备端查询起始位置，因此变长查询对图重放安全。",
+          "title": "为SM120稀疏MLA后端声明变长查询图支持以启用自适应验证",
+          "url": "https://github.com/vllm-project/vllm/pull/72500",
+          "version": "9616fda87fac3d8d2bc3d10c9a4fe73949035539c29c615f8030b806331fe770",
+          "workId": "github:vllm-project/vllm#72500"
+        },
         {
           "day": "2026-12-06",
           "label": "methods",
