@@ -7,7 +7,8 @@ import { AgentApiError, isAgentAbortError, isAgentAuthLoss, type NotesClientLike
   type PrivateNoteUpsertEvent, type ReportPanelTab, type ReportNoteTarget, type ResearchDays, type StructuredReferenceChip,
   type WorkbenchReportPanelAgentProps } from "./workbench-agent-contracts";
 import { parseStructuredReportJsonText, type StructuredReportDocument } from "./workbench-report-model";
-import { ancestorJsonPointers, buildReportTargetPayload, decodeReportSelectionAnchor, type CapturedReportSelection, type HighlightColor } from "./WorkbenchReportSelection";
+import { ancestorJsonPointers, buildReportTargetPayload, decodeReportSelectionAnchor, encodeReportSelectionAnchor, type CapturedReportSelection, type HighlightColor } from "./WorkbenchReportSelection";
+import { useAgentSelection } from "./AgentSelectionContext";
 import { type ReportSectionActionTarget } from "./WorkbenchStructuredReport";
 import WorkbenchReportOutline, { type ReportOutlineFilters } from "./WorkbenchReportOutline";
 import WorkbenchNotesPanel, { WORKBENCH_NOTES_SOURCE_APP, type WorkbenchNotesPanelProps } from "./WorkbenchNotesPanel";
@@ -86,6 +87,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
   api: WorkbenchApi; available: boolean; job: Job; deleted?: boolean;
   agent: WorkbenchReportPanelAgentProps; actions: ReactNode;
 }) {
+  const selectionAssistant = useAgentSelection();
   const id = useId(), reportId = job.reportId ?? job.id;
   const readableUntil = job.userReadableUntil ?? job.reportExpiresAt;
   const timedOut = useReportDeadline(readableUntil, true);
@@ -95,6 +97,8 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
   const [jsonAuthorized, setJsonAuthorized] = useState(!!agent.defaultStructured);
   const [initialTabOverride, setInitialTabOverride] = useState<"original" | null>(() => agent.activeTab === "outline" ? "original" : null);
   const currentTab = initialTabOverride ?? agent.activeTab ?? tab;
+  const [notesVisited, setNotesVisited] = useState(currentTab === "notes");
+  useEffect(() => { if (currentTab === "notes") setNotesVisited(true); }, [currentTab]);
   const previousControlledTab = useRef(agent.activeTab);
   const initialTabNotified = useRef(false);
   const [viewMode, setViewMode] = useState<"sandbox" | "structured">(agent.defaultStructured && job.report?.json ? "structured" : "sandbox");
@@ -295,7 +299,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
     // Rotate the child write scope at expiry/deletion, aborting pending editors.
   }, [agent.notesApi, fail, effectiveArchived, effectiveDeleted]);
 
-  const needsJson = jsonAuthorized && (currentTab === "outline" || (currentTab === "original" && viewMode === "structured"));
+  const needsJson = currentTab === "notes" || (jsonAuthorized && (currentTab === "outline" || (currentTab === "original" && viewMode === "structured")));
   useEffect(() => {
     if (!needsJson || !available || !job.report?.json || effectiveArchived || effectiveDeleted || authStopped || structuredReport || structuredError) return;
     const controller = new AbortController(); jsonRequest.current = controller;
@@ -458,7 +462,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
     {TABS.map(item => <div key={item.id} role="tabpanel" ref={element => { if (element) panelRefs.current[item.id] = element; else delete panelRefs.current[item.id]; }}
       onScroll={event => { scrollPositions.current[item.id] = event.currentTarget.scrollTop; }}
       id={`${id}-panel-${item.id}`} aria-labelledby={`${id}-tab-${item.id}`} hidden={currentTab !== item.id} tabIndex={0}>
-      {(currentTab === item.id || (item.id === "notes" && editingNote && !effectiveDeleted)) && (item.id === "original" ? <WorkbenchReport api={api} job={job} available={available} readReport={readReport} actions={actions}
+      {(currentTab === item.id || (item.id === "notes" && notesVisited)) && (item.id === "original" ? <WorkbenchReport api={api} job={job} available={available} readReport={readReport} actions={actions}
         dualView={{ viewMode, onViewModeChange: mode => { if (mode === "structured") selectStructured(); else setViewMode(mode); }, canStructured: !!job.report?.json && available && !effectiveArchived && !effectiveDeleted,
           structuredReport: effectiveArchived || effectiveDeleted ? null : structuredReport, structuredLoading, structuredError, onRetryStructured: retryStructured,
           serverArchived: effectiveArchived, serverDeleted: effectiveDeleted, highlights: visibleNotes.map(note => ({ id: note.noteId, externalNoteId: note.externalNoteId,
@@ -470,10 +474,13 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
           onSelectionDismiss: () => { quickHighlightRetryRef.current = null; },
           onSelectionIntentReset: () => { quickHighlightRetryRef.current = null; },
           onAskSection, onDeriveResearch, onOpenSectionNotes,
-          onAskSelection: agent.onAskAgentAboutSection ? selection => {
-            if (blocked() || archivedNow()) return;
-            agent.onAskAgentAboutSection?.({ reference: reference(selection.sectionPointer, selection.sectionTitle),
-              promptDraft: `请解释这段选文：${selection.exact}`, quote: selection.exact });
+          onAskSelection: (selectionAssistant || agent.onAskAgentAboutSection) && structuredReport?.version ? selection => {
+            if (blocked() || archivedNow() || agent.memberRole === "viewer") return;
+            const selected: StructuredReferenceChip = { ...reference(selection.blockPointer, selection.sectionTitle),
+              id: identity("selected"), anchor: encodeReportSelectionAnchor(selection.blockPointer, selection.selectors) };
+            if (selectionAssistant) selectionAssistant.openSelection(selected, selection.exact);
+            else agent.onAskAgentAboutSection?.({ reference: selected,
+              promptDraft: "请解释所选内容并核对证据。", quote: selection.exact });
           } : undefined }} />
         : item.id === "outline" ? structuredReport && !effectiveArchived && !effectiveDeleted ? <WorkbenchReportOutline report={structuredReport}
           initialFilters={outlineFilters.current} onFiltersChange={filters => { outlineFilters.current = filters; }}
@@ -482,11 +489,15 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
         : !effectiveDeleted && !editingNote && (notesLoading || (!!notesApi && notesLoadedForReportId !== reportId && !notesError)) ? <Notice>正在加载笔记…</Notice> : <WorkbenchNotesPanel notesApi={notesApi} reportId={reportId}
           reportVersion={structuredReport?.version} reportTitle={job.query} projectId={agent.projectId} memberRole={agent.memberRole}
           reportArchived={effectiveArchived} reportDeleted={effectiveDeleted} structuredReport={structuredReport} notes={visibleNotes} onNotesSync={syncNotes}
+          structureState={effectiveArchived || effectiveDeleted || structuredReport ? undefined
+            : !job.report?.json ? "missing" : structuredError ? "failed" : available ? "loading" : undefined}
+          onRetryStructure={retryStructured}
           pendingDraft={pendingNoteDraft} onClearPendingDraft={() => setPendingNoteDraft(null)} filterSectionId={filterSectionId}
           onClearSectionFilter={() => setFilterSectionId(null)} activeNoteId={activeNoteId} onNotesChanged={agent.onNotesChanged} onAuthLost={fail}
           onEditorOpenChange={setEditingNote}
           onJumpToNote={(note, noteOnlySection) => { if (note.operation !== "upsert" || !note.target.sectionId) return;
-            setActiveNoteId(note.noteId); jump(noteOnlySection ?? note.target.sectionId, decodeReportSelectionAnchor(note.target.anchor)?.blockPointer); }} />)}
+            setActiveNoteId(note.noteId); jump(noteOnlySection ?? note.target.sectionId,
+              noteOnlySection ? undefined : decodeReportSelectionAnchor(note.target.anchor)?.blockPointer); }} />)}
     </div>)}
   </>;
 }

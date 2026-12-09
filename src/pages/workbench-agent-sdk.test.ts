@@ -510,6 +510,21 @@ describe("strict fetch SSE transport and byte framing", () => {
 });
 
 describe("SSE bounded resumption and auth failures", () => {
+  it("automatically resumes the same handle after a non-auth SSE error and EOF without emitting connecting", async () => {
+    const first = sse([
+      sseFrame("thinking.delta", 1, { phase: "retrieving", status: "started" }),
+      sseFrame("error", 2, { code: "tool_failed", message: "Tool failed", retryable: false, traceId: "trace" }),
+    ], true);
+    const resumed = sse([sseFrame("thinking.delta", 3, { phase: "searching", status: "started" }), delta(4, "recovered answer"), completed(5)], true);
+    const fetcher = fetchMock().mockResolvedValueOnce(first.response).mockResolvedValueOnce(resumed.response);
+    const events: AgentSSEEvent[] = [], onStateChange = vi.fn(), onError = vi.fn();
+    const { handle } = openStream({ fetchImpl: fetcher, onEvent: event => events.push(event), onStateChange, onError });
+    await expect(handle.done).resolves.toMatchObject({ state: "completed", lastEventId: TURN + ":5" });
+    expect(onStateChange.mock.calls.map(([state]) => state)).toEqual(["connected", "reconnecting", "connected", "completed"]);
+    expect(events.map(event => [event.seq, event.event])).toEqual([[1, "thinking.delta"], [2, "error"], [3, "thinking.delta"], [4, "message.delta"], [5, "turn.completed"]]);
+    expect(requestAt(fetcher, 1).headers.get("Last-Event-ID")).toBe(TURN + ":2");
+    expect(fetcher).toHaveBeenCalledTimes(2); expect(onError).not.toHaveBeenCalled();
+  });
   it.each(["EOF", "reader network error", "fetch network error", "HTTP 503"] as const)("resumes the existing turn after %s", async failure => {
     const first = sse([delta(1)], failure === "EOF"), resume = sse([completed(2)]);
     const fetcher = fetchMock(), received = deferred<void>(), events: AgentSSEEvent[] = [];
@@ -1035,6 +1050,14 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
     await expect(api.getSession(session.sessionId)).rejects.toMatchObject({ code: "invalid_response", status: 200 });
   });
+  it("reads saved retrieval evidence and rejects a receipt for a different turn", async () => {
+    const evidence = { turnId: TURN, sessionId: session.sessionId, status: "ready", hits: [] };
+    const fetcher = fetchMock().mockResolvedValueOnce(json(evidence)).mockResolvedValueOnce(json({ ...evidence, turnId: "other-turn" }));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    await expect(api.getTurnSources(TURN)).resolves.toEqual(evidence);
+    expectRequest(fetcher, `/api/agent/turns/${TURN}/sources`);
+    await expect(api.getTurnSources(TURN)).rejects.toMatchObject({ code: "invalid_response" });
+  });
   it("rejects a response belonging to another session", async () => {
     const fetcher = fetchMock().mockResolvedValue(json({ ...session, sessionId: "session-other", messages: [] }));
     const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
@@ -1048,6 +1071,35 @@ describe("WorkbenchAgentApi session, turn, usage, settings, and research endpoin
     await expect(api.deleteSession(session.sessionId)).resolves.toBeUndefined();
     expectRequest(fetcher, "/api/agent/sessions/session-a", "PATCH", { title: "New name" });
     expectRequest(fetcher, "/api/agent/sessions/session-a", "DELETE", undefined, 1);
+  });
+  it("moves the existing session with CSRF and a project ID", async () => {
+    const moved = { ...session, studyId: "study-b" };
+    const fetcher = fetchMock().mockResolvedValue(json(moved));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    await expect(api.moveSession(session.sessionId, "study-b", new AbortController().signal)).resolves.toEqual(moved);
+    expectRequest(fetcher, "/api/agent/sessions/session-a/project", "PATCH", { studyId: "study-b" });
+  });
+  it("honors the legacy third-argument signal for an in-flight project move", async () => {
+    const fetcher = fetchMock().mockImplementation(() => new Promise(() => {}));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const controller = new AbortController();
+    const pending = api.moveSession(session.sessionId, "study-b", controller.signal);
+    expectRequest(fetcher, "/api/agent/sessions/session-a/project", "PATCH", { studyId: "study-b" });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  });
+  it("sends an optional expected scope while ungrouping without shifting the signal", async () => {
+    const moved = { ...session, studyId: null };
+    const fetcher = fetchMock().mockResolvedValue(json(moved));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    await expect(api.moveSession(session.sessionId, null, new AbortController().signal, "study-a")).resolves.toEqual(moved);
+    expectRequest(fetcher, "/api/agent/sessions/session-a/project", "PATCH", { studyId: null, expectedStudyId: "study-a" });
+  });
+  it.each([{ sessionId: "other-session" }, { studyId: "other-study" }])("rejects a mismatched project move receipt %j", async patch => {
+    const fetcher = fetchMock().mockResolvedValue(json({ ...session, studyId: "study-b", ...patch }));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    await expect(api.moveSession(session.sessionId, "study-b")).rejects.toMatchObject({ code: "invalid_response", failureCategory: "status_unknown" });
   });
   it("creates a turn with idempotency, CSRF, optional tool arguments, and structured @report/@section chips", async () => {
     const fetcher = fetchMock().mockResolvedValue(json(turn, 201)), api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });

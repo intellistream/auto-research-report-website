@@ -20,6 +20,7 @@ import type { Catalog } from "../pages/report-preview-data";
 import { workbenchEntry } from "../pages/workbench-api";
 import DeferredCommandSearch from "./DeferredCommandSearch";
 import ResearchAssistant from "./ResearchAssistant";
+import WorkbenchSelectionAssistant from "./WorkbenchSelectionAssistant";
 import "./shell.css";
 import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
 
@@ -61,6 +62,7 @@ export default function SiteLayout({
 
   useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
 
+  const legacyWorkbenchChat = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && import.meta.env.VITE_CHAT_API_URL?.trim() === "/api/chat";
   const privateResearch = /^\/research(?:\/|$)/.test(pathname) && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const reading = pathname.startsWith("/reports/");
   const latestDay = days[0];
@@ -110,6 +112,7 @@ export default function SiteLayout({
   }
 
   return (
+    <WorkbenchSelectionAssistant hideLauncher={privateResearch} hidden={assistantHidden || pathname === "/login" || pathname === "/register"}>
     <div className="docx-preview site-shell-root">
       <a
         className="docx-skip"
@@ -344,7 +347,8 @@ export default function SiteLayout({
         days={days}
         catalog={catalog}
       />
-      <ResearchAssistant hidden={assistantHidden || privateResearch || pathname === "/login" || pathname === "/register"} />
+      <ResearchAssistant raised={legacyWorkbenchChat} hidden={(import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat) || assistantHidden || privateResearch || pathname === "/login" || pathname === "/register"} />
     </div>
+    </WorkbenchSelectionAssistant>
   );
 }

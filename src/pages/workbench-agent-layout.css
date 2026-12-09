@@ -105,6 +105,10 @@
 .wb-agent-dialog .wb-agent-primary { color: var(--bg-surface); background: var(--brand-primary); }
 .wb-agent-dialog .wb-agent-danger { color: var(--status-warn-ink); border-color: var(--status-warn-border); }
 .wb-agent-dialog button:disabled { opacity: .5; cursor: not-allowed; }
+.wb-session-project-form { display: grid; gap: 14px; }
+.wb-session-project-form label { display: grid; gap: 7px; }
+.wb-session-project-form select { width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--bg-surface); color: var(--ink-primary); font: inherit; }
+.wb-session-project-form input { box-sizing: border-box; }
 
 @media (max-width: 1279px) {
   .wb-agent-workspace[data-reader-open="true"] .wb-agent-split { grid-template-columns: minmax(0, 1fr); }
@@ -206,3 +210,7 @@
 .wb-agent-workspace .wb-report-tools summary { cursor: pointer; }
 .wb-agent-workspace:has(.wb-agent-send:not(:disabled), .wb-agent-research-confirmation) .wb-agent-new-actions > .wb-agent-primary { background: transparent; color: var(--ink-primary); border-color: var(--border-default); }
 .wb-agent-workspace:has(.wb-agent-research-confirmation) .wb-agent-send:not(:disabled) { background: var(--bg-subtle); color: var(--ink-secondary); border-color: var(--border-default); }
+
+
+.wb-agent-workspace .wb-agent-session[draggable="true"] { cursor: grab; }
+.wb-agent-workspace [data-drop-target="true"] { outline: 2px solid var(--brand-primary); outline-offset: -2px; border-radius: var(--radius-sm); background: var(--brand-soft); }

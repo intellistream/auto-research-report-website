@@ -47,6 +47,16 @@ LEGACY_WEBSITE_TABLES = getattr(archive_contract, "LEGACY_WEBSITE_TABLES", EXPEC
 WORKSPACE_SCHEMA = getattr(research_schema, "WORKSPACE_SCHEMA", "")
 
 WORKBENCH_SCHEMA_VERSION = 4
+AGENT_CALL_WRITE_OFF_PREFIX = "agent_call_writeoff:v1:"
+UNVERIFIABLE_WRITE_OFF_ERROR = "cancelled_usage_unverifiable"
+# Preserve the original CHECK-constrained call state and its unknown usage.
+# A separate administrative receipt closes accounting without claiming completion.
+UNRECONCILED_AGENT_CALL = (
+    "(c.state='prepared' OR (c.state='sent_unknown' AND NOT EXISTS "
+    "(SELECT 1 FROM wb_runtime_meta w WHERE w.key='"
+    + AGENT_CALL_WRITE_OFF_PREFIX
+    + "'||c.call_id)))"
+)
 NUSD_PER_USD = 1_000_000_000
 VALID_MEMBER_ROLES = frozenset({"viewer", "researcher", "maintainer", "admin"})
 ALL_RBAC_ROLES = frozenset({"anonymous"}) | VALID_MEMBER_ROLES
@@ -1172,6 +1182,7 @@ SAFE_RESULT_CODES = frozenset(
         "deleted",
         "duplicate",
         "ignored_stale",
+        "note_limit_reached",
         "version_conflict",
         "source_deleted",
         "source_archived",
@@ -1183,6 +1194,7 @@ SAFE_RESULT_CODES = frozenset(
 SAFE_ERROR_CODES = frozenset(
     {
         None,
+        UNVERIFIABLE_WRITE_OFF_ERROR,
         "cancelled",
         "provider_unavailable",
         "tool_failed",
@@ -1511,7 +1523,7 @@ class ControlPlaneStore:
                     raise ControlStoreError(exc.code, 429) from None
             usage = self._usage(db, owner_user_id, day)
             active = db.execute(
-                "SELECT count(*) FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running')",
+                "SELECT count(*) FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running') AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x WHERE x.key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)",
                 (owner_user_id,),
             ).fetchone()[0]
             if (
@@ -1584,6 +1596,11 @@ class ControlPlaneStore:
             if row is None or row["state"] not in {"reserved", "running"}:
                 raise ControlStoreError("turn_state_conflict", 409)
             self._member(db, row["owner_user_id"], row["authz_version"], write=True)
+            if db.execute(
+                "SELECT 1 FROM wb_runtime_meta WHERE key=?",
+                ("agent_execution_finished:" + turn_id,),
+            ).fetchone():
+                raise ControlStoreError("turn_state_conflict", 409)
             db.execute(
                 "UPDATE wb_agent_usage_ledger SET state='running',started=1 WHERE turn_id=?",
                 (turn_id,),
@@ -1641,6 +1658,11 @@ class ControlPlaneStore:
             by_id = db.execute(
                 "SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)
             ).fetchone()
+            if db.execute(
+                "SELECT 1 FROM wb_runtime_meta WHERE key=?",
+                (AGENT_CALL_WRITE_OFF_PREFIX + call_id,),
+            ).fetchone():
+                raise IdempotencyConflictError()
             if by_id is not None and (old is None or old["call_id"] != call_id):
                 raise IdempotencyConflictError()
             if old:
@@ -1692,12 +1714,19 @@ class ControlPlaneStore:
                 db.execute("SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)).fetchone()
             )
 
-    def settle_agent_turn(self, turn_id, *, actual_tokens, actual_cost_nusd, error_code=None):
+    def settle_agent_turn(
+        self, turn_id, *, actual_tokens, actual_cost_nusd, error_code=None, db=None
+    ):
         _integer(actual_tokens)
         _integer(actual_cost_nusd)
         if error_code not in SAFE_ERROR_CODES:
             raise ValueError("unsafe error code")
-        with self.transaction() as db:
+        with self.transaction() if db is None else nullcontext(db) as db:
+            if db.execute(
+                "SELECT 1 FROM wb_agent_calls c JOIN wb_runtime_meta w ON w.key=?||c.call_id WHERE c.turn_id=?",
+                (AGENT_CALL_WRITE_OFF_PREFIX, turn_id),
+            ).fetchone():
+                error_code = UNVERIFIABLE_WRITE_OFF_ERROR
             row = db.execute(
                 "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
             ).fetchone()
@@ -1712,7 +1741,7 @@ class ControlPlaneStore:
                     raise IdempotencyConflictError()
                 return dict(row)
             if db.execute(
-                "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+                "SELECT 1 FROM wb_agent_calls c WHERE c.turn_id=? AND " + UNRECONCILED_AGENT_CALL,
                 (turn_id,),
             ).fetchone():
                 raise ControlStoreError("usage_unreconciled", 409)
@@ -1758,7 +1787,7 @@ class ControlPlaneStore:
     def get_admin_agent_metrics(self):
         with self.connection() as db:
             row = db.execute(
-                "SELECT count(*) turn_count,COALESCE(SUM(actual_tokens),0) actual_tokens,COALESCE(SUM(actual_cost_nusd),0) actual_cost_nusd,COALESCE(SUM(state IN ('reserved','running')),0) active_executions,COALESCE(SUM(error_code IS NOT NULL),0) error_count FROM wb_agent_usage_ledger"
+                "SELECT count(*) turn_count,COALESCE(SUM(actual_tokens),0) actual_tokens,COALESCE(SUM(actual_cost_nusd),0) actual_cost_nusd,COALESCE(SUM(state IN ('reserved','running') AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x WHERE x.key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)),0) active_executions,COALESCE(SUM(error_code IS NOT NULL),0) error_count FROM wb_agent_usage_ledger"
             ).fetchone()
             return dict(row) | {
                 "active_streams": db.execute(

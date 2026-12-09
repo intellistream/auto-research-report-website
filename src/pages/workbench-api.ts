@@ -4,6 +4,7 @@ import { parseReportInfo, parseResearchQuality, researchTitle, type ReportInfo, 
 export type MemberRole = "viewer" | "researcher" | "maintainer" | "admin";
 export type Member = {
   role?: MemberRole;
+  read_only?: boolean;
   authz_version?: number;
   user_id: string; auth_provider: "github" | "local"; auth_kind?: "github" | "local"; github_id: number | null; github_login: string | null;
   username: string; display_name: string; is_admin: boolean; status: string;
@@ -21,9 +22,8 @@ export type Job = ResearchJob & Partial<ResearchQuality> & {
   studyId: string; number: number; createdAt: string; updatedAt?: string; completedAt?: string;
   retryOf?: string; retryable?: boolean; reportExpiresAt?: string; reportExpired?: boolean;
   reviewOutcome?: string; synthesisOutcome?: string;
-  reportId?: string; userReadableUntil?: string; reportArchived?: boolean; deleteState?: DeleteState; quality?: CatalogQuality; coverage?: CatalogCoverage;
+  reportId?: string; reportVersion?: string; userReadableUntil?: string; reportArchived?: boolean; deleteState?: DeleteState; quality?: CatalogQuality; coverage?: CatalogCoverage;
   report?: { html: string; pdf?: string; json?: string };
-  reportVersion?: string;
 };
 export type Page<T> = { items: T[]; offset: number; total: number; limit: number };
 export type Usage = {
@@ -99,6 +99,9 @@ function submissionParseError(error: unknown, creating = false) {
 export const errorMessage = (error: unknown) => error instanceof WorkbenchError ? error.message : unavailable;
 function authErrorMessage(code: string, status = 0, retryAfter: string | null = null) {
   const messages: Record<string, string> = {
+    read_only_account: "当前账号仅供浏览验收，不能修改数据或启动任务。",
+    local_only: "此本地验收环境仅支持本地账号登录。",
+    registration_disabled: "本地验收账号由负责人创建。",
     invalid_credentials: "用户名或密码不正确，请重新输入。", member_disabled: "当前账号已停用，请联系管理员。",
     username_taken: "该用户名已被使用，请换一个用户名。", account_locked: "登录尝试次数过多，账号暂时锁定，请稍后重试。",
     rate_limited: "操作过于频繁，请稍后重试。", origin_rejected: "无法验证请求来源，请从本站重新打开登录页面。",
@@ -136,11 +139,12 @@ export function parseMember(value: unknown): Member {
   if (!validId(data.user_id) || !validIdentity
     || (data.username !== undefined && typeof data.username !== "string") || (data.display_name !== undefined && typeof data.display_name !== "string")
     || /[\u0000-\u001f\u007f]/.test(username + displayName + str(data.github_login))
+    || (data.read_only !== undefined && typeof data.read_only !== "boolean")
     || typeof data.is_admin !== "boolean" || !str(data.status)
     || !Number.isInteger(data.daily_generation_limit) || !Number.isInteger(data.active_job_limit)) {
     throw new WorkbenchError(unavailable, "invalid_response");
   }
-  return { ...(data.role !== undefined ? { role: data.role } : {}),
+  return { ...(data.read_only !== undefined ? { read_only: data.read_only } : {}), ...(data.role !== undefined ? { role: data.role } : {}),
     ...(data.authz_version !== undefined ? { authz_version: data.authz_version } : {}),
     user_id: data.user_id, auth_provider: provider, auth_kind: provider, github_id: data.github_id, github_login: data.github_login,
     username: username || data.github_login, display_name: displayName,
@@ -169,20 +173,19 @@ export function parseJob(value: unknown, studyId: string): Job {
   const id = identifier(data.id);
   const stages = ["searching", "supplementing_1", "supplementing_2", "synthesizing", "reviewing", "revising", "rendering"];
   const catalogQuality = parseCatalogQuality(data.quality);
+  const reportVersion = str(data.reportVersion);
   const job: Job = { id, studyId, status: data.status, number: data.number, createdAt: data.createdAt,
     updatedAt: str(data.updatedAt) || undefined, completedAt: str(data.finishedAt || data.generatedAt || data.completedAt) || undefined,
     query: data.query, title: researchTitle(data.title, data.query), ...parseResearchQuality(catalogQuality ?? data), days: data.days, reportExpiresAt: str(data.userReadableUntil || data.reportExpiresAt) || undefined,
-    reportId: data.reportId == null ? undefined : identifier(data.reportId), userReadableUntil: optionalDate(data.userReadableUntil),
+    reportId: data.reportId == null ? undefined : identifier(data.reportId),
+    reportVersion: reportVersion.trim() && Array.from(reportVersion).length <= 200 && !/[\u0000-\u001f\u007f-\u009f]/u.test(reportVersion) ? reportVersion : undefined,
+    userReadableUntil: optionalDate(data.userReadableUntil),
     reportArchived: data.reportArchived === true, deleteState: parseDeleteState(data.deleteState), quality: catalogQuality, coverage: parseCatalogCoverage(data.coverage),
     reviewOutcome: str(data.reviewStatus) || undefined, synthesisOutcome: str(data.synthesisStatus) || undefined,
     reportExpired: data.reportExpired === true, retryable: typeof data.retryable === "boolean" ? data.retryable : undefined, retryOf: str(data.retryOf) || undefined };
   if (job.reportId && job.reportId !== id) throw new WorkbenchError(unavailable, "invalid_response");
   if (job.userReadableUntil && job.completedAt && Date.parse(job.userReadableUntil) !== Date.parse(job.completedAt) + 30 * 86400000) throw new WorkbenchError("报告期限信息不一致，请刷新核对。", "invalid_report_deadline");
   if (job.reportArchived || (job.userReadableUntil && Date.now() >= Date.parse(job.userReadableUntil))) job.reportExpired = true;
-  const reportVersion = str(data.reportVersion);
-  if (reportVersion.trim() && Array.from(reportVersion).length <= 200 && !/[\u0000-\u001f\u007f-\u009f]/u.test(reportVersion)) {
-    job.reportVersion = reportVersion;
-  }
   if (stages.includes(data.stage)) job.stage = data.stage;
   if (Array.isArray(data.stageHistory)) job.stageHistory = data.stageHistory.filter((v: unknown) => stages.includes(String(v))).slice(-32);
   if (typeof data.error === "string") job.error = data.error;
@@ -313,6 +316,13 @@ export class WorkbenchApi {
   hasPendingAuth(): boolean { return !!this.authController; }
   hasCsrf(): boolean { return !!this.csrf; }
   getCsrfToken(): string { return this.csrf; }
+  feedback<T>(route: string, method = "GET", body?: unknown, key?: string, query?: URLSearchParams, signal?: AbortSignal): Promise<T> {
+    if (!/^(access|receipt|review\/stats|review\/ai-jobs(?:\/[a-f0-9-]{36}(?:\/(?:evaluation|reconcile|improvement(?:\/(?:approve|export))?))?)?|review\/batches(?:\/[a-f0-9-]{36})?|(?:review\/)?items(?:\/[a-f0-9-]{36}(?:\/(?:withdraw|decisions))?)?)$/.test(route)) {
+      throw new Error("反馈接口路径无效。");
+    }
+    const params = query?.toString();
+    return this.request("/api/feedback/v1/" + route + (params ? "?" + params : ""), method, body, key, signal);
+  }
   getSessionOwner(): string { return this.sessionOwner; }
   notifySessionRejected(error: WorkbenchError): void { this.onSessionRejected?.(error); }
   currentAuthEpoch(): number { return this.authEpoch; }
