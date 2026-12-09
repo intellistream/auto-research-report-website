@@ -55,6 +55,49 @@ NO_PROXY, lowercase variants and TLS settings are supported; ambient settings ar
 discarded. Never put these settings in VITE, public files, logs or Git. Change the
 immutable configuration identity when the generation preset changes.
 
+### Research execution limits and P2 opt-in
+
+Private engine configuration accepts `RESEARCH_MAX_TOKENS` (default/hard cap
+16384), `RESEARCH_TIMEOUT_SECONDS` (default/hard cap 240) and
+`RESEARCH_MAX_SECONDS` (default 1800, hard cap 2400). Values are positive decimal
+integers encoded as strings; booleans, nonfinite values and out-of-range limits
+are refused. The query deadline, HTTP deadlines and website checkpoints reject
+late results, including a result returned after the total deadline.
+The wallet's inner HTTP transport uses the connection-closing deadline helper
+vendored from reviewed upstream `0c70717c710ea8100a898376754e2da7c3b8a4b0`.
+This bounds DNS/TCP/TLS and slow responses even with the older locked producer;
+it does not modify that producer or its lock.
+
+`RESEARCH_STAGE_POLICY="1"` explicitly enables the upstream P2
+`ResearchStagePolicy` on `LLMClient`. `RESEARCH_MAX_ATTEMPTS` defaults to 64 and
+accepts 24–64, including retries; P2 reserves one reading, two synthesis and two
+review calls. Defaults match the reviewed upstream contract:
+
+| Stage | Model / effort | Output tokens | Seconds | Stage tokens |
+| --- | --- | ---: | ---: | ---: |
+| planning | deepseek-v4.1-flash / none | 4096 | 90 | 32000 |
+| reading | kimi-k3.1-pro / high | 8192 | 180 | 64000 |
+| synthesis | kimi-k3.1-pro / high | 16384 | 240 | 96000 |
+| review | kimi-k3.1-pro / high | 8192 | 180 | 64000 |
+
+Optional `RESEARCH_STAGE_ROUTES` is a JSON object encoded as a private config
+string, keyed by those four stages. Each partial override accepts only `model`,
+`reasoning_effort`, `max_tokens`, `timeout_seconds`, `stage_tokens`. Stage token
+limits must be between the output cap and 128000. DeepSeek permits `none`/`high`;
+Kimi permits `high`/`max`. URLs, credentials, unknown models and unknown fields
+are refused. Each call still uses the same durable site-wallet transport,
+pre-reserves at the existing conservative $10/M-token ceiling and settles the
+provider's definitive paid-Go usage and list cost. Uncertain usage stays held;
+the global site limits and breach freeze remain authoritative.
+
+The default switch is `0` to support the currently locked producer. In that
+mode the producer retains its legacy stage/attempt limits, even though the
+adapter's output and total timeout caps are larger. An explicit P2 opt-in on an
+old producer fails at startup without opening a listener or sending a model
+request. Deploying P2 requires a separately reviewed producer-lock update after
+its mainline merge, plus matching generation identities on both services. This
+change does not update that lock or enable P2 on production.
+
 ## Reproducible producer lock
 
 Build the producer wheel from a clean detached checkout outside this repository.
