@@ -6,7 +6,7 @@ import { archivedReportNotice } from "./workbench-retention";
 import { reportJobTitle } from "./workbench-report-presentation";
 
 export default function WorkbenchProjectReports({ api, projectId, jobs, status, onRetry, available, onOpen, onDeleted }: {
-  status?: "loading" | "error" | "ready"; onRetry: () => void;
+  status?: "loading" | "error" | "ready"; onRetry?: () => void;
   api: WorkbenchApi; projectId: string | null; jobs: Job[]; available: boolean; onOpen: (id: string) => void; onDeleted: (id: string) => void;
 }) {
   const [tab, setTab] = useState<"online" | "archived">("online"), [search, setSearch] = useState("");
@@ -18,7 +18,7 @@ export default function WorkbenchProjectReports({ api, projectId, jobs, status, 
   return <div className="wb-project-reports">
     <div className="wb-project-report-controls"><div role="group" aria-label="报告范围"><button aria-pressed={tab === "online"} onClick={() => setTab("online")}>在线</button><button aria-pressed={tab === "archived"} onClick={() => setTab("archived")}>已归档</button></div>
       <label className="wb-agent-search"><Search size={15} aria-hidden="true" /><input type="search" aria-label={tab === "online" ? "搜索报告名称" : "搜索项目或报告编号"} placeholder={tab === "online" ? "搜索报告名称" : "搜索项目或报告编号"} value={search} onChange={event => setSearch(event.target.value)} /></label></div>
-    {tab === "online" && status === "error" && <div role="alert">项目报告列表同步失败。 <button disabled={!available} onClick={onRetry}>重试同步</button></div>}
+    {tab === "online" && status === "error" && <div role="alert">项目报告列表同步失败。 {onRetry && <button disabled={!available} onClick={onRetry}>重试同步</button>}</div>}
     {tab === "online" && status === "loading" && <p role="status">正在同步项目报告…</p>}
     <div className="wb-project-report-list">
       {tab === "archived" ? <><p className="wb-agent-meta">{archivedReportNotice}</p><WorkbenchArchives key={projectId || "all"} api={api} available={available} studyId={projectId || undefined} filterText={search} onDeleteConfirmed={onDeleted} /></>
