@@ -16,6 +16,7 @@ from time import time
 from uuid import uuid4
 
 from .errors import issue
+from .schema import pack_location, write_pages
 from .service import json_text
 
 
@@ -174,7 +175,7 @@ class LocalFileWorker:
                     (file_id, plan["baseVersion"]),
                 ).fetchone()
                 rows = db.execute(
-                    "SELECT * FROM local_file_locations WHERE file_id=? AND parse_version=? ORDER BY ordinal",
+                    "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal",
                     (file_id, plan["baseVersion"]),
                 ).fetchall()
                 filename = db.execute(
@@ -265,6 +266,7 @@ class LocalFileWorker:
             sections = {}
             from ..retrieval.tree_builder import build_search_text
 
+            pages = {}
             for index, segment in enumerate(segments):
                 loc = segment["location"]
                 section = str(loc.get("page") or loc.get("heading") or "正文")
@@ -290,21 +292,23 @@ class LocalFileWorker:
                     parent=sections[section],
                     search=build_search_text(title + " " + segment["text"]),
                 )
+                stored_location, page, page_fields = pack_location(loc, pages)
                 db.execute(
-                    "INSERT INTO local_file_locations VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO local_file_locations(location_id,file_id,parse_version,node_id,ordinal,location_json,representation,ai_reviewed,page_number,page_fields) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (
                         location_id,
                         file_id,
                         version,
                         identity,
                         index,
-                        json_text(loc),
+                        json_text(stored_location),
                         segment["representation"],
                         int(segment["aiReviewed"]),
-                        segment["text"],
-                        title,
+                        page,
+                        page_fields,
                     ),
                 )
+            write_pages(db, file_id, version, pages)
             # FTS triggers and source/location publication share the same commit.
             db.execute("INSERT INTO kb_nodes_fts(kb_nodes_fts,rank) VALUES('integrity-check',1)")
             coverage = result["coverage"] | dict(
@@ -322,8 +326,8 @@ class LocalFileWorker:
                 (file_id, version, json_text(coverage)),
             )
             db.execute(
-                "UPDATE local_files SET state='ready',phase='complete',parse_version=?,coverage_json=?,error_json=NULL,updated_at=? WHERE file_id=?",
-                (version, json_text(coverage), now, file_id),
+                "UPDATE local_files SET state='ready',phase='complete',parse_version=?,error_json=NULL,updated_at=? WHERE file_id=?",
+                (version, now, file_id),
             )
             db.execute(
                 "UPDATE local_file_jobs SET state='done',lease_until=0,updated_at=? WHERE job_id=?",

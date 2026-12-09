@@ -182,9 +182,9 @@ def test_real_scope_claim_atomic_publish_two_old_versions_and_failed_retry(
     # The only retained diagnostic for p7 deliberately has page-level precision.
     with service.kb.transaction(OWNER) as db:
         value = json.loads(
-            db.execute("SELECT coverage_json FROM local_files WHERE file_id=?", (fid,)).fetchone()[
-                0
-            ]
+            db.execute(
+                "SELECT coverage_json FROM local_files_read WHERE file_id=?", (fid,)
+            ).fetchone()[0]
         )
         value["missing"] = [
             (
@@ -200,8 +200,10 @@ def test_real_scope_claim_atomic_publish_two_old_versions_and_failed_retry(
             for m in value["missing"]
         ]
         db.execute(
-            "UPDATE local_files SET coverage_json=? WHERE file_id=?", (json.dumps(value), fid)
+            "UPDATE local_file_versions SET coverage_json=? WHERE file_id=? AND parse_version=(SELECT parse_version FROM local_files WHERE file_id=local_file_versions.file_id)",
+            (json.dumps(value), fid),
         )
+    old_coverage = value
     queued = service.retry(OWNER, fid, retry_missing=True)["file"]
     assert queued["parseVersion"] == "v1" and queued["phase"] == "queued"
     assert service.content(OWNER, fid, session_id=session)["segments"][0] == old1
@@ -337,6 +339,9 @@ def test_failed_index_transaction_leaves_no_partial_version(files, pdf_samples, 
     with service.kb.connection(OWNER) as db:
         assert not db.execute(
             "SELECT 1 FROM local_file_locations WHERE file_id=? AND parse_version='v2'", (fid,)
+        ).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM local_file_pages WHERE file_id=? AND parse_version='v2'", (fid,)
         ).fetchone()
         assert not db.execute(
             "SELECT 1 FROM kb_nodes WHERE node_id LIKE ?", (f"local:{fid}:v2:%",)

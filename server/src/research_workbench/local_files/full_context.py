@@ -45,7 +45,7 @@ def selected_context(service, state):
                 raise fail("version_conflict")
             segments = []
             for location in db.execute(
-                "SELECT * FROM local_file_locations WHERE file_id=? AND parse_version=? ORDER BY ordinal,location_id",
+                "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal,location_id",
                 (identity, version),
             ):
                 node = db.execute(

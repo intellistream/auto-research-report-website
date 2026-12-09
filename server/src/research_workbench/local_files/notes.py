@@ -47,7 +47,7 @@ def preflight(service, db, owner, event):
         (target["fileId"],),
     ).fetchone()
     loc = db.execute(
-        "SELECT * FROM local_file_locations WHERE file_id=? AND parse_version=? AND location_id=?",
+        "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? AND location_id=?",
         (target["fileId"], target["parseVersion"], target["locationId"]),
     ).fetchone()
     if file is None or loc is None:

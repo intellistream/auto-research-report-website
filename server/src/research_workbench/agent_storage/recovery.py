@@ -946,17 +946,28 @@ def _verify_private(db, owner):
             "local_file_locations",
             "local_file_versions",
         }
-        if not tables(db) & local_tables:
-            # A complete pre-#174 database is a valid older backup.
-            for name in (
-                "local_file_versions",
-                "local_file_locations",
-                "local_file_jobs",
-                "local_file_uploads",
-                "local_file_bindings",
-                "local_files",
-            ):
+        compact_tables = {"local_file_pages", "local_file_storage_schema"}
+        if not tables(db) & compact_tables:
+            # Validate exact old backups as old, without mutating their schema.
+            # Opening a restored live owner runs the ordinary atomic migration.
+            expected.execute("DROP VIEW local_files_read")
+            expected.execute("DROP VIEW local_file_locations_read")
+            for name in (*compact_tables, *local_tables):
                 expected.execute(f"DROP TABLE {name}")
+            if tables(db) & local_tables:
+                from ..local_files.schema import LEGACY_DDL
+
+                for statement in LEGACY_DDL:
+                    expected.execute(statement)
+                expected.execute(
+                    "ALTER TABLE local_file_jobs ADD COLUMN retry_plan_json TEXT NOT NULL DEFAULT '{}'"
+                )
+        elif tables(db) & compact_tables != compact_tables:
+            raise OperationError("private_schema_invalid", 4)
+        elif db.execute("SELECT singleton,version FROM local_file_storage_schema").fetchall() != [
+            (1, 2)
+        ]:
+            raise OperationError("private_schema_invalid", 4)
         if tables(db) & local_tables and "retry_plan_json" not in {
             row[1] for row in db.execute("PRAGMA table_info(local_file_jobs)")
         }:
@@ -986,16 +997,22 @@ def _verify_private(db, owner):
                 expected.execute(f'PRAGMA foreign_key_list("{table}")')
             ):
                 raise OperationError("private_schema_invalid", 4)
-        for name, sql in expected.execute(
-            "SELECT name,sql FROM sqlite_master WHERE type='trigger'"
+        for kind, name, sql in expected.execute(
+            "SELECT type,name,sql FROM sqlite_master WHERE type IN ('trigger','view')"
         ):
             actual = db.execute(
-                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)
+                "SELECT sql FROM sqlite_master WHERE type=? AND name=?", (kind, name)
             ).fetchone()
-            if (
-                actual is None
-                or re.sub(r"\s+", "", actual[0]).lower() != re.sub(r"\s+", "", sql).lower()
-            ):
+            if actual is None:
+                raise OperationError("private_schema_invalid", 4)
+            # JSON path literals in the read views are case-sensitive. Keep the
+            # pre-existing trigger comparison and tokenize only the new views.
+            matches = (
+                _sql_tokens(actual[0]) == _sql_tokens(sql)
+                if kind == "view"
+                else re.sub(r"\s+", "", actual[0]).lower() == re.sub(r"\s+", "", sql).lower()
+            )
+            if not matches:
                 raise OperationError("private_schema_invalid", 4)
 
 

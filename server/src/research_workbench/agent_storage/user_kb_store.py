@@ -717,6 +717,8 @@ class UserKBConnectionPool:
                     )
                     if exists:
                         _check_owner(db, owner)
+                    from ..local_files.schema import schema_current as local_files_schema_current
+
                     initialized = (
                         exists
                         and "title_origin"
@@ -727,6 +729,7 @@ class UserKBConnectionPool:
                         and db.execute(
                             "SELECT 1 FROM sqlite_master WHERE name='local_file_versions'"
                         ).fetchone()
+                        and local_files_schema_current(db)
                         and "retry_plan_json"
                         in {row[1] for row in db.execute("PRAGMA table_info(local_file_jobs)")}
                         and db.execute(

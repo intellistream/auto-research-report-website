@@ -113,6 +113,7 @@ def purge_file(store, db, owner, file_id, now):
             [r[0] for r in db.execute("SELECT node_id FROM kb_nodes WHERE source_id=?", (source,))],
         )
         db.execute("DELETE FROM local_file_locations WHERE file_id=?", (file_id,))
+        db.execute("DELETE FROM local_file_pages WHERE file_id=?", (file_id,))
         db.execute("DELETE FROM local_file_versions WHERE file_id=?", (file_id,))
         db.execute("DELETE FROM local_file_bindings WHERE file_id=?", (file_id,))
         db.execute(
@@ -124,7 +125,7 @@ def purge_file(store, db, owner, file_id, now):
             (file_id,),
         )
         db.execute(
-            "UPDATE local_files SET state='deleted',phase='deleted',filename='',coverage_json='{}',error_json=NULL,deleted_at=COALESCE(deleted_at,?),updated_at=? WHERE file_id=?",
+            "UPDATE local_files SET state='deleted',phase='deleted',filename='',error_json=NULL,deleted_at=COALESCE(deleted_at,?),updated_at=? WHERE file_id=?",
             (now, now, file_id),
         )
         store._bump(db, generation=True)

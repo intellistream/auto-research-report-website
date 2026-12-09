@@ -702,7 +702,7 @@ def test_supplemental_retry_preserves_old_version_and_navigation(files, env):
             "issues": [],
         }
         db.execute(
-            "UPDATE local_files SET coverage_json=? WHERE file_id=?",
+            "UPDATE local_file_versions SET coverage_json=? WHERE file_id=? AND parse_version=(SELECT parse_version FROM local_files WHERE file_id=local_file_versions.file_id)",
             (json.dumps(coverage), identity),
         )
     response = client.post(f"/api/agent/local-files/{identity}/retry", json={"retryMissing": True})
@@ -967,7 +967,11 @@ def test_pre_local_file_backup_accepts_later_local_file_revocation(files, env):
     assert replay_revocations(root)["ready"]
     # Exact pre-#174 owner schema, predating both the object and its deletion.
     with env.kb.transaction(OWNER) as db:
+        db.execute("DROP VIEW local_files_read")
+        db.execute("DROP VIEW local_file_locations_read")
         for table in (
+            "local_file_storage_schema",
+            "local_file_pages",
             "local_file_locations",
             "local_file_versions",
             "local_file_jobs",

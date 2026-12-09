@@ -45,7 +45,7 @@ def validate_exclusions(service, owner, session_id, value, references):
                 # Exclusion never grants access. Keep an owned identity excluded
                 # on retry even after it was deleted or left this session's scope.
                 owned = db.execute(
-                    "SELECT 1 FROM local_files WHERE file_id=?", (identity,)
+                    "SELECT 1 FROM local_files_read WHERE file_id=?", (identity,)
                 ).fetchone()
                 revoked = db.execute(
                     "SELECT 1 FROM kb_tombstones WHERE source_type='local_file' AND source_id=? AND permanently_blocked=1",
@@ -112,7 +112,7 @@ def selected_hits(runtime, context, query):
                 # across the document instead of retrieving only heading labels.
                 representatives = {}
                 for item in db.execute(
-                    "SELECT node_id,ordinal,length(text) AS size,json_extract(location_json,'$.page') AS page,json_extract(location_json,'$.heading') AS heading FROM local_file_locations WHERE file_id=? AND parse_version=? ORDER BY ordinal",
+                    "SELECT node_id,ordinal,length(text) AS size,json_extract(location_json,'$.page') AS page,json_extract(location_json,'$.heading') AS heading FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal",
                     (file_id, chosen),
                 ):
                     section = item["page"] or item["heading"] or item["ordinal"]
@@ -209,7 +209,8 @@ def enrich_output(runtime, context, output):
             ):
                 raise fail("not_found")
             row = db.execute(
-                "SELECT parse_version,coverage_json FROM local_files WHERE file_id=?", (file_id,)
+                "SELECT parse_version,coverage_json FROM local_files_read WHERE file_id=?",
+                (file_id,),
             ).fetchone()
             chosen = next(
                 (

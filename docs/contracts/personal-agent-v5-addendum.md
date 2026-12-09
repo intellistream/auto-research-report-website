@@ -136,7 +136,7 @@ Control-Plane v4 的当前精确集合为 **36 表**。
 | Workspace（4） | `wb_workspace_meta`, `wb_research_independent_roots`, `wb_research_conversations`, `wb_research_conversation_jobs` |
 | Agent / integration（12） | `wb_agent_meta`, `wb_project_settings`, `wb_agent_usage_ledger`, `wb_agent_calls`, `wb_agent_stream_leases`, `wb_agent_stream_attempts`, `wb_agent_outbox`, `wb_external_integrations`, `wb_integration_bindings`, `wb_notes_tokens`, `wb_integration_nonces`, `wb_integration_receipts` |
 
-每个 owner 的 Private KB 当前为 **25 个业务表 + 1 个 FTS5 虚拟表 + 4 个 FTS5 shadow 表**，
+每个 owner 的 Private KB 当前为 **27 个业务表 + 1 个 FTS5 虚拟表 + 4 个 FTS5 shadow 表**，
 共 30 个 SQLite table entries；不计入 36 个 Control-Plane 表。历史基线为 19 个业务表
 （原 15 个加静默记忆 v2 的 4 个辅助表）；#174 本地文献增加 6 个独立表：
 
@@ -166,6 +166,8 @@ local_file_uploads
 local_file_jobs
 local_file_locations
 local_file_versions
+local_file_pages
+local_file_storage_schema
 ```
 
 FTS5 虚拟表为 `kb_nodes_fts`；四个 shadow 表为 `kb_nodes_fts_data`、
@@ -352,17 +354,31 @@ memory consent/undo；notes version/tombstones；30d cutoff 与主动删除全�
 ## #174 本地文献的增量契约
 
 Control-Plane 保持 36 表，站点上传限额保存在 `wb_runtime_meta` 的
-`@local-files:limits:v1`。Private KB 仍使用 schema v1 标记；首次访问时事务安装上述六个
-独立表，不重写既有报告、笔记或会话。离线验证接收完整的旧版 19 表基线，以及完整的
-新版 25 表；不接收缺少部分扩展表的数据库。
+`@local-files:limits:v1`。Private KB 仍使用 schema v1 标记；本地文件子系统由
+`local_file_storage_schema` 标记存储版本 2，首次访问时事务安装或迁移上述八个独立表。
+离线验证分别接收完整的旧版 19 表基线、旧本地文件 25 表结构和精简后的 27 表结构；
+不修改正在验证的备份，不接收缺少部分扩展表的数据库。
 
-`local_files` 保存所有者库内的稳定文件身份、原始字节数与摘要、当前版本、状态和覆盖。
+`local_files` 保存所有者库内的稳定文件身份、原始字节数与摘要、当前版本和状态；
+完整覆盖与诊断只保存在 `local_file_versions.coverage_json`，当前文件按 parse_version 关联。
 `local_file_bindings` 表示 session/study/global 三种范围；来源引用不授予读取范围。
 `local_file_uploads` 保存幂等接收、受理时限额快照和并发预留，失败与零关联原件仍占额。
 `local_file_jobs` 使用可恢复租约及领取令牌，发布前重新核对文件与任务。
-`local_file_locations` 为每个版本的片段持久保存位置、表示类型及正文；
-`local_file_versions` 保存各版本的覆盖记录。普通检索使用当前版本；历史选择及回跳固定
-到原版本。知识树、位置、覆盖、FTS 与 ready 状态在同一个事务发布。
+`local_file_locations` 为每个版本的片段保存稳定 location_id/node_id、原文顺序、
+段落坐标、表示类型和复核状态；正文与标题以既有 `kb_nodes.body/title` 为权威，
+不再在定位表复制。`local_file_pages` 按 file_id/parse_version/物理页共用页宽、页高
+和旋转。字段掩码保留原位置中属性的缺省与 null，个别旧位置的不同属性保留为逐段覆盖。
+TXT/MD/HTML 的行号、标题和选区仍逐段保留。`local_files_read` 与
+`local_file_locations_read` 视图还原既有完整读取字段，外部契约不变。
+普通检索使用当前版本；历史选择及回跳固定到原版本。知识树、位置、页信息、覆盖、
+FTS 与 ready 状态在同一个事务发布；派生 search_text 和 external-content FTS 保留。
+
+旧库迁移先核对两份正文/标题及当前 coverage 的一致性，补入缺失的当前版本记录，
+再拆分共用页信息并删除重复字段；所有 ID、版本、顺序和来源关系保持不变。
+安装使用 savepoint，不隐式提交外层事务；数据差异或 SQL 失败回滚整笔迁移后可重试，
+不会静默选取并丢弃另一份内容。重复安装不改变已迁移数据。备份验证接受旧格式，
+恢复后的 live owner 在普通打开门禁迁移。部署前应按既有完整备份/恢复流程在副本演练，
+结构迁移不自动 VACUUM，也不改变按原件 byte_length 计量的配额。
 
 `local_file` 来源的每次直接或传递读取都核对当前真实会话及其项目范围；树缓存和磁盘
 FTS 使用同一策略。本轮 excludedFileIds 持久保存，检索、历史及重试不会重新纳入它们。

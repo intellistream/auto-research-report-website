@@ -199,7 +199,7 @@ def test_selected_versions_reach_actual_request_complete_ordered_and_unrouted(fi
         with files[1].kb.connection(h.OWNER) as db:
             for selected, got in zip([one, two], actual):
                 expected = db.execute(
-                    "SELECT text,node_id FROM local_file_locations WHERE file_id=? AND parse_version=? ORDER BY ordinal,location_id",
+                    "SELECT text,node_id FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal,location_id",
                     (selected["fileId"], selected["parseVersion"]),
                 ).fetchall()
                 assert [s["text"] for s in got["segments"]] == [r[0] for r in expected]
@@ -534,7 +534,7 @@ def test_pdf_available_locations_and_ocr_are_all_in_actual_request(files, pdf_sa
         sent.append(selected)
         with files[1].kb.connection(h.OWNER) as db:
             rows = db.execute(
-                "SELECT text,node_id,representation FROM local_file_locations WHERE file_id=? AND parse_version=? ORDER BY ordinal,location_id",
+                "SELECT text,node_id,representation FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal,location_id",
                 (file["fileId"], file["parseVersion"]),
             ).fetchall()
             assert [

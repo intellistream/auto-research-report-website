@@ -180,9 +180,10 @@ def test_historical_version_and_legacy_missing_count_use_original_not_indexed_pa
             (file["fileId"],),
         )
         db.execute(
-            "UPDATE local_files SET parse_version='v2',coverage_json=? WHERE file_id=?",
-            (json.dumps(dict(totalPages=1)), file["fileId"]),
+            "INSERT INTO local_file_versions VALUES(?,'v2',?)",
+            (file["fileId"], json.dumps(dict(totalPages=1))),
         )
+        db.execute("UPDATE local_files SET parse_version='v2' WHERE file_id=?", (file["fileId"],))
     calls = []
     real = api.extract_page
 

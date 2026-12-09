@@ -28,7 +28,7 @@ def test_reader_projects_an_existing_pdf_without_whole_book_diagnostics(files, m
     )
     with service.kb.connection(OWNER) as db:
         db.execute(
-            "UPDATE local_files SET coverage_json=? WHERE file_id=?",
+            "UPDATE local_file_versions SET coverage_json=? WHERE file_id=? AND parse_version=(SELECT parse_version FROM local_files WHERE file_id=local_file_versions.file_id)",
             (json.dumps(coverage), identity),
         )
     full = client.get(f"/api/agent/local-files/{identity}", params=dict(sessionId=session))

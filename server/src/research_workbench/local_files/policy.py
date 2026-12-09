@@ -31,7 +31,9 @@ def allowed(db, file_id, session_id=None, *, study_id=None, control=None, owner=
 
 
 def citation_fields(db, node_id):
-    row = db.execute("SELECT * FROM local_file_locations WHERE node_id=?", (node_id,)).fetchone()
+    row = db.execute(
+        "SELECT * FROM local_file_locations_read WHERE node_id=?", (node_id,)
+    ).fetchone()
     if row is None:
         return {}
     import json

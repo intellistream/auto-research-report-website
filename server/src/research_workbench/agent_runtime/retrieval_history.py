@@ -123,7 +123,7 @@ def turn_sources(service, owner, turn_id):
                     owner, (source,), session_id=session_id, db=db
                 )
                 records = db.execute(
-                    "SELECT * FROM local_file_locations WHERE file_id=? AND parse_version=? ORDER BY ordinal,location_id LIMIT 51",
+                    "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal,location_id LIMIT 51",
                     (selection["fileId"], selection["parseVersion"]),
                 ).fetchall()
                 if not records:

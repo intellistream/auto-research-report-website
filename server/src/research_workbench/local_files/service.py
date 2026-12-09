@@ -174,7 +174,7 @@ class LocalFileService:
 
     def _get(self, db, file_id, *, deleted=False):
         row = db.execute(
-            "SELECT * FROM local_files WHERE file_id=?", (uuid_value(file_id),)
+            "SELECT * FROM local_files_read WHERE file_id=?", (uuid_value(file_id),)
         ).fetchone()
         if row is None:
             raise fail("not_found")
@@ -252,7 +252,7 @@ class LocalFileService:
             # Project the count inside SQLite instead of materializing all coverage issues.
             total_pages = db.execute(
                 "SELECT COALESCE(json_extract(coverage_json, '$.totalPages'), 0) "
-                "FROM local_files WHERE file_id=?",
+                "FROM local_files_read WHERE file_id=?",
                 (row["file_id"],),
             ).fetchone()[0]
             return dict(
@@ -288,7 +288,7 @@ class LocalFileService:
                 "SELECT count(*) FROM local_files f WHERE " + where, parameters
             ).fetchone()[0]
             rows = db.execute(
-                "SELECT f.* FROM local_files f WHERE "
+                "SELECT f.* FROM local_files_read f WHERE "
                 + where
                 + " ORDER BY f.created_at DESC,f.file_id LIMIT ? OFFSET ?",
                 (*parameters, limit, offset),
@@ -508,7 +508,7 @@ class LocalFileService:
                 if reservation is None:
                     raise fail("idempotency_conflict")
                 found = db.execute(
-                    "SELECT * FROM local_files WHERE format=? AND sha256=? AND deleted_at IS NULL",
+                    "SELECT * FROM local_files_read WHERE format=? AND sha256=? AND deleted_at IS NULL",
                     (fmt, digest),
                 ).fetchone()
                 if found:
@@ -615,7 +615,7 @@ class LocalFileService:
                         representation=item["representation"],
                     )
                     for item in db.execute(
-                        "SELECT location_json,representation FROM local_file_locations WHERE file_id=? AND parse_version=? ORDER BY ordinal",
+                        "SELECT location_json,representation FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal",
                         (file_id, row["parse_version"]),
                     )
                 ]
@@ -631,7 +631,7 @@ class LocalFileService:
         with self.kb.connection(owner) as db:
             self.authorize(owner, db, file_id, session_id=session_id, manage=manage)
             row = db.execute(
-                "SELECT * FROM local_file_locations WHERE file_id=? AND location_id=?",
+                "SELECT * FROM local_file_locations_read WHERE file_id=? AND location_id=?",
                 (file_id, location_id),
             ).fetchone()
             if row is None:
@@ -654,7 +654,7 @@ class LocalFileService:
                 raise fail("file_not_ready")
             version = version or file["parse_version"]
             rows = db.execute(
-                "SELECT * FROM local_file_locations WHERE file_id=? AND parse_version=? ORDER BY ordinal LIMIT ? OFFSET ?",
+                "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal LIMIT ? OFFSET ?",
                 (file_id, version, limit, offset),
             ).fetchall()
             total = db.execute(
