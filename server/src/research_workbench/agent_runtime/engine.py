@@ -286,6 +286,16 @@ def public_url(value):
     return value
 
 
+def public_url_or_none(value):
+    """Reject one unusable retrieval link without swallowing source/auth errors."""
+    try:
+        return public_url(value)
+    except AgentRuntimeError as error:
+        if error.code != "invalid_request":
+            raise
+        return None
+
+
 class MeteredSystemOneClient:
     """No retry after send intent; every provider invocation has one ledger identity."""
 
@@ -1952,6 +1962,9 @@ class SkillRuntime:
                 with self.service.kb_store.transaction(context.owner_user_id):
                     self.service.check_side_effects(context.state)
                     for row in rows.get("results", [])[:10]:
+                        url = public_url_or_none(row.get("url"))
+                        if row.get("url") is not None and url is None:
+                            continue
                         source_id = (
                             "public-daily:" + hashlib.sha256(row["resourceId"].encode()).hexdigest()
                         )
@@ -1963,7 +1976,6 @@ class SkillRuntime:
                             source_version=row["version"],
                             title=f"{row['day']} · {row['title']}",
                         )
-                        url = public_url(row["url"]) if row.get("url") else None
                         refs.add(source_id)
                         hits.append(
                             dict(
@@ -1996,10 +2008,13 @@ class SkillRuntime:
                 )
                 return self._selected_search_output(output, data)
             for row in rows[:20]:
+                url = public_url_or_none(row.get("url"))
+                if url is None:
+                    continue
                 refs, archived = self.service.journal.verify_sources(
                     context.owner_user_id, row.get("source_ids", ()), session_id=context.session_id
                 )
-                results.append(dict(text=str(row.get("text", "")), url=public_url(row["url"])))
+                results.append(dict(text=str(row.get("text", "")), url=url))
                 provenance.append((refs, set(refs), archived))
         else:
             with self.service.kb_store.connection(context.owner_user_id) as db:
@@ -2015,7 +2030,10 @@ class SkillRuntime:
                     source = db.execute(
                         "SELECT title FROM kb_sources WHERE source_key=?", (row["source_id"],)
                     ).fetchone()
-                    results.append(dict(text=row["body"], url=public_url(source[0])))
+                    url = public_url_or_none(source[0])
+                    if url is None:
+                        continue
+                    results.append(dict(text=row["body"], url=url))
                     provenance.append(
                         (
                             set(refs),

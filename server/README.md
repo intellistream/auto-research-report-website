@@ -249,3 +249,37 @@ turn route may already have returned 201: the SSE error and turn `errorCode` car
 the same code, with settled zero model usage and preserved retry input. Its HTTP
 error mapping is 413. Actual billable usage always comes from the supplier receipt;
 unknown delivery stays pending and is never implicitly resent.
+
+
+### Compact full-file model input and invalid retrieval links
+
+Explicit files still supply every published position and exact text in the same
+answer request. The internal model input now uses request-local `F1`/`S1` labels;
+full file/version/location identities and precise citation receipts stay on the
+server. Each file supplies `name`, `version`, `positionKind`, and one page table
+`[page,width,height,rotation]`. Ordered `segments` are
+`[sourceID,position,representation,aiReviewed,exactText]`. PDF positions are
+`[page,bbox,charStart?,charEnd?,extra?]`; text positions are
+`[lineStart,lineEnd,paragraph,charStart,charEnd,heading?,extra?]`. Absent trailing
+values are omitted; unfamiliar position objects/fields remain lossless.
+
+Each segment declares its source ID directly, so its file identity and geometry
+are not repeated in `sourceCatalog`. The catalog still covers other actual
+materials. Existing paragraph output, history and reader citation objects are
+unchanged: the server validates the model's short ID and restores the complete
+versioned source object. This internal input format is not a frontend API.
+
+Coverage shares `[code,category]` reasons and groups precise unavailable positions
+as `[reasonIndex,parentRegion,precisePositions]`; issues and original visual
+regions retain their positions. Grouping does not declare a partially usable page
+unavailable or remove any unavailable area. Full diagnostic messages, retry flags,
+parser version and metrics remain in the file-management/retry data, not the model
+request. Repeated tool summaries for the same selected file are omitted. The inner
+evidence JSON and HTTP payload use compact UTF-8 JSON; context/output and account
+checks still run against the actual encoded request without trimming required text.
+
+Public retrieval adapters validate each URL before accepting its item. Unsafe
+schemes, credential URLs and other links rejected by the existing public-link
+policy drop that item; other valid results remain available. An empty accepted
+list retains the existing no-results behavior. This filtering catches only link
+validation errors, preserving authorization, provider and billing failures.

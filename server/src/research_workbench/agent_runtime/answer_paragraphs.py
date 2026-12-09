@@ -7,12 +7,24 @@ PARAGRAPH_INSTRUCTION = (
     'Return one JSON object {"paragraphs":[{"text":"readable paragraph",'
     '"sources":["S1","S2"]}]}. Write text before sources. '
     "Evidence entries use citationSourceId or citationSourceIds (note fields use fieldSources). "
-    "Each paragraph has zero or more source IDs from sourceCatalog that actually support it. "
+    "Each paragraph has zero or more source IDs from sourceCatalog or selectedFiles segments that actually support it. "
     "Use [] when no supplied source supports a paragraph. Never invent IDs, URLs or locations. "
     "Do not include structural markers in text. Keep the original question and distinguish "
     "native text, unreviewed OCR and visual descriptions; acknowledge coverage gaps. "
     "Explicit selectedFiles contain all available content from the selected versions, "
-    "independent of search routing. Other evidence remains subject to its recorded scope."
+    "independent of search routing. Other evidence remains subject to its recorded scope. "
+    "Each selected file provides name, version and positionKind once. Its ordered segments are "
+    "[sourceID,position,representation,aiReviewed,exactText]. PDF positions are "
+    "[page,bbox,charStart?,charEnd?,extra?]; text positions are "
+    "[lineStart,lineEnd,paragraph,charStart,charEnd,heading?,extra?]. Missing trailing values "
+    "are omitted. Unusual positions remain objects. PDF pages give "
+    "[page,width,height,rotation] once; bboxes use those original page units. "
+    "Coverage reasons are [code,category]; gaps are [reasonIndex,parentRegion,precisePositions]. "
+    "Coverage issues are [reasonIndex,position], and regions list original visual areas. "
+    "Gaps may cover only part of an otherwise usable page. native is original text; ocr is "
+    "transcription and visual_description is an AI description, never a verbatim original. "
+    "aiReviewed=false remains unreviewed. File/position UUIDs stay server-side; use the supplied "
+    "short sourceID to cite its exact version and location. Never infer an ID from row numbers."
 )
 
 

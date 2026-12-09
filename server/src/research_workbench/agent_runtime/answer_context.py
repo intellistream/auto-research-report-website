@@ -46,6 +46,11 @@ def catalogued_evidence(service, state, data, candidates):
     for file in getattr(state, "full_file_context", ()):
         for segment in file["segments"]:
             known[("resourceId", segment["resourceId"])] = {"resourceId": segment["resourceId"]}
+    local_ids = {
+        segment["resourceId"]
+        for file in getattr(state, "full_file_context", ())
+        for segment in file["segments"]
+    }
     registry, identities, descriptions = {}, {}, []
 
     def register(key, citation):
@@ -57,7 +62,8 @@ def catalogued_evidence(service, state, data, candidates):
             identity = "S" + str(len(registry) + 1)
             identities[key] = identity
             registry[identity] = citation
-            descriptions.append(dict(sourceId=identity, **verified))
+            if verified.get("resourceId") not in local_ids:
+                descriptions.append(dict(sourceId=identity, **verified))
         return identities[key]
 
     def visit(value):
@@ -157,6 +163,16 @@ def catalogued_evidence(service, state, data, candidates):
 
     numbered = visit(data)
     service.verify_sources(state, state.source_ids)
+    if numbered.get("selectedFiles"):
+        from ..local_files.model_context import compact_files
+
+        if any(
+            "citationSourceId" not in segment
+            for file in numbered["selectedFiles"]
+            for segment in file["segments"]
+        ):
+            raise fail("not_found")
+        numbered["selectedFiles"] = compact_files(numbered["selectedFiles"])
     return numbered, descriptions, registry
 
 
@@ -190,13 +206,19 @@ def request_messages(client, context, query, evidence, *, preflight=False):
     registry, messages, encoded = {}, [], b""
     for supplement in (optional, {}):
         data = dict(supplement, **required)
+        if files:
+            from ..local_files.model_context import without_duplicate_coverage
+
+            data = without_duplicate_coverage(data, {file["fileId"] for file in files})
         numbered, catalog, registry = catalogued_evidence(service, state, data, candidates)
         messages = [
             dict(role="system", content=ANSWER_SYSTEM),
             dict(
                 role="user",
                 content=json.dumps(
-                    dict(query=query, evidence=numbered, sourceCatalog=catalog), ensure_ascii=False
+                    dict(query=query, evidence=numbered, sourceCatalog=catalog),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
                 ),
             ),
         ]

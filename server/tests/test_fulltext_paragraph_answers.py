@@ -87,6 +87,82 @@ def model(files, provider, **options):
     return client
 
 
+def first_source(data):
+    files = data["evidence"].get("selectedFiles", [])
+    return files[0]["segments"][0][0] if files else data["sourceCatalog"][0]["sourceId"]
+
+
+def wire_position(file, position):
+    if position is None or isinstance(position, dict):
+        return position
+    kind = file["positionKind"]
+    keys = (
+        ["page", "bbox", "charStart", "charEnd"]
+        if kind == "pdf"
+        else ["lineStart", "lineEnd", "paragraph", "charStart", "charEnd", "heading"]
+    )
+    result = {key: value for key, value in zip(keys, position) if value is not None}
+    result["kind"] = kind
+    if kind == "pdf":
+        page = next((p for p in file.get("pages", []) if p[0] == result.get("page")), None)
+        if page:
+            result.update(
+                {
+                    key: value
+                    for key, value in zip(["pageWidth", "pageHeight", "rotation"], page[1:])
+                    if value is not None
+                }
+            )
+    if len(position) > len(keys):
+        result.update(position[len(keys)])
+    return result
+
+
+def inspect_wire_files(data, files):
+    """Inspect actual wire positions against the runtime's server-only identity map."""
+    runtime = files[3]
+    active = [
+        state for state in runtime.states.values() if getattr(state, "answer_source_catalog", None)
+    ]
+    assert len(active) == 1
+    registry = active[0].answer_source_catalog
+    expanded = []
+    with files[1].kb.connection(h.OWNER) as db:
+        for index, wire in enumerate(data["evidence"].get("selectedFiles", [])):
+            assert wire["file"] == f"F{index + 1}"
+            segments = []
+            identities = set()
+            for source, position, representation, reviewed, text in wire["segments"]:
+                identity = registry[source]["resourceId"]
+                row = db.execute(
+                    "SELECT file_id,parse_version FROM local_file_locations WHERE node_id=?",
+                    (identity,),
+                ).fetchone()
+                assert row is not None and row["parse_version"] == wire["version"]
+                identities.add(row["file_id"])
+                segments.append(
+                    dict(
+                        resourceId=identity,
+                        citationSourceId=source,
+                        text=text,
+                        representation=representation,
+                        aiReviewed=reviewed,
+                        location=wire_position(wire, position),
+                    )
+                )
+            assert len(identities) == 1
+            expanded.append(
+                dict(
+                    fileId=identities.pop(),
+                    parseVersion=wire["version"],
+                    filename=wire["name"],
+                    coverage=wire.get("coverage", {}),
+                    segments=segments,
+                )
+            )
+    return expanded
+
+
 @pytest.mark.parametrize(
     "question",
     [
@@ -118,7 +194,7 @@ def test_selected_versions_reach_actual_request_complete_ordered_and_unrouted(fi
         assert "rewrite keywords" not in payload["messages"][0]["content"]
         data = json.loads(payload["messages"][-1]["content"])
         assert data["query"] == question
-        actual = data["evidence"]["selectedFiles"]
+        actual = inspect_wire_files(data, files)
         assert [f["fileId"] for f in actual] == [one["fileId"], two["fileId"]]
         with files[1].kb.connection(h.OWNER) as db:
             for selected, got in zip([one, two], actual):
@@ -274,7 +350,7 @@ def test_explicit_file_works_with_all_material_switches_disabled(files, env, too
                     paragraphs=[
                         dict(
                             text="来自合法显式文件。",
-                            sources=[data["sourceCatalog"][0]["sourceId"]],
+                            sources=[first_source(data)],
                         )
                     ]
                 ),
@@ -392,7 +468,7 @@ def test_interrupted_provider_keeps_displayed_paragraphs_and_original_billing(fi
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
-            stream=Interrupted(data["sourceCatalog"][0]["sourceId"]),
+            stream=Interrupted(first_source(data)),
         )
 
     client = model(files, provider)
@@ -454,7 +530,7 @@ def test_pdf_available_locations_and_ocr_are_all_in_actual_request(files, pdf_sa
 
     def provider(request):
         data = json.loads(json.loads(request.content)["messages"][-1]["content"])
-        selected = data["evidence"]["selectedFiles"][0]
+        selected = inspect_wire_files(data, files)[0]
         sent.append(selected)
         with files[1].kb.connection(h.OWNER) as db:
             rows = db.execute(
@@ -486,7 +562,7 @@ def test_hot_cold_paragraphs_and_cross_paragraph_reuse_survive_reopen(files, env
 
     def provider(request):
         data = json.loads(json.loads(request.content)["messages"][-1]["content"])
-        source = data["sourceCatalog"][0]["sourceId"]
+        source = first_source(data)
         return response(
             json.dumps(
                 dict(
@@ -626,7 +702,7 @@ def test_replayed_events_do_not_regenerate_or_duplicate_paragraph_attachments(fi
     def provider(request):
         calls.append(1)
         data = json.loads(json.loads(request.content)["messages"][-1]["content"])
-        source = data["sourceCatalog"][0]["sourceId"]
+        source = first_source(data)
         return response(
             json.dumps(
                 dict(
@@ -994,7 +1070,7 @@ def test_visual_descriptions_and_pinned_version_reach_actual_answer_request(
 
     def supplier(request):
         data = json.loads(json.loads(request.content)["messages"][-1]["content"])
-        selected = data["evidence"]["selectedFiles"][0]
+        selected = inspect_wire_files(data, files)[0]
         seen.append(selected)
         expected = files[1].content(
             h.OWNER, file["fileId"], session_id=files[-1], version=file["parseVersion"]
