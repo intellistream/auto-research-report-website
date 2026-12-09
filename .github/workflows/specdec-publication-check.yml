@@ -1,0 +1,37 @@
+name: SpecDec isolated publication check
+on:
+  push:
+    branches: [chore/specdec-publication-231-20261209]
+permissions:
+  contents: write
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/chore/specdec-publication-231-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Set up browser
+        run: |
+          if command -v google-chrome >/dev/null; then
+            echo "FEEDBACK_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          else
+            npx playwright-core install --with-deps chromium
+          fi
+      - name: Generate real reader snapshots and verify build
+        run: |
+          npm run prepare:feedback
+          npm run build
+      - name: Commit only generated artifacts to this isolated branch
+        run: |
+          git add -- public/analysis-text src/pages/analysis-text-versions.ts public/feedback-pages
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Generate verified SpecDec reader publication assets'
+          git push origin HEAD:refs/heads/chore/specdec-publication-231-20261209
