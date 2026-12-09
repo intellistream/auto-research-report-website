@@ -17,12 +17,13 @@ import pytest
 from fastapi.testclient import TestClient
 from frozen_research_http import PAPER_ID, PR_ID, FrozenResearchHTTP
 from pypdf import PdfReader
+from sage_vllm_daily.topics import query as upstream_query
+
 from research_execution import app as application
 from research_execution import producer
 from research_execution.budget_recovery import PREFIX
 from research_execution.protocol import GENERATION_CONFIG, request_digest
 from research_execution.storage import STAGES, EngineStore
-from sage_vllm_daily.topics import query as upstream_query
 
 TOKEN = "controlled-quality-integration-token-32bytes"
 HEADERS = {"Authorization": "Bearer " + TOKEN}
@@ -346,8 +347,8 @@ def test_query_adapter_explicitly_overrides_old_220_second_deadline(monkeypatch)
     monkeypatch.setenv("OPENCODE_GO_API_KEY", "controlled-never-paid")
 
     def inspect(text, *, days, model, progress, max_seconds):
-        assert max_seconds == 720
-        assert model.config.timeout_seconds == 65 and model.config.max_tokens == 5000
+        assert max_seconds == 1800
+        assert model.config.timeout_seconds == 240 and model.config.max_tokens == 16384
         return {"bounded": True}
 
     monkeypatch.setattr(upstream_query, "run_query", inspect)

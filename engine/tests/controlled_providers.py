@@ -10,8 +10,9 @@ from frozen_research_http import FrozenResearchHTTP
 
 def start_original_runner(args, token):
     import reportlab
-    from research_execution.runner import main
     from sage_vllm_daily.topics import query
+
+    from research_execution.runner import main
 
     events = args.state_dir / "controlled-provider-events.jsonl"
     fixture = FrozenResearchHTTP()
