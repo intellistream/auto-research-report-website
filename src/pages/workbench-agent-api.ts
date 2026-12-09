@@ -1,9 +1,11 @@
 import { WorkbenchApi } from "./workbench-api";
+import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
   AgentApiError, createAgentAuthProvider, isAgentAbortError,
   type AgentClientAuthProvider, type AgentSession, type AgentSessionDetail, type AgentSessionListPage,
   type AgentMessage, type AgentTurn, type AgentUsageSummary, type CreateAgentTurnInput, type MemoryMode,
   type ProjectKnowledgeSettings, type ResearchCard, type ResearchDays, type AgentWriteOptions,
+  type StructuredReferenceChip, type AgentSkillName, type TurnEvidence,
 } from "./workbench-agent-contracts";
 
 export interface AgentClientOptions {
@@ -192,6 +194,51 @@ function requiredString(value: unknown): string {
   if (typeof value !== "string") throw new Error("Expected string");
   return value;
 }
+function normalizeTurnReferences(value: unknown): StructuredReferenceChip[] {
+  if (!Array.isArray(value)) throw new Error("Invalid turn references");
+  return value.map(ref => {
+    if (!agentObject(ref) || typeof ref.id !== "string" || typeof ref.label !== "string"
+      || !["report", "section", "note", "daily_report", "public_selection"].includes(String(ref.kind))) throw new Error("Invalid reference");
+    const chip: Record<string, string> = { id: ref.id, label: ref.label, kind: String(ref.kind) };
+    for (const key of ["reportId", "reportVersion", "jsonPointer", "sectionId", "sectionTitle", "nodeId", "noteId", "dailyReportId", "studyId", "anchor"]) {
+      if (ref[key] !== undefined) chip[key] = requiredString(ref[key]);
+    }
+    return chip as unknown as StructuredReferenceChip;
+  });
+}
+/** Only the public recovery DTO crosses into UI state, never runtime metadata. */
+export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, expectedTurnId?: string): AgentTurn {
+  if (!agentObject(value)) throw new Error("Invalid turn");
+  const turnId = requiredString(value.turnId), sessionId = requiredString(value.sessionId);
+  const state = value.state === "reserved" ? "prepared" : value.state;
+  if ((expectedSessionId !== undefined && sessionId !== expectedSessionId) || (expectedTurnId !== undefined && turnId !== expectedTurnId)
+    || !["prepared", "running", "completed", "failed", "cancelled"].includes(String(state))) throw new Error("Invalid turn");
+  const nullableString = (key: string) => value[key] == null ? null : requiredString(value[key]);
+  const boolean = (key: string) => { if (value[key] !== undefined && typeof value[key] !== "boolean") throw new Error("Invalid boolean"); return value[key] === true; };
+  const eventsUrl = value.eventsUrl === undefined ? `/api/agent/turns/${agentPathId(turnId)}/events` : requiredString(value.eventsUrl);
+  if (eventsUrl !== `/api/agent/turns/${agentPathId(turnId)}/events`) throw new Error("Invalid events URL");
+  const lastEventId = nullableString("lastEventId");
+  if (lastEventId !== null && (!lastEventId.startsWith(`${turnId}:`) || !/^[1-9]\d*$/.test(lastEventId.slice(turnId.length + 1)))) throw new Error("Invalid event cursor");
+  const settlementState = value.settlementState ?? "pending", replayStartSeq = value.replayStartSeq ?? 1;
+  if (!["pending", "settled"].includes(String(settlementState)) || !Number.isSafeInteger(replayStartSeq) || Number(replayStartSeq) < 1) throw new Error("Invalid recovery state");
+  const createdAt = value.createdAt === undefined ? "" : requiredString(value.createdAt), completedAt = nullableString("completedAt");
+  if ((createdAt && !Number.isFinite(Date.parse(createdAt))) || (completedAt !== null && !Number.isFinite(Date.parse(completedAt)))) throw new Error("Invalid timestamp");
+  const references = normalizeTurnReferences(value.references ?? []), referencesUnavailable = boolean("referencesUnavailable");
+  let retryInput: AgentTurn["retryInput"] = null;
+  if (value.retryInput != null) {
+    const input = value.retryInput;
+    if (!agentObject(input) || typeof input.message !== "string" || !input.message.trim()
+      || (input.tool !== undefined && (typeof input.tool !== "string" || !Object.hasOwn(AGENT_SKILL_LABELS, input.tool)))
+      || (input.arguments !== undefined && !agentObject(input.arguments))) throw new Error("Invalid retry input");
+    retryInput = { message: input.message, references: normalizeTurnReferences(input.references),
+      ...(input.tool !== undefined ? { tool: input.tool as AgentSkillName } : {}), ...(input.arguments !== undefined ? { arguments: input.arguments as Record<string, unknown> } : {}) };
+  }
+  const retryable = boolean("retryable") && ["failed", "cancelled"].includes(String(state)) && settlementState === "settled" && !referencesUnavailable && retryInput !== null;
+  return { turnId, sessionId, state: state as AgentTurn["state"], errorCode: nullableString("errorCode"), retryable,
+    settlementState: settlementState as AgentTurn["settlementState"], lastEventId, eventsUrl, createdAt, completedAt,
+    userMessageId: nullableString("userMessageId"), requestedSkill: normalizeRequestedSkill(value.requestedSkill),
+    references, referencesUnavailable, replayStartSeq: Number(replayStartSeq), retryInput: retryable ? retryInput : null };
+}
 /** Current runtime rows contain UNIX seconds and source_refs_json; Pass 2 DTOs use camelCase. */
 export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: string): AgentSessionDetail {
   if (!agentObject(value) || !Array.isArray(value.messages)) throw new Error("Invalid session");
@@ -217,39 +264,83 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
     return {
       messageId, turnId, sessionId: owner, role: row.role as AgentMessage["role"],
       body: redacted ? "" : requiredString(row.body), sourceRefs: redacted ? [] : refs, createdAt,
+      requestedSkill: !redacted && row.role === "user" ? normalizeRequestedSkill(row.requestedSkill) : null,
       ...(redacted !== undefined ? { sourceRedacted: redacted } : {}),
       ...(!redacted && row.citations !== undefined ? { citations: row.citations as AgentMessage["citations"] } : {}),
       ...(!redacted && row.references !== undefined ? { references: row.references as AgentMessage["references"] } : {}),
     };
   });
-  return { ...value, messages } as AgentSessionDetail;
+  if (value.turns !== undefined && !Array.isArray(value.turns)) throw new Error("Invalid turns");
+  const turns = (value.turns ?? []) as unknown[];
+  if (value.turnsNextCursor != null && typeof value.turnsNextCursor !== "string") throw new Error("Invalid turns cursor");
+  return { ...value, messages, turns: turns.map(turn => normalizeAgentTurn(turn, sessionId)), turnsNextCursor: value.turnsNextCursor ?? null } as AgentSessionDetail;
 }
 
+export interface ResearchReportOrigin { sessionId: string; projectId: string | null; callId: string; }
 export class WorkbenchAgentApi extends AgentHttpClient {
+  getReportOrigin(projectId: string, jobId: string, signal?: AbortSignal): Promise<ResearchReportOrigin | null> {
+    return this.request(`/api/agent/projects/${agentPathId(projectId)}/jobs/${agentPathId(jobId)}/origin`, { signal, parse: value => {
+      if (!agentObject(value)) throw new Error("Invalid report origin");
+      if (value.source === null) return null;
+      if (!agentObject(value.source)) throw new Error("Invalid report origin");
+      const { sessionId, projectId, callId } = value.source;
+      const id = (value: unknown) => { const result = requiredString(value); agentPathId(result); return result; };
+      return { sessionId: id(sessionId), projectId: projectId === null ? null : id(projectId), callId: id(callId) };
+    } });
+  }
   listSessions(params: { studyId?: string | null; standaloneOnly?: boolean; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<AgentSessionListPage> {
     return this.request(`/api/agent/sessions${agentQuery(params)}`, { signal });
   }
-  createSession(input: { title?: string; studyId?: string | null; memoryMode?: MemoryMode; consentVersion?: string | null }, signal?: AbortSignal): Promise<AgentSession> {
+  createSession(input: { title?: string; studyId?: string | null; memoryMode?: MemoryMode; consentVersion?: string | null; reuseEmpty?: boolean }, signal?: AbortSignal): Promise<AgentSession> {
     return this.request("/api/agent/sessions", { method: "POST", body: input, signal });
   }
-  getSession(sessionId: string, signal?: AbortSignal): Promise<AgentSessionDetail> {
-    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}`, { signal, parse: value => normalizeAgentSessionDetail(value, sessionId) });
+  getSession(sessionId: string, signal?: AbortSignal, params: { turnsLimit?: number; turnsCursor?: string } = {}): Promise<AgentSessionDetail> {
+    if (params.turnsLimit !== undefined && (!Number.isSafeInteger(params.turnsLimit) || params.turnsLimit < 1)) {
+      throw new AgentApiError("Invalid turns limit.", "invalid_request", 400, { dispatched: false });
+    }
+    const query = agentQuery({ turns_limit: params.turnsLimit === undefined ? undefined : Math.min(100, params.turnsLimit), turns_cursor: params.turnsCursor });
+    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}${query}`, { signal, parse: value => normalizeAgentSessionDetail(value, sessionId) });
   }
   renameSession(sessionId: string, title: string, signal?: AbortSignal): Promise<AgentSession> {
     return this.request(`/api/agent/sessions/${agentPathId(sessionId)}`, { method: "PATCH", body: { title }, signal });
+  }
+  moveSession(sessionId: string, studyId: string | null, signal?: AbortSignal, expectedStudyId?: string | null): Promise<AgentSession> {
+    const target = studyId === null ? null : agentPathId(studyId);
+    const expected = expectedStudyId == null ? expectedStudyId : agentPathId(expectedStudyId);
+    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/project`, {
+      method: "PATCH", body: { studyId: target, ...(expected !== undefined ? { expectedStudyId: expected } : {}) },
+      signal, parse: value => {
+        if (!agentObject(value) || value.sessionId !== sessionId || value.studyId !== studyId) throw new Error("Invalid moved session");
+        return value as unknown as AgentSession;
+      },
+    });
   }
   async deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {
     await this.request(`/api/agent/sessions/${agentPathId(sessionId)}`, { method: "DELETE", signal });
   }
   createTurn(sessionId: string, input: CreateAgentTurnInput, options: AgentWriteOptions): Promise<AgentTurn> {
-    // references are part of the frozen Pass 2 input; never flatten them into message text.
-    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/turns`, { method: "POST", body: input, ...options });
+    // These tools resolve report IDs from the chips. Omitting arguments makes the
+    // server default to { query: message }, which neither report tool accepts.
+    const reportTool = input.tool === "decompose_report" || input.tool === "compare_reports";
+    const body = reportTool && input.arguments === undefined && input.references?.some(ref => ref.kind === "report" || ref.kind === "section")
+      ? { ...input, arguments: {} } : input;
+    return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/turns`, { method: "POST", body, ...options, parse: value => normalizeAgentTurn(value, sessionId) });
   }
   getTurn(turnId: string, signal?: AbortSignal): Promise<AgentTurn> {
-    return this.request(`/api/agent/turns/${agentPathId(turnId)}`, { signal });
+    return this.request(`/api/agent/turns/${agentPathId(turnId)}`, { signal, parse: value => normalizeAgentTurn(value, undefined, turnId) });
+  }
+  getTurnSources(turnId: string, signal?: AbortSignal): Promise<TurnEvidence> {
+    return this.request(`/api/agent/turns/${agentPathId(turnId)}/sources`, { signal, parse: value => {
+      if (!agentObject(value) || value.turnId !== turnId || typeof value.sessionId !== "string" || !Array.isArray(value.hits)
+        || !["ready", "unavailable", "not_recorded"].includes(String(value.status))) throw new Error("Invalid turn evidence");
+      if (value.hits.length > 50 || (value.status !== "ready" && value.hits.length > 0) || value.hits.some(hit =>
+        !agentObject(hit) || ["resourceId", "text", "sourceId", "sourcePath", "title"].some(key => typeof hit[key] !== "string")
+        || typeof hit.sourceArchived !== "boolean" || !Number.isInteger(hit.level))) throw new Error("Invalid evidence hit");
+      return value as unknown as TurnEvidence;
+    } });
   }
   cancelTurn(turnId: string, signal?: AbortSignal): Promise<AgentTurn> {
-    return this.request(`/api/agent/turns/${agentPathId(turnId)}/cancel`, { method: "POST", signal });
+    return this.request(`/api/agent/turns/${agentPathId(turnId)}/cancel`, { method: "POST", signal, parse: value => normalizeAgentTurn(value, undefined, turnId) });
   }
   getUsage(signal?: AbortSignal): Promise<AgentUsageSummary> { return this.request("/api/agent/usage", { signal }); }
   getProjectSettings(studyId: string, signal?: AbortSignal): Promise<ProjectKnowledgeSettings> {

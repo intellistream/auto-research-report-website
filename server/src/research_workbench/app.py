@@ -23,6 +23,7 @@ from .agent_runtime.workers import (
     ColdRetentionScheduler,
     NotesPullSupervisor,
     NotesPullSyncProtocol,
+    UnstartedTurnReconciler,
     build_notes_pull_runner,
     build_notes_secret_resolver,
     default_quota_seeder,
@@ -38,7 +39,11 @@ from .archive_contract import (
     private_artifact_root,
     require_archive_schema,
 )
+from .assistant_chat import chat_router
 from .config import WorkbenchConfig, authentication_config
+from .feedback_api import build_feedback_router
+from .feedback_store import FeedbackStore
+from .public_content_source import PublicSourceResolver
 from .report_release import LiveReportsManager
 from .runtime import InstanceLock
 from .security import RequestBoundary, StaticCacheToken, error_response
@@ -335,12 +340,14 @@ def create_app(
             application.include_router(auth.router)
             application.include_router(research.router)
             kb_store = runtime_router = outbox_task = maintenance_task = reports_task = None
-            cold_scheduler = pull_runner = None
+            cold_scheduler = pull_runner = unstarted_reconciler = feedback_scheduler = None
             owned_clients = []
             application.state.v4 = False
+            application.state.feedback_scheduler = None
             application.state.notes_pull_sync_runner = None
             application.state.agent_cold_retention = None
             application.state.agent_outbox_task = None
+            application.state.agent_unstarted_reconciler = None
             try:
                 # The archive gate above verifies both legacy and workspace v4.
                 # Detection itself is read-only; startup never upgrades a v3 DB.
@@ -354,6 +361,8 @@ def create_app(
                 if v4 and config.agent.enabled:
                     from .agent_notes import build_agent_notes_router
                     from .agent_runtime import build_agent_runtime_router
+                    from .agent_runtime.public_daily import PublishedDailySearch
+                    from .agent_runtime.sse import configure_lifecycle_logging
                     from .agent_skills import (
                         AgentOutboxWorker,
                         ResearchSkillBridge,
@@ -361,6 +370,7 @@ def create_app(
                     )
                     from .agent_storage import ControlPlaneStore, UserKBStore
 
+                    configure_lifecycle_logging()
                     control_options, kb_options = dict(clock=clock), dict(clock=clock)
                     for store_type, options in (
                         (ControlPlaneStore, control_options),
@@ -445,6 +455,9 @@ def create_app(
                         memory_config=config.memory_extraction,
                         memory_client=memory_client,
                         tree_cache=tree_cache,
+                        public_daily_provider=PublishedDailySearch(static)
+                        if static is not None
+                        else None,
                         skill_registry=agent_skill_registry,
                         research_draft_creator=skills_bridge.create_draft,
                         heartbeat_seconds=agent_heartbeat_seconds,
@@ -453,6 +466,50 @@ def create_app(
                     runtime_router.service.revocation_dir = config.revocation_dir
                     notes_router = build_agent_notes_router(
                         **shared, integration_secret_resolver=resolver
+                    )
+                    notes_router.service.public_source_resolver = PublicSourceResolver(
+                        static, live_manager=lambda: live_reports
+                    )
+                    runtime_router.service.public_source_resolver = (
+                        notes_router.service.public_source_resolver
+                    )
+                    runtime_router.service.feedback_store = FeedbackStore(
+                        config.data_dir, config.revocation_dir
+                    )
+                    from dataclasses import replace
+
+                    from .agent_runtime.answer_llm import OpenAICompatibleAnswerLLMClient
+                    from .feedback_ai import FeedbackAI
+
+                    feedback_client = None
+                    if config.answer_llm.configured:
+                        feedback_client = OpenAICompatibleAnswerLLMClient(
+                            replace(config.answer_llm, max_tokens=4096)
+                        )
+                        owned_clients.append(feedback_client)
+                    feedback_ai = FeedbackAI(
+                        runtime_router.service.feedback_store,
+                        notes_router.service.public_source_resolver,
+                        feedback_client,
+                        application.state.site_budget,
+                    )
+                    from .feedback_scheduler import FeedbackScheduler
+
+                    feedback_scheduler = FeedbackScheduler(
+                        config,
+                        feedback_ai,
+                        runtime_router.service,
+                        auth.config,
+                        clock=clock,
+                        blocked=lambda: getattr(application.state, "maintenance_failed", False),
+                    )
+                    application.state.feedback_scheduler = feedback_scheduler
+                    feedback_scheduler.start()
+                    feedback_router = build_feedback_router(
+                        runtime_router.service.feedback_store,
+                        notes_router.service.public_source_resolver,
+                        config.feedback_reviewer_ids,
+                        ai=feedback_ai,
                     )
                     outbox = AgentOutboxWorker(
                         control_store,
@@ -466,12 +523,15 @@ def create_app(
                     application.state.agent_runtime = runtime_router.service
                     application.state.agent_skills = skills_bridge
                     application.state.agent_outbox_worker = outbox
-                    for router in (skills_router, runtime_router, notes_router):
+                    for router in (skills_router, runtime_router, notes_router, feedback_router):
                         application.include_router(router)
                     outbox_task = asyncio.create_task(
                         _agent_outbox_loop(config, outbox, agent_outbox_poll_interval)
                     )
                     application.state.agent_outbox_task = outbox_task
+                    unstarted_reconciler = UnstartedTurnReconciler(runtime_router.service.ledger)
+                    application.state.agent_unstarted_reconciler = unstarted_reconciler
+                    unstarted_reconciler.start()
                     cold_scheduler = ColdRetentionScheduler(
                         config,
                         kb_store,
@@ -494,6 +554,8 @@ def create_app(
                         pull_runner = NotesPullSupervisor(pull_runner, config, clock=clock)
                         application.state.notes_pull_sync_runner = pull_runner
                         await lifecycle_call(pull_runner, "start")
+                if config.feedback_cycle.enabled and feedback_scheduler is None:
+                    raise ValueError("Feedback automation requires an initialized v4 agent backend")
                 if static is not None:
                     application.mount("/", static, name="workbench-static")
                 _maintenance(config, store, clock)
@@ -513,6 +575,8 @@ def create_app(
                     )
                 yield
             finally:
+                if feedback_scheduler is not None:
+                    await feedback_scheduler.stop()
                 if reports_task is not None:
                     reports_task.cancel()
                     with suppress(asyncio.CancelledError):
@@ -529,6 +593,11 @@ def create_app(
                         await cold_scheduler.stop()
                     except Exception:
                         LOG.error("cold_retention_failed")
+                if unstarted_reconciler is not None:
+                    try:
+                        await unstarted_reconciler.stop()
+                    except Exception:
+                        LOG.error("unstarted_reconciliation_failed")
                 for task in (maintenance_task, outbox_task):
                     if task is not None:
                         task.cancel()
@@ -561,6 +630,8 @@ def create_app(
                     "agent_outbox_worker",
                     "agent_outbox_task",
                     "agent_cold_retention",
+                    "agent_unstarted_reconciler",
+                    "feedback_scheduler",
                     "notes_pull_sync_runner",
                     "agent_tree_cache",
                 ):
@@ -577,6 +648,8 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.workbench_config = config
+    if config.chat_socket is not None:
+        application.include_router(chat_router(config.chat_socket))
 
     def notes_path(path):
         return path.rstrip("/") == "/notes/export" or any(
@@ -635,7 +708,15 @@ def create_app(
         outbox = getattr(application.state, "agent_outbox_worker", None)
         cold = getattr(application.state, "agent_cold_retention", None)
         pull = getattr(application.state, "notes_pull_sync_runner", None)
+        unstarted = getattr(application.state, "agent_unstarted_reconciler", None)
+        feedback = getattr(application.state, "feedback_scheduler", None)
         workers = {
+            "unstartedTurns": safe_health(unstarted.health())
+            if unstarted
+            else dict(enabled=False, running=False),
+            "feedbackAI": safe_health(feedback.health())
+            if feedback
+            else dict(enabled=config.feedback_cycle.enabled, running=False),
             "outbox": safe_health(outbox.health())
             if outbox
             else dict(enabled=False, running=False),
@@ -732,7 +813,7 @@ def create_app(
                 request.method not in {"GET", "HEAD", "OPTIONS"}
                 and (
                     path.startswith(("/api/research/", "/api/admin/"))
-                    or (v4 and path.startswith("/api/agent/"))
+                    or (v4 and path.startswith(("/api/agent/", "/api/feedback/")))
                 )
             )
             or (
