@@ -477,8 +477,14 @@ def test_interrupted_provider_keeps_displayed_paragraphs_and_original_billing(fi
         assert status["state"] == "failed", events.text
         assert status["settlementState"] == ("settled" if known_usage else "pending")
         assert calls == [1]
-        assert messages[0]["body"] == "First visible paragraph.\n\nSecond visible partial"
+        notice = "未完成草稿（流式中断，不可作为最终结论）\n\n"
+        assert messages[0]["body"] == notice + "First visible paragraph.\n\nSecond visible partial"
+        assert [p["text"] for p in messages[0]["paragraphs"]] == [
+            notice + "First visible paragraph.",
+            "Second visible partial",
+        ]
         assert [len(p["citations"]) for p in messages[0]["paragraphs"]] == [1, 0]
+        assert status["errorCode"] == "answer_stream_interrupted"
         assert "sources" not in messages[0]["body"]
     finally:
         files[0].portal.call(client.aclose)

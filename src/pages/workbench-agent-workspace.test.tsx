@@ -1781,7 +1781,9 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush(); expect(signal?.aborted).toBe(true);
     await act(async () => pending.resolve(await new Response("<h1>保留的报告</h1>").blob()));
     openReportPane(); const frame = await screen.findByTitle("当前报告预览"); expect(vi.mocked(api.report).mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(frame.getAttribute("srcdoc")).not.toContain("保留的报告");
+    expect(frame.hasAttribute("srcdoc")).toBe(false);
+    const preview = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as Blob;
+    expect(await preview.text()).not.toContain("保留的报告");
   });
   it("stores no messages/drafts/references/memories/citations/report JSON after all private interactions", async () => {
     memories = [memory("privacy-memory", "preference")]; show(); await ready();
@@ -1960,7 +1962,7 @@ describe("issue 222 terminal progress cleanup", () => {
     state = apply(state, "turn.completed", { status: "failed", settlementState: "pending" });
     expect(state.activeTurn).toMatchObject({ lastSeq: 6, lastEventId: "t1:6", replayIncomplete: false,
       streamingBody: "valid prefix valid suffix", citations: [citation], terminalStatus: "failed" });
-    expect(state.sessionDetail?.messages.at(-1)).toMatchObject({ body: "valid prefix valid suffix", citations: [citation] }); noLiveProgress(state);
+    expect(state.sessionDetail?.messages.some(message => message.role === "assistant")).toBe(false); noLiveProgress(state);
   });
   it("still marks a real gap at suppressed progress and rejects its answer suffix", () => {
     let state = apply(runningState(), "message.delta", { messageId: "answer", text: "prefix" });

@@ -110,6 +110,10 @@ _RETRYABLE_TURN_ERRORS = frozenset(
         "stream_start_timeout",
         "provider_unavailable",
         "local_file_context_too_large",
+        "answer_timeout",
+        "answer_stream_interrupted",
+        "answer_invalid_response",
+        "answer_empty",
         "tool_failed",
         "internal_error",
         "rate_limited",
@@ -2782,6 +2786,7 @@ class AgentRuntimeService:
             (
                 value
                 for value in (
+                    meta.get("publicErrorCode"),
                     meta.get("errorCode"),
                     row.get("error_code"),
                     data["error"][1] if data["error"] else None,
@@ -3319,10 +3324,25 @@ class AgentRuntimeService:
                     saved_citations.append(attached)
                     paragraph["citations"].append(attached)
 
+            answer_error = None
             if hasattr(answer, "__aiter__"):
                 try:
                     async for piece in answer:
                         await consume(piece)
+                except AgentRuntimeError as exc:
+                    if (
+                        exc.code
+                        not in {
+                            "answer_timeout",
+                            "answer_stream_interrupted",
+                            "answer_invalid_response",
+                            "provider_unavailable",
+                            "rate_limited",
+                        }
+                        or not "".join(pieces).strip()
+                    ):
+                        raise
+                    answer_error = exc
                 finally:
                     close = getattr(answer, "aclose", None)
                     if close is not None:
@@ -3337,7 +3357,7 @@ class AgentRuntimeService:
                         stage="answer", error_code="empty_answer", error_kind="empty_answer"
                     ),
                 )
-                raise fail("provider_unavailable")
+                raise fail("answer_empty")
             for citation in citations:
                 validated, refs = self.validate_citation(state, citation)
                 attached = dict(
@@ -3348,8 +3368,16 @@ class AgentRuntimeService:
             await self.wait_connected(state)
             async with state.lock:
                 self._persist_generated_answer(
-                    state, "".join(pieces), paragraphs, saved_citations, proposals
+                    state,
+                    "".join(pieces),
+                    paragraphs,
+                    saved_citations,
+                    proposals,
+                    complete=answer_error is None,
+                    draft_error=answer_error.code if answer_error is not None else None,
                 )
+            if answer_error is not None:
+                raise answer_error
             from .memory_extraction import extract
 
             candidates = await extract(
@@ -3381,6 +3409,16 @@ class AgentRuntimeService:
                                     paragraphs,
                                     saved_citations,
                                     complete=False,
+                                    draft_error=code
+                                    if code
+                                    in {
+                                        "answer_timeout",
+                                        "answer_stream_interrupted",
+                                        "answer_invalid_response",
+                                        "provider_unavailable",
+                                        "rate_limited",
+                                    }
+                                    else None,
                                 )
                             except AgentRuntimeError:
                                 pass
@@ -3402,12 +3440,24 @@ class AgentRuntimeService:
         *,
         complete=True,
         disconnected=False,
+        draft_error=None,
     ):
         from .answer_paragraphs import paragraph_ranges
 
         with self.kb_store.connection(state.owner_user_id) as db:
-            if self.journal.metadata(db, state.turn_id).get("answerPersisted"):
+            metadata = self.journal.metadata(db, state.turn_id)
+            if metadata.get("answerPersisted") or metadata.get("answerDraft"):
                 return
+        if draft_error is not None:
+            prefix = "未完成草稿（流式中断，不可作为最终结论）\n\n"
+            answer_body = prefix + answer_body
+            if paragraphs:
+                # Keep the model's paragraph indexes and citation ownership. The
+                # draft notice is visible in both body and paragraph-based history.
+                paragraphs = [
+                    dict(paragraphs[0], text=prefix + paragraphs[0]["text"]),
+                    *paragraphs[1:],
+                ]
         if disconnected:
             self.authorize_state(state, write=True)
         else:
@@ -3478,6 +3528,11 @@ class AgentRuntimeService:
                     answerPartialPersisted=not complete,
                     answerCitations=saved_citations,
                     **({"answerParagraphs": paragraph_ranges(paragraphs)} if paragraphs else {}),
+                    **(
+                        {"answerDraft": dict(state="incomplete", errorCode=draft_error)}
+                        if draft_error is not None
+                        else {}
+                    ),
                 )
 
     def _complete_answer(self, state, candidates=()):
@@ -3881,7 +3936,13 @@ class AgentRuntimeService:
                 state.owner_user_id, state.turn_id, "error", safe_error_payload(error_code)
             )
             self.journal.update_metadata(
-                state.owner_user_id, state.turn_id, errorCode=ledger_code, completionPending=True
+                state.owner_user_id,
+                state.turn_id,
+                errorCode=ledger_code,
+                publicErrorCode=error_code
+                if error_code in SAFE_ERROR_MESSAGES
+                else "internal_error",
+                completionPending=True,
             )
             db.execute(
                 "UPDATE agent_turns SET state=?,completed_at=? WHERE turn_id=?",
