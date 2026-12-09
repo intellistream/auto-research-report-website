@@ -38,6 +38,10 @@ class MetadataOnlyFormatter(logging.Formatter):
             "other",
         },
         "error_code": {
+            "inotify_emfile",
+            "inotify_enfile",
+            "control_path_unsafe",
+            "control_integrity_failed",
             "invalid_configuration",
             "invalid_request",
             "invalid_response",

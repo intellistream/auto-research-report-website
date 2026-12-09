@@ -42,6 +42,18 @@ class FrozenResearchHTTP:
               <opensearch:startIndex>0</opensearch:startIndex>
               <opensearch:itemsPerPage>24</opensearch:itemsPerPage>{entry}</feed>""",
             )
+        if request.url.host == "arxiv.org":
+            assert request.method == "GET"
+            assert request.url.path in {"/html/2611.00001v1", "/html/1706.00001v1"}
+            self.events.append("arxiv")
+            identity = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(
+                200,
+                text=f"""<article><h1>Prefill Decode KV cache mechanisms</h1>
+                <p>arXiv: {identity}</p><section id="S1"><h2>Design and Methods</h2>
+                <p>{SUMMARY}</p></section><section id="S2"><h2>Limitations</h2>
+                <p>No paired performance measurements are provided.</p></section></article>""",
+            )
         if request.url.host != "api.github.com":
             raise AssertionError("Unexpected external destination in controlled producer")
         self.events.append("github")
@@ -101,20 +113,20 @@ class FrozenResearchHTTP:
                     "readings": [
                         {
                             "sourceId": row["id"],
-                            "readDepth": "metadata_excerpt"
-                            if row.get("repository")
-                            else "abstract_only",
+                            "readDepth": row["readDepth"],
                             "relevance": "related" if self.related_only else "direct",
                             "readStatus": "read",
                             "excerpts": [
                                 {
-                                    "field": "summary",
+                                    "field": "fullText" if row.get("fullText") else "summary",
                                     "start": 0,
-                                    "end": len(row["summary"]),
-                                    "text": row["summary"],
+                                    "end": len(row.get("fullText") or row["summary"]),
+                                    "text": row.get("fullText") or row["summary"],
                                 }
                             ],
-                            "limitations": ["Only abstracts and author descriptions were read."],
+                            "limitations": [
+                                "Only supplied excerpts were read; no experiments were reproduced."
+                            ],
                         }
                         for row in payload["sources"]
                     ]

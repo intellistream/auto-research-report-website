@@ -153,6 +153,23 @@ def test_readyz_v3_contract_and_failed_critical_worker(worlds):
     assert response.status_code == 503 and response.json()["status"] == "degraded"
 
 
+def test_readyz_primed_no_proc_watch_survives_exhaustion(env, monkeypatch):
+    from research_workbench.agent_storage import control_schema as control
+
+    monkeypatch.setattr(control, "_proc_fd_available", lambda: False)
+    assert env.client.get("/readyz").status_code == 200
+
+    def forbidden():
+        raise AssertionError("primed control watch must not allocate another instance")
+
+    monkeypatch.setattr(control, "_inotify_functions", forbidden)
+    worker = AgentOutboxWorker(env.control, env.kb, env.research, clock=env.clock)
+    for _ in range(10):
+        assert env.client.get("/readyz").status_code == 200
+        worker.run_once()
+    assert worker.health()["consecutive_failures"] == 0
+
+
 def test_b2_real_lifespan_restart_reaps_without_request_and_stops_worker(env):
     turn = env.reserve()
     old_worker = env.app.state.agent_unstarted_reconciler
