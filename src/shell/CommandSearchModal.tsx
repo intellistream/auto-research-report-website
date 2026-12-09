@@ -25,6 +25,7 @@ const topicKeywords: Record<string, string> = {
   "kv-quantization": "KV 量化 KV 缓存量化 KV cache quantization",
   "pd-disaggregation": "PD分离 P/D 分离 PD混部 Prefill Decode Disaggregation 解耦 多轮增量 轮中交接 跨D接力 Memory Plane AMPD PPD FluidPD Libra Cronus DepthPivot FlowPrefill TaiChi STAR",
   rsi: "recursive self-improvement self-evolving inference systems 推理引擎 递归自优化 热更新 算子优化 kernel optimization",
+  "sparse-kv": "sparse KV DeepSeek-V4-Flash CSA DSA ECHO HiSparse LeanSparse Agent 工具窗口 Top-k",
 };
 
 const stageCatalog = [

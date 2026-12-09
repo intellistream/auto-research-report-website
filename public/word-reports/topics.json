@@ -6088,6 +6088,23 @@
         "days": 7,
         "prs": 8
       }
+    },
+    {
+      "id": "sparse-kv",
+      "title": "稀疏 KV",
+      "description": "原生稀疏注意力模型怎样选择、存放和回载历史 KV。以 DeepSeek-V4-Flash 为例，解读精确选集、分层缓存、无损预取与 Agent 工具窗口。",
+      "labels": {},
+      "coverage": {
+        "firstDay": "2026-12-08",
+        "lastDay": "2026-12-08",
+        "days": 0,
+        "prs": 0
+      },
+      "counts": {
+        "total": 0,
+        "byRepository": {}
+      },
+      "entries": []
     }
   ]
 }
