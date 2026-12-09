@@ -630,6 +630,28 @@ describe("SSE bounded resumption and auth failures", () => {
     expect(onError).toHaveBeenCalledTimes(1);
     await late.response.body?.cancel();
   });
+  it("waits for explicit-file preparation beyond 15s without resubmitting the turn", async () => {
+    const pending = deferred<Response>(), fetcher = fetchMock().mockReturnValue(pending.promise), onError = vi.fn();
+    const { handle } = openStream({ fetchImpl: fetcher, initialConnectTimeoutMs: 60_000, onError, now: Date.now, sleep: undefined });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(requestAt(fetcher).signal?.aborted).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    pending.resolve(sse([delta(1, "Prepared full files"), completed(2)]).response);
+    await expect(handle.done).resolves.toMatchObject({ state: "completed" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(requestAt(fetcher).url).toBe(EVENTS);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("caps explicit-file initial connection waiting at one minute", async () => {
+    const fetcher = fetchMock().mockImplementation(() => new Promise<Response>(() => undefined));
+    const { handle } = openStream({ fetchImpl: fetcher, initialConnectTimeoutMs: 120_000, now: Date.now, sleep: undefined });
+    const failure = handle.done.catch(error => error);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(requestAt(fetcher).signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await failure).toMatchObject({ code: "stream_disconnected", failureCategory: "status_unknown" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it("clears the initial headers deadline once connected so an active stream can last beyond 15s", async () => {
     const source = sse(), onError = vi.fn(), fetcher = fetchMock().mockResolvedValue(source.response);
     const { handle } = openStream({ fetchImpl: fetcher, onError, now: Date.now, sleep: undefined });

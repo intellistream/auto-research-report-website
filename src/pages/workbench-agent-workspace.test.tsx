@@ -4192,7 +4192,9 @@ describe("paragraph sources in the normal workspace", () => {
     expect(turnPosts()).toHaveLength(1);await waitFor(()=>expect(composer().disabled).toBe(false));
   });
   it("restores the submitted question and selection when capacity feedback arrives on the accepted turn stream", async () => {
-    localFileFixtures=[paper];show();await selectPaper();const channel=await send("KIVI is the unchanged question.");expect(composer().value).toBe("");
+    const streamStart=vi.spyOn(WorkbenchAgentStreamClient.prototype,"streamTurn");
+    localFileFixtures=[paper];show();await selectPaper();const channel=await send("KIVI is the unchanged question.");
+    expect(streamStart).toHaveBeenLastCalledWith(expect.any(String),expect.objectContaining({initialConnectTimeoutMs:60_000}));streamStart.mockRestore();expect(composer().value).toBe("");
     await emit(channel,"error",{code:"local_file_context_too_large",message:"Backend diagnostic",retryable:false,traceId:"trace"});
     expect(composer().value).toBe("KIVI is the unchanged question.");expect(document.querySelector('[data-ref-id="local:raw-paper"]')).toBeTruthy();
     await emit(channel,"turn.completed",{status:"failed",settlementState:"settled"});await flush();
