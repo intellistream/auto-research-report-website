@@ -1,0 +1,85 @@
+name: PR 245 validation
+
+on:
+  push:
+    branches: [ci/pr245-reader-refresh]
+
+permissions:
+  contents: read
+
+jobs:
+  reader-snapshot:
+    if: github.repository == 'intellistream/auto-research-report-website' && github.ref == 'refs/heads/ci/pr245-reader-refresh'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: node scripts/prepare-catalog.mjs
+      - name: Regenerate and verify public reader snapshots
+        run: |
+          if command -v google-chrome >/dev/null; then
+            export FEEDBACK_CHROMIUM="$(command -v google-chrome)"
+          else
+            npx playwright-core install --with-deps chromium
+          fi
+          npm run prepare:feedback
+          git status --short
+      - name: Commit generated snapshot assets to the isolated branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add -- public/feedback-pages public/analysis-text src/pages/analysis-text-versions.ts
+          if git diff --cached --quiet; then
+            echo "No generated changes"
+            exit 0
+          fi
+          git diff --cached --stat
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: regenerate public reader snapshots"
+          gh auth setup-git
+          git push origin HEAD:refs/heads/ci/pr245-reader-refresh
+
+  browser-regressions:
+    if: github.repository == 'intellistream/auto-research-report-website' && github.ref == 'refs/heads/ci/pr245-reader-refresh'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Run real browser layout regressions
+        env:
+          VITE_WORKBENCH_MODE: enabled
+          RESEARCH_UI_PLAYWRIGHT_PATH: ${{ github.workspace }}/node_modules/playwright-core
+          RESEARCH_UI_BROWSER: chrome
+        run: |
+          npm run dev -- --host 127.0.0.1 > "$RUNNER_TEMP/vite.log" 2>&1 &
+          trap 'kill $! 2>/dev/null || true; cat "$RUNNER_TEMP/vite.log"' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:5173/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:5173/ >/dev/null
+          set +e
+          node src/shell/public-header.capture.mjs
+          header_status=$?
+          node src/pages/workbench-connection-layout.capture.mjs
+          layout_status=$?
+          set -e
+          echo "header=$header_status connection=$layout_status"
+          test "$header_status" -eq 0 && test "$layout_status" -eq 0
