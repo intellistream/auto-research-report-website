@@ -14,6 +14,8 @@ from research_workbench.agent_runtime.answer_llm import (
     OpenAICompatibleAnswerLLMClient,
     build_answer_generator,
 )
+from research_workbench.agent_runtime.conversation_history import conversation_history
+from research_workbench.agent_runtime.sse import fail
 from research_workbench.config import WorkbenchConfig
 from research_workbench.logging import MetadataOnlyFormatter
 from research_workbench.runner import CONFIG_KEYS
@@ -115,7 +117,7 @@ def test_empty_sse_fails_without_retry_and_preserves_billing(env, kind, known_us
         error_kind = "truncated_empty_answer" if finish == "length" else "empty_answer"
         assert meta["answerDiagnostics"]["error_kind"] == error_kind
         assert meta["answerDiagnostics"]["finish_reason"] == finish
-        assert any(e["payload"].get("code") == "provider_unavailable" for e in events)
+        assert any(e["payload"].get("code") == "answer_empty" for e in events)
         if known_usage:
             assert calls[0]["state"] == "completed"
             assert calls[0]["output_tokens"] == 2048 and calls[0]["cost_nusd"] == 12000
@@ -165,7 +167,7 @@ def test_normal_sse_persists_complete_body_and_safe_diagnostics(env):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failure", ["deadline", "read_timeout", "read_error", "eof"])
+@pytest.mark.parametrize("failure", ["deadline", "read_timeout", "read_error", "eof", "invalid_response"])
 @pytest.mark.parametrize("known_usage", [True, False])
 def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, failure, known_usage):
     async def scenario():
@@ -185,6 +187,8 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
                     raise httpx.ReadTimeout("Bearer fake-token " + SECRET + THOUGHT)
                 elif failure == "read_error":
                     raise httpx.ReadError("prompt private-query " + SECRET + THOUGHT)
+                elif failure == "invalid_response":
+                    yield ("data: " + SECRET + THOUGHT + "\n\n").encode()
 
             async def aclose(self):
                 closed.append(True)
@@ -203,10 +207,14 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
             events, meta, turn, answers, calls, ledger = await execute(env, client)
         assert turn["state"] == events[-1]["payload"]["status"] == "failed"
         assert any(e["payload"].get("text") == "partial body" for e in events)
-        assert not meta.get("answerPersisted") and answers == []
+        code = "answer_timeout" if failure in {"deadline", "read_timeout"} else "answer_invalid_response" if failure == "invalid_response" else "answer_stream_interrupted"
+        assert not meta.get("answerPersisted")
+        assert answers == ["未完成草稿（流式中断，不可作为最终结论）\n\npartial body"]
+        assert meta["answerDraft"] == dict(state="incomplete", errorCode=code)
+        assert any(e["payload"].get("code") == code for e in events)
         assert len(requests) == len(calls) == 1 and closed
         assert meta["answerDiagnostics"]["error_kind"] == (
-            "timeout" if failure in {"deadline", "read_timeout"} else "stream_error"
+            "timeout" if failure in {"deadline", "read_timeout"} else "invalid_response" if failure == "invalid_response" else "stream_error"
         )
         assert meta["answerDiagnostics"]["http_status"] == 200
         if known_usage:
@@ -214,7 +222,28 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
             assert ledger["state"] == "settled" and ledger["actual_tokens"] == 2058
         else:
             assert calls[0]["state"] == "sent_unknown" and ledger["state"] == "running"
-        assert SECRET not in json.dumps(meta) and THOUGHT not in json.dumps(meta)
+        assert SECRET not in json.dumps(meta) + json.dumps(events) + json.dumps(answers)
+        assert THOUGHT not in json.dumps(meta) + json.dumps(events) + json.dumps(answers)
+        recovered = harness.service(env)
+        try:
+            payload = recovered.turn_payload(OWNER, turn["turn_id"])
+            assert payload["errorCode"] == code
+            assert payload["settlementState"] == ("settled" if known_usage else "pending")
+            assert payload["retryable"] is known_usage
+            if not known_usage:
+                assert payload["retryInput"] is None
+                assert events[-1]["payload"]["settlementState"] == "pending"
+                assert not any("usageId" in e["payload"] for e in events)
+            saved = recovered.session_detail(OWNER, turn["session_id"])
+            assert [m["body"] for m in saved["messages"] if m["role"] == "assistant"] == answers
+            context, _ = harness.context_for(env, recovered, session=turn["session_id"])
+            history = conversation_history(recovered, context.state, max_turns=8, max_tokens=6000)
+            assert all(message["role"] != "assistant" for message in history)
+            assert "partial body" not in json.dumps(history)
+            with env.control.connection() as db:
+                assert db.execute("SELECT count(*) FROM wb_agent_calls").fetchone()[0] == 1
+        finally:
+            await recovered.aclose()
 
     asyncio.run(scenario())
 
@@ -424,7 +453,8 @@ def test_failure_category_survives_public_error_mapping(env, failure):
                 env, client, allow_fallback=False
             )
         assert turn["state"] == "failed" and answers == [] and not meta.get("answerPersisted")
-        assert any(e["payload"].get("code") == "provider_unavailable" for e in events)
+        expected = "answer_stream_interrupted" if failure == "connect" else "rate_limited" if failure == 429 else "provider_unavailable"
+        assert any(e["payload"].get("code") == expected for e in events)
         assert meta["answerDiagnostics"]["error_kind"] == (
             "connection_error" if failure == "connect" else "upstream_http_error"
         )
@@ -433,6 +463,41 @@ def test_failure_category_survives_public_error_mapping(env, failure):
         else:
             assert meta["answerDiagnostics"]["http_status"] == failure
             assert calls[0]["state"] == "sent_unknown" and ledger["state"] == "running"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("revoke_before_save", [False, True])
+def test_interrupted_draft_keeps_source_authorization_and_redacts_after_expiry(env, revoke_before_save):
+    source = harness.add_report(env)
+
+    async def generate(*, context, **_):
+        context.runtime.service.track_sources(context.state, (source,))
+        yield {"text": "source-bound partial answer"}
+        if revoke_before_save:
+            with env.kb.transaction(OWNER) as db:
+                db.execute("UPDATE kb_sources SET readable_until=? WHERE source_key=?", (env.clock(), source))
+        raise fail("answer_stream_interrupted")
+
+    async def scenario():
+        _, meta, turn, answers, calls, _ = await execute(env, generator=generate)
+        assert turn["state"] == "failed" and not calls and not meta.get("answerPersisted")
+        if revoke_before_save:
+            assert not answers and not meta.get("answerDraft")
+            return
+        assert "source-bound partial answer" in answers[0] and meta["answerDraft"]["state"] == "incomplete"
+        recovered = harness.service(env)
+        try:
+            saved = recovered.session_detail(OWNER, turn["session_id"])
+            assistant = next(m for m in saved["messages"] if m["role"] == "assistant")
+            assert source in assistant["sourceRefs"] and not assistant["sourceRedacted"]
+            with env.kb.transaction(OWNER) as db:
+                db.execute("UPDATE kb_sources SET readable_until=? WHERE source_key=?", (env.clock(), source))
+            saved = recovered.session_detail(OWNER, turn["session_id"])
+            assistant = next(m for m in saved["messages"] if m["role"] == "assistant")
+            assert assistant["sourceRedacted"] and not assistant["body"] and not assistant["sourceRefs"]
+        finally:
+            await recovered.aclose()
 
     asyncio.run(scenario())
 

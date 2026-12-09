@@ -67,6 +67,28 @@ export interface AgentToolCallState {
   hits?: RetrievalTraceHit[]; sourceArchived?: boolean; confirmationHash?: string; argumentsDigest?: string;
   projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number; resultSummary?: string;
 }
+// Public search and automatic retrieval wrap the same evidence at different paths.
+function retrievalHits(result: Record<string, unknown>): RetrievalTraceHit[] | undefined {
+  const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+  const groups = [result, ...(Array.isArray(result.sources) ? result.sources.flatMap(source => record(source) && record(source.data) ? [source.data] : []) : [])];
+  const arrays = groups.flatMap(group => [group.hits, group.results].filter(Array.isArray));
+  if (!arrays.length) return;
+  const seen = new Set<string>();
+  return arrays.flat().filter(record).flatMap((hit, index) => {
+    const text = (key: string) => typeof hit[key] === "string" ? hit[key] as string : "";
+    const id = text("resourceId");
+    if (id && seen.has(id)) return [];
+    if (id) seen.add(id);
+    return [{ resourceId: id || `retrieval:${index}`, text: text("text"), sourceId: text("sourceId"),
+      sourceArchived: hit.sourceArchived === true, score: typeof hit.score === "number" && Number.isFinite(hit.score) ? hit.score : null,
+      modelId: text("modelId") || null, sourcePath: text("sourcePath"), title: text("title"),
+      level: typeof hit.level === "number" ? hit.level : 0,
+      ...(typeof hit.reportId === "string" ? { reportId: hit.reportId } : {}),
+      ...(typeof hit.sectionId === "string" ? { sectionId: hit.sectionId } : {}),
+      ...(typeof hit.url === "string" ? { url: hit.url } : {}),
+    }];
+  });
+}
 export interface AgentTurnMemoryProposal {
   proposalId: string; memoryId: string; body: string; state: "proposed" | "confirmed" | "retracted" | "updated";
   version?: number; memoryType?: AgentMemoryType; sourceRefs?: string[]; autoCommitted?: boolean;
@@ -177,7 +199,7 @@ function endLiveProgress(turn: AgentLiveTurn): AgentLiveTurn {
 function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: string): AgentWorkspaceState {
   turn = endLiveProgress(turn);
   const detail = state.sessionDetail;
-  if (!detail || detail.sessionId !== turn.sessionId || turn.replayIncomplete || !turn.streamingBody.trim()
+  if (turn.terminalStatus !== "completed" || !detail || detail.sessionId !== turn.sessionId || turn.replayIncomplete || !turn.streamingBody.trim()
     || detail.messages.some(message => message.messageId === turn.messageId || (message.turnId === turn.turnId && message.role === "assistant"))) return { ...state, activeTurn: turn };
   const message: AgentMessage = { messageId: turn.messageId || `${turn.turnId}:assistant`, turnId: turn.turnId,
     sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], citations: turn.citations, createdAt: at };
@@ -240,7 +262,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       turn.toolCalls = turn.toolCalls.map(call => call.callId === payload.callId ? { ...call, status: payload.status,
         notePage: call.tool === "note_lookup" ? noteLookupPage(payload.result) : undefined,
         feedbackPage: call.tool === "feedback_lookup" ? feedbackLookupPage(payload.result) : undefined,
-        hits: Array.isArray(payload.result.hits) ? payload.result.hits.map(hit => ({ ...hit })) : call.hits,
+        hits: retrievalHits(payload.result) ?? call.hits,
         sourceArchived: payload.sourceArchived || payload.result.sourceArchived,
         resultSummary: typeof payload.result.summary === "string" ? payload.result.summary : typeof payload.result.resultSummary === "string" ? payload.result.resultSummary : undefined } : call);
       break;
@@ -345,8 +367,11 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       let next = { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
       for (const receipt of action.detail.turns || []) next = turnStatus(next, receipt) as typeof next;
       const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
+      const keepDraft = next.activeTurn?.terminalStatus === "failed" && !next.activeTurn.replayIncomplete && !receipt?.referencesUnavailable
+        && !["unauthenticated", "authz_stale", "forbidden", "not_found"].includes(receipt?.errorCode || next.activeTurn.failure?.code || "")
+        && !messages.some(message => message.turnId === next.activeTurn?.turnId && (message.role === "assistant" || message.sourceRedacted));
       if (next.activeTurn && (next.activeTurn.terminalStatus || receipt?.referencesUnavailable)) next = { ...next, activeTurn: {
-        ...next.activeTurn, streamingBody: "", citations: [],
+        ...next.activeTurn, streamingBody: keepDraft ? next.activeTurn.streamingBody : "", citations: keepDraft ? next.activeTurn.citations : [],
         toolCalls: next.activeTurn.terminalStatus === "completed" && !next.activeTurn.replayIncomplete
           && !receipt?.referencesUnavailable && !messages.some(message => message.turnId === next.activeTurn?.turnId && message.sourceRedacted)
           ? next.activeTurn.toolCalls.filter(call => call.notePage || call.feedbackPage).map(call => ({ ...call, hits: undefined, resultSummary: undefined }))
