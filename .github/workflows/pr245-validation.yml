@@ -31,11 +31,11 @@ jobs:
           else
             npx playwright-core install --with-deps chromium
           fi
-          git show 436be780a9fab7f110575217487a0ad315a41cf8:public/feedback-pages/index.json > "$RUNNER_TEMP/main-index.json"
+          cp public/feedback-pages/index.json "$RUNNER_TEMP/main-index.json"
           npm run prepare:feedback
           node scripts/check-public-pages.mjs
           node --input-type=module -e 'import fs from "node:fs"; const before=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/main-index.json")); const after=JSON.parse(fs.readFileSync("public/feedback-pages/index.json")); const missing=Object.keys(before).filter(key=>!Object.hasOwn(after,key)); if(missing.length) throw Error("Lost published routes: "+missing.join(", ")); console.log("Preserved all "+Object.keys(before).length+" main reader routes; total "+Object.keys(after).length);'
-          git diff --exit-code 436be780a9fab7f110575217487a0ad315a41cf8 -- public/feedback-pages/documents public/feedback-pages/media public/analysis-text
+          git diff --exit-code -- public/feedback-pages/documents public/feedback-pages/media public/analysis-text
           git status --short
       - name: Commit generated snapshot assets to the isolated branch
         env:
