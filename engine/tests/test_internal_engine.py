@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+
 from research_execution.app import create_app
 from research_execution.protocol import GENERATION_CONFIG, request_digest
 from research_execution.storage import EngineError, EngineStore

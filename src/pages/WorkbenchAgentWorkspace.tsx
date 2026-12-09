@@ -23,9 +23,10 @@ import WorkbenchReportPanel from "./WorkbenchReportPanel";
 import WorkbenchReportOverview from "./WorkbenchReportOverview";
 import WorkbenchAgentSessionList from "./WorkbenchAgentSessionList";
 import WorkbenchAgentConversation from "./WorkbenchAgentConversation";
+import WorkbenchAgentComposer, { type ReportReferenceOption } from "./WorkbenchAgentComposer";
+import { reportJobTitle } from "./workbench-report-presentation";
 import WorkbenchAgentExamples, { type ExampleReport } from "./WorkbenchAgentExamples";
 import { useReportDeadline } from "./workbench-retention";
-import WorkbenchAgentComposer from "./WorkbenchAgentComposer";
 import WorkbenchMemoryPanel from "./WorkbenchMemoryPanel";
 import { contentFailure, localizedRequestMessage, type ContentFailure } from "./WorkbenchContentState";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
@@ -1241,13 +1242,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const nextDeadline = onlineJobs.map(job => job.userReadableUntil).filter((date): date is string => !!date)
     .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
   useReportDeadline(nextDeadline, !!nextDeadline);
-  const exampleReports: ExampleReport[] = onlineJobs.map(job => {
+  const exampleReports: (ExampleReport & ReportReferenceOption)[] = onlineJobs.map(job => {
     const reportId = job.reportId || job.id;
+    // Report versions are opaque backend revisions, independent of job numbers.
     const reportVersion = job.reportVersion || state.reader.knownSections.find(ref => ref.reportId === reportId && ref.reportVersion?.trim())?.reportVersion;
-    return { number: job.number, finished: job.completedAt || job.createdAt,
+    return { number: job.number, title: reportJobTitle(job), finished: job.completedAt || job.createdAt,
       reference: { id: `report:${reportId}${reportVersion ? `:${reportVersion}` : ""}`, kind: "report", label: job.query || `报告 #${job.number}`, reportId, reportVersion, studyId: job.studyId } };
   });
-  const reports = exampleReports.map(item => item.reference);
+  const reports: ReportReferenceOption[] = exampleReports.slice();
   exampleReports.sort((a, b) => Date.parse(b.finished) - Date.parse(a.finished) || b.number - a.number);
   useEffect(() => {
     const draft = props.initialSelection;

@@ -609,12 +609,47 @@ describe("workbench layout and navigation", () => {
       { ...report(), reportArchived: true }, { ...report("j2"), userReadableUntil: stamp },
       { ...report("j3"), deleteState: "pending" }, { ...report("j4"), status: "running" },
       { ...report("j5"), reportExpired: true }, { ...report("j6"), report: undefined }, report("j7"),
+      { ...report("j8"), deleteState: "complete" }, report("foreign", "p2", 9),
     ];
+    // A stale or mixed response must not bypass the active project's citation scope.
+    vi.mocked(api.jobs).mockResolvedValue({ items: jobs, total: jobs.length, offset: 0, limit: 20 });
     show(undefined, { deletedReports: new Set(["j7"]) }); await ready();
     expect(screen.getByText(/可引用 0 份在线报告，归档原文不参与/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "总结本项目最新报告的关键结论" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    expect(within(screen.getByRole("group", { name: "引用" })).queryAllByRole("option")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
     fireEvent.click(screen.getByRole("button", { name: "生成一份深度研究报告" }));
     expect(composer().value).toBe("探索一个新的研究方向"); expect(screen.getByRole("button", { name: "移除技能：深度研究" })).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("expires compact mention options and homepage examples together without another report fetch", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date(stamp));
+    jobs = [
+      { ...report(), userReadableUntil: new Date(Date.parse(stamp) + 1000).toISOString() },
+      { ...report("j2", "p1", 2), userReadableUntil: new Date(Date.parse(stamp) + 2000).toISOString() },
+    ];
+    show();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await flush();
+    expect(composer().disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    expect(screen.getAllByRole("option", { name: "@报告：同名报告" })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "对比两份报告的主要发现" })).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(screen.getByRole("option", { name: "@报告：同名报告" }).getAttribute("aria-description")).toBe("报告 #2");
+    expect(screen.getByText(/可引用 1 份在线报告/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "对比两份报告的主要发现" })).toBeNull();
+    expect(screen.getByRole("button", { name: "总结本项目最新报告的关键结论" })).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(screen.queryByRole("option", { name: "@报告：同名报告" })).toBeNull();
+    expect(screen.getByText(/可引用 0 份在线报告/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "总结本项目最新报告的关键结论" })).toBeNull();
+    expect(screen.getByRole("button", { name: "生成一份深度研究报告" })).toBeTruthy();
+    expect(api.jobs).toHaveBeenCalledTimes(1);
     expect(turnPosts()).toHaveLength(0);
   });
   it("keeps late reads out of the new project's one-report example and submits its exact reference", async () => {
