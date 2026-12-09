@@ -75,7 +75,8 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
   const { historyRef, onHistoryScroll } = useWorkbenchConversationScroll(state, props.hidden);
   useEffect(() => setRename(null), [state.activeSessionId]);
   const project = state.projects.find(item => item.id === state.activeProjectId), standalone = state.sessionDetail ? state.sessionDetail.studyId === null : state.activeProjectId === null;
-  const merged = !!turn && state.sessionDetail?.messages.some(message => message.role === "assistant" && message.turnId === turn.turnId);
+  const merged = turn && state.sessionDetail?.messages.find(message => message.role === "assistant" && message.turnId === turn.turnId);
+  const retrievalOnly = (merged?.answerKind ?? turn?.answerKind) === "retrieval_only";
   const turns = state.sessionDetail?.turns || [], savedTurn = turns.find(item => item.turnId === turn?.turnId);
   return <>
     <header className="wb-agent-heading" hidden={props.hidden}><button className="wb-agent-icon-button wb-agent-drawer-toggle" aria-label="打开项目与对话" title="打开项目与对话" aria-controls={props.sidebarId || "wb-agent-sidebar"} onClick={props.onToggleDrawer}><Menu size={18} aria-hidden="true" /></button><div className="wb-agent-breadcrumb">
@@ -112,8 +113,8 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
           {call.tool === "research_query" && call.status === "pending_confirmation" && !state.researchCards.some(card => card.callId === call.callId) && <div role="status">深度研究等待确认。<button onClick={() => props.onRefreshResearch(call.callId)}>查看研究请求</button></div>}
         </div>)}
         {!merged && !turn.replayIncomplete && (turn.streamingBody || turn.citations.length > 0) && <WorkbenchAgentMessage streaming={streaming} onOpenReport={props.onOpenReport}
-          message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations }} />}
-        {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p role="status">{turn.terminalStatus === "completed" ? "回答完成" : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
+          message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", answerKind: turn.answerKind, body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations }} />}
+        {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p role="status">{turn.terminalStatus === "completed" ? (retrievalOnly ? "检索材料已返回" : "回答完成") : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
         {turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
           turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} />}
         {turn.failure && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} onRefresh={savedTurn ? undefined : props.onRefresh} />}

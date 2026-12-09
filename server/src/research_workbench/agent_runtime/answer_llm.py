@@ -496,7 +496,7 @@ def deterministic_answer(evidence, tool="kb_decision_search"):
             if coverage.get("firstDay"):
                 text += f" 覆盖日期：{coverage['firstDay']} 至 {coverage['lastDay']}。"
             text += " 可打开 /#/reports 按日期核对；历史提问和旧回答不作为本次日报证据。"
-        return dict(text=text, citations=list(evidence.citations))
+        return dict(text=text, citations=list(evidence.citations), answerKind="retrieval_only")
     text = "\n\n".join(hit["text"] for hit in evidence.data.get("hits", [])) or (
         "Research query draft is ready for your confirmation."
         if tool in {"research_query", "research_query_draft"}
@@ -595,7 +595,15 @@ def deterministic_answer(evidence, tool="kb_decision_search"):
             + "\n\n检索结果：\n\n"
             + text
         )
-    return dict(text=text, citations=list(evidence.citations))
+    result = dict(text=text, citations=list(evidence.citations))
+    # Clarifications and confirmation prompts are useful outcomes in their own right.
+    if (
+        tool not in {"research_query", "research_query_draft", "feedback_lookup", "note_lookup"}
+        and evidence.data.get("status") != "project_required"
+        and not evidence.data.get("clarification")
+    ):
+        result["answerKind"] = "retrieval_only"
+    return result
 
 
 def build_answer_generator(client, *, allow_fallback=True):
@@ -782,7 +790,7 @@ def build_answer_generator(client, *, allow_fallback=True):
                 # answer is not a successful user turn, and must not be retried
                 # implicitly or replaced by an invented answer.
                 raise fail("provider_unavailable")
-            yield {"citations": list(evidence.citations)}
+            yield {"citations": list(evidence.citations), "answerKind": "synthesized"}
         except asyncio.CancelledError:
             if not send_admitted:
                 service.ledger.mark_call_provably_unsent(call["call_id"])

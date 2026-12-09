@@ -3098,14 +3098,17 @@ class AgentRuntimeService:
                 if inspect.isawaitable(answer):
                     answer = await answer
             pieces, proposals, citations = [], [], []
+            answer_kind = None
 
             async def consume(value):
+                nonlocal answer_kind
                 if isinstance(value, str):
                     value = {"text": value}
                 if type(value) is not dict or set(value) - {
                     "text",
                     "citations",
                     "memory_proposals",
+                    "answerKind",
                 }:
                     raise fail("invalid_request")
                 text = value.get("text", "")
@@ -3118,13 +3121,23 @@ class AgentRuntimeService:
                     or type(new_citations) is not list
                 ):
                     raise fail("invalid_request")
+                if "answerKind" in value:
+                    kind = value["answerKind"]
+                    if kind not in ("synthesized", "retrieval_only") or (
+                        answer_kind and kind != answer_kind
+                    ):
+                        raise fail("invalid_request")
+                    answer_kind = kind
                 refs = tuple(state.source_ids)
+                extra = {"sourceArchived": False} if refs else {}
+                if answer_kind:
+                    extra["answerKind"] = answer_kind
                 for payload in split_message_delta_chunks(
                     text,
                     turn_id=state.turn_id,
                     message_id=f"{state.turn_id}:assistant",
                     at=self.clock(),
-                    payload_extra={"sourceArchived": False} if refs else None,
+                    payload_extra=extra,
                 ):
                     await self.emit(state, "message.delta", payload, source_ids=refs)
                 pieces.append(text)
@@ -3206,7 +3219,10 @@ class AgentRuntimeService:
                         if self.legacy_memory_proposals:
                             self._memories(state, proposals)
                         self.journal.update_metadata(
-                            state.owner_user_id, state.turn_id, answerPersisted=True
+                            state.owner_user_id,
+                            state.turn_id,
+                            answerPersisted=True,
+                            answerKind=answer_kind,
                         )
             from .memory_extraction import extract
 
@@ -3690,16 +3706,16 @@ class AgentRuntimeService:
                 messages = [
                     record["row"] for record in records if record["table"] == "agent_messages"
                 ]
-                skills = {
-                    record["row"]["turn_id"]: requested_skill(
-                        json.loads(record["row"]["output_json"] or "{}").get("request")
-                    )
+                metadata = {
+                    record["row"]["turn_id"]: json.loads(record["row"]["output_json"] or "{}")
                     for record in records
                     if record["table"] == "agent_tool_calls"
                     and record["row"]["call_id"] == record["row"]["turn_id"] + ":runtime"
                 }
                 for message in messages:
-                    message["requested_skill"] = skills.get(message["turn_id"])
+                    meta = metadata.get(message["turn_id"], {})
+                    message["requested_skill"] = requested_skill(meta.get("request"))
+                    message["answer_kind"] = meta.get("answerKind")
                 message_count = len(messages)
                 turns, next_cursor = self.sessions.turn_page(
                     owner,
@@ -3722,7 +3738,8 @@ class AgentRuntimeService:
                 messages = [
                     dict(row)
                     for row in db.execute(
-                        "SELECT m.*, json_extract(t.output_json, '$.request.tool') AS requested_skill, "
+                        "SELECT m.*, json_extract(t.output_json, '$.answerKind') AS answer_kind, "
+                        "json_extract(t.output_json, '$.request.tool') AS requested_skill, "
                         "json_type(t.output_json, '$.request.arguments.automatic') = 'true' AS automatic_skill "
                         "FROM agent_messages m LEFT JOIN agent_tool_calls t ON t.call_id=m.turn_id||':runtime' "
                         "WHERE m.session_id=? ORDER BY m.created_at,m.message_id",
@@ -3767,6 +3784,13 @@ class AgentRuntimeService:
                 sessionId=session_id,
                 role=message["role"] if message["role"] != "tool" else "system",
                 body=message["body"],
+                **(
+                    {"answerKind": message["answer_kind"]}
+                    if message["role"] == "assistant"
+                    and message.get("answer_kind")
+                    and not message.get("source_redacted")
+                    else {}
+                ),
                 sourceRefs=json.loads(message["source_refs_json"]),
                 createdAt=utc_iso(message["created_at"]),
                 sourceRedacted=bool(message.get("source_redacted", False)),
@@ -3848,6 +3872,7 @@ class AgentRuntimeService:
                             restore_links(self, owner, session, source, cold_index=cold_index)
                         )
                 except AgentRuntimeError:
+                    message.pop("answerKind", None)
                     message.update(
                         body="",
                         sourceRefs=[],

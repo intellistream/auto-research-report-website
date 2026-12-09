@@ -43,6 +43,10 @@ export default function WorkbenchAgentMessage({ message, onOpenReport, streaming
       {message.role === "user" && !message.sourceRedacted && <AgentSkillBadge skill={message.requestedSkill} />}
     </div>
     {message.sourceRedacted ? <p>该消息引用的原始来源已过期或删除，正文已隐藏。</p> : <>
+      {message.answerKind === "retrieval_only" && <aside className="wb-agent-stream-warning">
+        <strong>未生成综合回答，以下仅为检索材料。</strong>
+        <p>可查看原始来源，核对本次用量后，稍后重新提问或修改问题再发送。</p>
+      </aside>}
       <div className="wb-agent-message-body" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.body}</div>
       {!!message.references?.length && <AgentReferenceBadges references={message.references} onOpenReport={onOpenReport} />}
       {!!message.citations?.length && <AgentCitations citations={message.citations} onOpenReport={onOpenReport} />}
