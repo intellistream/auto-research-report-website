@@ -7,31 +7,68 @@ permissions:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
           - pr: 129
             branch: fix/specdec-live-pr-trend-20261202
-            head: f7207c4b8e9c4a78b2762727f3e8e790163790a6
           - pr: 231
             branch: research/specdec-evidence-20261208
-            head: f9b33324cd6f7e79a2e3b6e3bc24baf4b0855e38
+    env:
+      TARGET_BRANCH: ${{ matrix.branch }}
+      PR_NUMBER: ${{ matrix.pr }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ matrix.head }}
+          ref: ${{ matrix.branch }}
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
           cache: npm
-      - name: Integrate exact main and prepare browser
+      - name: Merge current remote main with explicit conflict policy
+        shell: bash
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git merge --no-edit d33d4e3b1bad6edc7d6a22b97da22217ee4663f9
+          git fetch --no-tags origin refs/heads/main
+          base=$(git rev-parse FETCH_HEAD)
+          old=$(git rev-parse HEAD)
+          echo "BASE_SHA=$base" >> "$GITHUB_ENV"
+          echo "OLD_SHA=$old" >> "$GITHUB_ENV"
+          echo "Merging actual remote main $base into $old"
+          if ! git merge --no-ff --no-commit "$base"; then
+            git rev-parse -q --verify MERGE_HEAD
+            git diff --name-only --diff-filter=U
+          fi
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            # Start from the newest valid publication; content-addressed historical files remain in the merged tree.
+            git restore --source="$base" --staged --worktree -- public/feedback-pages/index.json public/feedback-pages/release.json
+            if [[ "$PR_NUMBER" == 129 ]]; then
+              git show "$base:public/word-reports/topics.json" > "$RUNNER_TEMP/topics-main.json"
+              git show "$old:public/word-reports/topics.json" > "$RUNNER_TEMP/topics-pr.json"
+              node --input-type=module - <<'JS'
+          import fs from 'node:fs';
+          const root = process.env.RUNNER_TEMP;
+          const main = JSON.parse(fs.readFileSync(root+'/topics-main.json','utf8'));
+          const pr = JSON.parse(fs.readFileSync(root+'/topics-pr.json','utf8'));
+          const topic = main.topics.find(t=>t.id==='speculative-decoding');
+          const prior = pr.topics.find(t=>t.id==='speculative-decoding');
+          if (!topic || !prior || !prior.candidateBaseline || !prior.archivedSurvey) throw Error('Missing expected SpecDec archive metadata');
+          for (const key of ['report','survey','academicPaper']) delete topic[key];
+          for (const key of ['candidateBaseline','archivedSurvey']) topic[key]=prior[key];
+          fs.writeFileSync('public/word-reports/topics.json',JSON.stringify(main,null,2)+'\n');
+          JS
+              git add public/word-reports/topics.json
+            fi
+            test -z "$(git diff --name-only --diff-filter=U)"
+            git diff --cached --check
+            git commit -m "Merge current main and preserve SpecDec publication policy"
+          fi
+          git merge-base --is-ancestor "$base" HEAD
+          git merge-base --is-ancestor "$old" HEAD
           npm ci
           if command -v google-chrome >/dev/null; then
             echo "FEEDBACK_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
@@ -47,6 +84,14 @@ jobs:
           git diff --cached --stat
           git diff --quiet
           test -z "$(git ls-files --others --exclude-standard)"
-          git commit -m "chore(specdec): refresh verified public reader snapshots"
-          git push origin HEAD:refs/heads/automation/specdec-reader-result-${{ matrix.pr }}-20261210
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(specdec): refresh verified public reader snapshots"
+          fi
+          git fetch --no-tags origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$BASE_SHA"
+          git fetch --no-tags origin "refs/heads/$TARGET_BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$OLD_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git merge-base --is-ancestor "$OLD_SHA" HEAD
+          git push origin HEAD:refs/heads/automation/specdec-reader-conflict-result-$PR_NUMBER-20261210
           git rev-parse HEAD
