@@ -80,7 +80,8 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
   const { historyRef, onHistoryScroll } = useWorkbenchConversationScroll(state, props.hidden);
   useEffect(() => setRename(null), [state.activeSessionId]);
   const project = state.projects.find(item => item.id === state.activeProjectId), standalone = state.sessionDetail ? state.sessionDetail.studyId === null : state.activeProjectId === null;
-  const merged = !!turn && state.sessionDetail?.messages.some(message => message.role === "assistant" && message.turnId === turn.turnId);
+  const merged = turn && state.sessionDetail?.messages.find(message => message.role === "assistant" && message.turnId === turn.turnId);
+  const retrievalOnly = (merged?.answerKind ?? turn?.answerKind) === "retrieval_only";
   const turns = state.sessionDetail?.turns || [], savedTurn = turns.find(item => item.turnId === turn?.turnId);
   const contentUnavailable = !!turn?.replayIncomplete || turnContentUnavailable(savedTurn);
   return <>
@@ -120,9 +121,9 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {!contentUnavailable && !merged && !turn.replayIncomplete && (turn.streamingBody || turn.citations.length > 0) && <>
           {turn.terminalStatus === "failed" && <p role="note">未完成草稿（流式中断，不可作为最终结论）</p>}
           <WorkbenchAgentMessage streaming={streaming} onOpenReport={props.onOpenReport}
-            message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations }} />
+            message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", answerKind: turn.terminalStatus === "failed" ? undefined : turn.answerKind, body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations }} />
         </>}
-        {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p role="status">{turn.terminalStatus === "completed" ? "回答完成" : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
+        {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p role="status">{turn.terminalStatus === "completed" ? (retrievalOnly && !contentUnavailable ? "检索材料已返回" : "回答完成") : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
         {!contentUnavailable && turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
           turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} />}
         {turn.failure && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} onRefresh={savedTurn ? undefined : props.onRefresh} />}

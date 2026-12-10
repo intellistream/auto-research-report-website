@@ -78,7 +78,12 @@ export interface AgentSession {
   consentVersion?: string | null; createdAt?: string; lastActiveAt?: string; archivedAt?: string | null; messageCount?: number;
 }
 export interface AgentSessionListPage { sessions: AgentSession[]; total?: number; limit?: number; offset?: number; hasMore?: boolean; }
+export type AnswerKind = "synthesized" | "retrieval_only";
+export function isAnswerKind(value: unknown): value is AnswerKind {
+  return value === "synthesized" || value === "retrieval_only";
+}
 export interface AgentMessage {
+  answerKind?: AnswerKind;
   messageId: string; turnId: string; sessionId: string; role: "user" | "assistant" | "system";
   body: string; sourceRefs: string[]; createdAt: string; sourceRedacted?: boolean;
   citations?: AgentCitation[]; references?: StructuredReferenceChip[];
@@ -145,7 +150,7 @@ export interface AgentSSEPayloads {
   "tool.called": { callId: string; tool: AgentSkillName; status: "started" | "pending_confirmation";
     confirmationHash?: string; argumentsDigest?: string; projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number };
   "tool.result": { callId: string; status: "completed" | "pending_confirmation"; result: Record<string, unknown> & { hits?: RetrievalTraceHit[]; mode?: string; sourceArchived?: boolean }; sourceArchived: boolean };
-  "message.delta": { messageId: string; text: string; sourceArchived?: boolean };
+  "message.delta": { answerKind?: AnswerKind; messageId: string; text: string; sourceArchived?: boolean };
   "citation.attached": AgentCitation;
   "memory.proposed": { proposalId: string; body: string; memoryType?: AgentMemoryType; sourceRefs?: string[] };
   "memory.updated": { memoryId: string; version: number; operation: "created" | "updated" | "confirmed" | "retracted" };

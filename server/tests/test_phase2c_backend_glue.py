@@ -133,7 +133,12 @@ def test_session_dtos_rename_and_index(env):
     assert set(detail) == SESSION_FIELDS | {"messages", "turns", "turnsNextCursor"}
     assert detail["messageCount"] == len(detail["messages"]) == 2
     for message in detail["messages"]:
-        assert set(message) == MESSAGE_FIELDS
+        if message["role"] == "assistant":
+            assert set(message) == MESSAGE_FIELDS | {"answerKind"}
+            assert message["answerKind"] == "retrieval_only"
+        else:
+            assert message["role"] == "user"
+            assert set(message) == MESSAGE_FIELDS
         assert message["turnId"] == turn["turnId"] and message["sessionId"] == env.session
         assert message["createdAt"].endswith("Z") and isinstance(message["sourceRefs"], list)
         assert message["sourceRedacted"] is False

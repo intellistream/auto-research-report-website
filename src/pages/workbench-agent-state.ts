@@ -103,6 +103,7 @@ export interface AgentLiveTurn {
   lastEventId: string | null; lastSeq: number; thinkingPhase?: AgentThinkingPhase; thinkingStatus?: AgentThinkingStatus;
   streamingBody: string; citations: AgentCitation[]; toolCalls: AgentToolCallState[];
   memoryProposals: AgentTurnMemoryProposal[]; usageRecords: AgentSSEPayloads["usage.recorded"][];
+  answerKind?: AgentMessage["answerKind"];
   terminalStatus?: "completed" | "cancelled" | "failed"; settlementState?: AgentSettlementState;
   resumeUnavailable?: boolean; replayIncomplete?: boolean; failure?: AgentFailureRecord;
   streamRecoveryPending?: boolean; // SSE error on a handle that can still reconnect.
@@ -205,7 +206,7 @@ function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: strin
   if (turn.terminalStatus !== "completed" || !detail || detail.sessionId !== turn.sessionId || turn.replayIncomplete || !turn.streamingBody.trim()
     || detail.messages.some(message => message.messageId === turn.messageId || (message.turnId === turn.turnId && message.role === "assistant"))) return { ...state, activeTurn: turn };
   const message: AgentMessage = { messageId: turn.messageId || `${turn.turnId}:assistant`, turnId: turn.turnId,
-    sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], citations: turn.citations, createdAt: at };
+    sessionId: turn.sessionId, role: "assistant", answerKind: turn.terminalStatus === "completed" ? turn.answerKind : undefined, body: turn.streamingBody, sourceRefs: [], citations: turn.citations, createdAt: at };
   return { ...state, activeTurn: turn, sessionDetail: { ...detail, messages: [...detail.messages, message] } };
 }
 export function turnContentUnavailable(receipt?: Partial<AgentTurn> | null, needsReplay = true): boolean {
@@ -255,6 +256,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
       break;
     }
     case "message.delta":
+      if (!turn.replayIncomplete && event.payload.answerKind) turn.answerKind = event.payload.answerKind;
       if (!turn.replayIncomplete && typeof event.payload.text === "string") { turn.streamingBody += event.payload.text; turn.messageId = event.payload.messageId; }
       break;
     case "citation.attached": {
