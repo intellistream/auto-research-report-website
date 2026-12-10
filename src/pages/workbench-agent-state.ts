@@ -114,6 +114,7 @@ export interface AgentWorkspaceState {
   sessionDetail: AgentSessionDetail | null; sessionLoading: boolean; sessionError: string;
   turnsPageLoading: boolean; turnsPageError: string;
   sessionFailure?: ContentFailure;
+  cancellation?: { turnId: string; message: string };
   projectSettingsById: Record<string, ProjectKnowledgeSettings>; settingsLoading: boolean; settingsSaving: boolean; settingsError: string;
   usage: AgentUsageSummary | null; usageError: string;
   researchCards: ResearchCard[]; researchCardsLoading: boolean; researchCardsError: string;
@@ -188,7 +189,7 @@ function selectContext(state: AgentWorkspaceState, projectId: string | null, ses
   const index = parkedDrafts.findIndex(draft => draft.projectId === projectId && draft.page === arriving);
   const composer = index < 0 ? { text: "", references: [], selectedSkill: null } : parkedDrafts.splice(index, 1)[0].composer;
   return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
-    sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
+    sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, cancellation: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
     researchCards: [], researchCardsLoading: false, researchCardsError: "", composer, composerPage, parkedDrafts,
     localDraftComposer: undefined, researchComposerSources: {},
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,
@@ -208,6 +209,19 @@ function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: strin
     sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], citations: turn.citations, createdAt: at };
   return { ...state, activeTurn: turn, sessionDetail: { ...detail, messages: [...detail.messages, message] } };
 }
+// A turn cannot restart or become unsettled. Keep newer visibility and
+// reference metadata even if the execution snapshot itself is lagging.
+function mergeTurnStatus(known: AgentTurn | undefined, incoming: AgentTurn): AgentTurn {
+  if (!known || known.sessionId !== incoming.sessionId || known.turnId !== incoming.turnId) return incoming;
+  const settlementState = known.settlementState === "settled" ? "settled" : incoming.settlementState;
+  if ((incoming.state === "prepared" || incoming.state === "running")
+    && known.state !== "prepared" && known.state !== "running") {
+    return { ...incoming, state: known.state, completedAt: known.completedAt, errorCode: known.errorCode,
+      retryable: known.retryable, settlementState };
+  }
+  const state = known.state === "running" && incoming.state === "prepared" ? known.state : incoming.state;
+  return state === incoming.state && settlementState === incoming.settlementState ? incoming : { ...incoming, state, settlementState };
+}
 export function turnContentUnavailable(receipt?: Partial<AgentTurn> | null, needsReplay = true): boolean {
   return !!receipt && (!!receipt.referencesUnavailable
     || ["unauthenticated", "authz_stale", "forbidden", "not_found", "stream_resume_unavailable"].includes(receipt.errorCode || "")
@@ -220,12 +234,14 @@ function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorksp
   } };
   if (!state.sessionDetail) return state;
   const detail = state.sessionDetail;
+  receipt = mergeTurnStatus(detail.turns?.find(turn => turn.turnId === receipt.turnId), receipt);
   const turns = [...(detail.turns || []).filter(item => item.turnId !== receipt.turnId), receipt];
   const active = state.activeTurn;
   const terminal = ["completed", "failed", "cancelled"].includes(receipt.state) ? receipt.state as NonNullable<AgentLiveTurn["terminalStatus"]> : undefined;
   const messages = detail.messages.map(message => message.role === "user" && message.turnId === receipt.turnId
     ? { ...message, requestedSkill: message.sourceRedacted ? null : receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill } : message);
-  return { ...state, sessionDetail: { ...detail, messages, turns }, activeTurn: active?.turnId !== receipt.turnId ? active : {
+  return { ...state, cancellation: terminal && state.cancellation?.turnId === receipt.turnId ? undefined : state.cancellation,
+    sessionDetail: { ...detail, messages, turns }, activeTurn: active?.turnId !== receipt.turnId ? active : {
     ...(terminal ? endLiveProgress(active) : active), settlementState: receipt.settlementState,
     ...(terminal ? { terminalStatus: terminal, streamState: terminal, resumeUnavailable: false, streamRecoveryPending: false,
       failure: terminal === "completed" ? undefined : { key: `turn:${receipt.turnId}`, category: "execution_failed", code: receipt.errorCode || (terminal === "cancelled" ? "cancelled" : "internal_error"),
@@ -371,13 +387,14 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       return { ...state, composer: { ...state.composer, noteLookup: undefined, feedbackLookup: undefined, references: upsertReference(state.composer.references, action.reference) } };
     case "SESSION_DETAIL": {
       if (action.detail.sessionId !== state.activeSessionId || action.detail.studyId !== state.activeProjectId) return state;
-      const turns = action.detail.turns || [];
+      const known = new Map(state.sessionDetail?.turns?.map(turn => [turn.turnId, turn]));
+      const turns = (action.detail.turns || []).map(turn => mergeTurnStatus(known.get(turn.turnId), turn));
       const messages = action.detail.messages.map(message => {
         const receipt = turns.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
         return receipt && message.role === "user" ? { ...message, requestedSkill: message.sourceRedacted ? null : receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill, references: message.sourceRedacted ? [] : receipt.references } : message;
       });
       let next = { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
-      for (const receipt of action.detail.turns || []) next = turnStatus(next, receipt) as typeof next;
+      for (const receipt of turns) next = turnStatus(next, receipt) as typeof next;
       const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
       const keepDraft = next.activeTurn?.terminalStatus === "failed" && !next.activeTurn.replayIncomplete
         && !turnContentUnavailable(receipt || { errorCode: next.activeTurn.failure?.code })
@@ -396,7 +413,9 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       const detail = state.sessionDetail;
       if (!detail || action.detail.sessionId !== state.activeSessionId || action.detail.studyId !== state.activeProjectId
         || detail.turnsNextCursor !== action.cursor) return state;
-      const turns = [...new Map([...(detail.turns || []), ...(action.detail.turns || [])].map(turn => [turn.turnId, turn])).values()];
+      const byId = new Map(detail.turns?.map(turn => [turn.turnId, turn]));
+      for (const turn of action.detail.turns || []) byId.set(turn.turnId, mergeTurnStatus(byId.get(turn.turnId), turn));
+      const turns = [...byId.values()];
       const messages = detail.messages.map(message => {
         const receipt = action.detail.turns?.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
         return receipt && message.role === "user" ? { ...message, requestedSkill: message.sourceRedacted ? null : receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill, references: message.sourceRedacted ? [] : receipt.references } : message;

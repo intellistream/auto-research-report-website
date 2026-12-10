@@ -18,7 +18,7 @@ export interface AgentTurnStreamResult {
   completion?: Extract<AgentSSEEvent, { event: "turn.completed" }>;
 }
 export interface AgentTurnStreamHandle {
-  cancelTurn(): Promise<AgentTurn | void>;
+  cancelTurn(signal?: AbortSignal): Promise<AgentTurn | void>;
   abort(): void;
   done: Promise<AgentTurnStreamResult>;
   getLastEventId(): string | null;
@@ -164,7 +164,7 @@ export class AgentSSEFrameParser {
     this.decoder = new TextDecoder("utf-8", { fatal: true });
   }
 }
-function sleepWithAbort(milliseconds: number, signal?: AbortSignal): Promise<void> {
+export function sleepWithAbort(milliseconds: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const cleanup = () => signal?.removeEventListener("abort", abort);
     const timer = setTimeout(() => { cleanup(); resolve(); }, milliseconds);
@@ -334,13 +334,13 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
   void done.catch(() => undefined);
   return {
     done, abort, getLastEventId: () => lastEventId,
-    cancelTurn: () => {
+    cancelTurn: signal => {
       if (cancellation) return cancellation;
       if (completion) return Promise.resolve();
       if (!currentAuth()) { abort(); return Promise.reject(agentAbortError()); }
       controller.abort();
       closeReader();
-      cancellation = api.cancelTurn(options.turnId);
+      cancellation = api.cancelTurn(options.turnId, signal);
       return cancellation;
     },
   };

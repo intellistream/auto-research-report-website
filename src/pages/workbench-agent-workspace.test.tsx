@@ -4010,3 +4010,389 @@ describe("report origin navigation", () => {
     expect(turnPosts()).toHaveLength(0);
   });
 });
+
+describe("cancel acknowledgement recovery", () => {
+  const turnPath = "/api/agent/turns/t1";
+  const cancelPath = turnPath + "/cancel";
+  const stop = () => fireEvent.click(screen.getAllByRole("button", { name: "取消当前执行" })[0]);
+  it.each([
+    ["prepared", "cancelled", "settled", "已取消"],
+    ["running", "cancelled", "pending", "已取消"],
+    ["running", "completed", "settled", "回答完成"],
+    ["running", "failed", "pending", "失败"],
+  ] as const)("reconciles %s to the server's %s / %s receipt", async (before, terminal, settlement, title) => {
+    const transport = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      const response = await transport(input, init);
+      if (String(input) === "/api/agent/sessions/s1/turns" && init?.method === "POST") {
+        turns.t1.state = before;
+        return json(turns.t1, response.status);
+      }
+      return response;
+    });
+    show();
+    const channel = await send();
+    const reply = deferred<Response>();
+    intercept = path => {
+      if (path === cancelPath) {
+        Object.assign(turns.t1, { state: terminal, settlementState: settlement });
+        return json({}, 502);
+      }
+      if (path === turnPath) return reply.promise;
+    };
+    expect(screen.getByText(before === "prepared" ? /请求已保存，等待连接助手/ : /助手正在回答/)).toBeTruthy();
+    const button = screen.getAllByRole("button", { name: "取消当前执行" })[0];
+    fireEvent.click(button); fireEvent.click(button);
+    await screen.findByText("取消结果尚未确认，正在核实执行状态…");
+    expect(channel.cancel).toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(/避免重复计费|已提交，正在确认|等待连接助手/);
+    await act(async () => reply.resolve(json(turns.t1)));
+    await screen.findByText(title);
+    if (terminal !== "completed") expect(screen.getByText(settlement === "settled" ? "已结算" : "结算确认中")).toBeTruthy();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["running", "unavailable"] as const)("bounds verification when status stays %s", async result => {
+    show(); await send();
+    intercept = path => {
+      if (path === cancelPath) return json({}, 502);
+      if (path === turnPath) return result === "running" ? json({ ...turns.t1, state: "running" }) : json({}, 503);
+    };
+    vi.useFakeTimers();
+    stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls(turnPath, "GET")).toHaveLength(4);
+    expect(screen.getByText(result === "running" ? /最近一次核实显示任务仍在运行/ : /暂时无法核实取消结果/)).toBeTruthy();
+    expect(calls(turnPath + "/events")).toHaveLength(result === "running" ? 2 : 1);
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(turnPosts()).toHaveLength(1);
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+  });
+  it("recovers a timed-out write after a failed read and ignores a mismatched receipt", async () => {
+    show(); await send();
+    const pending = deferred<Response>();
+    let reads = 0;
+    intercept = path => {
+      if (path === cancelPath) return pending.promise;
+      if (path === turnPath) {
+        reads++;
+        if (reads === 1) return json({}, 503);
+        if (reads === 2) return json({ ...turns.t1, turnId: "other", state: "completed" });
+        Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+        return json(turns.t1);
+      }
+    };
+    vi.useFakeTimers(); stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(8600); });
+    expect(reads).toBe(2);
+    expect(screen.queryByText("回答完成")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(screen.getByText("已取消")).toBeTruthy();
+    await act(async () => pending.resolve(json({ ...turns.t1, state: "running" })));
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("keeps the verified terminal state when the session history still reports running", async () => {
+    show(); await send();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath
+      ? json({ ...turns.t1, state: "cancelled", settlementState: "pending" }) : undefined;
+    stop(); await screen.findByText("已取消"); await flush();
+    expect(document.querySelector('[data-turn-id="t1"][data-state="cancelled"]')).toBeTruthy();
+    expect(screen.getByText("结算确认中")).toBeTruthy();
+    expect(screen.queryByText(/助手正在回答/)).toBeNull();
+  });
+  it("resumes the same turn from its last event and receives the eventual answer after cancel did not land", async () => {
+    show(); const original = await send();
+    await emit(original, "message.delta", { messageId: "a1", text: "已有片段" }, 1);
+    intercept = path => path === cancelPath ? json({}, 502) : undefined;
+    vi.useFakeTimers();
+    stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(original.cancel).toHaveBeenCalled();
+    expect(channels).toHaveLength(2);
+    expect(calls(turnPath + "/events")[1][1]?.headers).toMatchObject({ "Last-Event-ID": "t1:1" });
+    const resumed = channels[1];
+    await emit(resumed, "message.delta", { messageId: "a1", text: "后续回答" }, 2);
+    await emit(resumed, "turn.completed", { status: "completed", settlementState: "settled" }, 3);
+    expect(screen.getByText("已有片段后续回答")).toBeTruthy();
+    expect(screen.getByText("回答完成")).toBeTruthy();
+    expect(screen.queryByText(/取消尚未确认/)).toBeNull();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("ignores the old verification even when it arrives after navigating away and back to the same session", async () => {
+    show(); await send();
+    const delayed = deferred<Response>();
+    const obsoleteReceipt = { ...turns.t1, state: "running" };
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? delayed.promise : undefined;
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await screen.findByText("已取消");
+    await act(async () => delayed.resolve(json(obsoleteReceipt))); await flush();
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(screen.queryByText(/正在核实取消结果|助手正在回答/)).toBeNull();
+    expect(calls(turnPath + "/events")).toHaveLength(1);
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each([
+    ["settled", "pending", "已结算"],
+    ["pending", "settled", "已结算"],
+  ] as const)("merges a cancelled receipt with %s settlement and a history snapshot with %s settlement", async (receipt, history, expected) => {
+    show(); await send();
+    intercept = path => {
+      if (path === cancelPath) {
+        Object.assign(turns.t1, { state: "cancelled", settlementState: history });
+        return json({}, 502);
+      }
+      if (path === turnPath) return json({ ...turns.t1, settlementState: receipt });
+    };
+    stop(); await screen.findByText("已取消"); await flush();
+    expect(screen.getByText(expected)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["cancelled", "running"] as const)("recovers after four unavailable reads when the next explicit status check returns %s", async result => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? json({}, 503) : undefined;
+    stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(screen.getByText(/暂时无法核实取消结果/)).toBeTruthy();
+    expect(calls(turnPath, "GET")).toHaveLength(4);
+    // Single-turn read is current; the session snapshot still contains the original running turn.
+    intercept = path => path === turnPath ? json({ ...turns.t1, state: result,
+      settlementState: result === "cancelled" ? "settled" : "pending" }) : undefined;
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "刷新状态" }));
+    await flush();
+    if (result === "cancelled") {
+      expect(screen.getByText("已取消")).toBeTruthy();
+      expect(screen.getByText("已结算")).toBeTruthy();
+      expect(calls(turnPath + "/events")).toHaveLength(1);
+    } else {
+      expect(screen.queryByText(/暂时无法核实取消结果/)).toBeNull();
+      expect(screen.getByText(/仍在运行|助手正在回答/)).toBeTruthy();
+      expect(calls(turnPath + "/events")).toHaveLength(2);
+    }
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["cancel write", "verification read"] as const)("fences a late %s reply after logout", async stage => {
+    showResearch("/research?project=p1&session=s1");
+    await send("私有取消测试消息");
+    const pending = deferred<Response>();
+    intercept = path => {
+      if (path === cancelPath) return stage === "cancel write" ? pending.promise : json({}, 502);
+      if (path === turnPath) return pending.promise;
+    };
+    vi.useFakeTimers(); stop(); await flush();
+    const target = stage === "cancel write" ? cancelPath : turnPath;
+    const signal = calls(target)[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await act(async () => { await sessionState!.logout(false); });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => pending.resolve(json({ ...turns.t1, state: "cancelled", settlementState: "settled" })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.queryByText("私有取消测试消息")).toBeNull();
+    expect(document.querySelector(".wb-agent-workspace")).toBeNull();
+    expect(calls(turnPath, "GET")).toHaveLength(stage === "cancel write" ? 0 : 1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("does not reopen a cancelled turn when both later status reads lag behind its receipt", async () => {
+    show(); await send();
+    intercept = path => path === cancelPath ? json({ ...turns.t1, state: "cancelled", settlementState: "settled" }) : undefined;
+    stop(); await screen.findByText("已取消"); await flush();
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "刷新状态" }));
+    await flush();
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(screen.getByText("已结算")).toBeTruthy();
+    expect(calls(turnPath + "/events")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["full history", "older page"] as const)("keeps newer reference visibility when merging a lagging %s turn", source => {
+    const cancelled = recoveryTurn({ state: "cancelled", settlementState: "settled", references: [sectionRef] });
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...details.s1, turns: [cancelled], turnsNextCursor: "older" } });
+    const stale = { ...cancelled, state: "running" as const, settlementState: "pending" as const, referencesUnavailable: true, references: [] };
+    const detail = { ...details.s1, turns: [stale, recoveryTurn({ turnId: "t2" })] };
+    state = agentWorkspaceReducer(state, source === "older page"
+      ? { type: "SESSION_TURNS_PAGE", cursor: "older", detail } : { type: "SESSION_DETAIL", detail });
+    expect(state.sessionDetail?.turns?.find(turn => turn.turnId === "t1")).toMatchObject({
+      state: "cancelled", settlementState: "settled", referencesUnavailable: true, references: [],
+    });
+    expect(state.sessionDetail?.turns?.find(turn => turn.turnId === "t2")).toMatchObject({ state: "running", settlementState: "pending" });
+  });
+  it("abandons a previous session's delayed read and hydrates its real state on return", async () => {
+    show(); await send();
+    const pending = deferred<Response>();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? pending.promise : undefined;
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+    await act(async () => pending.resolve(json(turns.t1)));
+    expect(screen.queryByText("已取消")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await screen.findByText("已取消");
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each([["cancelled", "已取消"], ["completed", "回答完成"], ["failed", "失败"]] as const)(
+    "accepts a direct %s cancellation receipt without polling or resending", async (state, title) => {
+      show(); await send();
+      intercept = path => {
+        if (path !== cancelPath) return;
+        Object.assign(turns.t1, { state, settlementState: "settled" });
+        return json(turns.t1);
+      };
+      stop(); await screen.findByText(title); await flush();
+      expect(calls(turnPath, "GET")).toHaveLength(0);
+      expect(screen.queryByRole("button", { name: "取消当前执行" })).toBeNull();
+      expect(calls(cancelPath, "POST")).toHaveLength(1);
+      expect(turnPosts()).toHaveLength(1);
+    });
+
+  it.each(["prepared", "running"] as const)("retains the %s cancel acknowledgement when every verification read times out", async state => {
+    const seeded = recoveryTurn({ state });
+    turns.t1 = seeded; details.s1.turns = [seeded];
+    show(); await waitFor(() => expect(channels).toHaveLength(1)); await flush();
+    const never = deferred<Response>();
+    intercept = path => path === cancelPath ? json(turns.t1, 202) : path === turnPath ? never.promise : undefined;
+    vi.useFakeTimers(); stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls(turnPath, "GET")).toHaveLength(4);
+    expect(calls(turnPath, "GET").every(([, init]) => init?.signal?.aborted)).toBe(true);
+    expect(screen.getByText(state === "running" ? /最近一次核实显示任务仍在运行/ : /最近一次核实显示任务仍在等待执行/)).toBeTruthy();
+    expect(channels).toHaveLength(2);
+    await act(async () => never.resolve(json({ ...seeded, state: "cancelled" })));
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it.each(["missing body", "wrong session"] as const)("verifies a %s cancel acknowledgement before accepting a terminal result", async kind => {
+    show(); await send(); const real = deferred<Response>();
+    intercept = path => {
+      if (path === cancelPath) return kind === "missing body" ? new Response(null, { status: 204 })
+        : json({ ...turns.t1, sessionId: "s2", state: "completed" });
+      if (path === turnPath) return real.promise;
+    };
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    expect(screen.queryByText("回答完成")).toBeNull();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+    await act(async () => real.resolve(json(turns.t1))); await screen.findByText("已取消");
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("accepts a fresh explicit cancellation after exhaustion without a stream handle", async () => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath || path === turnPath ? json({}, 503) : undefined;
+    stop(); await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(channels).toHaveLength(1);
+    intercept = undefined;
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "停止" }));
+    await flush(); expect(screen.getByText("已取消")).toBeTruthy();
+    expect(calls(cancelPath, "POST")).toHaveLength(2);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["POST", "GET"] as const)("stops all recovery on an authentication denial during %s", async stage => {
+    const notify = vi.fn(); show(undefined, { notifyAuthRejected: notify }); await send("权限边界测试");
+    intercept = path => {
+      if (path === cancelPath && stage === "GET") return json({}, 502);
+      if (path === cancelPath || path === turnPath) return json({ detail: { code: "unauthenticated" } }, 401);
+    };
+    vi.useFakeTimers(); stop(); await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain("权限边界测试");
+    expect(calls(turnPath, "GET")).toHaveLength(stage === "POST" ? 0 : 1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("ignores old stream callbacks and extra stop clicks while verification is pending", async () => {
+    const client = new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher });
+    const stream = vi.spyOn(client, "streamTurn");
+    show(undefined, { streamClient: client }); await send();
+    const callbacks = stream.mock.calls[0][1]!;
+    const reply = deferred<Response>();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? reply.promise : undefined;
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    const button = within(screen.getByLabelText("请求状态")).getByRole("button", { name: "停止" });
+    fireEvent.click(button);
+    act(() => { callbacks.onEvent!({ id: "t1:1", seq: 1, turnId: "t1", v: 1, at: stamp,
+      event: "turn.completed", payload: { status: "completed", settlementState: "settled" } }); });
+    expect(screen.queryByText("回答完成")).toBeNull();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "pending" });
+    await act(async () => reply.resolve(json(turns.t1))); await screen.findByText("已取消");
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("abandons a scheduled retry when the user switches session during backoff", async () => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath || path === turnPath ? json({}, 502) : undefined;
+    stop(); await flush(); expect(calls(turnPath, "GET")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    expect(screen.queryByText(/取消结果尚未确认/)).toBeNull(); expect(turnPosts()).toHaveLength(1);
+  });
+  it("follows prepared to running to terminal despite one older prepared observation in between", async () => {
+    const seeded = recoveryTurn({ state: "prepared" }); turns.t1 = seeded; details.s1.turns = [seeded];
+    show(); await waitFor(() => expect(channels).toHaveLength(1)); await flush();
+    let reads = 0;
+    intercept = path => {
+      if (path === cancelPath) return json(seeded, 202);
+      if (path !== turnPath) return;
+      reads++;
+      if (reads < 3) return json({ ...seeded, state: reads === 1 ? "running" : "prepared" });
+      Object.assign(seeded, { state: "cancelled", settlementState: "settled" }); return json(seeded);
+    };
+    vi.useFakeTimers(); stop(); await flush();
+    expect(screen.getByText(/任务仍在运行/)).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(screen.getByText(/任务仍在运行/)).toBeTruthy();
+    expect(document.querySelector('[data-turn-id="t1"]')?.getAttribute("data-state")).toBe("running");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(screen.getByText("已取消")).toBeTruthy(); expect(reads).toBe(3);
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps an unknown outcome if the later explicit check also cannot read the turn or session", async () => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath || path === turnPath || path.startsWith("/api/agent/sessions/s1?")
+      || path === "/api/agent/sessions/s1" ? json({}, 503) : undefined;
+    stop(); await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "刷新状态" }));
+    await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByText(/暂时无法核实取消结果/)).toBeTruthy();
+    expect(calls(turnPath, "GET")).toHaveLength(5);
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["receipt", "history", "page"] as const)("checks the execution and settlement matrix at the %s entry", source => {
+    const states = ["prepared", "running", "completed", "failed", "cancelled"] as const;
+    const settlements = ["pending", "settled"] as const;
+    // Independent oracle: observations from the same turn lie on one legal path;
+    // competing terminal outcomes cannot both be true for the same execution.
+    const phase = { prepared: 0, running: 1, completed: 2, failed: 2, cancelled: 2 };
+    let checked = 0;
+    for (const prev of states) for (const next of states) {
+      if (phase[prev] === 2 && phase[next] === 2 && prev !== next) continue;
+      for (const previousSettlement of settlements) for (const nextSettlement of settlements) {
+        const known = recoveryTurn({ state: prev, settlementState: previousSettlement });
+        const receipt = recoveryTurn({ state: next, settlementState: nextSettlement });
+        const initial = { ...createInitialAgentWorkspaceState(), activeSessionId: "s1", activeProjectId: "p1",
+          sessionDetail: { ...details.s1, turns: [known], turnsNextCursor: "next" } };
+        const detail = { ...details.s1, turns: [receipt] };
+        const result = agentWorkspaceReducer(initial, source === "receipt" ? { type: "TURN_STATUS", turn: receipt }
+          : source === "page" ? { type: "SESSION_TURNS_PAGE", detail, cursor: "next" } : { type: "SESSION_DETAIL", detail });
+        expect(result.sessionDetail?.turns?.[0], [prev, previousSettlement, next, nextSettlement].join(" / ")).toMatchObject({
+          state: phase[prev] > phase[next] ? prev : next,
+          settlementState: previousSettlement === "settled" || nextSettlement === "settled" ? "settled" : "pending",
+        });
+        checked++;
+      }
+    }
+    expect(checked).toBe(76);
+  });
+});
