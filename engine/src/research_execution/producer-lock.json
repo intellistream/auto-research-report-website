@@ -1,11 +1,11 @@
 {
-  "commit": "70e0d5b2c5933fba2aa6726c7e99679f4bc426e5",
+  "commit": "892e176b25c982b5ae1be6c6778bd7eb2afe35c9",
   "files": {
     "__init__.py": "feef728bbdb9ff6c05fa96d9868e5dbbcc78203705ee5d86157c5ce57a6a9ad8",
     "agents/__init__.py": "3f7fda622d899246bc27a10be8a55f48fb368795b49aa51d47a8977a5d17d069",
     "agents/editorial.py": "7230107227c9b87e707531a4cfa537d16fadbd19f1c01f15cf21bf95f7f5339f",
     "agents/editorial_claims.py": "26f61a7d8b46d06f2aab387f43668c62f66884cde72ec0d7639e87bd8a4b3d89",
-    "agents/harness.py": "b5be5ff2b7d293b09a7cc022ec67994667c3717abfd1f2be6bc66b79e41e4082",
+    "agents/harness.py": "68e13ec7e487b5f1c081104eaf21d38b650b32dd6fd1d89303f08f72654c5711",
     "agents/paper_policy.py": "ebfcf08a27631078a610daf6deff7e031f2f422c8bee1a5b830b03d6511eb4ad",
     "agents/prompts/editorial_claim_ground.md": "fc1100e2e8ee689bca2beaf1bfb961d826fb7d6971145651bf9d00b506e9a2d0",
     "agents/prompts/editorial_claim_patch.md": "d4dcaa4222607121f3d96c6d11c612012686dfaa9a58e18bc3f7f9a48a96cff4",
@@ -272,16 +272,16 @@
     "topics/api.py": "2fec49c3a388385f85855d37a59c52c0888d1f07f3ef56af1a2f037bc39b2329",
     "topics/evidence_reading.py": "44a35364a02f66bab143cb211c35b339718dd10d99d819bcbbdc4870f7f355ef",
     "topics/jobs.py": "b929a65eb852b3b593813ae793e9fecfa137ba5298fd570d209c4dfd20c7dd55",
-    "topics/model_budget.py": "e2a28bfa17910b50ba5f1b10d5ab50204422884d490ae06d685cc3721e226a18",
+    "topics/model_budget.py": "714c3af81b383a973360e124ecbbf128ee4859f1d9b5212bd655d9e4ff775d88",
     "topics/paper_fulltext.py": "fea3feef14100a2404c8c98b0ddd5f9d3def1bf1f8200ac53e3439f472995a8f",
-    "topics/pdf.py": "6cbcc6400d4c1d9a862dd60e08031fc37f975162425089da15d4d74d20a10216",
-    "topics/pr_evidence.py": "2409e223d38b653fad9372a977e32131f99ddc01f7dad1bb9e7f6e52201d4767",
-    "topics/quality.py": "987ef92290b79db87350f81e45cd68d54007f2d1b416db3dbb27f9a5d053b792",
-    "topics/query.py": "80dd044bb201087f29b1ab4170835236c33d75d0c5d4d9de8b9653b6146360f8",
-    "topics/query_plan.py": "16a65520f5bdf31a9d2dc75d32b0f3255b9695e5203793a1c09c1191729b551d",
+    "topics/pdf.py": "21a9341a0381b1daf68a212c1a85654b4884b8445834400cce3365be289f2fb7",
+    "topics/pr_evidence.py": "0aa88eb773ff495e7fafa47c5099e2b504acd874b378832693fb2f9df7b946fa",
+    "topics/quality.py": "e77c2d14361fbc60b74e6399cada37dcaeea020fc4e092090991d26c22da3fb4",
+    "topics/query.py": "00846ba84d6390a749417ac94757483d81b770d255d20fb53ecf13fb2199b265",
+    "topics/query_plan.py": "9824c79fbfbd8da9681a6dd53fdcfffcf6b07c31ff2671a84bb9c81113bb2393",
     "topics/report_title.py": "6b193e1e912e7115c1783fdc84817a305472f0960f64cd6102f270074cc34ed4",
-    "topics/reports.py": "eae037245c8cada56a45804d21c7b67e639fc83ad3d7a5d5d41975ac754bc004",
-    "topics/research_synthesis.py": "3b4f76a1b708ec191f5348bccc184ef2afc1a9cc938ec862edaeee2420dc5d5a",
+    "topics/reports.py": "f4846e3174702a0850353d6e4af9d808d5b275f60259daa920c6894a38f4c699",
+    "topics/research_synthesis.py": "fc297645e3208bd89f75a7b8dd1206ed27a7c34f90b3710aa808097a5982d8d8",
     "topics/storage.py": "358ba426bb8d3c76c6e56998fcb6d6bd847dea28b81148dfc052a0f226d69f01",
     "topics/verification.py": "8abb6910f264b3a1c7f7a0cf9b685c42904bbdf0560e17400342940986e74c27",
     "workflow/__init__.py": "e5425912289153ac2ffd7551cbfdf542bfc45ba827c6cfc2513374dfe01ab97f",
@@ -292,5 +292,5 @@
     "workflow/tasks.py": "d03a7bb6675dbbe721437b9d8b45e059b6f90a6442370b9ab222abb37c377518"
   },
   "repository": "https://github.com/intellistream/auto-research-report",
-  "sourceTree": "7cf67c45faba53545962bcbc009efba0e3861010"
+  "sourceTree": "1f3f28b441036bf8451c5b602d6c38a5f259b8d4"
 }
