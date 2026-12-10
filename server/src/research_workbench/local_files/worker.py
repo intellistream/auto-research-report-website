@@ -91,9 +91,8 @@ class LocalFileWorker:
             except FileNotFoundError:
                 return dict(ok=False, error=issue("original_missing", "storage"))
         scratch_name = "parse-" + job["file_id"] + "-" + job["claim_token"]
-        with self.service.directory(owner) as directory:
-            os.mkdir(scratch_name, 0o700, dir_fd=directory)
         scratch_path = self.service.root / "private-agents" / owner / "local-files" / scratch_name
+        scratch_created = False
         try:
             info = os.fstat(descriptor)
             if (
@@ -105,13 +104,21 @@ class LocalFileWorker:
             with os.fdopen(os.dup(descriptor), "rb") as original:
                 if hashlib.file_digest(original, "sha256").hexdigest() != job["sha256"]:
                     return dict(ok=False, error=issue("original_missing", "storage"))
+            with self.service.directory(owner) as directory:
+                os.mkdir(scratch_name, 0o700, dir_fd=directory)
+                scratch_created = True
             # Parent holds no transaction during the process, OCR or model I/O.
             process = subprocess.Popen(
                 [
                     sys.executable,
                     "-m",
                     "research_workbench.local_files.parse_process",
-                    f"/proc/self/fd/{descriptor}",
+                    "--fd",
+                    str(descriptor),
+                    "--bytes",
+                    str(job["byte_length"]),
+                    "--sha256",
+                    job["sha256"],
                     job["format"],
                 ],
                 stdin=subprocess.PIPE,
@@ -152,11 +159,12 @@ class LocalFileWorker:
                     self.processes.pop(process.pid, None)
         finally:
             os.close(descriptor)
-            with self.service.directory(owner) as directory:
-                try:
-                    shutil.rmtree(scratch_name, dir_fd=directory)
-                except FileNotFoundError:
-                    pass
+            if scratch_created:
+                with self.service.directory(owner) as directory:
+                    try:
+                        shutil.rmtree(scratch_name, dir_fd=directory)
+                    except FileNotFoundError:
+                        pass
 
     def publish(self, owner, job, output):
         service = self.service

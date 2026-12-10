@@ -6,7 +6,7 @@ import re
 import resource
 import sys
 
-# Set limits before importing or opening the untrusted PDF. Output is a memfd;
+# Set limits before importing or opening the untrusted PDF. Output is an anonymous FD;
 # RLIMIT_FSIZE still bounds writes and no derivative is kept on disk.
 resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
 resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
@@ -63,8 +63,12 @@ def main():
     import pymupdf
 
     try:
+        from research_workbench.local_files.fd_input import read_inherited
+
         page_no = int(sys.argv[2])
-        with pymupdf.open(f"/proc/self/fd/{int(sys.argv[1])}") as source:
+        with os.fdopen(int(sys.argv[1]), "rb") as original:
+            raw = read_inherited(original.fileno())
+        with pymupdf.open(stream=raw, filetype="pdf") as source:
             if source.needs_pass or not source.is_pdf:
                 return dict(status="unavailable", reason="unsupported_structure")
             if not 1 <= page_no <= len(source):

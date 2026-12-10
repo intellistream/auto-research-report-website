@@ -177,6 +177,33 @@ def test_installer_never_commits_its_callers_transaction_and_backfills_current_v
     assert schema.schema_current(legacy)
 
 
+def legacy_storage_fixture(db):
+    """Recreate pre-compaction tables only in an isolated test database."""
+    names = (
+        "local_files",
+        "local_file_versions",
+        "local_file_bindings",
+        "local_file_uploads",
+        "local_file_jobs",
+        "local_file_locations",
+    )
+    saved = {}
+    for name in names:
+        view = name + "_read" if name in {"local_files", "local_file_locations"} else name
+        cursor = db.execute("SELECT * FROM " + view)
+        saved[name] = ([d[0] for d in cursor.description], [tuple(r) for r in cursor])
+    remove_local_schema(db)
+    for statement in schema.LEGACY_DDL:
+        db.execute(statement)
+    db.execute("ALTER TABLE local_file_jobs ADD COLUMN retry_plan_json TEXT NOT NULL DEFAULT '{}'")
+    for name in names:
+        columns, rows = saved[name]
+        db.executemany(
+            f"INSERT INTO {name}({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
+            rows,
+        )
+
+
 def test_owner_open_migrates_old_owner_and_preserves_live_content(files, env):
     import test_local_file_original_notes as notes
     import test_local_files_joint_repair as answers
@@ -197,31 +224,7 @@ def test_owner_open_migrates_old_owner_and_preserves_live_content(files, env):
     before = files[1].content(OWNER, file_id, session_id=files[4])
     # Re-create the exact old local-file tables inside this isolated fixture.
     with env.kb.transaction(OWNER) as db:
-        names = (
-            "local_files",
-            "local_file_versions",
-            "local_file_bindings",
-            "local_file_uploads",
-            "local_file_jobs",
-            "local_file_locations",
-        )
-        saved = {}
-        for name in names:
-            view = name + "_read" if name in {"local_files", "local_file_locations"} else name
-            cursor = db.execute("SELECT * FROM " + view)
-            saved[name] = ([d[0] for d in cursor.description], [tuple(r) for r in cursor])
-        remove_local_schema(db)
-        for statement in schema.LEGACY_DDL:
-            db.execute(statement)
-        db.execute(
-            "ALTER TABLE local_file_jobs ADD COLUMN retry_plan_json TEXT NOT NULL DEFAULT '{}'"
-        )
-        for name in names:
-            columns, rows = saved[name]
-            db.executemany(
-                f"INSERT INTO {name}({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
-                rows,
-            )
+        legacy_storage_fixture(db)
     assert env.kb.pool.evict(OWNER)
     after = files[1].content(OWNER, file_id, session_id=files[4])
     assert after == before
@@ -294,3 +297,67 @@ def test_backup_verifier_preserves_case_of_json_location_fields(legacy):
     legacy.execute(sql.replace("$.pageWidth", "$.pagewidth"))
     with pytest.raises(OperationError):
         _verify_private(legacy, OWNER)
+
+
+def test_old_database_copy_drop_columns_backup_and_restore_are_lossless(legacy, tmp_path):
+    import hashlib
+
+    source, candidate, backup, restored = [
+        tmp_path / (name + ".sqlite3") for name in ("source", "candidate", "backup", "restored")
+    ]
+    before = records(legacy, "local_file_locations")
+    versions = legacy.execute("SELECT * FROM local_file_versions ORDER BY parse_version").fetchall()
+    with closing(sqlite3.connect(source)) as original:
+        legacy.backup(original)
+    original_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original:
+        _verify_private(original, OWNER)
+        with closing(sqlite3.connect(candidate, isolation_level=None)) as db:
+            original.backup(db)
+            schema.install_schema(db)
+            assert "coverage_json" not in schema._columns(db, "local_files")
+            assert not {"text", "title"} & schema._columns(db, "local_file_locations")
+            assert records(db, "local_file_locations_read") == before
+            with closing(sqlite3.connect(backup)) as saved:
+                db.backup(saved)
+    with closing(sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True)) as saved:
+        _verify_private(saved, OWNER)
+        with closing(sqlite3.connect(restored, isolation_level=None)) as db:
+            saved.backup(db)
+            schema.install_schema(db)
+            _verify_private(db, OWNER)
+            assert records(db, "local_file_locations_read") == before
+            assert (
+                db.execute("SELECT * FROM local_file_versions ORDER BY parse_version").fetchall()
+                == versions
+            )
+            assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+            db.execute("INSERT INTO kb_nodes_fts(kb_nodes_fts,rank) VALUES('integrity-check',1)")
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == original_hash
+
+
+def test_disk_copy_drop_column_failure_rolls_back_then_retries(legacy, tmp_path):
+    class FailingDrop(sqlite3.Connection):
+        fail_drop = True
+
+        def execute(self, sql, *args):
+            if self.fail_drop and sql == "ALTER TABLE local_file_locations DROP COLUMN text":
+                raise sqlite3.OperationalError("injected DROP COLUMN failure")
+            return super().execute(sql, *args)
+
+    before = list(legacy.iterdump())
+    with closing(
+        sqlite3.connect(tmp_path / "candidate.sqlite3", isolation_level=None, factory=FailingDrop)
+    ) as db:
+        legacy.backup(db)
+        with pytest.raises(sqlite3.OperationalError, match="DROP COLUMN"):
+            schema.install_schema(db)
+        assert list(db.iterdump()) == before
+        assert {"text", "title"} <= schema._columns(db, "local_file_locations")
+        assert "coverage_json" in schema._columns(db, "local_files")
+        assert not schema.schema_current(db)
+        db.fail_drop = False
+        schema.install_schema(db)
+        assert schema.schema_current(db)
+        assert records(db, "local_file_locations_read") == records(legacy, "local_file_locations")

@@ -6,6 +6,8 @@ import json
 import os
 import re
 import stat
+import threading
+import weakref
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -19,6 +21,23 @@ from ..agent_runtime.sse import AgentRuntimeError
 from .errors import fail
 from .page_transport import extract_page, page_unavailable
 from .service import LocalFileService
+
+
+class FileStreamingResponse(StreamingResponse):
+    """Close owned files even if sending headers fails before iteration starts."""
+
+    def __init__(self, *args, close, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._close_file = weakref.finalize(self, close)
+
+    def close(self):
+        self._close_file()
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.close()
 
 
 class FileRoute(APIRoute):
@@ -304,14 +323,15 @@ def build_local_files_router(
             return file
 
     def original_descriptor(owner, file_id, file):
-        with service.directory(owner) as directory:
-            try:
-                descriptor = os.open(
-                    file_id + ".raw", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
-                )
-            except FileNotFoundError:
-                raise fail("not_found") from None
+        descriptor = None
         try:
+            with service.directory(owner) as directory:
+                try:
+                    descriptor = os.open(
+                        file_id + ".raw", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
+                    )
+                except FileNotFoundError:
+                    raise fail("not_found") from None
             info = os.fstat(descriptor)
             if (
                 not stat.S_ISREG(info.st_mode)
@@ -321,7 +341,8 @@ def build_local_files_router(
                 raise fail("storage_unavailable")
             return descriptor, info
         except BaseException:
-            os.close(descriptor)
+            if descriptor is not None:
+                os.close(descriptor)
             raise
 
     @router.api_route("/api/agent/local-files/{file_id}/pages/{page}", methods=["GET", "HEAD"])
@@ -431,8 +452,9 @@ def build_local_files_router(
                 finally:
                     close()
 
-            return StreamingResponse(
+            return FileStreamingResponse(
                 stream(),
+                close=close,
                 media_type="application/pdf",
                 headers={
                     "Content-Length": str(size),
@@ -452,53 +474,73 @@ def build_local_files_router(
         context = read_context(params)
         file = authorized_original(owner, file_id, context, params.get("parseVersion"))
         descriptor, info = original_descriptor(owner, file_id, file)
-        start, end = 0, info.st_size - 1
-        status = 200
-        if "range" in request.headers:
-            match = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers["range"])
-            if not match or not any(match.groups()):
-                os.close(descriptor)
-                raise HTTPException(416, headers={"Content-Range": f"bytes */{info.st_size}"})
-            left, right = match.groups()
-            if left:
-                start = int(left)
-                end = min(int(right), end) if right else end
-            else:
-                start = max(0, info.st_size - int(right))
-            if not 0 <= start <= end < info.st_size:
-                os.close(descriptor)
-                raise HTTPException(416, headers={"Content-Range": f"bytes */{info.st_size}"})
-            status = 206
+        close_lock = threading.Lock()
 
-        async def stream():
-            remaining = end - start + 1
-            try:
-                os.lseek(descriptor, start, os.SEEK_SET)
-                while remaining:
-                    authenticate(request, member)
-                    with kb_store.connection(owner) as db:
-                        service.authorize(owner, db, file_id, **context)
-                    chunk = os.read(descriptor, min(65536, remaining))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
-                    yield chunk
-            finally:
-                os.close(descriptor)
+        def close():
+            nonlocal descriptor
+            with close_lock:
+                owned, descriptor = descriptor, None
+            if owned is not None:
+                os.close(owned)
 
-        headers = {
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(end - start + 1),
-            "Content-Disposition": "attachment; filename*=UTF-8''"
-            + quote(file["filename"], safe=""),
-        }
-        if status == 206:
-            headers["Content-Range"] = f"bytes {start}-{end}/{info.st_size}"
-        return StreamingResponse(
-            stream(),
-            status_code=status,
-            headers=headers,
-            media_type="application/pdf" if file["format"] == "pdf" else "application/octet-stream",
-        )
+        try:
+            start, end = 0, info.st_size - 1
+            status = 200
+            if "range" in request.headers:
+                ranges = request.headers.getlist("range")
+                match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", ranges[0])
+                if (
+                    len(ranges) != 1
+                    or not match
+                    or not any(match.groups())
+                    or any(len(value) > 20 for value in match.groups())
+                ):
+                    raise HTTPException(416, headers={"Content-Range": f"bytes */{info.st_size}"})
+                left, right = match.groups()
+                if left:
+                    start = int(left)
+                    end = min(int(right), end) if right else end
+                else:
+                    start = max(0, info.st_size - int(right))
+                if not 0 <= start <= end < info.st_size:
+                    raise HTTPException(416, headers={"Content-Range": f"bytes */{info.st_size}"})
+                status = 206
+
+            async def stream():
+                offset = start
+                try:
+                    while offset <= end:
+                        authenticate(request, member)
+                        with kb_store.connection(owner) as db:
+                            service.authorize(owner, db, file_id, **context)
+                        chunk = os.pread(descriptor, min(65536, end - offset + 1), offset)
+                        if not chunk:
+                            break
+                        offset += len(chunk)
+                        yield chunk
+                finally:
+                    close()
+
+            headers = {
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(end - start + 1),
+                "Content-Disposition": "attachment; filename*=UTF-8''"
+                + quote(file["filename"], safe=""),
+            }
+            if status == 206:
+                headers["Content-Range"] = f"bytes {start}-{end}/{info.st_size}"
+            return FileStreamingResponse(
+                stream(),
+                close=close,
+                status_code=status,
+                headers=headers,
+                media_type="application/pdf"
+                if file["format"] == "pdf"
+                else "application/octet-stream",
+                background=BackgroundTask(close),
+            )
+        except BaseException:
+            close()
+            raise
 
     return router

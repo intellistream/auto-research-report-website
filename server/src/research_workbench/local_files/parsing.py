@@ -310,17 +310,17 @@ def vision_image(image, ocr, uncertain, context, options):
         return None, issue("vision_service_failed", "service", retryable=True)
 
 
-def pdf_document(path, options):
+def pdf_document(raw, options):
     import pymupdf as fitz
     from pypdf import PdfReader
 
     try:
-        reader = PdfReader(path, strict=False)
+        reader = PdfReader(io.BytesIO(raw), strict=False)
         if reader.is_encrypted:
             raise ParseError("pdf_encrypted")
         if not 1 <= len(reader.pages) <= MAX_PAGES:
             raise ParseError("parse_resource_limit")
-        doc = fitz.open(path)
+        doc = fitz.open(stream=raw, filetype="pdf")
     except ParseError:
         raise
     except Exception:
@@ -587,9 +587,17 @@ def pdf_document(path, options):
 
 
 def parse_document(path, fmt, options=None):
+    """Path-based convenience entry for trusted offline callers."""
+    return parse_content(Path(path).read_bytes(), fmt, options)
+
+
+def parse_content(raw, fmt, options=None):
+    """Parse the already bounded, verified bytes from the child's inherited FD."""
+    if fmt not in {"pdf", "txt", "md", "html"}:
+        raise ParseError("unsupported_format")
     if fmt == "pdf":
-        return pdf_document(path, options or {})
-    text = decode(Path(path).read_bytes())
+        return pdf_document(raw, options or {})
+    text = decode(raw)
     stripped = text.lstrip()
     if fmt == "html" and not re.search(
         r"<(?:!doctype\s+html|html|body|head|p|div|h[1-6]|article|section)(?:\s|>)", stripped, re.I

@@ -768,7 +768,8 @@ def test_scope_filter_applies_to_tree_cache_and_disk_fts(files, env):
     asyncio.run(scenario())
 
 
-def test_local_file_backup_manifest_and_deleted_restore(files, env):
+@pytest.mark.parametrize(("legacy", "deleted"), [(False, True), (True, True), (True, False)])
+def test_local_file_backup_manifest_and_deleted_restore(files, env, legacy, deleted):
     from phase2d_recovery._support import cli
 
     from research_workbench.agent_storage.recovery import validate_manifest
@@ -788,7 +789,35 @@ def test_local_file_backup_manifest_and_deleted_restore(files, env):
     manifest = validate_manifest(backup, saved["result"]["manifest_sha256"])
     originals = [entry for entry in manifest["files"] if entry["kind"] == "local_file_original"]
     assert len(originals) == 1 and originals[0]["sha256"] == file["sha256"]
-    files[1].delete(OWNER, file["fileId"])
+    backup_db = backup / "private-agents" / OWNER / "agent_kb.sqlite3"
+    if legacy:
+        import sqlite3
+        from contextlib import closing
+
+        from test_local_file_storage_migration import legacy_storage_fixture
+
+        from research_workbench.agent_storage.recovery import _verify_private, canonical_json
+
+        # Model an immutable historical backup produced before compaction. Only
+        # this isolated fixture's DB and matching manifest digests are rewritten;
+        # the real validator and restore CLI still verify the complete bundle.
+        with closing(sqlite3.connect(backup_db)) as db, db:
+            legacy_storage_fixture(db)
+            _verify_private(db, OWNER)
+        entry = next(
+            row for row in manifest["files"] if row["path"] == str(backup_db.relative_to(backup))
+        )
+        entry.update(
+            size=backup_db.stat().st_size, sha256=hashlib.sha256(backup_db.read_bytes()).hexdigest()
+        )
+        raw_manifest = canonical_json(manifest)
+        saved["result"]["manifest_sha256"] = hashlib.sha256(raw_manifest).hexdigest()
+        (backup / "manifest.json").write_bytes(raw_manifest)
+        (backup / "manifest.sha256").write_text(saved["result"]["manifest_sha256"] + "\n")
+        validate_manifest(backup, saved["result"]["manifest_sha256"])
+    backup_hash = hashlib.sha256(backup_db.read_bytes()).hexdigest()
+    if deleted:
+        files[1].delete(OWNER, file["fileId"])
     target = root.parent / (root.name + "-restored-174")
     authority = root.parent / (root.name + "-authority-174")
     process = cli(
@@ -809,15 +838,33 @@ def test_local_file_backup_manifest_and_deleted_restore(files, env):
     from research_workbench.agent_storage.control_schema import _open_control
 
     with _open_control(target / "private-agents" / OWNER / "agent_kb.sqlite3", readonly=True) as db:
-        assert (
-            db.execute(
-                "SELECT state FROM local_files WHERE file_id=?", (file["fileId"],)
-            ).fetchone()[0]
-            == "deleted"
-        )
-    assert not (
-        target / "private-agents" / OWNER / "local-files" / (file["fileId"] + ".raw")
-    ).exists()
+        assert db.execute(
+            "SELECT state FROM local_files WHERE file_id=?", (file["fileId"],)
+        ).fetchone()[0] == ("deleted" if deleted else "ready")
+    original = target / "private-agents" / OWNER / "local-files" / (file["fileId"] + ".raw")
+    if deleted:
+        assert not original.exists()
+    else:
+        assert hashlib.sha256(original.read_bytes()).hexdigest() == file["sha256"]
+        from research_workbench.agent_storage import UserKBStore
+        from research_workbench.local_files.schema import schema_current
+
+        restored_kb = UserKBStore(target, revocation_dir=authority)
+        try:
+            with restored_kb.connection(OWNER) as db:
+                assert schema_current(db)
+                text = [
+                    row[0]
+                    for row in db.execute(
+                        "SELECT text FROM local_file_locations_read WHERE file_id=? ORDER BY ordinal",
+                        (file["fileId"],),
+                    )
+                ]
+                assert "\n\n".join(text) == SAMPLE
+                assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        finally:
+            restored_kb.pool.close_all()
+    assert hashlib.sha256(backup_db.read_bytes()).hexdigest() == backup_hash
 
 
 def test_idempotent_replays_share_the_transfer_concurrency_cap(files):

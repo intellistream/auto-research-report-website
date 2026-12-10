@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -43,7 +44,7 @@ def extract_page(descriptor, page, *, probe=False):
     """Return an owned anonymous output (or None for a legacy page-count probe).
 
     Only the child imports a PDF library. The read-only original FD is inherited;
-    output is an anonymous, size-limited memfd, discarded after each response.
+    output is an anonymous, size-limited FD, discarded after each response.
     Slots are acquired without queuing so prefetch cannot create an unbounded
     backlog. Callers close the returned PageOutput after streaming or failure.
     """
@@ -54,7 +55,13 @@ def extract_page(descriptor, page, *, probe=False):
     slot_held = True
     try:
         if not probe:
-            output = os.memfd_create("local-file-page", os.MFD_CLOEXEC)
+            if hasattr(os, "memfd_create"):
+                output = os.memfd_create("local-file-page", os.MFD_CLOEXEC)
+            else:
+                # Some supported Python builds omit memfd_create. TemporaryFile
+                # is already anonymous/unlinked and private before it is shared.
+                with tempfile.TemporaryFile(prefix="local-file-page-") as temporary:
+                    output = os.dup(temporary.fileno())
         process = subprocess.Popen(
             [
                 sys.executable,

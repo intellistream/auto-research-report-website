@@ -38,8 +38,9 @@ env:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    # Full backend regressions plus isolated packaging now approach 15 minutes.
-    timeout-minutes: 25
+    # Full regressions took over 24 minutes before the FD and legacy-restore cases.
+    # Keep the complete checks; this does not change parser/request time limits.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
