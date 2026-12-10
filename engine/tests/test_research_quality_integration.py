@@ -143,7 +143,7 @@ def assert_metered(env, report, fixture):
 
 
 def test_reviewed_wheel_verifies_and_covers_every_stage_a_module():
-    assert producer.verify_producer()["commit"] == "82f280ce7026001ae560981095e307c03c1ff42e"
+    assert producer.verify_producer()["commit"] == "892e176b25c982b5ae1be6c6778bd7eb2afe35c9"
     lock = json.loads(Path(producer.__file__).with_name("producer-lock.json").read_text())
     assert {
         "topics/" + name + ".py"
@@ -187,7 +187,7 @@ def test_modified_producer_is_rejected(tmp_path, monkeypatch, change):
         producer.verify_producer()
 
 
-def test_zero_papers_and_indirect_pr_stays_insufficient_after_full_engine(replay):
+def test_zero_papers_and_indirect_pr_keeps_limited_body_after_full_engine(replay):
     fixture = FrozenResearchHTTP(no_papers=True, related_only=True)
     with replay(fixture) as env:
         identity = str(uuid4())
@@ -195,8 +195,12 @@ def test_zero_papers_and_indirect_pr_stays_insufficient_after_full_engine(replay
         assert finished(env.client, identity)["status"] == "complete"
         report = env.client.get(BASE + identity + "/artifacts/json", headers=HEADERS).json()
         assert report["papers"] == [] and len(report["pullRequests"]) == 1
-        assert report["quality"]["status"] == "insufficient"
-        assert report["synthesisStatus"] == "insufficient_evidence"
+        assert report["quality"]["status"] == "limited"
+        assert report["synthesisStatus"] == "generated"
+        assert report["quality"]["bodyProduced"] is True
+        assert report["needsReview"]
+        assert report["review"]["status"] != "approved"
+        assert all(PAPER_ID not in row["sourceIds"] for row in report["sections"])
         assert report["prCoverage"]["related"] == 1 and report["prCoverage"]["direct"] == 0
         assert "no_papers" in report["quality"]["reasonCodes"]
         assert_metered(env, report, fixture)
@@ -346,8 +350,8 @@ def test_query_adapter_explicitly_overrides_old_220_second_deadline(monkeypatch)
     monkeypatch.setenv("OPENCODE_GO_API_KEY", "controlled-never-paid")
 
     def inspect(text, *, days, model, progress, max_seconds):
-        assert max_seconds == 720
-        assert model.config.timeout_seconds == 65 and model.config.max_tokens == 5000
+        assert max_seconds == 1800
+        assert model.config.timeout_seconds == 240 and model.config.max_tokens == 16384
         return {"bounded": True}
 
     monkeypatch.setattr(upstream_query, "run_query", inspect)

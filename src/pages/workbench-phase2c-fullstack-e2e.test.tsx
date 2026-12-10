@@ -273,7 +273,10 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`); await readyAgent(LIVE_UI_TIMEOUT);
     await screen.findByRole("article", { name: "结构化报告" }); expect(jar.requests(/\/report\.json$/)).toHaveLength(1);
     await click("查看原版");
-    const iframe = await screen.findByTitle("当前报告预览"); expect(iframe.getAttribute("sandbox")).toBe("allow-popups allow-popups-to-escape-sandbox"); expect((iframe as HTMLIFrameElement).srcdoc).toContain("qzreportexcerptprivatebytes");
+    const iframe = await screen.findByTitle("当前报告预览"); expect(iframe.getAttribute("sandbox")).toBe("allow-popups allow-popups-to-escape-sandbox");
+    expect(iframe.hasAttribute("srcdoc")).toBe(false); expect(iframe.getAttribute("src")).toMatch(/^blob:/);
+    const preview = vi.mocked(URL.createObjectURL).mock.calls.at(-1)![0] as Blob;
+    expect(await preview.text()).toContain("qzreportexcerptprivatebytes");
     expect(jar.requests(/\/report\.json$/)).toHaveLength(1); expect(jar.requests(/\/report\.html$/)[0]).toMatchObject({ status: 200, hasCookie: true });
     await click("阅读与笔记"); await screen.findByRole("article", { name: "结构化报告" });
     expect(document.querySelector(`[data-report-pointer="${NESTED_BLOCK}"]`)?.textContent).toContain(NESTED_TEXT); expect(jar.requests(/\/report\.json$/)).toHaveLength(1);

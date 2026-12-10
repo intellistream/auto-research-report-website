@@ -830,7 +830,12 @@ def test_answer_kind_survives_history_without_reissuing_call(
                         assert assistants[0]["body"] == text
                         assert assistants[0]["answerKind"] == kind
                     else:
-                        assert not assistants
+                        assert len(assistants) == 1
+                        assert (
+                            assistants[0]["body"]
+                            == "未完成草稿（流式中断，不可作为最终结论）\n\n" + text
+                        )
+                        assert "answerKind" not in assistants[0]
                 assert len(calls) == expected_calls
             finally:
                 await service.aclose()

@@ -109,6 +109,10 @@ _RETRYABLE_TURN_ERRORS = frozenset(
         "cancelled",
         "stream_start_timeout",
         "provider_unavailable",
+        "answer_timeout",
+        "answer_stream_interrupted",
+        "answer_invalid_response",
+        "answer_empty",
         "tool_failed",
         "internal_error",
         "rate_limited",
@@ -2687,6 +2691,7 @@ class AgentRuntimeService:
             (
                 value
                 for value in (
+                    meta.get("publicErrorCode"),
                     meta.get("errorCode"),
                     row.get("error_code"),
                     data["error"][1] if data["error"] else None,
@@ -3144,16 +3149,40 @@ class AgentRuntimeService:
                 proposals.extend(new_proposals)
                 citations.extend(new_citations)
 
+            answer_error = None
             if hasattr(answer, "__aiter__"):
                 try:
                     async for piece in answer:
                         await consume(piece)
+                except AgentRuntimeError as exc:
+                    if (
+                        exc.code
+                        not in {
+                            "answer_timeout",
+                            "answer_stream_interrupted",
+                            "answer_invalid_response",
+                            "provider_unavailable",
+                            "rate_limited",
+                        }
+                        or not "".join(pieces).strip()
+                    ):
+                        raise
+                    answer_error = exc
                 finally:
                     close = getattr(answer, "aclose", None)
                     if close is not None:
                         await close()
             else:
                 await consume(answer)
+            if not "".join(pieces).strip():
+                self.journal.update_metadata(
+                    state.owner_user_id,
+                    state.turn_id,
+                    answerDiagnostics=dict(
+                        stage="answer", error_code="empty_answer", error_kind="empty_answer"
+                    ),
+                )
+                raise fail("answer_empty")
             for citation in citations:
                 validated, refs = self.validate_citation(state, citation)
                 await self.emit(
@@ -3199,7 +3228,12 @@ class AgentRuntimeService:
                         self.kb_store.append_message(
                             state.owner_user_id,
                             state.session_id,
-                            "".join(pieces),
+                            (
+                                "未完成草稿（流式中断，不可作为最终结论）\n\n"
+                                if answer_error is not None
+                                else ""
+                            )
+                            + "".join(pieces),
                             turn_id=state.turn_id,
                             message_id=f"{state.turn_id}:assistant",
                             source_ids=real_excerpts,
@@ -3216,14 +3250,23 @@ class AgentRuntimeService:
                                 f"{state.turn_id}:assistant": sorted(state.retained_source_ids)
                             },
                         )
-                        if self.legacy_memory_proposals:
+                        if self.legacy_memory_proposals and answer_error is None:
                             self._memories(state, proposals)
                         self.journal.update_metadata(
                             state.owner_user_id,
                             state.turn_id,
-                            answerPersisted=True,
-                            answerKind=answer_kind,
+                            **(
+                                {
+                                    "answerDraft": dict(
+                                        state="incomplete", errorCode=answer_error.code
+                                    )
+                                }
+                                if answer_error is not None
+                                else {"answerPersisted": True, "answerKind": answer_kind}
+                            ),
                         )
+            if answer_error is not None:
+                raise answer_error
             from .memory_extraction import extract
 
             candidates = await extract(
@@ -3624,7 +3667,13 @@ class AgentRuntimeService:
                 state.owner_user_id, state.turn_id, "error", safe_error_payload(error_code)
             )
             self.journal.update_metadata(
-                state.owner_user_id, state.turn_id, errorCode=ledger_code, completionPending=True
+                state.owner_user_id,
+                state.turn_id,
+                errorCode=ledger_code,
+                publicErrorCode=error_code
+                if error_code in SAFE_ERROR_MESSAGES
+                else "internal_error",
+                completionPending=True,
             )
             db.execute(
                 "UPDATE agent_turns SET state=?,completed_at=? WHERE turn_id=?",
