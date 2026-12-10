@@ -51,6 +51,16 @@ PRIVATE_FTS_TABLES = {
     "kb_nodes_fts_docsize",
     "kb_nodes_fts_config",
 }
+RESEARCH_TABLES = {
+    "agent_research_schema",
+    "agent_project_evidence",
+    "agent_material_manifests",
+    "agent_skill_runs",
+    "agent_skill_artifacts",
+    "agent_research_judgments",
+    "agent_mechanism_entries",
+    "agent_research_dependencies",
+}
 
 
 def test_real_multithreaded_sqlite_busy_contention_has_exact_metrics(tmp_path):
@@ -183,7 +193,9 @@ def test_exact_control_private_and_fts_tables_match_documented_contract(control,
     with private.connection(OWNER) as db:
         assert {
             row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        } == PRIVATE_BUSINESS_TABLES | PRIVATE_FTS_TABLES
+        } == PRIVATE_BUSINESS_TABLES | PRIVATE_FTS_TABLES | RESEARCH_TABLES
+        assert len(RESEARCH_TABLES) == 8
+        assert tuple(db.execute("SELECT * FROM agent_research_schema").fetchone()) == (1, 1)
         assert tuple(
             db.execute("SELECT owner_user_id,schema_version FROM agent_kb_meta").fetchone()
         ) == (OWNER, 1)

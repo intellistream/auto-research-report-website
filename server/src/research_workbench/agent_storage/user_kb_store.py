@@ -35,6 +35,7 @@ from .note_sync import (
     migrate_before_redaction,
 )
 from .note_targets import sanitize_report_target
+from .research_schema import ensure_research_schema
 from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
 from .writer_metrics import writer_attempt
 
@@ -791,6 +792,7 @@ class UserKBConnectionPool:
                             except BaseException:
                                 db.rollback()
                                 raise
+                    ensure_research_schema(db)
                     _check_kb_inode(directory, identity, connection=db, guard=guard)
                     _sidecars(
                         directory,
