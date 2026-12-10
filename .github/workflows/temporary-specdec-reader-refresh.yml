@@ -1,0 +1,52 @@
+name: Temporary SpecDec reader refresh
+on:
+  push:
+    branches: [automation/specdec-reader-refresh-20261210]
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: 129
+            branch: fix/specdec-live-pr-trend-20261202
+            head: f7207c4b8e9c4a78b2762727f3e8e790163790a6
+          - pr: 231
+            branch: research/specdec-evidence-20261208
+            head: f9b33324cd6f7e79a2e3b6e3bc24baf4b0855e38
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.head }}
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Integrate exact main and prepare browser
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-edit d33d4e3b1bad6edc7d6a22b97da22217ee4663f9
+          npm ci
+          if command -v google-chrome >/dev/null; then
+            echo "FEEDBACK_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          else
+            npx playwright-core install --with-deps chromium
+          fi
+      - name: Generate and validate real reader snapshots
+        run: |
+          npm run prepare:feedback
+          npm run build
+          git add public/feedback-pages public/analysis-text src/pages/analysis-text-versions.ts
+          git diff --cached --check
+          git diff --cached --stat
+          git diff --quiet
+          test -z "$(git ls-files --others --exclude-standard)"
+          git commit -m "chore(specdec): refresh verified public reader snapshots"
+          git push origin HEAD:refs/heads/automation/specdec-reader-result-${{ matrix.pr }}-20261210
+          git rev-parse HEAD
