@@ -1293,6 +1293,7 @@ SAFE_ERROR_CODES = frozenset(
         UNVERIFIABLE_WRITE_OFF_ERROR,
         "cancelled",
         "provider_unavailable",
+        "local_file_context_too_large",
         "tool_failed",
         "internal_error",
         "authz_stale",
@@ -1314,6 +1315,7 @@ class ControlPlaneStore:
         self.database_path, self.clock = _path(database_path), clock
         self.revocation_dir = revocation_dir
         self.migrate_memory_defaults()
+        self.migrate_local_file_member_limits()
 
     def migrate_memory_defaults(self):
         """Owner-approved one-time reset; later explicit choices are never reset."""
@@ -1353,6 +1355,75 @@ class ControlPlaneStore:
                     db.execute("DROP TABLE wb_project_settings_memory_v1")
                 db.execute(
                     "INSERT INTO wb_runtime_meta(key,value) VALUES('memory_defaults:v2','1')"
+                )
+
+    def migrate_local_file_member_limits(self):
+        """Freeze existing effective quotas and snapshot defaults for every new member."""
+        from ..local_files.service import DEFAULT_LIMITS, checked_limits
+
+        fields = ("local_file_bytes_limit", "local_file_count_limit")
+        marker = "@local-files:member-limits:v2"
+        triggers = {"wb_auth_member_file_limits_insert", "wb_auth_member_file_limits_update"}
+        with _open_control(self.database_path) as db:
+            if db.execute("SELECT 1 FROM wb_runtime_meta WHERE key=?", (marker,)).fetchone():
+                installed = {
+                    row[0]
+                    for row in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+                }
+                if not set(fields) <= _columns(db, "wb_auth_members") or not triggers <= installed:
+                    raise ControlSchemaError("incomplete member upload limits")
+                return
+        with _open_control(self.database_path) as db, writer_transaction(db):
+            columns = _columns(db, "wb_auth_members")
+            for name in fields:
+                if name not in columns:
+                    db.execute(
+                        f"ALTER TABLE wb_auth_members ADD COLUMN {name} INTEGER "
+                        f"CHECK({name} IS NULL OR (typeof({name})='integer' AND {name}>0))"
+                    )
+            db.execute(
+                "INSERT OR IGNORE INTO wb_runtime_meta(key,value) VALUES('@local-files:limits:v1',?)",
+                (json.dumps(DEFAULT_LIMITS),),
+            )
+            limits = checked_limits(
+                json.loads(
+                    db.execute(
+                        "SELECT value FROM wb_runtime_meta WHERE key='@local-files:limits:v1'"
+                    ).fetchone()[0]
+                )
+            )
+            # Fill only former inheritance values, preserving each explicit component,
+            # including disabled members and invitees who have never logged in.
+            db.execute(
+                "UPDATE wb_auth_members SET local_file_bytes_limit=COALESCE(local_file_bytes_limit,?),"
+                "local_file_count_limit=COALESCE(local_file_count_limit,?) "
+                "WHERE local_file_bytes_limit IS NULL OR local_file_count_limit IS NULL",
+                (limits["accountBytes"], limits["accountFiles"]),
+            )
+            # The shared database insertion boundary covers registration, invitations,
+            # bootstrap and both offline administrator CLIs in their original transaction.
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS wb_auth_member_file_limits_insert
+                AFTER INSERT ON wb_auth_members
+                WHEN NEW.local_file_bytes_limit IS NULL OR NEW.local_file_count_limit IS NULL
+                BEGIN
+                    UPDATE wb_auth_members SET
+                        local_file_bytes_limit=COALESCE(NEW.local_file_bytes_limit,
+                            (SELECT json_extract(value,'$.accountBytes') FROM wb_runtime_meta WHERE key='@local-files:limits:v1'),
+                            {DEFAULT_LIMITS["accountBytes"]}),
+                        local_file_count_limit=COALESCE(NEW.local_file_count_limit,
+                            (SELECT json_extract(value,'$.accountFiles') FROM wb_runtime_meta WHERE key='@local-files:limits:v1'),
+                            {DEFAULT_LIMITS["accountFiles"]})
+                    WHERE user_id=NEW.user_id;
+                END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS wb_auth_member_file_limits_update
+                BEFORE UPDATE OF local_file_bytes_limit,local_file_count_limit ON wb_auth_members
+                WHEN NEW.local_file_bytes_limit IS NULL OR NEW.local_file_count_limit IS NULL
+                BEGIN
+                    SELECT RAISE(ABORT,'member upload limits must be positive integers');
+                END""")
+            for version in ("@local-files:member-limits:v1", marker):
+                db.execute(
+                    "INSERT OR IGNORE INTO wb_runtime_meta(key,value) VALUES(?,'1')", (version,)
                 )
 
     @contextmanager

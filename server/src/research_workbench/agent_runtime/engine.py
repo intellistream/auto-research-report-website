@@ -109,6 +109,7 @@ _RETRYABLE_TURN_ERRORS = frozenset(
         "cancelled",
         "stream_start_timeout",
         "provider_unavailable",
+        "local_file_context_too_large",
         "answer_timeout",
         "answer_stream_interrupted",
         "answer_invalid_response",
@@ -287,6 +288,16 @@ def public_url(value):
     except (ValueError, TypeError):
         raise fail("invalid_request") from None
     return value
+
+
+def public_url_or_none(value):
+    """Reject one unusable retrieval link without swallowing source/auth errors."""
+    try:
+        return public_url(value)
+    except AgentRuntimeError as error:
+        if error.code != "invalid_request":
+            raise
+        return None
 
 
 class MeteredSystemOneClient:
@@ -502,6 +513,9 @@ class SkillRuntime:
             raise
         except Exception:
             raise fail("tool_failed") from None
+        from ..local_files.retrieval import enrich_output
+
+        output = enrich_output(self, context, output)
         await context.checkpoint()
         if len(json_line(output.data).encode()) > 32_000:
             raise fail("tool_failed")
@@ -624,6 +638,24 @@ class SkillRuntime:
             session_id=context.session_id,
             db=db,
         )
+        from ..local_files.retrieval import filter_refs
+
+        location = db.execute(
+            "SELECT l.file_id,l.parse_version,f.parse_version AS current_version FROM local_file_locations l JOIN local_files f ON f.file_id=l.file_id WHERE l.node_id=?",
+            (row["node_id"],),
+        ).fetchone()
+        if location:
+            chosen = next(
+                (
+                    c.get("parseVersion")
+                    for c in context.state.references
+                    if c.get("kind") == "local_file" and c["fileId"] == location["file_id"]
+                ),
+                location["current_version"],
+            )
+            if location["parse_version"] != chosen:
+                raise fail("stream_resume_unavailable")
+        filter_refs(context, db, refs)
         if set(refs) & getattr(context.state, "memory_replacements", set()):
             raise fail("stream_resume_unavailable")
         if retention == "user_summary":
@@ -900,6 +932,13 @@ class SkillRuntime:
                         digest.update(
                             json_line(
                                 (
+                                    context.session_id,
+                                    sorted(getattr(context.state, "excluded_file_ids", ())),
+                                    [
+                                        (c.get("fileId"), c.get("parseVersion"))
+                                        for c in context.state.references
+                                        if c.get("kind") == "local_file"
+                                    ],
                                     session["study_id"],
                                     self.settings(context),
                                     sorted(getattr(context.state, "memory_replacements", set())),
@@ -969,7 +1008,23 @@ class SkillRuntime:
             )
         )
         if exclusive:
-            return public
+            from ..local_files.policy import allowed
+
+            with (
+                self.service.kb_store.connection(context.owner_user_id) as db,
+                self.service.control_store.connection() as control,
+            ):
+                local_candidate = any(
+                    row[0] not in getattr(context.state, "excluded_file_ids", ())
+                    and allowed(
+                        db, row[0], context.session_id, control=control, owner=context.owner_user_id
+                    )
+                    for row in db.execute(
+                        "SELECT file_id FROM local_files WHERE parse_version IS NOT NULL AND deleted_at IS NULL"
+                    )
+                )
+            if not local_candidate:
+                return public
         private = await self._private_decision_search(context, query)
         facts = [
             hit
@@ -1021,8 +1076,12 @@ class SkillRuntime:
         reports = [
             chip for chip in context.state.references if chip["kind"] in {"report", "section"}
         ]
-        if reports:
-            hits, refs, seen = [], set(), set()
+        local_files = [chip for chip in context.state.references if chip["kind"] == "local_file"]
+        if reports or local_files:
+            from ..local_files.retrieval import selected_hits
+
+            hits, refs, lineage = selected_hits(self, context, query)
+            seen = {item["resourceId"] for item in hits}
             for chip in reports:
                 resolved = self._reference_report(context, chip)
                 sections, own_refs = self._report_sections(context, resolved, selected=True)
@@ -1031,6 +1090,7 @@ class SkillRuntime:
                     if not item["excerpt"] or item["nodeId"] in seen:
                         continue
                     seen.add(item["nodeId"])
+                    lineage[item["nodeId"]] = (tuple(sorted(own_refs)), ())
                     hits.append(
                         dict(
                             resourceId=item["nodeId"],
@@ -1047,11 +1107,27 @@ class SkillRuntime:
                             jsonPointer=item["jsonPointer"],
                         )
                     )
+            if local_files and any(
+                chip["kind"] != "local_file" for chip in context.state.references
+            ):
+                # Give each explicitly selected source a first evidence slot before
+                # filling the remaining budget with neighboring chunks.
+                groups = {}
+                for hit in hits:
+                    if len(hit.get("text", "")) > 2500:
+                        hit = dict(hit, text=hit["text"][:2500], textTruncated=True)
+                    groups.setdefault(hit.get("sourceId", hit["resourceId"]), []).append(hit)
+                hits = []
+                while any(groups.values()):
+                    for group in groups.values():
+                        if group:
+                            hits.append(group.pop(0))
             data = self.bounded_items("hits", hits, mode="reference")
             return SkillOutput(
                 data,
                 tuple(sorted(refs)),
                 tuple(dict(resourceId=item["resourceId"]) for item in data["hits"]),
+                hit_sources=lineage,
             )
         try:
             with self._tree_lease(context) as entry:
@@ -1689,6 +1765,7 @@ class SkillRuntime:
             planner is not None
             and not plan["clarification"]
             and keywords(query)
+            and not getattr(context.state, "full_file_context", None)
             and not any(c in query for c in ('"', "“", "「"))
         ):
             try:
@@ -1889,6 +1966,9 @@ class SkillRuntime:
                 with self.service.kb_store.transaction(context.owner_user_id):
                     self.service.check_side_effects(context.state)
                     for row in rows.get("results", [])[:10]:
+                        url = public_url_or_none(row.get("url"))
+                        if row.get("url") is not None and url is None:
+                            continue
                         source_id = (
                             "public-daily:" + hashlib.sha256(row["resourceId"].encode()).hexdigest()
                         )
@@ -1900,7 +1980,6 @@ class SkillRuntime:
                             source_version=row["version"],
                             title=f"{row['day']} · {row['title']}",
                         )
-                        url = public_url(row["url"]) if row.get("url") else None
                         refs.add(source_id)
                         hits.append(
                             dict(
@@ -1933,10 +2012,13 @@ class SkillRuntime:
                 )
                 return self._selected_search_output(output, data)
             for row in rows[:20]:
+                url = public_url_or_none(row.get("url"))
+                if url is None:
+                    continue
                 refs, archived = self.service.journal.verify_sources(
                     context.owner_user_id, row.get("source_ids", ()), session_id=context.session_id
                 )
-                results.append(dict(text=str(row.get("text", "")), url=public_url(row["url"])))
+                results.append(dict(text=str(row.get("text", "")), url=url))
                 provenance.append((refs, set(refs), archived))
         else:
             with self.service.kb_store.connection(context.owner_user_id) as db:
@@ -1952,7 +2034,10 @@ class SkillRuntime:
                     source = db.execute(
                         "SELECT title FROM kb_sources WHERE source_key=?", (row["source_id"],)
                     ).fetchone()
-                    results.append(dict(text=row["body"], url=public_url(source[0])))
+                    url = public_url_or_none(source[0])
+                    if url is None:
+                        continue
+                    results.append(dict(text=row["body"], url=url))
                     provenance.append(
                         (
                             set(refs),
@@ -2300,7 +2385,7 @@ class AgentRuntimeService:
                 self.references.private_selection(
                     state.owner_user_id, chip, context=SkillContext(self.skills, state)
                 )
-        return self.journal.verify_sources(
+        refs, archived = self.journal.verify_sources(
             state.owner_user_id,
             source_ids,
             excerpt=excerpt,
@@ -2310,6 +2395,14 @@ class AgentRuntimeService:
             session_id=state.session_id,
             db=db,
         )
+        from ..local_files.retrieval import filter_refs
+
+        if db is None:
+            with self.kb_store.connection(state.owner_user_id) as connection:
+                filter_refs(SkillContext(self.skills, state), connection, refs)
+        else:
+            filter_refs(SkillContext(self.skills, state), db, refs)
+        return refs, archived
 
     def finalize_completed_turn(self, owner, turn_id):
         with self.kb_store.connection(owner) as db:
@@ -2591,6 +2684,8 @@ class AgentRuntimeService:
             if not isinstance(message, str) or not 1 <= len(message.strip()) <= 32000:
                 return None
             retry = dict(message=message, references=references)
+            if "excludedFileIds" in request:
+                retry["excludedFileIds"] = request["excludedFileIds"]
             if "arguments" in request and "tool" not in request:
                 return None
             if "tool" in request:
@@ -2738,6 +2833,8 @@ class AgentRuntimeService:
             userMessageId=data["user"]["message_id"] if data["user"] is not None else None,
             requestedSkill=requested_skill(request),
             references=references,
+            excludedFileIds=request.get("excludedFileIds", []) if type(request) is dict else [],
+            sourceNotices=[],
             referencesUnavailable=unavailable,
             replayStartSeq=first,
             retryInput=None,
@@ -2770,6 +2867,14 @@ class AgentRuntimeService:
             return True
 
     def revalidate_turn_payload(self, owner, payload):
+        with self.kb_store.connection(owner) as db:
+            payload["sourceNotices"] = [
+                json.loads(row[0])
+                for row in db.execute(
+                    "SELECT cursor FROM note_sync_cursors WHERE source_app LIKE ? ORDER BY source_app LIMIT 100",
+                    ("@local-files:deleted:" + payload["turnId"] + ":%",),
+                )
+            ]
         session = self._recovery_session(owner, payload["sessionId"])
         row = self._recovery_ledger(
             owner, payload["turnId"], dict(turn=dict(session_id=payload["sessionId"]))
@@ -2914,6 +3019,10 @@ class AgentRuntimeService:
             state.changed.set()
 
     async def _execute(self, state):
+        pieces, paragraphs, saved_citations = [], [], []
+        state.answer_progress = dict(
+            pieces=pieces, paragraphs=paragraphs, citations=saved_citations
+        )
         try:
             if self.memory_config.enabled and not self.legacy_memory_proposals:
                 from ..agent_storage.memory_records import migrate_proposals
@@ -2987,6 +3096,7 @@ class AgentRuntimeService:
                                 (candidate.slot, candidate.condition),
                             )
                         )
+            state.excluded_file_ids = tuple(body.get("excludedFileIds", ()))
             tool = body.get("tool", "kb_decision_search")
             arguments = body.get("arguments", {"query": query})
             references = self.references.resolve(
@@ -2996,6 +3106,9 @@ class AgentRuntimeService:
                 resolved=True,
             )
             state.references = references
+            from ..local_files.full_context import prepare_selected_context
+
+            await prepare_selected_context(self, state, query)
             if "tool" not in body:
                 for mention, name in (
                     ("@研究查询", "research_query"),
@@ -3005,9 +3118,9 @@ class AgentRuntimeService:
                     ("@检索公开资料", "public_daily_search"),
                     ("@查询我的反馈", "feedback_lookup"),
                 ):
-                    if query.startswith(mention):
+                    if query.lstrip().startswith(mention):
                         tool = name
-                        tail = query.removeprefix(mention).strip()
+                        tail = query.lstrip().removeprefix(mention).strip()
                         arguments = (
                             {"query": tail, "days": 30}
                             if name == "research_query"
@@ -3019,11 +3132,14 @@ class AgentRuntimeService:
                         )
                         break
             arguments = self.skills.reference_arguments(tool, arguments, references)
+            state.answer_tool = tool
             if tool == "kb_decision_search":
                 # Attached private references enter the same lineage fence as retrieved evidence.
                 with self.kb_store.connection(state.owner_user_id) as db:
                     refs = set()
                     for chip in references:
+                        if chip["kind"] == "local_file":
+                            refs.add("local_file:" + chip["fileId"])
                         if chip["kind"] in {"report", "section", "note"}:
                             if chip["kind"] == "note":
                                 refs.add("note:" + chip["noteId"])
@@ -3041,7 +3157,19 @@ class AgentRuntimeService:
                                     )
                     self.track_sources(state, refs)
                     self.verify_sources(state, refs, db=db)
-            evidence = await self.skills.call(state, tool, arguments)
+            if (
+                tool == "kb_decision_search"
+                and getattr(state, "full_file_context", None)
+                and not any(
+                    self.skills.settings(SkillContext(self.skills, state))[key]
+                    for key in ("use_reports", "use_notes", "use_public_daily", "use_global_memory")
+                )
+            ):
+                evidence = SkillOutput(
+                    dict(mode="selected_files", hits=[]), tuple(state.source_ids)
+                )
+            else:
+                evidence = await self.skills.call(state, tool, arguments)
             selected_public = [
                 self.references.public_selection(chip)
                 for chip in references
@@ -3089,20 +3217,38 @@ class AgentRuntimeService:
                         ],
                     ),
                 )
+            if getattr(state, "full_file_context", None):
+                evidence.data = dict(evidence.data, selectedFiles=state.full_file_context)
+                evidence.citations = tuple(
+                    [
+                        *evidence.citations,
+                        *(
+                            dict(resourceId=segment["resourceId"])
+                            for file in state.full_file_context
+                            for segment in file["segments"]
+                        ),
+                    ]
+                )
             await self.emit(state, "thinking.delta", dict(phase="retrieving", status="completed"))
             context = SkillContext(self.skills, state)
             if self.answer_generator is None or (
                 tool == "auto_retrieval"
+                and not getattr(state, "full_file_context", None)
                 and (evidence.data.get("clarification") or evidence.data.get("modelPlanningFailed"))
             ):
-                answer = deterministic_answer(evidence, tool)
+                answer = (
+                    dict(text="暂时无法生成回答。", paragraphIndex=0)
+                    if getattr(state, "full_file_context", None)
+                    else deterministic_answer(evidence, tool, request=body)
+                )
             else:
                 await context.checkpoint()
                 self.verify_sources(state, state.source_ids)
                 answer = self.answer_generator(context=context, query=query, evidence=evidence)
                 if inspect.isawaitable(answer):
                     answer = await answer
-            pieces, proposals, citations = [], [], []
+            proposals, citations = [], []
+            attached_identities = set()
 
             async def consume(value):
                 if isinstance(value, str):
@@ -3111,11 +3257,13 @@ class AgentRuntimeService:
                     "text",
                     "citations",
                     "memory_proposals",
+                    "paragraphIndex",
                 }:
                     raise fail("invalid_request")
                 text = value.get("text", "")
                 new_proposals = value.get("memory_proposals", [])
                 new_citations = value.get("citations", [])
+                index = value.get("paragraphIndex")
                 if (
                     not isinstance(text, str)
                     or type(new_proposals) is not list
@@ -3123,18 +3271,58 @@ class AgentRuntimeService:
                     or type(new_citations) is not list
                 ):
                     raise fail("invalid_request")
+                if index is not None:
+                    if type(index) is not int or not 0 <= index <= len(paragraphs) or index >= 4096:
+                        raise fail("invalid_request")
+                    if index == len(paragraphs):
+                        paragraphs.append(dict(text="", citations=[]))
+                    paragraph = paragraphs[index]
+                    wire_text = ("\n\n" if index and not paragraph["text"] and text else "") + text
+                    paragraph["text"] += text
+                else:
+                    wire_text = text
+                pieces.append(wire_text)
                 refs = tuple(state.source_ids)
+                extra = {"sourceArchived": False} if refs else {}
+                if index is not None:
+                    extra["paragraphIndex"] = index
                 for payload in split_message_delta_chunks(
-                    text,
+                    wire_text,
                     turn_id=state.turn_id,
                     message_id=f"{state.turn_id}:assistant",
                     at=self.clock(),
-                    payload_extra={"sourceArchived": False} if refs else None,
+                    payload_extra=extra,
                 ):
                     await self.emit(state, "message.delta", payload, source_ids=refs)
-                pieces.append(text)
                 proposals.extend(new_proposals)
-                citations.extend(new_citations)
+                if index is None:
+                    citations.extend(new_citations)
+                    return
+                for citation in new_citations:
+                    if type(citation) is not dict:
+                        continue
+                    identity = (index, citation.get("resourceId"), citation.get("url"))
+                    if identity in attached_identities:
+                        continue
+                    catalog = getattr(state, "answer_source_catalog", None)
+                    if catalog is not None and citation not in catalog.values():
+                        continue
+                    try:
+                        validated, refs = self.validate_citation(state, citation)
+                    except AgentRuntimeError:
+                        # Invalid numbering drops only this entry; revocation still fences the answer.
+                        self.verify_sources(state, state.source_ids)
+                        continue
+                    attached_identities.add(identity)
+                    attached = dict(
+                        messageId=f"{state.turn_id}:assistant",
+                        citationId=str(uuid4()),
+                        paragraphIndex=index,
+                        **validated,
+                    )
+                    await self.emit(state, "citation.attached", attached, source_ids=refs)
+                    saved_citations.append(attached)
+                    paragraph["citations"].append(attached)
 
             answer_error = None
             if hasattr(answer, "__aiter__"):
@@ -3172,86 +3360,22 @@ class AgentRuntimeService:
                 raise fail("answer_empty")
             for citation in citations:
                 validated, refs = self.validate_citation(state, citation)
-                await self.emit(
-                    state,
-                    "citation.attached",
-                    dict(
-                        messageId=f"{state.turn_id}:assistant", citationId=str(uuid4()), **validated
-                    ),
-                    source_ids=refs,
+                attached = dict(
+                    messageId=f"{state.turn_id}:assistant", citationId=str(uuid4()), **validated
                 )
+                await self.emit(state, "citation.attached", attached, source_ids=refs)
+                saved_citations.append(attached)
             await self.wait_connected(state)
             async with state.lock:
-                self.check_side_effects(state)
-                self.verify_sources(state, state.source_ids)
-                # Hold the authoritative auth transaction through private commits,
-                # with no I/O/await inside. Revocation serializes at this boundary.
-                with self.control_store.transaction() as control:
-                    self.ledger.authorize(
-                        state.owner_user_id,
-                        state.authz_version,
-                        write=True,
-                        auth_session_hash=state.auth_session_hash,
-                        db=control,
-                    )
-                    with self.kb_store.transaction(state.owner_user_id) as db:
-                        self.check_side_effects(state)
-                        refs, _ = self.journal.persist_refs(
-                            state.owner_user_id,
-                            db,
-                            state.source_ids,
-                            "message",
-                            f"{state.turn_id}:assistant",
-                            session_id=state.session_id,
-                            retained_source_ids=state.retained_source_ids,
-                        )
-                        real_excerpts = {
-                            ref
-                            for ref in refs - state.retained_source_ids
-                            if db.execute(
-                                "SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)
-                            ).fetchone()
-                        }
-                        self.kb_store.append_message(
-                            state.owner_user_id,
-                            state.session_id,
-                            (
-                                "未完成草稿（流式中断，不可作为最终结论）\n\n"
-                                if answer_error is not None
-                                else ""
-                            )
-                            + "".join(pieces),
-                            turn_id=state.turn_id,
-                            message_id=f"{state.turn_id}:assistant",
-                            source_ids=real_excerpts,
-                            now=self.clock(),
-                        )
-                        db.execute(
-                            "UPDATE agent_messages SET source_refs_json=? WHERE message_id=?",
-                            (json_line(sorted(refs)), f"{state.turn_id}:assistant"),
-                        )
-                        self.journal.update_metadata(
-                            state.owner_user_id,
-                            state.turn_id,
-                            retainedMessages={
-                                f"{state.turn_id}:assistant": sorted(state.retained_source_ids)
-                            },
-                        )
-                        if self.legacy_memory_proposals and answer_error is None:
-                            self._memories(state, proposals)
-                        self.journal.update_metadata(
-                            state.owner_user_id,
-                            state.turn_id,
-                            **(
-                                {
-                                    "answerDraft": dict(
-                                        state="incomplete", errorCode=answer_error.code
-                                    )
-                                }
-                                if answer_error is not None
-                                else {"answerPersisted": True}
-                            ),
-                        )
+                self._persist_generated_answer(
+                    state,
+                    "".join(pieces),
+                    paragraphs,
+                    saved_citations,
+                    proposals,
+                    complete=answer_error is None,
+                    draft_error=answer_error.code if answer_error is not None else None,
+                )
             if answer_error is not None:
                 raise answer_error
             from .memory_extraction import extract
@@ -3262,7 +3386,7 @@ class AgentRuntimeService:
                 query=query,
                 answer="".join(pieces),
                 evidence=evidence,
-                cited={c["resourceId"] for c in citations if "resourceId" in c},
+                cited={c["resourceId"] for c in saved_citations if "resourceId" in c},
             )
             async with state.lock:
                 if not state.terminal:
@@ -3277,7 +3401,139 @@ class AgentRuntimeService:
                     await self.cancel_turn(state.turn_id)
                 else:
                     async with state.lock:
+                        if paragraphs and "".join(pieces).strip():
+                            try:
+                                self._persist_generated_answer(
+                                    state,
+                                    "".join(pieces),
+                                    paragraphs,
+                                    saved_citations,
+                                    complete=False,
+                                    draft_error=code
+                                    if code
+                                    in {
+                                        "answer_timeout",
+                                        "answer_stream_interrupted",
+                                        "answer_invalid_response",
+                                        "provider_unavailable",
+                                        "rate_limited",
+                                    }
+                                    else None,
+                                )
+                            except AgentRuntimeError:
+                                pass
                         await self._finish_locked(state, "failed", code)
+        finally:
+            # Full source text is request-local, never a completed-turn memory cache.
+            state.full_file_context = []
+            state.required_answer_data = {}
+            state.answer_source_catalog = {}
+            state.answer_progress = None
+
+    def _persist_generated_answer(
+        self,
+        state,
+        answer_body,
+        paragraphs,
+        saved_citations,
+        proposals=(),
+        *,
+        complete=True,
+        disconnected=False,
+        draft_error=None,
+    ):
+        from .answer_paragraphs import paragraph_ranges
+
+        with self.kb_store.connection(state.owner_user_id) as db:
+            metadata = self.journal.metadata(db, state.turn_id)
+            if metadata.get("answerPersisted") or metadata.get("answerDraft"):
+                return
+        if draft_error is not None:
+            prefix = "未完成草稿（流式中断，不可作为最终结论）\n\n"
+            answer_body = prefix + answer_body
+            if paragraphs:
+                # Keep the model's paragraph indexes and citation ownership. The
+                # draft notice is visible in both body and paragraph-based history.
+                paragraphs = [
+                    dict(paragraphs[0], text=prefix + paragraphs[0]["text"]),
+                    *paragraphs[1:],
+                ]
+        if disconnected:
+            self.authorize_state(state, write=True)
+        else:
+            self.check_side_effects(state)
+        self.verify_sources(state, state.source_ids)
+        # Hold the authoritative auth transaction through private commits,
+        # with no I/O/await inside. Revocation serializes at this boundary.
+        with self.control_store.transaction() as control:
+            self.ledger.authorize(
+                state.owner_user_id,
+                state.authz_version,
+                write=True,
+                auth_session_hash=state.auth_session_hash,
+                db=control,
+            )
+            with self.kb_store.transaction(state.owner_user_id) as db:
+                current = db.execute(
+                    "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
+                ).fetchone()
+                if current is None or current[0] in TERMINAL_STATES:
+                    raise fail("stream_conflict")
+                if not disconnected:
+                    self.check_side_effects(state)
+                refs, _ = self.journal.persist_refs(
+                    state.owner_user_id,
+                    db,
+                    state.source_ids,
+                    "message",
+                    f"{state.turn_id}:assistant",
+                    session_id=state.session_id,
+                    retained_source_ids=state.retained_source_ids,
+                )
+                real_excerpts = {
+                    ref
+                    for ref in refs - state.retained_source_ids
+                    if db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
+                }
+                self.kb_store.append_message(
+                    state.owner_user_id,
+                    state.session_id,
+                    answer_body,
+                    turn_id=state.turn_id,
+                    message_id=f"{state.turn_id}:assistant",
+                    source_ids=real_excerpts,
+                    now=self.clock(),
+                )
+                db.execute(
+                    "UPDATE agent_messages SET source_refs_json=? WHERE message_id=?",
+                    (json_line(sorted(refs)), f"{state.turn_id}:assistant"),
+                )
+                self.journal.update_metadata(
+                    state.owner_user_id,
+                    state.turn_id,
+                    retainedMessages={
+                        f"{state.turn_id}:assistant": sorted(state.retained_source_ids)
+                    },
+                )
+                if (
+                    complete
+                    and self.legacy_memory_proposals
+                    and not any(ref.startswith("local_file:") for ref in state.source_ids)
+                ):
+                    self._memories(state, proposals)
+                self.journal.update_metadata(
+                    state.owner_user_id,
+                    state.turn_id,
+                    answerPersisted=complete,
+                    answerPartialPersisted=not complete,
+                    answerCitations=saved_citations,
+                    **({"answerParagraphs": paragraph_ranges(paragraphs)} if paragraphs else {}),
+                    **(
+                        {"answerDraft": dict(state="incomplete", errorCode=draft_error)}
+                        if draft_error is not None
+                        else {}
+                    ),
+                )
 
     def _complete_answer(self, state, candidates=()):
         """The answer has its own commit. Optional writes cannot undo it."""
@@ -3357,8 +3613,14 @@ class AgentRuntimeService:
                 refs, _ = self.skills.authorize_node(SkillContext(self.skills, state), db, row)
             except AgentRuntimeError:
                 raise fail("not_found") from None
+            from ..local_files.policy import citation_fields
+
+            fields = citation_fields(db, row["node_id"])
+            if fields and row["node_id"] not in getattr(state, "local_file_evidence", set()):
+                raise fail("not_found")
             retained = refs if row["retention_class"] != "source_excerpt" else ()
             self.track_sources(state, refs, retained)
+            citation = dict(citation, **fields)
         self.verify_sources(state, refs)
         return citation, tuple(refs)
 
@@ -3463,6 +3725,11 @@ class AgentRuntimeService:
                     continue
                 try:
                     sources, kept = message_sources(self, owner, state.session_id, db, row)
+                    from ..local_files.retrieval import filter_refs
+
+                    # Index only history allowed by this turn's selection/exclusions.
+                    # An unrelated older file must not fail an otherwise valid answer.
+                    filter_refs(SkillContext(self.skills, state), db, sources)
                 except AgentRuntimeError:
                     continue
                 if sources & getattr(state, "memory_replacements", set()):
@@ -3576,6 +3843,20 @@ class AgentRuntimeService:
     async def cancel_locked(self, state):
         if state.terminal:
             return
+        progress = getattr(state, "answer_progress", None)
+        if progress and progress["paragraphs"] and "".join(progress["pieces"]).strip():
+            try:
+                self._persist_generated_answer(
+                    state,
+                    "".join(progress["pieces"]),
+                    progress["paragraphs"],
+                    progress["citations"],
+                    complete=False,
+                    disconnected=True,
+                )
+            except (AgentRuntimeError, asyncio.CancelledError):
+                # Revocation/deletion and another terminal writer always win.
+                pass
         with self.kb_store.transaction(state.owner_user_id) as db:
             private = db.execute(
                 "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
@@ -3638,6 +3919,7 @@ class AgentRuntimeService:
                 "authz_stale",
                 "site_budget_exhausted",
                 "quota_exceeded",
+                "local_file_context_too_large",
             }
             else "internal_error"
         )
@@ -3794,7 +4076,7 @@ class AgentRuntimeService:
                 )
             ]
         try:
-            self.journal.verify_sources(owner, refs)
+            self.journal.verify_sources(owner, refs, session_id=session_id)
         except AgentRuntimeError:
             session.update(title="", summary="", notepad_json="{}")
         if not include_messages:
@@ -3809,7 +4091,12 @@ class AgentRuntimeService:
         for message in messages:
             try:
                 with self.kb_store.connection(owner) as db:
-                    message_sources(self, owner, session_id, db, message)
+                    refs, _ = message_sources(self, owner, session_id, db, message)
+                    from .message_citations import message_citations
+
+                    message["citations"], message["citation_notice"] = message_citations(
+                        self, db, message, refs
+                    )
             except AgentRuntimeError:
                 message.update(body="", source_refs_json="[]", source_redacted=True)
         normalized = [
@@ -3820,6 +4107,8 @@ class AgentRuntimeService:
                 role=message["role"] if message["role"] != "tool" else "system",
                 body=message["body"],
                 sourceRefs=json.loads(message["source_refs_json"]),
+                citations=message.get("citations", []),
+                citationNotice=message.get("citation_notice"),
                 createdAt=utc_iso(message["created_at"]),
                 sourceRedacted=bool(message.get("source_redacted", False)),
                 requestedSkill=requested_skill(
@@ -3877,6 +4166,7 @@ class AgentRuntimeService:
                     source_refs_json=json_line(message["sourceRefs"]),
                     role=message["role"],
                     source_redacted=message["sourceRedacted"],
+                    body=message["body"],
                 )
                 try:
                     message_sources(self, owner, session_id, db, source)
@@ -3892,6 +4182,7 @@ class AgentRuntimeService:
                         ):
                             raise fail("stream_resume_unavailable")
                     if message["sourceRedacted"]:
+                        message.pop("paragraphs", None)
                         message.update(citations=[], references=[])
                     elif archived and initial_cold_links is not None:
                         message.update(initial_cold_links[message["messageId"]])
@@ -3900,6 +4191,7 @@ class AgentRuntimeService:
                             restore_links(self, owner, session, source, cold_index=cold_index)
                         )
                 except AgentRuntimeError:
+                    message.pop("paragraphs", None)
                     message.update(
                         body="",
                         sourceRefs=[],
@@ -3907,5 +4199,6 @@ class AgentRuntimeService:
                         requestedSkill=None,
                         citations=[],
                         references=[],
+                        citationNotice=None,
                     )
         self._recovery_session(owner, session_id)

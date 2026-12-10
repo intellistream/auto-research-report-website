@@ -216,7 +216,7 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
             if failure == "invalid_response"
             else "answer_stream_interrupted"
         )
-        assert not meta.get("answerPersisted")
+        assert not meta.get("answerPersisted") and meta.get("answerPartialPersisted")
         assert answers == ["未完成草稿（流式中断，不可作为最终结论）\n\npartial body"]
         assert meta["answerDraft"] == dict(state="incomplete", errorCode=code)
         assert any(e["payload"].get("code") == code for e in events)
@@ -397,8 +397,12 @@ def test_coalesced_answer_keeps_whitespace_guard_and_exact_billing(
         assert len(requests) == len(calls) == 1
         assert requests[0]["reasoning_effort"] == effort
         fragments = [event["payload"]["text"] for event in events if "text" in event["payload"]]
-        assert "".join(fragments) == text and fragments[0] == text[0]
-        assert any(len(fragment) > 1 for fragment in fragments)
+        if text.strip():
+            assert "".join(fragments) == text and fragments[0] == text[0]
+        else:
+            assert fragments == []  # Whitespace alone is not displayable paragraph text.
+        if text.strip():
+            assert any(len(fragment) > 1 for fragment in fragments)
         assert calls[0]["state"] == "completed"
         assert calls[0]["input_tokens"] == 10 and calls[0]["output_tokens"] == 2048
         assert calls[0]["cost_nusd"] == ledger["actual_cost_nusd"] == 12000

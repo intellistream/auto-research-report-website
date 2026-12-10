@@ -93,7 +93,15 @@ def test_private_selection_requires_its_persisted_leaf_membership(worlds):
 def test_private_selection_respects_disabled_report_source(worlds):
     world, chip = selected(worlds)
     world.control.upsert_project_settings(matrix.OWNER, world.study["id"], use_reports=False)
+    before = world.private_rows("SELECT turn_id FROM agent_turns ORDER BY turn_id")
+    assert world.turn("解释选文", references=[chip]).status_code == 404
+    assert world.private_rows("SELECT turn_id FROM agent_turns ORDER BY turn_id") == before
+
+
+def test_private_selection_rechecks_report_source_before_stream(worlds):
+    world, chip = selected(worlds)
     turn = world.reserve("解释选文", references=[chip])
+    world.control.upsert_project_settings(matrix.OWNER, world.study["id"], use_reports=False)
     world.request("GET", turn["eventsUrl"])
     assert (
         world.private_rows("SELECT state FROM agent_turns WHERE turn_id=?", (turn["turnId"],))[0][

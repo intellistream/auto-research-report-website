@@ -47,6 +47,8 @@ class _Membership(_Input):
     status: Literal["active", "disabled"] | None = None
     daily_generation_limit: int | None = Field(default=None, ge=0, le=100000)
     active_job_limit: int | None = Field(default=None, ge=1, le=100)
+    local_file_bytes_limit: int | None = Field(default=None, ge=1, lt=2**63)
+    local_file_count_limit: int | None = Field(default=None, ge=1, lt=2**63)
 
     @field_validator("*")
     @classmethod
@@ -641,7 +643,7 @@ class AuthService:
                         changes,
                         actor_authz_version=member.authz_version,
                     )
-                ).public()
+                ).public(include_local_file_limits=True)
             }
 
         return router

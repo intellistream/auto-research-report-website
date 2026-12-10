@@ -45,6 +45,7 @@ SAFE_ERROR_MESSAGES = {
     "answer_invalid_response": "The answer service returned an invalid response.",
     "answer_empty": "The answer service returned no usable text.",
     "tool_failed": "The tool could not complete the operation.",
+    "local_file_context_too_large": "本轮引用内容过长，请减少选中的文件后重试",
     "internal_error": "The operation could not be completed.",
     "cancelled": "The turn was cancelled.",
 }
@@ -69,6 +70,7 @@ ERROR_STATUS = dict(
     answer_invalid_response=502,
     answer_empty=502,
     tool_failed=502,
+    local_file_context_too_large=413,
     internal_error=500,
 )
 SSE_HEADERS = {
@@ -250,7 +252,8 @@ def safe_error_payload(code):
     return dict(
         code=code,
         message=SAFE_ERROR_MESSAGES[code],
-        retryable=code in {"rate_limited", "provider_unavailable", "tool_failed"},
+        retryable=code
+        in {"rate_limited", "provider_unavailable", "tool_failed", "local_file_context_too_large"},
         traceId=str(uuid4()),
     )
 
@@ -293,6 +296,10 @@ def validate_event(event_type, payload):
     if event_type == "error" and (
         payload.get("code") not in SAFE_ERROR_MESSAGES
         or payload.get("message") != SAFE_ERROR_MESSAGES[payload["code"]]
+    ):
+        raise fail("invalid_request")
+    if "paragraphIndex" in payload and (
+        type(payload["paragraphIndex"]) is not int or not 0 <= payload["paragraphIndex"] < 4096
     ):
         raise fail("invalid_request")
     if event_type == "message.delta" and not isinstance(payload.get("text"), str):
@@ -607,6 +614,13 @@ class EventJournal:
                         and source["study_id"] not in {None, session["study_id"]}
                     ):
                         raise ValueError("foreign study")
+                if kind == "local_file":
+                    from ..local_files.policy import allowed
+
+                    if session_id is None or not allowed(
+                        db, identity, session_id, control=control, owner=owner
+                    ):
+                        raise ValueError("local file outside current scope")
                 archived = False
                 if source is not None:
                     cutoff = source["readable_until"]

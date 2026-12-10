@@ -12,6 +12,7 @@ from .agent_runtime.answer_llm import AnswerLLMConfig
 from .agent_runtime.memory_extraction import MemoryExtractionConfig
 from .archive_contract import ARTIFACT_DIRECTORY, ONLINE_REPORT_DAYS
 from .engine_protocol import EngineConfig
+from .local_files.config import LocalFilesConfig
 from .retrieval.systemone_client import (
     DEFAULT_SYSTEMONE_ENDPOINT,
     SystemOneConfig,
@@ -374,6 +375,7 @@ class WorkbenchConfig:
     answer_llm: AnswerLLMConfig = field(default_factory=AnswerLLMConfig)
     memory_extraction: MemoryExtractionConfig = field(default_factory=MemoryExtractionConfig)
     notes: NotesConfig = field(default_factory=NotesConfig)
+    local_files: LocalFilesConfig = field(default_factory=LocalFilesConfig)
     cold_retention: ColdRetentionConfig = field(default_factory=ColdRetentionConfig)
     chat_socket: Path | None = None
     feedback_reviewer_ids: frozenset[str] = frozenset()
@@ -518,6 +520,8 @@ class WorkbenchConfig:
                     "reasoning_effort",
                     "history_max_turns",
                     "history_max_tokens",
+                    "context_window_tokens",
+                    "max_request_bytes",
                     "strict_zdr",
                     "allow_private_http",
                 ),
@@ -541,6 +545,7 @@ class WorkbenchConfig:
             research_strict_artifact_verification=flag(
                 env.get("WORKBENCH_RESEARCH_STRICT_ARTIFACT_VERIFICATION", "0")
             ),
+            local_files=LocalFilesConfig.from_env(env),
             origin=env.get("WORKBENCH_ORIGIN", ""),
             engine=EngineConfig.from_env(env),
             feedback_cycle=_section(

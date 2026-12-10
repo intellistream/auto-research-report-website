@@ -138,6 +138,43 @@ def test_compact_evidence_bounds_preserve_identity():
     assert all(row["target"]["anchor"] == "fixed" for row in compact["items"])
 
 
+def test_file_diagnostics_leave_room_for_citable_evidence():
+    hits = [
+        {
+            "resourceId": f"node-{i}",
+            "fileId": "paper",
+            "parseVersion": "v1",
+            "locationId": f"anchor-{i}",
+            "location": {"page": i + 1, "bbox": [20, 40, 70, 80]},
+            "text": "Evidence from the paper.",
+        }
+        for i in range(3)
+    ]
+    coverage = {
+        "fileId": "paper",
+        "parseVersion": "v1",
+        "totalPages": 100,
+        "usablePages": list(range(1, 101)),
+        "missing": [{"page": 3, "message": "部分区域未复核" * 500}],
+        "missingTruncated": True,
+        "issues": [],
+    }
+    data = {"hits": hits, "fileCoverage": [coverage], "coverageNotice": "Partial coverage"}
+    answer = compact_result(data)
+    assert answer["hits"] == hits
+    assert answer["returnedForAnswer"] == 3
+    assert len(json.dumps(answer, ensure_ascii=False).encode()) <= 5500
+    assert answer["coverageNotice"] == data["coverageNotice"]
+    assert answer["fileCoverageTruncated"]
+    assert answer["fileCoverage"][0]["hasReportedGaps"]
+    assert answer["fileCoverage"][0]["pagesWithReportedGaps"] == [3]
+    assert data["fileCoverage"][0]["missing"] == coverage["missing"]
+    assert "fileCoverageTruncated" not in data
+
+    small = {"hits": [], "fileCoverage": [{**coverage, "missing": [], "missingTruncated": False}]}
+    assert compact_result(small)["fileCoverage"] == small["fileCoverage"]
+
+
 def test_generic_question_and_status_question_do_not_silently_drop_data(feedback_world):
     world, create = feedback_world
     create("pending item")
