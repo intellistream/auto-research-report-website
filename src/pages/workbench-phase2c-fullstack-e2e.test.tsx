@@ -253,7 +253,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     await waitFor(() => expect(jar.requests(/\/turns$/, "POST").at(-1)?.status).toBe(201), { timeout: LIVE_UI_TIMEOUT });
     const sent = jar.requests(/\/turns$/, "POST").at(-1)!;
     expect(sent.path).not.toContain(parked.sessionId);
-    await screen.findByText("回答完成", {}, { timeout: 15000 });
+    await screen.findByText("检索材料已返回", { selector: '[role="status"]' }, { timeout: 15000 });
     fireEvent.click(parkedLink);
     await readyAgent(LIVE_UI_TIMEOUT);
     expect(screen.getByTestId("phase2c-location").textContent).toContain(parked.sessionId);
