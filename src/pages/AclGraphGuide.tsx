@@ -2,7 +2,7 @@ import TimeBlock from "./TimeBlock";
 import { useState } from "react";
 import {
   ArrowRight, Box, Check, Clapperboard, Cpu, Factory, GitBranch,
-  Layers3, ListOrdered, MapPin, Play, Repeat2, Timer,
+  Layers3, ListOrdered, MapPin, Play, Timer,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import "./aclgraph-guide.css";
@@ -33,13 +33,12 @@ function PhaseExplorer() {
   const decode = phase === "decode";
   return (
     <div className="acl-phase-explorer">
-      <div className="acl-interaction-heading">
+      <div className="acl-interaction-heading acl-timeline-card-heading">
         <div><p className="acl-mini-label">换个推理阶段，看看谁在等谁</p><h3>同一台 NPU，忙碌程度大不同</h3></div>
-        <span className="acl-interaction-hint"><Repeat2 size={14} aria-hidden="true" /> 点一下切换</span>
-      </div>
-      <div className="acl-guide-toggle" role="group" aria-label="选择推理阶段">
-        <button type="button" aria-pressed={!decode} aria-controls="acl-phase-result" onClick={() => setPhase("prefill")}>Prefill<span>（首字读题）</span></button>
-        <button type="button" aria-pressed={decode} aria-controls="acl-phase-result" onClick={() => setPhase("decode")}>Decode<span>（逐字吐词）</span></button>
+        <div className="acl-guide-toggle" role="group" aria-label="选择推理阶段">
+          <button type="button" aria-pressed={!decode} aria-controls="acl-phase-result" onClick={() => setPhase("prefill")}>Prefill<span>（首字读题）</span></button>
+          <button type="button" aria-pressed={decode} aria-controls="acl-phase-result" onClick={() => setPhase("decode")}>Decode<span>（逐字吐词）</span></button>
+        </div>
       </div>
       <div className="acl-phase-result" id="acl-phase-result" data-phase={phase}>
         <div className="acl-phase-copy" aria-live="polite" aria-atomic="true">
@@ -156,10 +155,12 @@ function ReplayExperiment() {
   const [longOperators, setLongOperators] = useState(false);
   return (
     <div className="acl-guide-overview">
-      <div className="acl-interaction-heading"><div><p className="acl-mini-label">动手看懂 · CPU / NPU 时间线</p><h3>图重放省去了哪部分工作？</h3></div><Timer size={24} aria-hidden="true" /></div>
-      <div className="acl-guide-toggle" role="group" aria-label="选择算子耗时">
-        <button type="button" aria-pressed={!longOperators} aria-controls="acl-replay-result" onClick={() => setLongOperators(false)}>算子耗时短<span>（典型 Decode）</span></button>
-        <button type="button" aria-pressed={longOperators} aria-controls="acl-replay-result" onClick={() => setLongOperators(true)}>算子耗时长<span>（典型 Prefill / 大批次）</span></button>
+      <div className="acl-interaction-heading acl-timeline-card-heading">
+        <div><p className="acl-mini-label">动手看懂 · CPU / NPU 时间线</p><h3>图重放省去了哪部分工作？</h3></div>
+        <div className="acl-guide-toggle" role="group" aria-label="选择算子耗时">
+          <button type="button" aria-pressed={!longOperators} aria-controls="acl-replay-result" onClick={() => setLongOperators(false)}>算子耗时短<span>（典型 Decode）</span></button>
+          <button type="button" aria-pressed={longOperators} aria-controls="acl-replay-result" onClick={() => setLongOperators(true)}>算子耗时长<span>（典型 Prefill / 大批次）</span></button>
+        </div>
       </div>
       <p className="acl-timeline-scale">教学示意 · 两图同一刻度，时间向右 <ArrowRight size={14} aria-hidden="true" /><span>块越宽，耗时越长</span></p>
       <div className="acl-execution-grid" id="acl-replay-result"><ExecutionDiagram longOperators={longOperators} /><ExecutionDiagram replay longOperators={longOperators} /></div>
@@ -290,24 +291,36 @@ export function AclGraphGuide() {
       <section className="acl-guide-step" id="acl-step-3" aria-labelledby="acl-step-3-title">
         <StepHeading number="03" label="看清收益与边界" title="ACL Graph 有什么用？为什么不能「无脑全开」？" />
         <SavingsEstimator />
-        <section className="acl-constraints" aria-labelledby="acl-constraints-title">
-          <div className="acl-subsection-heading"><span className="acl-subsection-icon acl-warning-icon"><Box size={19} aria-hidden="true" /></span><div><p className="acl-mini-label">边界 · 固定的流程，也有固定的要求</p><h3 id="acl-constraints-title">静态图的三大硬性前提</h3></div></div>
-          <p>先看最基础的情况：同一张普通静态图，不修改图任务，直接反复重放。</p>
-          <div className="acl-constraint-grid">{constraints.map(({ icon: Icon, number, title, text }) => <div className="acl-constraint-card" key={number}><div className="acl-constraint-top"><Icon size={20} aria-hidden="true" /><span>前提 {Number(number)}</span></div><h4>{title}</h4><p>{text}</p></div>)}</div>
-          <p className="acl-guide-note">固定的是图使用的形状、地址和流程，不是输入数值。工程上还可用尺寸补齐、多图匹配，以及后端支持的任务参数更新来适配变化。</p>
-        </section>
-        <section className="acl-guide-modes" aria-labelledby="acl-forward-title">
-          <div className="acl-subsection-heading"><span className="acl-subsection-icon"><Layers3 size={19} aria-hidden="true" /></span><div><p className="acl-mini-label">折中 · 规整的录下来，变化的留在外面</p><h3 id="acl-forward-title">同一层前向的三种执行模式</h3></div></div>
-          <p>当一层里的部分算子，尤其是依赖变长上下文的注意力计算，难以满足静态前提时，可以只录下其中规整的片段。</p>
-          <p className="acl-guide-note">把一层简化成三步：先把输入转换成注意力要用的三份表示（Q、K、V），再为上下文打分，最后汇总输出。真实前向还有更多算子；FULL 通常捕获整次模型前向，这里只展开一层。</p>
-          <ForwardDiagram mode="NONE" /><ForwardDiagram mode="PIECEWISE" /><ForwardDiagram mode="FULL" />
-          <p className="acl-forward-note">整图重放的注意力后端还需支持相应的参数更新与同步。是否更快，仍要看批次和后端条件。 <a href="https://docs.vllm.ai/projects/ascend/en/v0.23.0/developer_guide/Design_Documents/ACL_Graph.html#full-vs-piecewise-on-ascend" target="_blank" rel="noreferrer">实现说明 ↗</a></p>
-          <details className="acl-advanced-modes">
-            <summary>进阶扩展：vLLM-Ascend 里怎么自动选模式？</summary>
-            <p><code>FULL_DECODE_ONLY</code>：仅对符合条件的 Decode 批次用整图，Prefill 保持动态执行。</p>
-            <p><code>FULL_AND_PIECEWISE</code>：根据批次形态，在整图与分段重放之间切换；符合条件的 Decode 用整图，混合或其他适配批次用分段。</p>
-            <p>最终模式还受硬件、注意力后端与配置约束，必要时会回退。 <a href="https://docs.vllm.ai/projects/ascend/en/v0.23.0/user_guide/feature_guide/graph_mode.html" target="_blank" rel="noreferrer">图模式文档 ↗</a></p>
-          </details>
+        <section className="acl-full-boundary" aria-labelledby="acl-full-boundary-title">
+          <header className="acl-boundary-heading">
+            <h3 id="acl-full-boundary-title">为什么不能总用整图重放？</h3>
+            <p>能否整图重放，取决于当前批次和后端能否满足图的约束。即使能重放，收益也取决于还能省下多少下发等待。</p>
+          </header>
+          <section className="acl-constraints" aria-labelledby="acl-constraints-title">
+            <div className="acl-subsection-heading">
+              <span className="acl-subsection-icon acl-warning-icon"><Box size={19} aria-hidden="true" /></span>
+              <div><p className="acl-mini-label">边界 · 固定的流程，也有固定的要求</p><h4 id="acl-constraints-title">静态图的三大硬性前提</h4></div>
+            </div>
+            <p>先看最基础的情况：同一张普通静态图，不修改图任务，直接反复重放。</p>
+            <div className="acl-constraint-grid">{constraints.map(({ icon: Icon, number, title, text }) => <div className="acl-constraint-card" key={number}><div className="acl-constraint-top"><Icon size={20} aria-hidden="true" /><span>前提 {Number(number)}</span></div><h5>{title}</h5><p>{text}</p></div>)}</div>
+            <p className="acl-guide-note">固定的是图使用的形状、地址和流程，不是输入数值。工程上还可用尺寸补齐、多图匹配，以及后端支持的任务参数更新来适配变化。</p>
+          </section>
+          <section className="acl-guide-modes" aria-labelledby="acl-forward-title">
+            <div className="acl-subsection-heading">
+              <span className="acl-subsection-icon"><Layers3 size={19} aria-hidden="true" /></span>
+              <div><p className="acl-mini-label">折中 · 规整的录下来，变化的留在外面</p><h4 id="acl-forward-title">同一层前向的三种执行模式</h4></div>
+            </div>
+            <p>当一层里的部分算子，尤其是依赖变长上下文的注意力计算，难以满足静态前提时，可以只录下其中规整的片段。</p>
+            <p className="acl-guide-note">把一层简化成三步：先把输入转换成注意力要用的三份表示（Q、K、V），再为上下文打分，最后汇总输出。真实前向还有更多算子；FULL 通常捕获整次模型前向，这里只展开一层。</p>
+            <ForwardDiagram mode="NONE" /><ForwardDiagram mode="PIECEWISE" /><ForwardDiagram mode="FULL" />
+            <p className="acl-forward-note">整图重放的注意力后端还需支持相应的参数更新与同步。是否更快，仍要看批次和后端条件。 <a href="https://docs.vllm.ai/projects/ascend/en/v0.23.0/developer_guide/Design_Documents/ACL_Graph.html#full-vs-piecewise-on-ascend" target="_blank" rel="noreferrer">实现说明 ↗</a></p>
+            <details className="acl-advanced-modes">
+              <summary>进阶扩展：vLLM-Ascend 里怎么自动选模式？</summary>
+              <p><code>FULL_DECODE_ONLY</code>：仅对符合条件的 Decode 批次用整图，Prefill 保持动态执行。</p>
+              <p><code>FULL_AND_PIECEWISE</code>：根据批次形态，在整图与分段重放之间切换；符合条件的 Decode 用整图，混合或其他适配批次用分段。</p>
+              <p>最终模式还受硬件、注意力后端与配置约束，必要时会回退。 <a href="https://docs.vllm.ai/projects/ascend/en/v0.23.0/user_guide/feature_guide/graph_mode.html" target="_blank" rel="noreferrer">图模式文档 ↗</a></p>
+            </details>
+          </section>
         </section>
       </section>
 
