@@ -112,18 +112,14 @@ class FrozenResearchHTTP:
                 output = {
                     "readings": [
                         {
-                            "sourceId": row["id"],
+                            "sourceId": row["sourceId"],
+                            "contentHash": row["contentHash"],
                             "readDepth": row["readDepth"],
                             "relevance": "related" if self.related_only else "direct",
                             "readStatus": "read",
-                            "excerpts": [
-                                {
-                                    "field": "fullText" if row.get("fullText") else "summary",
-                                    "start": 0,
-                                    "end": len(row.get("fullText") or row["summary"]),
-                                    "text": row.get("fullText") or row["summary"],
-                                }
-                            ],
+                            "spanIds": [
+                                span["spanId"] for span in row["spans"] if span.get("citable", True)
+                            ][:8],
                             "limitations": [
                                 "Only supplied excerpts were read; no experiments were reproduced."
                             ],
