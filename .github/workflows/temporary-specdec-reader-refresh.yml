@@ -12,8 +12,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - pr: 129
-            branch: fix/specdec-live-pr-trend-20261202
           - pr: 231
             branch: research/specdec-evidence-20261208
     env:
@@ -93,5 +91,5 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$OLD_SHA"
           git merge-base --is-ancestor "$BASE_SHA" HEAD
           git merge-base --is-ancestor "$OLD_SHA" HEAD
-          git push origin HEAD:refs/heads/automation/specdec-reader-conflict-result-$PR_NUMBER-20261211
+          git push origin HEAD:refs/heads/automation/specdec-reader-conflict-result-$PR_NUMBER-20261211b
           git rev-parse HEAD
