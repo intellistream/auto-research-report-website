@@ -1,5 +1,5 @@
 {
-  "commit": "892e176b25c982b5ae1be6c6778bd7eb2afe35c9",
+  "commit": "77acdb0eca1b59d036c6ad0d128a2e97fa9b66ff",
   "files": {
     "__init__.py": "feef728bbdb9ff6c05fa96d9868e5dbbcc78203705ee5d86157c5ce57a6a9ad8",
     "agents/__init__.py": "3f7fda622d899246bc27a10be8a55f48fb368795b49aa51d47a8977a5d17d069",
@@ -168,8 +168,8 @@
     "github_urls.py": "faf9f59b7e54e43a1a716992cec8f3787270284a2dd0ef4560f671870c0e5a91",
     "http_deadline.py": "05aa0195866d23792c87c46e9c8e50b3c5f319b06526b01f19b96542574fec93",
     "lookup/__init__.py": "19032a1d0c061890a2cd31e652d767e3de3fd09aac37c6b88a97db33348c2730",
-    "lookup/arxiv.py": "ba44e32f50f4e546603f3f3eb0dc0dcff96cb8bddadbaa3737f4fe74602f247d",
-    "lookup/arxiv_pdf.py": "470955bf79a1fbe7fd1b3c971b48571bab5ba22674d87653bcc1ac7857ec7a7f",
+    "lookup/arxiv.py": "ee87714cde4fb698073404a70173655151cb5147ead0ca916f25b70fc46e7adc",
+    "lookup/arxiv_pdf.py": "eca53dbdea3dae0276a0ab1e2e0dccb2947dd885b4a039da4788870994e4bdf8",
     "lookup/body_observation.py": "3b4e1fd1a689fcdbf5e03f67b9bde487e7f5684f96d0b73e0c099b5c2143e369",
     "lookup/github.py": "f38e8a339e8b8f46fd605c733020062054d95012d87690def33b5a8523b5f8d7",
     "operators/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -270,18 +270,18 @@
     "topics/agent_markdown.py": "ece9a370abfddfb0e2b58dca449baabd00f182a6725270272db7c5c91651827b",
     "topics/agent_storage.py": "c05b0c2d2942818bcdac88721bede83b129f89db372c278c960aa8d78feb71da",
     "topics/api.py": "2fec49c3a388385f85855d37a59c52c0888d1f07f3ef56af1a2f037bc39b2329",
-    "topics/evidence_reading.py": "44a35364a02f66bab143cb211c35b339718dd10d99d819bcbbdc4870f7f355ef",
+    "topics/evidence_reading.py": "0936b8e0f302939f4141622fdcf533bbddccebc6c7a98a9df3afbc38f3087fb9",
     "topics/jobs.py": "b929a65eb852b3b593813ae793e9fecfa137ba5298fd570d209c4dfd20c7dd55",
-    "topics/model_budget.py": "714c3af81b383a973360e124ecbbf128ee4859f1d9b5212bd655d9e4ff775d88",
-    "topics/paper_fulltext.py": "fea3feef14100a2404c8c98b0ddd5f9d3def1bf1f8200ac53e3439f472995a8f",
+    "topics/model_budget.py": "31723d9258a26a78e1910c6c06c435e5f0f1837a43d1c257ec6b42b006edbdbd",
+    "topics/paper_fulltext.py": "244bb3477ee841fb775ed4250587c4ae00985297db766446881ed1a002998fce",
     "topics/pdf.py": "21a9341a0381b1daf68a212c1a85654b4884b8445834400cce3365be289f2fb7",
     "topics/pr_evidence.py": "0aa88eb773ff495e7fafa47c5099e2b504acd874b378832693fb2f9df7b946fa",
-    "topics/quality.py": "e77c2d14361fbc60b74e6399cada37dcaeea020fc4e092090991d26c22da3fb4",
-    "topics/query.py": "00846ba84d6390a749417ac94757483d81b770d255d20fb53ecf13fb2199b265",
-    "topics/query_plan.py": "9824c79fbfbd8da9681a6dd53fdcfffcf6b07c31ff2671a84bb9c81113bb2393",
+    "topics/quality.py": "4318f899c26a76885bc61fa4ad8ac83c4608721e220465db6c813368208c5b52",
+    "topics/query.py": "915d125977caa679b204162d0de64548981bd98c44d42e73979a60355ab4b507",
+    "topics/query_plan.py": "86aeba6e51553bcc5de809ab51a4a130fc9e6596352515dddb7f27a1771bc9e9",
     "topics/report_title.py": "6b193e1e912e7115c1783fdc84817a305472f0960f64cd6102f270074cc34ed4",
-    "topics/reports.py": "f4846e3174702a0850353d6e4af9d808d5b275f60259daa920c6894a38f4c699",
-    "topics/research_synthesis.py": "fc297645e3208bd89f75a7b8dd1206ed27a7c34f90b3710aa808097a5982d8d8",
+    "topics/reports.py": "bc73155640b1e597a76c5f69f8adbecdf4ff836d02838abf435d7e5c33915581",
+    "topics/research_synthesis.py": "7d82632aa26c891594c8fa2ab0ab239c19794456a2f6020939e8c3fe7898f502",
     "topics/storage.py": "358ba426bb8d3c76c6e56998fcb6d6bd847dea28b81148dfc052a0f226d69f01",
     "topics/verification.py": "8abb6910f264b3a1c7f7a0cf9b685c42904bbdf0560e17400342940986e74c27",
     "workflow/__init__.py": "e5425912289153ac2ffd7551cbfdf542bfc45ba827c6cfc2513374dfe01ab97f",
@@ -292,5 +292,5 @@
     "workflow/tasks.py": "d03a7bb6675dbbe721437b9d8b45e059b6f90a6442370b9ab222abb37c377518"
   },
   "repository": "https://github.com/intellistream/auto-research-report",
-  "sourceTree": "1f3f28b441036bf8451c5b602d6c38a5f259b8d4"
+  "sourceTree": "cfa75750d55dded93f26bb167084853795b27410"
 }

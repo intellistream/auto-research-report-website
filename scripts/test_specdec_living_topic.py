@@ -1,4 +1,5 @@
 """The live SpecDec topic must remain independent of archived publications."""
+import hashlib
 import json
 from copy import deepcopy
 from datetime import date, timedelta
@@ -19,7 +20,23 @@ class SpecDecLivingTopic(unittest.TestCase):
     def test_retired_publications_and_preserved_baseline(self):
         for field in ("report", "survey", "academicPaper"):
             self.assertNotIn(field, self.topic)
-        self.assertFalse((ARCHIVE / "topic-papers/speculative-decoding").exists())
+        # Retired from live navigation; already-published immutable URLs remain valid.
+        frozen_paper = ARCHIVE / "topic-papers/speculative-decoding" / (
+            "55a5ac0230875b20dc43011902adf41d3f47d466b4fc871309ac15c265a835ba"
+        )
+        expected = {
+            "manifest.json": "7ada09fd0d19731a5b5dc02e75da8af9616bc601c6aa211f9175494bf3e8b772",
+            "paper.docx": "984c86da97d53d5ac3b74205441c0d8995f8015cf928903189f3d3cc0012f7f4",
+            "paper.html": "8befbafc19b4ada1a25f2243d4b06fc1df3850ac68fbef6137b2204ed9ad39f4",
+            "paper.md": "72781e88cd5c560c836dedc4244c529ae00f33b2d2ab0c4de7352da076c87b38",
+            "paper.pdf": "121f32199e361d8e457e3981ad01e092b520a4b25040243e966d4723aad2cdd3",
+            "paper.tex": "0693f9d73c65b749959f5a9cc5d46ab42b25549a6cece57486124ce5d33d6783",
+            "references.bib": "b0106817cf3bd52e5113a99d731e8b3543ac708c3c2e8b652350c1f55efd4e1d",
+            "sources.zip": "67bef37a5518056409b25574fb6a513d5c698acf5f4a9bc21ea8bec60091bd17"
+        }
+        self.assertEqual({p.name for p in frozen_paper.iterdir()}, set(expected))
+        for name, digest in expected.items():
+            self.assertEqual(hashlib.sha256((frozen_paper / name).read_bytes()).hexdigest(), digest)
         version = self.topic["archivedSurvey"]["reportVersion"]
         frozen = ARCHIVE / "topic-reports/speculative-decoding" / version
         self.assertTrue((frozen / "manifest.json").is_file())

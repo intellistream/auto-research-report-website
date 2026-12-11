@@ -17,10 +17,10 @@ function renderDirectory(topics: Topic[], schemaVersion: TopicIndex["schemaVersi
 }
 
 describe("technical topic directory", () => {
-  it("keeps the published topic order and appends RSI and sparse KV", () => {
+  it("appends new topics without reordering existing published topics", () => {
     const cards = renderDirectory(index.topics);
     const ids = index.topics.map(topic => topic.id);
-    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "slo-inference-execution", "kv-quantization", "distributed-parallel-optimization", "pd-disaggregation", "rsi", "sparse-kv"]);
+    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "slo-inference-execution", "kv-quantization", "distributed-parallel-optimization", "pd-disaggregation", "rsi", "sparse-kv", "kv-eviction"]);
     ids.forEach((id, position) => expect(cards[position]).toContain(`href="/topics/${id}"`));
     const parallelCard = cards.find(card => card.includes('href="/topics/distributed-parallel-optimization"'));
     expect(parallelCard).toContain("SGLang <strong>1</strong>");
@@ -43,6 +43,7 @@ describe("technical topic directory", () => {
       "/topics/pd-disaggregation?view=analysis",
       "/topics/rsi?view=analysis",
       "/topics/sparse-kv?view=analysis",
+      "/topics/kv-eviction?view=analysis",
       "/topics/pipeline-reordering?view=analysis",
     ];
     expect(cards).toHaveLength(index.topics.length + 1);

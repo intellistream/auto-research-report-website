@@ -13,7 +13,7 @@ dependencies = ["fastapi==0.163.1", "uvicorn==0.54.0", "httpx==0.28.1", "pydanti
 research-execution = "research_execution.runner:main"
 
 [project.optional-dependencies]
-producer = ["auto-research-report[api] @ git+https://github.com/intellistream/auto-research-report.git@892e176b25c982b5ae1be6c6778bd7eb2afe35c9"]
+producer = ["auto-research-report[api] @ git+https://github.com/intellistream/auto-research-report.git@77acdb0eca1b59d036c6ad0d128a2e97fa9b66ff"]
 dev = ["pytest==9.1.1", "ruff==0.14.14", "pypdf==6.21.4"]
 
 [tool.setuptools.packages.find]

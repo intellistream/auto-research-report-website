@@ -25,13 +25,14 @@ import {
   type RenderedBlock,
 } from "./public-page-dom";
 import "./content-feedback.css";
+import { publicPinnedBlocks } from "./public-reader-notes";
 
 const base = import.meta.env.BASE_URL + "feedback-pages/";
 const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
 const mirrorLogin = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
 const digest = /^[a-f0-9]{64}$/;
 const pointer = (i: number) => "/blocks/" + i;
-const projection = (doc: PageDocument) => new Map(doc.blocks.map((b, i) => [pointer(i), b.text]));
+const projection = (doc: PageDocument) => new Map(publicPinnedBlocks(doc).map(({ block, index }) => [pointer(index), block.text]));
 async function loadDocument(version: string, signal: AbortSignal) {
   if (!digest.test(version)) throw Error("原文版本无效。");
   const r = await fetch(base + "documents/" + version + ".json", { signal });
@@ -71,7 +72,7 @@ export function PinnedPublicPage() {
     <PublicContentSelection source={{ kind: "page", id: doc.page, version }} blocks={blocks} onAddNote={setNoteSelection} onOpenNotes={setRequestedNotes}>
       <article className="feedback-card page-feedback-source">
         <h1>{doc.title}</h1>
-        {doc.blocks.map((b, i) => (
+        {publicPinnedBlocks(doc).map(({ block: b, index: i }) => (
           <div key={i}>
             {b.context && b.context !== doc.blocks[i - 1]?.context && <h3>{b.context}</h3>}
             {b.imageUrl && /^https?:\/\//.test(b.imageUrl) && (

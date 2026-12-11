@@ -925,6 +925,28 @@ def _verify_private(db, owner):
         def tables(conn):
             return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
+        research_tables = {
+            "agent_research_schema",
+            "agent_project_evidence",
+            "agent_material_manifests",
+            "agent_skill_runs",
+            "agent_skill_artifacts",
+            "agent_research_judgments",
+            "agent_mechanism_entries",
+            "agent_research_dependencies",
+        }
+        if tables(db) & research_tables:
+            if tables(db) & research_tables != research_tables or db.execute(
+                "SELECT singleton,version FROM agent_research_schema"
+            ).fetchall() != [(1, 1)]:
+                raise OperationError("private_schema_invalid", 4)
+            from .research_schema import ensure_research_schema
+
+            # Only the in-memory reference is migrated. The candidate remains
+            # unchanged, including complete old backups without research tables.
+            expected.commit()
+            ensure_research_schema(expected)
+
         memory_tables = {
             "agent_memory_schema",
             "agent_memory_meta",

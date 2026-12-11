@@ -17,6 +17,7 @@ import { getAclGraphAnalysisStats } from "./aclgraph-analysis";
 import SloExecutionTopic, { SloExecutionCard } from "./SloExecutionTopic";
 import SpecDecTopic, { SpecDecTopicCard } from "./SpecDecTopic";
 import KvQuantizationTopic, { KvQuantizationTopicCard, kvQuantizationStats } from "./KvQuantizationTopic";
+import KvEvictionTopic, { KvEvictionTopicCard, kvEvictionStats } from "./KvEvictionTopic";
 import EngineeringTopicWorkbench, { EngineeringTopicCard } from "./EngineeringTopicWorkbench";
 import PdDisaggregationTopic, { PdDisaggregationTopicCard, pdStats } from "./PdDisaggregationTopic";
 import InferenceDiagnosisTopic, { InferenceDiagnosisTopicCard } from "./InferenceDiagnosisTopic";
@@ -82,6 +83,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
   const totalTopicPRs = publishedTopics.reduce((sum, t) => {
     if (t.id === "aclgraph") return sum + getAclGraphAnalysisStats().prs;
     if (t.id === "kv-quantization") return sum + kvQuantizationStats.prs;
+    if (t.id === "kv-eviction") return sum + kvEvictionStats.prs;
     if (t.id === "pd-disaggregation") return sum + pdStats.prs;
     if (t.id === "sparse-kv") return sum + sparseKvStats.prs;
     return sum + (t.counts?.total ?? 0);
@@ -109,6 +111,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
           <SloExecutionTopic topic={topic} />
         ) : topic.id === "kv-quantization" ? (
           <KvQuantizationTopic topic={topic} />
+        ) : topic.id === "kv-eviction" ? (
+          <KvEvictionTopic />
         ) : topic.id === "pd-disaggregation" ? (
           <PdDisaggregationTopic topic={topic} />
         ) : topic.id === "rsi" ? (
@@ -160,6 +164,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
                 <SloExecutionCard key={row.id} topic={row} />
               ) : row.id === "kv-quantization" ? (
                 <KvQuantizationTopicCard key={row.id} topic={row} />
+              ) : row.id === "kv-eviction" ? (
+                <KvEvictionTopicCard key={row.id} />
               ) : row.id === "pd-disaggregation" ? (
                 <PdDisaggregationTopicCard key={row.id} topic={row} />
               ) : row.id === "rsi" ? (
