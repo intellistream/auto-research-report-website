@@ -544,6 +544,17 @@ def create_app(
                     application.state.local_files_service = local_files_router.service
                     application.state.local_files_worker = local_files_worker
                     application.include_router(local_files_router)
+                    from .project_evidence import build_project_evidence_router
+
+                    application.include_router(
+                        build_project_evidence_router(
+                            runtime_router=runtime_router,
+                            member_dependency=require_agent_member,
+                            research_store=store,
+                            public_resolver=notes_router.service.public_source_resolver,
+                            clock=clock,
+                        )
+                    )
                     await asyncio.to_thread(local_files_worker.recover, startup=True)
                     local_files_task = asyncio.create_task(local_files_worker.loop())
                     outbox = AgentOutboxWorker(
