@@ -7,7 +7,7 @@ permissions:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -93,5 +93,5 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$OLD_SHA"
           git merge-base --is-ancestor "$BASE_SHA" HEAD
           git merge-base --is-ancestor "$OLD_SHA" HEAD
-          git push origin HEAD:refs/heads/automation/specdec-reader-conflict-result-$PR_NUMBER-20261210
+          git push origin HEAD:refs/heads/automation/specdec-reader-conflict-result-$PR_NUMBER-20261211
           git rev-parse HEAD
