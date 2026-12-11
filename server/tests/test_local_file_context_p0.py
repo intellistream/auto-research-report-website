@@ -8,6 +8,7 @@ import threading
 import time
 from collections import Counter
 from types import SimpleNamespace
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
@@ -87,6 +88,274 @@ def mount_health_routes(files, env):
     files[0].app.router.routes.extend(
         route for route in host.routes if getattr(route, "path", "") in {"/healthz", "/readyz"}
     )
+
+
+def published_selection(env):
+    from test_research_skill_and_outbox import CONFIG, World, report_data
+
+    from research_workbench.agent_skills import AgentOutboxWorker
+    from research_workbench.research import publication
+
+    # Replace this fixture's frozen research rows/DDL with the current empty
+    # publication schema, retaining its seeded owners and project bindings.
+    with env.control.transaction() as db:
+        empty_tables = [
+            row[0]
+            for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            if row[0].startswith("wb_research_")
+            and row[0] not in {"wb_research_meta", "wb_research_studies"}
+        ]
+        for table in empty_tables:
+            db.execute(f'DROP TABLE "{table}"')
+    env.research.initialize()
+    env.research.configure_execution(CONFIG, 86400)
+    job = env.research.enqueue(
+        h.OWNER, env.studies[h.OWNER], "Offline mixed selection", idempotency_key=str(uuid4())
+    )[0]
+    delivery = env.research.claim_delivery()
+    prepared, _, action = env.research.prepare_delivery(job["id"], delivery["lease_token"])
+    assert action == "reconcile"
+    document = report_data(sections=[dict(title="Selection", body="前😀后，可信内容")])
+    raw = {
+        "json": json.dumps(document, ensure_ascii=False).encode(),
+        "html": b"<p>Offline report</p>",
+        "pdf": b"%PDF-controlled-offline",
+    }
+    import hashlib
+
+    manifest = {
+        kind: dict(
+            sha256=hashlib.sha256(data).hexdigest(),
+            bytes=len(data),
+            version=1,
+            contentType={
+                "json": "application/json",
+                "html": "text/html; charset=utf-8",
+                "pdf": "application/pdf",
+            }[kind],
+        )
+        for kind, data in raw.items()
+    }
+    snapshot = World.snapshot(SimpleNamespace(now=env.clock), prepared, artifacts=manifest)
+    assert env.research.record_snapshot(job["id"], prepared["lease_token"], snapshot)
+    assert publication.publish_result(
+        env.research, job["id"], prepared["lease_token"], snapshot, raw
+    )
+    worker = AgentOutboxWorker(env.control, env.kb, env.research, clock=env.clock)
+    assert worker.run_once()["acked"] == 1
+    with env.control.connection() as db:
+        version = db.execute(
+            "SELECT report_version FROM wb_research_reports WHERE report_id=?", (job["id"],)
+        ).fetchone()[0]
+    path = "/sections/0/body"
+    return dict(
+        id="mixed-private-selection",
+        kind="section",
+        label="Report selection",
+        reportId=job["id"],
+        reportVersion=version,
+        jsonPointer=path,
+        sectionId=path,
+        anchor=f"wb-sel:v1?ptr={quote(path, safe='')}&s=1&e=2",
+    )
+
+
+def test_mixed_pdf_and_report_selection_has_no_loop_sql_and_keeps_anchors(files, env, monkeypatch):
+    from research_workbench.agent_runtime.reference_contract import ReferenceResolver
+    from research_workbench.agent_storage.user_kb_store import UserKBConnectionPool
+
+    loop_thread, counts = [None], Counter()
+    guard = threading.Lock()
+    connect = sqlite3.connect
+
+    class CountedConnection(sqlite3.Connection):
+        def execute(self, *args, **kwargs):
+            if threading.get_ident() == loop_thread[0]:
+                with guard:
+                    counts["execute"] += 1
+            return super().execute(*args, **kwargs)
+
+    def counted_connect(*args, **kwargs):
+        if threading.get_ident() == loop_thread[0]:
+            with guard:
+                counts["connect"] += 1
+        kwargs["factory"] = CountedConnection
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", counted_connect)
+    env.kb.pool.close_all()
+    env.kb.pool = UserKBConnectionPool(env.kb.data_dir, revocation_dir=env.kb.revocation_dir)
+    full.project_with_switches(files, env, True)
+    chip = published_selection(env)
+    file = h.ready(files, text=synthetic_pdf(), filename="mixed-14-pages.pdf")
+    document = ReferenceResolver._document
+    reads = []
+
+    def slow_document(self, report):
+        if loop_thread[0] is not None:
+            reads.append(threading.get_ident())
+        time.sleep(0.06)  # A report read must not hold up the event loop.
+        return document(self, report)
+
+    monkeypatch.setattr(ReferenceResolver, "_document", slow_document)
+    chosen_nodes, sent = [], []
+
+    def provider(request):
+        sent.append(request.content)
+        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+        selection = data["evidence"]["selectedContent"]["items"][0]
+        assert selection["target"] == {
+            key: chip[key] for key in ("reportId", "reportVersion", "anchor")
+        }
+        assert selection["excerpt"] == "😀"
+        report_sources = selection["citationSourceIds"]
+        chosen_nodes.extend(report_sources)
+        selected = data["evidence"]["selectedFiles"][0]
+        segment = next(s for s in selected["segments"] if "KVCacheNeedle" in s[4])
+        assert full.wire_position(selected, segment[1])["page"] == 6
+        return full.response(
+            json.dumps(
+                dict(
+                    paragraphs=[
+                        dict(text="Report selection.", sources=report_sources),
+                        dict(text="PDF page six.", sources=[segment[0]]),
+                    ]
+                )
+            )
+        )
+
+    client = full.model(files, provider)
+    stop, stalls = threading.Event(), []
+
+    async def heartbeat():
+        previous = time.perf_counter()
+        while not stop.is_set():
+            await asyncio.sleep(0.005)
+            now = time.perf_counter()
+            stalls.append(max(0, (now - previous) * 1000 - 5))
+            previous = now
+
+    async def start():
+        loop_thread[0] = threading.get_ident()
+        task = asyncio.create_task(heartbeat())
+        await asyncio.sleep(0.01)
+        return task
+
+    gc.collect()
+    task = files[0].portal.call(start)
+    try:
+        created = files[0].post(
+            f"/api/agent/sessions/{files[-1]}/turns",
+            json=dict(
+                message="Explain KVCacheNeedle on page 6 and the report selection.",
+                references=[
+                    dict(
+                        id=file["fileId"],
+                        kind="local_file",
+                        fileId=file["fileId"],
+                        label=file["filename"],
+                    ),
+                    chip,
+                ],
+            ),
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        assert created.status_code == 201, created.text
+        turn = created.json()
+        events = files[0].get(turn["eventsUrl"])
+    finally:
+        stop.set()
+
+        async def drain():
+            await task
+
+        files[0].portal.call(drain)
+        loop_thread[0] = None
+        files[0].portal.call(client.aclose)
+    status = files[0].get("/api/agent/turns/" + turn["turnId"]).json()
+    assert status["state"] == "completed", events.text
+    assert len(sent) == 1 and len(stalls) > 10
+    history = files[0].get("/api/agent/sessions/" + files[-1]).json()["messages"]
+    answer = next(m for m in history if m["turnId"] == turn["turnId"] and m["role"] == "assistant")
+    question = next(m for m in history if m["turnId"] == turn["turnId"] and m["role"] == "user")
+    reference = next(c for c in question["references"] if c["kind"] == "section")
+    assert (
+        reference["anchor"] == chip["anchor"]
+        and reference["reportVersion"] == chip["reportVersion"]
+    )
+    report_citations = answer["paragraphs"][0]["citations"]
+    with env.kb.connection(h.OWNER) as db:
+        for citation in report_citations:
+            row = db.execute(
+                "SELECT source_id FROM kb_nodes WHERE node_id=?", (citation["resourceId"],)
+            ).fetchone()
+            assert row[0] == chip["reportId"]
+    assert len(report_citations) == len(chosen_nodes)
+    pdf = answer["paragraphs"][1]["citations"][0]
+    assert pdf["fileId"] == file["fileId"] and pdf["parseVersion"] == file["parseVersion"]
+    assert pdf["location"]["page"] == 6 and pdf["locationId"]
+    metrics = dict(
+        loop_connect=counts["connect"],
+        loop_execute=counts["execute"],
+        max_stall_ms=max(stalls),
+        model_calls=0,
+    )
+    print("MIXED_METRICS=" + json.dumps(metrics, sort_keys=True))
+    assert counts["connect"] == counts["execute"] == 0, metrics
+    assert all(thread != files[0].portal.call(threading.get_ident) for thread in reads)
+    assert max(stalls) < 50, metrics
+
+
+@pytest.mark.parametrize(
+    "change,code",
+    [
+        ("revoke", "stream_resume_unavailable"),
+        ("delete", "stream_resume_unavailable"),
+        ("version", "version_conflict"),
+    ],
+)
+def test_mixed_selection_rechecks_report_after_preflight(files, env, change, code):
+    full.project_with_switches(files, env, True)
+    chip = published_selection(env)
+    file = h.ready(files, text=synthetic_pdf(), filename="mixed-revocation.pdf")
+    sent, preflighted = [], []
+    client = full.model(
+        files, lambda request: sent.append(request) or full.response("MUST_NOT_SEND")
+    )
+    preflight = files[3].answer_generator.preflight
+
+    async def revoke_after_preflight(*, context, query):
+        await preflight(context=context, query=query)
+        preflighted.append(True)
+
+        def change_report(worker, snapshot):
+            with worker.control_store.transaction() as db:
+                if change == "revoke":
+                    db.execute(
+                        "UPDATE wb_project_settings SET use_reports=0 WHERE study_id=?",
+                        (env.studies[h.OWNER],),
+                    )
+                elif change == "delete":
+                    db.execute(
+                        "UPDATE wb_research_reports SET delete_requested_at=? WHERE report_id=?",
+                        (env.clock(), chip["reportId"]),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE wb_research_reports SET report_version='changed' WHERE report_id=?",
+                        (chip["reportId"],),
+                    )
+
+        await context_work(files[3], context.state, change_report, content=False)
+
+    files[3].answer_generator.preflight = revoke_after_preflight
+    try:
+        events, status, messages = full.ask(files, [file], extra_references=[chip], tool=None)
+        assert preflighted and status["state"] == "failed", events.text
+        assert status["errorCode"] == code
+        assert not sent and not messages
+    finally:
+        files[0].portal.call(client.aclose)
 
 
 def test_readyz_busy_grace_expires_and_never_covers_invalid_role(files, env, monkeypatch):

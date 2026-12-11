@@ -3379,28 +3379,34 @@ class AgentRuntimeService:
                 and all(chip["kind"] == "local_file" for chip in references)
             ):
                 # Attached private references enter the same lineage fence as retrieved evidence.
-                with self.kb_store.connection(state.owner_user_id) as db:
-                    refs = set()
-                    for chip in references:
-                        if chip["kind"] == "local_file":
-                            refs.add("local_file:" + chip["fileId"])
-                        if chip["kind"] in {"report", "section", "note"}:
-                            if chip["kind"] == "note":
-                                refs.add("note:" + chip["noteId"])
-                            else:
-                                for node_id in chip["nodeIds"]:
-                                    row = db.execute(
-                                        "SELECT * FROM kb_nodes WHERE node_id=?", (node_id,)
-                                    ).fetchone()
-                                    if row is None:
-                                        raise fail("not_found")
-                                    refs.update(
-                                        self.skills.authorize_node(
-                                            SkillContext(self.skills, state), db, row
-                                        )[0]
-                                    )
-                    self.track_sources(state, refs)
-                    self.verify_sources(state, refs, db=db)
+                def attach_sources(context):
+                    from .context_work import check_cancelled
+
+                    service, snapshot = context.runtime.service, context.state
+                    with service.kb_store.connection(snapshot.owner_user_id) as db:
+                        refs = set()
+                        for chip in snapshot.references:
+                            check_cancelled(snapshot)
+                            if chip["kind"] == "local_file":
+                                refs.add("local_file:" + chip["fileId"])
+                            if chip["kind"] in {"report", "section", "note"}:
+                                if chip["kind"] == "note":
+                                    refs.add("note:" + chip["noteId"])
+                                else:
+                                    for node_id in chip["nodeIds"]:
+                                        check_cancelled(snapshot)
+                                        row = db.execute(
+                                            "SELECT * FROM kb_nodes WHERE node_id=?", (node_id,)
+                                        ).fetchone()
+                                        if row is None:
+                                            raise fail("not_found")
+                                        refs.update(
+                                            context.runtime.authorize_node(context, db, row)[0]
+                                        )
+                        service.track_sources(snapshot, refs)
+                        service.verify_sources(snapshot, refs, db=db)
+
+                await SkillContext(self.skills, state).run_sync(attach_sources, content=False)
             file_settings = None
             if tool == "kb_decision_search" and getattr(state, "full_file_context", None):
                 file_settings = await SkillContext(self.skills, state).run_sync(
@@ -3417,32 +3423,43 @@ class AgentRuntimeService:
                 for chip in references
                 if chip["kind"] == "public_selection"
             ]
-            selected_private = [
-                self.references.private_selection(
-                    state.owner_user_id, chip, context=SkillContext(self.skills, state)
-                )
-                for chip in references
-                if chip["kind"] == "section" and "anchor" in chip
-            ]
-            if selected_private:
-                if not self.skills.settings(SkillContext(self.skills, state))["use_reports"]:
-                    raise SkillNotAllowedError()
-                with self.kb_store.connection(state.owner_user_id) as db:
-                    selected_refs = set()
-                    for item in selected_private:
-                        for node_id in item["nodeIds"]:
-                            row = db.execute(
-                                "SELECT * FROM kb_nodes WHERE node_id=?", (node_id,)
-                            ).fetchone()
-                            if row is None:
-                                raise fail("not_found")
-                            selected_refs.update(
-                                self.skills.authorize_node(
-                                    SkillContext(self.skills, state), db, row
-                                )[0]
+
+            def private_selections(context):
+                from .context_work import check_cancelled
+
+                service, snapshot = context.runtime.service, context.state
+                selected = []
+                for chip in snapshot.references:
+                    check_cancelled(snapshot)
+                    if chip["kind"] == "section" and "anchor" in chip:
+                        selected.append(
+                            service.references.private_selection(
+                                snapshot.owner_user_id, chip, context=context
                             )
-                    self.track_sources(state, selected_refs)
-                    self.verify_sources(state, selected_refs, db=db)
+                        )
+                if selected:
+                    if not context.runtime.settings(context)["use_reports"]:
+                        raise SkillNotAllowedError()
+                    with service.kb_store.connection(snapshot.owner_user_id) as db:
+                        selected_refs = set()
+                        for item in selected:
+                            for node_id in item["nodeIds"]:
+                                check_cancelled(snapshot)
+                                row = db.execute(
+                                    "SELECT * FROM kb_nodes WHERE node_id=?", (node_id,)
+                                ).fetchone()
+                                if row is None:
+                                    raise fail("not_found")
+                                selected_refs.update(
+                                    context.runtime.authorize_node(context, db, row)[0]
+                                )
+                        service.track_sources(snapshot, selected_refs)
+                        service.verify_sources(snapshot, selected_refs, db=db)
+                return selected
+
+            selected_private = await SkillContext(self.skills, state).run_sync(
+                private_selections, content=False
+            )
             if selected_public:
                 if not self.skills.settings(SkillContext(self.skills, state))["use_public_daily"]:
                     raise SkillNotAllowedError()

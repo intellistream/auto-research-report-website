@@ -167,13 +167,24 @@ async def prepare_selected_context(service, state, query):
     )
     required = dict(selectedMaterials=selected.data)
     selections = []
-    for chip in state.references:
+    for index, chip in enumerate(state.references):
         if chip["kind"] == "public_selection":
             item = service.references.public_selection(chip)
             service.register_public_source(state, item["target"], item["highlightText"])
             selections.append(dict(target=item["target"], excerpt=item["highlightText"]))
         elif chip["kind"] == "section" and "anchor" in chip:
-            item = service.references.private_selection(state.owner_user_id, chip, context=context)
+
+            def resolve_selection(worker, snapshot, position=index):
+                from ..agent_runtime.context_work import check_cancelled
+
+                check_cancelled(snapshot)
+                return worker.references.private_selection(
+                    snapshot.owner_user_id,
+                    snapshot.references[position],
+                    context=SkillContext(worker.skills, snapshot),
+                )
+
+            item = await context_work(service, state, resolve_selection, content=False)
             selections.append(dict(target=item["target"], excerpt=item["highlightText"]))
     if selections:
         required["selectedContent"] = service.skills.bounded_items("items", selections)
