@@ -145,7 +145,8 @@ export default function AclGraphAnalysis({
   const lastProblemPage = useRef<string | undefined>(undefined);
   const sections = useMemo(() => graphSections(problems, topic === "inference-diagnosis"), [problems, topic]);
   const stats = getAclGraphAnalysisStats(problems);
-  const otherRepositories = Object.entries(getAclGraphRepositoryCounts(problems)).filter(([repository]) => !["vllm-project/vllm", "vllm-project/vllm-ascend"].includes(repository));
+  const repositoryCounts = Object.entries(getAclGraphRepositoryCounts(problems));
+  const otherRepositories = repositoryCounts.filter(([repository]) => !["vllm-project/vllm", "vllm-project/vllm-ascend"].includes(repository));
   const cardParam = query.get("card");
   const activeEntry = cardParam ? findAclGraphCardById(cardParam, problems) : undefined;
   const problemParam = activeEntry?.problem.id ?? query.get("problem");
@@ -387,8 +388,12 @@ export default function AclGraphAnalysis({
       {copy.scope && <p>{copy.scope}</p>}
       <div className="acl-analysis-stats" aria-label="专题剖析统计">
         <span><strong>{stats.problems}</strong> {labels.count}</span>
-        <span>{stats.papers === stats.fulltextPapers ? `${stats.fulltextPapers} 篇全文论文` : `${stats.papers} 篇论文（全文 ${stats.fulltextPapers}）`}</span>
-        <span>{stats.prs} 条工程 PR <small>{!generalTopic && <>vLLM Ascend {stats.ascendPrs} · vLLM {stats.upstreamPrs}</>}{otherRepositories.map(([repository, count]) => <span key={repository}> · {formatRepositoryLabel(repository)} {count}</span>)}</small></span>
+        <span>{stats.papers > 0 && stats.papers === stats.fulltextPapers ? `${stats.fulltextPapers} 篇全文论文`
+          : stats.fulltextPapers > 0 ? `${stats.papers} 篇论文（全文 ${stats.fulltextPapers}）`
+          : `${stats.papers} 篇论文`}</span>
+        <span>{stats.prs} 条工程 PR {generalTopic
+          ? repositoryCounts.length > 0 && <small>{repositoryCounts.map(([repository, count], index) => <span key={repository}>{index > 0 ? " · " : ""}{formatRepositoryLabel(repository)} {count}</span>)}</small>
+          : <small>vLLM Ascend {stats.ascendPrs} · vLLM {stats.upstreamPrs}{otherRepositories.map(([repository, count]) => <span key={repository}> · {formatRepositoryLabel(repository)} {count}</span>)}</small>}</span>
         <span className="acl-analysis-tip">点击卡片查看完整剖析 <ArrowUpRight size={14} aria-hidden="true" /></span>
       </div>
     </header>}
