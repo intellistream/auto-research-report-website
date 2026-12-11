@@ -4,6 +4,8 @@ export type ArtifactUpdatedData = { "artifactId": string; "artifactRevision": nu
 
 export type Conditions = { "hardware"?: (string | null); "model"?: (string | null); "precision"?: (string | null); "parallelism"?: (string | null); "workload"?: (string | null); "memoryBudget"?: (string | null); "baselineTuning"?: (string | null); "metric"?: (string | null); "unknownFields"?: Array<string>; };
 
+export type CreateMaterialManifest = { "projectId": string; "query": string; "days": number; "selections": Array<ManifestSelectionInput>; "mode": "deep_research" | "local_skill"; };
+
 export type EvidenceLocator = { "page": (number | null); "section": (string | null); "locationId": (string | null); "parseVersion": (string | null); };
 
 export type ExperimentPlan = { "baseline": string; "intervention": string; "metric": string; "decisionRule": string; "executionEvidenceIds": Array<string>; };
@@ -13,6 +15,10 @@ export type FalsifiableJudgmentCard = { "mechanismKey": string; "claim": string;
 export type JudgmentEvidenceRelation = { "evidenceId": string; "relation": "supports" | "refutes" | "unknown"; "unknownReason"?: (string | null); };
 
 export type JudgmentValidationError = { "field": string; "code": "required" | "support_locator_required"; "message": string; };
+
+export type ManifestSelectionInput = { "evidenceId": string; "pinnedRevision": string; "expectedUse": "public_lookup" | "private_context"; };
+
+export type MaterialManifestView = { "id": string; "projectId": string; "sessionId": string; "revision": number; "state": "draft" | "confirmed" | "revoked"; "manifest": (ResearchRunMaterialManifest | null); "receipts": Array<MaterialReceipt>; "unsupported": Array<MaterialReceipt>; "canConfirm": boolean; "invalidationReason": (string | null); };
 
 export type MaterialReceipt = { "evidenceId": string; "status": "not_sent" | "received" | "consumed" | "excluded" | "failed"; "reason": (string | null); "consumedDigest": (string | null); "consumerStage": (string | null); };
 
@@ -24,7 +30,7 @@ export type PaperIdentity = { "arxivId": (string | null); "version": (number | n
 
 export type ProjectEvidenceItem = { "id": string; "projectId": string; "sourceKey": string; "pinnedRevision": string; "kind": "local_file" | "daily" | "topic" | "arxiv" | "report_excerpt"; "paperIdentity": PaperIdentity; "locator": EvidenceLocator; "readDepth": "metadata" | "abstract" | "sections" | "full_text" | "visual_checked"; "evidenceLevel": (string | null); "conditions": Conditions; "limitations": Array<string>; "revision": number; };
 
-export type ResearchRunMaterialManifest = { "schemaVersion": 1; "id": string; "ownerId": string; "projectId": string; "sessionId": string; "revision": number; "authzVersion": number; "query": string; "days": number; "mode": "public_only" | "local_context" | "private_materials"; "digest": string; "materials": Array<MaterialSelection>; "receipts": Array<MaterialReceipt>; };
+export type ResearchRunMaterialManifest = { "schemaVersion": 1; "id": string; "ownerId": string; "projectId": string; "sessionId": string; "revision": number; "authzVersion": number; "query": string; "days": number; "mode": "public_only" | "local_context" | "private_materials" | "deep_research" | "local_skill"; "digest": string; "materials": Array<MaterialSelection>; "receipts": Array<MaterialReceipt>; };
 
 export type RouteFields = { "nearestWorkGap"?: string; "sourceEvidence"?: string; "brokenAssumption"?: string; "coreBarrier"?: string; "criticalConditions"?: string; "withdrawalCriterion"?: string; };
 

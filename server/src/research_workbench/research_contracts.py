@@ -195,10 +195,39 @@ class ResearchRunMaterialManifest(StrictContract):
     authzVersion: Revision
     query: Annotated[str, Field(min_length=1, max_length=20_000, pattern=r"\S")]
     days: Annotated[int, Field(ge=1, le=3650)]
-    mode: Literal["public_only", "local_context", "private_materials"]
+    mode: Literal[
+        "public_only", "local_context", "private_materials", "deep_research", "local_skill"
+    ]
     digest: Digest
     materials: Annotated[list[MaterialSelection], Field(max_length=1000)]
     receipts: Annotated[list[MaterialReceipt], Field(max_length=1000)]
+
+
+class ManifestSelectionInput(StrictContract):
+    evidenceId: Id
+    pinnedRevision: Id
+    expectedUse: Literal["public_lookup", "private_context"]
+
+
+class CreateMaterialManifest(StrictContract):
+    projectId: Id
+    query: Annotated[str, Field(min_length=1, max_length=20_000, pattern=r"\S")]
+    days: Annotated[int, Field(ge=1, le=3650)]
+    selections: Annotated[list[ManifestSelectionInput], Field(max_length=1000)]
+    mode: Literal["deep_research", "local_skill"]
+
+
+class MaterialManifestView(StrictContract):
+    id: Id
+    projectId: Id
+    sessionId: Id
+    revision: Revision
+    state: Literal["draft", "confirmed", "revoked"]
+    manifest: ResearchRunMaterialManifest | None
+    receipts: Annotated[list[MaterialReceipt], Field(max_length=1000)]
+    unsupported: Annotated[list[MaterialReceipt], Field(max_length=1000)]
+    canConfirm: bool
+    invalidationReason: ShortText | None
 
 
 def _canonical_json(value: Any) -> str:
@@ -219,7 +248,9 @@ def compute_manifest_digest(manifest: ResearchRunMaterialManifest | Mapping[str,
         manifest = ResearchRunMaterialManifest.model_validate(
             dict(manifest) | {"digest": "0" * 64, "receipts": []}
         )
-    payload = manifest.model_dump(mode="json", exclude={"digest", "receipts", "materials"})
+    # A server-generated row ID is not execution scope. Equivalent drafts have
+    # the same digest even when their storage IDs differ.
+    payload = manifest.model_dump(mode="json", exclude={"id", "digest", "receipts", "materials"})
     payload["materials"] = sorted(
         [item.model_dump(mode="json") for item in manifest.materials if item.selected],
         key=_canonical_json,
@@ -505,6 +536,9 @@ CONTRACT_MODELS = (
     MaterialSelection,
     MaterialReceipt,
     ResearchRunMaterialManifest,
+    ManifestSelectionInput,
+    CreateMaterialManifest,
+    MaterialManifestView,
     RouteFields,
     ExperimentPlan,
     JudgmentEvidenceRelation,

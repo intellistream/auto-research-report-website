@@ -4205,6 +4205,144 @@
         "unknownReason": "No experiment yet"
       },
       "valid": false
+    },
+    {
+      "name": "ManifestSelectionInput valid",
+      "model": "ManifestSelectionInput",
+      "value": {
+        "evidenceId": "e1",
+        "pinnedRevision": "v1",
+        "expectedUse": "public_lookup"
+      },
+      "valid": true
+    },
+    {
+      "name": "ManifestSelectionInput extra",
+      "model": "ManifestSelectionInput",
+      "value": {
+        "evidenceId": "e1",
+        "pinnedRevision": "v1",
+        "expectedUse": "public_lookup",
+        "extra": "forbidden"
+      },
+      "valid": false
+    },
+    {
+      "name": "ManifestSelectionInput weak type",
+      "model": "ManifestSelectionInput",
+      "value": {
+        "evidenceId": 1,
+        "pinnedRevision": "v1",
+        "expectedUse": "public_lookup"
+      },
+      "valid": false
+    },
+    {
+      "name": "CreateMaterialManifest valid",
+      "model": "CreateMaterialManifest",
+      "value": {
+        "projectId": "p1",
+        "query": "research",
+        "days": 7,
+        "selections": [
+          {
+            "evidenceId": "e1",
+            "pinnedRevision": "v1",
+            "expectedUse": "public_lookup"
+          }
+        ],
+        "mode": "deep_research"
+      },
+      "valid": true
+    },
+    {
+      "name": "CreateMaterialManifest extra",
+      "model": "CreateMaterialManifest",
+      "value": {
+        "projectId": "p1",
+        "query": "research",
+        "days": 7,
+        "selections": [
+          {
+            "evidenceId": "e1",
+            "pinnedRevision": "v1",
+            "expectedUse": "public_lookup"
+          }
+        ],
+        "mode": "deep_research",
+        "extra": "forbidden"
+      },
+      "valid": false
+    },
+    {
+      "name": "CreateMaterialManifest weak type",
+      "model": "CreateMaterialManifest",
+      "value": {
+        "projectId": "p1",
+        "query": "research",
+        "days": "1",
+        "selections": [
+          {
+            "evidenceId": "e1",
+            "pinnedRevision": "v1",
+            "expectedUse": "public_lookup"
+          }
+        ],
+        "mode": "deep_research"
+      },
+      "valid": false
+    },
+    {
+      "name": "MaterialManifestView valid",
+      "model": "MaterialManifestView",
+      "value": {
+        "id": "m1",
+        "projectId": "p1",
+        "sessionId": "s1",
+        "revision": 1,
+        "state": "revoked",
+        "manifest": null,
+        "receipts": [],
+        "unsupported": [],
+        "canConfirm": false,
+        "invalidationReason": "source_unavailable"
+      },
+      "valid": true
+    },
+    {
+      "name": "MaterialManifestView extra",
+      "model": "MaterialManifestView",
+      "value": {
+        "id": "m1",
+        "projectId": "p1",
+        "sessionId": "s1",
+        "revision": 1,
+        "state": "revoked",
+        "manifest": null,
+        "receipts": [],
+        "unsupported": [],
+        "canConfirm": false,
+        "invalidationReason": "source_unavailable",
+        "extra": "forbidden"
+      },
+      "valid": false
+    },
+    {
+      "name": "MaterialManifestView weak type",
+      "model": "MaterialManifestView",
+      "value": {
+        "id": "m1",
+        "projectId": "p1",
+        "sessionId": "s1",
+        "revision": "1",
+        "state": "revoked",
+        "manifest": null,
+        "receipts": [],
+        "unsupported": [],
+        "canConfirm": false,
+        "invalidationReason": "source_unavailable"
+      },
+      "valid": false
     }
   ],
   "arxivCases": [
@@ -4273,5 +4411,5 @@
       "error": true
     }
   ],
-  "manifestDigest": "84cef67d44cb49e8913c55a91028ca4abc3f95ff84611dd0955a712c89122955"
+  "manifestDigest": "134dcc4f812fd3d7f571ca143fa0ebe13338fe3969128a4aeb0e07ce02e754ae"
 }

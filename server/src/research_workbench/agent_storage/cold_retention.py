@@ -390,8 +390,10 @@ def _tainted_sessions(db, typed_identities, refs):
 
 
 def _scrub_hot(kb_store, db, report_id, now, *, deleted):
+    from ..agent_skills.material_manifest import revoke_manifests
     from ..project_judgments.revocation import revoke_sources
 
+    revoke_manifests(db, _derived_sources(db, report_id))
     revoke_sources(kb_store, db, _derived_sources(db, report_id), now)
     # Only typed provenance and exact structured identities authorize erasure.
     sources = _derived_sources(db, report_id)

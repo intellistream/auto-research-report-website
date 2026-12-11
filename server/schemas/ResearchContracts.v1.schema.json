@@ -172,6 +172,56 @@
       "title": "Conditions",
       "type": "object"
     },
+    "CreateMaterialManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "days": {
+          "maximum": 3650,
+          "minimum": 1,
+          "title": "Days",
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "deep_research",
+            "local_skill"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "projectId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Projectid",
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Query",
+          "type": "string"
+        },
+        "selections": {
+          "items": {
+            "$ref": "#/$defs/ManifestSelectionInput"
+          },
+          "maxItems": 1000,
+          "title": "Selections",
+          "type": "array"
+        }
+      },
+      "required": [
+        "projectId",
+        "query",
+        "days",
+        "selections",
+        "mode"
+      ],
+      "title": "CreateMaterialManifest",
+      "type": "object"
+    },
     "EvidenceLocator": {
       "additionalProperties": false,
       "properties": {
@@ -554,6 +604,139 @@
         "message"
       ],
       "title": "JudgmentValidationError",
+      "type": "object"
+    },
+    "ManifestSelectionInput": {
+      "additionalProperties": false,
+      "properties": {
+        "evidenceId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Evidenceid",
+          "type": "string"
+        },
+        "expectedUse": {
+          "enum": [
+            "public_lookup",
+            "private_context"
+          ],
+          "title": "Expecteduse",
+          "type": "string"
+        },
+        "pinnedRevision": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Pinnedrevision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidenceId",
+        "pinnedRevision",
+        "expectedUse"
+      ],
+      "title": "ManifestSelectionInput",
+      "type": "object"
+    },
+    "MaterialManifestView": {
+      "additionalProperties": false,
+      "properties": {
+        "canConfirm": {
+          "title": "Canconfirm",
+          "type": "boolean"
+        },
+        "id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "invalidationReason": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Invalidationreason"
+        },
+        "manifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResearchRunMaterialManifest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Projectid",
+          "type": "string"
+        },
+        "receipts": {
+          "items": {
+            "$ref": "#/$defs/MaterialReceipt"
+          },
+          "maxItems": 1000,
+          "title": "Receipts",
+          "type": "array"
+        },
+        "revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "sessionId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Sessionid",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "draft",
+            "confirmed",
+            "revoked"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "unsupported": {
+          "items": {
+            "$ref": "#/$defs/MaterialReceipt"
+          },
+          "maxItems": 1000,
+          "title": "Unsupported",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "sessionId",
+        "revision",
+        "state",
+        "manifest",
+        "receipts",
+        "unsupported",
+        "canConfirm",
+        "invalidationReason"
+      ],
+      "title": "MaterialManifestView",
       "type": "object"
     },
     "MaterialReceipt": {
@@ -1185,7 +1368,9 @@
           "enum": [
             "public_only",
             "local_context",
-            "private_materials"
+            "private_materials",
+            "deep_research",
+            "local_skill"
           ],
           "title": "Mode",
           "type": "string"

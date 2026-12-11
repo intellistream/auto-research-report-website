@@ -1898,8 +1898,10 @@ def _scrub_identity_copies(store, db, identities, now, *, kind=None):
         sources |= {child for source in tuple(sources) for child in _derived_sources(db, source)}
     typed_identities = {kind: identities, "source": sources}
 
+    from ..agent_skills.material_manifest import revoke_manifests
     from ..project_judgments.revocation import revoke_sources
 
+    revoke_manifests(db, sources)
     revoke_sources(store, db, sources, now)
 
     def linked(target_type, target_id):
