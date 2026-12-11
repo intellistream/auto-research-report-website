@@ -370,6 +370,22 @@ describe("analysis summaries and deep-linked modal content", () => {
     expect(html).toContain(`href="${card.url}"`);
     expect(html).not.toContain("<iframe");
   });
+
+  it("formats generalTopic repository counts without Ascend boilerplate or empty fulltext counts", () => {
+    const problems = makeAclGraphProblems().slice(0, 1);
+    problems[0].papers = problems[0].papers.slice(0, 1).map(paper => ({ ...paper, readDepth: "sections" }));
+    problems[0].prs = [
+      { ...problems[0].prs[0], id: "pr-sglang", prId: "sgl-project/sglang#1", repository: "sgl-project/sglang", number: 1 },
+      { ...problems[0].prs[1], id: "pr-vllm", prId: "vllm-project/vllm#2", repository: "vllm-project/vllm", number: 2 },
+    ];
+    const html = ssr(<AclGraphAnalysis problems={problems} generalTopic />, "/topics/general?view=analysis");
+    const stats = html.match(/aria-label="专题剖析统计">([\s\S]*?)<\/div>/)?.[1] ?? "";
+    expect(stats).toContain("1 篇论文");
+    expect(stats).not.toContain("全文 0");
+    expect(stats).toContain("2 条工程 PR");
+    expect(stats).toContain("<small><span>SGLang 1</span><span> · vLLM 上游 1</span></small>");
+    expect(stats).not.toContain("vLLM Ascend");
+  });
 });
 
 describe("modal keyboard actions", () => {

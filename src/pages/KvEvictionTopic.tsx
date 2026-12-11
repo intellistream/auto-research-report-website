@@ -34,12 +34,18 @@ export default function KvEvictionTopic() {
   return <TopicDetailLayout title={KV_EVICTION_TITLE} subtitle={KV_EVICTION_DESCRIPTION} className="kv-eviction-topic"
     sections={sections.map(item => ({ label: item.label, to: { pathname: KV_EVICTION_PATH, search: item.search }, current: section === item.id ? "page" : undefined }))}>
     {section === "guide" ? <KvEvictionGuide /> : <AclGraphAnalysis problems={KV_EVICTION_PROBLEMS}
+      generalTopic
       testId="kv-eviction-analysis" copy={{ eyebrow: "", title: "从闲置前缀驱逐到运行请求恢复",
         scope: "源码核对聚焦单实例 GPU 缓存，链接固定到 2026 年 12 月 6 日的主分支提交。论文涵盖驱逐策略、抢占调度与分层恢复。",
         background: "背景与场景", progress: "现有工作与进展", opportunity: "研究机会", paperGroup: "学术论文", showStepTags: false }}
       renderProgressLinks={problem => problem.id === "recovery" ? null : <div className="topic-section-links">
-        {problem.id === "prefix" ? <><a href={KV_EVICTION_SOURCES.vllmPool}>vLLM 块池 ↗</a><a href={KV_EVICTION_SOURCES.sglangExtend}>SGLang 扩展分配 ↗</a></>
-          : <><a href={KV_EVICTION_SOURCES.vllmRunning}>vLLM 运行分支 ↗</a><a href={KV_EVICTION_SOURCES.sglangRetract}>SGLang 回撤逻辑 ↗</a></>}
+        {problem.id === "prefix" ? <>
+          <a href={KV_EVICTION_SOURCES.vllmPool} target="_blank" rel="noopener noreferrer">vLLM 块池 ↗</a>
+          <a href={KV_EVICTION_SOURCES.sglangExtend} target="_blank" rel="noopener noreferrer">SGLang 扩展分配 ↗</a>
+        </> : <>
+          <a href={KV_EVICTION_SOURCES.vllmRunning} target="_blank" rel="noopener noreferrer">vLLM 运行分支 ↗</a>
+          <a href={KV_EVICTION_SOURCES.sglangRetract} target="_blank" rel="noopener noreferrer">SGLang 回撤逻辑 ↗</a>
+        </>}
       </div>} />}
   </TopicDetailLayout>;
 }
