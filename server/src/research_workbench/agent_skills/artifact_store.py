@@ -692,18 +692,34 @@ class ArtifactStore(MaterialManifestStore):
             self.clock(),
         )
 
-    def events(self, identity, run_id, after=None):
+    def next_event(self, identity, run_id, after=None):
+        """Return one authorized event, detached from its committed transaction."""
+        events, terminal = self.events(identity, run_id, after, next_only=True)
+        return events[0] if events else None, terminal
+
+    def events(self, identity, run_id, after=None, *, next_only=False):
         with self.access(identity, run_id) as (db, _, row, _):
             self._expire_artifacts(db, row)
             row = self.run_row(db, run_id)
-            events = db.execute(
-                "SELECT * FROM agent_skill_run_events WHERE run_id=? AND created_at>? ORDER BY seq",
-                (run_id, self.clock() - REPLAY_SECONDS),
-            ).fetchall()
-            first = events[0]["seq"] if events else row["event_seq"] + 1
+            cutoff = self.clock() - REPLAY_SECONDS
             cursor = after or 0
+            if next_only and row["state"] == "revoked":
+                # Privacy erasure intentionally removes old sequence entries.
+                # Deliver only the latest surviving receipt, never old run data.
+                receipt = db.execute(
+                    "SELECT * FROM agent_skill_run_events WHERE run_id=? AND seq>? "
+                    "AND created_at>? AND event_type='source.revoked' ORDER BY seq DESC LIMIT 1",
+                    (run_id, cursor, cutoff),
+                ).fetchone()
+                return [decode_event(receipt)] if receipt else [], True
+            head = db.execute(
+                "SELECT seq FROM agent_skill_run_events WHERE run_id=? AND created_at>? "
+                "ORDER BY seq LIMIT 1",
+                (run_id, cutoff),
+            ).fetchone()
+            first = head[0] if head else row["event_seq"] + 1
             if (
-                after is not None and (cursor > row["event_seq"] or cursor > 0 and not events)
+                after is not None and (cursor > row["event_seq"] or cursor > 0 and head is None)
             ) or cursor < first - 1:
                 snapshot = SkillSseEnvelope(
                     schemaVersion=1,
@@ -714,7 +730,12 @@ class ArtifactStore(MaterialManifestStore):
                     data=dict(snapshotPath=f"/api/agent/skill-runs/{run_id}"),
                 )
                 return [snapshot], True
-            return [decode_event(r) for r in events if r["seq"] > cursor], row["state"] not in {
+            events = db.execute(
+                "SELECT * FROM agent_skill_run_events WHERE run_id=? AND created_at>? "
+                "AND seq>? ORDER BY seq LIMIT ?",
+                (run_id, cutoff, cursor, 1 if next_only else -1),
+            ).fetchall()
+            return [decode_event(r) for r in events], row["state"] not in {
                 "queued",
                 "running",
             }

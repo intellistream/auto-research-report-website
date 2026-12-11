@@ -74,6 +74,9 @@ def runs(manifests, env):
     )
     manifests.client.app.include_router(router)
     manifests.runs, manifests.runner = router.service, router.runner
+    manifests.events_endpoint = next(
+        route.endpoint for route in router.routes if route.path.endswith("/events")
+    )
     manifests.actor = RunIdentity(OWNER, 1, fingerprint(env.tokens[OWNER]))
     return manifests
 
@@ -453,6 +456,100 @@ def test_sse_last_event_id_replay_expiry_snapshot_and_reconnect_auth(runs, env):
     with env.control.transaction() as db:
         db.execute("UPDATE wb_auth_sessions SET expires_at=?", (env.clock() - 1,))
     assert pins.call(runs, "GET", url, headers={"Last-Event-ID": str(seq[0])}).status_code == 401
+
+
+def live_events_request(runs, run):
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "https",
+            "server": ("workbench.sage.org.ai", 443),
+            "path": f"/api/agent/skill-runs/{run['id']}/events",
+            "root_path": "",
+            "query_string": b"",
+            "headers": [
+                (key.lower().encode(), value.encode())
+                for key, value in pins.harness.headers(runs.env).items()
+            ],
+            "app": runs.client.app,
+        }
+    )
+
+
+def start_live_events(runs, view=None):
+    run, _ = create(runs, view=view)
+    lease = runs.runs.acquire_lease(runs.actor, run["id"])
+    spec = workflow("paper_reading", "v1")[0]
+    attempt, _ = runs.runs.start_stage(runs.actor, lease, spec)
+    runs.runs.record_heartbeat(runs.actor, lease)
+    runs.runs.finish_stage(
+        runs.actor,
+        lease,
+        spec,
+        attempt,
+        StageResult("reading_note", "offline live SSE artifact"),
+        "causal_chain_reading",
+    )
+    events, terminal = runs.runs.events(runs.actor, run["id"])
+    assert not terminal and [event.type for event in events] == [
+        "run.phase",
+        "run.heartbeat",
+        "artifact.updated",
+    ]
+    return run
+
+
+def test_live_sse_authz_revocation_after_first_yield_drops_buffered_events(runs, env):
+    run = start_live_events(runs)
+
+    async def scenario():
+        response = await runs.events_endpoint(
+            run["id"], live_events_request(runs, run), env.members[OWNER]
+        )
+        iterator = response.body_iterator
+        try:
+            assert "event: run.phase" in await anext(iterator)
+            await asyncio.to_thread(env.control.bump_authz_version, OWNER)
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(anext(iterator), 1)
+        finally:
+            await iterator.aclose()
+
+    asyncio.run(scenario())
+    assert pins.call(runs, "GET", f"/api/agent/skill-runs/{run['id']}/events").status_code == 401
+    assert FakeExecutor.model_calls == 0
+
+
+def test_live_sse_source_deletion_after_first_yield_drops_buffered_events(runs, env):
+    from research_workbench.agent_storage import purge_deleted_report
+
+    source = pins.report_source(runs, env)
+    item = pins.pin(runs, **source)
+    view = manifest(runs, items=[mm.selection(item, "private_context")])
+    run = start_live_events(runs, view)
+
+    async def scenario():
+        response = await runs.events_endpoint(
+            run["id"], live_events_request(runs, run), env.members[OWNER]
+        )
+        iterator = response.body_iterator
+        try:
+            assert "event: run.phase" in await anext(iterator)
+            await asyncio.to_thread(
+                purge_deleted_report, env.kb, OWNER, source["sourceKey"][7:], now=env.clock()
+            )
+            receipt = await asyncio.wait_for(anext(iterator), 1)
+            assert "event: source.revoked" in receipt
+            assert "run.heartbeat" not in receipt and "artifact.updated" not in receipt
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(anext(iterator), 1)
+        finally:
+            await iterator.aclose()
+
+    asyncio.run(scenario())
+    assert get(runs, run).json()["state"] == "revoked"
+    assert FakeExecutor.model_calls == 0
 
 
 @pytest.mark.parametrize("owner", [OTHER, ADMIN, VIEWER])

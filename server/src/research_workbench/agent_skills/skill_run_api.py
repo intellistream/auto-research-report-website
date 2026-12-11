@@ -115,21 +115,24 @@ def build_skill_run_router(
             raise fail(422, "invalid_event_cursor")
         after = int(ids[0]) if ids else None
         actor = await identity(request, member, stream=True)
-        await asyncio.to_thread(store.events, actor, runId, after)
+        await asyncio.to_thread(store.next_event, actor, runId, after)
 
         async def stream():
             nonlocal after
             while True:
-                # Re-read auth and the durable window before each delivery; initial
-                # data is only a pre-header permission check, never a body cache.
+                # A yield returns control to the network. Reauthorize and read
+                # just one current event after every resume; keep no old batch.
                 try:
                     actor = await identity(request, member, stream=True)
-                    batch, terminal = await asyncio.to_thread(store.events, actor, runId, after)
+                    event, terminal = await asyncio.to_thread(store.next_event, actor, runId, after)
                 except (HTTPException, AgentRuntimeError):
                     return
-                for event in batch:
-                    yield f"id: {event.seq}\nevent: {event.type}\ndata: {event.model_dump_json()}\n\n"
+                if event is not None:
                     after = event.seq
+                    yield f"id: {event.seq}\nevent: {event.type}\ndata: {event.model_dump_json()}\n\n"
+                    if event.type in {"source.revoked", "snapshot_required"}:
+                        return
+                    continue
                 if terminal or await request.is_disconnected():
                     return
                 await asyncio.sleep(poll_seconds)
