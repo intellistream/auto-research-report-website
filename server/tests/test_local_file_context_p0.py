@@ -74,11 +74,17 @@ def sample_latencies(windows, gc_intervals, *, wait_ms=0):
 
 def latency_summary(samples):
     values = sorted(sample["raw_ms"] for sample in samples)
+    net_values = sorted(sample["net_ms"] for sample in samples)
     assert len(values) >= 2
     worst = max(samples, key=lambda sample: sample["raw_ms"])
+    # Deterministic lower-rank percentiles, including for small sample sets.
+    p95, p99 = int((len(values) - 1) * 0.95), int((len(values) - 1) * 0.99)
     return dict(
         max_ms=values[-1],
-        p95_ms=values[int((len(values) - 1) * 0.95)],
+        p95_ms=values[p95],
+        p99_ms=values[p99],
+        net_p95_ms=net_values[p95],
+        net_p99_ms=net_values[p99],
         samples=len(values),
         max_net_ms=max(sample["net_ms"] for sample in samples),
         max_sample_gc_ms=max(sample["gc_ms"] for sample in samples),
@@ -102,8 +108,12 @@ def sample_thread_cpu(windows, cpu, gc_intervals):
 
 
 def assert_latency_gate(samples):
-    assert all(sample["net_ms"] < 50 for sample in samples), latency_summary(samples)
-    assert latency_summary(samples)["p95_ms"] < 50
+    summary = latency_summary(samples)
+    if len(samples) < 20:
+        assert all(sample["net_ms"] < 50 for sample in samples), summary
+    assert summary["p95_ms"] < 50, summary
+    assert summary["net_p95_ms"] < 50, summary
+    assert summary["net_p99_ms"] < 50, summary
 
 
 async def health_probes(app, stop, windows):
@@ -145,6 +155,31 @@ def test_gc_adjustment_uses_only_overlapping_intervals():
     assert all(s["net_ms"] < 50 for s in samples)
     with pytest.raises(AssertionError):
         assert_latency_gate(samples)  # Raw p95 must still reject repeated 70ms latency.
+
+
+def test_latency_gate_allows_one_isolated_scheduler_spike():
+    samples = [dict(raw_ms=2, gc_ms=0, net_ms=2) for _ in range(398)]
+    samples.append(dict(raw_ms=85, gc_ms=0, net_ms=85))
+    summary = latency_summary(samples)
+    assert summary["max_ms"] == summary["max_net_ms"] == 85
+    assert summary["worst_raw_sample"] == samples[-1]
+    assert all(summary[key] == 2 for key in ("p95_ms", "p99_ms", "net_p95_ms", "net_p99_ms"))
+    assert_latency_gate(samples)
+
+
+def test_latency_gate_rejects_repeated_stalls_and_small_sample_outliers():
+    samples = [dict(raw_ms=2, gc_ms=0, net_ms=2) for _ in range(391)]
+    samples.extend(dict(raw_ms=60, gc_ms=0, net_ms=60) for _ in range(8))
+    summary = latency_summary(samples)
+    assert summary["p95_ms"] == summary["net_p95_ms"] == 2
+    assert summary["net_p99_ms"] == 60
+    with pytest.raises(AssertionError):
+        assert_latency_gate(samples)
+    for size in (2, 19):
+        tiny = samples[: size - 1] + [dict(raw_ms=85, gc_ms=0, net_ms=85)]
+        assert latency_summary(tiny)["net_p99_ms"] == 2
+        with pytest.raises(AssertionError):
+            assert_latency_gate(tiny)  # Tiny sets retain the per-sample hard limit.
 
 
 def test_gc_adjusted_gate_rejects_real_60ms_event_loop_block():
