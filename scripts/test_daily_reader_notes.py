@@ -17,6 +17,31 @@ IMPORTER = runpy.run_path(str(Path(__file__).with_name("import-pipeline-report.p
 
 
 class PublicReaderNotesTest(unittest.TestCase):
+    def test_shared_contract_cases_in_both_official_importers(self):
+        cases = json.loads((ROOT / "docs/contracts/public-reader-notes/cases.json").read_bytes())[
+            "cases"
+        ]
+        for row in cases:
+            with self.subTest(case=row["id"]):
+                self.assertEqual(is_internal_review(row["text"]), row["internal"])
+                self.assertEqual(
+                    clean_reader_notes(row["text"]), [] if row["internal"] else [row["text"]]
+                )
+        # Exercise the import boundary itself, rather than only its predicate.
+        case = self.pipeline_case()
+        probes = [r for r in cases if r["id"].startswith("audit-")]
+        for row in probes:
+            case.report["reader_notes"] = row["text"]
+            case.report["coverage_notice"] = None
+            case.write_run()
+            result = case.load()[0]
+            if row["internal"]:
+                self.assertEqual(
+                    result["intro"], [[{"text": reader_summary(result["counts"], True)}]]
+                )
+            else:
+                self.assertEqual(result["intro"][1][0]["text"], row["text"])
+
     def test_real_two_review_paragraphs_and_layout_variants_are_discarded_in_full(self):
         notice = json.loads(OLD.read_bytes())["intro"][1][0]["text"]
         self.assertEqual(len(notice), 12246)
@@ -137,6 +162,9 @@ class PublicReaderNotesTest(unittest.TestCase):
         for noise in (
             "待人工审稿：private-id",
             "待人工审稿: private-id",
+            "review_checklist: card_id=foo reasons=draft_missing",
+            "待核条目：foo（checkpoint_receipt_missing_or_unconfirmed）",
+            "待人工\u200b审稿：secret",
             json.loads(OLD.read_bytes())["intro"][1][0]["text"],
         ):
             buffer = BytesIO()
@@ -156,3 +184,21 @@ class PublicReaderNotesTest(unittest.TestCase):
             self.assertEqual(entry["workId"], "github:vllm-project/vllm#123")
             self.assertEqual(entry["paragraphs"][0][0]["text"], "原条目完整正文。")
             self.assertEqual(report["warnings"], [])
+
+    def test_docx_keeps_a_legitimate_url_containing_a_machine_word(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+
+        note = "来源 https://example.org/needs_revision-guide"
+        buffer = BytesIO()
+        with ZipFile(BytesIO(word_fixture.fixture())) as source, ZipFile(buffer, "w") as output:
+            for name in source.namelist():
+                raw = source.read(name)
+                if name == "word/document.xml":
+                    raw = raw.replace(
+                        b"<w:body>",
+                        ("<w:body><w:p><w:r><w:t>" + note + "</w:t></w:r></w:p>").encode(),
+                    )
+                output.writestr(name, raw)
+        report, _ = word_fixture.IMPORTER["parse"](word_fixture.NAME, buffer.getvalue())
+        self.assertEqual(report["intro"], [[{"text": note}]])

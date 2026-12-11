@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import date
 from urllib.parse import quote, unquote
 
+from .public_reader_note_policy import is_internal_review as _internal_review
 from .report_release import MAX_JSON_BYTES, SafeDirectory, strict_json_loads
 
 PUBLIC_PROJECTION = "public-text-v1"
@@ -18,16 +19,6 @@ LABEL = re.compile(
     "^(问题|背景与问题|优化方法|核心方法|方法|效果与边界|实验与边界|效果|来源|参考来源)[：:]"
     + SPACE
 )
-INTERNAL_REVIEW = re.compile(
-    r"待人工审稿(?:签字|[:：])|upstream_alert_unresolved|claim_not_supported|"
-    r"reader_receipt_missing|needs_revision|github:pull:|"
-    r"arxiv:(?:\d{4}\.\d{4,5}|[a-z.-]+/\d{7})@v",
-    re.IGNORECASE,
-)
-
-
-def _internal_review(text):
-    return bool(INTERNAL_REVIEW.search(re.sub(r"\s+", "", text)))
 
 
 def _reader_summary(total, papers, pending):

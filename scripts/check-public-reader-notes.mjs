@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
+import { isInternalReview } from "../src/pages/public-reader-note-policy.mjs";
 
 // Deliberately scan public fields, not source URLs or private review bundles.
 export function assertPublicText(text, location) {
-  if (/待人工审稿(?:签字|[:：])|upstream_alert_unresolved|claim_not_supported|reader_receipt_missing/i.test(text.replace(/\s+/gu, "")))
+  if (isInternalReview(text))
     throw Error("Internal review queue in public reader text: " + location);
 }
 export async function checkPublicReaderNotes(publicRoot = new URL("../public/", import.meta.url)) {

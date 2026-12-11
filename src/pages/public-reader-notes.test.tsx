@@ -10,6 +10,7 @@ import { projectDaily } from "./public-content-source";
 import { cleanReaderNote, isInternalReview, publicDailyIntro, publicPinnedBlocks } from "./public-reader-notes";
 import * as pageDom from "./public-page-dom";
 import type { Report } from "./report-preview-data";
+import contract from "../../docs/contracts/public-reader-notes/cases.json";
 
 const original = archived as Report;
 const summary = "本期共 38 条更新，含 10 篇论文；部分条目仍待核对。";
@@ -18,6 +19,23 @@ beforeEach(() => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it.each(contract.cases)("matches the shared policy and public projection: $id", row => {
+  expect(isInternalReview(row.text)).toBe(row.internal);
+  expect(cleanReaderNote(row.text)).toBe(row.internal ? null : row.text);
+  const report = { ...original, intro: [[{ text: row.text }]] };
+  expect(projectDaily(report).get("/intro/0")).toBe(row.internal ? summary : row.text);
+});
+
+it.each(contract.cases.filter(row => row.id.startsWith("audit-")))("renders the audit probe safely: $id", row => {
+  const report = { ...original, intro: [[{ text: row.text }]] };
+  const version = { sha256: report.sha256, path: "unused", counts: report.counts };
+  const catalog = { schemaVersion: 1 as const, days: { [report.day]: { current: report.sha256, versions: [version] } } };
+  const { container } = render(<MemoryRouter><DailyReportReader catalog={catalog} days={[report.day]} day={report.day} version={version} result={{ data: report }}/></MemoryRouter>);
+  expect(container.querySelector(".reader-intro-deck")?.textContent).toBe(row.internal ? summary : row.text);
+  expect(container.querySelectorAll(".reader-entry-card")).toHaveLength(38);
+  expect(container.querySelectorAll(".entry-warn-chip")).toHaveLength(20);
+});
 
 it.each(["待人工审稿签字", "待人工审稿：secret", "待 人工\n审稿 \n: secret", "upstream_alert_unresolved",
   "claim_not_supported", "reader_receipt_missing", "needs_revision", "github: pull : repo#1", "arxiv:2612.11762@v1"])("rejects the entire note containing %s", marker => {

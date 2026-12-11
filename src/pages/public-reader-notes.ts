@@ -1,12 +1,8 @@
 import type { Report } from "./report-preview-data";
 import type { PageDocument } from "./public-page-dom";
+import { isInternalReview } from "./public-reader-note-policy.mjs";
 
-// Keep this boundary identical to scripts/public_reader_notes.py. Source links
-// inside entry bodies are outside this boundary and must remain untouched.
-const INTERNAL_REVIEW = /待人工审稿(?:签字|[:：])|upstream_alert_unresolved|claim_not_supported|reader_receipt_missing|needs_revision|github:pull:|arxiv:(?:\d{4}\.\d{4,5}|[a-z.-]+\/\d{7})@v/i;
-export function isInternalReview(text: string): boolean {
-  return INTERNAL_REVIEW.test(text.replace(/\s+/gu, ""));
-}
+export { isInternalReview } from "./public-reader-note-policy.mjs";
 export function cleanReaderNote(text: string): string | null {
   return isInternalReview(text) ? null : text.trim() || null;
 }

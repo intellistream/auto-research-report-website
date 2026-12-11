@@ -10,10 +10,36 @@ from research_workbench.public_content_source import (
     project_daily,
     resolve_document,
 )
+from research_workbench.public_reader_note_policy import is_internal_review
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0d2e3327157c7430a30f35b95fe0c2ed2ed22a829106be14a575df36c003fe95"
 SUMMARY = "本期共 38 条更新，含 10 篇论文；部分条目仍待核对。"
+CASES = json.loads((ROOT / "docs/contracts/public-reader-notes/cases.json").read_bytes())["cases"]
+
+
+@pytest.mark.parametrize("row", CASES, ids=lambda row: row["id"])
+def test_shared_policy_and_backend_selection_projection(row):
+    assert is_internal_review(row["text"]) is row["internal"]
+    report = {"intro": [[{"text": row["text"]}]], "sections": []}
+    expected = "本期共 0 条更新，含 0 篇论文。" if row["internal"] else row["text"]
+    assert project_daily(report)["/intro/0"] == expected
+    doc = {
+        "page": "reports-2026-12-10",
+        "route": "/reports/2026-12-10",
+        "title": "日报",
+        "blocks": [{"text": row["text"], "context": "日报"}],
+    }
+    expected_page = (
+        "本期共 0 条更新，含 0 篇论文；部分条目仍待核对。" if row["internal"] else row["text"]
+    )
+    resolved = resolve_document(
+        "page:reports-2026-12-10@" + "a" * 64,
+        anchor("/blocks/0", len(expected_page)),
+        doc,
+        expected_page,
+    )
+    assert resolved["highlightText"] == expected_page
 
 
 def anchor(pointer, end):

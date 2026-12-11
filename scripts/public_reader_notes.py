@@ -1,18 +1,17 @@
 """Public reader notes only; internal review queues stay in the source bundle."""
 
 import re
+import runpy
+from pathlib import Path
 
-# Ignore layout whitespace so a wrapped label/code cannot evade the boundary.
-INTERNAL_REVIEW = re.compile(
-    r"待人工审稿(?:签字|[:：])|upstream_alert_unresolved|claim_not_supported|"
-    r"reader_receipt_missing|needs_revision|github:pull:|"
-    r"arxiv:(?:\d{4}\.\d{4,5}|[a-z.-]+/\d{7})@v",
-    re.IGNORECASE,
-)
-
-
-def is_internal_review(value):
-    return bool(INTERNAL_REVIEW.search(re.sub(r"\s+", "", value)))
+# Reuse the backend's stdlib-only policy without importing service dependencies
+# or changing sys.path. Importers run from the complete website checkout.
+is_internal_review = runpy.run_path(
+    str(
+        Path(__file__).resolve().parents[1]
+        / "server/src/research_workbench/public_reader_note_policy.py"
+    )
+)["is_internal_review"]
 
 
 def clean_reader_notes(value):

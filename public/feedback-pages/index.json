@@ -971,11 +971,11 @@
   "/topics/aclgraph?view=report&version=74b1b63d799c5c3800d493578b829c19d2cc7ba30db2148de620440063b3ab3d": "72ab0b668c43e4ff6221721c2f91087e9cad7a16d514b61f53f564ea8113a18c",
   "/topics/aclgraph?view=report&version=7c0aa735e9629db2ed0bec2e68de61d30aa45a6eaf162fba48222c6c05085801": "e30cefb9bc76d6e350bca6cdcbc549714f4a9359da22b64a9db8a62b6c1d31bb",
   "/topics/aclgraph?view=report": "11f6b32ecfc92c93091a3d9456f9c0f0d22a4f6e19d1d03650efdf39c3e686b3",
-  "/topics/distributed-inference-control-plane": "8656597de72a079033aef9a4e9373844ffe0dd8772d3857336cb662ad315e0aa",
+  "/topics/distributed-inference-control-plane": "b55d2934053c2dd505d77bb7d3f9d6ece1da5c79697bb412cb7bc43107e5248c",
   "/topics/distributed-inference-control-plane?view=evidence": "db6925bb1b641fa0f637006e56a18a45bd0b858acfbc99c17806df36eb6e58f7",
   "/topics/distributed-inference-control-plane?view=instances": "34e5ea52a1a90d59c828bbf12ae57df7e84186487da76dcbf557f104c02887d2",
   "/topics/distributed-inference-control-plane?view=kv": "af7a04917afd69a629e10ae9bf3cfa5e0499fb16c57a33d9fb2851966f5d74be",
-  "/topics/distributed-inference-control-plane?view=scheduling": "b1fef918f567193bf8a71c93487f7314601d5eb1925b91cd1b060082d4aa75fc",
+  "/topics/distributed-inference-control-plane?view=scheduling": "52bfb1664b75398457978d355ce710ab2ca56a37119a98f62a38e211bc89a5fe",
   "/topics/distributed-inference-control-plane?view=systems": "f7e303f8ebe7e0691b58537c9e36c853fe0f0ff69b9595ee7895e2567a2f854f",
   "/topics/distributed-parallel-optimization": "e68cf4e15426239daa6ba800c395df32ac8124ce2ac7545fda16ed12d664d60d",
   "/topics/distributed-parallel-optimization?view=analysis&card=paper-alpaserve&problem=p1": "c68ec7dea8dde7dbd554ea8d6ebba5bbdec805019bb72be85ac3f1d242609500",
@@ -1322,9 +1322,9 @@
   "/topics/speculative-decoding?view=analysis&card=vllm-ascend%2324605&problem=state-commit": "07a6caaba0d4954b0465cc4181c92ed365b3461b90ad1a7b5944ec8e6ee9a711",
   "/topics/speculative-decoding?view=analysis&card=vllm-ascend%2324719&problem=sampling-correctness": "121247b51b68e7bf295bac558fecd994fffabed016b840bf36cf995fd1c791f5",
   "/topics/speculative-decoding?view=analysis": "15a414ca6861ac05be323dba55950514dccec8b6118cbf2cc73ed484dc4ad753",
-  "/topics/speculative-decoding?view=evidence": "c65c00608834f7cf6632aa205b7c2c69bc4e4f55131624eac8ce2e9c9af0f93c",
-  "/topics/speculative-decoding?view=report&edition=2026-11-18": "94b94e9afede351efdeb039009e943258ffa22b0abc0393a0c9e0dc61de6699c",
+  "/topics/speculative-decoding?view=evidence": "8d9485155d98373c7d37b952d79c13054b99d330f978c2bff35f1abd9a0d5a05",
+  "/topics/speculative-decoding?view=report&edition=2026-11-18": "e2aac90a6e1787bba3221d78fc85bbe80e0a870cf75c3f55bbd0771ca3b0bf72",
   "/topics/speculative-decoding?view=report&version=e5a303f8d4534cc4d0ff3ed17051e44bf26c9dc952df51e9a3a8ace7dcee399d&edition=2026-11-18": "24bf1c3ae68a61b126d3b0e83e7a8e2790a29ba8136b653330845c83a95b3197",
   "/topics/speculative-decoding?view=report&version=e5a303f8d4534cc4d0ff3ed17051e44bf26c9dc952df51e9a3a8ace7dcee399d": "89dea405f9e12cc4b498efe7e229035735d4a5982a0bb08e39ed500f16c11f7d",
-  "/topics/speculative-decoding?view=report": "e556638ecbaeffa4e7c2ba527ba0db47a1893f88489875a39b0ebd7dfa8c7037"
+  "/topics/speculative-decoding?view=report": "64e4b3ecebd24a58c0619e8aa574d631700da3bb63e6778bbb3bfbd13c3168b9"
 }
