@@ -1,0 +1,42 @@
+name: Regenerate PR 287 reader snapshots
+on:
+  push:
+    branches: [ci/topic-directory-feedback-287]
+permissions:
+  contents: write
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: perf/topic-directory-loading
+          fetch-depth: 0
+      - name: Verify target branch
+        run: test "$(git rev-parse HEAD)" = "78c0eb6cb7680560399500b51319adfd3a81222c"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Set up browser
+        run: |
+          if command -v google-chrome >/dev/null; then
+            echo "FEEDBACK_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          else
+            npx playwright-core install --with-deps chromium
+          fi
+      - run: npm run prepare:feedback
+      - run: npm run build
+      - name: Commit only regenerated reader assets
+        run: |
+          git add -- public/feedback-pages public/analysis-text src/pages/analysis-text-versions.ts
+          if git diff --cached --quiet; then
+            echo "No snapshot changes required"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Regenerate public reader snapshots for topic directory"
+          git push origin HEAD:refs/heads/perf/topic-directory-loading
