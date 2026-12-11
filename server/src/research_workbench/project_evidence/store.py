@@ -280,6 +280,7 @@ class ProjectEvidenceStore:
         """
         evidence_id, source = pin["evidence_id"], pin["source_key"]
         affected = {}
+        manifest_ids = []
         revoked_runs = set()
         other_pins = {
             row[0]
@@ -299,15 +300,12 @@ class ProjectEvidenceStore:
                 value.get("evidenceId") == evidence_id for value in body.get("materials", [])
             ):
                 continue
-            body["materials"] = [v for v in body["materials"] if v.get("evidenceId") != evidence_id]
-            body["receipts"] = [
-                v for v in body.get("receipts", []) if v.get("evidenceId") != evidence_id
-            ]
-            db.execute(
-                "UPDATE agent_material_manifests SET state='revoked',body_json=? WHERE manifest_id=?",
-                (canonical(body), row["manifest_id"]),
-            )
-            remaining = {value["evidenceId"] for value in body["materials"]}
+            manifest_ids.append(row["manifest_id"])
+            remaining = {
+                value["evidenceId"]
+                for value in body["materials"]
+                if value.get("evidenceId") != evidence_id
+            }
             affected[("manifest", row["manifest_id"], row["revision"])] = remaining
             for run in db.execute(
                 "SELECT * FROM agent_skill_runs WHERE manifest_id=? AND study_id=?",
@@ -323,6 +321,11 @@ class ProjectEvidenceStore:
                 )
                 affected[("run", run["run_id"], run["revision"] + 1)] = remaining
                 revoked_runs.add(run["run_id"])
+        from ..agent_skills.material_manifest import revoke_manifest_records
+
+        revoke_manifest_records(
+            db, manifest_ids, reason="evidence_unlinked", excluded_evidence_ids={evidence_id}
+        )
         for artifact in db.execute(
             "SELECT a.* FROM agent_skill_artifacts a JOIN agent_skill_runs r ON r.run_id=a.run_id WHERE r.study_id=?",
             (project,),

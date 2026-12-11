@@ -2,7 +2,9 @@
 
 import copy
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
@@ -11,6 +13,11 @@ import pytest
 import test_project_evidence as pins
 from fastapi import HTTPException, Request
 
+from research_workbench.agent_runtime.sse import AgentRuntimeError
+from research_workbench.agent_skills.material_manifest import (
+    ManifestWriterContext,
+    MaterialManifestStore,
+)
 from research_workbench.agent_skills.material_manifest_api import build_material_manifest_router
 from research_workbench.agent_storage import apply_report_cold_archive, purge_deleted_report
 from research_workbench.auth.security import cookie, fingerprint
@@ -92,14 +99,10 @@ def gate(
     manifests, view, *, consume=False, digest=None, revision=None, key="confirm-once", epoch=1
 ):
     env = manifests.env
-    with env.kb.transaction(OWNER) as db, env.control.connection() as control:
-        context = dict(
-            db=db,
-            control=control,
-            owner=OWNER,
-            authz_version=epoch,
-            auth_session_hash=fingerprint(env.tokens[OWNER]),
-        )
+    with manifests.manifests.writer_transaction(
+        owner=OWNER, authz_version=epoch, auth_session_hash=fingerprint(env.tokens[OWNER])
+    ) as writer:
+        context = dict(writer=writer, owner=OWNER)
         args = (
             view["id"],
             digest or view["manifest"]["digest"],
@@ -422,22 +425,41 @@ def test_confirmation_mutation_rolls_back_with_callers_transaction(manifests, en
     view = draft(manifests)
     with (
         pytest.raises(RuntimeError),
-        env.kb.transaction(OWNER) as db,
-        env.control.connection() as control,
+        manifests.manifests.writer_transaction(
+            owner=OWNER, authz_version=1, auth_session_hash=fingerprint(env.tokens[OWNER])
+        ) as writer,
     ):
         manifests.manifests.confirm_manifest(
             view["id"],
             view["manifest"]["digest"],
             1,
             "transaction",
-            db=db,
-            control=control,
+            writer=writer,
             owner=OWNER,
-            authz_version=1,
-            auth_session_hash=fingerprint(env.tokens[OWNER]),
+        )
+        writer.db.execute(
+            "UPDATE agent_sessions SET title='business rollback' WHERE session_id=?",
+            (manifests.session,),
+        )
+        writer.control.execute(
+            "UPDATE wb_research_studies SET name='control rollback' WHERE id=?",
+            (env.studies[OWNER],),
         )
         raise RuntimeError("later tool creation failed")
     assert read(manifests, view).json()["state"] == "draft"
+    with env.kb.connection(OWNER) as db, env.control.connection() as control:
+        assert (
+            db.execute(
+                "SELECT title FROM agent_sessions WHERE session_id=?", (manifests.session,)
+            ).fetchone()[0]
+            != "business rollback"
+        )
+        assert (
+            control.execute(
+                "SELECT name FROM wb_research_studies WHERE id=?", (env.studies[OWNER],)
+            ).fetchone()[0]
+            != "control rollback"
+        )
 
 
 def test_stale_pin_duplicate_selection_and_expired_session(manifests, env):
@@ -481,16 +503,271 @@ def test_gates_require_owner_writer_transaction_and_valid_request_key(manifests,
         with pytest.raises(HTTPException) as caught:
             gate(manifests, view, key=key)
         assert caught.value.status_code == 422
-    with env.kb.connection(OWNER) as db, env.control.connection() as control:
+    with env.kb.connection(OWNER) as db:
         with pytest.raises(ValueError, match="writer transaction"):
-            manifests.manifests.confirm_manifest(
-                view["id"],
-                view["manifest"]["digest"],
-                1,
-                "key",
-                db=db,
-                control=control,
-                owner=OWNER,
-                authz_version=1,
-                auth_session_hash=fingerprint(env.tokens[OWNER]),
+            db.execute("BEGIN")
+            try:
+                with manifests.manifests.writer_transaction(
+                    owner=OWNER, authz_version=1, auth_session_hash=fingerprint(env.tokens[OWNER])
+                ):
+                    pytest.fail("a deferred read transaction must not yield a writer capability")
+            finally:
+                db.rollback()
+
+
+def writer_call(service, view, writer, *, consume=False, owner=OWNER, key="writer-context"):
+    args = (view["id"], view["manifest"]["digest"], view["revision"])
+    if consume:
+        return service.verify_manifest_before_consume(*args, writer=writer, owner=owner)
+    return service.confirm_manifest(*args, key, writer=writer, owner=owner)
+
+
+def test_controlled_writer_confirms_consumes_and_commits_business_writes(manifests, env):
+    view = draft(manifests)
+    service = manifests.manifests
+    with service.writer_transaction(
+        owner=OWNER, authz_version=1, auth_session_hash=fingerprint(env.tokens[OWNER])
+    ) as writer:
+        assert writer.active and writer.db.in_transaction and writer.control.in_transaction
+        assert service._database_matches(
+            writer.db, env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3"
+        )
+        assert service._database_matches(writer.control, env.control.database_path)
+        confirmed = writer_call(service, view, writer)
+        assert confirmed == writer_call(service, view, writer)
+        assert writer_call(service, view, writer, consume=True).state == "confirmed"
+        writer.db.execute(
+            "UPDATE agent_sessions SET title='business commit' WHERE session_id=?",
+            (manifests.session,),
+        )
+        writer.control.execute(
+            "UPDATE wb_research_studies SET name='control commit' WHERE id=?", (env.studies[OWNER],)
+        )
+    assert not writer.active
+    with env.kb.connection(OWNER) as db, env.control.connection() as control:
+        assert (
+            db.execute(
+                "SELECT title FROM agent_sessions WHERE session_id=?", (manifests.session,)
+            ).fetchone()[0]
+            == "business commit"
+        )
+        assert (
+            control.execute(
+                "SELECT name FROM wb_research_studies WHERE id=?", (env.studies[OWNER],)
+            ).fetchone()[0]
+            == "control commit"
+        )
+        assert db.execute("SELECT state FROM agent_material_manifests").fetchone()[0] == "confirmed"
+
+
+@pytest.mark.parametrize("consume", [False, True])
+def test_unissued_read_transaction_handles_and_external_control_rejected(manifests, env, consume):
+    view = draft(manifests)
+    service = manifests.manifests
+    if consume:
+        gate(manifests, view)
+    with env.kb.connection(OWNER) as db, closing(sqlite3.connect(":memory:")) as external:
+        db.execute("BEGIN")
+        external.execute("BEGIN")
+        try:
+            assert db.in_transaction and external.in_transaction
+            unsigned = SimpleNamespace(db=db, control=external, owner=OWNER, active=True)
+            with pytest.raises(ValueError, match="service-issued"):
+                writer_call(service, view, unsigned, consume=consume)
+        finally:
+            db.rollback()
+    with service.writer_transaction(
+        owner=OWNER, authz_version=1, auth_session_hash=fingerprint(env.tokens[OWNER])
+    ) as writer:
+        with closing(sqlite3.connect(env.control.database_path)) as external:
+            external.execute("BEGIN")
+            forged = ManifestWriterContext(service, replace(writer._lease, control=external))
+            for unsigned in (forged, copy.copy(writer)):
+                with pytest.raises(ValueError, match="service-issued"):
+                    writer_call(service, view, unsigned, consume=consume)
+
+
+@pytest.mark.parametrize("consume", [False, True])
+def test_closed_cross_owner_and_cross_service_contexts_rejected(manifests, env, consume):
+    view = draft(manifests)
+    service = manifests.manifests
+    if consume:
+        gate(manifests, view)
+    runtime = SimpleNamespace(
+        authenticate=service.authenticate,
+        service=SimpleNamespace(kb_store=env.kb, control_store=env.control, ledger=service.ledger),
+    )
+    another = MaterialManifestStore(runtime, env.research, service.resolver, clock=env.clock)
+    with service.writer_transaction(
+        owner=OWNER, authz_version=1, auth_session_hash=fingerprint(env.tokens[OWNER])
+    ) as writer:
+        with pytest.raises(ValueError, match="owner"):
+            writer_call(service, view, writer, consume=consume, owner=OTHER)
+        with pytest.raises(ValueError, match="service-issued"):
+            writer_call(another, view, writer, consume=consume)
+    assert not writer.active
+    with pytest.raises(ValueError, match="service-issued"):
+        writer_call(service, view, writer, consume=consume)
+    with service.writer_transaction(
+        owner=OTHER, authz_version=1, auth_session_hash=fingerprint(env.tokens[OTHER])
+    ) as other:
+        with pytest.raises(HTTPException) as caught:
+            writer_call(service, view, other, consume=consume, owner=OTHER)
+        assert caught.value.status_code == 404
+
+
+def test_factory_rejects_an_external_control_database(manifests, env, monkeypatch, tmp_path):
+    service = manifests.manifests
+
+    @contextmanager
+    def external_transaction():
+        with closing(sqlite3.connect(tmp_path / "external-control.sqlite3")) as external:
+            external.execute("BEGIN IMMEDIATE")
+            try:
+                yield external
+            finally:
+                external.rollback()
+
+    monkeypatch.setattr(service.control, "transaction", external_transaction)
+    with pytest.raises(ValueError, match="database mismatch"):
+        with service.writer_transaction(
+            owner=OWNER, authz_version=1, auth_session_hash=fingerprint(env.tokens[OWNER])
+        ):
+            pytest.fail("the service must not issue a context for a different control DB")
+    assert not service._MaterialManifestStore__writers
+
+
+@pytest.mark.parametrize("database", ["kb", "control"])
+def test_writer_database_identity_rechecked_at_each_gate(manifests, env, monkeypatch, database):
+    view = draft(manifests)
+    service = manifests.manifests
+    with service.writer_transaction(
+        owner=OWNER, authz_version=1, auth_session_hash=fingerprint(env.tokens[OWNER])
+    ) as writer:
+        with monkeypatch.context() as patch:
+            if database == "kb":
+                patch.setattr(service.kb, "data_dir", service.kb.data_dir / "unexpected")
+            else:
+                patch.setattr(
+                    service.control,
+                    "database_path",
+                    service.control.database_path.parent / "unexpected.sqlite3",
+                )
+            with pytest.raises(ValueError, match="transaction"):
+                writer_call(service, view, writer)
+
+
+@pytest.mark.parametrize("database", ["db", "control"])
+def test_writer_cannot_be_committed_or_restarted_by_caller(manifests, env, database):
+    view = draft(manifests)
+    service = manifests.manifests
+    with service.writer_transaction(
+        owner=OWNER, authz_version=1, auth_session_hash=fingerprint(env.tokens[OWNER])
+    ) as writer:
+        connection = getattr(writer, database)
+        for action in (connection.commit, connection.rollback):
+            with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+                action()
+        assert connection.in_transaction and writer.active
+        writer_call(service, view, writer)
+        assert writer_call(service, view, writer, consume=True).state == "confirmed"
+
+
+@pytest.mark.parametrize("consume", [False, True])
+def test_expired_credentials_are_401_but_old_manifest_with_new_credentials_is_409(
+    manifests, env, consume
+):
+    view = draft(manifests)
+    if consume:
+        gate(manifests, view)
+    with env.control.transaction() as db:
+        db.execute("UPDATE wb_auth_members SET authz_version=2 WHERE user_id=?", (OWNER,))
+    with pytest.raises(AgentRuntimeError) as caught:
+        gate(manifests, view, consume=consume)
+    assert caught.value.status_code == 401
+    env.tokens[OWNER] = env.control.create_v4_session(OWNER)
+    assert_conflict(lambda: gate(manifests, view, consume=consume, epoch=2))
+
+
+def test_unlink_erases_all_manifest_content_before_any_get_and_preserves_run_cascade(
+    manifests, env
+):
+    _, private_source = pins.local_source(env)
+    private = pins.pin(manifests, **private_source)
+    remaining = pins.pin(
+        manifests,
+        sourceKey="arxiv:2610.35869",
+        locator=pins.LOCATOR | {"section": "private-location-fragment"},
+    )
+    view = draft(
+        manifests,
+        [selection(private, "private_context"), selection(remaining)],
+        query="private query that must be erased immediately",
+    )
+    gate(manifests, view, key="unlink-binding")
+    with env.kb.transaction(OWNER) as db:
+        original = json.loads(
+            db.execute("SELECT body_json FROM agent_material_manifests").fetchone()[0]
+        )
+        binding = original["_confirmation"]
+        for index in range(2):
+            db.execute(
+                "INSERT INTO agent_skill_runs VALUES(?,?,?,?,'paper_reading','v1','completed',NULL,NULL,1,?,'{}',?,?)",
+                (
+                    f"unlink-run-{index}",
+                    env.studies[OWNER],
+                    manifests.session,
+                    view["id"],
+                    f"unlink-run-key-{index}",
+                    env.clock(),
+                    env.clock(),
+                ),
             )
+            for item in (private, remaining):
+                db.execute(
+                    "INSERT INTO agent_research_dependencies VALUES(?,'run',?,1)",
+                    (item["sourceKey"], f"unlink-run-{index}"),
+                )
+    result = pins.call(
+        manifests, "DELETE", pins.endpoint(env) + "/" + private["id"], headers={"If-Match": "1"}
+    )
+    assert result.status_code == 204
+    # No manifest GET has happened: the committed representation itself is safe.
+    with env.kb.connection(OWNER) as db:
+        row = db.execute(
+            "SELECT * FROM agent_material_manifests WHERE manifest_id=?", (view["id"],)
+        ).fetchone()
+        body = json.loads(row["body_json"])
+        assert row["state"] == "revoked" and body["materials"] == []
+        for fragment in (
+            view["manifest"]["query"],
+            private["sourceKey"],
+            remaining["sourceKey"],
+            private["locator"]["locationId"],
+            "private-location-fragment",
+            '"locator"',
+            '"sourceKey"',
+        ):
+            assert fragment not in row["body_json"]
+        assert body["_confirmation"] == binding
+        assert body["receipts"] == [
+            dict(
+                evidenceId=remaining["id"],
+                status="not_sent",
+                reason="evidence_unlinked",
+                consumedDigest=None,
+                consumerStage=None,
+            )
+        ]
+        runs = db.execute(
+            "SELECT run_id,state,revision FROM agent_skill_runs ORDER BY run_id"
+        ).fetchall()
+        assert [tuple(run) for run in runs] == [(f"unlink-run-{i}", "revoked", 2) for i in range(2)]
+        assert [
+            tuple(edge)
+            for edge in db.execute(
+                "SELECT source_key,target_id,target_revision FROM agent_research_dependencies "
+                "WHERE target_kind='run' ORDER BY target_id"
+            )
+        ] == [(remaining["sourceKey"], f"unlink-run-{i}", 2) for i in range(2)]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

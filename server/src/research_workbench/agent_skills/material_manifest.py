@@ -1,13 +1,18 @@
 """Offline material confirmation and transaction-scoped consumption gates.
 
-No source prose is copied. Call the two confirmation primitives inside the same
-owner KB writer transaction as the future tool/run mutation. They neither invoke
-an engine nor charge usage, and never assert that a material was consumed.
+No source prose is copied. Call the two confirmation primitives with the active
+capability from writer_transaction, alongside the future tool/run mutation.
+They neither charge usage nor assert that a material was consumed.
 """
 
 import hashlib
 import hmac
 import json
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from threading import get_ident
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -28,6 +33,40 @@ from ..research_contracts import (
 )
 
 UNSUPPORTED = "engine_materials_unsupported"
+
+
+@dataclass(frozen=True, slots=True)
+class _WriterLease:
+    db: sqlite3.Connection
+    control: sqlite3.Connection
+    owner: str
+    authz_version: int
+    auth_session_hash: str
+    thread_id: int
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class ManifestWriterContext:
+    """Identity-based capability, usable only while its issuer holds both writers.
+
+    Connections are exposed for business writes in the same transaction. Copying
+    or constructing a handle does not register it with the issuing service.
+    """
+
+    _service: "MaterialManifestStore"
+    _lease: _WriterLease
+
+    @property
+    def db(self):
+        return self._lease.db
+
+    @property
+    def control(self):
+        return self._lease.control
+
+    @property
+    def active(self):
+        return self._service._writer_active(self)
 
 
 def conflict(reason):
@@ -51,16 +90,25 @@ def revoke_manifests(db, sources):
         ).fetchone()
     ):
         return
-    for row in db.execute(
-        "SELECT DISTINCT m.manifest_id FROM agent_material_manifests m "
-        "JOIN agent_research_dependencies d ON d.target_id=m.manifest_id "
-        "AND d.target_kind='manifest' WHERE d.source_key IN (SELECT value FROM json_each(?))",
-        (canonical(sorted(sources)),),
-    ).fetchall():
-        _revoke(db, row[0], "source_unavailable")
+    identities = [
+        row[0]
+        for row in db.execute(
+            "SELECT DISTINCT m.manifest_id FROM agent_material_manifests m "
+            "JOIN agent_research_dependencies d ON d.target_id=m.manifest_id "
+            "AND d.target_kind='manifest' WHERE d.source_key IN (SELECT value FROM json_each(?))",
+            (canonical(sorted(sources)),),
+        ).fetchall()
+    ]
+    revoke_manifest_records(db, identities, reason="source_unavailable")
 
 
-def _revoke(db, identity, reason):
+def revoke_manifest_records(db, manifest_ids, *, reason, excluded_evidence_ids=()):
+    """Shared no-content revocation representation, inside the caller's writer."""
+    for identity in manifest_ids:
+        _revoke(db, identity, reason, excluded_evidence_ids=excluded_evidence_ids)
+
+
+def _revoke(db, identity, reason, *, excluded_evidence_ids=()):
     # Erase the query too: a user may have typed private prose in it. Keep only
     # content-free receipts and confirmation key metadata for replay protection.
     row = db.execute(
@@ -69,14 +117,17 @@ def _revoke(db, identity, reason):
     body = json.loads(row[0])
     receipts = [
         dict(
-            evidenceId=item["evidenceId"],
+            evidenceId=evidence_id,
             status="not_sent",
             reason=reason,
             consumedDigest=None,
             consumerStage=None,
         )
-        for item in body.get("materials", [])
-    ] or body.get("receipts", [])
+        for evidence_id in dict.fromkeys(
+            item["evidenceId"] for item in [*body.get("materials", []), *body.get("receipts", [])]
+        )
+        if evidence_id not in excluded_evidence_ids
+    ]
     clean = {"materials": [], "receipts": receipts, "invalidationReason": reason}
     if "_confirmation" in body:
         clean["_confirmation"] = body["_confirmation"]
@@ -87,6 +138,103 @@ def _revoke(db, identity, reason):
 
 
 class MaterialManifestStore(ProjectEvidenceStore):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.__writers: dict[ManifestWriterContext, _WriterLease] = {}
+
+    def _writer_active(self, writer):
+        return (
+            type(writer) is ManifestWriterContext
+            and writer._service is self
+            and self.__writers.get(writer) is writer._lease
+        )
+
+    @staticmethod
+    def _database_matches(db, expected):
+        databases = db.execute("PRAGMA database_list").fetchall()
+        main = [row[2] for row in databases if row[1] == "main"]
+        return (
+            len(main) == 1
+            and bool(main[0])
+            and all(row[1] in {"main", "temp"} for row in databases)
+            and Path(main[0]).resolve(strict=True) == Path(expected).resolve(strict=True)
+        )
+
+    def _writer(self, writer, owner):
+        if not self._writer_active(writer):
+            raise ValueError("an active service-issued manifest writer context is required")
+        lease = self.__writers[writer]
+        if lease.owner != owner or lease.thread_id != get_ident():
+            raise ValueError("manifest writer context owner or thread mismatch")
+        try:
+            if (
+                not lease.db.in_transaction
+                or not lease.control.in_transaction
+                or lease.db.execute("PRAGMA query_only").fetchone()[0]
+                or lease.control.execute("PRAGMA query_only").fetchone()[0]
+                or not self._database_matches(
+                    lease.db, self.kb.data_dir / "private-agents" / owner / "agent_kb.sqlite3"
+                )
+                or not self._database_matches(lease.control, self.control.database_path)
+                or lease.db.execute(
+                    "SELECT owner_user_id FROM agent_kb_meta WHERE singleton=1"
+                ).fetchone()[0]
+                != owner
+            ):
+                raise ValueError("manifest writer transaction or database mismatch")
+        except (sqlite3.Error, OSError) as error:
+            raise ValueError("manifest writer transaction is unavailable") from error
+        return lease
+
+    @contextmanager
+    def writer_transaction(self, *, owner, authz_version, auth_session_hash):
+        """Own the control writer and the outermost BEGIN IMMEDIATE owner writer.
+
+        An existing KB transaction is rejected, since a nested savepoint cannot
+        prove that the enclosing transaction acquired a write lock. The order
+        matches the runtime ledger: control first, then the owner KB.
+        """
+        with self.control.transaction() as control, self.kb.connection(owner) as connection:
+            if connection.in_transaction:
+                raise ValueError("an outermost owner writer transaction is required")
+            with self.kb.transaction(owner) as db:
+                lease = _WriterLease(
+                    db, control, owner, authz_version, auth_session_hash, get_ident()
+                )
+                writer = ManifestWriterContext(self, lease)
+                self.__writers[writer] = lease
+
+                def keep_transaction(action, *_):
+                    # A caller may write business rows, but cannot commit/restart
+                    # the issued transaction and keep using the same capability.
+                    return (
+                        sqlite3.SQLITE_DENY
+                        if action == sqlite3.SQLITE_TRANSACTION
+                        else sqlite3.SQLITE_OK
+                    )
+
+                try:
+                    self._writer(writer, owner)
+                    if not isinstance(auth_session_hash, str) or not auth_session_hash:
+                        raise fail(401, "unauthenticated")
+                    if type(authz_version) is not int or authz_version < 1:
+                        raise fail(401, "authz_stale")
+                    self.ledger.authorize(
+                        owner,
+                        authz_version,
+                        write=True,
+                        auth_session_hash=auth_session_hash,
+                        db=control,
+                    )
+                    db.set_authorizer(keep_transaction)
+                    control.set_authorizer(keep_transaction)
+                    yield writer
+                    self._writer(writer, owner)
+                finally:
+                    self.__writers.pop(writer, None)
+                    db.set_authorizer(None)
+                    control.set_authorizer(None)
+
     def _session_project(self, db, session, project):
         try:
             row = self.kb._session(db, session)
@@ -329,20 +477,12 @@ class MaterialManifestStore(ProjectEvidenceStore):
         expected_digest,
         expected_revision,
         *,
-        db,
-        control,
+        writer,
         owner,
-        authz_version,
-        auth_session_hash,
     ):
-        if not db.in_transaction:
-            raise ValueError("a caller-owned KB writer transaction is required")
-        if (
-            not auth_session_hash
-            or db.execute("SELECT owner_user_id FROM agent_kb_meta WHERE singleton=1").fetchone()[0]
-            != owner
-        ):
-            raise fail(404, "not_found")
+        lease = self._writer(writer, owner)
+        db, control = lease.db, lease.control
+        authz_version, auth_session_hash = lease.authz_version, lease.auth_session_hash
         row = self._row(db, manifest_id)
         self._authorize(
             control, owner, authz_version, auth_session_hash, row["study_id"], write=True
@@ -352,6 +492,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
         self._authorize(
             control, owner, authz_version, auth_session_hash, row["study_id"], write=True
         )
+        self._writer(writer, owner)
         if (
             expected_digest != manifest.digest
             or type(expected_revision) is not int
@@ -361,7 +502,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
         return row, manifest
 
     def confirm_manifest(
-        self, manifest_id, expected_digest, expected_revision, request_key, **context
+        self, manifest_id, expected_digest, expected_revision, request_key, *, writer, owner
     ):
         """CAS + durable owner-wide request-key binding; no billing side effects."""
         if (
@@ -370,8 +511,11 @@ class MaterialManifestStore(ProjectEvidenceStore):
             or any(not 33 <= ord(char) <= 126 for char in request_key)
         ):
             raise fail(422, "invalid_request_key")
-        row, manifest = self._gate(manifest_id, expected_digest, expected_revision, **context)
-        db = context["db"]
+        row, manifest = self._gate(
+            manifest_id, expected_digest, expected_revision, writer=writer, owner=owner
+        )
+        lease = self._writer(writer, owner)
+        db = lease.db
         previous = db.execute(
             "SELECT manifest_id,body_json FROM agent_material_manifests "
             "WHERE json_extract(body_json,'$._confirmation.requestKey')=?",
@@ -381,7 +525,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
             requestKey=request_key,
             digest=expected_digest,
             revision=expected_revision,
-            authzVersion=context["authz_version"],
+            authzVersion=lease.authz_version,
         )
         if previous is not None:
             if (
@@ -401,7 +545,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
         return self._view(self._row(db, manifest_id), manifest)
 
     def verify_manifest_before_consume(
-        self, manifest_id, expected_digest, expected_revision, **context
+        self, manifest_id, expected_digest, expected_revision, *, writer, owner
     ):
         """Second gate immediately before consumption; returns fixed authorized scope.
 
@@ -409,7 +553,9 @@ class MaterialManifestStore(ProjectEvidenceStore):
         must keep reads/run creation in this transaction and record real receipts
         after successful use. A successful gate is not a consumption receipt.
         """
-        row, manifest = self._gate(manifest_id, expected_digest, expected_revision, **context)
+        row, manifest = self._gate(
+            manifest_id, expected_digest, expected_revision, writer=writer, owner=owner
+        )
         if row["state"] != "confirmed":
             raise conflict("confirmation_required")
         return self._view(row, manifest)
