@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-
 # Extra weight for modules with consistently slow calls in the December 10–11
 # Website runs. Counts alone underestimate these I/O-heavy modules.
 SLOW_MODULE_WEIGHT = {

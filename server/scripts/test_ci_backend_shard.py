@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from ci_backend_shard import fingerprint, partition, verify_manifests
 
 
