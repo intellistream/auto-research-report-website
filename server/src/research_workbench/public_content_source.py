@@ -18,6 +18,66 @@ LABEL = re.compile(
     "^(问题|背景与问题|优化方法|核心方法|方法|效果与边界|实验与边界|效果|来源|参考来源)[：:]"
     + SPACE
 )
+INTERNAL_REVIEW = re.compile(
+    r"待人工审稿(?:签字|[:：])|upstream_alert_unresolved|claim_not_supported|"
+    r"reader_receipt_missing|needs_revision|github:pull:|"
+    r"arxiv:(?:\d{4}\.\d{4,5}|[a-z.-]+/\d{7})@v",
+    re.IGNORECASE,
+)
+
+
+def _internal_review(text):
+    return bool(INTERNAL_REVIEW.search(re.sub(r"\s+", "", text)))
+
+
+def _reader_summary(total, papers, pending):
+    suffix = "；部分条目仍待核对。" if pending else "。"
+    return f"本期共 {total} 条更新，含 {papers} 篇论文{suffix}"
+
+
+def _daily_intro(report):
+    # Match publicDailyIntro in public-reader-notes.ts, including stable pointers.
+    intro = {f"/intro/{i}": _parts(parts) for i, parts in enumerate(report["intro"])}
+    if (
+        intro
+        and all(text.strip() and not _internal_review(text) for text in intro.values())
+        and sum(len(text.encode("utf-16-le")) // 2 for text in intro.values()) <= 280
+    ):
+        return intro
+    entries = [b for s in report["sections"] for b in s["blocks"] if b["kind"] == "entry"]
+    papers = sum(b["number"].startswith("P") for b in entries)
+    pending = report.get("pipelineStatus") == "complete_with_pending" or any(
+        b.get("needsReview") for b in entries
+    )
+    return {"/intro/0": _reader_summary(len(entries), papers, pending)}
+
+
+def _page_blocks(document):
+    # Match publicPinnedBlocks after the resolver has verified the stored bytes.
+    daily = bool(re.match(r"^/reports/\d{4}-\d{2}-\d{2}(?:\?|$)", document.get("route", "")))
+    rows = document["blocks"]
+    title = document.get("title")
+    dirty_header = daily and any(
+        b.get("context") == title and _internal_review(b["text"]) for b in rows
+    )
+    numbers = {b["text"] for b in rows if re.fullmatch(r"[VAP]\d+", b["text"])}
+    papers = sum(n.startswith("P") for n in numbers)
+    pending = any("待核对" in b["text"] or _internal_review(b["text"]) for b in rows)
+    blocks = {}
+    for i, row in enumerate(rows):
+        text, context = row["text"], row.get("context", "")
+        if _internal_review(context) or (
+            dirty_header
+            and context == title
+            and text == "工程 PR 从 vLLM 与 vLLM Ascend 两仓北京时间当日合入的条目中筛选。"
+        ):
+            continue
+        if not text.strip() or _internal_review(text):
+            if not daily or context != title:
+                continue
+            text = _reader_summary(len(numbers), papers, pending)
+        blocks[f"/blocks/{i}"] = text
+    return blocks
 
 
 class SourceResolutionError(ValueError):
@@ -89,7 +149,7 @@ def _parts(parts, *, strip_label=False):
 
 
 def project_daily(report):
-    blocks = {f"/intro/{i}": _parts(parts) for i, parts in enumerate(report["intro"])}
+    blocks = _daily_intro(report)
     for s, section in enumerate(report["sections"]):
         for b, block in enumerate(section["blocks"]):
             pointer = f"/sections/{s}/blocks/{b}"
@@ -134,7 +194,7 @@ def resolve_document(identity, anchor, document, expected_text=None):
     if kind == "page":
         if document.get("page") != key:
             raise SourceResolutionError("version_mismatch")
-        blocks = {f"/blocks/{i}": row["text"] for i, row in enumerate(document["blocks"])}
+        blocks = _page_blocks(document)
     elif analysis:
         if document.get("topic") != key:
             raise SourceResolutionError("version_mismatch")

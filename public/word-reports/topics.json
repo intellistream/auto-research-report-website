@@ -2463,7 +2463,7 @@
             "dailyOccurrences": [
               {
                 "day": "2026-12-09",
-                "version": "0d2e3327157c7430a30f35b95fe0c2ed2ed22a829106be14a575df36c003fe95",
+                "version": "f73adeb7bc089e0a3346427079dcbb2b75eb5f034b0b4b4485f24b3afea63435",
                 "stage": "resource_reclaim",
                 "number": "A11",
                 "workId": "github:vllm-project/vllm-ascend#23804",

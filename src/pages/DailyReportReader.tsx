@@ -18,6 +18,7 @@ import {
 import { Link, useSearchParams } from "react-router-dom";
 import ChapterIntro from "./ChapterIntro";
 import { hasChapterIntro } from "./chapter-intros";
+import { cleanReaderNote, publicDailyIntro } from "./public-reader-notes";
 import InferenceFlow, { type FlowEntry } from "./InferenceFlow";
 import ReportCounts from "./ReportCounts";
 import {
@@ -109,6 +110,8 @@ export default function DailyReportReader({
   const [query] = useSearchParams();
   const record = catalog.days[day];
   const report = result?.data;
+  const readerIntro = useMemo(() => report ? publicDailyIntro(report) : [], [report]);
+  const publicWarnings = useMemo(() => report?.warnings.filter(warning => cleanReaderNote(warning)) ?? [], [report]);
   const projection = useMemo(() => report ? projectDaily(report) : new Map<string, string>(), [report]);
   const flow = useMemo(() => (report ? reportFlow(report, version.sha256) : []), [report, version.sha256]);
   const section = query.get("section");
@@ -283,9 +286,9 @@ export default function DailyReportReader({
 
           <h1>{report.title}</h1>
 
-          {report.intro.length > 0 && (
+          {readerIntro.length > 0 && (
             <div className="reader-intro-deck">
-              {report.intro.map((parts, index) => (
+              {readerIntro.map(({ parts, index }) => (
                 <Paragraph key={index} parts={parts} pointer={`/intro/${index}`} className="reader-deck-line" />
               ))}
             </div>
@@ -631,11 +634,11 @@ export default function DailyReportReader({
             </div>
           )}
 
-          {report.warnings.length > 0 && (
+          {publicWarnings.length > 0 && (
             <details className="reader-warnings-drawer">
-              <summary>导入待核对项（{report.warnings.length}）</summary>
+              <summary>导入待核对项（{publicWarnings.length}）</summary>
               <ul>
-                {report.warnings.map((warning, i) => (
+                {publicWarnings.map((warning, i) => (
                   <li key={i}>{warning}</li>
                 ))}
               </ul>
