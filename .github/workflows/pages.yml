@@ -100,8 +100,8 @@ jobs:
           # argparse handles --help before requiring --config; no service is started.
           "$RUNNER_TEMP/wheel-smoke-venv/bin/research-workbench" --help
 
+  # Build uses its own backend environment; only publication needs both jobs.
   build:
-    needs: backend
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:
@@ -290,8 +290,8 @@ jobs:
           path: dist
 
   sync:
-    needs: build
-    if: needs.build.outputs.publish_report == 'true'
+    needs: [backend, build]
+    if: needs.backend.result == 'success' && needs.build.result == 'success' && needs.build.outputs.publish_report == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -323,10 +323,10 @@ jobs:
           fi
 
   deploy:
-    needs: [build, sync]
+    needs: [backend, build, sync]
     if: >-
       !cancelled() && github.event_name != 'pull_request' &&
-      github.ref == 'refs/heads/main' && needs.build.result == 'success' &&
+      github.ref == 'refs/heads/main' && needs.backend.result == 'success' && needs.build.result == 'success' &&
       ((needs.build.outputs.publish_report == 'true' && needs.sync.result == 'success') ||
        (needs.build.outputs.publish_report != 'true' && needs.sync.result == 'skipped'))
     runs-on: ubuntu-latest
