@@ -60,7 +60,7 @@ describe("single-source research contracts", () => {
       if (value !== null && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, val]) => `${JSON.stringify(key)}:${canonical(val)}`).join(",")}}`;
       return JSON.stringify(value);
     };
-    const { digest: _digest, receipts: _receipts, materials, ...scope } = manifest;
+    const { id: _id, digest: _digest, receipts: _receipts, materials, ...scope } = manifest;
     const selected = (materials as Record<string, unknown>[]).filter(item => item.selected).sort((a, b) => Buffer.compare(Buffer.from(canonical(a)), Buffer.from(canonical(b))));
     const digest = createHash("sha256").update(canonical({ ...scope, materials: selected }), "utf8").digest("hex");
     expect(digest).toBe(fixture.manifestDigest);

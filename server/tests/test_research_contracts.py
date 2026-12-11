@@ -180,13 +180,14 @@ def test_empty_draft_is_valid_but_all_ready_omissions_are_reported():
     assert {error.field for error in errors} == {
         *(f"route.{field}" for field in contracts.RouteFields.model_fields),
         "experiment.baseline",
+        "experiment.intervention",
         "experiment.metric",
         "experiment.decisionRule",
         "supportingEvidenceIds",
     }
 
 
-@pytest.mark.parametrize("field", ["baseline", "metric", "decisionRule"])
+@pytest.mark.parametrize("field", ["baseline", "intervention", "metric", "decisionRule"])
 def test_ready_judgment_requires_explicit_experiment_rules(field):
     card, evidence = ready_examples()
     setattr(card.experiment, field, " ")

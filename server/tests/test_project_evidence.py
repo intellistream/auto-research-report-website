@@ -538,7 +538,7 @@ def test_local_versions_locations_scope_and_deleted_file(evidence, env):
     assert call(evidence, "GET").json()["items"] == []
 
 
-def test_unlink_retracts_only_project_dependencies_without_orphans(evidence, env):
+def test_unlink_marks_review_only_project_dependencies_without_orphans(evidence, env):
     from test_research_contracts import example
 
     from research_workbench.research_contracts import FalsifiableJudgmentCard
@@ -610,14 +610,15 @@ def test_unlink_retracts_only_project_dependencies_without_orphans(evidence, env
     assert result.status_code == 204, result.text
     with env.kb.connection(OWNER) as db:
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
-        assert db.execute("SELECT COUNT(*) FROM agent_research_dependencies").fetchone()[0] == 4
+        assert db.execute("SELECT COUNT(*) FROM agent_research_dependencies").fetchone()[0] == 5
         assert db.execute("SELECT COUNT(*) FROM agent_mechanism_entries").fetchone()[0] == 1
         card = FalsifiableJudgmentCard.model_validate_json(
             db.execute(
                 "SELECT body_json FROM agent_research_judgments WHERE judgment_id='judgment0'"
             ).fetchone()[0]
         )
-        assert card.lifecycle == "retracted" and card.supportingEvidenceIds == []
+        assert card.lifecycle == "active" and card.needsReview
+        assert card.supportingEvidenceIds == [one["id"]]
         assert (
             db.execute(
                 "SELECT lifecycle FROM agent_research_judgments WHERE judgment_id='judgment1'"
@@ -674,4 +675,5 @@ def test_same_source_other_locator_retains_its_judgment_dependency(evidence, env
         remaining = json.loads(
             db.execute("SELECT body_json FROM agent_research_judgments").fetchone()[0]
         )
-        assert remaining["supportingEvidenceIds"] == [second["id"]]
+        assert remaining["supportingEvidenceIds"] == [first["id"], second["id"]]
+        assert remaining["needsReview"]

@@ -172,6 +172,56 @@
       "title": "Conditions",
       "type": "object"
     },
+    "CreateMaterialManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "days": {
+          "maximum": 3650,
+          "minimum": 1,
+          "title": "Days",
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "deep_research",
+            "local_skill"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "projectId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Projectid",
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Query",
+          "type": "string"
+        },
+        "selections": {
+          "items": {
+            "$ref": "#/$defs/ManifestSelectionInput"
+          },
+          "maxItems": 1000,
+          "title": "Selections",
+          "type": "array"
+        }
+      },
+      "required": [
+        "projectId",
+        "query",
+        "days",
+        "selections",
+        "mode"
+      ],
+      "title": "CreateMaterialManifest",
+      "type": "object"
+    },
     "EvidenceLocator": {
       "additionalProperties": false,
       "properties": {
@@ -307,6 +357,17 @@
           "title": "Counterevidenceids",
           "type": "array"
         },
+        "dependencyIssues": {
+          "items": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "title": "Dependencyissues",
+          "type": "array"
+        },
         "epistemicStatus": {
           "enum": [
             "hypothesis",
@@ -364,6 +425,11 @@
           ],
           "title": "Memoryid"
         },
+        "needsReview": {
+          "default": false,
+          "title": "Needsreview",
+          "type": "boolean"
+        },
         "noteId": {
           "anyOf": [
             {
@@ -383,6 +449,15 @@
           "minLength": 1,
           "pattern": "^\\S+$",
           "title": "Projectid",
+          "type": "string"
+        },
+        "readiness": {
+          "default": "draft",
+          "enum": [
+            "draft",
+            "ready"
+          ],
+          "title": "Readiness",
           "type": "string"
         },
         "revision": {
@@ -417,26 +492,84 @@
           "maxItems": 1000,
           "title": "Supportingevidenceids",
           "type": "array"
+        },
+        "unlinkedEvidence": {
+          "items": {
+            "$ref": "#/$defs/ProjectEvidenceItem"
+          },
+          "maxItems": 1000,
+          "title": "Unlinkedevidence",
+          "type": "array"
+        },
+        "unlinkedRelations": {
+          "items": {
+            "$ref": "#/$defs/JudgmentEvidenceRelation"
+          },
+          "maxItems": 1000,
+          "title": "Unlinkedrelations",
+          "type": "array"
         }
       },
       "required": [
-        "id",
-        "projectId",
-        "revision",
         "mechanismKey",
         "claim",
         "conditions",
         "epistemicStatus",
         "lifecycle",
-        "supersedesRevision",
         "route",
         "experiment",
         "supportingEvidenceIds",
         "counterEvidenceIds",
+        "id",
+        "projectId",
+        "revision",
+        "supersedesRevision",
         "memoryId",
         "noteId"
       ],
       "title": "FalsifiableJudgmentCard",
+      "type": "object"
+    },
+    "JudgmentEvidenceRelation": {
+      "additionalProperties": false,
+      "properties": {
+        "evidenceId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Evidenceid",
+          "type": "string"
+        },
+        "relation": {
+          "enum": [
+            "supports",
+            "refutes",
+            "unknown"
+          ],
+          "title": "Relation",
+          "type": "string"
+        },
+        "unknownReason": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unknownreason"
+        }
+      },
+      "required": [
+        "evidenceId",
+        "relation"
+      ],
+      "title": "JudgmentEvidenceRelation",
       "type": "object"
     },
     "JudgmentValidationError": {
@@ -471,6 +604,139 @@
         "message"
       ],
       "title": "JudgmentValidationError",
+      "type": "object"
+    },
+    "ManifestSelectionInput": {
+      "additionalProperties": false,
+      "properties": {
+        "evidenceId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Evidenceid",
+          "type": "string"
+        },
+        "expectedUse": {
+          "enum": [
+            "public_lookup",
+            "private_context"
+          ],
+          "title": "Expecteduse",
+          "type": "string"
+        },
+        "pinnedRevision": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Pinnedrevision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidenceId",
+        "pinnedRevision",
+        "expectedUse"
+      ],
+      "title": "ManifestSelectionInput",
+      "type": "object"
+    },
+    "MaterialManifestView": {
+      "additionalProperties": false,
+      "properties": {
+        "canConfirm": {
+          "title": "Canconfirm",
+          "type": "boolean"
+        },
+        "id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Id",
+          "type": "string"
+        },
+        "invalidationReason": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Invalidationreason"
+        },
+        "manifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResearchRunMaterialManifest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Projectid",
+          "type": "string"
+        },
+        "receipts": {
+          "items": {
+            "$ref": "#/$defs/MaterialReceipt"
+          },
+          "maxItems": 1000,
+          "title": "Receipts",
+          "type": "array"
+        },
+        "revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "sessionId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Sessionid",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "draft",
+            "confirmed",
+            "revoked"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "unsupported": {
+          "items": {
+            "$ref": "#/$defs/MaterialReceipt"
+          },
+          "maxItems": 1000,
+          "title": "Unsupported",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "sessionId",
+        "revision",
+        "state",
+        "manifest",
+        "receipts",
+        "unsupported",
+        "canConfirm",
+        "invalidationReason"
+      ],
+      "title": "MaterialManifestView",
       "type": "object"
     },
     "MaterialReceipt": {
@@ -745,6 +1011,17 @@
         "conditions": {
           "$ref": "#/$defs/Conditions"
         },
+        "epistemicStatus": {
+          "default": "hypothesis",
+          "enum": [
+            "hypothesis",
+            "supported_in_scope",
+            "refuted",
+            "inconclusive"
+          ],
+          "title": "Epistemicstatus",
+          "type": "string"
+        },
         "evidenceConditions": {
           "$ref": "#/$defs/Conditions"
         },
@@ -762,6 +1039,16 @@
           "title": "Judgmentid",
           "type": "string"
         },
+        "judgmentLifecycle": {
+          "default": "active",
+          "enum": [
+            "active",
+            "superseded",
+            "retracted"
+          ],
+          "title": "Judgmentlifecycle",
+          "type": "string"
+        },
         "judgmentRevision": {
           "maximum": 2147483647,
           "minimum": 1,
@@ -774,6 +1061,26 @@
           "pattern": "^\\S+$",
           "title": "Locatorkey",
           "type": "string"
+        },
+        "mechanismKey": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^\\S+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mechanismkey"
+        },
+        "needsReview": {
+          "default": false,
+          "title": "Needsreview",
+          "type": "boolean"
         },
         "relation": {
           "enum": [
@@ -1061,7 +1368,9 @@
           "enum": [
             "public_only",
             "local_context",
-            "private_materials"
+            "private_materials",
+            "deep_research",
+            "local_skill"
           ],
           "title": "Mode",
           "type": "string"
@@ -1711,6 +2020,144 @@
         "reason"
       ],
       "title": "SourceRevokedData",
+      "type": "object"
+    },
+    "WriteJudgment": {
+      "additionalProperties": false,
+      "properties": {
+        "claim": {
+          "maxLength": 20000,
+          "title": "Claim",
+          "type": "string"
+        },
+        "conditions": {
+          "$ref": "#/$defs/Conditions"
+        },
+        "confirmed": {
+          "default": false,
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "counterEvidenceIds": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^\\S+$",
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "title": "Counterevidenceids",
+          "type": "array"
+        },
+        "epistemicStatus": {
+          "enum": [
+            "hypothesis",
+            "supported_in_scope",
+            "refuted",
+            "inconclusive"
+          ],
+          "title": "Epistemicstatus",
+          "type": "string"
+        },
+        "expectedRevision": {
+          "anyOf": [
+            {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expectedrevision"
+        },
+        "experiment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExperimentPlan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lifecycle": {
+          "enum": [
+            "active",
+            "superseded",
+            "retracted"
+          ],
+          "title": "Lifecycle",
+          "type": "string"
+        },
+        "mechanismEntries": {
+          "items": {
+            "$ref": "#/$defs/JudgmentEvidenceRelation"
+          },
+          "maxItems": 1000,
+          "title": "Mechanismentries",
+          "type": "array"
+        },
+        "mechanismKey": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Mechanismkey",
+          "type": "string"
+        },
+        "memoryId": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^\\S+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Memoryid"
+        },
+        "readiness": {
+          "default": "draft",
+          "enum": [
+            "draft",
+            "ready"
+          ],
+          "title": "Readiness",
+          "type": "string"
+        },
+        "route": {
+          "$ref": "#/$defs/RouteFields"
+        },
+        "supportingEvidenceIds": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^\\S+$",
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "title": "Supportingevidenceids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "mechanismKey",
+        "claim",
+        "conditions",
+        "epistemicStatus",
+        "lifecycle",
+        "route",
+        "experiment",
+        "supportingEvidenceIds",
+        "counterEvidenceIds"
+      ],
+      "title": "WriteJudgment",
       "type": "object"
     }
   },
