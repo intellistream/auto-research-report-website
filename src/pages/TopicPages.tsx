@@ -48,6 +48,9 @@ export type Topic = {
   coverage: { firstDay: string; lastDay: string; days: number; prs: number };
   counts: { total: number; byRepository: Record<string, number> };
   entries: Entry[];
+  candidateBaseline?: string[];
+  /** Editorial context for an explicitly pinned retired report, not a live publication. */
+  archivedSurvey?: TopicSurvey;
   report?: ResearchReport;
   academicPaper?: AcademicPaper;
   survey?: TopicSurvey;
