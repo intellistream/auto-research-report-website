@@ -36,7 +36,12 @@ def _daily_intro(report):
     ):
         return intro
     entries = [b for s in report["sections"] for b in s["blocks"] if b["kind"] == "entry"]
-    papers = sum(b["number"].startswith("P") for b in entries)
+    # Numbers are reader labels, not required identity metadata in legacy sealed
+    # sources. Counting a missing label must not block a valid body selection.
+    papers = sum(
+        isinstance(number, str) and number.startswith("P")
+        for number in (block.get("number") for block in entries)
+    )
     pending = report.get("pipelineStatus") == "complete_with_pending" or any(
         b.get("needsReview") for b in entries
     )

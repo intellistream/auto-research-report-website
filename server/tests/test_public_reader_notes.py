@@ -18,6 +18,52 @@ SUMMARY = "本期共 38 条更新，含 10 篇论文；部分条目仍待核对�
 CASES = json.loads((ROOT / "docs/contracts/public-reader-notes/cases.json").read_bytes())["cases"]
 
 
+@pytest.mark.parametrize(
+    "label,papers",
+    [
+        ({}, 0),
+        ({"number": None}, 0),
+        ({"number": 1}, 0),
+        ({"number": "V1"}, 0),
+        ({"number": "P1"}, 1),
+    ],
+)
+@pytest.mark.parametrize(
+    "intro",
+    [
+        [],
+        [[{"text": "review_checklist: card_id=foo reasons=draft_missing"}]],
+        [[{"text": "待核条目：foo（checkpoint_receipt_missing_or_unconfirmed）"}]],
+        [[{"text": "待人工\u200b审稿：secret"}]],
+        [[{"text": "needs_revision"}]],
+    ],
+)
+def test_legacy_sealed_display_labels_do_not_block_safe_body_selection(label, papers, intro):
+    entry = {
+        "kind": "entry",
+        "paragraphs": [
+            [{"text": "source", "url": "https://arxiv.org/abs/2610.35868v2"}],
+            [{"text": "PR", "url": "https://github.com/Owner/Repo/pull/123"}],
+        ],
+        **label,
+    }
+    report = {
+        "day": "2026-12-01",
+        "sha256": "a" * 64,
+        "intro": intro,
+        "sections": [{"blocks": [entry]}],
+    }
+    before = json.dumps(report)
+    projected = project_daily(report)
+    assert projected["/intro/0"].startswith(f"本期共 1 条更新，含 {papers} 篇论文")
+    assert not any(is_internal_review(text) for text in projected.values())
+    pointer = "/sections/0/blocks/0/paragraphs/0"
+    result = resolve_document("daily:2026-12-01@" + "a" * 64, anchor(pointer, 6), report, "source")
+    assert result["highlightText"] == "source"
+    assert result["blockPointer"] == pointer
+    assert json.dumps(report) == before
+
+
 @pytest.mark.parametrize("row", CASES, ids=lambda row: row["id"])
 def test_shared_policy_and_backend_selection_projection(row):
     assert is_internal_review(row["text"]) is row["internal"]
