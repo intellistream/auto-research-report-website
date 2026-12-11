@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+
 from research_workbench.public_content_source import (
     SourceResolutionError,
     project_daily,
