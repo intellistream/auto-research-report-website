@@ -273,6 +273,7 @@ def create_app(
     agent_systemone_client=None,
     agent_answer_generator=None,
     agent_skill_registry=None,
+    agent_skill_stage_executor=None,
     integration_secret_resolver=None,
     agent_heartbeat_seconds=None,
     agent_disconnect_grace_seconds=None,
@@ -576,6 +577,18 @@ def create_app(
                             research_store=store,
                             public_resolver=notes_router.service.public_source_resolver,
                             clock=clock,
+                        )
+                    )
+                    from .agent_skills.skill_run_api import build_skill_run_router
+
+                    application.include_router(
+                        build_skill_run_router(
+                            runtime_router=runtime_router,
+                            member_dependency=require_agent_member,
+                            research_store=store,
+                            public_resolver=notes_router.service.public_source_resolver,
+                            clock=clock,
+                            executor=agent_skill_stage_executor,
                         )
                     )
                     await asyncio.to_thread(local_files_worker.recover, startup=True)
