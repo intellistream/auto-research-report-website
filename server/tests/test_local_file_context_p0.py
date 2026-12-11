@@ -30,16 +30,20 @@ class GCPauses:
     """Process-wide GC intervals, measured on the same clock as each sample."""
 
     def __init__(self):
-        self.started, self.intervals = {}, []
+        self.started, self.intervals, self.thread_intervals = {}, [], []
 
     def observe(self, phase, info):
         now = time.perf_counter()
+        cpu, identity = time.thread_time(), threading.get_ident()
+        key = (info["generation"], identity)
         if phase == "start":
-            self.started[info["generation"]] = now
+            self.started[key] = (now, cpu)
         else:
-            started = self.started.pop(info["generation"], None)
+            started = self.started.pop(key, None)
             if started is not None:
-                self.intervals.append((started, now))
+                wall_start, cpu_start = started
+                self.intervals.append((wall_start, now))
+                self.thread_intervals.append((identity, wall_start, now, cpu_start, cpu))
 
     def __enter__(self):
         assert gc.isenabled()
@@ -82,6 +86,21 @@ def latency_summary(samples):
     )
 
 
+def sample_thread_cpu(windows, cpu, gc_intervals):
+    assert len(windows) == len(cpu)
+    result = []
+    for (start, end), (cpu_start, cpu_end, identity, _) in zip(windows, cpu):
+        # thread_time clocks from different threads are incomparable. First
+        # require the same thread and wall window, then clip exact CPU endpoints.
+        intervals = [
+            (lo_cpu, hi_cpu)
+            for thread, lo, hi, lo_cpu, hi_cpu in gc_intervals
+            if thread == identity and max(start, lo) < min(end, hi)
+        ]
+        result.extend(sample_latencies([(cpu_start, cpu_end)], intervals))
+    return result
+
+
 def assert_latency_gate(samples):
     assert all(sample["net_ms"] < 50 for sample in samples), latency_summary(samples)
     assert latency_summary(samples)["p95_ms"] < 50
@@ -108,7 +127,9 @@ async def heartbeat(stop, windows, cpu):
         now = time.perf_counter()
         next_thread, next_process = time.thread_time(), time.process_time()
         windows["stall"].append((previous, now))
-        cpu.append(((next_thread - thread_cpu) * 1000, (next_process - process_cpu) * 1000))
+        cpu.append(
+            (thread_cpu, next_thread, threading.get_ident(), (next_process - process_cpu) * 1000)
+        )
         thread_cpu, process_cpu = next_thread, next_process
         previous = now
 
@@ -145,6 +166,39 @@ def test_gc_adjusted_gate_rejects_real_60ms_event_loop_block():
     assert sample_latencies([blocked], pauses.intervals)[0]["net_ms"] >= 60
     with pytest.raises(AssertionError):
         assert_latency_gate(sample_latencies(windows, pauses.intervals, wait_ms=5))
+
+
+def test_gc_thread_cpu_is_local_to_the_sample_and_cannot_hide_a_60ms_busy_loop():
+    async def scenario():
+        windows, cpu = [], []
+        for collect in (True, False):
+            start, cpu_start = time.perf_counter(), time.thread_time()
+            if collect:
+                gc.collect(2)  # Real callbacks run on this event-loop thread.
+            else:
+                while time.thread_time() - cpu_start < 0.06:
+                    pass
+            cpu_end, end = time.thread_time(), time.perf_counter()
+            windows.append((start, end))
+            cpu.append((cpu_start, cpu_end, threading.get_ident(), 0))
+        return windows, cpu
+
+    with GCPauses() as pauses:
+        windows, cpu = asyncio.run(scenario())
+    samples = sample_thread_cpu(windows, cpu, pauses.thread_intervals)
+    assert samples[0]["gc_ms"] > 0
+    assert samples[0]["net_ms"] == pytest.approx(samples[0]["raw_ms"] - samples[0]["gc_ms"])
+    assert samples[1]["net_ms"] >= 50
+    with pytest.raises(AssertionError):
+        assert max(sample["net_ms"] for sample in samples) < 50
+    other_thread = [
+        (thread + 1, lo, hi, c0, c1) for thread, lo, hi, c0, c1 in pauses.thread_intervals
+    ]
+    other_window = [
+        (thread, lo + 60, hi + 60, c0, c1) for thread, lo, hi, c0, c1 in pauses.thread_intervals
+    ]
+    for unrelated in (other_thread, other_window):
+        assert all(sample["gc_ms"] == 0 for sample in sample_thread_cpu(windows, cpu, unrelated))
 
 
 def synthetic_pdf():
@@ -417,8 +471,7 @@ def test_mixed_pdf_and_report_selection_has_no_loop_sql_and_keeps_anchors(files,
     metrics = dict(
         loop_connect=counts["connect"],
         loop_execute=counts["execute"],
-        max_stall_thread_cpu_ms=max(row[0] for row in stall_cpu),
-        max_stall_process_cpu_ms=max(row[1] for row in stall_cpu),
+        max_stall_process_cpu_ms=max(row[3] for row in stall_cpu),
         gc_max_ms=max(((hi - lo) * 1000 for lo, hi in pauses.intervals), default=0),
         gc_enabled_during_qa=gc.isenabled(),
         model_calls=0,
@@ -428,13 +481,17 @@ def test_mixed_pdf_and_report_selection_has_no_loop_sql_and_keeps_anchors(files,
         for path, values in windows.items()
     }
     metrics.update({path: latency_summary(values) for path, values in samples.items()})
+    cpu_samples = sample_thread_cpu(windows["stall"], stall_cpu, pauses.thread_intervals)
+    metrics["max_stall_thread_cpu_ms"] = max(sample["raw_ms"] for sample in cpu_samples)
+    metrics["max_stall_net_thread_cpu_ms"] = max(sample["net_ms"] for sample in cpu_samples)
+    metrics["worst_thread_cpu_sample"] = max(cpu_samples, key=lambda sample: sample["raw_ms"])
     metrics["max_stall_ms"] = metrics["stall"]["max_ms"]
     print("MIXED_METRICS=" + json.dumps(metrics, sort_keys=True))
     assert counts["connect"] == counts["execute"] == 0, metrics
     assert reads and all(thread != files[0].portal.call(threading.get_ident) for thread in reads)
     for values in samples.values():
         assert_latency_gate(values)
-    assert metrics["max_stall_thread_cpu_ms"] < 50, metrics
+    assert metrics["max_stall_net_thread_cpu_ms"] < 50, metrics
 
 
 @pytest.mark.parametrize(
@@ -689,8 +746,11 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
         for path, values in windows.items()
     }
     metrics.update({path: latency_summary(values) for path, values in samples.items()})
-    metrics["max_stall_thread_cpu_ms"] = max(row[0] for row in stall_cpu)
-    metrics["max_stall_process_cpu_ms"] = max(row[1] for row in stall_cpu)
+    cpu_samples = sample_thread_cpu(windows["stall"], stall_cpu, pauses.thread_intervals)
+    metrics["max_stall_thread_cpu_ms"] = max(sample["raw_ms"] for sample in cpu_samples)
+    metrics["max_stall_net_thread_cpu_ms"] = max(sample["net_ms"] for sample in cpu_samples)
+    metrics["worst_thread_cpu_sample"] = max(cpu_samples, key=lambda sample: sample["raw_ms"])
+    metrics["max_stall_process_cpu_ms"] = max(row[3] for row in stall_cpu)
     metrics["gc_max_ms"] = max(((hi - lo) * 1000 for lo, hi in pauses.intervals), default=0)
     print("P0_METRICS=" + json.dumps(metrics, sort_keys=True))
     assert measured_counts["single"] == 1 and measured_counts["batch"] == 2
@@ -702,7 +762,7 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
     assert measured_counts["connect"] < 1200 and measured_counts["execute"] < 20000
     for values in samples.values():
         assert_latency_gate(values)
-    assert metrics["max_stall_thread_cpu_ms"] < 50, metrics
+    assert metrics["max_stall_net_thread_cpu_ms"] < 50, metrics
 
 
 @pytest.mark.parametrize(
