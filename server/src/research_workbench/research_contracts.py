@@ -244,22 +244,56 @@ class ExperimentPlan(StrictContract):
     executionEvidenceIds: IdList
 
 
-class FalsifiableJudgmentCard(StrictContract):
-    id: Id
-    projectId: Id
-    revision: Revision
+class JudgmentContent(StrictContract):
     mechanismKey: Id
     claim: Text
     conditions: Conditions
     epistemicStatus: Literal["hypothesis", "supported_in_scope", "refuted", "inconclusive"]
     lifecycle: Literal["active", "superseded", "retracted"]
-    supersedesRevision: Revision | None
     route: RouteFields
     experiment: ExperimentPlan | None
     supportingEvidenceIds: IdList
     counterEvidenceIds: IdList
+    readiness: Literal["draft", "ready"] = "draft"
+
+
+class JudgmentEvidenceRelation(StrictContract):
+    evidenceId: Id
+    relation: Literal["supports", "refutes", "unknown"]
+    unknownReason: ShortText | None = None
+
+    @model_validator(mode="after")
+    def unknown_requires_reason(self):
+        if self.relation == "unknown" and self.unknownReason is None:
+            raise ValueError("unknown requires an explicit reason")
+        return self
+
+
+class WriteJudgment(JudgmentContent):
+    mechanismEntries: Annotated[list[JudgmentEvidenceRelation], Field(max_length=1000)] = Field(
+        default_factory=list
+    )
+    confirmed: bool = False
+    memoryId: Id | None = None
+    expectedRevision: Revision | None = None
+
+
+class FalsifiableJudgmentCard(JudgmentContent):
+    id: Id
+    projectId: Id
+    revision: Revision
+    supersedesRevision: Revision | None
     memoryId: Id | None
     noteId: Id | None
+    needsReview: bool = False
+    dependencyIssues: TextList = Field(default_factory=list)
+    # Locator-only provenance survives project unlink; never contains source text.
+    unlinkedEvidence: Annotated[list[ProjectEvidenceItem], Field(max_length=1000)] = Field(
+        default_factory=list
+    )
+    unlinkedRelations: Annotated[list[JudgmentEvidenceRelation], Field(max_length=1000)] = Field(
+        default_factory=list
+    )
 
 
 class JudgmentValidationError(StrictContract):
@@ -289,7 +323,7 @@ def validate_ready_judgment(
             required(f"route.{field}")
     if not card.claim.strip():
         required("claim")
-    for field in ("baseline", "metric", "decisionRule"):
+    for field in ("baseline", "intervention", "metric", "decisionRule"):
         if card.experiment is None or not getattr(card.experiment, field).strip():
             required(f"experiment.{field}")
     if not any(
@@ -344,6 +378,12 @@ class MechanismMatrixEntry(StrictContract):
     conditionMismatch: TextList
     conditions: Conditions
     evidenceConditions: Conditions
+    mechanismKey: Id | None = None
+    judgmentLifecycle: Literal["active", "superseded", "retracted"] = "active"
+    epistemicStatus: Literal["hypothesis", "supported_in_scope", "refuted", "inconclusive"] = (
+        "hypothesis"
+    )
+    needsReview: bool = False
 
     @model_validator(mode="after")
     def check_comparable(self) -> "MechanismMatrixEntry":
@@ -467,6 +507,8 @@ CONTRACT_MODELS = (
     ResearchRunMaterialManifest,
     RouteFields,
     ExperimentPlan,
+    JudgmentEvidenceRelation,
+    WriteJudgment,
     FalsifiableJudgmentCard,
     JudgmentValidationError,
     MechanismMatrixEntry,

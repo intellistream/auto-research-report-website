@@ -4050,6 +4050,161 @@
           "metric": "p99 latency"
         }
       }
+    },
+    {
+      "name": "WriteJudgment valid",
+      "model": "WriteJudgment",
+      "value": {
+        "mechanismKey": "offload-graphs",
+        "claim": "Pinned buffers may allow graph replay",
+        "conditions": {
+          "hardware": "A100",
+          "model": "MoE",
+          "precision": "bf16",
+          "parallelism": "tp=2",
+          "workload": "batch=8",
+          "memoryBudget": "40GiB",
+          "baselineTuning": "independently tuned",
+          "metric": "p99 latency",
+          "unknownFields": []
+        },
+        "epistemicStatus": "hypothesis",
+        "lifecycle": "active",
+        "route": {
+          "nearestWorkGap": "Untested under a fixed memory budget",
+          "sourceEvidence": "e1, page 3",
+          "brokenAssumption": "Expert transfers overlap computation",
+          "coreBarrier": "Graph capture fixes the address layout",
+          "criticalConditions": "Measure under the same memory budget",
+          "withdrawalCriterion": "Withdraw if the tuned baseline removes the gain"
+        },
+        "experiment": {
+          "baseline": "Independently tuned eager execution",
+          "intervention": "Pinned offload buffers",
+          "metric": "p99 latency at fixed throughput",
+          "decisionRule": "Withdraw if the baseline removes the gain",
+          "executionEvidenceIds": []
+        },
+        "supportingEvidenceIds": [
+          "e1"
+        ],
+        "counterEvidenceIds": []
+      },
+      "valid": true
+    },
+    {
+      "name": "WriteJudgment extra",
+      "model": "WriteJudgment",
+      "value": {
+        "mechanismKey": "offload-graphs",
+        "claim": "Pinned buffers may allow graph replay",
+        "conditions": {
+          "hardware": "A100",
+          "model": "MoE",
+          "precision": "bf16",
+          "parallelism": "tp=2",
+          "workload": "batch=8",
+          "memoryBudget": "40GiB",
+          "baselineTuning": "independently tuned",
+          "metric": "p99 latency",
+          "unknownFields": []
+        },
+        "epistemicStatus": "hypothesis",
+        "lifecycle": "active",
+        "route": {
+          "nearestWorkGap": "Untested under a fixed memory budget",
+          "sourceEvidence": "e1, page 3",
+          "brokenAssumption": "Expert transfers overlap computation",
+          "coreBarrier": "Graph capture fixes the address layout",
+          "criticalConditions": "Measure under the same memory budget",
+          "withdrawalCriterion": "Withdraw if the tuned baseline removes the gain"
+        },
+        "experiment": {
+          "baseline": "Independently tuned eager execution",
+          "intervention": "Pinned offload buffers",
+          "metric": "p99 latency at fixed throughput",
+          "decisionRule": "Withdraw if the baseline removes the gain",
+          "executionEvidenceIds": []
+        },
+        "supportingEvidenceIds": [
+          "e1"
+        ],
+        "counterEvidenceIds": [],
+        "ownerId": "forged"
+      },
+      "valid": false
+    },
+    {
+      "name": "WriteJudgment weak type",
+      "model": "WriteJudgment",
+      "value": {
+        "mechanismKey": "offload-graphs",
+        "claim": false,
+        "conditions": {
+          "hardware": "A100",
+          "model": "MoE",
+          "precision": "bf16",
+          "parallelism": "tp=2",
+          "workload": "batch=8",
+          "memoryBudget": "40GiB",
+          "baselineTuning": "independently tuned",
+          "metric": "p99 latency",
+          "unknownFields": []
+        },
+        "epistemicStatus": "hypothesis",
+        "lifecycle": "active",
+        "route": {
+          "nearestWorkGap": "Untested under a fixed memory budget",
+          "sourceEvidence": "e1, page 3",
+          "brokenAssumption": "Expert transfers overlap computation",
+          "coreBarrier": "Graph capture fixes the address layout",
+          "criticalConditions": "Measure under the same memory budget",
+          "withdrawalCriterion": "Withdraw if the tuned baseline removes the gain"
+        },
+        "experiment": {
+          "baseline": "Independently tuned eager execution",
+          "intervention": "Pinned offload buffers",
+          "metric": "p99 latency at fixed throughput",
+          "decisionRule": "Withdraw if the baseline removes the gain",
+          "executionEvidenceIds": []
+        },
+        "supportingEvidenceIds": [
+          "e1"
+        ],
+        "counterEvidenceIds": []
+      },
+      "valid": false
+    },
+    {
+      "name": "JudgmentEvidenceRelation valid",
+      "model": "JudgmentEvidenceRelation",
+      "value": {
+        "evidenceId": "e1",
+        "relation": "unknown",
+        "unknownReason": "No experiment yet"
+      },
+      "valid": true
+    },
+    {
+      "name": "JudgmentEvidenceRelation extra",
+      "model": "JudgmentEvidenceRelation",
+      "value": {
+        "evidenceId": "e1",
+        "relation": "unknown",
+        "unknownReason": "No experiment yet",
+        "ownerId": "forged"
+      },
+      "valid": false
+    },
+    {
+      "name": "JudgmentEvidenceRelation weak type",
+      "model": "JudgmentEvidenceRelation",
+      "value": {
+        "evidenceId": 1,
+        "relation": "unknown",
+        "unknownReason": "No experiment yet"
+      },
+      "valid": false
     }
   ],
   "arxivCases": [

@@ -47,6 +47,7 @@ RevocationKind = Literal[
     "role_epoch",
     "memory_suppression",
     "local_file",
+    "judgment",
 ]
 MemberRole = Literal["viewer", "researcher", "maintainer", "admin"]
 MemberStatus = Literal["active", "disabled"]
@@ -60,6 +61,7 @@ KINDS = {
     "pat",
     "role_epoch",
     "memory_suppression",
+    "judgment",
 }
 CONTROL_KINDS = {"report", "pat", "role_epoch"}
 PREFIX = "@revocation-v1:"
@@ -67,7 +69,7 @@ ZERO = "0" * 64
 MAX_FRAME = 16 * 1024
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _SELECTOR = re.compile(
-    r"(?:report|note|memory|session|kb_node|pat|role_epoch|memory_suppression|memory_scope|memory_condition|local_file):[0-9a-f]{64}\Z"
+    r"(?:report|note|memory|session|kb_node|pat|role_epoch|memory_suppression|memory_scope|memory_condition|local_file|judgment):[0-9a-f]{64}\Z"
 )
 _EVENT_KEYS = {
     "event_id",
@@ -1269,6 +1271,13 @@ def _meta_put(db, key, value, *, private=False):
 def _private_effect_present(db, event):
     kind, target = event["kind"], event["target_id"]
     if (
+        kind == "judgment"
+        and not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='agent_research_judgments'"
+        ).fetchone()
+    ):
+        return private_identity_denied(db, kind, target)
+    if (
         kind == "local_file"
         and not db.execute("SELECT 1 FROM sqlite_master WHERE name='local_files'").fetchone()
     ):
@@ -1285,7 +1294,12 @@ def _private_effect_present(db, event):
     if not private_identity_denied(db, kind, target):
         return False
     for identity in _private_targets(db, event):
-        if kind == "note":
+        if kind == "judgment":
+            if db.execute(
+                "SELECT 1 FROM agent_research_judgments WHERE judgment_id=?", (identity,)
+            ).fetchone():
+                return False
+        elif kind == "note":
             if db.execute(
                 "SELECT 1 FROM highlight_notes WHERE note_id=? AND (deleted_at IS NULL OR highlight_text!='' OR note_markdown!='')",
                 (identity,),
@@ -1810,6 +1824,13 @@ def _scrub_note(store, db, identity, now, version):
 
 def _private_targets(db, event):
     kind, target = event["kind"], event["target_id"]
+    if (
+        kind == "judgment"
+        and not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='agent_research_judgments'"
+        ).fetchone()
+    ):
+        return set()
     table, column = {
         "report": ("kb_sources", "source_id"),
         "note": ("highlight_notes", "note_id"),
@@ -1817,6 +1838,7 @@ def _private_targets(db, event):
         "session": ("agent_sessions", "session_id"),
         "kb_node": ("kb_nodes", "node_id"),
         "local_file": ("local_files", "file_id"),
+        "judgment": ("agent_research_judgments", "judgment_id"),
     }[kind]
     targets = set(_targets(db, table, column, kind, target))
     if kind == "report" and not _uuid(target):
@@ -1875,6 +1897,10 @@ def _scrub_identity_copies(store, db, identities, now, *, kind=None):
 
         sources |= {child for source in tuple(sources) for child in _derived_sources(db, source)}
     typed_identities = {kind: identities, "source": sources}
+
+    from ..project_judgments.revocation import revoke_sources
+
+    revoke_sources(store, db, sources, now)
 
     def linked(target_type, target_id):
         return any(
@@ -1982,6 +2008,14 @@ def _apply_private(db, event, data):
     kind, owner, target = event["kind"], event["owner_user_id"], event["target_id"]
     now, version = event["at_ns"] / 1_000_000_000, event["min_version"]
     store = _bound_kb(data, db)
+    if kind == "judgment":
+        from ..project_judgments.revocation import erase_judgment
+
+        with store.transaction(owner):
+            for identity in _private_targets(db, event):
+                erase_judgment(store, db, owner, identity, now)
+            _tombstone(db, kind, target, now, version)
+        return
     if kind == "local_file":
         from ..local_files.lifecycle import purge_file
 

@@ -8,7 +8,9 @@ export type EvidenceLocator = { "page": (number | null); "section": (string | nu
 
 export type ExperimentPlan = { "baseline": string; "intervention": string; "metric": string; "decisionRule": string; "executionEvidenceIds": Array<string>; };
 
-export type FalsifiableJudgmentCard = { "id": string; "projectId": string; "revision": number; "mechanismKey": string; "claim": string; "conditions": Conditions; "epistemicStatus": "hypothesis" | "supported_in_scope" | "refuted" | "inconclusive"; "lifecycle": "active" | "superseded" | "retracted"; "supersedesRevision": (number | null); "route": RouteFields; "experiment": (ExperimentPlan | null); "supportingEvidenceIds": Array<string>; "counterEvidenceIds": Array<string>; "memoryId": (string | null); "noteId": (string | null); };
+export type FalsifiableJudgmentCard = { "mechanismKey": string; "claim": string; "conditions": Conditions; "epistemicStatus": "hypothesis" | "supported_in_scope" | "refuted" | "inconclusive"; "lifecycle": "active" | "superseded" | "retracted"; "route": RouteFields; "experiment": (ExperimentPlan | null); "supportingEvidenceIds": Array<string>; "counterEvidenceIds": Array<string>; "readiness"?: "draft" | "ready"; "id": string; "projectId": string; "revision": number; "supersedesRevision": (number | null); "memoryId": (string | null); "noteId": (string | null); "needsReview"?: boolean; "dependencyIssues"?: Array<string>; "unlinkedEvidence"?: Array<ProjectEvidenceItem>; "unlinkedRelations"?: Array<JudgmentEvidenceRelation>; };
+
+export type JudgmentEvidenceRelation = { "evidenceId": string; "relation": "supports" | "refutes" | "unknown"; "unknownReason"?: (string | null); };
 
 export type JudgmentValidationError = { "field": string; "code": "required" | "support_locator_required"; "message": string; };
 
@@ -16,7 +18,7 @@ export type MaterialReceipt = { "evidenceId": string; "status": "not_sent" | "re
 
 export type MaterialSelection = { "evidenceId": string; "sourceKey": string; "pinnedRevision": string; "locator": EvidenceLocator; "contentDigest": string; "selected": boolean; "expectedUse": "public_lookup" | "private_context"; "exclusionReason": (string | null); };
 
-export type MechanismMatrixEntry = { "judgmentId": string; "judgmentRevision": number; "evidenceId": string; "relation": "supports" | "refutes" | "unknown"; "locatorKey": string; "unknownReason": (string | null); "comparable": boolean; "conditionMismatch": Array<string>; "conditions": Conditions; "evidenceConditions": Conditions; };
+export type MechanismMatrixEntry = { "judgmentId": string; "judgmentRevision": number; "evidenceId": string; "relation": "supports" | "refutes" | "unknown"; "locatorKey": string; "unknownReason": (string | null); "comparable": boolean; "conditionMismatch": Array<string>; "conditions": Conditions; "evidenceConditions": Conditions; "mechanismKey"?: (string | null); "judgmentLifecycle"?: "active" | "superseded" | "retracted"; "epistemicStatus"?: "hypothesis" | "supported_in_scope" | "refuted" | "inconclusive"; "needsReview"?: boolean; };
 
 export type PaperIdentity = { "arxivId": (string | null); "version": (number | null); "prKey": (string | null); "baseSha": (string | null); "headSha": (string | null); "checkedAt": (string | null); };
 
@@ -39,3 +41,5 @@ export type SkillRun = { "id": string; "projectId": string; "sessionId": string;
 export type SkillSseEnvelope = { "schemaVersion": 1; "runId": string; "seq": number; "type": "run.phase" | "run.heartbeat" | "artifact.updated" | "run.terminal" | "source.revoked"; "revision": number; "data": (RunPhaseData | RunHeartbeatData | ArtifactUpdatedData | RunTerminalData | SourceRevokedData); } & ({ "type": "run.phase"; "data": RunPhaseData; } | { "type": "run.heartbeat"; "data": RunHeartbeatData; } | { "type": "artifact.updated"; "data": ArtifactUpdatedData; } | { "type": "run.terminal"; "data": RunTerminalData; } | { "type": "source.revoked"; "data": SourceRevokedData; });
 
 export type SourceRevokedData = { "sourceKey": string; "reason": string; };
+
+export type WriteJudgment = { "mechanismKey": string; "claim": string; "conditions": Conditions; "epistemicStatus": "hypothesis" | "supported_in_scope" | "refuted" | "inconclusive"; "lifecycle": "active" | "superseded" | "retracted"; "route": RouteFields; "experiment": (ExperimentPlan | null); "supportingEvidenceIds": Array<string>; "counterEvidenceIds": Array<string>; "readiness"?: "draft" | "ready"; "mechanismEntries"?: Array<JudgmentEvidenceRelation>; "confirmed"?: boolean; "memoryId"?: (string | null); "expectedRevision"?: (number | null); };

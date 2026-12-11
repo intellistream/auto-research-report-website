@@ -555,6 +555,17 @@ def create_app(
                             clock=clock,
                         )
                     )
+                    from .project_judgments import build_project_judgments_router
+
+                    application.include_router(
+                        build_project_judgments_router(
+                            runtime_router=runtime_router,
+                            member_dependency=require_agent_member,
+                            research_store=store,
+                            public_resolver=notes_router.service.public_source_resolver,
+                            clock=clock,
+                        )
+                    )
                     await asyncio.to_thread(local_files_worker.recover, startup=True)
                     local_files_task = asyncio.create_task(local_files_worker.loop())
                     outbox = AgentOutboxWorker(

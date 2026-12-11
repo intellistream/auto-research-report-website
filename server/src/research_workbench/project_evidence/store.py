@@ -273,7 +273,7 @@ class ProjectEvidenceStore:
 
     @staticmethod
     def _unlink_dependencies(db, project, pin, *, now):
-        """PR-4 hook: retract affected judgment revisions, retain their other evidence.
+        """Invalidate project-local consumers without a scientific retraction.
 
         Unlink is not a privacy purge. Revoke project-local consumers and detach only
         this source's dependency edges, leaving the public source and other pins live.
@@ -288,43 +288,9 @@ class ProjectEvidenceStore:
                 (project, source, evidence_id),
             )
         }
-        for row in db.execute(
-            "SELECT * FROM agent_research_judgments WHERE study_id=?", (project,)
-        ).fetchall():
-            body = json.loads(row["body_json"])
-            fields = ("supportingEvidenceIds", "counterEvidenceIds")
-            experiment = body.get("experiment") or {}
-            linked = db.execute(
-                "SELECT 1 FROM agent_mechanism_entries WHERE judgment_id=? AND judgment_revision=? AND evidence_id=?",
-                (row["judgment_id"], row["revision"], evidence_id),
-            ).fetchone()
-            if (
-                linked
-                or any(evidence_id in body.get(key, []) for key in fields)
-                or evidence_id in experiment.get("executionEvidenceIds", [])
-            ):
-                for key in fields:
-                    body[key] = [value for value in body.get(key, []) if value != evidence_id]
-                if experiment:
-                    experiment["executionEvidenceIds"] = [
-                        v for v in experiment.get("executionEvidenceIds", []) if v != evidence_id
-                    ]
-                body["lifecycle"] = "retracted"
-                db.execute(
-                    "UPDATE agent_research_judgments SET lifecycle='retracted',body_json=? WHERE judgment_id=? AND revision=?",
-                    (canonical(body), row["judgment_id"], row["revision"]),
-                )
-                remaining = {value for key in fields for value in body[key]}
-                remaining.update(experiment.get("executionEvidenceIds", []))
-                remaining.update(
-                    value[0]
-                    for value in db.execute(
-                        "SELECT evidence_id FROM agent_mechanism_entries WHERE judgment_id=? AND judgment_revision=? AND evidence_id!=?",
-                        (row["judgment_id"], row["revision"], evidence_id),
-                    )
-                )
-                affected[("judgment", row["judgment_id"], row["revision"])] = remaining
-        db.execute("DELETE FROM agent_mechanism_entries WHERE evidence_id=?", (evidence_id,))
+        from ..project_judgments.revocation import unlink_evidence
+
+        unlink_evidence(db, project, evidence_id)
         for row in db.execute(
             "SELECT * FROM agent_material_manifests WHERE study_id=?", (project,)
         ).fetchall():
