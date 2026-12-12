@@ -514,6 +514,49 @@ class MaterialManifestStore(ProjectEvidenceStore):
             raise conflict("confirmation_changed")
         return row, manifest
 
+    @staticmethod
+    def _request_key_used(db, key):
+        return any(
+            row["request_key"] == key
+            or key in json.loads(row["checkpoint_json"]).get("resumeKeys", {})
+            for row in db.execute("SELECT request_key,checkpoint_json FROM agent_skill_runs")
+        )
+
+    @staticmethod
+    def _check_confirmation_key(db, key, manifest_id=None):
+        previous = db.execute(
+            "SELECT manifest_id FROM agent_material_manifests "
+            "WHERE json_extract(body_json,'$._confirmation.requestKey')=?",
+            (key,),
+        ).fetchone()
+        if previous and previous[0] != manifest_id:
+            raise fail(409, "request_key_conflict")
+
+    def confirm_for_session(self, actor, session, manifest_id, body):
+        owner, epoch, session_hash = actor
+        with self.writer_transaction(
+            owner=owner, authz_version=epoch, auth_session_hash=session_hash
+        ) as writer:
+            if self._row(writer.db, manifest_id)["session_id"] != session:
+                raise fail(404, "not_found")
+            self._check_confirmation_key(writer.db, body.requestKey, manifest_id)
+            if (
+                self._request_key_used(writer.db, body.requestKey)
+                and not writer.db.execute(
+                    "SELECT 1 FROM agent_skill_runs WHERE request_key=? AND manifest_id=?",
+                    (body.requestKey, manifest_id),
+                ).fetchone()
+            ):
+                raise fail(409, "request_key_conflict")
+            return self.confirm_manifest(
+                manifest_id,
+                body.expectedDigest,
+                body.expectedRevision,
+                body.requestKey,
+                writer=writer,
+                owner=owner,
+            )
+
     def confirm_manifest(
         self, manifest_id, expected_digest, expected_revision, request_key, *, writer, owner
     ):
