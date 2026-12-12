@@ -90,6 +90,18 @@ function fixture() {
 }
 
 describe("snapshot-based filtering and navigation",()=>{
+ it("opens the live SwarmEvolve submission under Decode while preserving pinned snapshots",()=>{
+  const query="/group-mods?kind=runtime_mod&stage=decode&q=rollout";
+  const link=links(render(query)).find(l=>l.text==="SwarmEvolve")!;
+  const profile=render(link.href);
+  expect(profile).toContain("为什么归入「循环生成」");
+  expect(profile).not.toContain("data-public-reader-version=");
+  expect(links(profile).find(l=>l.text==="返回 MOD 目录与筛选")?.href).toBe(query);
+  for(const extra of ["stage=prefill","kind=tool_mod","snapshot="+row.snapshotId]){
+   expect(render("/group-mods?q=SwarmEvolve&"+extra)).not.toContain(">SwarmEvolve</a>");
+  }
+  expect(render("/group-mods/swarmevolve?snapshot="+row.snapshotId)).toContain("未找到所指定");
+ });
  it("counts each MOD once while retaining all stage associations in the denominator",()=>{
   const expected=bundle.payload.mods.reduce((n,m)=>n+(m.stageMapping?m.stages.length:(mappingDocument.mods as Record<string,{stages:string[]}>)[m.componentId].stages.length),0);
   expect(filterMods(bundle,new URLSearchParams())).toEqual(bundle.payload.mods);

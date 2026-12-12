@@ -1,7 +1,7 @@
 {
   "/": "a243495d8de066861933da7282acb6900fe56a986c52e9bfdfcae93c1337b81d",
   "/contributors": "f7e3420d5e1a71552c793db8a390fa13bf839fb2a74f70cd044882f0c9bb6a99",
-  "/group-mods": "d229ae3821fa77a83fe620769d91c5ad308e6d6fb2a2c717a2a4db57f75aee94",
+  "/group-mods": "1a2b450ce32df33580e68e8ce9dae2f6b4783f5186a13403d034492efd007d2b",
   "/group-mods/adm?view=compare&snapshot=19be81bdbd60bf3708eed20cd6ef4f458d90acf514ea3d10f3954b3ac04f587c": "8af2b02e03c24429193b8a48f86e1ccb025ae23a6881a457fdfdc16225dbf021",
   "/group-mods/adm?view=compare&snapshot=374b793dfbec3e338029a6f393721aa98b05727bac1d61f7c7ea8f78f479dd7d": "fd5531fed3a45aa7e5b1a3566a0eac63c24a4b07d5747cf62ed491abd7ddc7d8",
   "/group-mods/adm?view=compare&snapshot=ae1d811f3c056fde232401dc0627da2ba0fb9c2094472564132139e7c0af3a82": "5c00ab29335290718180c700fd393fbd5f3b3d877a063cf00ee688893e4fc472",
@@ -699,6 +699,7 @@
   "/group-mods/state-page-copy?view=questions&snapshot=c35264f2719b4b6c87431a1a054d92c7e2bae9f068e64c9b9e966130c4480b64": "f8ed601d0dd1650c64bae3f10af9dcf613e10cd807df9e6775642a1cc278faba",
   "/group-mods/state-page-copy?view=questions&snapshot=fc1cb39cb5ef63bf289b135887335076f32c34c29a35674659097bd60fab7305": "bed5822b8896f907d3911b723cfea9a238b4c0bdfc82b5126ff70f8f54c05d7e",
   "/group-mods/state-page-copy?view=questions": "7b4920fdf9b005c3849b9026d889be034f130b1a54513a01abde84420e3e8bf1",
+  "/group-mods/swarmevolve?view=overview": "79f65cd7718eed347f8d091c3c348c5e008d3d2ddcbf339010e0a0b59e51295a",
   "/group-mods/traceloom?view=compare&snapshot=19be81bdbd60bf3708eed20cd6ef4f458d90acf514ea3d10f3954b3ac04f587c": "40ed7a9fce556d153f0268957c414f1bcf8fb22863060aac76b5c2ebe411b178",
   "/group-mods/traceloom?view=compare&snapshot=374b793dfbec3e338029a6f393721aa98b05727bac1d61f7c7ea8f78f479dd7d": "3bf6557fcd1e8212619d9b5e52f775e16209901ed27976a48f04ebfcc73a7ce0",
   "/group-mods/traceloom?view=compare&snapshot=ae1d811f3c056fde232401dc0627da2ba0fb9c2094472564132139e7c0af3a82": "19119db938fd2d29579d44d92db18ec9dfce56ba3cf3c62c4c352002de7d68b0",
@@ -973,11 +974,11 @@
   "/topics/aclgraph?view=report&version=74b1b63d799c5c3800d493578b829c19d2cc7ba30db2148de620440063b3ab3d": "d43e473dc1728bc4201a69ed683c9b3a5a77879e24db32e2821bbc174d1be55e",
   "/topics/aclgraph?view=report&version=7c0aa735e9629db2ed0bec2e68de61d30aa45a6eaf162fba48222c6c05085801": "1bf9d41db470806a0750bf89bbdfe70b2cd1a9bd2f6165388cd87554f6c4cd34",
   "/topics/aclgraph?view=report": "11f6b32ecfc92c93091a3d9456f9c0f0d22a4f6e19d1d03650efdf39c3e686b3",
-  "/topics/distributed-inference-control-plane": "070bf9872828cdaae660dacc65e6fd7408c0668bddb2c05f0b2c30e1911dbda8",
+  "/topics/distributed-inference-control-plane": "054b7e0753c670005cf63a37bc3f45490731f600eeb8e35d5daea3111b008743",
   "/topics/distributed-inference-control-plane?view=evidence": "db6925bb1b641fa0f637006e56a18a45bd0b858acfbc99c17806df36eb6e58f7",
   "/topics/distributed-inference-control-plane?view=instances": "34e5ea52a1a90d59c828bbf12ae57df7e84186487da76dcbf557f104c02887d2",
   "/topics/distributed-inference-control-plane?view=kv": "af7a04917afd69a629e10ae9bf3cfa5e0499fb16c57a33d9fb2851966f5d74be",
-  "/topics/distributed-inference-control-plane?view=scheduling": "62829b8b25bb3f8c8d5618335750fa08f668143c7770117053b7524aaa00168a",
+  "/topics/distributed-inference-control-plane?view=scheduling": "7b5f3e1fd67c1da395007e5002ae4e94ac4836b01adea947cacafbd7786976bc",
   "/topics/distributed-inference-control-plane?view=systems": "f7e303f8ebe7e0691b58537c9e36c853fe0f0ff69b9595ee7895e2567a2f854f",
   "/topics/distributed-parallel-optimization": "e68cf4e15426239daa6ba800c395df32ac8124ce2ac7545fda16ed12d664d60d",
   "/topics/distributed-parallel-optimization?view=analysis&card=paper-alpaserve&problem=p1": "c68ec7dea8dde7dbd554ea8d6ebba5bbdec805019bb72be85ac3f1d242609500",
@@ -1324,9 +1325,9 @@
   "/topics/speculative-decoding?view=analysis&card=vllm-ascend%2324605&problem=state-commit": "07a6caaba0d4954b0465cc4181c92ed365b3461b90ad1a7b5944ec8e6ee9a711",
   "/topics/speculative-decoding?view=analysis&card=vllm-ascend%2324719&problem=sampling-correctness": "121247b51b68e7bf295bac558fecd994fffabed016b840bf36cf995fd1c791f5",
   "/topics/speculative-decoding?view=analysis": "15a414ca6861ac05be323dba55950514dccec8b6118cbf2cc73ed484dc4ad753",
-  "/topics/speculative-decoding?view=evidence": "798cca6699ffa641f738a0e9ba68975720544e423fed9682948a43f6cbecc57f",
-  "/topics/speculative-decoding?view=report&edition=2026-11-18": "7c8044fcb5b7c18e9a8bef09de566d19e62e08fda8504f5ce360793dc42f40aa",
+  "/topics/speculative-decoding?view=evidence": "a8e743497bb72b97d2a95f61b71ecc29da648ca4cc53468a284ed8308e03c81c",
+  "/topics/speculative-decoding?view=report&edition=2026-11-18": "54162df5417a07570a469c6f73d8b77f028a412dd3aa191f0dca14fcc8f5f4bf",
   "/topics/speculative-decoding?view=report&version=e5a303f8d4534cc4d0ff3ed17051e44bf26c9dc952df51e9a3a8ace7dcee399d&edition=2026-11-18": "306f8e37ec5d8aef56800209909587c6356a9001305adeb9bcd3b1dff1c286ef",
   "/topics/speculative-decoding?view=report&version=e5a303f8d4534cc4d0ff3ed17051e44bf26c9dc952df51e9a3a8ace7dcee399d": "b0bf3daa2d12f7f3477be6ac04024d5103a38dc88a672b380c80e3a7b6a235c6",
-  "/topics/speculative-decoding?view=report": "ee5b0a12e7fa893961ac811d967bfbc7738a68f38b6eb8cb04f0062ccdb85549"
+  "/topics/speculative-decoding?view=report": "2ab85238fd68aa444629f5c9bda02534da993fc07d7981a5c4dbd64e6a52fbcc"
 }

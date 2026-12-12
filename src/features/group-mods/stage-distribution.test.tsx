@@ -47,7 +47,7 @@ describe("MOD donut stage filtering", () => {
         expect({ center: center(), cards: cards(), query: screen.getByTestId("query").textContent }).toEqual(before);
       }
     };
-    expect(cards()).toHaveLength(2);
+    expect(cards()).toHaveLength(3);
     expect(center()).toBe("2环节关联");
     ignoreRingEvents();
     button.focus();
@@ -64,7 +64,7 @@ describe("MOD donut stage filtering", () => {
     ignoreRingEvents();
     expect(button.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(button);
-    expect(cards()).toHaveLength(2);
+    expect(cards()).toHaveLength(3);
     expect(button.getAttribute("aria-pressed")).toBe("false");
     expect(slice("prefill").getAttribute("stroke-width")).toBe("22");
     expect(slice("decode").getAttribute("opacity")).toBe("1");
@@ -73,13 +73,14 @@ describe("MOD donut stage filtering", () => {
     fireEvent.click(button);
     expect(cards()).toHaveLength(1);
     fireEvent.click(legend.getByRole("button", { name: /循环生成/ }));
-    expect(cards()).toHaveLength(1);
+    expect(cards()).toHaveLength(2);
     expect(cards()[0]).toContain("decode fixture");
+    expect(cards()[1]).toContain("SwarmEvolve");
     expect(slice("decode").getAttribute("stroke-width")).toBe("26");
     expect(slice("prefill").getAttribute("opacity")).toBe("0.3");
     expect(center()).toBe("50.0%1 个 MOD / 2 次关联");
     fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
-    expect(cards()).toHaveLength(2);
+    expect(cards()).toHaveLength(3);
     expect(center()).toBe("2环节关联");
     expect(screen.getByTestId("query").textContent).toBe("");
     expect(legend.getByRole("button", { name: /循环生成/ }).getAttribute("aria-pressed")).toBe("false");

@@ -1,3 +1,4 @@
+import { swarmEvolve } from "../features/group-mods/swarmevolve";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowUpRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -339,10 +340,16 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
     ...DISTRIBUTED_PARALLEL_PROBLEMS.flatMap(problem => problem.prs.map(pr => pr.prId)),
   ]).size, [deduplicatedPRs]);
 
+  const searchableMods = useMemo(() => {
+    const registered = modIndex.data?.modSearchIndex;
+    if (!registered) return [];
+    return registered.some(mod => mod.componentId === swarmEvolve.componentId) ? registered : [...registered, swarmEvolve];
+  }, [modIndex.data]);
+
   const results = useMemo(() => computeCommandSearchResults({
     query, category, topics: topicResult?.data?.topics, days: resolvedDays, catalog: resolvedCatalog,
-    deduplicatedPRs, mods: modIndex.data?.modSearchIndex || [], aclProblems: ACLGRAPH_PROBLEMS,
-  }), [resolvedCatalog, category, resolvedDays, deduplicatedPRs, query, topicResult?.data, modIndex.data]);
+    deduplicatedPRs, mods: searchableMods, aclProblems: ACLGRAPH_PROBLEMS,
+  }), [resolvedCatalog, category, resolvedDays, deduplicatedPRs, query, topicResult?.data, searchableMods]);
 
   useEffect(() => {
     setActiveIndex(0);

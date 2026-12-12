@@ -2,11 +2,13 @@ import { useEffect } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Boxes, GitBranch, Search } from "lucide-react";
 import { useGroupData,groupAsset } from "../features/group-mods/data";
-import { filterMods,groupHref,invalidFilters,kindLabels,questionKinds,isResearchQuestion,relationStateLabels,resetModFilters } from "../features/group-mods/selectors";
+import { filterMods,searchMods,groupHref,invalidFilters,kindLabels,questionKinds,isResearchQuestion,relationStateLabels,resetModFilters } from "../features/group-mods/selectors";
 import { Badge,ComparisonCollection,Empty,External,History,ModCard,Profile,QuestionCollection,StageMappingSources } from "../features/group-mods/components";
 import type { Bundle,GroupIndex } from "../features/group-mods/types";
 import { inferenceStageNames, isInferenceStage, legacyStageLabels, modStageView } from "../features/group-mods/stages";
 import { StageDistribution } from "../features/group-mods/StageDistribution";
+import { swarmEvolve } from "../features/group-mods/swarmevolve";
+import { SwarmEvolveCard, SwarmEvolveProfile } from "../features/group-mods/SwarmEvolveProfile";
 import "../features/group-mods/group-mods.css";
 
 export default function GroupMods() {
@@ -35,7 +37,10 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
  },[selectedRelation,selectedQuestion,view,location.pathname,bundle.payloadSha256]);
  function update(key:string,value:string){const q=new URLSearchParams(query);if(value)q.set(key,value);else q.delete(key);setQuery(q);}
  const validViews=["overview","compare","questions","history"];
- const invalidObject=Boolean(segment&&!global&&!mod)||Boolean(mod&&!validViews.includes(view))||Boolean(badRelation)||Boolean(badQuestion);
+ // Team submissions supplement the live directory. Pinned snapshots retain their original scope.
+ const hasSubmission=!query.has("snapshot")&&!p.mods.some(m=>m.componentId===swarmEvolve.componentId);
+ const submissionDetail=hasSubmission&&segment===swarmEvolve.componentId;
+ const invalidObject=Boolean(segment&&!global&&!mod&&!submissionDetail)||Boolean(submissionDetail&&view!=="overview")||Boolean(mod&&!validViews.includes(view))||Boolean(badRelation)||Boolean(badQuestion);
  const row=index.snapshots.find(s=>s.snapshotId===bundle.payloadSha256);
  const requestedSnapshot=query.get("snapshot");
  const verifiedSnapshot=row&&!row.withdrawn&&(!requestedSnapshot||requestedSnapshot===row.snapshotId||row.aliases?.includes(requestedSnapshot))
@@ -44,20 +49,25 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
  const selectedStage=query.get("stage")||"";
  const stageExamples=isInferenceStage(selectedStage)?p.mods.filter(m=>modStageView(bundle,m).stages.includes(selectedStage)):[];
  const filtered=[...filterMods(bundle,query)].sort((a,b)=>priority(a.id)-priority(b.id));
+ const submissionMatches=hasSubmission
+  && ((!isInferenceStage(selectedStage)&&!Object.hasOwn(legacyStageLabels,selectedStage))||swarmEvolve.stageIds.includes(selectedStage))
+  && (!Object.hasOwn(kindLabels,query.get("kind")||"")||query.get("kind")==="runtime_mod")
+  && (!Object.hasOwn(relationStateLabels,query.get("relationStatus")||"")||query.get("relationStatus")==="unassessed")
+  && searchMods([swarmEvolve],query.get("q")||"").length>0;
  const modQuestions=mod?p.questions.filter(q=>q.modIds.includes(mod.id)):[];
  const questions=p.questions.filter(q=>(!mod||q.modIds.includes(mod.id))&&(!query.get("mod")||q.modIds.includes("mod:vllm-hust:"+query.get("mod")))&&(!query.get("kind")||!Object.hasOwn(questionKinds,query.get("kind")!)||q.kind===query.get("kind"))&&(!query.get("status")||q.status===query.get("status"))&&(!query.get("review")||q.reviewNeeded));
  const linkQuery=new URLSearchParams();if(query.has("snapshot"))linkQuery.set("snapshot",query.get("snapshot")!);
  const directoryHref=groupHref(null,query,{view:null,relation:null,question:null,mod:null,status:null,review:null,kind:Object.hasOwn(kindLabels,query.get("kind")||"")?query.get("kind"):null});
  function globalHref(path:string){return "/group-mods"+path+(linkQuery.size?"?"+linkQuery.toString():"");}
- return <div className="gm-page" data-public-reader-kind="group" data-public-reader-id={location.pathname} data-public-reader-version={invalidObject ? undefined : verifiedSnapshot}>
-  <header className="gm-hero"><div><span className="gm-eyebrow"><Boxes size={16} aria-hidden/>GROUP RESEARCH</span><h1>{mod?mod.displayName:segment==="questions"?"后续研究问题":["changes","sources"].includes(segment)?"来源与纳入口径":"MOD 与社区 PR 对照"}</h1>
-   <p>{mod?(mod.facts.problem||mod.facts.summary):"从组内 MOD 出发，比较具体社区 PR 的问题、方法和适用条件，并查看后续研究问题。"}</p>
-   <div className="gm-hero-meta"><span>取材截至 {p.asOf}</span><span>资料版本 {bundle.payloadSha256.slice(0,8)}</span><Link to={globalHref("/sources")}>来源与版本</Link></div></div>
+ return <div className="gm-page" data-public-reader-kind="group" data-public-reader-id={location.pathname} data-public-reader-version={invalidObject || submissionDetail ? undefined : verifiedSnapshot}>
+  <header className="gm-hero"><div><span className="gm-eyebrow"><Boxes size={16} aria-hidden/>GROUP RESEARCH</span><h1>{submissionDetail?swarmEvolve.displayName:mod?mod.displayName:segment==="questions"?"后续研究问题":["changes","sources"].includes(segment)?"来源与纳入口径":"MOD 与社区 PR 对照"}</h1>
+   <p>{submissionDetail?swarmEvolve.problemSummary:mod?(mod.facts.problem||mod.facts.summary):"从组内 MOD 出发，比较具体社区 PR 的问题、方法和适用条件，并查看后续研究问题。"}</p>
+   <div className="gm-hero-meta">{submissionDetail?<span>组内提交 · {kindLabels.runtime_mod} · {inferenceStageNames.decode}</span>:<><span>取材截至 {p.asOf}</span><span>资料版本 {bundle.payloadSha256.slice(0,8)}</span></>}<Link to={globalHref("/sources")}>来源与版本</Link></div></div>
    {["sources","changes"].includes(segment)&&<div className="gm-version"><label htmlFor="gm-snapshot">查看版本</label><select id="gm-snapshot" value={bundle.payloadSha256} onChange={e=>update("snapshot",e.target.value)}>{index.snapshots.map(s=><option key={s.snapshotId} value={s.snapshotId} disabled={s.withdrawn}>{s.asOf+" · "+s.snapshotId.slice(0,8)+(s.withdrawn?"（正文已撤回）":s.isBaseline?" · 初始":"")}</option>)}</select>
     {row?.bundlePath&&<a href={groupAsset(row.bundlePath)} download={"group-mods-"+bundle.payloadSha256.slice(0,8)+".json"}>下载所看版本 JSON</a>}</div>}
   </header>
   <nav className="gm-nav" aria-label="组内 MOD 导航"><Link aria-current={!global?"page":undefined} to={directoryHref}>MOD 与社区 PR</Link><Link aria-current={segment==="questions"?"page":undefined} to={globalHref("/questions")}>后续研究问题</Link><Link aria-current={["sources","changes"].includes(segment)?"page":undefined} to={globalHref("/sources")}>来源与口径</Link></nav>
-  {invalidObject?<Empty>未找到所指定的 MOD、视图、关系或问题。请核对链接；这里不会改为显示另一条记录。</Empty>:mod?<div>
+  {invalidObject?<Empty>未找到所指定的 MOD、视图、关系或问题。请核对链接；这里不会改为显示另一条记录。</Empty>:submissionDetail?<SwarmEvolveProfile back={directoryHref}/>:mod?<div>
    <Link className="gm-back" to={directoryHref}>返回 MOD 目录与筛选</Link>
    <div className="gm-card-top"><Badge>{kindLabels[mod.kind]}</Badge><Badge tone={mod.lifecycle==="implemented_restricted"?"warn":""}>{mod.lifecycle==="implemented_restricted"?"已实现，条件受限":"已实现并登记"}</Badge></div>
    {mod.componentId === "pyramidkv-ascend-migration" && <section className="gm-mod-questions">
@@ -92,9 +102,9 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
     <label>对照状态<select value={query.get("relationStatus")||""} onChange={e=>update("relationStatus",e.target.value)}><option value="">全部状态</option>{Object.entries(relationStateLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
     <button type="button" onClick={()=>setQuery(resetModFilters(query))}>重置筛选</button></div>
    {invalidFilters(bundle,query).length>0&&<p className="gm-notice">已忽略无效筛选：{invalidFilters(bundle,query).join("、")}</p>}
-   <p className="gm-result" role="status">{filtered.length} / {p.mods.length} 个 MOD{selectedStage&&" · "+(isInferenceStage(selectedStage)?inferenceStageNames[selectedStage as keyof typeof inferenceStageNames]:legacyStageLabels[selectedStage]?"旧辅助分类："+legacyStageLabels[selectedStage]:"全部环节")}</p>
+   <p className="gm-result" role="status">{filtered.length} / {p.mods.length} 个登记 MOD{submissionMatches&&" · 1 个组内提交"}{selectedStage&&" · "+(isInferenceStage(selectedStage)?inferenceStageNames[selectedStage as keyof typeof inferenceStageNames]:legacyStageLabels[selectedStage]?"旧辅助分类："+legacyStageLabels[selectedStage]:"全部环节")}</p>
    <p className="gm-muted">有据社区对照优先显示。问题与约束据公开资料归纳；候选与尚未评估的项目分别保留，不硬配 PR。</p>
-   {filtered.length?<div className="gm-grid">{filtered.map(m=><ModCard key={m.id} mod={m} bundle={bundle} query={query}/>)}</div>:<Empty>当前筛选未收录对应已实现 MOD；这不代表该方向无人研究。</Empty>}
+   {filtered.length||submissionMatches?<div className="gm-grid">{filtered.map(m=><ModCard key={m.id} mod={m} bundle={bundle} query={query}/>)}{submissionMatches&&<SwarmEvolveCard query={query}/>}</div>:<Empty>当前筛选未收录对应已实现 MOD；这不代表该方向无人研究。</Empty>}
   </>}
  </div>;
 }

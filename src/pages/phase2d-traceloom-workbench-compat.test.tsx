@@ -282,9 +282,10 @@ describe("Phase 2D real DocxPreview public deep links", () => {
       expect(document.body.textContent).not.toMatch(/没有找到该专题|格式不受支持/);
     }
   });
-  it("renders guide, optimization demo, explorer and all four figures across guide and analysis", async () => {
+  it("renders guide, optimization demo, explorer and all four figures across guide and analysis", { timeout: 20000 }, async () => {
     mount(diagnosis);
-    await screen.findByRole("heading", { name: "推理优化定位", level: 1 });
+    // This deep link loads the lazy TopicPages module for the first time.
+    await screen.findByRole("heading", { name: "推理优化定位", level: 1 }, { timeout: 15000 });
     expect(screen.getByRole("slider", { name: "待优化阶段占比" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "选择推理场景" })).toBeTruthy();
     const sources = () => [...document.querySelectorAll<HTMLImageElement>("img[src*='topic-assets/inference-diagnosis/']")].map(img => img.getAttribute("src"));
