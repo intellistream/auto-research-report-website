@@ -2,7 +2,7 @@ import TopicDirectory from "./TopicDirectory";
 import PipelineReorderingTopic from "./PipelineReorderingTopic";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import "./topics.css";
-import RelatedGroupMods from "../features/group-mods/RelatedGroupMods";
+import { ArchivedRelatedGroupMods } from "../features/group-mods/RelatedGroupMods";
 import TopicResearchReport from "./TopicResearchReport";
 import { PinnedAnalysis } from "./AnalysisSelection";
 import PublicTopicVersion from "./PublicTopicVersion";
@@ -80,7 +80,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
 
   return (
     <div className="topic-page">
-      {topic && <RelatedGroupMods topicId={topic.id} hideEmpty={topic.id === "rsi"} />}
+      {topic && (view === "analysis-source" || (view === "report" && query.has("version"))) &&
+        <ArchivedRelatedGroupMods topicId={topic.id} hideEmpty={topic.id === "rsi"} />}
       {topic ? (
         view === "analysis-source" ? (
           <PinnedAnalysis topic={topic.id} version={query.get("version") ?? ""} />
