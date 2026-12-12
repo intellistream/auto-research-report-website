@@ -5928,7 +5928,7 @@
     {
       "id": "operator-optimization",
       "title": "算子优化",
-      "description": "沿着一次前馈计算，观察 OPset 如何省去矩阵清零、融合 Linear 与 SwiGLU，以及输入形状如何决定内核选择。",
+      "description": "从 OPset 的矩阵清零消除、Linear 与 SwiGLU 融合，到 Hydragen 的前缀复用和 FlashAttention 的分块计算，追踪推理中的内存读写。",
       "labels": {},
       "coverage": {
         "firstDay": "2026-12-12",

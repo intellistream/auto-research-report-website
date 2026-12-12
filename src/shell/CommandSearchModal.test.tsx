@@ -57,7 +57,7 @@ describe("command search loaded topics and fallback", () => {
 });
 
 describe("pure command search query filtering", () => {
-  it.each(["OPset", "SwiGLU", "冗余清零"])("finds the operator topic for %s before and after loading", query => {
+  it.each(["OPset", "SwiGLU", "冗余清零", "Hydragen", "FlashAttention", "级联注意力"])("finds the operator topic for %s before and after loading", query => {
     for (const source of [topics, undefined]) {
       const results = computeCommandSearchResults({ ...inputs, topics: source, query, category: "topic" });
       expect(results.find(row => row.id === "topic-operator-optimization")?.to).toBe("/topics/operator-optimization");

@@ -54,6 +54,27 @@ describe("technical topic details", () => {
     }
   });
 
+  it.each([
+    ["shared-prefix-hbm-reads", "共享前缀 KV 如何在算子内减少重复读取？"],
+    ["fusion-intermediate-traffic", "算子融合在什么条件下能减少中间张量读写？"],
+  ])("retains the operator problem link for %s", (problem, heading) => {
+    const html = renderDetail("operator-optimization?view=analysis&problem=" + problem);
+    expectLayout(html, "专题剖析", 2);
+    expect(html).toContain(`id="problem-${problem}"`);
+    expect(html).toContain(heading);
+    expect(html.match(/核对 OPset 实验记录/g)).toHaveLength(3);
+  });
+
+  it.each([
+    ["hydragen", "§4.2 · 图 4"],
+    ["vllm-remove-cascade", "#61126 · Overview / Validation"],
+    ["flashattention-io", "§3.2 · 图 2 左图及图注"],
+  ])("opens operator evidence from its original card link for %s", (card, source) => {
+    const html = renderDetail("operator-optimization?view=analysis&card=" + card);
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain(source);
+  });
+
   it("keeps the older workbench focus URLs and filter state shareable", () => {
     const data: TopicIndex = { schemaVersion: 1, topics: [{
       ...acl, id: "engineering", academicPaper: undefined,

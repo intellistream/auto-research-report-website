@@ -58,9 +58,10 @@ describe("technical topic directory", () => {
     const order = [...ids.slice(0, -1), "pipeline-reordering", "operator-optimization"];
     order.forEach((id, position) => expect(cards[position]).toContain(`href="/topics/${id}"`));
     const operatorCard = cards.at(-1);
-    expect(operatorCard).toContain("3 个问题");
-    expect(operatorCard).toContain("2 篇论文");
-    expect(operatorCard).toContain("vLLM <strong>1</strong>");
+    expect(operatorCard).toContain("5 个问题");
+    expect(operatorCard).toContain("4 篇论文");
+    expect(operatorCard).toContain("4 条工程 PR");
+    expect(operatorCard).toContain("vLLM <strong>2</strong>");
     expect(operatorCard).toContain("vLLM Ascend <strong>2</strong>");
     const parallelCard = cards.find(card => card.includes('href="/topics/distributed-parallel-optimization"'));
     expect(parallelCard).toContain("SGLang <strong>1</strong>");

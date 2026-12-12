@@ -117,7 +117,7 @@ def build_prompt(stage):
         "保留支持、反证与未知。材料被截断不等于全文已读；不足时明确缺口和需要核查的定位。"
         "不得伪造引用、页码或实验结果；前序产物只是分析草稿，不能充当独立证据。\n"
         "有材料摘录时，至少引用一次实际 evidenceId，格式 [材料:evidenceId p.页码]；"
-        "无页码用 [材料:evidenceId] 并说明 locationId。不得引用未注入的 ID 或页码。\n"
+        "无页码用 [材料:evidenceId]，有 locationId 时注明真实位置。不得引用未注入的 ID 或页码。\n"
         + SKILL_METHODS[stage.skillKey]
         + "\n当前阶段："
         + stage.stage.stageKey
@@ -237,11 +237,14 @@ def validate_output(stage, markdown):
         bodies.append(body)
     if len(set(bodies)) == 1:
         return False
-    available = {m["evidenceId"]: m for m in stage.materials if m.get("text", "").strip()}
+    available = {}
+    for material in stage.materials:
+        if material.get("text", "").strip():
+            available.setdefault(material["evidenceId"], set()).add(material.get("page"))
     citations = re.findall(r"\[材料:([^\s\]]+)(?: p\.([0-9]+))?\]", markdown)
     if available and not citations:
         return False
     for identity, page in citations:
-        if identity not in available or page and available[identity].get("page") != int(page):
+        if identity not in available or page and int(page) not in available[identity]:
             return False
     return stage.skillKey != "paper_reading" or "视觉未核查" in markdown
