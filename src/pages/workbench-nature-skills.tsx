@@ -40,13 +40,14 @@ export function useWorkbenchNatureSkills(options: Options) {
   const [guard] = useState(createProjectEpochGuard);
   const blocked = useRef(new Set<string>()), knownRuns = useRef<Record<string, Record<string, string[]>>>({});
   const busy = useRef(false), loadVersion = useRef(0);
+  const loadingScope = useRef<string | null>(null);
   const scope = JSON.stringify([projectId, authzEpoch, revocationEpoch]);
   const currentScope = useRef(scope); currentScope.current = scope;
   const clients = useMemo(() => ({ evidence: new WorkbenchProjectEvidenceApi(auth), judgments: new WorkbenchProjectJudgmentsApi(auth),
     manifests: new WorkbenchMaterialManifestApi(auth), runs: new WorkbenchSkillRunsApi(auth) }), [auth]);
 
   const reset = useCallback((all = false) => {
-    guard.advance(); loadVersion.current++; busy.current = false;
+    guard.advance(); loadVersion.current++; busy.current = false; loadingScope.current = null;
     for (const client of Object.values(clients)) client.clear();
     setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setLoadError(""); setTab("报告");
     setRevocationEpoch(value => value + 1);
@@ -69,6 +70,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     const id = latest.current.projectId;
     if (!id || !latest.current.available || blocked.current.has(id)) return;
     const version = ++loadVersion.current, capturedScope = currentScope.current;
+    loadingScope.current = capturedScope;
     setLoading(true); setLoadError("");
     try {
       const result = await scopedRequest(async signal => {
@@ -98,13 +100,14 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (version !== loadVersion.current || capturedScope !== currentScope.current || isAgentAbortError(failure)) return;
       if (failure instanceof AgentApiError && [404, 410].includes(failure.status)) invalidate({ reason: "not_found" });
       else setLoadError("科研资料读取未完成，请重新读取；报告与对话仍可使用。");
-    } finally { if (version === loadVersion.current && capturedScope === currentScope.current) setLoading(false); }
+    } finally { if (version === loadVersion.current && capturedScope === currentScope.current) { loadingScope.current = null; setLoading(false); } }
   }, [clients, scopedRequest, invalidate]);
   useLayoutEffect(() => {
     guard.advance();
     return () => { guard.advance(); for (const client of Object.values(clients)) client.clear(); };
   }, [scope, available, clients, guard]);
-  useEffect(() => { setPending(undefined); setTab("报告"); setError(""); busy.current = false; setPreparing(false); void reload(); }, [scope, available, reload]);
+  // Opening a report or changing project does not imply access to research collections.
+  useEffect(() => { setPending(undefined); setTab("报告"); setError(""); busy.current = false; setPreparing(false); loadingScope.current = null; }, [scope, available]);
 
   const matches = data?.projectId === projectId && data.authzEpoch === authzEpoch && data.revocationEpoch === revocationEpoch;
   const runIds = projectId && sessionId ? knownRuns.current[projectId]?.[sessionId] ?? [] : [];
@@ -158,7 +161,10 @@ export function useWorkbenchNatureSkills(options: Options) {
   }
   const panelProps: Omit<WorkbenchResearchArtifactsPanelProps, "renderReportPanel"> = {
     projectId: projectId ?? "", authzEpoch, revocationEpoch, data: visible, skillRunsApi: clients.runs,
-    canWrite: options.canWrite && available && !blocked.current.has(projectId ?? ""), activeTab, onTabChange: setTab,
+    canWrite: options.canWrite && available && !blocked.current.has(projectId ?? ""), activeTab, onTabChange: tab => {
+      setTab(tab);
+      if ((tab === "证据篮子" || tab === "机制矩阵与探新卡") && !matches && loadingScope.current !== scope) void reload();
+    },
     onInvalidated: invalidate,
     evidenceActions: { loading, error: loadError, onRetry: () => { if (projectId) blocked.current.delete(projectId); void reload(); },
       onRemove: item => mutate(signal => clients.evidence.remove(item.projectId, item.id, item.revision, signal)) },

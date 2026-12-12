@@ -85,14 +85,20 @@ function Harness({ available = true, overrides = {} }: { available?: boolean; ov
     onClearMemory={registerClear} renderReportPanel={() => <p>原报告阅读器</p>} {...overrides} />;
 }
 const input = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
-async function mount(strict = false, overrides: Partial<WorkbenchAgentWorkspaceProps> = {}) {
+async function mount(strict = false, overrides: Partial<WorkbenchAgentWorkspaceProps> = {}, researchReady = true) {
   const ui = <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={overrides} /></MemoryRouter>;
   const view = render(strict ? <StrictMode>{ui}</StrictMode> : ui);
   await screen.findByRole("button", { name: "会话 p1" }); await waitFor(() => expect(input().disabled).toBe(false));
-  await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
+  // Existing collection-editing flows start with an explicit visit to their panel.
+  if (researchReady) {
+    fireEvent.click(screen.getByRole("tab", { name: "证据篮子" }));
+    await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
+    fireEvent.click(screen.getByRole("tab", { name: "报告" }));
+  }
   return view;
 }
 const posts = (suffix: string) => fetcher.mock.calls.filter(([url, init]) => String(url).endsWith(suffix) && init?.method === "POST");
+const collectionReads = () => fetcher.mock.calls.filter(([url, init]) => /\/projects\/[^/]+\/(evidence|judgments|mechanism-matrix)(?:\?|$)/.test(String(url)) && (init?.method ?? "GET") === "GET");
 async function prepare(label = "精读论文", typed = false) {
   if (!typed) { fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: `@${label}` })); }
   fireEvent.change(input(), { target: { value: `${typed ? `@${label} ` : ""}分析这篇论文的机制与实验` } });
@@ -105,6 +111,30 @@ async function confirm() {
   await waitFor(() => expect(streams.length).toBeGreaterThan(0));
   await screen.findByText((_, element) => element?.tagName === "PRE" && element.textContent === skillRunArtifactFixture.markdown);
 }
+it("keeps default reports and ordinary project navigation free of research collection requests", async () => {
+  await mount(true, {}, false);
+  expect(screen.getByRole("tab", { name: "报告" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("—"); expect(collectionReads()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("tab", { name: "Skill 产物与运行" })); expect(collectionReads()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "项目 p2" }));
+  await waitFor(() => expect(document.querySelector(".wb-research-artifacts")?.getAttribute("data-project-id")).toBe("p2"));
+  expect(screen.getByLabelText("项目 p2 证据条数").textContent).toBe("—"); expect(collectionReads()).toHaveLength(0);
+});
+it.each(["证据篮子", "机制矩阵与探新卡"])("loads research collections on the first explicit %s visit, then reuses the scoped data", async tab => {
+  await mount(false, {}, false); expect(collectionReads()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("tab", { name: tab }));
+  await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
+  expect(collectionReads()).toHaveLength(3);
+  fireEvent.click(screen.getByRole("tab", { name: "报告" })); fireEvent.click(screen.getByRole("tab", { name: tab }));
+  expect(collectionReads()).toHaveLength(3);
+});
+it("prepares a Nature Skill directly from the default report tab and updates the evidence count on demand", async () => {
+  await mount(false, {}, false); expect(collectionReads()).toHaveLength(0);
+  await prepare("精读论文", true);
+  await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
+  expect(posts("/material-manifests")).toHaveLength(1); expect(posts("/skill-runs")).toHaveLength(0);
+  await confirm(); expect(posts("/skill-runs")).toHaveLength(1);
+});
 it.each(Object.entries(NATURE_SKILLS))("wires @%s through a real workspace, manifest, run, SSE and four tabs", async (key, skill) => {
   await mount(); await prepare(skill.label, key === "review_diagnosis");
   const payload = JSON.parse(String(posts("/material-manifests")[0][1]?.body));
