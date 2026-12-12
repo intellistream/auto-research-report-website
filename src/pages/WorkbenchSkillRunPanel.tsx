@@ -111,11 +111,12 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
     select({}); setRuns({}); setArtifacts({}); setErrors({}); setPending({}); setBillingBlocked({}); setErased(notice.reason);
     invalidatedCallback.current?.(notice);
   }
-  function applySnapshot(view: SkillRunView) {
+  function applySnapshot(view: SkillRunView, onlyChanges = false) {
     if (view.projectId !== projectId) return false;
     if (view.state === "revoked" || view.sourceRedacted || view.artifacts.some(index => index.state === "revoked")) {
       erase({ reason: "source_revoked", runId: view.id }); return false;
     }
+    if (onlyChanges && currentRuns.current[view.id]?.revision === view.revision) return false;
     if ((currentRuns.current[view.id]?.revision ?? 0) > view.revision) return false;
     for (const [id, index] of Object.entries(artifactIndexes.current)) {
       if (index.runId === view.id && !view.artifacts.some(artifact => artifact.id === id)) artifactIndexes.current[id] = { ...index, state: "revoked" };
@@ -152,9 +153,42 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
         return { ...previous, [id]: artifact };
       });
     }
-    function receive(view: SkillRunView) {
-      check(); const accepted = applySnapshot(view); check();
+    // Terminal streams can close before another tab deletes a source.
+    const monitored = new Set<string>();
+    function monitor(view: SkillRunView) {
+      const { id } = view;
+      if (monitored.has(id) || (view.state !== "completed" && view.state !== "partial")) return;
+      monitored.add(id);
+      let pending = false;
+      async function recheck() {
+        if (!active() || pending || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
+        const state = currentRuns.current[id]?.state;
+        if (state !== "completed" && state !== "partial") return;
+        pending = true;
+        try {
+          const snapshot = await api.getSkillRun(id, options);
+          if (active()) receive(snapshot, true);
+        } catch {
+          // Authorization loss goes through onInvalidated. Retry transient failures next tick.
+        } finally {
+          pending = false;
+        }
+      }
+      const timer = setInterval(recheck, 3_000);
+      const stop = () => {
+        clearInterval(timer);
+        if (typeof document !== "undefined") document.removeEventListener("visibilitychange", recheck);
+        controller.signal.removeEventListener("abort", stop);
+        token.signal.removeEventListener("abort", stop);
+      };
+      if (typeof document !== "undefined") document.addEventListener("visibilitychange", recheck);
+      controller.signal.addEventListener("abort", stop, { once: true });
+      token.signal.addEventListener("abort", stop, { once: true });
+    }
+    function receive(view: SkillRunView, onlyChanges = false) {
+      check(); const accepted = applySnapshot(view, onlyChanges); check();
       if (!accepted) return;
+      monitor(view);
       // Reads run alongside the stream, so a slow body cannot delay privacy receipts.
       void Promise.all(view.artifacts.filter(index => index.state !== "revoked").map(index => loadArtifact(view.id, index.id))).catch(error => {
         if (active() && !isAgentAbortError(error)) setErrors(previous => ({ ...previous, [view.id]: skillRunErrorMessage(error) }));
@@ -204,6 +238,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
         setErrors(previous => ({ ...previous, [id]: message }));
       }
     }
+    for (const view of Object.values(currentRuns.current)) monitor(view);
     for (const id of ids) void watch(id);
     return () => { controller.abort(); };
     // The serialized IDs intentionally avoid restarting streams on array identity changes.

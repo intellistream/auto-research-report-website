@@ -480,3 +480,55 @@ describe("independent rendering and narrow screens", () => {
     else expect(screen.getByRole("button", { name: /继续下一阶段/ })).toBeTruthy();
   });
 });
+
+describe("foreground authorization for terminal runs", () => {
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  it.each(["revoked", "redacted", "artifact"])("erases even hidden private content on an unchanged revision marked %s", async reason => {
+    vi.useFakeTimers();
+    const mock = server({ run: completed }), view = privateScope(mock.api);
+    const reads = vi.spyOn(mock.api, "getSkillRun"), bodies = vi.spyOn(mock.api, "getSkillArtifact");
+    await act(async () => {});
+    await act(async () => mock.streams[0].close());
+    expect(view.container.textContent).toContain(artifact.markdown.split("\n")[1]);
+    expect(view.container.textContent).toContain("private-pdf");
+    reads.mockClear(); bodies.mockClear();
+    await advance(2999);
+    expect(reads).not.toHaveBeenCalled();
+    await advance(1);
+    expect(reads).toHaveBeenCalledTimes(1);
+    mock.setRun({ ...completed, state: reason === "revoked" ? "revoked" : "completed", sourceRedacted: reason === "redacted",
+      artifacts: reason === "artifact" ? completed.artifacts.map(item => ({ ...item, state: "revoked" })) : completed.artifacts });
+    await advance(3000);
+    view.expectErased();
+    expect(view.container.outerHTML).not.toContain("private-pdf");
+    expect(view.container.textContent).not.toContain(outline.markdown);
+    expect(bodies).not.toHaveBeenCalled();
+    await advance(6000);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["unmount", "project"])("pauses partial checks while hidden, retries transient failures and cleans up on %s", async change => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const mock = server(), view = render(standalone(mock.api));
+    await act(async () => {});
+    const reads = vi.spyOn(mock.api, "getSkillRun").mockRejectedValueOnce(new Error("offline"));
+    const bodies = vi.spyOn(mock.api, "getSkillArtifact");
+    await advance(6000);
+    expect(reads).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).toContain(artifact.markdown.split("\n")[1]);
+    await advance(3000);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(bodies).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    if (change === "unmount") view.unmount();
+    else view.rerender(<WorkbenchSkillRunPanel api={mock.api} projectId="p2" authzEpoch={2} runIds={[]} />);
+    expect(vi.getTimerCount()).toBe(0);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await advance(6000);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+});
