@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { mergeResearchSearch } from "./full-mod-search";
 import { comparisonLabels, comparisonTypes, countResearchComparisons, findComparisonByRelation, researchComparisons } from "./research-comparisons";
 import ResearchAtlas from "./ResearchAtlas";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
-import { modTopicProblems, researchTopicLinks } from "./research-topics";
+import { modTopicProblems, relatedResearchMods, researchTopicLinks } from "./research-topics";
+import TopicDetailLayout from "../../pages/TopicDetailLayout";
 import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-analysis";
 import { directions } from "../../pages/control-plane-directions";
 import parallelProblems from "../../pages/distributed-parallel-data/problems.json";
@@ -20,12 +21,13 @@ import topicIndex from "../../../public/word-reports/topics.json";
 
 const render = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}><ResearchAtlas /></MemoryRouter>);
 
-describe("topic navigation from MODs", () => {
+describe("navigation between MODs and research topics", () => {
   it("shows the topic on directory cards and a link to the question in the detail", () => {
     const directory = render("/group-mods?search=BidKV");
-    expect(directory).toMatch(/href="\/topics\/kv-eviction"[^>]*>KV 缓存驱逐<\/a>/);
+    expect(directory).toMatch(/<a(?=[^>]*class="gm-badge")(?=[^>]*href="\/topics\/kv-eviction")[^>]*>KV 缓存驱逐<\/a>/);
     const detail = render("/group-mods?researchMod=bidkv");
     expect(detail).toContain("专题与对应问题");
+    expect(detail).toMatch(/href="\/topics\/kv-eviction"[^>]*>KV 缓存驱逐<\/a>/);
     expect(detail).toContain('href="/topics/kv-eviction?view=analysis&amp;problem=running"');
     expect(detail).toContain("下一轮缓存不够时，应该抢占哪个运行请求？");
     expect(render("/group-mods?researchMod=pyramidkv-ascend-migration")).not.toContain("专题与对应问题");
@@ -52,7 +54,12 @@ describe("topic navigation from MODs", () => {
       const { topics, problems } = researchTopicLinks(id);
       expect(problems.length, id).toBeGreaterThan(0);
       expect(new Set(problems.map(problem => problem.href)).size, id).toBe(problems.length);
-      for (const topic of topics) expect(topic.name).toBe(publishedTopics.get(topic.id));
+      for (const topic of topics) {
+        expect(topic.name).toBe(publishedTopics.get(topic.id));
+        const relatedMod = relatedResearchMods(topic.id).find(mod => mod.id === id);
+        expect(relatedMod?.href).toBe(`/group-mods?researchMod=${id}`);
+        expect(relatedMod?.problems).toEqual(problems.filter(problem => problem.topicId === topic.id));
+      }
       for (const problem of problems) {
         const query = new URLSearchParams(problem.search);
         const target = query.get("problem") ?? query.get("view");
@@ -60,6 +67,20 @@ describe("topic navigation from MODs", () => {
         expect(problem.question.trim() && problem.basis.trim(), problem.href).toBeTruthy();
       }
     }
+  });
+
+  it("shows related MODs on the current topic without adding the section to pinned versions", () => {
+    const renderTopic = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}>
+      <Routes><Route path="/topics/:topicId" element={<TopicDetailLayout title="专题" subtitle="简介" sections={[]}>
+        <p>专题正文</p>
+      </TopicDetailLayout>} /></Routes>
+    </MemoryRouter>);
+    const topic = renderTopic("/topics/kv-eviction");
+    expect(topic).toContain('aria-controls="topic-related-mods"');
+    expect(topic.indexOf('id="topic-related-mods"')).toBeGreaterThan(topic.indexOf("专题正文"));
+    expect(topic).toMatch(/href="\/group-mods\?researchMod=bidkv"[^>]*>BidKV 缓存抢占策略<\/a>/);
+    expect(renderTopic("/topics/rsi")).not.toContain("topic-related-mods");
+    expect(renderTopic("/topics/aclgraph?view=report&version=fixed")).not.toContain("topic-related-mods");
   });
 });
 

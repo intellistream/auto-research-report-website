@@ -109,7 +109,7 @@ function ResearchCard({ mod, href, compareHref, comparison, showComparison }: { 
     <div className="gm-card-top"><Badge>{mod.classification}</Badge><Badge tone={mod.registryStatus === "implemented" || mod.registryStatus === "supported" ? "" : "warn"}>{researchStatusLabels[mod.registryStatus]}</Badge></div>
     <h3><Link to={href}>{mod.displayName}</Link></h3>
     {topics.length > 0 && <p className="gm-card-meta gm-atlas-topics">
-      <strong>关联专题</strong>{topics.map(topic => <Link key={topic.id} to={topic.href}>{topic.name}</Link>)}
+      <strong>关联专题</strong>{topics.map(topic => <Link className="gm-badge" key={topic.id} to={topic.href}>{topic.name}</Link>)}
     </p>}
     <div className="gm-card-summary">
       <p><strong>背景与问题</strong>　{summary.problem}</p>
@@ -145,7 +145,7 @@ function ResearchProfile({ mod }: { mod: ResearchMod }) {
     {problems.length > 0 && <section className="gm-panel">
       <h2>专题与对应问题</h2>
       <ul className="gm-atlas-sources">{problems.map(problem => <li className="gm-atlas-source" key={problem.href}>
-        <p className="gm-muted">{problem.topicName}</p>
+        <p><Link to={problem.topicHref}>{problem.topicName}</Link></p>
         <h3><Link to={problem.href}>{problem.question}</Link></h3>
         <p>{problem.basis}</p>
       </li>)}</ul>

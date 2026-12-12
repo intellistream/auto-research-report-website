@@ -1,3 +1,5 @@
+import { researchAtlas, researchHref } from "./research-atlas";
+
 const topicNames = {
   "aclgraph": "ACLGraph：昇腾推理图执行",
   "distributed-inference-control-plane": "分布式推理控制面",
@@ -159,9 +161,22 @@ export function researchTopicLinks(modId: string) {
   const problems = (modTopicProblems[modId] ?? []).map(problem => ({
     ...problem,
     topicName: topicNames[problem.topicId],
+    topicHref: topicPath(problem.topicId),
     href: topicPath(problem.topicId) + "?" + problem.search,
   }));
   const topicIds = new Set(problems.map(problem => problem.topicId));
   const topics = [...topicIds].map(id => ({ id, name: topicNames[id], href: topicPath(id) }));
   return { topics, problems };
+}
+
+export function relatedResearchMods(topicId: string) {
+  return researchAtlas.mods.flatMap(mod => {
+    const problems = researchTopicLinks(mod.id).problems.filter(problem => problem.topicId === topicId);
+    return problems.length ? [{
+      id: mod.id,
+      name: mod.displayName,
+      href: researchHref(new URLSearchParams(), { researchMod: mod.id }),
+      problems,
+    }] : [];
+  });
 }
