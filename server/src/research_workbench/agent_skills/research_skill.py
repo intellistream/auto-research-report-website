@@ -580,6 +580,15 @@ class ResearchSkillBridge:
                 return "archived"
             # Delivery phase only. qualityStatus separately describes question coverage.
             return "ready" if ready else "rendering"
+        if status == "running" and stage in {None, "processing"}:
+            # Persisted jobs from an older engine may not yet have a new snapshot.
+            stage = next(
+                (value for value in reversed(job.get("stageHistory") or [])
+                 if value in {"planning", "searching", "summarizing", "analyzing", "synthesizing",
+                              "supplementing", "reviewing", "revising", "verifying", "rendering", "archiving"}
+                 or (isinstance(value, str) and value.startswith("supplementing_"))),
+                "processing",
+            )
         if isinstance(stage, str) and stage.startswith("supplementing_"):
             return "supplementing"
         return {
