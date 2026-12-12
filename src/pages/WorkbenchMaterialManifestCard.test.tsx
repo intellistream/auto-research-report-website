@@ -30,30 +30,30 @@ describe("material confirmation card", () => {
     const input = props(); let finish!: () => void;
     input.onConfirm = vi.fn().mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
     render(<WorkbenchMaterialManifestCard {...input} />);
-    fireEvent.click(screen.getByRole("button", { name: /按以上材料/ }));
+    fireEvent.click(screen.getByRole("button", { name: /确认并开始分析/ }));
     fireEvent.click(screen.getByRole("button", { name: /正在确认/ }));
     expect(input.onConfirm).toHaveBeenCalledTimes(1);
     expect(input.onConfirm).toHaveBeenCalledWith(input.view.manifest);
-    finish(); await waitFor(() => expect(screen.getByRole("button", { name: /按以上材料/ })).toHaveProperty("disabled", false));
+    finish(); await waitFor(() => expect(screen.getByRole("button", { name: /确认并开始分析/ })).toHaveProperty("disabled", false));
   });
   it("blocks continuation on 409 and offers an explicit rebuild", async () => {
     const input = props(); input.onConfirm = vi.fn().mockRejectedValue(new AgentApiError("changed", "manifest_rebuild_required", 409));
     const ui = render(<WorkbenchMaterialManifestCard {...input} />);
-    fireEvent.click(screen.getByRole("button", { name: /按以上材料/ }));
+    fireEvent.click(screen.getByRole("button", { name: /确认并开始分析/ }));
     expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("此确认卡已失效"));
-    expect(screen.queryByRole("button", { name: /按以上材料/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /确认并开始分析/ })).toBeNull();
     expect(screen.queryByText("local_file:private-pdf")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "重建确认卡" }));
     await waitFor(() => expect(input.onRebuild).toHaveBeenCalledTimes(1));
     ui.rerender(<WorkbenchMaterialManifestCard {...input} view={{ ...input.view, id: "m2", manifest: { ...input.view.manifest!, id: "m2" } }} />);
-    expect(screen.getByRole("button", { name: /按以上材料/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /确认并开始分析/ })).toBeTruthy();
   });
   it("shows a revoked card without rendering cached private content", () => {
     const input = props(); input.view = { ...input.view, state: "revoked", manifest: null, canConfirm: false, invalidationReason: "source_unavailable" };
     render(<WorkbenchMaterialManifestCard {...input} />);
     expect(screen.getByRole("alert").textContent).toContain("请重建后重新确认");
     expect(screen.queryByText("研究公开资料")).toBeNull();
-    expect(screen.queryByRole("button", { name: /按以上材料/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /确认并开始分析/ })).toBeNull();
   });
   it("shows local scope without asserting consumption or remote transfer", () => {
     const input = props(); input.view.manifest!.mode = "local_skill"; input.view.unsupported = [];

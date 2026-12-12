@@ -7,15 +7,43 @@ import {
 import type { SkillArtifact, SkillRunView, SkillSseEnvelope } from "./workbench-research-contracts";
 import "./workbench-research-artifacts.css";
 
-/** Literal React text: no arbitrary HTML, remote images, or HTML injection. */
-export function renderSafeSkillMarkdown(markdown: string): ReactNode {
-  return <pre className="wb-research-plain-text">{markdown}</pre>;
+import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
+import { ResearchSource } from "./WorkbenchResearchSource";
+import type { ProjectEvidenceItem } from "./workbench-research-contracts";
+export { renderSafeSkillMarkdown };
+
+const workflows = {
+  paper_reading: ["ingest_evidence", "causal_chain_reading", "ppt_outline_synthesis"],
+  problem_definition: ["boundary_extraction", "limitation_wall_analysis", "route_card_drafting"],
+  method_design: ["falsification_hypothesis", "minimal_experiment_plan"],
+  review_diagnosis: ["claim_evidence_audit", "weakness_and_rebuttal_diagnosis"],
+  deep_research: [],
+};
+const stages = new Map(Object.entries({
+  ingest_evidence: "提取证据", causal_chain_reading: "拆解因果链", ppt_outline_synthesis: "组会提纲",
+  boundary_extraction: "界定问题", limitation_wall_analysis: "梳理限制", route_card_drafting: "形成探新卡",
+  falsification_hypothesis: "提出可证伪假设", minimal_experiment_plan: "设计最小实验",
+  claim_evidence_audit: "核对主张与证据", weakness_and_rebuttal_diagnosis: "诊断漏洞与回应",
+}));
+
+function Progress({ run }: { run: SkillRunView }) {
+  const steps: string[] = workflows[run.skillKey];
+  if (!steps.length) return null;
+  const current = steps.includes(run.phase ?? "") ? run.phase : run.nextStage;
+  return <ol className="wb-steps" aria-label="研究进度">{steps.map((step, i) => {
+    const done = run.completedStages.includes(step);
+    const active = !done && run.state === "running" && current === step;
+    return <li key={step} data-done={done} aria-current={active ? "step" : undefined}>
+      <b aria-label={done ? "已完成" : active ? "进行中" : "待执行"}>{done ? "✓" : i + 1}</b>{stages.get(step)}
+    </li>;
+  })}</ol>;
 }
 
 export type WorkbenchSkillRunPanelProps = {
   projectId: string;
   authzEpoch: string | number;
   revocationEpoch?: string | number;
+  evidence?: readonly ProjectEvidenceItem[];
   runIds: readonly string[];
   api: WorkbenchSkillRunsApi;
   canWrite?: boolean;
@@ -58,7 +86,7 @@ export function WorkbenchSkillRunPanel(props: WorkbenchSkillRunPanelProps) {
   const key = JSON.stringify([props.projectId, props.authzEpoch, props.revocationEpoch ?? 0]);
   return <SkillRunPanel key={key} {...props} />;
 }
-function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdown, onInvalidated }: WorkbenchSkillRunPanelProps) {
+function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false, renderMarkdown, onInvalidated }: WorkbenchSkillRunPanelProps) {
   const [guard] = useState(createProjectEpochGuard);
   const [runs, setRuns] = useState<Record<string, SkillRunView>>({});
   const [artifacts, setArtifacts] = useState<Record<string, SkillArtifact>>({});
@@ -66,6 +94,7 @@ function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdow
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [billingBlocked, setBillingBlocked] = useState<Record<string, boolean>>({});
   const [erased, setErased] = useState<SkillRunInvalidation["reason"] | null>(null);
+  const [selection, select] = useState<Record<string, string>>({});
   const [reload, setReload] = useState(0);
   const busy = useRef(new Set<string>()), currentRuns = useRef<Record<string, SkillRunView>>({});
   const artifactIndexes = useRef<Record<string, { runId: string; revision: number; state: "partial" | "ready" | "revoked" }>>({});
@@ -76,7 +105,7 @@ function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdow
   useLayoutEffect(() => () => { guard.advance(); currentRuns.current = {}; busy.current.clear(); }, [guard]);
   function erase(notice: SkillRunInvalidation) {
     guard.advance(); currentRuns.current = {}; artifactIndexes.current = {}; busy.current.clear();
-    setRuns({}); setArtifacts({}); setErrors({}); setPending({}); setBillingBlocked({}); setErased(notice.reason);
+    select({}); setRuns({}); setArtifacts({}); setErrors({}); setPending({}); setBillingBlocked({}); setErased(notice.reason);
     invalidatedCallback.current?.(notice);
   }
   function applySnapshot(view: SkillRunView) {
@@ -218,40 +247,55 @@ function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdow
     }
   }
   return <section className="wb-skill-runs" aria-label="科研 Skill 运行控制台">
-    <h2>Skill 产物与运行</h2>
+
     {erased ? <p role="status">{erased === "authorization_expired" ? "登录授权已过期，已清除本地内容。" : erased === "not_found"
       ? "运行不存在或已无权访问，已清除本地内容。" : "已撤销：原始来源已过期或删除，已清除产物正文与预览。"}</p> : <>
       {!runIds.length && <p>暂无运行记录。四大科研 Skill 的运行与深度研究记录将在这里显示。</p>}
-      {!!runIds.length && <button type="button" onClick={() => { setErrors({}); setReload(value => value + 1); }}>重新读取运行状态</button>}
+      {!!runIds.length && <button className="wb-refresh" aria-label="重新读取运行状态" type="button" onClick={() => { setErrors({}); setReload(value => value + 1); }}>刷新</button>}
       {Object.entries(errors).filter(([id]) => !runs[id]).map(([id, message]) => <p key={id} role="alert">{message}</p>)}
       {Object.values(runs).map(run => {
         const blocked = billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode);
         const resumable = !!run.nextStage && ["partial", "failed", "running", "queued"].includes(run.state) && run.skillKey !== "deep_research";
-        return <article key={run.id} className="wb-skill-run" aria-label={`${skillLabels[run.skillKey]} ${run.id}`}>
-          <h3>{skillLabels[run.skillKey]}</h3>
-          <p>状态：<strong>{stateLabels[run.state]}</strong> <code>{run.state}</code> · 修订 {run.revision}</p>
+        const outputs = run.artifacts.map(index => artifacts[index.id]).filter(Boolean);
+        const selected = outputs.find(item => item.id === selection[run.id]) ?? outputs[0];
+        return <article key={run.id} className="wb-skill-run" aria-label={skillLabels[run.skillKey]}>
+          <h3>{skillLabels[run.skillKey]} <strong className="wb-state">{stateLabels[run.state]}</strong></h3>
+          <Progress run={run} />
+          <details className="wb-receipts"><summary>
+            {run.receipts.map((receipt, i) => {
+              const item = evidence.find(source => source.id === receipt.evidenceId);
+              return <span className="wb-chip" key={receipt.evidenceId} title={item?.paperIdentity.prKey || item?.sourceKey}>{item
+                ? <ResearchSource source={item.sourceKey} item={item} /> : `材料 ${i + 1}`}
+                {receipt.status !== "consumed" && receiptLabels[receipt.status]}</span>;
+            })}
+            <span>运行回执</span>
+          </summary>
           <dl className="wb-skill-status">
-            <div><dt>当前阶段 phase</dt><dd>{run.phase ?? "尚未开始"}</dd></div>
-            <div><dt>最近心跳 heartbeatAt</dt><dd>{run.heartbeatAt ?? "暂无"}</dd></div>
-            <div><dt>已完成阶段 completedStages</dt><dd>{run.completedStages.join("、") || "暂无"}</dd></div>
-            <div><dt>下一阶段 nextStage</dt><dd>{run.nextStage ?? "无"}</dd></div>
-            <div><dt>错误代码 errorCode</dt><dd>{run.errorCode ?? "无"}</dd></div>
+            <div><dt>当前阶段</dt><dd>{run.phase ?? "尚未开始"}</dd></div>
+            <div><dt>最近更新</dt><dd>{run.heartbeatAt ?? "暂无"}</dd></div>
+            <div><dt>已完成阶段</dt><dd>{run.completedStages.join("、") || "暂无"}</dd></div>
+            <div><dt>下一阶段</dt><dd>{run.nextStage ?? "无"}</dd></div>
+            <div><dt>流程版本</dt><dd>{run.workflowVersion} · 修订 {run.revision}</dd></div>
+            {run.errorCode && <div><dt>异常标识</dt><dd>{run.errorCode}</dd></div>}
           </dl>
+          <ul>{run.receipts.map(receipt => <li key={receipt.evidenceId}>
+            <strong>{receipt.evidenceId}</strong>：{receiptLabels[receipt.status]}
+            {receipt.reason && <p>{receipt.reason === "engine_materials_unsupported" ? "私有 PDF 未发送到远端，未传输、未消费。" : `原因：${receipt.reason}`}</p>}
+            {receipt.consumedDigest && <p>消费摘要：{receipt.consumedDigest}</p>}
+            {receipt.consumerStage && <p>消费阶段：{receipt.consumerStage}</p>}
+          </li>)}</ul>{!run.receipts.length && <p>暂无消费回执；选中材料不表示已读。</p>}</details>
           {blocked && <p role="alert" className="wb-research-warning">费用待核销，已禁止自动重跑。请等待费用核销。</p>}
           <div className="wb-research-actions">
-            {resumable && <button type="button" disabled={!canWrite || pending[run.id] || blocked} onClick={() => void act(run, "resume")}>从下一阶段恢复（Resume）</button>}
+            {resumable && <button type="button" disabled={!canWrite || pending[run.id] || blocked} onClick={() => void act(run, "resume")}>继续下一阶段</button>}
             {!["completed", "revoked", "cancelled"].includes(run.state) && <button type="button" disabled={!canWrite || pending[run.id]} onClick={() => void act(run, "cancel")}>取消运行</button>}
           </div>
           {errors[run.id] && <p role="alert">{errors[run.id]}</p>}
-          <details open><summary>逐材料消费回执</summary><ul>{run.receipts.map(receipt => <li key={receipt.evidenceId}>
-            <strong>{receipt.evidenceId}</strong>：{receiptLabels[receipt.status]} <code>{receipt.status}</code>
-            {receipt.reason && <p>{receipt.reason === "engine_materials_unsupported" ? "私有 PDF 未发送到远端，未传输、未消费。" : `原因：${receipt.reason}`}</p>}
-            {receipt.consumerStage && <p>消费阶段：{receipt.consumerStage}</p>}
-          </li>)}</ul>{!run.receipts.length && <p>暂无消费回执；选中材料不表示已读。</p>}</details>
-          {Object.values(artifacts).filter(artifact => artifact.runId === run.id).map(artifact => {
+          <div className="wb-output-switch" role="group" aria-label="研究产物">{outputs.map(item => <button type="button" key={item.id}
+            aria-pressed={item === selected} onClick={() => select(previous => ({ ...previous, [run.id]: item.id }))}>
+            {artifactLabels[item.kind]}{item.state === "partial" && " · 部分产物"}</button>)}</div>
+          {outputs.map(artifact => {
             const unavailable = artifactUnavailable(artifact);
-            return <section key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
-              <h4>{artifactLabels[artifact.kind]} · {artifact.state === "partial" ? "部分产物" : "产物"}</h4>
+            return <section hidden={artifact !== selected} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
               {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> : <>
                 {!!artifact.readLimitations.length && <ul className="wb-research-warning" aria-label="阅读局限">{artifact.readLimitations.map((text, i) => <li key={i}><strong>{text}</strong></li>)}</ul>}
                 <div className="wb-research-markdown">{(renderMarkdown ?? renderSafeSkillMarkdown)(artifact.markdown)}</div>

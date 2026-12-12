@@ -1,3 +1,5 @@
+import { ResearchSource } from "./WorkbenchResearchSource";
+import type { ProjectEvidenceItem } from "./workbench-research-contracts";
 import { useRef, useState } from "react";
 import type { MaterialManifestView, MaterialReceipt, MaterialSelection, ResearchRunMaterialManifest } from "./workbench-research-contracts";
 import { isManifestRebuildError, manifestConfirmationErrorMessage } from "./workbench-material-manifest-api";
@@ -5,6 +7,8 @@ import { isAgentAbortError } from "./workbench-agent-contracts";
 import "./workbench-material-manifest.css";
 
 export interface WorkbenchMaterialManifestCardProps {
+  skill?: string;
+  evidence?: readonly ProjectEvidenceItem[];
   view: MaterialManifestView;
   feeSummary: string;
   onConfirm: (manifest: ResearchRunMaterialManifest) => Promise<void>;
@@ -22,7 +26,7 @@ const statuses: Record<MaterialReceipt["status"], string> = {
   not_sent: "未发送", received: "已接收，尚未确认消费", consumed: "已消费", excluded: "已排除", failed: "处理失败",
 };
 
-function Card({ view, feeSummary, onConfirm, onRebuild, disabled }: WorkbenchMaterialManifestCardProps) {
+function Card({ skill, evidence, view, feeSummary, onConfirm, onRebuild, disabled }: WorkbenchMaterialManifestCardProps) {
   const [pending, setPending] = useState(false), [conflict, setConflict] = useState(false);
   const [error, setError] = useState("");
   const busy = useRef(false);
@@ -38,11 +42,14 @@ function Card({ view, feeSummary, onConfirm, onRebuild, disabled }: WorkbenchMat
     return items.length ? <ul>{items.map(item => {
       const receipt = receipts.get(item.evidenceId);
       return <li key={item.evidenceId}>
+        <details><summary><ResearchSource source={item.sourceKey} item={evidence?.find(source => source.id === item.evidenceId)} />
+          {unsupported.has(item.evidenceId) || !item.selected || item.exclusionReason ? "本轮略过" : item.locator.page ? `第 ${item.locator.page} 页` : "来源信息"}</summary>
         <strong>{item.sourceKey}</strong><p>固定版本：{item.pinnedRevision}</p>
         <p>范围：{item.locator.page ? `第 ${item.locator.page} 页` : "来源元数据"}
           {item.locator.section && ` · ${item.locator.section}`}{item.locator.locationId && ` · 定位 ${item.locator.locationId}`}</p>
         <p>{receipt ? statuses[receipt.status] : "暂无消费收据"}：
           {receipt?.reason ? reasons[receipt.reason] ?? receipt.reason : "以实际消费收据为准"}</p>
+        </details>
       </li>;
     })}</ul> : <p>未选择</p>;
   }
@@ -67,27 +74,28 @@ function Card({ view, feeSummary, onConfirm, onRebuild, disabled }: WorkbenchMat
   }
 
   return <section className="wb-material-manifest" aria-label="材料确认清单" aria-busy={pending}>
-    <h2>确认本次研究材料</h2>
+    <h2>{skill && <span>@{skill}</span>} 确认本次研究材料</h2>
     {invalid ? <div role="alert" className="wb-material-warning">
       <p>材料或权限已更新，此确认卡已失效，请重建后重新确认。</p>
       <button disabled={disabled || pending} onClick={() => void rebuild()}>重建确认卡</button>
     </div> : manifest && <>
-      <p>研究问题：{manifest.query}</p><p>检索范围：{manifest.days} 天 · 清单版本 {view.revision}</p>
+      <p className="wb-question">{manifest.query}</p>
       <div className="wb-material-groups">
-        <section aria-label="公开资料"><h3>将用于本次检索的公开资料</h3>{list(publicMaterials)}</section>
-        <section aria-label="私有材料" className={unsupported.size ? "wb-material-warning" : "wb-material-private"}>
-          <h3>{manifest.mode === "deep_research" ? "未发送/未消费的私有材料" : "仅限本地处理的私有材料"}</h3>
-          {manifest.mode === "deep_research" && privateMaterials.length > 0
-            ? <p>本次仅检索公开资料，以下私有材料未传输、未消费</p>
-            : <p>私有材料仅限当前账号和本项目使用；确认卡不表示已经消费。</p>}
+        {!!publicMaterials.length && <section aria-label="公开资料">{list(publicMaterials)}</section>}
+        {!!privateMaterials.length && <section aria-label="私有材料">
+          {manifest.mode === "deep_research" && <p className="wb-material-warning">本次仅检索公开资料，以下私有材料未传输、未消费</p>}
+          {manifest.mode !== "deep_research" && <small>仅限本地处理的私有材料</small>}
           {list(privateMaterials)}
-        </section>
+        </section>}
+        {manifest.materials.some(item => !item.selected) && list(manifest.materials.filter(item => !item.selected))}
+        {!materials.length && <p>未选择材料</p>}
       </div>
-      <p>隐私范围：{manifest.mode === "deep_research" ? "远端仅允许公开资料检索" : "本地授权范围内处理"}；私有材料不进入公开查询。</p>
+      <p className="wb-guard">固定版本 · {manifest.mode === "deep_research" ? "远端仅检索公开资料" : "私有资料仅限本地 · 按步计费"}</p>
       <p>费用确认：{feeSummary}</p>
-      <details><summary>确认摘要</summary><code>{manifest.digest}</code></details>
+      <details><summary>确认摘要</summary><p>检索范围：{manifest.days} 天 · 清单版本 {view.revision}</p>
+        <p>私有材料仅限当前账号和本项目，不进入公开查询。选中不代表已读取。</p><code>{manifest.digest}</code></details>
       <button disabled={disabled || pending || !view.canConfirm} onClick={() => void confirm()}>
-        {pending ? "正在确认…" : view.state === "confirmed" ? "已确认" : "按以上材料和费用范围确认"}
+        {pending ? "正在确认…" : view.state === "confirmed" ? "已确认" : "确认并开始分析"}
       </button>
     </>}
     {error && <p role="alert">{error}</p>}

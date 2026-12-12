@@ -107,10 +107,22 @@ async function prepare(label = "精读论文", typed = false) {
   expect(posts("/skill-runs")).toHaveLength(0);
 }
 async function confirm() {
-  fireEvent.click(screen.getByRole("button", { name: "按以上材料和费用范围确认" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   await waitFor(() => expect(streams.length).toBeGreaterThan(0));
-  await screen.findByText((_, element) => element?.tagName === "PRE" && element.textContent === skillRunArtifactFixture.markdown);
+  await screen.findByText((_, element) => element?.className === "wb-research-markdown" && element.textContent === skillRunArtifactFixture.markdown.replace(/^# /, "").replace("\n", ""));
 }
+it("labels direct runs from the selected evidence and reuses the post-selection refresh", async () => {
+  await mount(false, {}, false);
+  await prepare();
+  expect(within(screen.getByRole("region", { name: "材料确认清单" })).getByText("example/research#42")).toBeTruthy();
+  await confirm();
+  expect(document.querySelector(".wb-receipts summary")?.textContent).toContain("工程 PR");
+  expect(collectionReads()).toHaveLength(4);
+  expect(String(collectionReads()[0][0])).toContain("/evidence");
+  fireEvent.click(screen.getByRole("tab", { name: "机制矩阵与探新卡" }));
+  await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
+  expect(collectionReads()).toHaveLength(4);
+});
 it("keeps default reports and ordinary project navigation free of research collection requests", async () => {
   await mount(true, {}, false);
   expect(screen.getByRole("tab", { name: "报告" }).getAttribute("aria-selected")).toBe("true");
@@ -157,7 +169,7 @@ it("keeps all seven existing menu entries beside the four Nature skills", async 
 });
 it("supports partial resume and cancellation using the real clients", async () => {
   await mount(); await prepare(); await confirm();
-  fireEvent.click(screen.getByRole("button", { name: "从下一阶段恢复（Resume）" }));
+  fireEvent.click(screen.getByRole("button", { name: "继续下一阶段" }));
   await screen.findByText("已完成", { selector: "strong" }); expect(posts("/resume")).toHaveLength(1);
 });
 it("cancels a partial run without submitting another run", async () => {
@@ -166,7 +178,7 @@ it("cancels a partial run without submitting another run", async () => {
 });
 it("shows a friendly 503 without writing a chat message or retrying the request", async () => {
   await mount(); await prepare(); interceptor = (path, init) => path.endsWith("/skill-runs") && init.method === "POST" ? json({ detail: { code: "stage_executor_unavailable" } }, 503) : undefined;
-  fireEvent.click(screen.getByRole("button", { name: "按以上材料和费用范围确认" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   const notice = await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
   expect(notice.textContent).toBe("科研执行器尚未接入，暂时无法启动或恢复。");
   expect(screen.getAllByText("科研执行器尚未接入，暂时无法启动或恢复。")).toHaveLength(1);
@@ -189,7 +201,7 @@ it.each([
 ])("keeps a single billing notice, the material card and its request key after %j", async detail => {
   await mount(); await prepare(); const manifestPosts = posts("/material-manifests").length;
   interceptor = (path, init) => path.endsWith("/skill-runs") && init.method === "POST" ? json({ detail }, 409) : undefined;
-  fireEvent.click(screen.getByRole("button", { name: "按以上材料和费用范围确认" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   const message = "费用待核销，请稍候或联系核销；请勿重复重建确认卡。";
   expect((await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert")).textContent).toBe(message);
   expect(screen.getAllByText(message)).toHaveLength(1); expect(document.body.textContent).not.toContain("此确认卡已失效");
@@ -204,7 +216,7 @@ it("rebuilds an actually stale manifest without retaining a contradictory notice
   await mount(); await prepare();
   interceptor = (path, init) => path.endsWith("/skill-runs") && init.method === "POST"
     ? json({ detail: { code: "manifest_rebuild_required", reason: "source_revision_changed", rebuildRequired: true } }, 409) : undefined;
-  fireEvent.click(screen.getByRole("button", { name: "按以上材料和费用范围确认" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   await screen.findByRole("button", { name: "重建确认卡" }); expect(document.body.textContent).not.toContain("检查网络");
   expect(document.body.textContent).not.toContain("费用待核销");
   interceptor = path => {
@@ -213,12 +225,12 @@ it("rebuilds an actually stale manifest without retaining a contradictory notice
     return json(rebuilt, 201);
   };
   fireEvent.click(screen.getByRole("button", { name: "重建确认卡" }));
-  await screen.findByRole("button", { name: "按以上材料和费用范围确认" }); expect(posts("/material-manifests")).toHaveLength(2);
+  await screen.findByRole("button", { name: "确认并开始分析" }); expect(posts("/material-manifests")).toHaveLength(2);
 });
 it("shows only a connection notice for a real no-response confirmation and preserves its request key", async () => {
   await mount(); await prepare();
   interceptor = (path, init) => path.endsWith("/skill-runs") && init.method === "POST" ? Promise.reject(new TypeError("offline")) : undefined;
-  fireEvent.click(screen.getByRole("button", { name: "按以上材料和费用范围确认" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   expect((await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert")).textContent).toContain("检查网络");
   expect(screen.queryByRole("button", { name: "重建确认卡" })).toBeNull();
   const first = JSON.parse(String(posts("/skill-runs")[0][1]?.body)); interceptor = undefined; await confirm();
@@ -228,7 +240,7 @@ it("erases project A on switching and fences a delayed artifact body", async () 
   await mount(); await prepare();
   let finish!: (response: Response) => void;
   interceptor = path => path.includes("/artifacts/") ? new Promise(resolve => { finish = resolve; }) : undefined;
-  fireEvent.click(screen.getByRole("button", { name: "按以上材料和费用范围确认" })); await waitFor(() => expect(finish).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" })); await waitFor(() => expect(finish).toBeTruthy());
   const old = document.querySelector(".wb-research-artifacts")!.getAttribute("data-project-id"); expect(old).toBe("p1");
   fireEvent.click(screen.getByRole("button", { name: "项目 p2" }));
   await act(async () => { finish(json({ ...skillRunArtifactFixture, markdown: "LATE PRIVATE BODY" })); });
@@ -244,7 +256,7 @@ it.each(["source.revoked", "401", "logout"])("immediately clears private report,
     await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("run.terminal", { state: "partial", nextStage: "synthesis", errorCode: null }, 9, 9))); });
     await screen.findByText("私人工作区已清空，请重新确认登录状态。");
   } else await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))); });
-  await waitFor(() => expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown));
+  await waitFor(() => expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown.split("\n")[1]));
   expect(document.body.textContent).not.toContain("PRIVATE DRAFT"); expect((screen.queryByRole("textbox", { name: "消息" }) as HTMLTextAreaElement | null)?.value ?? "").not.toContain("PRIVATE DRAFT");
   if (reason === "source.revoked") {
     fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
@@ -285,9 +297,12 @@ it("pins an explicitly referenced local PDF before preparing the material card",
 });
 it("saves scientific revisions while showing one current editor and its history", async () => {
   await mount(); fireEvent.click(screen.getByRole("tab", { name: "机制矩阵与探新卡" })); fireEvent.click(screen.getByRole("button", { name: "探新卡" }));
+  fireEvent.click(screen.getByRole("button", { name: "修订" }));
   fireEvent.change(screen.getByRole("textbox", { name: "判断内容" }), { target: { value: "经过证据核查的新科学判断" } });
   fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
   await waitFor(() => expect(judgments).toHaveLength(2));
+  await screen.findByText("经过证据核查的新科学判断", { selector: ".wb-claim" });
+  fireEvent.click(screen.getByRole("button", { name: "修订" }));
   await waitFor(() => expect(screen.getAllByRole("textbox", { name: "判断内容" })).toHaveLength(1));
   const update = fetcher.mock.calls.find(([, init]) => init?.method === "PATCH");
   expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({ claim: "经过证据核查的新科学判断", readiness: "draft", expectedRevision: researchArtifactsFixture.judgments[0].revision });
@@ -297,7 +312,7 @@ it("privacy-deletes a judgment and clears dependent workspace caches", async () 
   fireEvent.click(screen.getByRole("button", { name: "探新卡" })); fireEvent.click(screen.getByRole("button", { name: "隐私彻底删除" }));
   fireEvent.click(within(screen.getByRole("dialog", { name: "确认隐私删除" })).getByRole("button", { name: "永久删除" }));
   await waitFor(() => expect(judgments).toHaveLength(0));
-  await waitFor(() => expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown));
+  await waitFor(() => expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown.split("\n")[1]));
   expect(screen.queryByRole("textbox", { name: "判断内容" })).toBeNull(); expect(input().value).toBe("");
 });
 it("drops a delayed manifest after the user switches project", async () => {
@@ -315,7 +330,7 @@ it("clears the active project's artifacts and draft when the project is deleted"
   fireEvent.click(screen.getByRole("button", { name: "项目操作：项目 p1" })); fireEvent.click(screen.getByRole("menuitem", { name: "删除项目" }));
   fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await waitFor(() => expect(document.querySelector(".wb-research-artifacts")?.getAttribute("data-project-id")).toBe(""));
-  expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown); expect(input().value).toBe("");
+  expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown.split("\n")[1]); expect(input().value).toBe("");
   expect(document.body.textContent).not.toContain("DELETED PROJECT DRAFT"); expect(streams.every(stream => stream.closed)).toBe(true);
 });
 const untrustedScientificText = '<script>globalThis.injected = true</script><img src="https://assets.invalid/probe.png"> ![](https://assets.invalid/image.png) [原文](https://assets.invalid/paper)';
@@ -325,12 +340,13 @@ it.each(["artifact", "judgment", "report_excerpt"])("keeps untrusted %s content 
   if (surface === "artifact") interceptor = path => path.includes("/artifacts/") ? json({ ...skillRunArtifactFixture, markdown: untrustedScientificText }) : undefined;
   await mount();
   if (surface === "artifact") {
-    await prepare(); fireEvent.click(screen.getByRole("button", { name: "按以上材料和费用范围确认" }));
-    await screen.findByText((_, element) => element?.tagName === "PRE" && element.textContent === untrustedScientificText);
+    await prepare(); fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+    await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === untrustedScientificText);
   } else {
     fireEvent.click(screen.getByRole("tab", { name: surface === "judgment" ? "机制矩阵与探新卡" : "证据篮子" }));
     if (surface === "judgment") {
       fireEvent.click(screen.getByRole("button", { name: "探新卡" }));
+      fireEvent.click(screen.getByRole("button", { name: "修订" }));
       expect(screen.getByRole("textbox", { name: "判断内容" }).textContent).toBe(untrustedScientificText);
     } else expect(screen.getAllByText(untrustedScientificText).length).toBeGreaterThan(0);
   }
@@ -359,7 +375,7 @@ it.each(["project-switch", "source.revoked"])("fences ignored AbortSignals on la
     ? json({ ...skillRunArtifactFixture, revision: 2, markdown: "LATE REVOKED ARTIFACT" })
     : json({ items: [{ ...researchArtifactsFixture.evidence[0], sourceKey: "arxiv:LATE_REVOKED_EVIDENCE" }], nextCursor: null })); });
   expect(document.body.textContent).not.toContain("LATE REVOKED ARTIFACT"); expect(document.body.textContent).not.toContain("LATE_REVOKED_EVIDENCE");
-  if (boundary === "source.revoked") { expect(input().value).toBe(""); expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown); }
+  if (boundary === "source.revoked") { expect(input().value).toBe(""); expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown.split("\n")[1]); }
   else expect(input().value).toBe("A PRIVATE DRAFT"); // Ordinary navigation still preserves an authorized draft.
   expect(localStorage.length).toBe(0); expect(sessionStorage.length).toBe(0);
 });

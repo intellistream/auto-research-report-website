@@ -23,7 +23,7 @@ type Options = {
   onInvalidated: (notice: SkillRunInvalidation) => void;
   onStarted: () => void;
 };
-type Pending = { view: MaterialManifestView; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
+type Pending = { evidence: ProjectEvidenceItem[]; view: MaterialManifestView; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
 const aborted = () => new DOMException("Aborted", "AbortError");
 
 /** All private bodies stay in React memory and are stamped with their requesting scope. */
@@ -140,12 +140,13 @@ export function useWorkbenchNatureSkills(options: Options) {
               locator: { page: null, section: null, locationId: null, parseVersion: ref.parseVersion! } }, signal));
           }
         }
-        return clients.manifests.create(id, { projectId, query, days: 30, mode: "local_skill", selections: evidence.filter(item => !excludedFileIds.some(fileId => item.sourceKey === `local_file:${fileId}`)).map(item => ({
+        const view = await clients.manifests.create(id, { projectId, query, days: 30, mode: "local_skill", selections: evidence.filter(item => !excludedFileIds.some(fileId => item.sourceKey === `local_file:${fileId}`)).map(item => ({
           evidenceId: item.id, pinnedRevision: item.pinnedRevision, expectedUse: materialUses[item.kind],
         })) }, signal);
+        return { view, evidence };
       });
       if (scope !== currentScope.current) return;
-      setPending({ view: result, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() });
+      setPending({ ...result, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() });
       void reload();
     } catch (failure) {
       if (capturedScope === currentScope.current && !isAgentAbortError(failure)) setError(skillRunErrorMessage(failure));
@@ -187,10 +188,8 @@ export function useWorkbenchNatureSkills(options: Options) {
         <button type="button" disabled={!available || loading} onClick={() => { if (projectId) blocked.current.delete(projectId); void reload(); }}>重新读取项目资料</button></div>}</>,
   };
   const manifestCard = pending && pending.view.projectId === projectId && <div className="wb-nature-confirmation">
-    <p><strong>@{NATURE_SKILLS[pending.skill].label}</strong> · {NATURE_SKILLS[pending.skill].description}</p>
-    <p>本次选用当前项目证据篮子及显式引用的本地文献；费用按所选技能的各阶段实际用量结算，恢复只执行未完成阶段。未发送的私有材料以回执为准。</p>
-    <WorkbenchMaterialManifestCard view={pending.view} disabled={!options.canWrite || !available}
-      feeSummary="确认后才启动分阶段科研运行；可能产生模型费用，计入当前账号配额，实际消费以逐材料回执为准。"
+    <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={pending.evidence} view={pending.view} disabled={!options.canWrite || !available}
+      feeSummary="按阶段实际用量扣减账号配额，继续时只执行未完成阶段。"
       onRebuild={() => prepare(pending.skill, pending.query, pending.references, pending.excludedFileIds)} onConfirm={async manifest => {
         if (busy.current || !latest.current.canWrite) return;
         const token = guard.capture(), capturedScope = currentScope.current;

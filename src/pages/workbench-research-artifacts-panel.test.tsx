@@ -61,7 +61,7 @@ function privateScope(api: WorkbenchSkillRunsApi) {
     expect(onInvalidated).toHaveBeenCalledTimes(1);
     expect(view.container.textContent).not.toContain("FIX2 PRIVATE REPORT");
     expect(view.container.querySelector("textarea")).toBeNull();
-    expect(view.container.textContent).not.toContain(artifact.markdown);
+    expect(view.container.textContent).not.toContain(artifact.markdown.split("\n")[1]);
     expect(originalEpoch.isCurrent()).toBe(false); expect(originalEpoch.signal.aborted).toBe(true);
     expect(screen.getByRole("status").textContent).toContain("已清除产物正文与草稿预览");
   } };
@@ -223,13 +223,13 @@ describe("synthetic owner A / project A golden flow", () => {
     expect(screen.getByText("部分完成")).toBeTruthy();
     expect(screen.getByText("ingest_evidence、causal_chain_reading")).toBeTruthy();
     expect(screen.getAllByText("ppt_outline_synthesis").length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("button", { name: "从下一阶段恢复（Resume）" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续下一阶段" }));
     await screen.findByText("已完成"); await screen.findByText(outline.markdown);
     expect(mock.stageCalls).toEqual(["ppt_outline_synthesis"]);
     const resume = mock.fetchImpl.mock.calls.find(([path]) => String(path).endsWith("/resume"))!;
     expect(JSON.parse(String(resume[1]?.body))).toMatchObject({ expectedRevision: 5, requestKey: expect.stringMatching(/^resume-/) });
     expect(Object.keys(JSON.parse(String(resume[1]?.body))).sort()).toEqual(["expectedRevision", "requestKey"]);
-    expect(screen.queryByRole("button", { name: /Resume/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /继续下一阶段/ })).toBeNull();
   });
   it("heartbeats update only heartbeatAt and preserve phase", async () => {
     const run = { ...partial, state: "running" as const, phase: "causal_chain_reading" };
@@ -237,38 +237,38 @@ describe("synthetic owner A / project A golden flow", () => {
     await waitFor(() => expect(mock.streams.length).toBe(1));
     act(() => mock.streams[0].send(encode(event("run.heartbeat", { heartbeatAt: "2026-12-10T02:30:00Z" }, 6, 6))));
     await screen.findByText("2026-12-10T02:30:00Z");
-    const phase = screen.getByText("当前阶段 phase").parentElement!;
+    const phase = screen.getByText("当前阶段").parentElement!;
     expect(phase.textContent).toContain("causal_chain_reading"); expect(phase.textContent).not.toContain("heartbeat");
   });
   it.each(["unknown_pending", "billing_reconciliation_required"])("disables explicit resume for %s without any automatic write", async errorCode => {
     const mock = server({ run: { ...partial, errorCode } }); render(standalone(mock.api));
     await screen.findByText(/费用待核销，已禁止自动重跑/);
-    const resume = screen.getByRole("button", { name: /Resume/ }) as HTMLButtonElement;
+    const resume = screen.getByRole("button", { name: /继续下一阶段/ }) as HTMLButtonElement;
     expect(resume.disabled).toBe(true); fireEvent.click(resume);
     expect(mock.fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
   });
   it("blocks a second resume after a 409 billing reconciliation response", async () => {
     const mock = server({ resumeStatus: 409, errorCode: "billing_reconciliation_required" }); render(standalone(mock.api));
-    fireEvent.click(await screen.findByRole("button", { name: /Resume/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /继续下一阶段/ }));
     await waitFor(() => expect(screen.getAllByText(/费用待核销，已禁止自动重跑/).length).toBeGreaterThan(0));
-    expect((screen.getByRole("button", { name: /Resume/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /继续下一阶段/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(mock.fetchImpl.mock.calls.filter(([path]) => String(path).endsWith("/resume"))).toHaveLength(1);
   });
   it("keeps readable partial artifacts after cancellation and sends the expected revision", async () => {
     const mock = server(); render(standalone(mock.api));
-    await screen.findByText(artifact.markdown, { normalizer: text => text }); fireEvent.click(screen.getByRole("button", { name: "取消运行" }));
-    await screen.findByText("已取消"); expect(screen.getByText(artifact.markdown, { normalizer: text => text })).toBeTruthy();
+    await screen.findByText(artifact.markdown.split("\n")[1]); fireEvent.click(screen.getByRole("button", { name: "取消运行" }));
+    await screen.findByText("已取消"); expect(screen.getByText(artifact.markdown.split("\n")[1])).toBeTruthy();
     const request = mock.fetchImpl.mock.calls.find(([path]) => String(path).endsWith("/cancel"))!;
     expect(JSON.parse(String(request[1]?.body))).toEqual({ expectedRevision: 5 });
     expect(screen.queryByRole("button", { name: "取消运行" })).toBeNull();
   });
   it("fetches a snapshot for expired SSE replay and never invents a redacted-source notice", async () => {
-    const mock = server(); render(standalone(mock.api)); await screen.findByText(artifact.markdown, { normalizer: text => text });
+    const mock = server(); render(standalone(mock.api)); await screen.findByText(artifact.markdown.split("\n")[1]);
     await waitFor(() => expect(mock.streams.length).toBe(1));
     const before = mock.fetchImpl.mock.calls.filter(([path]) => path === "/api/agent/skill-runs/run-A").length;
     act(() => mock.streams[0].send(encode(event("snapshot_required", { snapshotPath: "/api/agent/skill-runs/run-A" }, 50, 5))));
     await waitFor(() => expect(mock.fetchImpl.mock.calls.filter(([path]) => path === "/api/agent/skill-runs/run-A").length).toBeGreaterThan(before));
-    expect(screen.getByText(artifact.markdown, { normalizer: text => text })).toBeTruthy();
+    expect(screen.getByText(artifact.markdown.split("\n")[1])).toBeTruthy();
     expect(screen.queryByText(/原始来源已过期或删除/)).toBeNull();
   });
   it("reconnects a live stream using its last received event id", async () => {
@@ -287,12 +287,12 @@ describe("privacy erasure and project fences", () => {
     const mock = server(), onInvalidated = vi.fn();
     const { container } = render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} onInvalidated={onInvalidated}
       renderReportPanel={() => <p>PRIVATE REPORT PREVIEW</p>} renderNotesAndArtifacts={() => <textarea defaultValue="PRIVATE DRAFT PREVIEW" />} />);
-    clickSkillTab(); await screen.findByText(artifact.markdown, { normalizer: text => text });
+    clickSkillTab(); await screen.findByText(artifact.markdown.split("\n")[1]);
     await waitFor(() => expect(mock.streams.length).toBe(1));
     act(() => mock.streams[0].send(encode(event("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 7))
       + encode(event("artifact.updated", { artifactId: "reading-A", artifactRevision: 2, state: "ready" }, 8))));
     await screen.findByText(/访问已撤销/);
-    expect(container.textContent).not.toContain(artifact.markdown); expect(container.textContent).not.toContain("PRIVATE REPORT");
+    expect(container.textContent).not.toContain(artifact.markdown.split("\n")[1]); expect(container.textContent).not.toContain("PRIVATE REPORT");
     expect(container.querySelector("textarea")).toBeNull(); expect(onInvalidated).toHaveBeenCalledTimes(1);
   });
   it("a pending artifact GET never delays source revocation and cannot refill its erased cache", async () => {
@@ -302,13 +302,13 @@ describe("privacy erasure and project fences", () => {
       if (delayed && String(path).includes("/artifacts/")) return new Promise(resolve => { finish = resolve; });
       return original(path, init);
     });
-    const { container } = render(standalone(mock.api)); await screen.findByText(artifact.markdown, { normalizer: text => text });
+    const { container } = render(standalone(mock.api)); await screen.findByText(artifact.markdown.split("\n")[1]);
     await waitFor(() => expect(mock.streams.length).toBe(1)); delayed = true;
     act(() => mock.streams[0].send(encode(event("artifact.updated", { artifactId: "reading-A", artifactRevision: 2, state: "ready" }, 7))
       + encode(event("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 8))));
     await screen.findByText(/已撤销：原始来源/);
     await act(async () => { finish(json({ ...artifact, revision: 2, markdown: "LATE PRIVATE BODY" })); });
-    expect(container.textContent).not.toContain("LATE PRIVATE BODY"); expect(container.textContent).not.toContain(artifact.markdown);
+    expect(container.textContent).not.toContain("LATE PRIVATE BODY"); expect(container.textContent).not.toContain(artifact.markdown.split("\n")[1]);
   });
   it("subscribes to privacy events even when the first artifact body has not arrived", async () => {
     const mock = server(), original = mock.fetchImpl.getMockImplementation()!;
@@ -337,9 +337,9 @@ describe("privacy erasure and project fences", () => {
     mock.fetchImpl.mockImplementation((path, init) => revoked && String(path).includes("/artifacts/")
       ? Promise.resolve(json({ detail: { code: "not_found" } }, status)) : original(path, init));
     const { container } = render(<WorkbenchResearchArtifactsPanel {...panelProps(mock.api)} renderNotesAndArtifacts={() => <p>PRIVATE NOTE</p>} />);
-    clickSkillTab(); await screen.findByText(artifact.markdown, { normalizer: text => text }); revoked = true;
+    clickSkillTab(); await screen.findByText(artifact.markdown.split("\n")[1]); revoked = true;
     act(() => mock.streams[0].send(encode(event("artifact.updated", { artifactId: "reading-A", artifactRevision: 2, state: "ready" }, 7))));
-    await screen.findByText(/访问已撤销/); expect(container.textContent).not.toContain("PRIVATE NOTE"); expect(container.textContent).not.toContain(artifact.markdown);
+    await screen.findByText(/访问已撤销/); expect(container.textContent).not.toContain("PRIVATE NOTE"); expect(container.textContent).not.toContain(artifact.markdown.split("\n")[1]);
   });
   it("fast A to B switching drops an old promise, old stream and old draft", async () => {
     const mock = server(), original = mock.fetchImpl.getMockImplementation()!;
@@ -360,14 +360,14 @@ describe("privacy erasure and project fences", () => {
     const view = render(<WorkbenchResearchArtifactsPanel {...props} />); await waitFor(() => expect(mock.streams.length).toBe(1));
     view.rerender(<WorkbenchResearchArtifactsPanel {...props} projectId="p2" data={{ ...data, projectId: "p2", runIds: [], evidence: [], judgments: [], matrix: [] }} />);
     act(() => mock.streams[0].send(encode(event("run.phase", { phase: "OLD PROJECT PHASE" }, 99))));
-    expect(view.container.textContent).not.toContain("OLD PROJECT PHASE"); expect(view.container.textContent).not.toContain(artifact.markdown);
+    expect(view.container.textContent).not.toContain("OLD PROJECT PHASE"); expect(view.container.textContent).not.toContain(artifact.markdown.split("\n")[1]);
   });
   it.each(["authzEpoch", "revocationEpoch"] as const)("changing %s clears old data and slots synchronously", async field => {
     const mock = server(), props = panelProps(mock.api);
     const view = render(<WorkbenchResearchArtifactsPanel {...props} renderReportPanel={() => <p>SENSITIVE REPORT</p>} />);
     expect(view.container.textContent).toContain("SENSITIVE REPORT");
     view.rerender(<WorkbenchResearchArtifactsPanel {...props} {...{ [field]: 2 }} renderReportPanel={() => <p>SENSITIVE REPORT</p>} />);
-    expect(view.container.textContent).not.toContain("SENSITIVE REPORT"); expect(view.container.textContent).not.toContain(artifact.markdown);
+    expect(view.container.textContent).not.toContain("SENSITIVE REPORT"); expect(view.container.textContent).not.toContain(artifact.markdown.split("\n")[1]);
     expect(screen.getByText(/等待当前项目的授权数据/)).toBeTruthy();
   });
   it("does not display foreign project evidence, judgments or an unjoined matrix", () => {
@@ -384,7 +384,7 @@ describe("privacy erasure and project fences", () => {
     const revised = { ...initial, judgments: [card], matrix: data.matrix.map(entry => ({ ...entry, judgmentRevision: 2, epistemicStatus: "refuted" as const,
       relation: entry.evidenceId === "daily-pr" ? "refutes" as const : entry.relation })) };
     view.rerender(<WorkbenchResearchArtifactsPanel {...props} data={revised} />);
-    expect(screen.getByDisplayValue(card.claim)).toBeTruthy(); expect(screen.queryByDisplayValue(data.judgments[0].claim)).toBeNull();
+    expect(screen.getByText(card.claim, { selector: ".wb-claim" })).toBeTruthy(); expect(screen.queryByText(data.judgments[0].claim)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "机制矩阵" })); expect(screen.getByText("反证")).toBeTruthy();
     expect(screen.getAllByText("判断已被反证")).toHaveLength(2);
   });
@@ -397,7 +397,7 @@ describe("independent rendering and narrow screens", () => {
     fireEvent.click(screen.getByRole("tab", { name: "机制矩阵与探新卡" }));
     expect(screen.getByText("尚未核查相同负载")).toBeTruthy();
     const matrixRegion = screen.getByRole("region", { name: "矩阵横向滚动区域" }); expect(within(matrixRegion).getByRole("table")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "探新卡" })); expect(screen.getByDisplayValue(data.judgments[0].claim)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "探新卡" })); expect(screen.getByText(data.judgments[0].claim, { selector: ".wb-claim" })).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull(); expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole("tab", { name: "机制矩阵与探新卡" }), { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: "Skill 产物与运行" }).getAttribute("aria-selected")).toBe("true");
@@ -428,13 +428,13 @@ describe("independent rendering and narrow screens", () => {
   });
   it("erases a retained body when its readableUntil deadline passes while the panel stays open", async () => {
     const mock = server({ artifacts: [{ ...artifact, readableUntil: new Date(Date.now() + 300).toISOString() }] });
-    render(standalone(mock.api)); await screen.findByText(artifact.markdown, { normalizer: text => text });
-    await screen.findByText(/已撤销：原始来源/); expect(screen.queryByText(artifact.markdown, { normalizer: text => text })).toBeNull();
+    render(standalone(mock.api)); await screen.findByText(artifact.markdown.split("\n")[1]);
+    await screen.findByText(/已撤销：原始来源/); expect(screen.queryByText(artifact.markdown.split("\n")[1])).toBeNull();
   });
   it("renders a friendly 503 and preserves the readable partial result", async () => {
-    const mock = server({ resumeStatus: 503 }); render(standalone(mock.api)); await screen.findByText(artifact.markdown, { normalizer: text => text });
-    fireEvent.click(screen.getByRole("button", { name: /Resume/ })); await screen.findByText(/科研执行器尚未接入/);
-    expect(screen.getByText(artifact.markdown, { normalizer: text => text })).toBeTruthy();
+    const mock = server({ resumeStatus: 503 }); render(standalone(mock.api)); await screen.findByText(artifact.markdown.split("\n")[1]);
+    fireEvent.click(screen.getByRole("button", { name: /继续下一阶段/ })); await screen.findByText(/科研执行器尚未接入/);
+    expect(screen.getByText(artifact.markdown.split("\n")[1])).toBeTruthy();
     expect(mock.fetchImpl.mock.calls.filter(([path]) => String(path).endsWith("/resume"))).toHaveLength(1);
   });
   it("displays every receipt honestly and disables writes for a viewer", async () => {
@@ -442,23 +442,27 @@ describe("independent rendering and narrow screens", () => {
       evidenceId: `material-${index}`, status: status as SkillRunView["receipts"][number]["status"], reason: null, consumedDigest: null, consumerStage: null,
     })) };
     const mock = server({ run }); render(<WorkbenchSkillRunPanel projectId="p1" authzEpoch={1} runIds={["run-A"]} api={mock.api} />);
-    await screen.findByText(/已接收，尚未确认消费/); expect(screen.getByText(/已排除，未消费/)).toBeTruthy(); expect(screen.getByText(/处理失败/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: /Resume/ }) as HTMLButtonElement).disabled).toBe(true);
+    await screen.findByText(/已接收，尚未确认消费/, { selector: "li" });
+    for (const status of [/已排除，未消费/, /处理失败/]) {
+      expect(screen.getByText(status, { selector: "li" })).toBeTruthy();
+      expect(screen.getByText(status, { selector: ".wb-chip" })).toBeTruthy();
+    }
+    expect((screen.getByRole("button", { name: /继续下一阶段/ }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "取消运行" }) as HTMLButtonElement).disabled).toBe(true);
   });
   it.each(["queued", "running", "partial", "completed", "failed", "cancelled"] as const)("displays durable state %s", async state => {
-    const mock = server({ run: { ...partial, state } }); render(standalone(mock.api)); await screen.findByText(state);
+    const mock = server({ run: { ...partial, state } }); render(standalone(mock.api)); await screen.findByText(({ queued: "排队中", running: "运行中", partial: "部分完成", completed: "已完成", failed: "失败", cancelled: "已取消" })[state]);
   });
   it("erases a revoked snapshot before fetching any artifact body", async () => {
     const mock = server({ run: { ...partial, state: "revoked", sourceRedacted: true } }); render(standalone(mock.api));
     await screen.findByText(/已撤销：原始来源/);
     expect(mock.fetchImpl.mock.calls.filter(([path]) => String(path).includes("/artifacts/"))).toHaveLength(0);
-    expect(screen.queryByText(artifact.markdown, { normalizer: text => text })).toBeNull();
+    expect(screen.queryByText(artifact.markdown.split("\n")[1])).toBeNull();
   });
   it.each(["problem_definition", "method_design", "review_diagnosis", "deep_research"] as const)("supports %s records", async skillKey => {
     const mock = server({ run: { ...partial, skillKey } }); render(standalone(mock.api));
-    await screen.findByText(artifact.markdown, { normalizer: text => text });
-    if (skillKey === "deep_research") { expect(screen.getByText("@深度研究（运行记录）")).toBeTruthy(); expect(screen.queryByRole("button", { name: /Resume/ })).toBeNull(); }
-    else expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+    await screen.findByText(artifact.markdown.split("\n")[1]);
+    if (skillKey === "deep_research") { expect(screen.getByText("@深度研究（运行记录）")).toBeTruthy(); expect(screen.queryByRole("button", { name: /继续下一阶段/ })).toBeNull(); }
+    else expect(screen.getByRole("button", { name: /继续下一阶段/ })).toBeTruthy();
   });
 });

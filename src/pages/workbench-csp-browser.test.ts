@@ -187,8 +187,10 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       const manifest = calls.find(call => call.path.endsWith("/material-manifests"))!;
       expect(manifest.body).toMatchObject({ mode: "local_skill", projectId: "p1" });
       expect(manifest.body.selections).toHaveLength(3);
-      await page.getByRole("button", { name: "按以上材料和费用范围确认", exact: true }).click();
-      await page.getByText(skillRunArtifactFixture.markdown, { exact: true }).waitFor();
+      await page.getByRole("button", { name: "确认并开始分析", exact: true }).click();
+      await page.getByRole("heading", { name: "合成精读笔记" }).waitFor();
+      await page.getByText(skillRunArtifactFixture.markdown.split("\n")[1], { exact: true }).waitFor();
+      await page.getByText("运行回执", { exact: true }).click();
       await page.getByText("2099-01-01T01:00:00Z", { exact: true }).waitFor();
       await page.getByText("causal_chain_reading", { exact: true }).waitFor();
       await page.getByText("已完成", { exact: true }).waitFor();
@@ -202,6 +204,8 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
           expect(await page.locator("[data-relation='supports']").count()).toBe(1);
           expect(await page.locator("[data-relation='unknown']").count()).toBe(1);
           await page.getByRole("button", { name: "探新卡", exact: true }).click();
+          expect(await page.locator(".wb-canvas > div").count()).toBe(6);
+          await page.getByRole("button", { name: "修订", exact: true }).click();
           expect(await page.getByRole("textbox", { name: "判断内容", exact: true }).inputValue()).toBe(researchArtifactsFixture.judgments[0].claim);
         }
       }

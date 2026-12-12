@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, BookOpen, ScanSearch, FlaskConical, ClipboardCheck } from "lucide-react";
 import type { AgentSkillName, MemberRole, ProjectKnowledgeSettings, StructuredReferenceChip } from "./workbench-agent-contracts";
 import { SKILL_LABELS, type AgentWorkspaceState } from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS, NATURE_SKILLS, isNatureSkill, type ComposerSkill } from "./workbench-agent-skills";
@@ -15,7 +15,13 @@ export interface WorkbenchAgentComposerProps {
   onSend: (text?: string) => void; onCancelTurn: () => void;
   settings: ProjectKnowledgeSettings; autoRetrieval?: boolean; natureSkills?: boolean;
 }
-type MentionOption = { id: string; label: string; description?: string; group: "操作" | "引用"; reason?: string; skill?: ComposerSkill; reference?: StructuredReferenceChip };
+const workflowIcons = { paper_reading: BookOpen, problem_definition: ScanSearch, method_design: FlaskConical, review_diagnosis: ClipboardCheck };
+function WorkflowIcon({ skill }: { skill?: ComposerSkill }) {
+  if (!isNatureSkill(skill)) return null;
+  const Icon = workflowIcons[skill];
+  return <Icon size={18} aria-hidden="true" />;
+}
+type MentionOption = { id: string; label: string; description?: string; group: "操作" | "科研工作流技能" | "引用"; reason?: string; skill?: ComposerSkill; reference?: StructuredReferenceChip };
 const skillDescriptions: Record<string, string> = { auto_retrieval: "根据问题选择本人知识库、公开资料、笔记或反馈；只读查询", feedback_lookup: "只查询本人提交的反馈、原文及处理状态", research_query: "生成一份新报告", decompose_report: "解读一份报告的结构", compare_reports: "对比本项目中的几份报告", note_lookup: "从你的笔记里找", public_daily_search: "在已发布的日报和专题报告中按关键词检索" };
 export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProps) {
   const { composer, textareaRef } = props, listId = useId(), areaRef = useRef<HTMLDivElement>(null);
@@ -79,7 +85,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
   const mentionOptions: MentionOption[] = [
     ...Object.entries(SKILL_LABELS).map(([skill, label]) => ({ id: skill, label: `@${label}`, description: skillDescriptions[skill], group: "操作" as const, skill: skill as AgentSkillName,
       reason: ["decompose_report", "compare_reports"].includes(skill) && !props.settings.use_reports ? "请先在可用资料中开启项目报告" : skill === "note_lookup" && !props.settings.use_notes ? "请先在可用资料中开启笔记" : skill === "public_daily_search" && !props.settings.use_public_daily ? "请先在可用资料中开启公开资料" : undefined })),
-    ...Object.entries(props.natureSkills === false ? {} : NATURE_SKILLS).map(([skill, item]) => ({ id: skill, label: `@${item.label}`, description: item.description, group: "操作" as const, skill: skill as ComposerSkill })),
+    ...Object.entries(props.natureSkills === false ? {} : NATURE_SKILLS).map(([skill, item]) => ({ id: skill, label: `@${item.label}`, description: item.description, group: "科研工作流技能" as const, skill: skill as ComposerSkill })),
     ...props.reports.map(({ reference, number, title }) => ({
       id: reference.id, label: `@报告：${title ?? reportDisplayTitle(reference.label)}`, description: `报告 #${number}`,
       group: "引用" as const, reference, reason: !props.settings.use_reports ? "请先在可用资料中开启项目报告" : undefined,
@@ -150,10 +156,10 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
           }
         }} />
       {mention && <div id={listId} ref={menuRef} popover={props.autoRetrieval && typeof HTMLElement.prototype.showPopover === "function" ? "manual" : undefined} className="wb-agent-mention-menu" role="listbox" aria-label="技能与引用">
-        {options.length ? ["操作", "引用"].map(group => <div role="group" aria-label={group} key={group}><p className="wb-agent-mention-group-label">{group}</p>{options.map((option, index) => option.group === group && <button type="button" role="option" id={`${listId}-${index}`} key={option.id}
+        {options.length ? ["操作", "科研工作流技能", "引用"].filter(group => group === "引用" || options.some(option => option.group === group)).map(group => <div role="group" aria-label={group} key={group}><p className="wb-agent-mention-group-label">{group}</p>{options.map((option, index) => option.group === group && <button type="button" role="option" id={`${listId}-${index}`} key={option.id}
           className="wb-agent-mention-option" aria-label={option.label} aria-description={option.reason || option.description} aria-selected={browsing && index === active} aria-disabled={disabled || !!option.reason} tabIndex={-1} disabled={disabled} title={option.reason || option.reference?.label || option.description}
           data-reference-kind={option.reference?.kind}
-          onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}><span className="wb-agent-mention-row"><span className="wb-agent-mention-label">{option.label}</span><small>{option.reason || option.description}</small></span></button>)}</div>) : <p role="status">没有匹配的操作或引用</p>}
+          onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}><WorkflowIcon skill={option.skill} /><span className="wb-agent-mention-row"><span className="wb-agent-mention-label">{option.label}</span><small>{option.reason || option.description}</small></span></button>)}</div>) : <p role="status">没有匹配的操作或引用</p>}
       </div>}
       <div className="wb-agent-composer-controls"><div className="wb-agent-composer-tools">
         <button type="button" className="wb-agent-composer-at" title="选择技能与引用" aria-label="选择技能与引用" aria-haspopup="listbox" aria-expanded={!!mention} aria-controls={mention ? listId : undefined} disabled={disabled}
