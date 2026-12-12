@@ -121,7 +121,7 @@ def pdf(site):
     return data
 
 
-def draft(site, pdf=None, *, exact=False):
+def draft(site, pdf=None, *, exact=False, mode="local_skill"):
     payload = nature.pins.payload()
     if pdf:
         segment = pdf["segments"][-1]
@@ -142,7 +142,7 @@ def draft(site, pdf=None, *, exact=False):
             projectId=site.project,
             query="Measure latency",
             days=7,
-            mode="local_skill",
+            mode=mode,
             selections=[selection],
         ),
     )
@@ -193,9 +193,49 @@ def test_draft_clues_and_executor(site):
     assert resp.status_code == 503 and resp.json()["detail"]["code"] == "stage_executor_unavailable"
     assert read(site, mid)["state"] == "draft"
     runner.executor = executor
-    assert site.client.post(url, json=body).status_code == 200
-    resp = site.client.post(legacy, json=old)
+    resp = site.client.post(url, json=body)
     assert resp.status_code == 422 and resp.json()["detail"]["code"] == "no_readable_material"
+    assert read(site, mid)["state"] == "draft"
+    empty_ledger(site)
+
+
+def test_deep_research_clue_confirmation_unchanged(site):
+    mid, body = draft(site, mode="deep_research")
+    resp = site.client.post(route(site, mid), json=body)
+    assert resp.status_code == 200 and resp.json()["state"] == "confirmed"
+    empty_ledger(site)
+
+
+def test_confirmed_material_disappears_before_legacy_start(site, pdf):
+    mid, body = draft(site, pdf)
+    assert site.client.post(route(site, mid), json=body).status_code == 200
+    with site.store.kb.transaction(OWNER) as db:
+        db.execute("UPDATE kb_nodes SET body='' WHERE retention_class='source_excerpt'")
+    resp = site.client.post(
+        site.path + "/skill-runs", json=SKILL | dict(manifestId=mid, requestKey=body["requestKey"])
+    )
+    assert resp.status_code == 422 and resp.json()["detail"]["code"] == "no_readable_material"
+    empty_ledger(site)
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_confirmation_drift_before_first_run(site, pdf, bound):
+    mid, body = draft(site, pdf)
+    url = route(site, mid)
+    assert site.client.post(url, json=body).status_code == 200
+    attempt = body if bound else body | dict(requestKey=str(uuid4()))
+    for patch in (dict(expectedDigest="0" * 64), dict(expectedRevision=2)):
+        for path, payload in ((url, attempt), (url + "-and-start", attempt | SKILL)):
+            resp = site.client.post(path, json=payload | patch)
+            assert resp.status_code == 409, resp.text
+            detail = resp.json()["detail"]
+            if bound:
+                assert detail["code"] == "request_key_conflict"
+            else:
+                assert detail["code"] == "manifest_rebuild_required"
+                assert detail["reason"] == "confirmation_changed"
+    assert site.client.post(url, json=body).status_code == 200
+    assert read(site, mid)["state"] == "confirmed"
     empty_ledger(site)
 
 

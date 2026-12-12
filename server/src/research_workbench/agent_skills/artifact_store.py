@@ -22,7 +22,6 @@ from ..research_contracts import (
     SkillSseEnvelope,
 )
 from .material_manifest import MaterialManifestStore, revoke_manifest_records
-from .nature_skill_prompts import EXCERPT_BYTES, MATERIAL_BYTES, clip_utf8
 from .run_events import REPLAY_SECONDS, append_event, decode_event
 from .run_revocation import revoke_runs
 from .workflow_specs import workflow
@@ -271,7 +270,13 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "request_key_conflict")
             if not prior and self._request_key_used(db, body.requestKey):
                 raise fail(409, "request_key_conflict")
-            self._check_confirmation_key(db, body.requestKey, body.manifestId)
+            self._check_confirmation_key(
+                db,
+                body.requestKey,
+                body.manifestId,
+                confirmation=confirmation,
+                epoch=identity.epoch,
+            )
             gate = (body.manifestId, manifest_row["digest"], manifest_row["revision"])
             if confirmation:
                 expected = (
@@ -292,12 +297,13 @@ class ArtifactStore(MaterialManifestStore):
             ):
                 raise fail(409, "billing_reconciliation_required")
             if confirmation and not prior:
-                _, manifest = self._gate(*gate, writer=writer, owner=identity.owner)
-                if manifest.mode != "local_skill":
-                    raise fail(409, "local_skill_manifest_required")
-                if not self._excerpts(db, manifest):
-                    raise fail(422, "no_readable_material")
-                self.confirm_manifest(*gate, body.requestKey, writer=writer, owner=identity.owner)
+                self._confirm_explicit(
+                    body.manifestId,
+                    confirmation,
+                    writer=writer,
+                    owner=identity.owner,
+                    starting=True,
+                )
             view = self.verify_manifest_before_consume(*gate, writer=writer, owner=identity.owner)
             if view.manifest.mode != "local_skill":
                 raise fail(409, "local_skill_manifest_required")
@@ -522,82 +528,6 @@ class ArtifactStore(MaterialManifestStore):
                 "UPDATE agent_skill_stage_attempts SET billing_state='unknown_pending' WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
                 (lease.run_id, row["workflow_version"], spec.stageKey, attempt, lease.epoch),
             )
-
-    @staticmethod
-    def _segments(db, material, project):
-        loc = material.locator
-        if material.sourceKey.startswith("local_file:"):
-            return db.execute(
-                "SELECT l.location_id,l.page_number,substr(n.body,1,?) "
-                "FROM local_file_locations l JOIN kb_nodes n ON n.node_id=l.node_id "
-                "WHERE l.file_id=? AND l.parse_version=? AND n.source_id=? "
-                "AND n.retention_class='source_excerpt' "
-                "AND (? IS NULL OR l.location_id=?) AND (? IS NULL OR l.page_number=?) "
-                "ORDER BY l.ordinal,l.location_id",
-                (
-                    EXCERPT_BYTES + 1,
-                    material.sourceKey[11:],
-                    material.pinnedRevision,
-                    material.sourceKey,
-                    loc.locationId,
-                    loc.locationId,
-                    loc.page,
-                    loc.page,
-                ),
-            )
-        if material.sourceKey.startswith("report:") and loc.page is None:
-            # Only direct, pinned report excerpts. Never substitute summaries or notes.
-            return db.execute(
-                "SELECT NULL,NULL,substr(n.body,1,?) FROM kb_nodes n "
-                "JOIN kb_sources s ON s.source_key=n.source_id "
-                "WHERE n.source_id=? AND s.source_version=? AND s.study_id=? "
-                "AND n.retention_class='source_excerpt' AND (n.study_id IS NULL OR n.study_id=?) "
-                "AND n.session_id IS NULL AND n.note_id IS NULL AND n.memory_id IS NULL "
-                "AND (? IS NULL OR n.title=?) "
-                "AND NOT EXISTS(SELECT 1 FROM agent_source_refs r WHERE r.target_type='node' "
-                "AND r.target_id=n.node_id AND r.source_id!=n.source_id) ORDER BY n.id",
-                (
-                    EXCERPT_BYTES + 1,
-                    material.sourceKey,
-                    material.pinnedRevision,
-                    project,
-                    project,
-                    loc.section,
-                    loc.section,
-                ),
-            )
-        return ()
-
-    def _excerpts(self, db, manifest):
-        """Same selection at confirmation, stage read and final HTTP admission."""
-        remaining = MATERIAL_BYTES
-        excerpts = []
-        counts = {}
-        selected = [m for m in manifest.materials if m.selected and m.exclusionReason is None]
-        for m in sorted(selected, key=lambda m: m.locator.locationId is None):
-            for location, page, original in self._segments(db, m, manifest.projectId):
-                if not remaining or len(excerpts) >= 24:
-                    return excerpts
-                if counts.get(m.sourceKey, 0) >= 8:
-                    break
-                if not isinstance(original, str):
-                    continue
-                text = clip_utf8(original, min(EXCERPT_BYTES, remaining))
-                if not text.strip():
-                    continue
-                excerpts.append(
-                    dict(
-                        evidenceId=m.evidenceId,
-                        locationId=location,
-                        page=page,
-                        parseVersion=m.locator.parseVersion,
-                        truncated=text != original,
-                        text=text,
-                    )
-                )
-                counts[m.sourceKey] = counts.get(m.sourceKey, 0) + 1
-                remaining -= len(text.encode())
-        return excerpts
 
     def _record_excerpts(self, db, manifest, spec, materials):
         grouped = {}
