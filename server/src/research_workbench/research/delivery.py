@@ -510,11 +510,11 @@ class DeliveryStoreMixin:
                 stage = "archiving"  # Engine complete; verified publication is still pending.
             elif status == "running" and stage in {None, "processing"}:
                 # Older engines report a generic checkpoint between real stages.
-                stage = next(
-                    (value for value in [job["stage"], *reversed(stages)]
-                     if value and _safe_stage(value) != "processing"),
-                    "processing",
-                )
+                stage = "processing"
+                for value in [job["stage"], *reversed(stages)]:
+                    if value and _safe_stage(value) != "processing":
+                        stage = value
+                        break
             if stage and (not stages or stages[-1] != stage):
                 stages = [*stages, stage][-32:]
             website_status = "running" if status in {"running", "complete"} else "queued"
