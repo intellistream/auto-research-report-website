@@ -81,6 +81,10 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
             run = { ...structuredClone(skillRunPartialFixture), skillKey: body.skillKey, manifestId: readableManifestFixture.id }; return json(response, run, 202);
           }
           if (pathname.endsWith("/events")) {
+            if (!login.csrf_token || request.headers["x-csrf-token"] !== login.csrf_token) {
+              unexpected.push("Skill SSE missing or incorrect CSRF header");
+              return json(response, { detail: { code: "csrf_failed" } }, 403);
+            }
             response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
             // A real HTTP stream, split across writes, consumed by the production SSE client.
             const wire = encodeSkillRunEvent(skillRunEventFixture("run.phase", { phase: "causal_chain_reading" }, 6, 6))

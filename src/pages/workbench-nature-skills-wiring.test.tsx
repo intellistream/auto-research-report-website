@@ -467,3 +467,31 @@ it.each(["project", "revoked", "late-project", "late-revoked", "late-close", "in
     expect(document.body.textContent).not.toContain("A_SECOND.txt");
   },
 );
+
+it("keeps the same run and draft after subscription 403 and refreshes without another paid request", async () => {
+  await mount();
+  await prepare();
+  interceptor = path => path.endsWith("/events") ? json({ detail: { code: "csrf_failed" } }, 403) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await screen.findByText(/实时进度订阅失败/);
+  expect(screen.queryByText(/来源或访问已撤销/)).toBeNull();
+  fireEvent.change(input(), { target: { value: "保留这份未发送草稿" } });
+  const reads = () => fetcher.mock.calls.filter(([url]) => String(url).endsWith("/skill-runs/run-A"));
+  expect(reads()).toHaveLength(1);
+  run = { ...run, revision: run.revision + 1, state: "completed", nextStage: null, errorCode: null };
+  interceptor = undefined;
+  fireEvent.click(screen.getByRole("button", { name: "重新读取运行状态" }));
+  await screen.findByText("已完成");
+  await waitFor(() => expect(streams).toHaveLength(1));
+  expect(reads()).toHaveLength(2);
+  expect(screen.queryByText(/实时进度订阅失败/)).toBeNull();
+  expect(input().value).toBe("保留这份未发送草稿");
+  expect(posts("/confirm-and-start")).toHaveLength(1);
+  expect(posts("/skill-runs")).toHaveLength(0);
+  expect(posts("/resume")).toHaveLength(0);
+  await act(async () => streams[0].send(encodeSkillRunEvent(skillRunEventFixture("source.revoked",
+    { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))));
+  await waitFor(() => expect(input().value).toBe(""));
+  expect(screen.queryByRole("button", { name: "重新读取运行状态" })).toBeNull();
+  expect(document.querySelector(".wb-research-markdown")).toBeNull();
+});

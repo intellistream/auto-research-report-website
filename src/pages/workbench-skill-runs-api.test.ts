@@ -120,12 +120,45 @@ describe("typed authenticated SkillRun SSE", () => {
   });
   it("resumes with Last-Event-ID and discards duplicate events", async () => {
     const one = event("run.phase", { phase: "ingest_evidence" }, 1), two = event("run.heartbeat", { heartbeatAt: "2026-12-10T02:00:00Z" }, 2);
-    const { api, fetchImpl } = setup(sse(encode(one)), sse(encode(one), encode(two)));
+    const { api, fetchImpl, identity } = setup(sse(encode(one)), sse(encode(one), encode(two)));
     const onEvent = vi.fn();
     const first = await api.streamSkillRunEvents("run-A", { onEvent });
+    expect(fetchImpl.mock.calls[0][1]?.headers).toEqual({ Accept: "text/event-stream", "X-CSRF-Token": identity.getCsrfToken() });
+    identity.getCsrfToken = () => "renewed-csrf";
     await api.streamSkillRunEvents("run-A", { lastEventId: first.lastEventId, onEvent });
-    expect(fetchImpl.mock.calls[1][1]?.headers).toMatchObject({ "Last-Event-ID": "1" });
+    expect(fetchImpl.mock.calls[1][1]?.headers).toEqual({
+      Accept: "text/event-stream", "Last-Event-ID": "1", "X-CSRF-Token": identity.getCsrfToken(),
+    });
     expect(onEvent.mock.calls.map(([value]) => value.seq)).toEqual([1, 2]);
+  });
+  it("does not dispatch an unauthenticated subscription", async () => {
+    const { api, identity, fetchImpl } = setup();
+    identity.getCsrfToken = () => "";
+    const onInvalidated = vi.fn();
+    await expect(api.streamSkillRunEvents("run-A", { onInvalidated })).rejects.toMatchObject({ status: 401 });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(onInvalidated).toHaveBeenCalledWith({ reason: "authorization_expired", runId: "run-A" });
+  });
+  it.each(["csrf", "missing", "epoch"])("discards late SSE frames after an auth change: %s", async change => {
+    const { api, identity, fetchImpl } = setup();
+    let finish!: (response: Response) => void;
+    fetchImpl.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const onEvent = vi.fn(), onInvalidated = vi.fn();
+    const reading = api.streamSkillRunEvents("run-A", { onEvent, onInvalidated });
+    if (change === "epoch") identity.currentAuthEpoch = () => 2;
+    else identity.getCsrfToken = () => change === "csrf" ? "changed" : "";
+    finish(sse(encode(event("run.phase", { phase: "late" }))));
+    await expect(reading).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchImpl.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(onInvalidated).not.toHaveBeenCalled();
+  });
+  it.each(["forbidden", "member_disabled", "viewer_read_only"])("distinguishes subscription 403 %s from source revocation", async code => {
+    const { api, identity } = setup(json({ detail: { code } }, 403));
+    const onInvalidated = vi.fn();
+    await expect(api.streamSkillRunEvents("run-A", { onInvalidated })).rejects.toMatchObject({ status: 403, code });
+    expect(onInvalidated).not.toHaveBeenCalled();
+    expect(identity.onAuthLost).toHaveBeenCalledTimes(code === "member_disabled" ? 1 : 0);
   });
   it("automatically fetches a durable snapshot on expired replay without sourceRedacted", async () => {
     const snapshot = event("snapshot_required", { snapshotPath: "/api/agent/skill-runs/run-A" }, 10, 5);

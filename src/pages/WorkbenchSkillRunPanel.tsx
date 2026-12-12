@@ -196,7 +196,12 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
           await waitForSkillRunReconnect(controller.signal, token.signal); check();
         }
       } catch (error) {
-        if (active() && !isAgentAbortError(error)) setErrors(previous => ({ ...previous, [id]: skillRunErrorMessage(error) }));
+        if (!active() || isAgentAbortError(error)) return;
+        const message = error instanceof AgentApiError && error.status === 403 && !error.authLost
+          && ["forbidden", "csrf_failed", "origin_rejected"].includes(error.code)
+          ? "实时进度订阅失败。请点击刷新查看原运行的最新状态，无需重新提交。"
+          : skillRunErrorMessage(error);
+        setErrors(previous => ({ ...previous, [id]: message }));
       }
     }
     for (const id of ids) void watch(id);

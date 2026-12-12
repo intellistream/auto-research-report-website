@@ -101,7 +101,7 @@ export class WorkbenchSkillRunsApi {
   cancelPending(): void { this.generation++; for (const controller of this.controllers) controller.abort(); this.controllers.clear(); }
   clear(): void { this.cancelPending(); }
 
-  private async scoped<T>(options: SkillRunRequestOptions, work: (signal: AbortSignal, check: () => void) => Promise<T>): Promise<T> {
+  private async scoped<T>(options: SkillRunRequestOptions, work: (signal: AbortSignal, check: () => void, csrf: string) => Promise<T>): Promise<T> {
     const controller = new AbortController(), generation = this.generation;
     const authEpoch = this.auth.currentAuthEpoch?.(), csrf = this.auth.getCsrfToken();
     const signals = [options.signal, options.epoch?.signal].filter((signal): signal is AbortSignal => !!signal);
@@ -112,7 +112,7 @@ export class WorkbenchSkillRunsApi {
       if (controller.signal.aborted || generation !== this.generation || options.epoch?.isCurrent() === false
         || authEpoch !== this.auth.currentAuthEpoch?.() || csrf !== this.auth.getCsrfToken()) { abort(); throw agentAbortError(); }
     };
-    try { check(); const result = await agentAbortable(work(controller.signal, check), controller.signal); check(); return result; }
+    try { check(); const result = await agentAbortable(work(controller.signal, check, csrf), controller.signal); check(); return result; }
     finally { controller.abort(); for (const signal of signals) signal.removeEventListener("abort", abort); this.controllers.delete(controller); }
   }
   private invalidate(response: Response, options: SkillRunRequestOptions, check: () => void, runId?: string) {
@@ -177,15 +177,25 @@ export class WorkbenchSkillRunsApi {
     const path = `${root(runId)}/events`;
     let lastEventId = options.lastEventId ?? null;
     if (lastEventId !== null) cursor(lastEventId);
-    return this.scoped(options, async (signal, check) => {
+    return this.scoped(options, async (signal, check, csrf) => {
+      // Stream GETs require the same session token as chat, including on replay.
+      if (!csrf) {
+        options.onInvalidated?.({ reason: "authorization_expired", runId });
+        throw new AgentApiError("Authentication is required.", "unauthenticated", 401, { dispatched: false });
+      }
+      const headers: Record<string, string> = { Accept: "text/event-stream", "X-CSRF-Token": csrf };
+      if (lastEventId !== null) headers["Last-Event-ID"] = lastEventId;
       const response = await agentAbortable(this.fetchImpl(path, {
-        method: "GET", headers: { Accept: "text/event-stream", ...(lastEventId !== null ? { "Last-Event-ID": lastEventId } : {}) },
+        method: "GET", headers,
         credentials: "include", cache: "no-store", redirect: "error", signal,
       }), signal);
-      check(); this.invalidate(response, options, check, runId);
+      check();
+      // A denied subscription alone says nothing about the durable run or its sources.
+      if (response.status !== 403) this.invalidate(response, options, check, runId);
       if (!response.ok) {
         const { body } = await readAgentAuthErrorBody(response, signal, this.options); check();
         const error = parseAgentApiError(response, body);
+        if (response.status === 403 && error.code === "source_revoked") this.invalidate(response, options, check, runId);
         if (error.authLost) { this.auth.onAuthLost?.(error); if (this.options.onAuthLost !== this.auth.onAuthLost) this.options.onAuthLost?.(error); }
         throw error;
       }
