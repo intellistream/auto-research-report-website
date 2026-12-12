@@ -82,6 +82,18 @@
 .op-readings dl { margin: 18px 0; font-size: .9rem; }
 .op-readings dl > div { border-bottom: 1px solid var(--border-subtle); padding: 9px 0; }
 .op-readings dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--brand-primary); }
+.op-attention { margin: 18px 0; }
+.op-attention article {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 18px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+}
+.op-attention dl { margin: 0; }
+.op-attention dl > div { border-top: 1px solid var(--border-subtle); }
+.op-attention a { margin-top: auto; }
 @media (max-width: 960px) {
   .op-comparison, .op-readings { grid-template-columns: minmax(0, 1fr); }
 }
@@ -90,4 +102,5 @@
   .op-steps, .op-fused { font-size: .82rem; padding: 8px; }
   .op-lane svg { width: 14px; }
   .op-picker { font-size: .84rem; }
+  .op-length-picker span { flex-basis: 100%; }
 }

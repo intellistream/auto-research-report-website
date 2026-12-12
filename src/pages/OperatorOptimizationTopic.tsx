@@ -97,6 +97,54 @@ function FusionComparison() {
   );
 }
 
+function AttentionComparison() {
+  const [tokens, setTokens] = useState(2048);
+  // One BF16 KV head, dimension 128. The two dense attention matrices use one query head.
+  const prefixMiB = tokens * 128 * 2 * 2 / (1024 * 1024);
+  const matricesMiB = tokens * tokens * 2 * 2 / (1024 * 1024);
+  return (
+    <section className="op-experiment" aria-labelledby="attention-title">
+      <div className="op-experiment-head">
+        <h2 id="attention-title">同一篇文章，两次提问，哪些读写能省？</h2>
+        <div className="op-picker op-length-picker" role="group" aria-label="选择文章长度">
+          <span>文章长度（token）</span>
+          {[1024, 2048, 4096].map(length => (
+            <button key={length} type="button" aria-pressed={tokens === length} onClick={() => setTokens(length)}>
+              {length}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p>甲请模型提取文章的结论，乙请模型列出依据。两段输入从同一篇文章开始。模型、前文和位置都相同时，两个请求可以共享文章的键 K 和值 V，但各自的问题和回答仍有独立的 KV。</p>
+      <div className="op-readings op-attention">
+        <article>
+          <h3>预填充 · FlashAttention</h3>
+          <p>处理整篇文章时，每个查询 Q 和可见的 K 打分，softmax 把分数变成权重，再对 V 加权求和。分开执行时，分数和权重会在内核之间各写出、读回一次。</p>
+          <dl aria-live="polite">
+            <div><dt>两张完整矩阵的理论大小</dt><dd>{matricesMiB} MiB</dd></div>
+          </dl>
+          <p>FlashAttention 把三个步骤融合起来，在片上逐块更新归一化因子和部分输出，省去两张完整矩阵的写回。文章长度翻倍时，这两张稠密矩阵会扩大到四倍。</p>
+          <Link to="?view=analysis&problem=fusion-intermediate-traffic">查看分块融合与测量条件 <ArrowRight size={16} aria-hidden="true" /></Link>
+        </article>
+        <article>
+          <h3>逐步解码 · Hydragen</h3>
+          <p>生成下一个 token 时，甲、乙各有一个 Q。若两个任务独立从高带宽内存（HBM）加载文章的 KV，即使只存了一份，也可能要读两次。</p>
+          <dl aria-live="polite">
+            <div><dt>前缀 KV 读量估算（独立 → 合批）</dt><dd>{2 * prefixMiB} → {prefixMiB} MiB</dd></div>
+          </dl>
+          <p>Hydragen 让两个 Q 共用已加载的前缀块，再分别计算私有后缀。每个 Q 按前后两段的归一化因子合并结果，得到自己的注意力输出，再交给输出投影。</p>
+          <Link to="?view=analysis&problem=shared-prefix-hbm-reads">查看共享前缀与级联注意力 <ArrowRight size={16} aria-hidden="true" /></Link>
+        </article>
+      </div>
+      <details>
+        <summary>这些估算和实测有什么区别？</summary>
+        <p>设文章长度为 L，按单层、头维度 128、每个 BF16 元素 2 字节估算。预填充按一个查询头的两张 L × L 稠密矩阵计算，共 4L² 字节。这里算的是张量大小，不含读回，实际实现可能跳过被掩码的位置。</p>
+        <p>解码只统计一个 KV 头的公共前缀。读一遍 K 和 V 共 L × 128 × 2 × 2 字节。假设两次独立读取均未命中缓存，合批后每块只加载一次。实际流量还取决于缓存、分块和分组方式。两组算例都不能直接推算服务加速比。</p>
+      </details>
+    </section>
+  );
+}
+
 function OperatorGuide() {
   return (
     <div className="op-guide">
@@ -123,6 +171,7 @@ function OperatorGuide() {
           <a href={fusionReport}>查看融合与服务实验 <ArrowUpRight size={15} aria-hidden="true" /></a>
         </section>
       </div>
+      <AttentionComparison />
       <div className="op-links">
         <Link to="/group-mods/vllm-hust-opset?view=overview">组内 OPset 实现与兼容范围</Link>
         <Link to="?view=analysis">进入专题剖析 <ArrowRight size={16} aria-hidden="true" /></Link>
@@ -143,8 +192,8 @@ export default function OperatorOptimizationTopic({ topic }: { topic: Topic }) {
       {analysis ? (
         <AclGraphAnalysis problems={problems} generalTopic testId="operator-analysis"
           copy={{
-            eyebrow: "", title: "从输出覆盖到内核选择",
-            scope: "把 OPset 的两项优化与社区实现放在一起，核对内存读写、计算依赖和设备约束。",
+            eyebrow: "", title: "从矩阵乘到注意力，哪些数据搬运能省？",
+            scope: "从 OPset 的清零消除与门控融合出发，结合 Hydragen 和 FlashAttention，分析输出覆盖、内核选择、跨请求复用与分块融合的条件。",
             background: "背景与场景", progress: "现有工作与进展", opportunity: "研究机会", showStepTags: false,
           }}
           problemLabels={{ count: "个问题", papers: "相关论文" }}
