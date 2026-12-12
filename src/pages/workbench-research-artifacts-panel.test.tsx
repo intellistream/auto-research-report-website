@@ -483,6 +483,99 @@ describe("independent rendering and narrow screens", () => {
 
 describe("foreground authorization for terminal runs", () => {
   const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  it.each([partial, completed])("does not reload unchanged $state bodies when SSE closes", async run => {
+    const mock = server({ run });
+    const bodies = vi.spyOn(mock.api, "getSkillArtifact");
+    render(standalone(mock.api));
+    await act(async () => {});
+    expect(bodies).toHaveBeenCalledTimes(run.artifacts.length);
+    await act(async () => mock.streams[0].close());
+    expect(bodies).toHaveBeenCalledTimes(run.artifacts.length);
+  });
+
+  it("retries missing bodies and reads a newer artifact revision on stream closure", async () => {
+    const mock = server({ run: completed });
+    const bodies = vi.spyOn(mock.api, "getSkillArtifact").mockRejectedValueOnce(new Error("offline"));
+    render(standalone(mock.api));
+    await act(async () => {});
+    expect(bodies).toHaveBeenCalledTimes(2);
+    mock.setRun({ ...completed, revision: completed.revision + 1, artifacts: [
+      completed.artifacts[0], { ...completed.artifacts[1], revision: 2 },
+    ] });
+    bodies.mockResolvedValueOnce(artifact).mockResolvedValueOnce({ ...outline, revision: 2 });
+    await act(async () => mock.streams[0].close());
+    expect(bodies.mock.calls.map(([, id]) => id)).toEqual([artifact.id, outline.id, artifact.id, outline.id]);
+    expect(screen.getByText(artifact.markdown.split("\n")[1])).toBeTruthy();
+  });
+
+  it.each(["timeout", "hidden", "unmount"])("aborts a stalled HTTP 200 body on %s", async reason => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const mock = server({ run: completed }), view = privateScope(mock.api);
+    await act(async () => {});
+    await act(async () => mock.streams[0].close());
+    const reads = vi.spyOn(mock.api, "getSkillRun");
+    let signal!: AbortSignal;
+    mock.fetchImpl.mockImplementationOnce(async (_, init) => {
+      signal = init!.signal!;
+      return new Response(new ReadableStream({ start(controller) {
+        signal.addEventListener("abort", () => controller.error(new DOMException("Aborted", "AbortError")));
+      } }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    await advance(3000);
+    expect(signal.aborted).toBe(false);
+    mock.setRun({ ...completed, sourceRedacted: true });
+    if (reason === "unmount") {
+      view.unmount();
+      expect(signal.aborted).toBe(true);
+      await advance(30000);
+      expect(reads).toHaveBeenCalledTimes(1);
+      return;
+    }
+    if (reason === "hidden") {
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(signal.aborted).toBe(true);
+      await advance(30000);
+      expect(reads).toHaveBeenCalledTimes(1);
+      visibility.mockReturnValue("visible");
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    } else {
+      await advance(5000);
+      expect(signal.aborted).toBe(true);
+      expect(view.container.textContent).toContain("private-pdf");
+      await advance(1000);
+    }
+    view.expectErased();
+    expect(view.container.outerHTML).not.toContain("private-pdf");
+    await advance(30000);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it("fences a late snapshot and its finally while the replacement check is pending", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const mock = server(), view = privateScope(mock.api);
+    await act(async () => {});
+    let old!: (run: SkillRunView) => void, fresh!: (run: SkillRunView) => void;
+    const reads = vi.spyOn(mock.api, "getSkillRun")
+      .mockImplementationOnce(() => new Promise(resolve => { old = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { fresh = resolve; }));
+    await advance(3000);
+    for (const state of ["hidden", "visible"] as const) {
+      visibility.mockReturnValue(state);
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    expect(reads.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(reads).toHaveBeenCalledTimes(2);
+    await act(async () => old({ ...partial, sourceRedacted: true }));
+    await advance(3000);
+    expect(view.onInvalidated).not.toHaveBeenCalled();
+    expect(reads).toHaveBeenCalledTimes(2);
+    await act(async () => fresh({ ...partial, sourceRedacted: true }));
+    view.expectErased();
+  });
+
   it.each(["revoked", "redacted", "artifact"])("erases even hidden private content on an unchanged revision marked %s", async reason => {
     vi.useFakeTimers();
     const mock = server({ run: completed }), view = privateScope(mock.api);

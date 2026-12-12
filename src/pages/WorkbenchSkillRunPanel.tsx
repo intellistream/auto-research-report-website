@@ -63,6 +63,7 @@ const artifactLabels: Record<SkillArtifact["kind"], string> = {
 const receiptLabels: Record<SkillRunView["receipts"][number]["status"], string> = {
   consumed: "已消费", not_sent: "未传输、未消费", received: "已接收，尚未确认消费", excluded: "已排除，未消费", failed: "处理失败",
 };
+const RECHECK_TIMEOUT_MS = 5_000;
 function artifactUnavailable(artifact: SkillArtifact): boolean {
   return artifact.state === "revoked" || !artifact.markdown.trim()
     || (artifact.readableUntil !== null && Date.parse(artifact.readableUntil) <= Date.now());
@@ -89,7 +90,13 @@ export function WorkbenchSkillRunPanel(props: WorkbenchSkillRunPanelProps) {
 function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false, renderMarkdown, onInvalidated }: WorkbenchSkillRunPanelProps) {
   const [guard] = useState(createProjectEpochGuard);
   const [runs, setRuns] = useState<Record<string, SkillRunView>>({});
-  const [artifacts, setArtifacts] = useState<Record<string, SkillArtifact>>({});
+  const [artifacts, renderArtifacts] = useState<Record<string, SkillArtifact>>({});
+  // Stream closure can race the next React commit. Publish the cache synchronously.
+  const loadedArtifacts = useRef(artifacts);
+  function setArtifacts(update: (previous: typeof artifacts) => typeof artifacts) {
+    loadedArtifacts.current = update(loadedArtifacts.current);
+    renderArtifacts(loadedArtifacts.current);
+  }
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [billingBlocked, setBillingBlocked] = useState<Record<string, boolean>>({});
@@ -105,10 +112,10 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
   invalidatedCallback.current = onInvalidated;
   const idsKey = JSON.stringify([...new Set(runIds)].sort());
 
-  useLayoutEffect(() => () => { guard.advance(); currentRuns.current = {}; busy.current.clear(); }, [guard]);
+  useLayoutEffect(() => () => { guard.advance(); currentRuns.current = {}; loadedArtifacts.current = {}; busy.current.clear(); }, [guard]);
   function erase(notice: SkillRunInvalidation) {
     guard.advance(); currentRuns.current = {}; artifactIndexes.current = {}; busy.current.clear();
-    select({}); setRuns({}); setArtifacts({}); setErrors({}); setPending({}); setBillingBlocked({}); setErased(notice.reason);
+    select({}); setRuns({}); setArtifacts(() => ({})); setErrors({}); setPending({}); setBillingBlocked({}); setErased(notice.reason);
     invalidatedCallback.current?.(notice);
   }
   function applySnapshot(view: SkillRunView, onlyChanges = false) {
@@ -159,29 +166,45 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
       const { id } = view;
       if (monitored.has(id) || (view.state !== "completed" && view.state !== "partial")) return;
       monitored.add(id);
-      let pending = false;
+      // Each controller identifies one generation, including across hide/show cycles.
+      let attempt: { controller: AbortController; deadline: ReturnType<typeof setTimeout> } | undefined;
+      function cancelAttempt() {
+        if (!attempt) return;
+        const { controller, deadline } = attempt;
+        attempt = undefined;
+        clearTimeout(deadline);
+        controller.abort();
+      }
       async function recheck() {
-        if (!active() || pending || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
+        if (!active() || attempt || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
         const state = currentRuns.current[id]?.state;
         if (state !== "completed" && state !== "partial") return;
-        pending = true;
+        const request = new AbortController();
+        const deadline = setTimeout(cancelAttempt, RECHECK_TIMEOUT_MS);
+        attempt = { controller: request, deadline };
         try {
-          const snapshot = await api.getSkillRun(id, options);
-          if (active()) receive(snapshot, true);
+          const snapshot = await api.getSkillRun(id, { ...options, signal: request.signal });
+          if (active() && attempt?.controller === request) receive(snapshot, true);
         } catch {
           // Authorization loss goes through onInvalidated. Retry transient failures next tick.
         } finally {
-          pending = false;
+          clearTimeout(deadline);
+          if (attempt?.controller === request) attempt = undefined;
         }
+      }
+      function visibilityChanged() {
+        cancelAttempt();
+        void recheck();
       }
       const timer = setInterval(recheck, 3_000);
       const stop = () => {
         clearInterval(timer);
-        if (typeof document !== "undefined") document.removeEventListener("visibilitychange", recheck);
+        cancelAttempt();
+        if (typeof document !== "undefined") document.removeEventListener("visibilitychange", visibilityChanged);
         controller.signal.removeEventListener("abort", stop);
         token.signal.removeEventListener("abort", stop);
       };
-      if (typeof document !== "undefined") document.addEventListener("visibilitychange", recheck);
+      if (typeof document !== "undefined") document.addEventListener("visibilitychange", visibilityChanged);
       controller.signal.addEventListener("abort", stop, { once: true });
       token.signal.addEventListener("abort", stop, { once: true });
     }
@@ -190,7 +213,12 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
       if (!accepted) return;
       monitor(view);
       // Reads run alongside the stream, so a slow body cannot delay privacy receipts.
-      void Promise.all(view.artifacts.filter(index => index.state !== "revoked").map(index => loadArtifact(view.id, index.id))).catch(error => {
+      const missing = view.artifacts.filter(index => {
+        const loaded = loadedArtifacts.current[index.id];
+        return index.state !== "revoked" && (!loaded || loaded.runId !== view.id
+          || loaded.revision < index.revision || artifactUnavailable(loaded));
+      });
+      void Promise.all(missing.map(index => loadArtifact(view.id, index.id))).catch(error => {
         if (active() && !isAgentAbortError(error)) setErrors(previous => ({ ...previous, [view.id]: skillRunErrorMessage(error) }));
       });
     }
