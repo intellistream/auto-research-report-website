@@ -51,10 +51,15 @@ it("shows the slow rank on the affected step and resets playback on scenario cha
   fireEvent.click(screen.getByRole("button", { name: "播放" }));
   act(() => vi.advanceTimersByTime(1800));
   expect(container.querySelectorAll('[data-received="true"]')).toHaveLength(4);
-  act(() => vi.advanceTimersByTime(1800));
   expect(screen.getByRole("button", { name: "重播" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "暂停" })).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
   fireEvent.click(screen.getByRole("button", { name: "重播" }));
   expect(screen.getByRole("status").textContent).toContain("进入队列 · 0 ms");
+  expect(screen.getByRole("button", { name: "暂停" })).toBeTruthy();
+  expect(vi.getTimerCount()).toBe(1);
+  act(() => vi.advanceTimersByTime(1800));
+  expect(container.querySelectorAll('[data-received="true"]')).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "插入 B 的 Prefill" }));
   act(() => vi.advanceTimersByTime(3600));
   expect(container.querySelectorAll('[data-received="true"]')).toHaveLength(0);
@@ -63,4 +68,21 @@ it("shows the slow rank on the affected step and resets playback on scenario cha
   fireEvent.click(screen.getByRole("button", { name: "播放" }));
   unmount();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([0, 1, 2, 3])("keeps the current frame when pausing on step %i", step => {
+  vi.useFakeTimers();
+  const { container } = open();
+  for (let index = 0; index < step; index++) {
+    fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+  }
+  const pausedStatus = screen.getByRole("status").textContent;
+  fireEvent.click(screen.getByRole("button", { name: "播放" }));
+  expect(vi.getTimerCount()).toBe(1);
+  fireEvent.click(screen.getByRole("button", { name: "暂停" }));
+  expect(screen.getByRole("button", { name: "播放" })).toBeTruthy();
+  expect(vi.getTimerCount()).toBe(0);
+  act(() => vi.advanceTimersByTime(3600));
+  expect(screen.getByRole("status").textContent).toBe(pausedStatus);
+  expect(container.querySelectorAll('[data-received="true"]')).toHaveLength(step);
 });

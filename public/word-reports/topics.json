@@ -5854,6 +5854,23 @@
         "byRepository": {}
       },
       "entries": []
+    },
+    {
+      "id": "operator-optimization",
+      "title": "算子优化",
+      "description": "从 OPset 的矩阵清零消除、Linear 与 SwiGLU 融合，到 Hydragen 的前缀复用和 FlashAttention 的分块计算，追踪推理中的内存读写。",
+      "labels": {},
+      "coverage": {
+        "firstDay": "2026-12-12",
+        "lastDay": "2026-12-12",
+        "days": 0,
+        "prs": 0
+      },
+      "counts": {
+        "total": 0,
+        "byRepository": {}
+      },
+      "entries": []
     }
   ]
 }

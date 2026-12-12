@@ -30,10 +30,11 @@ export default function SloRequestReplay() {
   const duration = step === 0 ? 0 : prefill ? 60 + scenario.prefillExtra : intervals[step - 2];
 
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || step === steps.length - 1) return;
     const timer = window.setTimeout(() => {
-      if (step === steps.length - 1) setPlaying(false);
-      else setStep(step + 1);
+      const nextStep = step + 1;
+      setStep(nextStep);
+      if (nextStep === steps.length - 1) setPlaying(false);
     }, 1800);
     return () => window.clearTimeout(timer);
   }, [playing, step]);
@@ -74,7 +75,11 @@ export default function SloRequestReplay() {
         <div className="slo-replay-controls" role="group" aria-label="请求回放控制">
           <button type="button" onClick={() => seek(0)} aria-label="回到开头"><RotateCcw size={16} aria-hidden="true" /></button>
           <button type="button" disabled={step === 0} onClick={() => seek(step - 1)}><ArrowLeft size={16} aria-hidden="true" /> 上一步</button>
-          <button type="button" className="slo-replay-play" onClick={() => { if (complete) setStep(0); setPlaying(!playing); }}>
+          <button type="button" className="slo-replay-play" onClick={() => {
+            if (playing) { setPlaying(false); return; }
+            if (complete) setStep(0);
+            setPlaying(true);
+          }}>
             {playing ? <Pause size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}{playing ? "暂停" : complete ? "重播" : "播放"}
           </button>
           <button type="button" disabled={complete} onClick={() => seek(step + 1)}>下一步 <ArrowRight size={16} aria-hidden="true" /></button>
