@@ -32,18 +32,13 @@ class NatureSkillExecutor:
     def _prepare(self, stage, encoded, config):
         store, ledger = self.store, self.store.ledger
         session = store.model_context(stage.identity, stage.lease, stage.stage, stage.attempt)
-        key = hashlib.sha256(
-            json.dumps(
-                [
-                    stage.identity.owner,
-                    stage.runId,
-                    stage.workflowVersion,
-                    stage.stage.stageKey,
-                    stage.attempt,
-                ],
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest()
+        key = store.model_call_key(
+            stage.identity.owner,
+            stage.runId,
+            stage.workflowVersion,
+            stage.stage.stageKey,
+            stage.attempt,
+        )
         turn = "nature-skill:" + key
         tokens = len(encoded) + 1024 + config.max_tokens
         cost = max(config.max_cost_nusd, tokens * 10_000)

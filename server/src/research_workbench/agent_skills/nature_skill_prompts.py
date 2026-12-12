@@ -176,18 +176,67 @@ def build_prompt(stage):
     )
 
 
+def _outside_code_fences(markdown):
+    """Mask fenced blocks without moving the original Markdown's offsets."""
+    fence = None
+    lines = []
+    for line in markdown.splitlines(keepends=True):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n)?$", line)
+        masked = fence is not None
+        if fence is not None:
+            if (
+                marker
+                and marker[1][0] == fence[0]
+                and len(marker[1]) >= fence[1]
+                and not marker[2].strip()
+            ):
+                fence = None
+        elif marker and (marker[1][0] != "`" or "`" not in marker[2]):
+            fence = marker[1][0], len(marker[1])
+            masked = True
+        lines.append(re.sub(r"[^\r\n]", " ", line) if masked else line)
+    return "".join(lines)
+
+
+def _substantive_body(text):
+    # Shared notices and citations cannot make an empty section substantive or
+    # disguise the same boilerplate repeated under different headings.
+    text = re.sub(r"\[材料:[^\]]*\]|视觉未核查|本期不直接生成\s*\.pptx", "", text)
+    text = re.sub(r"[\W_]+", "", text).casefold()
+    return re.sub(
+        r"(?:(?:这个|该|本)(?:问题|方向|主题|研究))?(?:值得|需要|有待)(?:进一步)?(?:深入)?研究"
+        r"|我们将在后续工作中持续关注|后续工作将持续关注|未来将继续探索"
+        r"|(?:还需|需要|有待)?进一步(?:研究|探讨|分析|验证)",
+        "",
+        text,
+    )
+
+
 def validate_output(stage, markdown):
     if not isinstance(markdown, str) or not 1 <= len(markdown) <= stage.stage.maxOutputChars:
         return False
-    sections = list(re.finditer(r"^## ([^\n]+)\s*$", markdown, re.MULTILINE))
+    sections = list(
+        re.finditer(
+            r"^ {0,3}##[ \t]+([^\r\n]*?)(?:[ \t]+#+[ \t]*)?\r?$",
+            _outside_code_fences(markdown),
+            re.MULTILINE,
+        )
+    )
     required = STAGE_PROMPTS[stage.stage.stageKey].headings
     if tuple(match[1].strip() for match in sections) != required:
         return False
+    bodies = []
     for index, match in enumerate(sections):
         end = sections[index + 1].start() if index + 1 < len(sections) else len(markdown)
-        body = re.sub(r"[\s#*|>_`-]", "", markdown[match.end() : end])
-        if len(body) < 16 or len(set(body)) < 8:
+        body = _substantive_body(markdown[match.end() : end])
+        concise_question = required[index] in {"核心问题", "可证伪问题"}
+        if len(body) < (8 if concise_question else 16) or len(set(body)) < (
+            6 if concise_question else 8
+        ):
             return False
+        bodies.append(body)
+    if len(set(bodies)) == 1:
+        return False
     available = {m["evidenceId"]: m for m in stage.materials if m.get("text", "").strip()}
     citations = re.findall(r"\[材料:([^\s\]]+)(?: p\.([0-9]+))?\]", markdown)
     if available and not citations:

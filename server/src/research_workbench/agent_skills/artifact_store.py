@@ -192,6 +192,12 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(404, "not_found")
             return SkillArtifact.model_validate_json(artifact["body_json"])
 
+    @staticmethod
+    def model_call_key(owner, run_id, version, stage_key, attempt):
+        return hashlib.sha256(
+            json.dumps([owner, run_id, version, stage_key, attempt], separators=(",", ":")).encode()
+        ).hexdigest()
+
     def _quota(self, control, owner, db, *, exclude=None, metered_turn=None):
         meta = control.execute(
             "SELECT * FROM wb_agent_meta WHERE owner_user_id=?", (owner,)
@@ -199,15 +205,34 @@ class ArtifactStore(MaterialManifestStore):
         usage = self.control.get_daily_usage_summary(
             owner, utc_day=datetime.fromtimestamp(self.clock(), timezone.utc).date().isoformat()
         )
-        active = db.execute(
-            "SELECT count(*) FROM agent_skill_runs WHERE state IN ('queued','running') AND run_id!=?",
-            (exclude or "",),
-        ).fetchone()[0]
-        active += control.execute(
-            "SELECT count(*) FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running') "
-            "AND turn_id!=? AND NOT EXISTS(SELECT 1 FROM wb_runtime_meta WHERE key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)",
-            (owner, metered_turn or ""),
-        ).fetchone()[0]
+        active_runs = {
+            row[0]
+            for row in db.execute(
+                "SELECT run_id FROM agent_skill_runs WHERE state IN ('queued','running')"
+            )
+        }
+        # Exact identities, not a prefix/session heuristic: each live SkillRun
+        # and its stage reservation occupy one execution slot together. An
+        # ordinary answer or a still-in-flight cancelled run remains separate.
+        skill_turns = {
+            "nature-skill:"
+            + self.model_call_key(
+                owner, row["run_id"], row["workflow_version"], row["stage"], row["attempt"]
+            )
+            for row in db.execute(
+                "SELECT a.run_id,a.workflow_version,a.stage,a.attempt FROM agent_skill_stage_attempts a "
+                "JOIN agent_skill_runs r ON r.run_id=a.run_id WHERE r.state IN ('queued','running')"
+            )
+        }
+        ledger_turns = {
+            row[0]
+            for row in control.execute(
+                "SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running') "
+                "AND turn_id!=? AND NOT EXISTS(SELECT 1 FROM wb_runtime_meta WHERE key='agent_execution_finished:'||wb_agent_usage_ledger.turn_id)",
+                (owner, metered_turn or ""),
+            )
+        }
+        active = len(active_runs - {exclude}) + len(ledger_turns - skill_turns)
         if (
             meta is None
             or active >= meta["execution_limit"]

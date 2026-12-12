@@ -588,7 +588,9 @@ def create_app(
                         research_store=store,
                         public_resolver=notes_router.service.public_source_resolver,
                         clock=clock,
-                        executor=agent_skill_stage_executor or None,
+                        executor=None
+                        if agent_skill_stage_executor is False
+                        else agent_skill_stage_executor,
                     )
                     if agent_skill_stage_executor is None and config.answer_llm.configured:
                         from .agent_skills.nature_skill_executor import NatureSkillExecutor
