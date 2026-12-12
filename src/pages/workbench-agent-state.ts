@@ -354,9 +354,11 @@ function releaseTerminalResearchComposerSources(state: AgentWorkspaceState, card
   // Pending/confirming cards and cards absent from a snapshot retain their source for a retry.
   for (const card of cards) {
     if (["confirmed", "rejected", "expired", "deleted"].includes(card.status)) {
-      const source = next.researchComposerSources[card.callId];
-      if (card.status === "confirmed" && source?.sessionId === next.activeSessionId && source.snapshot === next.composer)
-        next = { ...next, composer: { text: "", selectedSkill: null, references: [] } };
+      // A passive read must never edit the composer. Keep a matching source only
+      // while an uncertain confirmation awaits explicit reconciliation.
+      if (card.status === "confirmed" && Object.values(next.pendingFailures).some(failure =>
+        failure.operationKind === "research_confirm" && failure.category === "status_unknown"
+        && failure.callId === card.callId && failure.sessionId === card.sessionId)) continue;
       next = releaseResearchComposerSource(next, card.callId);
     }
   }

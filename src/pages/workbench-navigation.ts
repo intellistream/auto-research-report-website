@@ -16,12 +16,15 @@ export function validSectionParam(value: string): boolean {
 export function researchPath(search = "") {
   const params = new URLSearchParams(search), studies = params.getAll("study"), conversations = params.getAll("conversation"), jobs = params.getAll("job");
   const projects = params.getAll("project"), sessions = params.getAll("session"), tabs = params.getAll("tab"), sections = params.getAll("section");
-  const drafts = params.getAll("draft"), views = params.getAll("view"), overview = views.length === 1 && views[0] === "reports";
+  // Only the fixed new-conversation marker is a coordinate. Other draft values
+  // are untrusted/private input, stripped just like unknown query parameters.
+  const drafts = params.getAll("draft").filter(value => value === "new");
+  const views = params.getAll("view"), overview = views.length === 1 && views[0] === "reports";
   if ([studies, conversations, jobs, projects, sessions, tabs, sections, views, drafts].some(values => values.length > 1)
     || (studies.length > 0 && conversations.length > 0)
     || ((studies.length > 0 || conversations.length > 0) && (projects.length > 0 || sessions.length > 0))
     || [...studies, ...conversations, ...jobs, ...projects, ...sessions].some(id => !validId(id))
-    || drafts.some(draft => draft !== "new") || (drafts.length > 0 && (sessions.length > 0 || studies.length > 0 || conversations.length > 0))
+    || (drafts.length > 0 && (sessions.length > 0 || studies.length > 0 || conversations.length > 0))
     || views.some(view => view !== "reports") || tabs.some(tab => !agentReportTabs.has(tab)) || sections.some(section => !validSectionParam(section))
     || (jobs.length > 0 && !studies.length && !conversations.length && !projects.length && !sessions.length && !overview)
     || ((tabs.length > 0 || sections.length > 0) && !jobs.length)) return "/research";

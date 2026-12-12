@@ -348,6 +348,25 @@ describe("issue 273 cross-route drafts", () => {
     expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
     expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
   });
+  it("preserves a research composer until its uncertain confirmation is explicitly reconciled", async () => {
+    showRoute("/research?project=p1&session=s1"); await ready();
+    fireEvent.change(composer(), { target: { value: "需要核实的研究问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
+    intercept = (path, init) => path.endsWith("/confirm") && init.method === "POST" ? Promise.reject(new TypeError("lost response")) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    cards = cards.map(card => ({ ...card, status: "confirmed", jobId: "j1" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(composer().value).toBe("需要核实的研究问题");
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull());
+    expect(composer().value).toBe("");
+    expect(confirmations()).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
+  });
   it.each(["account", "authz"])("clears parked drafts when %s changes while on a public page", async kind => {
     showRoute("/research?project=p1&session=s1"); await ready();
     fireEvent.change(composer(), { target: { value: "旧授权私人草稿" } });

@@ -6,6 +6,8 @@ describe("safe management return context", () => {
     expect(researchPath("?project=p1&draft=new")).toBe("/research?project=p1&draft=new");
     expect(researchPath("?project=p1&draft=new&session=s1")).toBe("/research");
     expect(researchPath("?draft=private-text")).toBe("/research");
+    expect(researchPath("?project=p1&session=s1&draft=private-text")).toBe("/research?project=p1&session=s1");
+    expect(researchPath("?project=p1&draft=new&draft=new")).toBe("/research");
     expect(safeResearchContext({ path: "/research?study=s1&job=j1", scrollY: 600 })).toEqual({ path: "/research?study=s1&job=j1", scrollY: 600 });
   });
   it("rejects external, malformed or ambiguous return targets", () => {

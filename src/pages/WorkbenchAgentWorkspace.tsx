@@ -876,6 +876,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
               const card = result.cards.find(item => item.callId === failure.callId)
                 ?? await request(signal => agentApi.getToolCall(failure.callId!, signal));
               if (card.callId !== failure.callId || card.sessionId !== detail.sessionId) continue;
+              if (failure.operationKind === "research_confirm" && card.status === "confirmed")
+                dispatch({ type: "CLEAR_SUBMITTED_COMPOSER", callId: card.callId, sessionId: card.sessionId });
               dispatch({ type: "UPSERT_RESEARCH_CARD", card });
               if (failure.operationKind === "research_supersede") {
                 reconcileSupersededDraft(card);
