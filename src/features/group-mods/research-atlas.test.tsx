@@ -5,8 +5,63 @@ import { mergeResearchSearch } from "./full-mod-search";
 import { comparisonLabels, comparisonTypes, countResearchComparisons, findComparisonByRelation, researchComparisons } from "./research-comparisons";
 import ResearchAtlas from "./ResearchAtlas";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
+import { modTopicProblems, researchTopicLinks } from "./research-topics";
+import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-analysis";
+import { directions } from "../../pages/control-plane-directions";
+import parallelProblems from "../../pages/distributed-parallel-data/problems.json";
+import { INFERENCE_DIAGNOSIS_PROBLEMS } from "../../pages/inference-diagnosis";
+import { KV_EVICTION_PROBLEMS } from "../../pages/kv-eviction-data";
+import { kvQuantizationProblems } from "../../pages/kv-quantization-data";
+import { pdProblems } from "../../pages/pd-disaggregation-data";
+import { PIPELINE_PROBLEMS } from "../../pages/pipeline-reordering";
+import { specDecProblems } from "../../pages/specdec-analysis";
+import sloProblems from "../../../topics/slo-inference-execution/problems.json";
+import topicIndex from "../../../public/word-reports/topics.json";
 
 const render = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}><ResearchAtlas /></MemoryRouter>);
+
+describe("topic navigation from MODs", () => {
+  it("shows the topic on directory cards and a link to the question in the detail", () => {
+    const directory = render("/group-mods?search=BidKV");
+    expect(directory).toMatch(/href="\/topics\/kv-eviction"[^>]*>KV 缓存驱逐<\/a>/);
+    const detail = render("/group-mods?researchMod=bidkv");
+    expect(detail).toContain("专题与对应问题");
+    expect(detail).toContain('href="/topics/kv-eviction?view=analysis&amp;problem=running"');
+    expect(detail).toContain("下一轮缓存不够时，应该抢占哪个运行请求？");
+    expect(render("/group-mods?researchMod=pyramidkv-ascend-migration")).not.toContain("专题与对应问题");
+  });
+
+  it("keeps each link tied to a registered MOD and an existing topic problem or chapter", () => {
+    const problemsByTopic: Record<string, readonly { id: string }[]> = {
+      aclgraph: ACLGRAPH_PROBLEMS,
+      "distributed-inference-control-plane": directions.map(([id]) => ({ id })),
+      "distributed-parallel-optimization": parallelProblems,
+      "inference-diagnosis": INFERENCE_DIAGNOSIS_PROBLEMS,
+      "kv-eviction": KV_EVICTION_PROBLEMS,
+      "kv-quantization": kvQuantizationProblems,
+      "pd-disaggregation": pdProblems,
+      "pipeline-reordering": PIPELINE_PROBLEMS,
+      "slo-inference-execution": sloProblems,
+      "speculative-decoding": specDecProblems,
+    };
+    const modIds = new Set(researchAtlas.mods.map(mod => mod.id));
+    const publishedTopics = new Map(topicIndex.topics.map(topic => [topic.id, topic.title]));
+    publishedTopics.set("pipeline-reordering", "流水线优化");
+    for (const id of Object.keys(modTopicProblems)) {
+      expect(modIds.has(id), id).toBe(true);
+      const { topics, problems } = researchTopicLinks(id);
+      expect(problems.length, id).toBeGreaterThan(0);
+      expect(new Set(problems.map(problem => problem.href)).size, id).toBe(problems.length);
+      for (const topic of topics) expect(topic.name).toBe(publishedTopics.get(topic.id));
+      for (const problem of problems) {
+        const query = new URLSearchParams(problem.search);
+        const target = query.get("problem") ?? query.get("view");
+        expect(problemsByTopic[problem.topicId]?.some(entry => entry.id === target), problem.href).toBe(true);
+        expect(problem.question.trim() && problem.basis.trim(), problem.href).toBeTruthy();
+      }
+    }
+  });
+});
 
 describe("research overview and preserved snapshot routes", () => {
   it("opens the research overview by default and retains explicit historical and community URLs", () => {

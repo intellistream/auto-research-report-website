@@ -6,6 +6,7 @@ import { filterResearchMods, researchAtlas, researchHref, researchStatusLabels, 
 import { comparisonLabels, comparisonReviewedOn, comparisonSearchText, comparisonTypes, countResearchComparisons, researchComparisons } from "./research-comparisons";
 import type { ComparisonStatus, ResearchComparison } from "./research-comparisons";
 import { ComparisonStatusBadge, ResearchComparisonDetail } from "./ResearchComparisonDetail";
+import { researchTopicLinks } from "./research-topics";
 import "./research-atlas.css";
 import type { ResearchMod } from "./research-atlas";
 
@@ -102,10 +103,14 @@ export default function ResearchAtlas() {
 
 function ResearchCard({ mod, href, compareHref, comparison, showComparison }: { mod: ResearchMod; href: string; compareHref: string; comparison?: ResearchComparison; showComparison: boolean }) {
   const { summary } = mod;
+  const { topics } = researchTopicLinks(mod.id);
   const comparisonTitle = comparison?.sources.find(source => source.decisive)?.label;
   return <article className="gm-card" aria-label={mod.displayName}>
     <div className="gm-card-top"><Badge>{mod.classification}</Badge><Badge tone={mod.registryStatus === "implemented" || mod.registryStatus === "supported" ? "" : "warn"}>{researchStatusLabels[mod.registryStatus]}</Badge></div>
     <h3><Link to={href}>{mod.displayName}</Link></h3>
+    {topics.length > 0 && <p className="gm-card-meta gm-atlas-topics">
+      <strong>关联专题</strong>{topics.map(topic => <Link key={topic.id} to={topic.href}>{topic.name}</Link>)}
+    </p>}
     <div className="gm-card-summary">
       <p><strong>背景与问题</strong>　{summary.problem}</p>
       <p><strong>核心思想</strong>　{summary.idea}</p>
@@ -132,10 +137,19 @@ function ResearchByline({ mod }: { mod: ResearchMod }) {
 }
 
 function ResearchProfile({ mod }: { mod: ResearchMod }) {
+  const { problems } = researchTopicLinks(mod.id);
   return <article className="gm-profile" aria-label={mod.displayName}>
     <div><Badge>{mod.classification}</Badge><ResearchByline mod={mod} /></div>
     <section className="gm-panel"><h2>背景与问题</h2><h3>背景</h3><p>{mod.background}</p><h3>问题</h3><p>{mod.problem}</p></section>
     <section className="gm-panel"><h2>核心思想</h2><p>{mod.idea}</p></section>
+    {problems.length > 0 && <section className="gm-panel">
+      <h2>专题与对应问题</h2>
+      <ul className="gm-atlas-sources">{problems.map(problem => <li className="gm-atlas-source" key={problem.href}>
+        <p className="gm-muted">{problem.topicName}</p>
+        <h3><Link to={problem.href}>{problem.question}</Link></h3>
+        <p>{problem.basis}</p>
+      </li>)}</ul>
+    </section>}
     <section className="gm-panel"><h2>效果与适用范围</h2><p>{mod.effect}</p><p className="gm-muted">{mod.scope}</p>{mod.caveats && <p className="gm-notice">{mod.caveats}</p>}</section>
     <section className="gm-panel"><h2>团队贡献与项目关系</h2><p>{mod.contribution}</p></section>
     <section className="gm-panel"><h2>材料依据</h2><p className="gm-muted">{mod.reviewDepth}</p>
