@@ -54,7 +54,9 @@ export function KvQuantizationTopicCard({ topic }: { topic: CardTopic }) {
   const stats = data.kvQuantization;
   return <TopicDirectoryCard title={topic.title} description={topic.description} path="/topics/kv-quantization"
     summary={`${stats.problems} 个技术问题 · ${stats.prs} 条工程 PR`} detail={`${stats.papers} 篇论文`}
-    repositories={repositories(stats)} sections={sections} />;
+    repositories={stats.repositories}
+    repositoryLabels={{ "vllm-project/vllm": "vLLM", "vllm-project/vllm-ascend": "vLLM Ascend", "vLLM-HUST/llm-workloads-and-benchmarks": "vLLM-HUST 基准" }}
+    sections={sections} />;
 }
 
 export function KvEvictionTopicCard() {

@@ -19,7 +19,10 @@ export function getTopicDirectoryStats() {
     specDec: { problems: specDecProblems.length, papers: specCards.filter(card => card.kind === "paper").length, prs: specCards.filter(card => card.kind === "pr").length },
     pipeline: { title: PIPELINE_TITLE, description: PIPELINE_DESCRIPTION, path: PIPELINE_PATH, sections: pipelineSections, stats: pipelineStats },
     slo: getAclGraphAnalysisStats(loadProblems([sloMaterial])),
-    kvQuantization: getAclGraphAnalysisStats(kvQuantizationProblems),
+    kvQuantization: {
+      ...getAclGraphAnalysisStats(kvQuantizationProblems),
+      repositories: getAclGraphRepositoryCounts(kvQuantizationProblems),
+    },
     kvEviction: { title: KV_EVICTION_TITLE, description: KV_EVICTION_DESCRIPTION, path: KV_EVICTION_PATH, stats: getAclGraphAnalysisStats(KV_EVICTION_PROBLEMS), repositories: getAclGraphRepositoryCounts(KV_EVICTION_PROBLEMS) },
     pd: getAclGraphAnalysisStats(pdProblems),
     sparseKv: { stats: sparseKvStats, repositories: { SGLang: getAclGraphRepositoryCounts(sparseKvProblems)["sgl-project/sglang"], "vllm-ascend": sparseKvStats.ascendPrs } },

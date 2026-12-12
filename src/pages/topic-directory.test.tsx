@@ -60,6 +60,8 @@ describe("technical topic directory", () => {
     expect(parallelCard).toContain("SGLang <strong>1</strong>");
     expect(parallelCard).toContain("vLLM <strong>1</strong>");
     expect(parallelCard).toContain("vLLM Ascend <strong>2</strong>");
+    const quantization = cards.find(card => card.includes('href="/topics/kv-quantization"'));
+    expect(quantization).toContain("vLLM-HUST 基准 <strong>1</strong>");
     const sparseCard = cards.find(card => card.includes('href="/topics/sparse-kv"'));
     expect(sparseCard).toContain("SGLang <strong>3</strong>");
     expect(sparseCard).toContain("vLLM Ascend <strong>1</strong>");

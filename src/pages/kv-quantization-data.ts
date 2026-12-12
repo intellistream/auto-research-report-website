@@ -1,9 +1,19 @@
 import type { AclGraphEvidenceRef, AclGraphProblem } from "./aclgraph-analysis";
 
+export const kvTopicPath = "/topics/kv-quantization";
+
+export function analysisLink(problem: string, card?: string) {
+  const params = new URLSearchParams({ view: "analysis", problem });
+  if (card) params.set("card", card);
+  return `${kvTopicPath}?${params}`;
+}
+
 const kivi = "https://proceedings.mlr.press/v235/liu24bz.html";
-const kiviPdf = "https://raw.githubusercontent.com/mlresearch/v235/main/assets/liu24bz/liu24bz.pdf";
+export const kiviPdf = "https://raw.githubusercontent.com/mlresearch/v235/main/assets/liu24bz/liu24bz.pdf";
 const kvquant = "https://proceedings.neurips.cc/paper_files/paper/2024/hash/028fcbcf85435d39a40c4d61b42c99a4-Abstract-Conference.html";
-const kvquantPdf = "https://proceedings.neurips.cc/paper_files/paper/2024/file/028fcbcf85435d39a40c4d61b42c99a4-Paper-Conference.pdf";
+export const kvquantPdf = "https://proceedings.neurips.cc/paper_files/paper/2024/file/028fcbcf85435d39a40c4d61b42c99a4-Paper-Conference.pdf";
+const kvTunerPdf = "https://raw.githubusercontent.com/mlresearch/v267/main/assets/li25dd/li25dd.pdf";
+export const kvTunerTable = kvTunerPdf + "#page=9";
 const kitty = "https://proceedings.mlsys.org/paper_files/paper/2026/hash/e4d8d1b5120be349d3fff8878650cf45-Abstract-Conference.html";
 const kittyPdf = "https://proceedings.mlsys.org/paper_files/paper/2026/file/e4d8d1b5120be349d3fff8878650cf45-Paper-Conference.pdf";
 const bitdecoding = "https://ieeexplore.ieee.org/document/11408481/";
@@ -15,6 +25,27 @@ const sparseC8Pr = "https://github.com/vllm-project/vllm-ascend/pull/11228";
 const mxfp8WorkerPr = "https://github.com/vllm-project/vllm-ascend/pull/18485";
 const queryFusionPr = "https://github.com/vllm-project/vllm/pull/24914";
 const skipLayersPr = "https://github.com/vllm-project/vllm/pull/33695";
+const benchmarkRepo = "https://github.com/vLLM-HUST/llm-workloads-and-benchmarks";
+const kvArchive = `${benchmarkRepo}/blob/e69953fca8e229f2a40f876d9a65e7ac72795a7d/reports/tech-outcomes-20261117/quantized-kv-cache`;
+const benchmarkPr = `${benchmarkRepo}/pull/693`;
+export const kiviWindowSources = {
+  authors: "https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/models/llama_kivi.py#L425-L452",
+  ascend: `${kvArchive}/quality-originals/README.md`,
+} as const;
+
+export const kvAscendBenchmark = {
+  quickTest: `${kvArchive}/quick-test-20261116/README.md`,
+  gsm8k: `${benchmarkRepo}/blob/87b2c10325f9ca763925a98c05941741a0b0ea84/reports/a3-int8-kv-20261104/quality-gsm8k-200-20261105/README.md`,
+  conditions: "Qwen3.5-35B-A3B，BF16 权重，两张昇腾 910B2，张量并行度 2。启用分块预填充与仅解码阶段的整图回放（FULL_DECODE_ONLY），关闭前缀缓存。",
+  mmluRows: [
+    ["引擎报告的 KV 容量（token）", "1,293,312", "2,305,832"],
+    ["正确题数", "142/200", "145/200"],
+    ["实际输出（token）", "689,141", "705,836"],
+    ["输出速率（token/s）", "1,029.12", "1,051.53"],
+    ["平均首 token 延迟（秒）", "23.65", "29.26"],
+    ["完成整批请求（秒）", "669.64", "671.25"],
+  ],
+} as const;
 
 export const kvFp8Benchmark = {
   url: "https://vllm.ai/blog/2026-04-22-fp8-kvcache#single-request-benchmarking",
@@ -27,6 +58,13 @@ export const kvFp8Benchmark = {
   ],
 } as const;
 
+export const kvQueryFusionBenchmark = {
+  url: queryFusionPr,
+  conditions: "Llama-3.1-8B-Instruct · FP8 KV · 最大并发 1 · 20 个请求",
+  medianItl: "6.74 → 6.66 ms",
+  medianTtft: "30.26 → 31.82 ms",
+} as const;
+
 function evidence(refId: string, section: string, sourceUrl: string, summary: string, ...metrics: string[]): AclGraphEvidenceRef {
   return { refId, section, sourceUrl, quoteExcerpt: `摘要｜${summary}`, metrics };
 }
@@ -36,8 +74,9 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     id: "quantization-granularity", index: 1, slug: "quantization-granularity",
     title: "同一位宽下，K 和 V 应沿哪个维度量化？", shortTitle: "量化粒度", priorityBadge: "数值表示",
     gap: {
+      keyTakeaway: "KIVI 让同一通道的 K 共享刻度，让同一位置的 V 共享刻度。分组方式决定一个异常值会影响哪些数。",
       background: "对象是长上下文注意力层保存的历史 K/V。给定模型、历史激活、缓存预算和任务质量门槛，需为 K、V 各选位宽和共享缩放系数的范围，产出可被后端消费且满足质量门槛的缓存表示。共享范围过大时，异常值会拉大步长，使普通值的量化误差增大。",
-      existingLimitations: "KIVI 按 K 和 V 的分布差异选择不同量化轴。KVQuant 进一步调整 Key 的 RoPE 位置，并用码本和异常值分离降低误差。vLLM 的按头校准 PR 展示 FP8 缩放如何接入缓存写入与 Attention。它和两篇论文解决相邻的粒度问题，所用格式和分组轴各有不同。",
+      existingLimitations: "KIVI 分别给 K、V 选择量化轴。KVQuant 在位置旋转前量化 K，还调整了刻度和异常值的保存方式。同一模型的 3 位实验中，几种方法估算容量相同，困惑度却相差很大。工程上，vLLM 用按头校准的 FP8 展示了如何让写入和计算识别更细的缩放范围。",
       researchOpportunity: "固定模型、后端与有效字节预算，比较按张量、按头及后端支持的更细粒度，同时记录长上下文逐样本质量、缩放元数据与写入代价。结果可用于判断更细粒度在哪些层值得启用。",
     },
     papers: [
@@ -57,7 +96,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           keyIdea: "Key 的大值集中在部分通道，Value 的误差更适合按 token 控制。作者分别为 K、V 选分组轴，并为流式追加保留高精度尾部。",
           designPoints: [
             { title: "两套分组", challengeAddressed: "避免少数大值扩大无关元素的步长", mechanism: "K 按固定通道沿 token 维分组，V 按 token 在通道维分组。" },
-            { title: "近期缓存", challengeAddressed: "生成时逐 token 写入而分组需要累积", mechanism: "保留浮点残留部分，达到分组条件后量化，并把量化部分与残留部分共同用于注意力。" },
+            { title: "保留浮点尾部", challengeAddressed: "生成时每步只增加一个 token，K 需要凑齐同一通道的一组数据", mechanism: "在作者的 Llama 实现中，首次处理输入时，K 将完整窗口量化，V 将最近一个窗口保留为浮点。设窗口为 128，首次输入 136 个 token，K 有 128 个量化、8 个浮点，V 有 8 个量化、128 个浮点。Attention 同时读取量化前缀和浮点尾部。" },
           ],
         },
         effectsAndLimits: {
@@ -68,6 +107,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         },
         evidenceRefs: [
           evidence("KIVI-method", "§3.2–3.3 · 量化轴与流式缓存", kiviPdf, "K 的通道异常值和 V 的 token 误差分别驱动两种分组。"),
+          evidence("KIVI-window", "作者的 Llama 实现 · llama_kivi.py 第 425–452 行", kiviWindowSources.authors, "首次处理输入时，K 按窗口对长度取余，V 单独保留最近一个窗口。136 个 token 的例子由这两个切分条件推得。"),
           evidence("KIVI-batch", "§4.2.4 · 图 4", kiviPdf, "相近显存下允许更大的批，作者按批大小扫吞吐。", "A100 80 GB · Llama-2-7B · FP16 对照 · 2.35–3.47× 吞吐"),
         ],
       },
@@ -91,13 +131,14 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           ],
         },
         effectsAndLimits: {
-          performanceSummary: "表 1 的 LLaMA-7B 在 WikiText-2 上，基线困惑度为 5.68，3 位加 1% 异常值为 5.75。同表的 KV 体积估算从 64.0 GB 到 13.3 GB。",
-          experimentalConditions: "困惑度采用论文的语言建模评估。表中的容量统一按 128K 长度估算，并按表注忽略各模型原生上下文长度限制。",
-          limitations: "稀疏异常值和码本需要存储与读取，校准流程随模型调整。容量估算和该任务的困惑度分别对应不同指标。",
+          performanceSummary: "同一 LLaMA-7B 的 WikiText-2 困惑度，浮点基线为 5.68。估算容量同为 12.0 GB 时，均匀 3 位、NormalFloat 3 位和 KVQuant 3 位分别为 10.87、7.33、5.87。KVQuant 另存 1% 异常值后为 5.75，估算容量为 13.3 GB。",
+          experimentalConditions: "作者用 16 条长度为 2K 的样本校准 KVQuant，对照量化方法使用旋转后的 K，KVQuant 使用旋转前的 K。表中的容量统一按 128K 长度估算，并按表注忽略各模型原生上下文长度限制。",
+          limitations: "分组、刻度、旋转位置等因素同时变化，无法归因于其中一项。容量估算和困惑度都不能代替实际长文问答质量或延迟。",
           engineeringApplicability: "论文 §3.7、§4.4 给出专用 GPU 内核。迁移需匹配 RoPE 位置、码本和稀疏数据的消费路径。",
         },
         evidenceRefs: [
           evidence("KVQuant-method", "§3.1–3.4 · 表示方法", kvquantPdf, "将粒度、RoPE 位置、权重敏感度码本和异常值存储一起设计。"),
+          evidence("KVQuant-bits", "表 1、§4.1 · 同模型横向对照", kvquantPdf + "#page=7", "比较 LLaMA-7B 的 2、3、4 位均匀整数、NormalFloat、KVQuant 及另存 1% 异常值的版本。", "3 位等容量三组 PPL：10.87、7.33、5.87"),
           evidence("KVQuant-size", "表 1 · 困惑度与缓存估算", kvquantPdf, "LLaMA-7B 的两行对照。", "WikiText-2 PPL：5.68 → 5.75", "128K 估算缓存：64.0 → 13.3 GB"),
         ],
       },
@@ -124,9 +165,54 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     ],
   },
   {
-    id: "paged-layout", index: 2, slug: "paged-layout",
+    id: "model-quality", index: 2, slug: "model-quality",
+    title: "压缩历史 K/V 后，模型还能从长文中找对信息吗？", shortTitle: "量化误差与模型质量", priorityBadge: "质量评估",
+    gap: {
+      keyTakeaway: "平均位宽相同，分配给不同层的精度可以不同。既要看长文里能否找对信息，也要核对原本答对的题。",
+      background: "给一批文档和带参考答案的问题，服务希望在限定的缓存预算内读完全文。固定模型、提示词、解码参数和截断规则，以浮点缓存为基线，选择各层 K、V 的位宽与分组方式，使每档长度的任务得分都满足事先约定的容许降幅。只看整批平均分可能漏掉长文中找错段落的请求。",
+      existingLimitations: "KVTuner 在离线样本上比较各层对舍入误差的敏感程度，再分配位宽。Qwen2.5-7B-Instruct 的一组实验中，平均位宽同为 4 位，逐层分配比全层统一 4 位更接近浮点基线。这个平均分不能保证每个长度、每道题都保留原有表现。",
+      researchOpportunity: "在独立样本上固定总字节预算，分别让敏感层、异常值集中的通道或最近的一段历史保留较高精度。按文档长度和答案所在位置统计答对变答错的比例，并单列截断。若换一批文档后优势消失，就要复查校准样本的代表性。",
+    },
+    papers: [
+      {
+        id: "paper-kvtuner", kind: "paper", paperId: "kvtuner", arxivId: "2502.04420",
+        title: "KVTuner: Sensitivity-Aware Layer-Wise Mixed-Precision KV Cache Quantization for Efficient and Nearly Lossless LLM Inference",
+        url: "https://proceedings.mlr.press/v267/li25dd.html",
+        authors: ["Xing Li", "Zeyu Xing", "Yiming Li", "Linping Qu", "Hui-Ling Zhen", "Yiwu Yao", "Wulong Liu", "Sinno Jialin Pan", "Mingxuan Yuan"],
+        venueOrYear: "ICML 2025", venueName: "ICML", venueTier: "peer_reviewed", publicationStatus: "accepted", readDepth: "sections",
+        summaryLine: "给容易受误差影响的层多留几位，在其他层节省空间。用同一模型的长文任务检验不同分配方案。",
+        problem: {
+          question: "模型各层受到的量化影响不同。给定平均位宽上限和允许的任务分数降幅，怎样为每一层的 K 和 V 分别选择位宽，使生成质量满足要求？",
+          inputs: "预训练模型、校准样本、后端可用的 K/V 位宽组合、平均位宽与质量预算。",
+          output: "每层一对 K、V 位宽，部署时直接使用选定配置。",
+          constraints: "按所有层 K、V 的位宽求平均，用任务分数相对浮点基线的降幅约束质量。搜索在部署前完成。",
+        },
+        method: {
+          keyIdea: "先看单层的注意力输出偏差以缩小搜索范围，再用整模型答题表现筛选分配方案。",
+          designPoints: [
+            { title: "在同一层比较候选", challengeAddressed: "相同平均位宽可以有多种 K、V 搭配", mechanism: "若另一个组合占用位宽不更多、输出误差也不更大，且至少一项更好，就淘汰被它超过的候选。" },
+            { title: "让表现相近的层共享选择", challengeAddressed: "逐层穷举的组合数增长太快", mechanism: "按保留下来的候选和误差特征给层分组，搜索各组的位宽，用整模型任务表现检查多层误差累积的影响。" },
+          ],
+        },
+        effectsAndLimits: {
+          performanceSummary: "LongBench 平均得分为 BF16 0.7956、统一 4 位 0.6343、KVTuner-C4.0 0.7960。两种低位配置的平均位宽都是 4 位。",
+          experimentalConditions: "Qwen2.5-7B-Instruct，LongBench 的 20 个数据集。取表 7 下半部分按 token 非对称量化的结果，沿用离线搜索得到的配置。",
+          limitations: "平均位宽不含缩放系数、对齐等开销。平均得分接近不代表每道题结果一致，0.0004 的差异不足以证明质量提升。",
+          engineeringApplicability: "部署前核查各层的位宽组合、读写算子和缓存布局。表 7 只报告质量，不能推出服务提速。",
+        },
+        evidenceRefs: [
+          evidence("KVTuner-search", "§5.1–5.2 · 式 4 与离线搜索", kvTunerPdf + "#page=6", "用平均位宽和任务质量约束搜索，先按层剔除候选，再合并敏感性相近的层。"),
+          evidence("KVTuner-longbench", "§6.3 · 表 7 下半部", kvTunerTable, "同一模型在 20 个长文数据集的平均分。读取 per-token-asym 一行，和上半部的 KIVI 分开。", "BF16 0.7956", "KV4 0.6343", "KVTuner-C4.0 0.7960"),
+        ],
+      },
+    ],
+    prs: [],
+  },
+  {
+    id: "paged-layout", index: 3, slug: "paged-layout",
     title: "低比特数据和量化系数怎样放进可回收的缓存页？", shortTitle: "分页布局", priorityBadge: "缓存管理",
     gap: {
+      keyTakeaway: "引擎按页回收缓存。页交给下一个请求时，读取方还要找到与新数据匹配的缩放系数。",
       background: "给定引擎的块表、缓存格式和读取内核，物理页要存放 K/V 数据及其对应的 scale 或索引。页重新分给另一请求时，内核仍需按正确地址读取数据及元信息。布局不匹配会增加重排成本，页生命周期处理有误会导致错误恢复。",
       existingLimitations: "Kitty 将混合位宽 Key 页拆成规则的 2 位张量。vLLM Ascend 的 A3 稀疏 C8 布局 PR 展示合并缓存的容量变化，MXFP8 v2 worker PR 展示页视图重建与静态 V scale 的维护。三者对应不同格式，分别说明布局与页生命周期怎样影响代价和正确性。",
       researchOpportunity: "在同一后端、同一格式及页大小下，按每有效 token 的总字节核算数据、元信息、填充和页内空槽，并量化追加、复用和回收时的转换成本。",
@@ -205,9 +291,10 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     ],
   },
   {
-    id: "attention-consumption", index: 3, slug: "attention-consumption",
+    id: "attention-consumption", index: 4, slug: "attention-consumption",
     title: "Attention 何时应分块反量化，何时能用低精度直接算？", shortTitle: "注意力计算", priorityBadge: "执行路径",
     gap: {
+      keyTakeaway: "低比特缓存可以先还原再计算，也可以直接参与低精度乘法。后端决定转换发生在哪里。",
       background: "生成每个 token 都要读取历史 K/V。如果先把整段 KV 转成 BF16 并写进显存临时区，计算前还要把它再读一遍。某些 FP8 路径还要单独调用算子量化当前 Query，给每步生成增加一笔基本不随上下文长度变化的开销。缓存虽然变小了，这两类开销仍会拖慢生成。问题是如何在满足质量要求的前提下，减少转换和额外读写的时间。",
       existingLimitations: "BitDecoding 在部分 GPU 上融合分块反量化与 Tensor Core 计算，并在 Blackwell 上利用原生 FP4 格式。vLLM 的 Query 量化融合 PR 处理另一处开销，把 FP8 Q 的量化改成编译器可融合的操作。两项证据各自说明读取侧和 Query 准备侧的优化机制。",
       researchOpportunity: "固定模型权重、质量门槛、输入形状与后端，在可用路径之间比较实际 QK/PV 精度、量化或还原成本、临时显存和端到端时延，分别观察继续 Prefill 和单 token Decode。",
@@ -255,23 +342,24 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         problem: "FP8 注意力需要准备低精度 Q。后端内的自定义量化操作挡住了编译器与周边操作的融合，形成基本不随上下文长度增长的开销。",
         optimization: "将量化移到 Attention 层并用编译器支持的 PyTorch 运算表达，让 torch.compile 可以将其与前后操作融合。",
         effectsAndLimits: {
-          resultSummary: "PR 的服务样例中，FP8 默认路径中位 ITL 从 6.74 ms 到 6.66 ms。中位 TTFT 从 30.26 ms 到 31.82 ms，两个阶段变化方向不同。",
+          resultSummary: `PR 的 FP8 服务样例中，中位 ITL ${kvQueryFusionBenchmark.medianItl}，中位 TTFT ${kvQueryFusionBenchmark.medianTtft}，两个阶段变化方向不同。`,
           experimentalConditions: "Llama-3.1-8B-Instruct，sonnet 数据，配置输入 1,000、输出 200 tokens，20 个请求，最大并发 1，关闭前缀缓存。合入提交 69a8c8e99ab9e16028453efd5e7860063f002bf8。",
           limitations: "PR 的小样本说明该路径可以做融合。测试表给出样例统计，缺少可用来判断小幅变化是否稳定的重复实验。",
         },
         evidenceRefs: [
-          evidence("vLLM-24914", "PR · Purpose / Test Plan / Test Result", queryFusionPr, "保持 FP8 缓存配置，对比 Q 量化变得可融合前后的服务观测。", "中位 ITL：6.74 → 6.66 ms", "中位 TTFT：30.26 → 31.82 ms"),
+          evidence("vLLM-24914", "PR · Purpose / Test Plan / Test Result", queryFusionPr, "保持 FP8 缓存配置，对比 Q 量化变得可融合前后的服务观测。", `中位 ITL：${kvQueryFusionBenchmark.medianItl}`, `中位 TTFT：${kvQueryFusionBenchmark.medianTtft}`),
         ],
       },
     ],
   },
   {
-    id: "serving-benefit", index: 4, slug: "serving-benefit",
+    id: "serving-benefit", index: 5, slug: "serving-benefit",
     title: "少占显存什么时候会变成请求更快或吞吐更高？", shortTitle: "服务收益", priorityBadge: "线上负载",
     gap: {
+      keyTakeaway: "同一批题的输出速率提高，整批耗时仍可能增加。要一起看实际输出量、首 token 延迟和答题质量。",
       background: "长文摘要服务可能因缓存页不够而接不进更多请求，也可能已成功接纳请求，但 Decode 的 token 间隔偏长。给定模型、后端、请求到达过程、显存预算和质量门槛，要判断低精度缓存能增加多少可用并发，或在同一负载下缩短多少延迟。",
-      existingLimitations: "vLLM 在单张 H100 上测得 Llama-3.1-8B 的 BF16／FP8 单请求 ITL 拟合交点约为 7,000 个输入 token。短输入处两者接近，输入继续变长时 FP8 的 ITL 增长较慢。滑窗层 PR 给出另一种模型的按层启用对照。Rethinking 的实验还观察到一些压缩样本输出变长，完成时间需要结合实际生成长度评估。",
-      researchOpportunity: "如果服务接不进请求，固定显存预算，检查页池占用、抢占和满足延迟目标的吞吐。如果生成偏慢，固定模型、输入、并发和生成长度，确认实际 Attention 路径后对比 TTFT 与 ITL。再允许自然停止，记录输出长度、质量和请求完成时延。",
+      existingLimitations: "H100 上 Llama-3.1-8B 的单请求生成间隔在约 7,000 个输入 token 后开始受益于 FP8。并发 8 的长文测试中，FP8 也缩短了整批耗时。B70 逐档加并发时，多数组合的达标并发上限未变。双卡昇腾 910B2 上，动态 INT8 在两档合成输入中吞吐下降，在 MMLU-Pro 上则生成更多 token、输出速率升高，整批用时也更长。各组的模型、后端和负载须分别看待。",
+      researchOpportunity: "固定模型、后端和显存预算，对每档输入长度分别固定生成长度、逐步增加并发。比较满足首 token 和后续生成延迟要求的最高并发，再让真实请求自然结束，核对答题质量和整批耗时。",
     },
     papers: [
       {
@@ -322,6 +410,27 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         },
         evidenceRefs: [
           evidence("vLLM-33695", "PR · Test Plan 与 gpt-oss-20b 中位数表", skipLayersPr, "短窗口保留 BF16 后，在该长输入场景降低了 token 间隔。", "ITL：4.56 / 4.30 / 4.19 ms", "130,000 输入、512 输出 tokens · 单 H100"),
+        ],
+      },
+      {
+        id: "pr-hust-693", kind: "pr", prId: "hust-benchmark-693", repository: "vLLM-HUST/llm-workloads-and-benchmarks", number: 693,
+        title: "补证quantized kv tech", displayTitle: "归档昇腾 910B2 动态 INT8 KV 的容量、时延与答题结果",
+        url: benchmarkPr, state: "closed", vllmStatus: "not_verified_in_vllm",
+        ascendApplicability: "ascend_native", hardwareDependency: "双卡昇腾 910B2 · vLLM-HUST 插件",
+        ascendEvidence: "公开记录给出了实际设备、宿主、插件和启动配置。动态 INT8 使用已校准的通道缩放系数，图捕获与回放要求缩放缓冲地址稳定，并排除预热中的无效槽位。测量对象为该宿主和插件组合。",
+        summaryLine: "归档两组独立的 200 题质量对照（MMLU-Pro、GSM8K）和长输入合成负载。原 PR 已关闭，材料经基准仓库 PR #791 合入主分支。",
+        problem: "切换 KV 精度后，较大的缓存预算能容纳更多 token，但模型也可能改变答案和输出长度。给定相同题目与服务配置，怎样区分容量变化、生成速率、请求完成时间和质量变化？",
+        optimization: "该 PR 整理已有实验，公开基线与动态 INT8 两组的启动配置、逐题结果和复算入口。在 MMLU-Pro 上按同一批请求的实际输出量和整批墙钟时间计算输出速率，另用独立的 GSM8K 子集检查答题质量。",
+        effectsAndLimits: {
+          resultSummary: "MMLU-Pro 固定 200 题中，默认 KV 与动态 INT8 分别答对 142、145 题。INT8 输出速率高 2.18%，整批完成时间从 669.64 增至 671.25 秒。独立的 GSM8K 固定 200 题分别答对 194、195 题。",
+          experimentalConditions: kvAscendBenchmark.conditions + " MMLU-Pro 两组各跑一轮，输出上限 8,192 token。GSM8K 的实际输入为 761–1,654 token，客户端并发 8，输出上限 2,048 token。",
+          limitations: "MMLU-Pro 有 21 题由对变错、24 题由错变对，两组各有 21 题达到长度上限。GSM8K 两组分别有 1、2 题截断，均计入分母。并发 8 的合成输入另行测量性能，无任务评分。质量结论限于各自的固定子集和这一轮配置。",
+        },
+        evidenceRefs: [
+          evidence("HUST-693-mmlu", "快速测试 · 同批配对、设备配置与合成负载", kvAscendBenchmark.quickTest, "两组均完成 200 个请求。INT8 输出量增加，平均首 token 延迟与整批耗时也增加。", "MMLU-Pro：142/200 → 145/200", "平均 TTFT：23.65 → 29.26 秒"),
+          evidence("HUST-693-gsm", "GSM8K 独立记录 · 结果、模型与评分配置", kvAscendBenchmark.gsm8k, "严格匹配与宽松提取结果一致，两组均保留截断题。", "BF16：194/200（97.0%）", "动态 INT8：195/200（97.5%）"),
+          evidence("HUST-693-platform", "技术归档 · 代码与功能身份", `${kvArchive}/README.md`, "初始化时区分动态 INT8 与静态 C8。图回放前须有来自有效数据的校准结果。归档分别列出了修复版本和快速测试实际使用的插件版本。"),
+          evidence("HUST-693-integration", "基准仓库 PR #791 · 集成记录", `${benchmarkRepo}/pull/791`, "该集成 PR 将 #693 的材料归入基准仓库主分支。"),
         ],
       },
     ],

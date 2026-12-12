@@ -16,7 +16,9 @@ export type RenderedBlock = {
 };
 
 export function publicPageRoute(hash: string) {
-  const [path, search] = hash.replace(/^#/, "").split("?");
+  // KV links can point into the same archived guide or problem via a nested fragment.
+  const route = hash.replace(/^#/, "");
+  const [path, search] = (route.startsWith("/topics/kv-quantization") ? route.split("#", 1)[0] : route).split("?");
   if (
     !/^\/(?:$|contributors$|reports(?:\/(?:latest|\d{4}-\d{2}-\d{2}))?$|(?:topics|group-mods)(?:\/[a-z0-9-]+)?$)/.test(
       path,
@@ -38,7 +40,13 @@ export function publicPageRoute(hash: string) {
     "question",
   ]) {
     const value = input.get(name);
-    if (value && (name !== "problem" || input.has("card") || ["/topics/pipeline-reordering", "/topics/aclgraph"].includes(path))) query.set(name, value);
+    if (value && (name !== "problem" || input.has("card") || ["/topics/pipeline-reordering", "/topics/aclgraph", "/topics/kv-quantization"].includes(path))) query.set(name, value);
+  }
+  // The KV material index contains every card. A filter changes visibility only,
+  // and opening a result uses the same archived card as its problem page.
+  if (path === "/topics/kv-quantization" && input.get("panel") === "materials" && !input.has("card")) {
+    query.delete("problem");
+    query.set("panel", "materials");
   }
   if (path === "/topics/aclgraph" && input.get("panel") === "materials") {
     for (const name of ["panel", "q", "kind"]) {
