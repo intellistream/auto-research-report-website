@@ -49,6 +49,7 @@ function isType(value: unknown, type: string): boolean {
     case "null": return value === null;
     case "array": return Array.isArray(value);
     case "object": return object(value);
+    case "number": return typeof value === "number" && Number.isFinite(value);
     case "integer": return typeof value === "number" && Number.isInteger(value);
     default: return typeof value === type;
   }
@@ -59,6 +60,7 @@ export function createSchemaValidator<T = unknown>(root: JsonSchema, options: {
   formats?: Record<string, (value: string) => boolean>;
 } = {}): (value: unknown) => value is T {
   const patterns = new WeakMap<object, RegExp>();
+  const checked = new WeakSet<object>();
   const references = new Map<string, JsonSchema>();
   function resolve(ref: string): JsonSchema {
     if (references.has(ref)) return references.get(ref)!;
@@ -74,7 +76,8 @@ export function createSchemaValidator<T = unknown>(root: JsonSchema, options: {
     return target;
   }
   function check(node: JsonSchema): void {
-    if (typeof node === "boolean") return;
+    if (typeof node === "boolean" || checked.has(node)) return;
+    checked.add(node);
     for (const keyword of Object.keys(node)) {
       if (!keywords.has(keyword)) throw new Error(`Unsupported schema keyword: ${keyword}`);
     }
@@ -124,9 +127,9 @@ export function createSchemaValidator<T = unknown>(root: JsonSchema, options: {
       if (node.items !== undefined && !value.every(item => valid(node.items!, item))) return false;
     }
     if (object(value)) {
-      if (node.required?.some(key => value[key] === undefined)) return false;
-      for (const [key, child] of Object.entries(node.properties ?? {})) if (value[key] !== undefined && !valid(child, value[key])) return false;
-      for (const key in value) {
+      if (node.required?.some(key => !own(value, key) || value[key] === undefined)) return false;
+      for (const [key, child] of Object.entries(node.properties ?? {})) if (own(value, key) && value[key] !== undefined && !valid(child, value[key])) return false;
+      for (const key of Object.keys(value)) {
         if (own(node.properties ?? {}, key)) continue;
         if (node.additionalProperties !== undefined && !valid(node.additionalProperties, value[key])) return false;
       }

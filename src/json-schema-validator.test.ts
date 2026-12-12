@@ -133,6 +133,92 @@ describe("schema interpreter edge semantics and fail-closed guards", () => {
   });
 });
 
+describe("finite numbers, own properties and cyclic schema initialization", () => {
+  // These options define the hardened boundary for values outside JSON transport.
+  const golden = new Ajv2020({ strict: false, strictNumbers: true, ownProperties: true, coerceTypes: false });
+  const specialKeys = ["toString", "constructor", "__proto__"];
+  it.each([NaN, Infinity, -Infinity])("rejects non-finite number %s like strictNumbers Ajv", value => {
+    const safe = createSchemaValidator({ type: "number" }), reference = golden.compile({ type: "number" });
+    expect(safe(value)).toBe(false); expect(safe(value)).toBe(Boolean(reference(value)));
+  });
+  it("keeps finite numeric boundaries valid without coercion", () => {
+    const rule = { type: "number" }, safe = createSchemaValidator(rule), reference = golden.compile(rule);
+    for (const value of [-Number.MAX_VALUE, -1, -0, 0, Number.MIN_VALUE, 1.5, Number.MAX_VALUE, "1", null, true]) {
+      expect(safe(value)).toBe(Boolean(reference(value)));
+    }
+  });
+  it("rejects non-finite values inside unions, properties and array items", () => {
+    for (const rule of [
+      { type: ["number", "null"] },
+      { type: "object", properties: { n: { type: "number" } } },
+      { type: "array", items: { type: "number" } },
+    ]) {
+      const safe = createSchemaValidator(rule), reference = golden.compile(rule);
+      for (const n of [NaN, Infinity, -Infinity]) {
+        const value = rule.type === "object" ? { n } : rule.type === "array" ? [n] : n;
+        expect(safe(value)).toBe(false); expect(safe(value)).toBe(Boolean(reference(value)));
+      }
+    }
+  });
+  it.each(specialKeys)("requires an own, defined %s property", key => {
+    const rule = { type: "object", required: [key] }, safe = createSchemaValidator(rule), reference = golden.compile(rule);
+    for (const value of [{}, Object.create({ [key]: "inherited" }), { [key]: undefined }]) {
+      expect(safe(value)).toBe(false); expect(safe(value)).toBe(Boolean(reference(value)));
+    }
+    for (const value of [{ [key]: "own" }, Object.assign(Object.create(null), { [key]: "own" }), Object.defineProperty({}, key, { value: "own" })]) {
+      expect(safe(value)).toBe(true); expect(safe(value)).toBe(Boolean(reference(value)));
+    }
+  });
+  it.each(specialKeys)("validates only own %s properties", key => {
+    const constraint = { type: "string" }, rule = { type: "object", properties: { [key]: constraint } };
+    // Ajv filters properties.__proto__ internally. Its equivalent pattern rule
+    // checks that literal JSON key without inheriting the library's exception.
+    const reference = golden.compile(key === "__proto__" ? { type: "object", patternProperties: { "^__proto__$": constraint } } : rule);
+    const safe = createSchemaValidator(rule);
+    for (const [value, expected] of [
+      [{}, true], [Object.create({ [key]: 123 }), true], [{ [key]: "own" }, true],
+      [{ [key]: 123 }, false], [{ [key]: null }, false],
+    ] as const) {
+      expect(safe(value)).toBe(expected); expect(safe(value)).toBe(Boolean(reference(value)));
+    }
+  });
+  it.each(specialKeys)("checks only own enumerable %s extra properties", key => {
+    for (const additionalProperties of [false, { type: "integer" }]) {
+      const rule = { type: "object", properties: { declared: { type: "string" } }, additionalProperties };
+      const safe = createSchemaValidator(rule), reference = golden.compile(rule);
+      for (const value of [
+        {}, Object.create({ [key]: "inherited" }), { [key]: "invalid extra" }, { [key]: 1 },
+        Object.defineProperty({}, key, { value: "non-enumerable" }),
+      ]) expect(safe(value)).toBe(Boolean(reference(value)));
+    }
+  });
+  it("accepts JSON objects with all three special keys without changing their prototype", () => {
+    const properties = Object.fromEntries(specialKeys.map(key => [key, { type: "string" }]));
+    const rule = { type: "object", properties, required: specialKeys, additionalProperties: false };
+    const { __proto__: protoConstraint, ...ordinaryProperties } = properties;
+    const reference = golden.compile({ ...rule, properties: ordinaryProperties, patternProperties: { "^__proto__$": protoConstraint } });
+    const safe = createSchemaValidator(rule), value = JSON.parse('{"toString":"own","constructor":"own","__proto__":"own"}');
+    const prototype = Object.getPrototypeOf(value);
+    expect(safe(value)).toBe(true); expect(safe(value)).toBe(Boolean(reference(value)));
+    expect(Object.getPrototypeOf(value)).toBe(prototype); expect(Object.keys(value)).toEqual(specialKeys);
+  });
+  it("initializes a cyclic schema object and matches an equivalent recursive Ajv reference", () => {
+    const recursive: JsonSchema = { type: "object", properties: {} };
+    recursive.properties!.child = recursive;
+    const safe = createSchemaValidator(recursive);
+    const reference = golden.compile({ $defs: { node: { type: "object", properties: { child: { $ref: "#/$defs/node" } } } }, $ref: "#/$defs/node" });
+    for (const value of [{}, { child: {} }, { child: { child: {} } }, { child: null }, { child: 1 }, null, []]) {
+      expect(safe(value)).toBe(Boolean(reference(value)));
+    }
+  });
+  it("still checks unsupported keywords after encountering a cyclic schema branch", () => {
+    const recursive: JsonSchema = { type: "object", properties: {} };
+    recursive.properties!.child = recursive;
+    recursive.properties!.future = { not: true };
+    expect(() => createSchemaValidator(recursive)).toThrow("Unsupported schema keyword: not");
+  });
+});
+
 describe("legacy report validation also stays CSP safe", () => {
   const reportAjv = new Ajv({ allErrors: true }); addFormats(reportAjv);
   const golden = reportAjv.compile(reportSchema);
