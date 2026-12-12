@@ -2,8 +2,8 @@
 import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
-import { WorkbenchSkillRunPanel } from "./WorkbenchSkillRunPanel";
+import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken } from "./workbench-skill-runs-api";
+import { WorkbenchSkillRunPanel, waitForSkillRunReconnect } from "./WorkbenchSkillRunPanel";
 import { WorkbenchResearchArtifactsPanel, type WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
 import { WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
 import {
@@ -13,7 +13,8 @@ import {
 } from "./workbench-skill-runs-fixtures";
 import type { SkillArtifact, SkillRunView } from "./workbench-research-contracts";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+// Restore spies on fake timer functions before restoring the real clock.
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 function openStream() {
   let controller!: ReadableStreamDefaultController<Uint8Array>, closed = false;
@@ -46,6 +47,166 @@ const panelProps = (api: WorkbenchSkillRunsApi): WorkbenchResearchArtifactsPanel
 });
 const standalone = (api: WorkbenchSkillRunsApi) => <WorkbenchSkillRunPanel projectId="p1" authzEpoch={1} runIds={["run-A"]} api={api} canWrite />;
 const clickSkillTab = () => fireEvent.click(screen.getByRole("tab", { name: "Skill 产物与运行" }));
+
+function privateScope(api: WorkbenchSkillRunsApi) {
+  let slotEpoch!: ProjectEpochToken;
+  const onInvalidated = vi.fn(), renderMarkdown = vi.fn((markdown: string) => <pre>{markdown}</pre>);
+  const view = render(<WorkbenchResearchArtifactsPanel {...panelProps(api)} onInvalidated={onInvalidated} renderMarkdown={renderMarkdown}
+    renderReportPanel={context => { slotEpoch = context.epoch; return <p>FIX2 PRIVATE REPORT</p>; }}
+    renderNotesAndArtifacts={() => <textarea defaultValue="FIX2 PRIVATE DRAFT" />} />);
+  const originalEpoch = slotEpoch;
+  expect(view.container.textContent).toContain("FIX2 PRIVATE REPORT");
+  expect(view.container.querySelector("textarea")?.value).toBe("FIX2 PRIVATE DRAFT");
+  return { ...view, onInvalidated, renderMarkdown, expectErased() {
+    expect(onInvalidated).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).not.toContain("FIX2 PRIVATE REPORT");
+    expect(view.container.querySelector("textarea")).toBeNull();
+    expect(view.container.textContent).not.toContain(artifact.markdown);
+    expect(originalEpoch.isCurrent()).toBe(false); expect(originalEpoch.signal.aborted).toBe(true);
+    expect(screen.getByRole("status").textContent).toContain("已清除产物正文与草稿预览");
+  } };
+}
+
+describe("Fix2 artifact unavailability invalidates the whole scope", () => {
+  it("expires an open artifact, unmounts both slots, and fences a pending newer body", async () => {
+    vi.useFakeTimers();
+    const mock = server({ artifacts: [{ ...artifact, readableUntil: new Date(Date.now() + 60_000).toISOString() }] });
+    const original = mock.fetchImpl.getMockImplementation()!;
+    let delayed = false, finish!: (response: Response) => void, slowSignal!: AbortSignal;
+    mock.fetchImpl.mockImplementation((path, init) => {
+      if (delayed && String(path).includes("/artifacts/")) { slowSignal = init!.signal!; return new Promise(resolve => { finish = resolve; }); }
+      return original(path, init);
+    });
+    const view = privateScope(mock.api);
+    await act(async () => {});
+    expect(view.renderMarkdown).toHaveBeenCalledWith(artifact.markdown); expect(mock.streams).toHaveLength(1);
+    delayed = true;
+    await act(async () => mock.streams[0].send(encode(event("artifact.updated", { artifactId: "reading-A", artifactRevision: 2, state: "ready" }, 7))));
+    expect(finish).toBeTypeOf("function");
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    view.expectErased(); expect(slowSignal.aborted).toBe(true);
+    await act(async () => { finish(json({ ...artifact, revision: 2, markdown: "FIX2 LATE BODY" })); });
+    view.expectErased(); expect(view.renderMarkdown).not.toHaveBeenCalledWith("FIX2 LATE BODY");
+    fireEvent.click(screen.getByRole("tab", { name: "报告" })); view.expectErased();
+  });
+  it.each([
+    ["empty", { markdown: "" }],
+    ["expired", { readableUntil: "2020-01-01T00:00:00Z" }],
+    ["revoked", { state: "revoked" as const }],
+  ])("initial artifact GET %s erases both slots and aborts another slow body", async (_label, change) => {
+    const slow = { ...outline, id: "slow-A" };
+    const mock = server({ run: { ...partial, artifacts: [...partial.artifacts, { id: slow.id, revision: 1, kind: slow.kind, state: "partial" }] },
+      artifacts: [{ ...artifact, ...change }] });
+    const original = mock.fetchImpl.getMockImplementation()!;
+    let finish!: (response: Response) => void, slowSignal!: AbortSignal;
+    mock.fetchImpl.mockImplementation((path, init) => {
+      if (String(path).endsWith(`/artifacts/${slow.id}`)) { slowSignal = init!.signal!; return new Promise(resolve => { finish = resolve; }); }
+      return original(path, init);
+    });
+    const view = privateScope(mock.api);
+    await act(async () => {});
+    view.expectErased(); expect(slowSignal.aborted).toBe(true);
+    await act(async () => { finish(json({ ...slow, markdown: "FIX2 LATE BODY" })); });
+    view.expectErased(); expect(view.renderMarkdown).not.toHaveBeenCalledWith("FIX2 LATE BODY");
+  });
+  it("a refreshed empty body erases previously readable content and both parent slots", async () => {
+    const mock = server(), original = mock.fetchImpl.getMockImplementation()!;
+    let empty = false;
+    mock.fetchImpl.mockImplementation((path, init) => empty && String(path).includes("/artifacts/")
+      ? Promise.resolve(json({ ...artifact, revision: 2, markdown: "" })) : original(path, init));
+    const view = privateScope(mock.api);
+    await act(async () => {}); expect(view.renderMarkdown).toHaveBeenCalledWith(artifact.markdown);
+    empty = true;
+    await act(async () => mock.streams[0].send(encode(event("artifact.updated", { artifactId: "reading-A", artifactRevision: 2, state: "ready" }, 7))));
+    view.expectErased();
+  });
+  it("a revoked artifact index clears both slots before any body GET", async () => {
+    const mock = server({ run: { ...partial, artifacts: [{ ...partial.artifacts[0], state: "revoked" }] } });
+    const view = privateScope(mock.api);
+    await act(async () => {}); view.expectErased();
+    expect(mock.fetchImpl.mock.calls.filter(([path]) => String(path).includes("/artifacts/"))).toHaveLength(0);
+  });
+  it("a single artifact.revoked event clears both slots and fences an older in-flight body", async () => {
+    const mock = server(), original = mock.fetchImpl.getMockImplementation()!;
+    let finish!: (response: Response) => void, slowSignal!: AbortSignal;
+    mock.fetchImpl.mockImplementation((path, init) => {
+      if (String(path).includes("/artifacts/")) { slowSignal = init!.signal!; return new Promise(resolve => { finish = resolve; }); }
+      return original(path, init);
+    });
+    const view = privateScope(mock.api);
+    await act(async () => {}); expect(mock.streams).toHaveLength(1);
+    await act(async () => mock.streams[0].send(encode(event("artifact.updated", { artifactId: "reading-A", artifactRevision: 2, state: "revoked" }, 7))));
+    view.expectErased(); expect(slowSignal.aborted).toBe(true);
+    await act(async () => { finish(json({ ...artifact, markdown: "FIX2 LATE BODY" })); });
+    view.expectErased(); expect(view.renderMarkdown).not.toHaveBeenCalledWith("FIX2 LATE BODY");
+  });
+});
+
+describe("Fix2 reconnect wait cleanup", () => {
+  it("removes both abort listeners and the timer after each of five normal waits", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController(), epoch = new AbortController();
+    const probes = [controller.signal, epoch.signal].map(signal => ({ add: vi.spyOn(signal, "addEventListener"), remove: vi.spyOn(signal, "removeEventListener") }));
+    for (let cycle = 1; cycle <= 5; cycle++) {
+      const waiting = waitForSkillRunReconnect(controller.signal, epoch.signal);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1000); await waiting;
+      expect(vi.getTimerCount()).toBe(0);
+      for (const probe of probes) {
+        expect(probe.add).toHaveBeenCalledTimes(cycle); expect(probe.remove).toHaveBeenCalledTimes(cycle);
+        expect(probe.remove.mock.calls[cycle - 1]).toEqual(["abort", probe.add.mock.calls[cycle - 1][1]]);
+      }
+    }
+  });
+  it.each(["effect", "guard", "already-aborted"])("immediately cleans the waiting timer and both listeners on %s cancellation", async path => {
+    vi.useFakeTimers();
+    const controller = new AbortController(), guard = createProjectEpochGuard(), token = guard.capture();
+    if (path === "already-aborted") controller.abort();
+    const signals = [controller.signal, token.signal];
+    const probes = signals.map(signal => ({ add: vi.spyOn(signal, "addEventListener"), remove: vi.spyOn(signal, "removeEventListener") }));
+    const waiting = waitForSkillRunReconnect(...signals);
+    if (path === "guard") guard.advance(); else controller.abort();
+    expect(vi.getTimerCount()).toBe(0); await waiting;
+    for (const probe of probes) {
+      expect(probe.remove).toHaveBeenCalledTimes(1);
+      expect(probe.remove.mock.calls[0]).toEqual(["abort", probe.add.mock.calls[0][1]]);
+    }
+  });
+  it("does not accumulate listeners across three real stream reconnects and clears an interrupted fourth wait", async () => {
+    // Leave stream/React microtasks native; count only application timeout handles.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const scheduled = vi.spyOn(globalThis, "setTimeout"), cleared = vi.spyOn(globalThis, "clearTimeout");
+    // React/streams also schedule native zero-delay work. Track the actual reconnect handles.
+    const waitTimers = () => scheduled.mock.calls.flatMap(([, delay], index) => delay === 1000 ? [scheduled.mock.results[index].value] : []);
+    const added = vi.spyOn(AbortSignal.prototype, "addEventListener"), removed = vi.spyOn(AbortSignal.prototype, "removeEventListener");
+    const activeListeners = () => {
+      const listeners = new Map<unknown, Set<unknown>>();
+      added.mock.calls.forEach(([type, listener], index) => {
+        if (type !== "abort") return;
+        const signal = added.mock.contexts[index], entries = listeners.get(signal) ?? new Set<unknown>();
+        entries.add(listener); listeners.set(signal, entries);
+      });
+      removed.mock.calls.forEach(([type, listener], index) => { if (type === "abort") listeners.get(removed.mock.contexts[index])?.delete(listener); });
+      return [...listeners.values()].reduce((count, entries) => count + entries.size, 0);
+    };
+    const mock = server({ run: { ...partial, state: "running" } }), view = render(standalone(mock.api));
+    await act(async () => {}); expect(mock.streams).toHaveLength(1);
+    const initialListeners = activeListeners();
+    for (let cycle = 0; cycle < 3; cycle++) {
+      await act(async () => mock.streams[cycle].close());
+      expect(waitTimers()).toHaveLength(cycle + 1);
+      const timer = waitTimers().at(-1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(mock.streams).toHaveLength(cycle + 2);
+      expect(activeListeners()).toBe(initialListeners); expect(cleared).toHaveBeenCalledWith(timer);
+    }
+    await act(async () => mock.streams[3].close()); expect(waitTimers()).toHaveLength(4);
+    const interrupted = waitTimers().at(-1);
+    await act(async () => view.unmount());
+    expect(cleared).toHaveBeenCalledWith(interrupted); expect(activeListeners()).toBe(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(mock.streams).toHaveLength(4);
+  });
+});
 
 describe("synthetic owner A / project A golden flow", () => {
   it("composes pinned paper/daily PR/PDF, honest confirmation, partial artifacts and an explicit remaining-stage resume", async () => {
@@ -263,12 +424,12 @@ describe("independent rendering and narrow screens", () => {
     view.unmount(); renderer.mockClear();
     const empty = server({ artifacts: [{ ...artifact, markdown: "EXPIRED SECRET", readableUntil: "2020-01-01T00:00:00Z" }] });
     const next = render(<WorkbenchSkillRunPanel projectId="p1" authzEpoch={1} runIds={["run-A"]} api={empty.api} renderMarkdown={renderer} />);
-    await screen.findByText(/正文已撤销或超过保留期/); expect(renderer).not.toHaveBeenCalled(); expect(next.container.textContent).not.toContain("EXPIRED SECRET");
+    await screen.findByText(/已撤销：原始来源/); expect(renderer).not.toHaveBeenCalled(); expect(next.container.textContent).not.toContain("EXPIRED SECRET");
   });
   it("erases a retained body when its readableUntil deadline passes while the panel stays open", async () => {
     const mock = server({ artifacts: [{ ...artifact, readableUntil: new Date(Date.now() + 300).toISOString() }] });
     render(standalone(mock.api)); await screen.findByText(artifact.markdown, { normalizer: text => text });
-    await screen.findByText(/正文已撤销或超过保留期/); expect(screen.queryByText(artifact.markdown, { normalizer: text => text })).toBeNull();
+    await screen.findByText(/已撤销：原始来源/); expect(screen.queryByText(artifact.markdown, { normalizer: text => text })).toBeNull();
   });
   it("renders a friendly 503 and preserves the readable partial result", async () => {
     const mock = server({ resumeStatus: 503 }); render(standalone(mock.api)); await screen.findByText(artifact.markdown, { normalizer: text => text });

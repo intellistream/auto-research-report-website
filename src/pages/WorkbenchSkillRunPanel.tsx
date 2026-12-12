@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { agentAbortable } from "./workbench-agent-api";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import {
   createProjectEpochGuard, isSkillRunBillingPending, skillRunErrorMessage,
@@ -31,6 +30,23 @@ const artifactLabels: Record<SkillArtifact["kind"], string> = {
 const receiptLabels: Record<SkillRunView["receipts"][number]["status"], string> = {
   consumed: "已消费", not_sent: "未传输、未消费", received: "已接收，尚未确认消费", excluded: "已排除，未消费", failed: "处理失败",
 };
+function artifactUnavailable(artifact: SkillArtifact): boolean {
+  return artifact.state === "revoked" || !artifact.markdown.trim()
+    || (artifact.readableUntil !== null && Date.parse(artifact.readableUntil) <= Date.now());
+}
+/** Normal completion and either scope's cancellation release the same timer/listeners. */
+export function waitForSkillRunReconnect(...signals: readonly AbortSignal[]): Promise<void> {
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      for (const signal of signals) signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 1000);
+    for (const signal of signals) signal.addEventListener("abort", finish, { once: true });
+    if (signals.some(signal => signal.aborted)) finish();
+  });
+}
 
 /** Keyed scopes erase even the first rendered frame when owner/project permissions change. */
 export function WorkbenchSkillRunPanel(props: WorkbenchSkillRunPanelProps) {
@@ -60,7 +76,9 @@ function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdow
   }
   function applySnapshot(view: SkillRunView) {
     if (view.projectId !== projectId) return false;
-    if (view.state === "revoked" || view.sourceRedacted) { erase({ reason: "source_revoked", runId: view.id }); return false; }
+    if (view.state === "revoked" || view.sourceRedacted || view.artifacts.some(index => index.state === "revoked")) {
+      erase({ reason: "source_revoked", runId: view.id }); return false;
+    }
     if ((currentRuns.current[view.id]?.revision ?? 0) > view.revision) return false;
     for (const [id, index] of Object.entries(artifactIndexes.current)) {
       if (index.runId === view.id && !view.artifacts.some(artifact => artifact.id === id)) artifactIndexes.current[id] = { ...index, state: "revoked" };
@@ -87,12 +105,12 @@ function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdow
     setRuns(currentRuns.current);
     setArtifacts(previous => Object.fromEntries(Object.entries(previous).filter(([, artifact]) => ids.includes(artifact.runId))));
     async function loadArtifact(runId: string, id: string) {
-      let artifact = await api.getSkillArtifact(runId, id, options); check();
+      const artifact = await api.getSkillArtifact(runId, id, options); check();
+      // Losing any dependent body also invalidates report/draft previews in the host.
+      if (artifactUnavailable(artifact)) { erase({ reason: "source_revoked", runId }); return; }
       const index = artifactIndexes.current[id];
       if (!index || index.runId !== runId || index.state === "revoked" || artifact.revision < index.revision) return;
-      if (artifact.readableUntil !== null && Date.parse(artifact.readableUntil) <= Date.now()) artifact = { ...artifact, markdown: "" };
       setArtifacts(previous => {
-        if (artifact.state === "revoked") return Object.fromEntries(Object.entries(previous).filter(([key]) => key !== id));
         if ((previous[id]?.revision ?? 0) > artifact.revision) return previous;
         return { ...previous, [id]: artifact };
       });
@@ -109,7 +127,11 @@ function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdow
     function event(frame: SkillSseEnvelope) {
       check();
       const previous = currentRuns.current[frame.runId];
-      if (!previous || frame.revision < previous.revision) return;
+      if (!previous) return;
+      if (frame.type === "artifact.updated" && frame.data.state === "revoked") {
+        erase({ reason: "source_revoked", runId: frame.runId }); return;
+      }
+      if (frame.revision < previous.revision) return;
       if (frame.type === "run.phase" || frame.type === "run.heartbeat") {
         const next = { ...previous, revision: frame.revision,
           ...(frame.type === "run.phase" ? { phase: frame.data.phase, state: "running" as const } : { heartbeatAt: frame.data.heartbeatAt }) };
@@ -117,9 +139,7 @@ function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdow
       } else if (frame.type === "artifact.updated") {
         if ((artifactIndexes.current[frame.data.artifactId]?.revision ?? 0) > frame.data.artifactRevision) return;
         artifactIndexes.current[frame.data.artifactId] = { runId: frame.runId, revision: frame.data.artifactRevision, state: frame.data.state };
-        if (frame.data.state === "revoked") {
-          setArtifacts(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== frame.data.artifactId)));
-        } else void loadArtifact(frame.runId, frame.data.artifactId).catch(report);
+        void loadArtifact(frame.runId, frame.data.artifactId).catch(report);
       } else if (frame.type === "run.terminal") void refresh(frame.runId).catch(report);
       function report(error: unknown) {
         if (active() && !isAgentAbortError(error)) setErrors(previous => ({ ...previous, [frame.runId]: skillRunErrorMessage(error) }));
@@ -136,10 +156,7 @@ function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdow
           const view = await refresh(id); check();
           if (view.state !== "queued" && view.state !== "running") return;
           // Reconnect reads only; an interrupted stream never resubmits paid work.
-          await agentAbortable(new Promise<void>(resolve => {
-            const timer = setTimeout(resolve, 1000);
-            controller.signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
-          }), token.signal); check();
+          await waitForSkillRunReconnect(controller.signal, token.signal); check();
         }
       } catch (error) {
         if (active() && !isAgentAbortError(error)) setErrors(previous => ({ ...previous, [id]: skillRunErrorMessage(error) }));
@@ -151,15 +168,25 @@ function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdow
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, projectId, idsKey, guard, reload, erased]);
 
-  useEffect(() => {
-    const deadlines = Object.values(artifacts).filter(artifact => artifact.markdown && artifact.readableUntil !== null)
+  useLayoutEffect(() => {
+    const values = Object.values(artifacts), unavailable = values.find(artifactUnavailable);
+    if (unavailable) { erase({ reason: "source_revoked", runId: unavailable.runId }); return; }
+    const deadlines = values.filter(artifact => artifact.readableUntil !== null)
       .map(artifact => Date.parse(artifact.readableUntil!)).filter(Number.isFinite);
     if (!deadlines.length) return;
-    const delay = Math.min(2_147_483_647, Math.max(0, Math.min(...deadlines) - Date.now()));
-    const timer = setTimeout(() => setArtifacts(previous => Object.fromEntries(Object.entries(previous).map(([id, artifact]) => [id,
-      artifact.readableUntil !== null && Date.parse(artifact.readableUntil) <= Date.now() ? { ...artifact, markdown: "" } : artifact]))), delay);
-    return () => clearTimeout(timer);
-  }, [artifacts]);
+    const token = guard.capture();
+    let timer: ReturnType<typeof setTimeout>;
+    const cleanup = () => { clearTimeout(timer); token.signal.removeEventListener("abort", cleanup); };
+    const expire = () => {
+      if (!token.isCurrent()) return;
+      const expired = values.find(artifactUnavailable);
+      if (expired) { erase({ reason: "source_revoked", runId: expired.runId }); return; }
+      timer = setTimeout(expire, Math.min(2_147_483_647, Math.max(0, Math.min(...deadlines) - Date.now())));
+    };
+    token.signal.addEventListener("abort", cleanup, { once: true });
+    expire();
+    return cleanup;
+  }, [artifacts, guard]);
 
   async function act(run: SkillRunView, action: "resume" | "cancel") {
     if (!canWrite || busy.current.has(run.id) || (action === "resume" && (billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode)))) return;
@@ -217,8 +244,7 @@ function SkillRunPanel({ projectId, runIds, api, canWrite = false, renderMarkdow
             {receipt.consumerStage && <p>消费阶段：{receipt.consumerStage}</p>}
           </li>)}</ul>{!run.receipts.length && <p>暂无消费回执；选中材料不表示已读。</p>}</details>
           {Object.values(artifacts).filter(artifact => artifact.runId === run.id).map(artifact => {
-            const unavailable = artifact.state === "revoked" || !artifact.markdown
-              || (artifact.readableUntil !== null && Date.parse(artifact.readableUntil) <= Date.now());
+            const unavailable = artifactUnavailable(artifact);
             return <section key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
               <h4>{artifactLabels[artifact.kind]} · {artifact.state === "partial" ? "部分产物" : "产物"}</h4>
               {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> : <>
