@@ -9,7 +9,7 @@
 .wb-skill-status { display: grid; gap: .5rem; }
 .wb-skill-status > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: .5rem; }
 .wb-skill-status dd { min-width: 0; margin: 0; }
-.wb-research-markdown, .wb-research-notes { min-width: 0; max-width: 100%; }
+.wb-research-markdown { min-width: 0; max-width: 100%; }
 .wb-research-markdown { overflow-x: auto; }
 .wb-research-artifacts .wb-mechanism-scroll { width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; }
 .wb-research-artifacts .project-evidence { min-width: 0; max-width: 100%; }
@@ -17,7 +17,7 @@
 .wb-agent-reader > .wb-research-artifacts { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .wb-agent-reader .wb-research-tabpanel { flex: 1; min-height: 0; overflow: auto; padding: .75rem; }
 .wb-agent-reader .wb-research-tabpanel[data-report-panel="true"] { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
-.wb-agent-reader .wb-research-tabpanel > .wb-report-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+.wb-active-report:not([hidden]), .wb-active-report > .wb-report-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
 .wb-agent-workspace .wb-project-evidence-count { flex: 0 0 2rem; text-align: center; font-size: .7rem; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
 .wb-nature-composer-status { min-width: 0; max-width: 100%; max-height: min(48dvh, 30rem); overflow: auto; }
 .wb-nature-composer-status:empty { display: none; }
@@ -35,7 +35,7 @@
 }
 .wb-agent-reader .wb-research-tabs, .wb-research-tabs {
   display: grid;
-  grid-template-columns: .65fr 1fr 1fr 1fr;
+  grid-template-columns: 1fr 1fr;
   flex: none;
   padding: 4px;
   margin: 12px 14px 2px;
@@ -207,4 +207,22 @@ details[open] > .wb-condition::after { content: " −"; }
   .wb-nature-confirmation .wb-material-groups summary { padding: 16px 0; }
   .wb-nature-confirmation .wb-material-manifest p { margin-block: 14px; }
   .wb-nature-confirmation .wb-material-manifest h2 { font-size: 18px; }
+}
+
+.wb-artifact-guide { margin: 24px auto; max-width: 30em; color: var(--muted); }
+.wb-history { padding-block: 10px; border-block: 1px solid var(--rule); }
+.wb-history .wb-project-reports { max-height: 320px; overflow: auto; }
+.wb-skill-runs > small { color: var(--muted); }
+.wb-receipts { border-top: 1px solid var(--rule); padding-top: 12px; margin-top: 16px; }
+
+.wb-research-tabpanel[data-report-panel=false] .wb-originals > summary {
+  color: #163b35; font-size: 17px; font-weight: 600; padding: 6px 0 10px;
+}
+.wb-originals { margin-bottom: 14px; }
+.wb-skill-run .wb-output-switch:has(> button:only-child) { margin-block: 4px; }
+@media (max-width: 639px) {
+  .wb-agent-workspace .wb-agent-reader > .wb-agent-reader-heading { display: none; }
+  .wb-agent-workspace .wb-agent-reader > .wb-agent-mobile-tabs { padding: 2px 8px; }
+  .wb-agent-reader .wb-steps { padding-block: 8px; margin-block: 6px; }
+  .wb-agent-reader .wb-research-tabs { margin-top: 4px; }
 }

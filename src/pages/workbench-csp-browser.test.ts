@@ -190,20 +190,21 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       await page.getByRole("button", { name: "确认并开始分析", exact: true }).click();
       await page.getByRole("heading", { name: "合成精读笔记" }).waitFor();
       await page.getByText(skillRunArtifactFixture.markdown.split("\n")[1], { exact: true }).waitFor();
-      await page.getByText("运行回执", { exact: true }).click();
+      await page.getByText("过程与费用回执", { exact: true }).click();
       await page.getByText("2099-01-01T01:00:00Z", { exact: true }).waitFor();
       await page.getByText("causal_chain_reading", { exact: true }).waitFor();
       await page.getByText("已完成", { exact: true }).waitFor();
       expect(calls.find(call => call.path.endsWith("/confirm-and-start"))!.body.skillKey).toBe(key);
-      for (const name of ["报告", "证据篮子", "机制矩阵与探新卡", "Skill 产物与运行"]) {
+      for (const name of ["项目资料", "当前成果"]) {
         await page.getByRole("tab", { name, exact: true }).click();
         await page.getByRole("tabpanel", { name, exact: true }).waitFor();
-        if (name === "证据篮子") expect(await page.getByLabel("项目 p1 证据条数").innerText()).toBe("3");
-        if (name === "机制矩阵与探新卡") {
+        if (name === "项目资料") expect(await page.getByLabel("项目 p1 证据条数").innerText()).toBe("3");
+        if (name === "项目资料") {
+          await page.getByRole("button", { name: "对照矩阵", exact: true }).click();
           await page.getByRole("region", { name: "机制对照矩阵", exact: true }).waitFor();
           expect(await page.locator("[data-relation='supports']").count()).toBe(1);
           expect(await page.locator("[data-relation='unknown']").count()).toBe(1);
-          await page.getByRole("button", { name: "探新卡", exact: true }).click();
+          await page.getByRole("button", { name: "对照矩阵", exact: true }).click();
           expect(await page.locator(".wb-canvas > div").count()).toBe(6);
           await page.getByRole("button", { name: "修订", exact: true }).click();
           expect(await page.getByRole("textbox", { name: "判断内容", exact: true }).inputValue()).toBe(researchArtifactsFixture.judgments[0].claim);

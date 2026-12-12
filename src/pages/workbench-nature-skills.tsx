@@ -35,8 +35,10 @@ export function useWorkbenchNatureSkills(options: Options) {
   const [selection, setSelection] = useState<{ scope: string; evidence: ProjectEvidenceItem[] }>();
   const [pending, setPending] = useState<Pending>();
   const [loading, setLoading] = useState(false), [preparing, setPreparing] = useState(false);
-  const [error, setError] = useState(""), [activeTab, setTab] = useState<ResearchArtifactsTab>("报告");
+  const [error, setError] = useState(""), [activeTab, setTab] = useState<ResearchArtifactsTab>("当前成果");
   const [loadError, setLoadError] = useState("");
+  const [reportFocused, focusReport] = useState(false);
+  const matrixRequested = useRef(false);
   const [evidenceCounts, setCounts] = useState<Record<string, number>>({});
   const [guard] = useState(createProjectEpochGuard);
   const blocked = useRef(new Set<string>()), knownRuns = useRef<Record<string, Record<string, string[]>>>({});
@@ -48,9 +50,10 @@ export function useWorkbenchNatureSkills(options: Options) {
     manifests: new WorkbenchMaterialManifestApi(auth), runs: new WorkbenchSkillRunsApi(auth) }), [auth]);
 
   const reset = useCallback((all = false) => {
+    matrixRequested.current = false; focusReport(false);
     guard.advance(); loadVersion.current++; busy.current = false; loadingScope.current = null;
     for (const client of Object.values(clients)) client.clear();
-    setSelection(undefined); setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setLoadError(""); setTab("报告");
+    setSelection(undefined); setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setLoadError(""); setTab("当前成果");
     setRevocationEpoch(value => value + 1);
     if (all) { knownRuns.current = {}; blocked.current.clear(); setCounts({}); }
   }, [clients, guard]);
@@ -91,7 +94,7 @@ export function useWorkbenchNatureSkills(options: Options) {
             if (cursor) seen.add(cursor);
           } while (cursor); })(),
         ]);
-        const matrix = await clients.judgments.matrix(id, { includeHistory: true }, signal);
+        const matrix = matrixRequested.current ? await clients.judgments.matrix(id, { includeHistory: true }, signal) : { items: [] };
         return { projectId: id, authzEpoch: latest.current.authzEpoch, revocationEpoch: JSON.parse(capturedScope)[2] as number,
           evidence, judgments, matrix: matrix.items, runIds: [] } satisfies ResearchArtifactsData;
       });
@@ -99,7 +102,8 @@ export function useWorkbenchNatureSkills(options: Options) {
       setSelection(undefined); setData(result); setCounts(previous => ({ ...previous, [id]: result.evidence.length }));
     } catch (failure) {
       if (version !== loadVersion.current || capturedScope !== currentScope.current || isAgentAbortError(failure)) return;
-      if (failure instanceof AgentApiError && [404, 410].includes(failure.status)) invalidate({ reason: "not_found" });
+      if (failure instanceof AgentApiError && [401, 403, 404, 410].includes(failure.status))
+        invalidate({ reason: failure.status === 401 ? "authorization_expired" : failure.status === 403 ? "source_revoked" : "not_found" });
       else setLoadError("科研资料读取未完成，请重新读取；报告与对话仍可使用。");
     } finally { if (version === loadVersion.current && capturedScope === currentScope.current) { loadingScope.current = null; setLoading(false); } }
   }, [clients, scopedRequest, invalidate]);
@@ -108,7 +112,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     return () => { guard.advance(); for (const client of Object.values(clients)) client.clear(); };
   }, [scope, available, clients, guard]);
   // Opening a report or changing project does not imply access to research collections.
-  useEffect(() => { setPending(undefined); setTab("报告"); setError(""); busy.current = false; setPreparing(false); loadingScope.current = null; }, [scope, available]);
+  useEffect(() => { setPending(undefined); setTab("当前成果"); setError(""); busy.current = false; setPreparing(false); loadingScope.current = null; }, [scope, available]);
 
   useLayoutEffect(() => {
     if (pending && pending.draft !== options.draft) {
@@ -165,9 +169,34 @@ export function useWorkbenchNatureSkills(options: Options) {
     } finally { if (capturedScope === currentScope.current) { busy.current = false; setPreparing(false); } }
   }
 
+  async function loadMatrix() {
+    if (!projectId || matrixRequested.current || !available || blocked.current.has(projectId)) return;
+    matrixRequested.current = true;
+    if (loadingScope.current === scope) return;
+    const version = loadVersion.current;
+    try {
+      const result = await scopedRequest(signal => clients.judgments.matrix(projectId, { includeHistory: true }, signal));
+      if (version === loadVersion.current) setData(previous => previous && { ...previous, matrix: result.items });
+    } catch (failure) {
+      if (version !== loadVersion.current || isAgentAbortError(failure)) return;
+      matrixRequested.current = false;
+      if (failure instanceof AgentApiError && [401, 403, 404, 410].includes(failure.status))
+        invalidate({ reason: failure.status === 401 ? "authorization_expired" : "source_revoked" });
+      else setLoadError("对照矩阵读取失败，请重新读取。");
+    }
+  }
+
   async function mutate(work: (signal: AbortSignal) => Promise<unknown>) {
     if (!latest.current.canWrite || blocked.current.has(projectId ?? "")) throw aborted();
-    await scopedRequest(work); setPending(undefined); await reload();
+    try {
+      await scopedRequest(work);
+      setPending(undefined);
+      await reload();
+    } catch (failure) {
+      if (scope === currentScope.current && failure instanceof AgentApiError && [401, 403, 404, 410].includes(failure.status))
+        invalidate({ reason: failure.status === 401 ? "authorization_expired" : "source_revoked" });
+      throw failure;
+    }
   }
   function forgetProject(id: string) {
     delete knownRuns.current[id]; blocked.current.delete(id); setCounts(previous => { const next = { ...previous }; delete next[id]; return next; });
@@ -176,8 +205,9 @@ export function useWorkbenchNatureSkills(options: Options) {
     projectId: projectId ?? "", authzEpoch, revocationEpoch, data: visible, skillRunsApi: clients.runs,
     canWrite: options.canWrite && available && !blocked.current.has(projectId ?? ""), activeTab, onTabChange: tab => {
       setTab(tab);
-      if ((tab === "证据篮子" || tab === "机制矩阵与探新卡") && !matches && loadingScope.current !== scope) void reload();
+      if (tab === "项目资料" && !matches && loadingScope.current !== scope) void reload();
     },
+    reportFocused, onShowRun: () => focusReport(false), onMatrix: loadMatrix,
     onInvalidated: invalidate,
     evidenceActions: { loading, error: loadError, onRetry: () => { if (projectId) blocked.current.delete(projectId); void reload(); },
       onRemove: item => mutate(signal => clients.evidence.remove(item.projectId, item.id, item.revision, signal)) },
@@ -195,7 +225,7 @@ export function useWorkbenchNatureSkills(options: Options) {
         epistemicStatus: "hypothesis", lifecycle: "active", readiness: "draft", supportingEvidenceIds: [], counterEvidenceIds: [] } satisfies WriteJudgment, signal)).catch(failure => {
         if (!isAgentAbortError(failure)) setError("探新卡创建未完成，请重新读取后重试。");
       }); }}>新建探新卡草稿</button>,
-    status: <>{!projectId && activeTab !== "报告" && <p>请选择项目以管理证据和科研产物。</p>}{loadError && activeTab === "机制矩阵与探新卡" && <p role="alert">{loadError}</p>}
+    status: <>{!projectId && activeTab !== "当前成果" && <p>请选择项目以管理证据和科研产物。</p>}
       {blocked.current.has(projectId ?? "") && <div><p role="status">来源或访问已撤销，已清除项目正文、运行态和草稿。请重新读取项目资料。</p>
         <button type="button" disabled={!available || loading} onClick={() => { if (projectId) blocked.current.delete(projectId); void reload(); }}>重新读取项目资料</button></div>}</>,
   };
@@ -213,15 +243,15 @@ export function useWorkbenchNatureSkills(options: Options) {
           if (!token.isCurrent() || capturedScope !== currentScope.current) throw aborted();
           const project = knownRuns.current[projectId!] ??= {};
           project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
-          setPending(undefined); setTab("Skill 产物与运行"); latest.current.onStarted();
+          focusReport(false); setPending(undefined); setTab("当前成果"); latest.current.onStarted();
         } finally { if (token.isCurrent() && capturedScope === currentScope.current) { busy.current = false; setPreparing(false); } }
       }} />
     <button type="button" disabled={preparing} onClick={() => { setPending(undefined); setError(""); }}>取消材料确认</button>
     <small>仅取消本次分析，已存入项目的资料保留</small>
   </div>;
-  const showReport = useCallback(() => setTab("报告"), []);
+  const showReport = useCallback(() => { focusReport(true); setTab("当前成果"); }, []);
   return { prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard, preparing,
-    notice: error, showReport };
+    notice: error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }
 
 function ResearchEvidenceForm({ disabled, onAdd }: { disabled: boolean; onAdd: (input: AddProjectEvidence) => Promise<void> }) {

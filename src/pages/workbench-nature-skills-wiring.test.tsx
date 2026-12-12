@@ -91,9 +91,9 @@ async function mount(strict = false, overrides: Partial<WorkbenchAgentWorkspaceP
   await screen.findByRole("button", { name: "会话 p1" }); await waitFor(() => expect(input().disabled).toBe(false));
   // Existing collection-editing flows start with an explicit visit to their panel.
   if (researchReady) {
-    fireEvent.click(screen.getByRole("tab", { name: "证据篮子" }));
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
     await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
-    fireEvent.click(screen.getByRole("tab", { name: "报告" }));
+    fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
   }
   return view;
 }
@@ -119,26 +119,32 @@ it("labels direct runs from the selected evidence and reuses the post-selection 
   expect(document.querySelector(".wb-receipts summary")?.textContent).toContain("工程 PR");
   expect(collectionReads()).toHaveLength(1);
   expect(String(collectionReads()[0][0])).toContain("/evidence");
-  fireEvent.click(screen.getByRole("tab", { name: "机制矩阵与探新卡" }));
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
   await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
+  fireEvent.click(screen.getByRole("button", { name: "对照矩阵" }));
   await waitFor(() => expect(collectionReads()).toHaveLength(4));
 });
 it("keeps default reports and ordinary project navigation free of research collection requests", async () => {
   await mount(true, {}, false);
-  expect(screen.getByRole("tab", { name: "报告" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByRole("tab", { name: "当前成果" }).getAttribute("aria-selected")).toBe("true");
   expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("—"); expect(collectionReads()).toHaveLength(0);
-  fireEvent.click(screen.getByRole("tab", { name: "Skill 产物与运行" })); expect(collectionReads()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("tab", { name: "当前成果" })); expect(collectionReads()).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "项目 p2" }));
   await waitFor(() => expect(document.querySelector(".wb-research-artifacts")?.getAttribute("data-project-id")).toBe("p2"));
+  expect(fetcher.mock.calls.filter(([url]) => /\/(evidence|judgments|mechanism-matrix|material-manifests|skill-runs)(?:[/?]|$)/.test(String(url)))).toHaveLength(0);
   expect(screen.getByLabelText("项目 p2 证据条数").textContent).toBe("—"); expect(collectionReads()).toHaveLength(0);
 });
-it.each(["证据篮子", "机制矩阵与探新卡"])("loads research collections on the first explicit %s visit, then reuses the scoped data", async tab => {
-  await mount(false, {}, false); expect(collectionReads()).toHaveLength(0);
-  fireEvent.click(screen.getByRole("tab", { name: tab }));
+it.each([false, true])("loads the matrix only when requested (%s) and reuses scoped data", async compare => {
+  await mount(false, {}, false);
+  const visit = () => fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  visit();
   await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
-  expect(collectionReads()).toHaveLength(3);
-  fireEvent.click(screen.getByRole("tab", { name: "报告" })); fireEvent.click(screen.getByRole("tab", { name: tab }));
-  expect(collectionReads()).toHaveLength(3);
+  expect(collectionReads()).toHaveLength(2);
+  expect(collectionReads().some(([url]) => String(url).includes("mechanism-matrix"))).toBe(false);
+  if (compare) fireEvent.click(screen.getByRole("button", { name: "对照矩阵" }));
+  await waitFor(() => expect(collectionReads()).toHaveLength(compare ? 3 : 2));
+  fireEvent.click(screen.getByRole("tab", { name: "当前成果" })); visit();
+  expect(collectionReads()).toHaveLength(compare ? 3 : 2);
 });
 it("prepares a Nature Skill directly from the default report tab and updates the evidence count on demand", async () => {
   await mount(false, {}, false); expect(collectionReads()).toHaveLength(0);
@@ -147,7 +153,7 @@ it("prepares a Nature Skill directly from the default report tab and updates the
   expect(posts("/material-manifests")).toHaveLength(1); expect(posts("/confirm-and-start")).toHaveLength(0);
   await confirm(); expect(posts("/confirm-and-start")).toHaveLength(1);
 });
-it.each(Object.entries(NATURE_SKILLS))("wires @%s through a real workspace, manifest, run, SSE and four tabs", async (key, skill) => {
+it.each(Object.entries(NATURE_SKILLS))("wires @%s through a real workspace, manifest, run, SSE and two tabs", async (key, skill) => {
   await mount(); await prepare(skill.label, key === "review_diagnosis");
   const payload = JSON.parse(String(posts("/material-manifests")[0][1]?.body));
   expect(payload.mode).toBe("local_skill"); expect(payload.projectId).toBe("p1"); expect(payload.selections).toHaveLength(3);
@@ -159,11 +165,11 @@ it.each(Object.entries(NATURE_SKILLS))("wires @%s through a real workspace, mani
   expect(JSON.parse(String(init?.body))).toEqual({ skillKey: key, workflowVersion: "v1", expectedDigest: manifest.digest,
     expectedRevision: manifest.revision, confirmExplicit: true, requestKey: expect.stringMatching(/^[a-f0-9-]{36}$/i) });
   expect(posts("/skill-runs")).toHaveLength(0);
-  expect(screen.getByRole("tab", { name: "Skill 产物与运行" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByRole("tab", { name: "当前成果" }).getAttribute("aria-selected")).toBe("true");
   await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("run.phase", { phase: "causal_chain_reading" }, 6, 6)));
     streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("run.heartbeat", { heartbeatAt: "2099-01-01T01:00:00Z" }, 7, 7))); });
   await screen.findByText("2099-01-01T01:00:00Z"); expect(screen.getByText("causal_chain_reading")).toBeTruthy();
-  for (const name of ["报告", "证据篮子", "机制矩阵与探新卡", "Skill 产物与运行"]) {
+  for (const name of ["项目资料", "当前成果"]) {
     fireEvent.click(screen.getByRole("tab", { name })); expect(screen.getByRole("tabpanel", { name })).toBeTruthy();
   }
   expect(posts("/turns")).toHaveLength(0); expect(localStorage.length).toBe(0);
@@ -285,14 +291,14 @@ it("keeps ordinary chat on /turns and deep research on the existing confirmation
   await screen.findByRole("region", { name: "深度研究确认" }); expect(posts("/confirm-and-start")).toHaveLength(0);
 });
 it("removes evidence with its revision and refreshes the sidebar count", async () => {
-  await mount(); fireEvent.click(screen.getByRole("tab", { name: "证据篮子" }));
+  await mount(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
   const basket = screen.getByRole("region", { name: "项目证据篮子" });
   fireEvent.click(within(basket).getAllByRole("button", { name: /^移除 / })[0]);
   await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("2"));
   const removed = fetcher.mock.calls.find(([, init]) => init?.method === "DELETE"); expect(removed?.[1]?.headers).toHaveProperty("If-Match");
 });
 it("adds a pinned source through the basket and includes it in the next manifest", async () => {
-  await mount(); fireEvent.click(screen.getByRole("tab", { name: "证据篮子" }));
+  await mount(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
   fireEvent.click(screen.getByText("加入项目证据"));
   fireEvent.change(screen.getByRole("textbox", { name: "来源标识" }), { target: { value: "local_file:new-pdf" } });
   fireEvent.change(screen.getByRole("textbox", { name: "固定版本" }), { target: { value: "parse-new" } });
@@ -308,7 +314,7 @@ it("pins an explicitly referenced local PDF before preparing the material card",
   const request = JSON.parse(String(posts("/material-manifests")[0][1]?.body)); expect(request.selections).toHaveLength(4);
 });
 it("saves scientific revisions while showing one current editor and its history", async () => {
-  await mount(); fireEvent.click(screen.getByRole("tab", { name: "机制矩阵与探新卡" })); fireEvent.click(screen.getByRole("button", { name: "探新卡" }));
+  await mount(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
   fireEvent.click(screen.getByRole("button", { name: "修订" }));
   fireEvent.change(screen.getByRole("textbox", { name: "判断内容" }), { target: { value: "经过证据核查的新科学判断" } });
   fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
@@ -320,8 +326,8 @@ it("saves scientific revisions while showing one current editor and its history"
   expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({ claim: "经过证据核查的新科学判断", readiness: "draft", expectedRevision: researchArtifactsFixture.judgments[0].revision });
 });
 it("privacy-deletes a judgment and clears dependent workspace caches", async () => {
-  await mount(); await prepare(); await confirm(); fireEvent.click(screen.getByRole("tab", { name: "机制矩阵与探新卡" }));
-  fireEvent.click(screen.getByRole("button", { name: "探新卡" })); fireEvent.click(screen.getByRole("button", { name: "隐私彻底删除" }));
+  await mount(); await prepare(); await confirm(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+   fireEvent.click(screen.getByRole("button", { name: "隐私彻底删除" }));
   fireEvent.click(within(screen.getByRole("dialog", { name: "确认隐私删除" })).getByRole("button", { name: "永久删除" }));
   await waitFor(() => expect(judgments).toHaveLength(0));
   await waitFor(() => expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown.split("\n")[1]));
@@ -355,14 +361,14 @@ it.each(["artifact", "judgment", "report_excerpt"])("keeps untrusted %s content 
     await prepare(); fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
     await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === untrustedScientificText);
   } else {
-    fireEvent.click(screen.getByRole("tab", { name: surface === "judgment" ? "机制矩阵与探新卡" : "证据篮子" }));
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
     if (surface === "judgment") {
-      fireEvent.click(screen.getByRole("button", { name: "探新卡" }));
+
       fireEvent.click(screen.getByRole("button", { name: "修订" }));
       expect(screen.getByRole("textbox", { name: "判断内容" }).textContent).toBe(untrustedScientificText);
     } else expect(screen.getAllByText(untrustedScientificText).length).toBeGreaterThan(0);
   }
-  const panel = screen.getByRole("tabpanel", { name: surface === "artifact" ? "Skill 产物与运行" : surface === "judgment" ? "机制矩阵与探新卡" : "证据篮子" });
+  const panel = screen.getByRole("tabpanel", { name: surface === "artifact" ? "当前成果" : "项目资料" });
   expect(panel.textContent).toContain(untrustedScientificText); expect(panel.querySelectorAll("script,img,a")).toHaveLength(0);
   expect(fetcher.mock.calls.some(([url]) => String(url).includes("assets.invalid"))).toBe(false);
 });
@@ -373,7 +379,7 @@ it.each(["project-switch", "source.revoked"])("fences ignored AbortSignals on la
   interceptor = (path, init) => path.includes("/artifacts/") || (path === "/api/agent/projects/p1/evidence" && (init.method ?? "GET") === "GET")
     ? new Promise(resolve => { late.push({ path, signal: init.signal!, finish: resolve }); }) : undefined;
   await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("artifact.updated", { artifactId: "reading-A", artifactRevision: 2, state: "partial" }, 6, 6))); });
-  fireEvent.click(screen.getByRole("tab", { name: "证据篮子" }));
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
   fireEvent.click(within(screen.getByRole("region", { name: "项目证据篮子" })).getAllByRole("button", { name: /^移除 / })[0]);
   await waitFor(() => expect(late).toHaveLength(2));
   if (boundary === "source.revoked") await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))); });

@@ -11,7 +11,7 @@ import WorkbenchAgentWorkspace, { type WorkbenchAgentReportSlotProps, type Workb
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import WorkbenchReportPanel from "./WorkbenchReportPanel";
 import WorkbenchAgentMessage, { isSafeHttpUrl } from "./WorkbenchAgentMessage";
-import WorkbenchAgentUsage, { formatNusd } from "./WorkbenchAgentUsage";
+import { formatNusd } from "./WorkbenchAgentUsage";
 import { AgentFailureCard, ResearchConfirmCard, ResearchProgressCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
 import { WorkbenchApi, WorkbenchError, type Job, type Session, type Study } from "./workbench-api";
 import { WorkbenchAgentStreamClient, type AgentStreamOptions } from "./workbench-agent-stream";
@@ -162,6 +162,7 @@ beforeEach(async () => {
     const body = init.body ? JSON.parse(String(init.body)) : {};
     if (url.pathname === "/api/session") return serverSession ? json(serverSession) : json({ detail: { code: "authentication_required" } }, 401);
     if (/^\/api\/session\/logout/.test(path)) { serverSession = undefined; return json({ ok: true }); }
+    if (/^\/api\/agent\/projects\/[^/]+\/(evidence|judgments)$/.test(url.pathname)) return json({ items: [], nextCursor: null });
     if (url.pathname === "/api/agent/usage") return json(usage);
     if (url.pathname === "/api/agent/local-files") return json({ files: localFileFixtures, total: localFileFixtures.length, limit: 100, offset: 0 });
     if (url.pathname === "/api/agent/local-files/limits") return json({ limits: { singleFileBytes: { pdf: 20971520, txt: 2097152, md: 2097152, html: 2097152 }, accountBytes: 209715200, accountFiles: 100 }, usage: { bytes: 0, files: 0 }, remaining: { bytes: 209715200, files: 100 } });
@@ -272,9 +273,14 @@ function show(path = "/research?project=p1&session=s1", overrides: Partial<Workb
   return render(strict ? <StrictMode>{content}</StrictMode> : content);
 }
 async function ready() { await screen.findByRole("button", { name: "A 第一对话" }); await waitFor(() => expect(composer().disabled).toBe(false)); await flush(); }
-function openSources() { if (!screen.queryByRole("dialog", { name: "可用资料" })) fireEvent.click(screen.getByRole("button", { name: /^可用资料 \d\/4$/ })); }
+function openSources() { if (!screen.queryByRole("dialog", { name: "可用资料" })) fireEvent.click(screen.getByRole("button", { name: "资料" })); }
 function sourceSwitch(name: string) { openSources(); return screen.getByRole("switch", { name }); }
 function allSourceSwitches() { openSources(); return screen.getAllByRole("switch"); }
+function openReportHistory() {
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  const history = screen.getByText("历史报告与归档");
+  if (!history.closest("details")?.open) fireEvent.click(history);
+}
 function openReportPane() { const button = screen.queryByRole("button", { name: "打开报告栏" }); if (button) fireEvent.click(button); }
 async function send(text = "私密用户消息") {
   await ready(); fireEvent.change(composer(), { target: { value: text } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
@@ -934,6 +940,7 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     });
     expect(control.getAttribute("aria-checked")).toBe("false"); expect((control as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "关闭可用资料" }));
+    openReportHistory();
     expect(screen.getByRole("button", { name: /报告 #1 · 当前会话核对的报告/ })).toBeTruthy();
     expect(screen.queryByText("旧会话迟到的报告")).toBeNull();
     expect(screen.queryByRole("button", { name: "重试同步" })).toBeNull();
@@ -978,9 +985,12 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     const start = screen.getByRole("button", { name: "开始研究" }); fireEvent.click(start); fireEvent.click(start);
     expect(calls(/\/settings$/, "PATCH")).toHaveLength(0); expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
   });
-  it("retains the existing usage component for other consumers", () => {
-    render(<WorkbenchAgentUsage usage={{ ...usage, track2: { ...usage.track2, configured: false, state: "unconfigured" } }} />);
-    expect(screen.getByRole("status").textContent).toContain("Agent 额度尚未配置或当前不可用");
+  it("shows the server quota once in the research confirmation", async () => {
+    cards = [researchCard()];
+    show();
+    const card = await screen.findByRole("region", { name: "深度研究确认" });
+    expect(await within(card).findByText(`今日研究额度剩余 ${cards[0].quota!.remainingDaily} 次`)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "研究和 Agent 用量" })).toBeNull();
   });
 });
 
@@ -2380,6 +2390,7 @@ describe("independent adversarial audit regressions", () => {
     vi.mocked(api.jobs).mockReturnValueOnce(pendingJobs.promise);
     show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await ready();
     await waitFor(() => expect((sourceSwitch("项目报告") as HTMLButtonElement).disabled).toBe(false));
+    openReportHistory();
     expect(screen.getByRole("button", { name: "报告 #1 · 同名报告" })).toBeTruthy(); expect(settingsReads).toBe(2);
     await act(async () => { pendingSettings.resolve(json({ ...DEFAULT_PROJECT_SETTINGS, use_reports: false })); pendingJobs.resolve({ items: [], total: 0, offset: 0, limit: 20 }); });
     expect(sourceSwitch("项目报告").getAttribute("aria-checked")).toBe("true");
@@ -3842,7 +3853,7 @@ describe("separate upload and management routes", () => {
   it("uses the same upload flow from management, keeps the selected scope, and returns focus to management", async () => {
     const files = localApi(); localFileFixtures = [sample];
     show(undefined, { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
-    const trigger = screen.getByRole("button", { name: "文件管理" }); trigger.focus(); fireEvent.click(trigger);
+    const trigger = screen.getByRole("button", { name: "资料" }); trigger.focus(); openSources(); fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
     const manager = await screen.findByRole("dialog", { name: "文件管理" });
     const card = await within(manager).findByRole("article", { name: sample.filename });
     expect(within(card).queryByRole("button", { name: "删除文件" })).toBeNull();
@@ -3867,7 +3878,7 @@ describe("separate upload and management routes", () => {
 
   it("uploads project material to the project without creating a conversation", async () => {
     const files = localApi(); show("/research?project=p1", { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "项目资料" }));
+    openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料页" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "项目资料" })).getByRole("button", { name: "上传文献" }));
     const dialog = await screen.findByRole("dialog", { name: "上传文献" }); await within(dialog).findByText(/TXT 2.0 MiB/);
     expect(within(dialog).getByText("项目 · Project A")).toBeTruthy();
@@ -3881,7 +3892,7 @@ describe("separate upload and management routes", () => {
 
   it("defaults management uploads to an empty project's scope and creates a conversation only when selected", async () => {
     const files = localApi(); show("/research?project=p1", { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
+    openSources(); fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "文件管理" })).getByRole("button", { name: "上传文献" }));
     const dialog = await screen.findByRole("dialog", { name: "上传文献" });
     expect((within(dialog).getByRole("combobox", { name: "上传目标" }) as HTMLSelectElement).value).toBe("study");
@@ -3903,7 +3914,7 @@ describe("separate upload and management routes", () => {
     intercept = path => new URL(path, "https://fixture.test").pathname === "/api/agent/sessions/s3" ? detail.promise : undefined;
     act(() => go("/research?project=p2&session=s3"));
     await waitFor(() => expect(composer().disabled).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
+    openSources(); fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
     const manager = await screen.findByRole("dialog", { name: "文件管理" });
     const upload = within(manager).getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
     expect(upload.disabled).toBe(true); fireEvent.click(upload);
@@ -3926,7 +3937,7 @@ describe("separate upload and management routes", () => {
     intercept = path => new URL(path, "https://fixture.test").pathname === "/api/agent/sessions/s3" ? detail.promise : undefined;
     act(() => go("/research?project=p2&session=s3"));
     await waitFor(() => expect(composer().disabled).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "项目资料" }));
+    openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料页" }));
     const project = await screen.findByRole("dialog", { name: "项目资料" });
     const upload = within(project).getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
     expect(upload.disabled).toBe(false); fireEvent.click(upload);
@@ -3999,7 +4010,7 @@ describe("separate upload and management routes", () => {
 
   it("verifies a project upload against the current conversation without adding or changing bindings", async () => {
     const files = localApi(); show(undefined, { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "项目资料" }));
+    openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料页" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "项目资料" })).getByRole("button", { name: "上传文献" }));
     const dialog = await screen.findByRole("dialog", { name: "上传文献" }); await within(dialog).findByText(/TXT 2.0 MiB/);
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: [new File(["project"], "project.txt")] } });
@@ -4042,7 +4053,7 @@ describe("separate upload and management routes", () => {
 
   it("retains the local literature citation route after separating upload", async () => {
     localFileFixtures = [sample]; show(); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "本地文献" }));
+    openSources(); fireEvent.click(screen.getByRole("button", { name: "本地文献与笔记" }));
     const dialog = await screen.findByRole("dialog", { name: "本地文献与引用" });
     fireEvent.click(await within(dialog).findByRole("button", { name: /展开/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "引用本文件" }));
@@ -4093,6 +4104,7 @@ describe("issue 242 project report synchronization", () => {
     show(); await ready();
     expect(vi.mocked(api.jobs)).toHaveBeenCalledTimes(1);
     await act(async () => stale.resolve({ items: [{ ...jobs[0], status: "queued" }], total: 1, offset: 0, limit: 20 }));
+    openReportHistory();
     expect(await screen.findByRole("button", { name: /报告 #1 · 同名报告/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /报告 #2 · 同名报告/ })).toBeTruthy();
     expect(vi.mocked(api.jobs)).toHaveBeenCalledTimes(2);
@@ -4137,6 +4149,7 @@ describe("issue 242 project report synchronization", () => {
     fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await flush();
     expect(oldSignal?.aborted).toBe(true);
     await act(async () => late.resolve({ items: [report("late")], total: 1, offset: 0, limit: 20 }));
+    openReportHistory();
     expect(screen.getByRole("button", { name: /报告 #1 · B 的报告/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /报告 #1 · 同名报告/ })).toBeNull();
   });
@@ -4155,6 +4168,7 @@ describe("issue 242 project report synchronization", () => {
     }));
     show(); await ready();
     expect(vi.mocked(api.jobs).mock.calls.map(call => call[1])).toEqual([0, 2]);
+    openReportHistory();
     const list = within(document.querySelector(".wb-project-report-list") as HTMLElement);
     expect(list.getAllByRole("button")).toHaveLength(2);
     expect(list.getByRole("button", { name: /报告 #1/ })).toBeTruthy();
@@ -4178,6 +4192,7 @@ describe("issue 242 project report synchronization", () => {
     const finished = researchCard({ status: "confirmed", progressPhase: "ready", jobId: "a", reportReady: true, query: "A 的迟到材料" });
     await act(async () => late.resolve(json({ sessionId: "s1", cards: [finished] })));
     expect(screen.queryByText("A 的迟到材料")).toBeNull();
+    openReportHistory();
     expect(screen.getByRole("button", { name: /报告 #1 · B 的报告/ })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "研究进度" })).toBeNull();
   });
@@ -4196,6 +4211,7 @@ describe("report origin navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Project A" })); await flush();
     // Use the actual project report list and its open action.
     openReportPane();
+    openReportHistory();
     const reportList = await screen.findByRole("button", { name: "报告 #1 · 同名报告" });
     fireEvent.click(reportList);
     fireEvent.click(await screen.findByRole("button", { name: "打开生成对话" }));

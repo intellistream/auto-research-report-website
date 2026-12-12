@@ -95,6 +95,9 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
   const [billingBlocked, setBillingBlocked] = useState<Record<string, boolean>>({});
   const [erased, setErased] = useState<SkillRunInvalidation["reason"] | null>(null);
   const [selection, select] = useState<Record<string, string>>({});
+  const [chosen, choose] = useState<{ latest: string; id: string }>();
+  const latest = runIds.at(-1) ?? "";
+  const focused = chosen?.latest === latest && runIds.includes(chosen.id) ? chosen.id : latest;
   const [reload, setReload] = useState(0);
   const busy = useRef(new Set<string>()), currentRuns = useRef<Record<string, SkillRunView>>({});
   const artifactIndexes = useRef<Record<string, { runId: string; revision: number; state: "partial" | "ready" | "revoked" }>>({});
@@ -251,6 +254,10 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
     {erased ? <p role="status">{erased === "authorization_expired" ? "登录授权已过期，已清除本地内容。" : erased === "not_found"
       ? "运行不存在或已无权访问，已清除本地内容。" : "已撤销：原始来源已过期或删除，已清除产物正文与预览。"}</p> : <>
       {!runIds.length && <p>暂无运行记录。四大科研 Skill 的运行与深度研究记录将在这里显示。</p>}
+      <small>本会话 · 本次打开可见</small>
+      {runIds.length > 1 && <select aria-label="切换成果" value={focused} onChange={event => choose({ latest, id: event.target.value })}>
+        {runIds.map((id, index) => <option key={id} value={id}>{index + 1} · {runs[id] ? skillLabels[runs[id].skillKey] : "读取中"}</option>)}
+      </select>}
       {!!runIds.length && <button className="wb-refresh" aria-label="重新读取运行状态" type="button" onClick={() => { setErrors({}); setReload(value => value + 1); }}>刷新</button>}
       {Object.entries(errors).filter(([id]) => !runs[id]).map(([id, message]) => <p key={id} role="alert">{message}</p>)}
       {Object.values(runs).map(run => {
@@ -258,32 +265,9 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
         const resumable = !!run.nextStage && ["partial", "failed", "running", "queued"].includes(run.state) && run.skillKey !== "deep_research";
         const outputs = run.artifacts.map(index => artifacts[index.id]).filter(Boolean);
         const selected = outputs.find(item => item.id === selection[run.id]) ?? outputs[0];
-        return <article key={run.id} className="wb-skill-run" aria-label={skillLabels[run.skillKey]}>
+        return <article hidden={focused !== run.id} key={run.id} className="wb-skill-run" aria-label={skillLabels[run.skillKey]}>
           <h3>{skillLabels[run.skillKey]} <strong className="wb-state">{stateLabels[run.state]}</strong></h3>
           <Progress run={run} />
-          <details className="wb-receipts"><summary>
-            {run.receipts.map((receipt, i) => {
-              const item = evidence.find(source => source.id === receipt.evidenceId);
-              return <span className="wb-chip" key={receipt.evidenceId} title={item?.paperIdentity.prKey || item?.sourceKey}>{item
-                ? <ResearchSource source={item.sourceKey} item={item} /> : `材料 ${i + 1}`}
-                {receipt.status !== "consumed" && receiptLabels[receipt.status]}</span>;
-            })}
-            <span>运行回执</span>
-          </summary>
-          <dl className="wb-skill-status">
-            <div><dt>当前阶段</dt><dd>{run.phase ?? "尚未开始"}</dd></div>
-            <div><dt>最近更新</dt><dd>{run.heartbeatAt ?? "暂无"}</dd></div>
-            <div><dt>已完成阶段</dt><dd>{run.completedStages.join("、") || "暂无"}</dd></div>
-            <div><dt>下一阶段</dt><dd>{run.nextStage ?? "无"}</dd></div>
-            <div><dt>流程版本</dt><dd>{run.workflowVersion} · 修订 {run.revision}</dd></div>
-            {run.errorCode && <div><dt>异常标识</dt><dd>{run.errorCode}</dd></div>}
-          </dl>
-          <ul>{run.receipts.map(receipt => <li key={receipt.evidenceId}>
-            <strong>{receipt.evidenceId}</strong>：{receiptLabels[receipt.status]}
-            {receipt.reason && <p>{receipt.reason === "engine_materials_unsupported" ? "私有 PDF 未发送到远端，未传输、未消费。" : `原因：${receipt.reason}`}</p>}
-            {receipt.consumedDigest && <p>消费摘要：{receipt.consumedDigest}</p>}
-            {receipt.consumerStage && <p>消费阶段：{receipt.consumerStage}</p>}
-          </li>)}</ul>{!run.receipts.length && <p>暂无消费回执；选中材料不表示已读。</p>}</details>
           {blocked && <p role="alert" className="wb-research-warning">费用待核销，已禁止自动重跑。请等待费用核销。</p>}
           <div className="wb-research-actions">
             {resumable && <button type="button" disabled={!canWrite || pending[run.id] || blocked} onClick={() => void act(run, "resume")}>继续下一阶段</button>}
@@ -302,6 +286,29 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
               </>}
             </section>;
           })}
+          <details className="wb-receipts"><summary>
+            {run.receipts.map((receipt, i) => {
+              const item = evidence.find(source => source.id === receipt.evidenceId);
+              return <span className="wb-chip" key={receipt.evidenceId} title={item?.paperIdentity.prKey || item?.sourceKey}>{item
+                ? <ResearchSource source={item.sourceKey} item={item} /> : `材料 ${i + 1}`}
+                {receipt.status !== "consumed" && receiptLabels[receipt.status]}</span>;
+            })}
+            <span>过程与费用回执</span>
+          </summary>
+          <dl className="wb-skill-status">
+            <div><dt>当前阶段</dt><dd>{run.phase ?? "尚未开始"}</dd></div>
+            <div><dt>最近更新</dt><dd>{run.heartbeatAt ?? "暂无"}</dd></div>
+            <div><dt>已完成阶段</dt><dd>{run.completedStages.join("、") || "暂无"}</dd></div>
+            <div><dt>下一阶段</dt><dd>{run.nextStage ?? "无"}</dd></div>
+            <div><dt>流程版本</dt><dd>{run.workflowVersion} · 修订 {run.revision}</dd></div>
+            {run.errorCode && <div><dt>异常标识</dt><dd>{run.errorCode}</dd></div>}
+          </dl>
+          <ul>{run.receipts.map(receipt => <li key={receipt.evidenceId}>
+            <strong>{receipt.evidenceId}</strong>：{receiptLabels[receipt.status]}
+            {receipt.reason && <p>{receipt.reason === "engine_materials_unsupported" ? "私有 PDF 未发送到远端，未传输、未消费。" : `原因：${receipt.reason}`}</p>}
+            {receipt.consumedDigest && <p>消费摘要：{receipt.consumedDigest}</p>}
+            {receipt.consumerStage && <p>消费阶段：{receipt.consumerStage}</p>}
+          </li>)}</ul>{!run.receipts.length && <p>暂无消费回执；选中材料不表示已读。</p>}</details>
         </article>;
       })}
     </>}
