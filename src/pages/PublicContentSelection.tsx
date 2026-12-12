@@ -1,3 +1,4 @@
+import LocalFileContentSelection, { type LocalContentSelectionProps } from "./LocalFileContentSelection";
 import { ChevronUp } from "lucide-react";
 import PublicNotesMarks from "./PublicNotesMarks";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -36,7 +37,7 @@ export interface PublicContentSelectionProps {
   onOpenNotes?: (ids: string[]) => void;
 }
 
-export default function PublicContentSelection({ source, blocks, children, onSelectionChange, external, onAddNote, onOpenNotes }: PublicContentSelectionProps) {
+function PublicSourceSelection({ source, blocks, children, onSelectionChange, external, onAddNote, onOpenNotes }: PublicContentSelectionProps) {
   const identity = sourceIdentity(source);
   const [query] = useSearchParams();
   const anchor = query.get("selection");
@@ -197,7 +198,8 @@ export default function PublicContentSelection({ source, blocks, children, onSel
   }
   const login = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
   const mirrorHref = login ? `${new URL(login).origin}/#/${source.kind === "page" ? "feedback-source" : source.kind === "daily" ? "reports" : "topics"}/${source.id}?version=${source.version}${source.surface === "analysis" ? "&view=analysis-source" : source.kind === "topic" ? "&view=report" : ""}` : undefined;
-  return <div className={`public-content-selection${external ? " public-content-selection--external" : ""}${enabled ? " public-content-selection--enabled" : ""}`} ref={root} data-feedback-day={source.kind === "daily" ? source.id : undefined} data-feedback-version={source.kind === "daily" ? source.version : undefined} onPointerUp={event => {
+  return <div className={`public-content-selection${external ? " public-content-selection--external" : ""}${enabled ? " public-content-selection--enabled" : ""}`} ref={root} data-feedback-day={source.kind === "daily" ? source.id : undefined} data-feedback-version={source.kind === "daily" ? source.version : undefined}
+    data-public-reader-kind={!external ? source.kind : undefined} data-public-reader-id={!external ? source.id : undefined} data-public-reader-version={!external ? source.version : undefined} onPointerUp={event => {
     if (!(event.target as Element).closest('[data-selection-ignore="true"]')) capture();
   }} onKeyUp={event => {
     if (event.key === "Escape") {
@@ -247,4 +249,8 @@ export default function PublicContentSelection({ source, blocks, children, onSel
       </aside>
     </div>}
   </div>;
+}
+
+export default function PublicContentSelection(props: PublicContentSelectionProps | LocalContentSelectionProps) {
+  return "local" in props ? <LocalFileContentSelection {...props} /> : <PublicSourceSelection {...props} />;
 }

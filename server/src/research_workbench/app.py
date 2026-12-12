@@ -8,9 +8,10 @@ import os
 import shutil
 import sqlite3
 import stat
+import threading
 from contextlib import asynccontextmanager, closing, suppress
 from datetime import datetime
-from time import time
+from time import monotonic, time
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Query, Request
@@ -33,6 +34,7 @@ from .agent_runtime.workers import (
     seed_default_quotas,
     writer_metrics_snapshot,
 )
+from .agent_storage.control_schema import ControlSchemaError
 from .archive_backup import RECOVERY_GENERATION_BLOCK
 from .archive_contract import (
     ARCHIVE_MIGRATION_PENDING,
@@ -229,11 +231,21 @@ async def _agent_outbox_loop(config, worker, interval):
                 try:
                     await task
                 except Exception as exc:
-                    LOG.error("Agent outbox failed (%s)", type(exc).__name__)
+                    LOG.error(
+                        "Agent outbox failed (%s)",
+                        type(exc).__name__,
+                        extra={"error_code": exc.code}
+                        if isinstance(exc, ControlSchemaError)
+                        else {},
+                    )
                 raise
             except Exception as exc:
                 worker.record_failure()
-                LOG.error("Agent outbox failed (%s)", type(exc).__name__)
+                LOG.error(
+                    "Agent outbox failed (%s)",
+                    type(exc).__name__,
+                    extra={"error_code": exc.code} if isinstance(exc, ControlSchemaError) else {},
+                )
             await asyncio.sleep(interval)
     finally:
         worker.set_running(False)
@@ -261,6 +273,7 @@ def create_app(
     agent_systemone_client=None,
     agent_answer_generator=None,
     agent_skill_registry=None,
+    agent_skill_stage_executor=None,
     integration_secret_resolver=None,
     agent_heartbeat_seconds=None,
     agent_disconnect_grace_seconds=None,
@@ -341,6 +354,7 @@ def create_app(
             application.include_router(research.router)
             kb_store = runtime_router = outbox_task = maintenance_task = reports_task = None
             cold_scheduler = pull_runner = unstarted_reconciler = feedback_scheduler = None
+            local_files_task = local_files_worker = None
             owned_clients = []
             application.state.v4 = False
             application.state.feedback_scheduler = None
@@ -511,6 +525,74 @@ def create_app(
                         config.feedback_reviewer_ids,
                         ai=feedback_ai,
                     )
+                    from .local_files.api import build_local_files_router
+                    from .local_files.worker import LocalFileWorker
+
+                    local_files_router = build_local_files_router(
+                        runtime_router=runtime_router,
+                        member_dependency=require_agent_member,
+                        control_store=control_store,
+                        kb_store=kb_store,
+                        clock=clock,
+                        tree_cache=tree_cache,
+                    )
+                    local_files_worker = LocalFileWorker(
+                        local_files_router.service,
+                        concurrency=config.local_files.concurrency,
+                        timeout=config.local_files.timeout_seconds,
+                        options=config.local_files.parser_options(),
+                    )
+                    local_files_worker.maintenance = config.maintenance
+                    application.state.local_files_service = local_files_router.service
+                    application.state.local_files_worker = local_files_worker
+                    application.include_router(local_files_router)
+                    from .project_evidence import build_project_evidence_router
+
+                    application.include_router(
+                        build_project_evidence_router(
+                            runtime_router=runtime_router,
+                            member_dependency=require_agent_member,
+                            research_store=store,
+                            public_resolver=notes_router.service.public_source_resolver,
+                            clock=clock,
+                        )
+                    )
+                    from .project_judgments import build_project_judgments_router
+
+                    application.include_router(
+                        build_project_judgments_router(
+                            runtime_router=runtime_router,
+                            member_dependency=require_agent_member,
+                            research_store=store,
+                            public_resolver=notes_router.service.public_source_resolver,
+                            clock=clock,
+                        )
+                    )
+                    from .agent_skills.material_manifest_api import build_material_manifest_router
+
+                    application.include_router(
+                        build_material_manifest_router(
+                            runtime_router=runtime_router,
+                            member_dependency=require_agent_member,
+                            research_store=store,
+                            public_resolver=notes_router.service.public_source_resolver,
+                            clock=clock,
+                        )
+                    )
+                    from .agent_skills.skill_run_api import build_skill_run_router
+
+                    application.include_router(
+                        build_skill_run_router(
+                            runtime_router=runtime_router,
+                            member_dependency=require_agent_member,
+                            research_store=store,
+                            public_resolver=notes_router.service.public_source_resolver,
+                            clock=clock,
+                            executor=agent_skill_stage_executor,
+                        )
+                    )
+                    await asyncio.to_thread(local_files_worker.recover, startup=True)
+                    local_files_task = asyncio.create_task(local_files_worker.loop())
                     outbox = AgentOutboxWorker(
                         control_store,
                         kb_store,
@@ -577,6 +659,12 @@ def create_app(
             finally:
                 if feedback_scheduler is not None:
                     await feedback_scheduler.stop()
+                if local_files_worker is not None:
+                    local_files_worker.stop()
+                if local_files_task is not None:
+                    local_files_task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await local_files_task
                 if reports_task is not None:
                     reports_task.cancel()
                     with suppress(asyncio.CancelledError):
@@ -623,6 +711,8 @@ def create_app(
                 application.state.research_worker = None
                 application.state.research_store = None
                 for name in (
+                    "local_files_service",
+                    "local_files_worker",
                     "control_store",
                     "user_kb_store",
                     "agent_runtime",
@@ -758,20 +848,42 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
-    @application.get("/readyz")
-    async def ready():
-        if not generation_ready():
-            return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
+    control_ready_lock = threading.Lock()
+    last_control_ready = None
+
+    def control_readiness():
+        nonlocal last_control_ready
+        identity = None
         try:
+            info = config.database.stat(follow_symlinks=False)
+            identity = (info.st_dev, info.st_ino)
             with closing(
-                sqlite3.connect(config.database.as_uri() + "?mode=rw", uri=True, timeout=1)
+                sqlite3.connect(config.database.as_uri() + "?mode=ro", uri=True, timeout=0.02)
             ) as connection:
                 marker = connection.execute(
                     "SELECT value FROM wb_runtime_meta WHERE key='audience'"
                 ).fetchone()
                 if marker != ("private-workbench",):
                     raise sqlite3.OperationalError("invalid database role")
-        except sqlite3.Error:
+        except (sqlite3.Error, OSError) as exc:
+            # Keep a verified service-role marker through the former one-second
+            # busy window. Account/source authorization always reads fresh state.
+            with control_ready_lock:
+                if (getattr(exc, "sqlite_errorcode", 0) & 0xFF) in {5, 6}:
+                    return bool(
+                        last_control_ready
+                        and last_control_ready[0] == identity
+                        and monotonic() - last_control_ready[1] < 1
+                    )
+                last_control_ready = None
+            return False
+        with control_ready_lock:
+            last_control_ready = (identity, monotonic())
+        return True
+
+    @application.get("/readyz")
+    async def ready():
+        if not generation_ready() or not await asyncio.to_thread(control_readiness):
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
         result = {"status": "ready", "service": "private-research-workbench"}
         if getattr(application.state, "v4", False):

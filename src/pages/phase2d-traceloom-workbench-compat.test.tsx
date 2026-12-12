@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// @ts-expect-error Node Web Crypto supplies jsdom's missing browser primitive; the app has no Node typings.
+// Node Web Crypto supplies jsdom's missing browser primitive.
 import { webcrypto } from "node:crypto";
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -166,6 +166,8 @@ beforeEach(async () => {
     if (/^\/(word-reports|group-research|topic-assets|data|evidence)\//.test(path)) {
       return new Response(publicText(path.slice(1)), { headers: { "Content-Type": path.endsWith(".json") ? "application/json" : "text/plain" } });
     }
+    if (path === "/api/agent/local-files") return json({ files: [], total: 0, limit: 100, offset: 0 });
+    if (path === "/api/agent/local-files/limits") return json({ limits: { singleFileBytes: { pdf: 20971520, txt: 2097152, md: 2097152, html: 2097152 }, accountBytes: 209715200, accountFiles: 100 }, usage: { bytes: 0, files: 0 }, remaining: { bytes: 209715200, files: 100 } });
     if (path === "/api/session") return session ? json(session) : denied("authentication_required");
     if (path === "/api/session/logout") { session = undefined; return json({ ok: true }); }
     if (path === "/auth/local/login") { session = login(); return json(session); }
@@ -221,6 +223,7 @@ beforeEach(async () => {
       }
       return json(notes.find(row => row.externalNoteId === externalNoteId));
     }
+    if (path === "/api/admin/local-files/limits") return json({ limits: { accountBytes: 209715200, accountFiles: 100, singleFileBytes: { pdf: 20971520, txt: 10485760, md: 10485760, html: 10485760 } } });
     if (path === "/api/admin/members") return json({ members: [session!.member], next_offset: null });
     unexpected.push(`${method} ${path}`); throw new Error(`Unhandled Phase 2D HTTP request: ${method} ${path}`);
   });
@@ -260,8 +263,8 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
   });
   it("shares all private API proxies between dev and preview", () => {
     const prefixes = JSON.parse(viteConfig.match(/Object\.fromEntries\((\[[^\]]+\])/s)![1]);
-    expect(prefixes).toEqual(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/auth", "/api/session"]);
-    expect(viteConfig).toMatch(/\.map\(prefix => \[prefix, \{ target: env\.RESEARCH_API_PROXY, changeOrigin: true \}\]\)/);
+    expect(prefixes).toEqual(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]);
+    expect(viteConfig).toMatch(/\.map\(prefix => \[prefix, \{ target: env\.RESEARCH_API_PROXY, changeOrigin: false \}\]\)/);
     for (const server of ["server", "preview"]) expect(viteConfig).toMatch(new RegExp(`${server}: \\{[^}]*proxy: researchProxy`));
   });
 });

@@ -8,7 +8,8 @@ import { reportDisplayTitle } from "./workbench-report-presentation";
 export type ReportReferenceOption = { reference: StructuredReferenceChip; number: number; title?: string };
 export interface WorkbenchAgentComposerProps {
   composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; streaming: boolean;
-  textareaRef: RefObject<HTMLTextAreaElement | null>; reports: ReportReferenceOption[]; sections: StructuredReferenceChip[];
+  textareaRef: RefObject<HTMLTextAreaElement | null>; localReferences?: StructuredReferenceChip[]; onUpload?: () => void;
+  reports: ReportReferenceOption[]; sections: StructuredReferenceChip[];
   onChange: (patch: Partial<AgentWorkspaceState["composer"]>) => void;
   onSelectSkill: (skill: AgentSkillName) => void; onAddReference: (reference: StructuredReferenceChip) => void;
   onSend: (text?: string) => void; onCancelTurn: () => void;
@@ -82,6 +83,8 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
       id: reference.id, label: `@报告：${title ?? reportDisplayTitle(reference.label)}`, description: `报告 #${number}`,
       group: "引用" as const, reference, reason: !props.settings.use_reports ? "请先在可用资料中开启项目报告" : undefined,
     })),
+    ...(props.localReferences || []).map(reference => ({ id: reference.id, label: `@${reference.kind === "note" ? "笔记" : "文件"}：${reference.label}`, group: "引用" as const, reference, reason: reference.kind === "note" && !props.settings.use_notes ? "请先在可用资料中开启笔记" : undefined })),
+
     ...props.sections.map(reference => ({ id: reference.id, label: `@章节：${reference.sectionTitle || reference.label}`, group: "引用" as const, reference, reason: !props.settings.use_reports ? "请先在可用资料中开启项目报告" : undefined })),
   ];
   const options = mentionOptions.filter(option => !keyword || [
@@ -131,7 +134,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
         <p>留空关键词可查询全部；输入问题后点击发送。修改问题会从第一页重新查询。</p>
       </fieldset>}
       <label className="wb-sr-only" htmlFor={`${listId}-text`}>消息</label>
-      <textarea id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.autoRetrieval ? "直接提问，自动检索；@ 指定范围" : "提出问题，或输入 @ 选择技能与报告引用"} disabled={disabled}
+      <textarea id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.autoRetrieval ? "直接提问，自动检索；@ 指定范围" : "提出问题，或输入 @ 选择技能与资料引用"} disabled={disabled}
         aria-autocomplete="list" aria-expanded={!!mention} aria-controls={mention ? listId : undefined}
         aria-activedescendant={mention && browsing && options.length ? `${listId}-${active}` : undefined}
         onChange={event => { props.onChange({ text: event.target.value }); detect(event.target.value, event.target.selectionStart); }}
@@ -154,6 +157,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
       <div className="wb-agent-composer-controls"><div className="wb-agent-composer-tools">
         <button type="button" className="wb-agent-composer-at" title="选择技能与引用" aria-label="选择技能与引用" aria-haspopup="listbox" aria-expanded={!!mention} aria-controls={mention ? listId : undefined} disabled={disabled}
           onClick={() => { if (mention) { dismissMention(true); return; } const caret = textareaRef.current?.selectionStart ?? composer.text.length; setMention({ start: caret, end: caret, filter: "" }); setSelected(0); setBrowsing(false); textareaRef.current?.focus(); }}>@</button>
+        {props.onUpload && <button type="button" disabled={disabled} onClick={props.onUpload}>上传文献</button>}
         {composer.selectedSkill && <span className="wb-agent-skill-pill" data-kind="skill">
           <span className="wb-agent-skill-pill-label">{skillLabel}</span><span className="wb-agent-skill-pill-divider" aria-hidden="true" />
           <button type="button" className="wb-agent-skill-pill-remove" aria-label={`移除技能：${skillLabel}`} onClick={() => props.onChange({ selectedSkill: null })}>×</button>

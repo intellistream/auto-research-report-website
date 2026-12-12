@@ -29,6 +29,7 @@ export interface AgentStreamOptions extends AgentClientOptions {
   onStateChange?: (state: AgentStreamState) => void;
   onError?: (error: AgentApiError) => void;
   reconnectWindowMs?: number;
+  initialConnectTimeoutMs?: number;
   sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
   now?: () => number;
 }
@@ -85,6 +86,8 @@ export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent
     || !["completed", "cancelled", "failed"].includes(String(payload.status))
     || !["pending", "settled"].includes(String(payload.settlementState)))) throw invalidFrame();
   if (event === "message.delta" && (typeof payload.messageId !== "string" || typeof payload.text !== "string")) throw invalidFrame();
+  if ((event === "message.delta" || event === "citation.attached") && payload.paragraphIndex !== undefined
+    && (!Number.isSafeInteger(payload.paragraphIndex) || Number(payload.paragraphIndex) < 0)) throw invalidFrame();
   if (event === "error" && (typeof payload.code !== "string" || typeof payload.message !== "string")) throw invalidFrame();
   if (event === "turn.started" && payload.requestedSkill !== undefined) payload.requestedSkill = normalizeRequestedSkill(payload.requestedSkill);
   return { id, event, v: 1, turnId, seq: envelope.seq, at: envelope.at, payload } as AgentSSEEvent;
@@ -190,6 +193,8 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
   const now = options.now ?? Date.now, sleep = options.sleep ?? sleepWithAbort;
   const reconnectWindow = Math.min(15_000, Math.max(0, options.reconnectWindowMs ?? 15_000));
   if (!Number.isFinite(reconnectWindow)) throw new AgentApiError("Invalid reconnect window.", "invalid_request", 400, { dispatched: false });
+  const initialConnectTimeout = Math.min(60_000, Math.max(1, options.initialConnectTimeoutMs ?? 15_000));
+  if (!Number.isFinite(initialConnectTimeout)) throw new AgentApiError("Invalid initial connect timeout.", "invalid_request", 400, { dispatched: false });
   const api = cancellationApi ?? new WorkbenchAgentApi(auth, options);
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let completion: Extract<AgentSSEEvent, { event: "turn.completed" }> | undefined;
@@ -245,7 +250,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
         controller.signal.addEventListener("abort", abortConnection, { once: true });
         let timedOut = false;
         const connectTimer = setTimeout(() => { timedOut = true; abortConnection(); },
-          disconnectAt === undefined ? 15_000 : Math.max(0, reconnectWindow - (now() - disconnectAt)));
+          disconnectAt === undefined ? initialConnectTimeout : Math.max(0, reconnectWindow - (now() - disconnectAt)));
         const recovered = () => { disconnectAt = undefined; retry = 0; clearTimeout(connectTimer); };
         let failure: unknown;
         try {

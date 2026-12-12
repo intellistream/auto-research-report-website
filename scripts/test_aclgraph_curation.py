@@ -55,11 +55,19 @@ class AclGraphCurationTest(unittest.TestCase):
         external = {r["workId"]: r for r in evidence["analysisPrs"] if r["sourceScope"] == "external_primary"}
         for number in (22737, 23481, 23804):
             identity = f"github:vllm-project/vllm-ascend#{number}"
-            self.assertIn(identity, external)
-            self.assertEqual(external[identity]["dailyOccurrences"], [])
-            self.assertTrue(external[identity]["primaryEvidence"])
+            daily = [r for r in self.flow["entries"] if r["workId"] == identity]
+            if number == 23804 and daily:
+                source = next(r for r in evidence["analysisPrs"] if r["workId"] == identity)
+                self.assertEqual(source["sourceScope"], "daily_report")
+                keys = ("day", "version", "stage", "number", "workId", "title")
+                self.assertEqual(source["dailyOccurrences"], [{k: r[k] for k in keys} for r in daily])
+            else:
+                self.assertIn(identity, external)
+                source = external[identity]
+                self.assertEqual(source["dailyOccurrences"], [])
+                self.assertNotIn(identity, {r["workId"] for r in self.flow["entries"]})
+            self.assertTrue(source["primaryEvidence"])
             self.assertNotIn(identity, {r["workId"] for r in self.topic["entries"]})
-            self.assertNotIn(identity, {r["workId"] for r in self.flow["entries"]})
         for row in evidence["analysisPrs"]:
             for ref in row["primaryEvidence"]:
                 self.assertRegex(ref["sourceRevision"], r"^[a-f0-9]{40}$")
@@ -110,6 +118,13 @@ class AclGraphCurationTest(unittest.TestCase):
         topic["coverage"]["lastDay"] = "2026-11-11"
         repaired = reconcile(stale, self.catalog, self.flow, ARCHIVE, REPO)
         self.assertEqual(repaired, self.index)
+        # Search-only fields on the source flow must not change curated candidates.
+        source_row = next(r for r in self.flow["entries"] if r["workId"] == "github:vllm-project/vllm#70926")
+        self.assertIn("searchText", source_row)
+        repaired_row = next(r for t in repaired["topics"] if t["id"] == "aclgraph"
+                            for r in t["entries"] if r["workId"] == source_row["workId"])
+        self.assertNotIn("searchText", repaired_row)
+        self.assertNotIn("originalTitle", repaired_row)
         for old, new in zip(stale["topics"], repaired["topics"]):
             if old["id"] != "aclgraph":
                 self.assertEqual(old, new)

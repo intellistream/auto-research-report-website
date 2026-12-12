@@ -8,8 +8,10 @@ export type Member = {
   authz_version?: number;
   user_id: string; auth_provider: "github" | "local"; auth_kind?: "github" | "local"; github_id: number | null; github_login: string | null;
   username: string; display_name: string; is_admin: boolean; status: string;
+  local_file_bytes_limit?: number; local_file_count_limit?: number;
   daily_generation_limit: number; active_job_limit: number; created_at?: number; last_login_at?: number | null;
 };
+export type MemberPatch = { status?: string; daily_generation_limit?: number; active_job_limit?: number; local_file_bytes_limit?: number; local_file_count_limit?: number };
 export type Session = { authenticated: true; member: Member; csrf_token: string; expires_at: string };
 export type Study = {
   id: string; name: string; description: string; createdAt: string; updatedAt: string;
@@ -130,6 +132,11 @@ export function parseMember(value: unknown): Member {
     || (data.auth_provider !== undefined && data.auth_kind !== undefined && data.auth_provider !== data.auth_kind)) {
     throw new WorkbenchError(unavailable, "invalid_response");
   }
+  for (const key of ["local_file_bytes_limit", "local_file_count_limit"]) {
+    if (data[key] !== undefined && data[key] !== null && (!Number.isSafeInteger(data[key]) || data[key] < 1)) {
+      throw new WorkbenchError(unavailable, "invalid_response");
+    }
+  }
   const provider = data.auth_provider ?? data.auth_kind ?? (typeof data.github_id === "number" && str(data.github_login) ? "github" : undefined);
   const username = str(data.username) || (provider === "github" ? str(data.github_login) : "");
   const displayName = str(data.display_name).replace(/[\p{Cf}\p{Z}\u034F]/gu, "").trim() ? str(data.display_name).trim() : username;
@@ -146,6 +153,8 @@ export function parseMember(value: unknown): Member {
   }
   return { ...(data.read_only !== undefined ? { read_only: data.read_only } : {}), ...(data.role !== undefined ? { role: data.role } : {}),
     ...(data.authz_version !== undefined ? { authz_version: data.authz_version } : {}),
+    ...(data.local_file_bytes_limit != null ? { local_file_bytes_limit: data.local_file_bytes_limit } : {}),
+    ...(data.local_file_count_limit != null ? { local_file_count_limit: data.local_file_count_limit } : {}),
     user_id: data.user_id, auth_provider: provider, auth_kind: provider, github_id: data.github_id, github_login: data.github_login,
     username: username || data.github_login, display_name: displayName,
     is_admin: data.is_admin, status: data.status, daily_generation_limit: data.daily_generation_limit,
@@ -578,11 +587,18 @@ export class WorkbenchApi {
     return { github_id: identity.github_id, github_login: identity.github_login, confirmation_token: data.confirmation_token };
   }
   async admit(confirmation_token: string) { return this.request("/api/admin/members", "POST", { confirmation_token }); }
-  async updateMember(id: string, patch: { status?: string; daily_generation_limit?: number; active_job_limit?: number }): Promise<Member> {
+  async updateMember(id: string, patch: MemberPatch): Promise<Member> {
+    for (const key of ["local_file_bytes_limit", "local_file_count_limit"] as const) {
+      const value = patch[key];
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) throw new WorkbenchError("上传额度须为正整数。", "invalid_input");
+    }
     const data = await this.request(`/api/admin/members/${identifier(id)}`, "PATCH", patch);
     try {
       const member = parseMember(data?.member);
       if (member.user_id !== id) throw new Error("target mismatch");
+      for (const key of ["local_file_bytes_limit", "local_file_count_limit"] as const) {
+        if (patch[key] !== undefined && member[key] === undefined) throw new Error("missing upload limit confirmation");
+      }
       return member;
     } catch {
       throw new WorkbenchError("保存结果待确认，请刷新核对。", "invalid_response", 200, true);

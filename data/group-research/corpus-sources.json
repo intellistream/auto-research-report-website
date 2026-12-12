@@ -32,16 +32,7 @@
       "topics/slo-inference-execution/problems.json",
       "src/pages/distributed-parallel-data/problems.json"
     ],
-    "globs": [
-      {
-        "module": "src/pages/specdec-weekly.ts",
-        "pattern": "../../topics/speculative-decoding/weekly/*.json",
-        "directory": "topics/speculative-decoding/weekly",
-        "suffix": ".json",
-        "adapter": "specdec_weekly",
-        "selection": "all direct JSON editions loaded by import.meta.glob, including reachable archives"
-      }
-    ]
+    "globs": []
   },
   "topicSources": [
     {
@@ -76,7 +67,7 @@
         "report.pendingEvidence",
         "report.evidenceDetails and cited report sections/taxonomy/gaps/bottleneckMigration/conclusions"
       ],
-      "boundary": "ACL Graph uses three AclGraphAnalysis chunks. Its maintained discovery ledger and frozen archives in topics.json are excluded to avoid duplicating card identities or treating unreviewed leads as current topic evidence. Speculative-decoding initial report remains reachable. Paper/documentation references never become PR identities."
+      "boundary": "ACL Graph uses three AclGraphAnalysis chunks. Its maintained discovery ledger and frozen archives in topics.json are excluded to avoid duplicating card identities or treating unreviewed leads as current topic evidence. Speculative-decoding current entries use the live PR and trend route; retired reports and weekly editions are outside current corpus intake. Paper/documentation references never become PR identities."
     },
     {
       "id": "aclgraph-analysis-1-2",
@@ -135,6 +126,7 @@
     "public/word-reports/topics.json topics[id=aclgraph] contains a discovery ledger and frozen archives, excluded from corpus intake in favor of the three AclGraphAnalysis chunks.",
     "src/pages/aclgraph-dynamic-report.json is an offline archive snapshot outside runtime and corpus scope.",
     "ACL legacyArchive artifact paths and unimported topic drafts are not followed.",
-    "GitHub issues, blobs, trees, commits, release links and papers cannot be normalized to PR identities."
+    "GitHub issues, blobs, trees, commits, release links and papers cannot be normalized to PR identities.",
+    "Speculative-decoding retired report and weekly publications are outside the current topic corpus; fixed historical report sources remain available by version."
   ]
 }

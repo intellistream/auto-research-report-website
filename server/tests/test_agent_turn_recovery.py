@@ -37,6 +37,8 @@ TURN_FIELDS = {
     "replayStartSeq",
     "retryInput",
     "requestedSkill",
+    "excludedFileIds",
+    "sourceNotices",
 }
 
 
