@@ -96,3 +96,17 @@ describe("material confirmation card", () => {
     // separately in the development report, rather than asserting fake widths.
   });
 });
+
+it.each([
+  ["already_confirmed", true], ["confirmation_required", true],
+  ["request_key_conflict", false], ["billing_reconciliation_required", false], ["unknown_pending", false],
+] as const)("only offers an explicit rebuild for eligible 409 reason %s", async (reason, rebuild) => {
+  const input = props();
+  input.onConfirm = vi.fn().mockRejectedValue(new AgentApiError("changed", "manifest_rebuild_required", 409, { details: { reason, rebuildRequired: true } }));
+  render(<WorkbenchMaterialManifestCard {...input} />);
+  fireEvent.click(screen.getByRole("button", { name: /确认并开始分析/ }));
+  await screen.findByRole("alert");
+  expect(!!screen.queryByRole("button", { name: "重建确认卡" })).toBe(rebuild);
+  expect(input.onConfirm).toHaveBeenCalledTimes(1);
+  expect(input.onRebuild).not.toHaveBeenCalled();
+});

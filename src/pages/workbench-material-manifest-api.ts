@@ -11,12 +11,14 @@ export function isManifestBillingPending(error: unknown): boolean {
 }
 export const noReadableMaterial = "所选资料目前没有可读取的正文段落（如未解析文件或仅作线索的论文/PR），已停止启动且未扣费；请先上传并解析本地 PDF 或勾选带原文段落的资料。";
 const rebuildReasons = new Set([
+  "already_confirmed", "confirmation_required",
   "manifest_revoked", "manifest_changed", "source_revision_changed", "dependencies_changed", "source_unavailable",
   "source_revoked", "confirmation_changed", "authz_stale", "authorization_expired", "revision_conflict", "version_conflict",
 ]);
 export function isManifestRebuildError(error: unknown): error is AgentApiError {
   if (!(error instanceof AgentApiError) || error.status !== 409 || isManifestBillingPending(error)) return false;
   const reason = error.details?.reason;
+  if ([error.code, error.details?.code, reason].includes("request_key_conflict")) return false;
   return rebuildReasons.has(error.code)
     || (error.code === "manifest_rebuild_required" && (reason === undefined || (typeof reason === "string" && rebuildReasons.has(reason))))
     || (error.details?.rebuildRequired === true && typeof reason === "string" && rebuildReasons.has(reason));

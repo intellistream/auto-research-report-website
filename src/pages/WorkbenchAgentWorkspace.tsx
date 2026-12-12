@@ -6,7 +6,7 @@ import { readerPath, type ReaderPatch, useReaderLayout, useDrawerFocus, useRepor
 import type { PendingTurnOperation, WorkbenchAgentWorkspaceProps, WorkbenchAgentReportSlotProps } from "./workbench-workspace-props";
 export type { WorkbenchAgentWorkspaceProps, WorkbenchAgentReportSlotProps } from "./workbench-workspace-props";
 import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
-import { useWorkbenchLocalFiles } from "./useWorkbenchLocalFiles";
+import { useScopedLocalFiles } from "./workbench/useScopedLocalFiles";
 import { fileHasPublishedContent } from "./workbench-local-files-types";
 import "./workbench-local-files.css";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -115,7 +115,6 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const auth = useMemo(() => createAgentAuthProvider(api, error => authLostRef.current(error)), [api]);
   const agentApi = useMemo(() => props.agentApi ?? new WorkbenchAgentApi(auth), [props.agentApi, auth]);
   const localFilesApi = useMemo(() => props.localFilesApi ?? new WorkbenchLocalFilesApi(auth), [props.localFilesApi, auth]);
-  const localFiles = useWorkbenchLocalFiles(localFilesApi, state.activeSessionId, props.available && !cleared.current);
   const streamClient = useMemo(() => props.streamClient ?? new WorkbenchAgentStreamClient(auth), [props.streamClient, auth]);
   const rawNotesApi = useMemo(() => props.notesApi ?? new WorkbenchNotesApi(auth), [props.notesApi, auth]);
   const rawMemoryApi = useMemo(() => props.memoryApi ?? new WorkbenchMemoryApi(auth), [props.memoryApi, auth]);
@@ -147,11 +146,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const { viewportWidth, defaultReaderOpen, setDefaultReaderOpen, readerRef, splitRef, textareaRef,
     sidebarRef, memoryDrawerRef, memoryBackdropRef, memoryReturnFocusRef } = layout;
   const canWrite = () => propsRef.current.available && propsRef.current.session.member.role !== "viewer" && !cleared.current;
+  const authzEpoch = `${session.member.authz_version ?? 0}:${renderedGeneration}:${renderedContext}`;
+  const localFiles = useScopedLocalFiles(localFilesApi, state.activeProjectId, state.activeSessionId,
+    authzEpoch, props.available && !cleared.current, canWrite, contextCurrent);
   const dialogs = useWorkbenchFileDialogs({ current, cleared, writeLock, available: props.available, localFilesApi,
     localFiles, dispatch, perform, ensureSession, refreshSessionMessages, canWrite, contextCurrent, focusComposer });
   const { resetDialogs, setSourcesOpen, openLocalFile, openFileUpload } = dialogs;
   const nature = useWorkbenchNatureSkills({ draft: state.composer, auth, projectId: state.activeProjectId, sessionId: state.activeSessionId,
-    authzEpoch: `${session.member.authz_version ?? 0}:${renderedGeneration}:${renderedContext}`,
+    authzEpoch,
     available: props.available && !cleared.current && !props.floating,
     canWrite: session.member.role !== "viewer" && !cleared.current,
     ensureSession, request,

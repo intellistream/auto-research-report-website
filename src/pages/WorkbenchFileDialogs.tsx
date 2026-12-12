@@ -9,13 +9,13 @@ import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
 import type { useWorkbenchFileDialogs } from "./workbench/useWorkbenchFileDialogs";
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "./workbench-agent-state";
 import type { NotesClientLike } from "./workbench-agent-contracts";
-import type { useWorkbenchLocalFiles } from "./useWorkbenchLocalFiles";
+import type { useScopedLocalFiles } from "./workbench/useScopedLocalFiles";
 import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 
 type FileProps = {
   dialogs: ReturnType<typeof useWorkbenchFileDialogs>;
   state: AgentWorkspaceState;
-  localFiles: ReturnType<typeof useWorkbenchLocalFiles>;
+  localFiles: ReturnType<typeof useScopedLocalFiles>;
   localFilesApi: WorkbenchLocalFilesApi;
   dispatch: (action: AgentWorkspaceAction) => void;
   setComposerNotice: (notice: string) => void;
@@ -49,7 +49,7 @@ export function WorkbenchFileDialogs({ dialogs, state, localFiles, localFilesApi
     referenceUploadedFile, openManagedFile, selectLocalFileReference, filesChanged, openFileUpload } = dialogs;
   return <>
     {(filesMode || fileUpload) && <WorkbenchAgentDialog title={fileUpload ? "上传文献" : readingFile ? "本地文献阅读" : filesMode === "manage" ? "文件管理" : filesMode === "study" ? "项目资料" : "本地文献与引用"} compactHeader={readingFile && !fileUpload} onClose={() => { if (fileUpload) returnFromUpload(); else { setFilesMode(null); setFileReader(undefined); } }}>
-      {fileUpload ? <WorkbenchLocalFileUploadPanel api={localFilesApi} target={fileUpload.target}
+      {fileUpload ? <WorkbenchLocalFileUploadPanel batchId={fileUpload.batchId} api={localFilesApi} target={fileUpload.target}
         targetLabel={fileUpload.target.studyId ? `项目 · ${state.projects.find(project => project.id === fileUpload.target.studyId)?.name || "当前项目"}` : `对话 · ${state.sessions.find(item => item.sessionId === fileUpload.target.sessionId)?.title || "当前对话"}`}
         targetOptions={fileUpload.returnMode === "manage" && state.activeProjectId ? [{ scope: "session", label: `对话 · ${state.sessionDetail?.title || "当前新对话"}` }, { scope: "study", label: `项目 · ${state.projects.find(project => project.id === state.activeProjectId)?.name || "当前项目"}` }] : undefined}
         onTargetChange={scope => void openFileUpload(fileUpload.returnMode, scope)} canWrite={canWrite()} transfers={localFiles.transfers.filter(item => item.batchId === fileUpload.batchId)}

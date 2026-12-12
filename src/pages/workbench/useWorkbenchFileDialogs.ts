@@ -1,9 +1,9 @@
 import type { LocalFileAnchor, LocalFileContext, LocalFileRecord, LocalFileUploadTarget } from "../workbench-local-files-types";
-import { useCallback, useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { AgentApiError, type StructuredReferenceChip } from "../workbench-agent-contracts";
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "../workbench-agent-state";
 import type { WorkbenchLocalFilesApi } from "../workbench-local-files-api";
-import type { useWorkbenchLocalFiles } from "../useWorkbenchLocalFiles";
+import type { useScopedLocalFiles } from "./useScopedLocalFiles";
 import { fileReference } from "../WorkbenchLocalFilesPanel";
 
 type FileContext = {
@@ -12,7 +12,7 @@ type FileContext = {
   writeLock: RefObject<boolean>;
   available: boolean;
   localFilesApi: WorkbenchLocalFilesApi;
-  localFiles: ReturnType<typeof useWorkbenchLocalFiles>;
+  localFiles: ReturnType<typeof useScopedLocalFiles>;
   dispatch: (action: AgentWorkspaceAction) => void;
   perform: (work: (signal: AbortSignal) => Promise<void>) => Promise<void>;
   ensureSession: (signal: AbortSignal) => Promise<string>;
@@ -33,14 +33,22 @@ export function useWorkbenchFileDialogs(options: FileContext) {
   const [filesRevision, setFilesRevision] = useState(0);
   useEffect(() => { if (!fileUpload) localFiles.clearCompletedTransfers(); }, [fileUpload, localFiles.transfers, localFiles.clearCompletedTransfers]);
 
+  const activeBatch = useRef(fileUpload);
+  useLayoutEffect(() => {
+    activeBatch.current = fileUpload;
+    return () => { activeBatch.current = undefined; };
+  }, [fileUpload]);
+  const { resetTransfers } = localFiles;
   const resetDialogs = useCallback(() => {
+    activeBatch.current = undefined;
+    resetTransfers();
     setSourcesOpen(false);
     setFilesMode(null);
     setFileListOpened(false);
     setFileUpload(undefined);
     setFileReader(undefined);
     setFilesRevision(0);
-  }, []);
+  }, [resetTransfers]);
   async function openFiles(mode: "session" | "study" | "manage") {
     if (!available || cleared.current) return;
     setFileListOpened(true);
@@ -103,9 +111,13 @@ export function useWorkbenchFileDialogs(options: FileContext) {
     if (current.current.activeSessionId) void refreshSessionMessages(current.current.activeSessionId);
   }
   async function uploadFiles(files: File[]) {
-    if (!canWrite() || !fileUpload) return;
-    await localFiles.upload(files, fileUpload.target, fileUpload.batchId);
-    uploadsChanged();
+    if (!fileUpload) return;
+    const { target, batchId } = fileUpload;
+    const valid = () => activeBatch.current === fileUpload && contextCurrent() && canWrite()
+      && (target.studyId ? target.studyId === current.current.activeProjectId : target.sessionId === current.current.activeSessionId);
+    if (!valid()) return;
+    await localFiles.upload(files, target, batchId, valid);
+    if (valid()) uploadsChanged();
   }
   function openManagedFile(file: LocalFileRecord, context: LocalFileContext) {
     if (context.manage) {

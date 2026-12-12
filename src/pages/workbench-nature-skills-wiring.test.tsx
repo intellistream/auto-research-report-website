@@ -419,3 +419,51 @@ it("pins a different paragraph in the same PDF and revision", async () => {
   expect(JSON.parse(String(posts("/evidence")[0][1]?.body))).toEqual({ sourceKey: "local_file:private-pdf", pinnedRevision: "parse-v1",
     locator: { parseVersion: "parse-v1", locationId: "reader-l42", page: 6, section: null } });
 });
+
+it.each(["project", "revoked", "late-project", "late-revoked", "late-close", "inflight-project", "inflight-revoked"] as const)(
+  "discards private transfers and pending quota checks on %s", async mode => {
+    const { WorkbenchLocalFilesApi } = await import("./workbench-local-files-api");
+    const upload = vi.spyOn(WorkbenchLocalFilesApi.prototype, "upload").mockRejectedValue(new Error("offline"));
+    const limits = { limits: { singleFileBytes: { pdf: 1000, md: 1000, txt: 1000, html: 1000 } }, remaining: { files: 8, bytes: 2000 } };
+    interceptor = path => path.endsWith("/limits") ? json(limits) : undefined;
+    await mount();
+    await prepare();
+    await confirm();
+    const next = screen.getByRole("button", { name: "项目 p2" });
+    fireEvent.click(screen.getByRole("button", { name: "上传文献" }));
+    const picker = await screen.findByLabelText("选择本地文献文件");
+    await waitFor(() => expect(picker).toHaveProperty("disabled", false));
+    let finish: (() => void) | undefined, quotaSignal: AbortSignal | null | undefined;
+    const late = mode.startsWith("late"), inflight = mode.startsWith("inflight");
+    if (late) interceptor = (path, init) => path.endsWith("/limits") ? new Promise(resolve => {
+      quotaSignal = init.signal;
+      finish = () => resolve(json(limits));
+    }) : undefined;
+    if (inflight) upload.mockImplementationOnce(() => new Promise((_, reject) => {
+      finish = () => reject(new Error("late failure"));
+    }));
+    const files = [new File(["test"], "A_PRIVATE.txt")];
+    if (inflight) files.push(new File(["second"], "A_SECOND.txt"));
+    fireEvent.change(picker, { target: { files } });
+    if (late || inflight) await waitFor(() => expect(finish).toBeTypeOf("function"));
+    else {
+      await screen.findByText("重试上传");
+      expect(screen.getByText("A_PRIVATE.txt")).toBeTruthy();
+    }
+    if (mode.endsWith("project")) fireEvent.click(next);
+    else if (mode === "late-close") fireEvent.click(screen.getByRole("button", { name: "关闭上传文献" }));
+    else await act(async () => streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked",
+      { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "上传文献" })).toBeNull());
+    if (mode.endsWith("project")) expect(document.querySelector(".wb-research-artifacts")?.getAttribute("data-project-id")).toBe("p2");
+    if (finish) await act(async () => finish!());
+    if (late) expect(quotaSignal?.aborted).toBe(true);
+    if (inflight) expect(upload.mock.calls[0][4]?.aborted).toBe(true);
+    const retry = screen.queryByText("重试上传");
+    if (retry) fireEvent.click(retry);
+    expect(upload).toHaveBeenCalledTimes(late ? 0 : 1);
+    expect(retry).toBeNull();
+    expect(document.body.textContent).not.toContain("A_PRIVATE.txt");
+    expect(document.body.textContent).not.toContain("A_SECOND.txt");
+  },
+);
