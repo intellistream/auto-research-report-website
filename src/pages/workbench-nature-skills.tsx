@@ -21,6 +21,7 @@ type Options = {
   ensureSession: (signal: AbortSignal) => Promise<string>;
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
   onInvalidated: (notice: SkillRunInvalidation) => void;
+  onSubmitting?: () => void;
   onStarted: () => void;
 };
 type Pending = { view: MaterialManifestView; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
@@ -196,6 +197,7 @@ export function useWorkbenchNatureSkills(options: Options) {
         const token = guard.capture(), capturedScope = currentScope.current;
         busy.current = true; setPreparing(true); setError("");
         try {
+          latest.current.onSubmitting?.();
           const run = await clients.runs.createSkillRun(manifest.sessionId, { skillKey: pending.skill, workflowVersion: "v1", manifestId: manifest.id,
             requestKey: pending.requestKey }, { projectId: manifest.projectId, epoch: token, onInvalidated: invalidate });
           if (!token.isCurrent() || capturedScope !== currentScope.current) throw aborted();

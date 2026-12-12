@@ -353,7 +353,12 @@ function releaseTerminalResearchComposerSources(state: AgentWorkspaceState, card
   let next = state;
   // Pending/confirming cards and cards absent from a snapshot retain their source for a retry.
   for (const card of cards) {
-    if (["confirmed", "rejected", "expired", "deleted"].includes(card.status)) next = releaseResearchComposerSource(next, card.callId);
+    if (["confirmed", "rejected", "expired", "deleted"].includes(card.status)) {
+      const source = next.researchComposerSources[card.callId];
+      if (card.status === "confirmed" && source?.sessionId === next.activeSessionId && source.snapshot === next.composer)
+        next = { ...next, composer: { text: "", selectedSkill: null, references: [] } };
+      next = releaseResearchComposerSource(next, card.callId);
+    }
   }
   return next;
 }

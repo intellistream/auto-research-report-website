@@ -3,6 +3,9 @@ import { researchPath, safeResearchContext, siteLoginReturn, safeNextPath, login
 describe("safe management return context", () => {
   it("keeps only opaque study/report identities", () => {
     expect(researchPath("?study=s1&job=j1&token=discard")).toBe("/research?study=s1&job=j1");
+    expect(researchPath("?project=p1&draft=new")).toBe("/research?project=p1&draft=new");
+    expect(researchPath("?project=p1&draft=new&session=s1")).toBe("/research");
+    expect(researchPath("?draft=private-text")).toBe("/research");
     expect(safeResearchContext({ path: "/research?study=s1&job=j1", scrollY: 600 })).toEqual({ path: "/research?study=s1&job=j1", scrollY: 600 });
   });
   it("rejects external, malformed or ambiguous return targets", () => {

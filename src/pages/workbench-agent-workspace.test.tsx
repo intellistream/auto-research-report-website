@@ -293,6 +293,55 @@ function showResearch(path = "/research") { return render(<MemoryRouter initialE
 
 
 
+describe("issue 273 cross-route drafts", () => {
+  function RouteHarness() {
+    const location = useLocation(), navigate = useNavigate();
+    sessionState = useWorkbenchSession();
+    return <><button onClick={() => navigate("/topics/aclgraph")}>测试打开专题</button>
+      <button onClick={() => navigate(-1)}>测试后退</button>
+      <output data-testid="route">{location.pathname + location.search}</output>
+      {location.pathname === "/research" && <ResearchWorkbench />}</>;
+  }
+  function showRoute(path: string) {
+    return render(<StrictMode><MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><RouteHarness /></WorkbenchSessionProvider></MemoryRouter></StrictMode>);
+  }
+  it.each(["/research?project=p1", "/research?project=p1&session=s1"])("restores the exact unsent composer after a real route unmount: %s", async path => {
+    showRoute(path); await ready();
+    fireEvent.change(composer(), { target: { value: "未发送的研究草稿" } });
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
+    await ready(); expect(composer().value).toBe("未发送的研究草稿");
+    expect(screen.getByRole("button", { name: "移除技能：检索笔记" })).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
+  });
+  it("keeps project and new-conversation drafts distinct after leaving and returning", async () => {
+    showRoute("/research?project=p1"); await ready();
+    fireEvent.change(composer(), { target: { value: "项目草稿" } });
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" }));
+    expect(composer().value).toBe("");
+    fireEvent.change(composer(), { target: { value: "新对话草稿" } });
+    expect(screen.getByTestId("route").textContent).toContain("draft=new");
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" })); await ready();
+    expect(composer().value).toBe("新对话草稿");
+    fireEvent.click(screen.getByRole("button", { name: "Project A" })); await flush();
+    expect(composer().value).toBe("项目草稿");
+    expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
+  });
+  it.each(["account", "authz"])("clears parked drafts when %s changes while on a public page", async kind => {
+    showRoute("/research?project=p1&session=s1"); await ready();
+    fireEvent.change(composer(), { target: { value: "旧授权私人草稿" } });
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    const next = kind === "account" ? login("owner-b") : login("owner-a", 3);
+    serverSession = next; act(() => sessionState!.acceptSession(next)); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" })); await ready();
+    expect(composer().value).toBe(""); expect(turnPosts()).toHaveLength(0);
+  });
+});
+
 describe("issue 185 existing session project management", () => {
   it.each(["sources", "menu"])("moves the same standalone conversation via %s and preserves messages and draft", async entry => {
     details.solo.messages = [{ messageId: "keep-message", turnId: "t0", sessionId: "solo", role: "assistant", body: "保留已有消息与引用", sourceRefs: [], createdAt: stamp }];
