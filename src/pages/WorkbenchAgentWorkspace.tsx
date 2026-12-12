@@ -149,6 +149,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       next = { ...next, pendingFailures: { ...(pending ? { [pending.failure.key]: pending.failure } : {}),
         ...unresolvedBySessionRef.current.get(next.activeSessionId) } };
     }
+    if (action.type === "FORGET_DRAFTS") {
+      const removed = "sessionId" in action ? [action.sessionId] : current.current.sessions.filter(item => item.studyId === action.projectId).map(item => item.sessionId);
+      for (const id of removed) { pendingTurnOpRef.current.delete(id); unresolvedBySessionRef.current.delete(id); }
+    }
     if (next.activeSessionId) unresolvedBySessionRef.current.set(next.activeSessionId, Object.fromEntries(Object.entries(next.pendingFailures)
       .filter(([, failure]) => failure.category === "status_unknown" || failure.operationKind === "research_supersede")));
     if (next.activeTurn) next = { ...next, activeTurn: { ...next.activeTurn, memoryProposals: next.activeTurn.memoryProposals.map(item =>
@@ -287,7 +291,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     // unmount must not cancel that new request by clearing the shared API twice.
     if (cleared.current) return;
     cleared.current = true; generation.current++; contextEpoch.current++;
-    resetNature(true); natureComposer.current = null;
+    resetNature(true); natureComposer.current = null; submittedNatureComposer.current = null;
     for (const controller of controllers.current.keys()) controller.abort(); controllers.current.clear();
     // Every cleanup runs even if an injected client's clear method throws.
     for (const clear of [() => activeHandle.current?.abort(), () => streamClient.clear(), () => agentApi.clear(),
@@ -334,6 +338,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       routeConversation.current = route.legacyConversationId;
       if (route.sessionId) dispatch({ type: "PATCH", patch: { researchComposerSources: Object.fromEntries(
         Object.entries(saved.researchSources).filter(([, source]) => source.sessionId === route.sessionId)) } });
+      if (route.sessionId && saved.uncertainNatureSessionId === route.sessionId)
+        setComposerNotice("离开页面时科研运行的启动回执尚未确认，请先查看本项目的 Skill 产物与运行记录，不要重复提交。");
     }
     const unsubscribe = props.onClearMemory?.(wipeAllMemory);
     return () => {
@@ -352,7 +358,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         const pending = pendingResearchConfirm.current;
         if (pending?.sessionId) unresolved.set(pending.sessionId, { ...unresolved.get(pending.sessionId), [pending.key]: pending });
         store.save(lease, { parkedDrafts, pendingTurns: new Map(pendingTurnOpRef.current), unresolved,
-          researchSources: selected.researchComposerSources });
+          researchSources: selected.researchComposerSources,
+          uncertainNatureSessionId: submittedNatureComposer.current && selected.activeSessionId ? selected.activeSessionId : undefined });
       }
       alive.current = false; wipeAllMemory();
     };
@@ -360,7 +367,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
 
   const contextChange = useCallback(() => {
     contextEpoch.current++;
-    resetNature(); natureComposer.current = null; setComposerNotice("");
+    const pending = pendingResearchConfirm.current;
+    if (pending?.sessionId && pending.sessionId === current.current.activeSessionId) {
+      dispatch({ type: "SET_FAILURE", failure: pending });
+      pendingResearchConfirm.current = null;
+    }
+    resetNature(); natureComposer.current = null; submittedNatureComposer.current = null; setComposerNotice("");
     setFilesMode(null); setFileListOpened(false); setFileUpload(undefined); setFileReader(undefined); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null;
     dispatch({ type: "PATCH", patch: { localDraftComposer: undefined, researchComposerSources: {} } });
     detailRefreshing.current = false;
@@ -391,7 +403,17 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (rows.size >= page.total) return [...rows.values()];
         if (offset >= page.total || before === rows.size) throw new WorkbenchError("项目报告列表不完整，请重新加载。", "invalid_response");
       }
-      }, undefined, false).then(projects => publish({ type: "PATCH", patch: { projects, projectsLoading: false } }))
+      }, undefined, false).then(projects => {
+        if (version !== readVersions.current.index) return;
+        // The complete authoritative project index also covers deletion while off-route.
+        if (propsRef.current.composerDraftStore) {
+          const selected = current.current;
+          const owned = new Set(projects.map(project => project.id));
+          const draftProjects = new Set([selected.activeProjectId, ...selected.parkedDrafts.map(draft => draft.projectId)]);
+          for (const id of draftProjects) if (id && !owned.has(id)) dispatch({ type: "FORGET_DRAFTS", projectId: id });
+        }
+        publish({ type: "PATCH", patch: { projects, projectsLoading: false } });
+      })
         .catch(error => { if (version === readVersions.current.index) showReadError(error, message => ({ type: "PATCH", patch: { projectsError: message, projectsLoading: false } })); }),
       request(async signal => {
         const rows = new Map<string, AgentSession>(); let offset = 0;
@@ -468,7 +490,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         const result = await readCards(id, controller.signal);
         if (result && current.current.activeSessionId === id) dispatch({ type: "PATCH", patch: { researchCards: result.cards.filter(card => card.sessionId === id), researchCardsLoading: false } });
       } catch (error) { showReadError(error, message => ({ type: "PATCH", patch: { researchCardsLoading: false, researchCardsError: message } })); }
-    }).catch(error => showReadError(error, message => ({ type: "PATCH", patch: { sessionLoading: false, researchCardsLoading: false, sessionError: message, sessionFailure: contentFailure(error) } })));
+    }).catch(error => {
+      if (propsRef.current.composerDraftStore && current.current.activeSessionId === id && error instanceof AgentApiError && [404, 410].includes(error.status))
+        dispatch({ type: "FORGET_DRAFTS", sessionId: id });
+      showReadError(error, message => ({ type: "PATCH", patch: { sessionLoading: false, researchCardsLoading: false, sessionError: message, sessionFailure: contentFailure(error) } }));
+    });
     return () => controller.abort();
   }, [state.activeSessionId, props.available, params.projectId, sessionScopeRevision, agentApi, request, readCards, dispatch, showReadError]);
   useEffect(() => {
@@ -1100,7 +1126,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     return created;
   }
   async function startResearch(draft: LocalResearchDraft, previous?: ResearchCard) {
-    if (writeLock.current || !canWrite() || researchLocked(previous?.callId) || Object.values(current.current.pendingFailures).some(failure => failure.operationKind === "research_supersede" || (failure.operationKind === "research_confirm" && failure.category === "status_unknown"))) return;
+    const selected = current.current;
+    const uncertainSameDraft = !previous && Object.values(selected.pendingFailures).some(failure =>
+      failure.operationKind === "research_confirm" && failure.category === "status_unknown" && (
+        (!!failure.callId && selected.researchComposerSources[failure.callId]?.snapshot === selected.composer) ||
+        selected.researchCards.some(card => card.callId === failure.callId && card.projectId === draft.projectId
+          && card.query === normalizeResearchQuery(draft.query) && card.days === draft.days)));
+    if (uncertainSameDraft || writeLock.current || !canWrite() || researchLocked(previous?.callId) || Object.values(selected.pendingFailures).some(failure => failure.operationKind === "research_supersede")) return;
     const context = contextEpoch.current;
     const reusable = previous && previous.projectId === draft.projectId && previous.query === normalizeResearchQuery(draft.query) && previous.days === draft.days
       && previous.confirmationExpiresAt * (previous.confirmationExpiresAt < 1e12 ? 1000 : 1) > Date.now();

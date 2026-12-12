@@ -331,6 +331,23 @@ describe("issue 273 cross-route drafts", () => {
     expect(composer().value).toBe("项目草稿");
     expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0);
   });
+  it("preserves the original idempotency key and lock across a route unmount", async () => {
+    intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? Promise.reject(new TypeError("lost response")) : undefined;
+    showRoute("/research?project=p1&session=s1"); await ready();
+    fireEvent.change(composer(), { target: { value: "发送状态未知的草稿" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    const originalKey = new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key");
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
+    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    expect(composer().disabled).toBe(true); expect(turnPosts()).toHaveLength(1);
+    intercept = path => path.endsWith("/turns") ? json(recoveryTurn({ turnId: "recovered", sessionId: "s1", state: "completed" })) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
+    await waitFor(() => expect(turnPosts()).toHaveLength(2));
+    expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(originalKey);
+    expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
+  });
   it.each(["account", "authz"])("clears parked drafts when %s changes while on a public page", async kind => {
     showRoute("/research?project=p1&session=s1"); await ready();
     fireEvent.change(composer(), { target: { value: "旧授权私人草稿" } });

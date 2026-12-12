@@ -12,6 +12,7 @@ export type ComposerDraftSnapshot = {
   pendingTurns: Map<string, PendingTurnOperation>;
   unresolved: Map<string, Record<string, AgentFailureRecord>>;
   researchSources: AgentWorkspaceState["researchComposerSources"];
+  uncertainNatureSessionId?: string;
 };
 
 /** Private, tab-memory-only storage. Revocation fences writes from old mounts. */

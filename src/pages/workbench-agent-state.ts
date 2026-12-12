@@ -394,8 +394,13 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       return { ...state, parkedDrafts: state.parkedDrafts.map(draft =>
         draft.page === page ? { ...draft, projectId: action.projectId } : draft) };
     }
-    case "FORGET_DRAFTS": return { ...state, parkedDrafts: state.parkedDrafts.filter(draft => "sessionId" in action
-      ? draft.page !== `session:${action.sessionId}` : draft.projectId !== action.projectId) };
+    case "FORGET_DRAFTS": {
+      const active = "sessionId" in action ? state.activeSessionId === action.sessionId : state.activeProjectId === action.projectId;
+      return { ...state, ...(active ? { composer: { text: "", selectedSkill: null, references: [] },
+        localDraftComposer: undefined, localDraftResearchCard: null, researchComposerSources: {}, pendingFailures: {} } : {}),
+        parkedDrafts: state.parkedDrafts.filter(draft => "sessionId" in action
+          ? draft.page !== `session:${action.sessionId}` : draft.projectId !== action.projectId) };
+    }
     case "TOGGLE_PROJECT": {
       const ids = new Set(state.collapsedProjectIds); if (ids.has(action.projectId)) ids.delete(action.projectId); else ids.add(action.projectId);
       return { ...state, collapsedProjectIds: ids };
