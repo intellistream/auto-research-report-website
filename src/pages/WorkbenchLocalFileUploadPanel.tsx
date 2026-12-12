@@ -67,8 +67,8 @@ function UploadedFile({ api, record, target, canWrite, onChanged, referenceConte
   </article>;
 }
 
-export default function WorkbenchLocalFileUploadPanel({ api, target, targetLabel, targetOptions, canWrite, transfers, returnLabel, onReturn, onTargetChange, onUpload, onRetry, onDismiss, onChanged, referenceContext, onReference }: {
-  api: WorkbenchLocalFilesApi; target: LocalFileUploadTarget; targetLabel: string; canWrite: boolean; transfers: FileTransfer[];
+export default function WorkbenchLocalFileUploadPanel({ api, batchId, target, targetLabel, targetOptions, canWrite, transfers, returnLabel, onReturn, onTargetChange, onUpload, onRetry, onDismiss, onChanged, referenceContext, onReference }: {
+  api: WorkbenchLocalFilesApi; batchId?: string; target: LocalFileUploadTarget; targetLabel: string; canWrite: boolean; transfers: FileTransfer[];
   targetOptions?: { scope: "session" | "study"; label: string }[]; onTargetChange?: (scope: "session" | "study") => void;
   returnLabel?: string; onReturn: () => void; onUpload: (files: File[]) => Promise<void>;
   onRetry: (transfer: FileTransfer) => void; onDismiss: (id: string) => void; onChanged: () => void; referenceContext?: ReferenceContext; onReference?: ReferenceUploadedFile;
@@ -82,7 +82,7 @@ export default function WorkbenchLocalFileUploadPanel({ api, target, targetLabel
       </select>
     </label> : <p className="wb-file-upload-target">上传到：<strong>{targetLabel}</strong></p>}
     <p className="wb-file-upload-help">显示“已入库”后即可用于问答和引用。</p>
-    <WorkbenchLocalFileUpload api={api} disabled={!canWrite} onUpload={onUpload} onBusyChange={setUploading} />
+    <WorkbenchLocalFileUpload key={batchId} api={api} disabled={!canWrite} onUpload={onUpload} onBusyChange={setUploading} />
     <div className="wb-file-upload-help">
       <p>PDF 优先提取文字层，图表或扫描区域会在 OCR 可用时识别文字，整篇纯扫描 PDF 暂不支持。</p>
       <p>AI 图像能力已配置且允许使用时，会复核不确定文字并补充图表说明；缺少相应能力时会标出未识别或待复核内容，图像说明会单独标记。</p>

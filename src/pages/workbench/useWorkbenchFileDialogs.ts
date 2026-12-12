@@ -1,0 +1,142 @@
+import type { LocalFileAnchor, LocalFileContext, LocalFileRecord, LocalFileUploadTarget } from "../workbench-local-files-types";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { AgentApiError, type StructuredReferenceChip } from "../workbench-agent-contracts";
+import type { AgentWorkspaceAction, AgentWorkspaceState } from "../workbench-agent-state";
+import type { WorkbenchLocalFilesApi } from "../workbench-local-files-api";
+import type { useScopedLocalFiles } from "./useScopedLocalFiles";
+import { fileReference } from "../WorkbenchLocalFilesPanel";
+
+type FileContext = {
+  current: RefObject<AgentWorkspaceState>;
+  cleared: RefObject<boolean>;
+  writeLock: RefObject<boolean>;
+  available: boolean;
+  localFilesApi: WorkbenchLocalFilesApi;
+  localFiles: ReturnType<typeof useScopedLocalFiles>;
+  dispatch: (action: AgentWorkspaceAction) => void;
+  perform: (work: (signal: AbortSignal) => Promise<void>) => Promise<void>;
+  ensureSession: (signal: AbortSignal) => Promise<string>;
+  refreshSessionMessages: (id: string) => Promise<void>;
+  canWrite: () => boolean;
+  contextCurrent: () => boolean;
+  focusComposer: () => void;
+};
+
+export function useWorkbenchFileDialogs(options: FileContext) {
+  const { current, cleared, writeLock, available, localFilesApi, localFiles, dispatch, perform,
+    ensureSession, refreshSessionMessages, canWrite, contextCurrent, focusComposer } = options;
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [filesMode, setFilesMode] = useState<"session" | "study" | "manage" | null>(null);
+  const [fileListOpened, setFileListOpened] = useState(false);
+  const [fileUpload, setFileUpload] = useState<{ target: LocalFileUploadTarget; returnMode: "session" | "study" | "manage" | null; batchId: string }>();
+  const [fileReader, setFileReader] = useState<{ fileId: string; context: LocalFileContext; anchor?: LocalFileAnchor; visible?: boolean; fromAnswer?: boolean }>();
+  const [filesRevision, setFilesRevision] = useState(0);
+  useEffect(() => { if (!fileUpload) localFiles.clearCompletedTransfers(); }, [fileUpload, localFiles.transfers, localFiles.clearCompletedTransfers]);
+
+  const activeBatch = useRef(fileUpload);
+  useLayoutEffect(() => {
+    activeBatch.current = fileUpload;
+    return () => { activeBatch.current = undefined; };
+  }, [fileUpload]);
+  const { resetTransfers } = localFiles;
+  const resetDialogs = useCallback(() => {
+    activeBatch.current = undefined;
+    resetTransfers();
+    setSourcesOpen(false);
+    setFilesMode(null);
+    setFileListOpened(false);
+    setFileUpload(undefined);
+    setFileReader(undefined);
+    setFilesRevision(0);
+  }, [resetTransfers]);
+  async function openFiles(mode: "session" | "study" | "manage") {
+    if (!available || cleared.current) return;
+    setFileListOpened(true);
+    if (mode === "session" && !current.current.activeSessionId) {
+      if (!canWrite()) return;
+      await perform(async signal => { await ensureSession(signal); if (signal.aborted || !contextCurrent()) return; setFilesMode(mode); setFileReader(undefined); });
+    } else { setFilesMode(mode); setFileReader(undefined); }
+  }
+  function uploadScope(returnMode: "session" | "study" | "manage" | null): "session" | "study" {
+    const active = current.current;
+    return returnMode === "study" || returnMode === "manage" && active.activeProjectId && !active.activeSessionId ? "study" : "session";
+  }
+  function uploadTargetReady(scope: "session" | "study") {
+    if (!canWrite() || writeLock.current) return false;
+    const active = current.current;
+    const projectReady = !active.activeProjectId || !active.projectsLoading && !active.projectsError && active.projects.some(project => project.id === active.activeProjectId);
+    if (scope === "study") return !!active.activeProjectId && projectReady;
+    if (!active.activeSessionId) return !active.sessionLoading && projectReady;
+    return !active.sessionLoading && active.sessionDetail?.sessionId === active.activeSessionId && active.sessionDetail.studyId === active.activeProjectId;
+  }
+  async function openFileUpload(returnMode: "session" | "study" | "manage" | null, scope?: "session" | "study") {
+    const targetScope = scope ?? uploadScope(returnMode);
+    if (!uploadTargetReady(targetScope)) return;
+    const active = current.current;
+    const show = (target: LocalFileUploadTarget) => {
+      localFiles.clearCompletedTransfers();
+      setFilesMode(returnMode); setFileReader(undefined);
+      setFileUpload({ target, returnMode, batchId: crypto.randomUUID() });
+    };
+    if (targetScope === "study") { if (active.activeProjectId) show({ studyId: active.activeProjectId }); }
+    else await perform(async signal => { const id = await ensureSession(signal); if (signal.aborted || !contextCurrent()) return; show({ sessionId: id }); });
+  }
+  function returnFromUpload() {
+    setFilesMode(fileUpload?.returnMode ?? null); setFileUpload(undefined); localFiles.clearCompletedTransfers();
+  }
+  function selectLocalFileReference(reference: StructuredReferenceChip) {
+    dispatch({ type: "COMPOSER", patch: { excludedFileIds: current.current.composer.excludedFileIds?.filter(id => id !== reference.fileId) } });
+    dispatch({ type: "ADD_REFERENCE", reference });
+    setFilesMode(null); focusComposer();
+  }
+  async function referenceUploadedFile(file: LocalFileRecord, signal: AbortSignal) {
+    const active = current.current, sessionId = active.activeSessionId;
+    if (!sessionId || !uploadTargetReady("session") || !contextCurrent() || signal.aborted) return;
+    // Recheck the actual conversation scope; upload ownership alone does not grant use here.
+    const latest = await localFilesApi.detail(file.fileId, { sessionId }, signal);
+    if (!contextCurrent() || signal.aborted || !uploadTargetReady("session") || current.current.activeSessionId !== sessionId) return;
+    if (latest.fileId !== file.fileId || latest.state !== "ready" || !latest.parseVersion)
+      throw new AgentApiError("文件尚未入库或已不可用，请核对当前状态。", "file_not_ready", 409);
+    setFileUpload(undefined); localFiles.clearCompletedTransfers();
+    selectLocalFileReference(fileReference(latest));
+  }
+  const openLocalFile = useCallback((anchor: LocalFileAnchor) => {
+    const id = current.current.activeSessionId;
+    if (!id || cleared.current) return;
+    setFileUpload(undefined); setFilesMode("session"); setFileReader({ fileId: anchor.fileId, anchor, context: { sessionId: id }, fromAnswer: true });
+  }, []);
+  function uploadsChanged() { localFiles.refresh(); setFilesRevision(value => value + 1); }
+  function filesChanged() {
+    uploadsChanged();
+    if (current.current.activeSessionId) void refreshSessionMessages(current.current.activeSessionId);
+  }
+  async function uploadFiles(files: File[]) {
+    if (!fileUpload) return;
+    const { target, batchId } = fileUpload;
+    const valid = () => activeBatch.current === fileUpload && contextCurrent() && canWrite()
+      && (target.studyId ? target.studyId === current.current.activeProjectId : target.sessionId === current.current.activeSessionId);
+    if (!valid()) return;
+    await localFiles.upload(files, target, batchId, valid);
+    if (valid()) uploadsChanged();
+  }
+  function openManagedFile(file: LocalFileRecord, context: LocalFileContext) {
+    if (context.manage) {
+      const active = current.current, id = active.activeSessionId;
+      const currentAllowed = id && file.bindings.some(binding => binding.scope === "global" || binding.sessionId === id || binding.studyId && binding.studyId === active.activeProjectId);
+      const other = file.bindings.find(binding => binding.sessionId && active.sessions.some(item => item.sessionId === binding.sessionId));
+      const sessionId = currentAllowed ? id : other?.sessionId;
+      if (sessionId) { setFileReader({ fileId: file.fileId, context: { sessionId } }); return; }
+    }
+    if (context.studyId) {
+      const active = current.current;
+      if (active.sessionDetail?.sessionId === active.activeSessionId && active.sessionDetail?.studyId === context.studyId && active.activeSessionId) setFileReader({ fileId: file.fileId, context: { sessionId: active.activeSessionId } });
+      else void perform(async signal => { const id = await ensureSession(signal); if (signal.aborted || !contextCurrent()) return; setFileReader({ fileId: file.fileId, context: { sessionId: id } }); });
+    } else setFileReader({ fileId: file.fileId, context });
+  }
+  const readingFile = !!fileReader && fileReader.visible !== false;
+
+  return { resetDialogs, sourcesOpen, setSourcesOpen, openFiles, openLocalFile, openFileUpload, filesChanged,
+    filesMode, setFilesMode, fileListOpened, setFileListOpened, fileUpload, fileReader, setFileReader,
+    readingFile, filesRevision, returnFromUpload, uploadTargetReady, uploadScope, uploadFiles, uploadsChanged,
+    referenceUploadedFile, openManagedFile, selectLocalFileReference };
+}
