@@ -1510,14 +1510,18 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
     const button = screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement; expect(button.disabled).toBe(true); fireEvent.click(button); expect(confirm).not.toHaveBeenCalled();
     expect(screen.getAllByRole("option").filter(option => / 天$/.test(option.textContent || "")).map(option => option.getAttribute("value"))).toEqual(["7", "30", "90", "180", "365"]);
   });
-  it.each(["searching", "synthesizing", "reviewing", "rendering", "supplementing", "revising", "supplementing_2", "future_unknown_phase"])("renders server phase %s without invented percentages", async phase => {
+  it.each(["searching", "analyzing", "synthesizing", "reviewing", "rendering", "archiving", "processing", "supplementing", "revising", "supplementing_2", "future_unknown_phase"])("renders server phase %s without invented percentages", async phase => {
     cards = [researchCard({ status: "confirmed", stage: phase, stageHistory: ["searching", "synthesizing"] })]; show(); await ready();
-    const card = await screen.findByRole("region", { name: "研究进度" }); expect(within(card).getAllByRole("listitem").map(item => item.textContent)).toEqual(["搜索", "综合", "审阅", "渲染"]);
+    const card = await screen.findByRole("region", { name: "研究进度" }); expect(within(card).getAllByRole("listitem")).toHaveLength(6);
+    expect(card.querySelector('[data-state="complete"]')).toBeNull();
+    if (phase === "processing") expect(card.textContent).toContain("处理中");
+    if (phase === "archiving") expect(card.textContent).toContain("保存研究产物");
+    if (phase === "analyzing") expect(card.textContent).toContain("阅读与分析证据");
     expect(card.textContent).not.toMatch(/\d+%/); expect(card.querySelector("progress")).toBeNull();
     if (phase.startsWith("supplementing")) expect(card.textContent).toContain("补充检索");
     if (phase === "revising") expect(card.textContent).toContain("修订");
     if (phase === "future_unknown_phase") expect(card.textContent).toContain("等待服务端更新进度");
-    if (["searching", "synthesizing", "reviewing", "rendering"].includes(phase)) expect(card.querySelector('[aria-current="step"]')).toBeTruthy();
+    if (["searching", "analyzing", "synthesizing", "reviewing", "rendering", "archiving"].includes(phase)) expect(card.querySelector('[aria-current="step"]')).toBeTruthy();
   });
   it("opens a completed research card directly in the right reader and fetches HTML only", async () => {
     cards = [researchCard({ status: "confirmed", progressPhase: "ready", jobId: "j1", reportId: "j1", reportReady: true })]; show(); await ready();

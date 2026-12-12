@@ -263,6 +263,13 @@ class EngineStore:
             if stage == "site_budget_exhausted":
                 self._finish(conn, row, "failed", "site_budget_exhausted")
                 return
+            # Budget/transport checkpoints indicate activity, not a new research phase.
+            if stage == "processing":
+                conn.execute(
+                    "UPDATE executions SET updated=?,revision=revision+1 WHERE id=?",
+                    (self.clock(), identity),
+                )
+                return
             stage = STAGE_ALIASES.get(stage, stage)
             if isinstance(stage, str) and re.fullmatch(r"supplementing_[1-9][0-9]?", stage):
                 stage = "supplementing"

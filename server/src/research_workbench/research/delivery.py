@@ -507,9 +507,16 @@ class DeliveryStoreMixin:
             stages = json.loads(job["stages_json"])
             stage = _safe_stage(snapshot["stage"]) if snapshot["stage"] is not None else None
             if status == "complete":
-                stage = "processing"  # engine finished; website is archiving verified bytes
-            if stage and len(stages) < 32 and (not stages or stages[-1] != stage):
-                stages.append(stage)
+                stage = "archiving"  # Engine complete; verified publication is still pending.
+            elif status == "running" and stage in {None, "processing"}:
+                # Older engines report a generic checkpoint between real stages.
+                stage = "processing"
+                for value in [job["stage"], *reversed(stages)]:
+                    if value and _safe_stage(value) != "processing":
+                        stage = value
+                        break
+            if stage and (not stages or stages[-1] != stage):
+                stages = [*stages, stage][-32:]
             website_status = "running" if status in {"running", "complete"} else "queued"
             conn.execute(
                 """UPDATE wb_research_jobs SET status=?,stage=?,stages_json=?,started_at=?,

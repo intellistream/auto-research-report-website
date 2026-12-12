@@ -580,21 +580,31 @@ class ResearchSkillBridge:
                 return "archived"
             # Delivery phase only. qualityStatus separately describes question coverage.
             return "ready" if ready else "rendering"
-        if isinstance(stage, str) and stage.startswith("supplementing_"):
-            return "supplementing"
-        return {
-            "planning": "searching",
+        phases = {
+            "planning": "planning",
             "searching": "searching",
             "summarizing": "synthesizing",
-            "analyzing": "synthesizing",
+            "analyzing": "analyzing",
             "synthesizing": "synthesizing",
             "supplementing": "supplementing",
             "reviewing": "reviewing",
             "revising": "revising",
             "verifying": "reviewing",
             "rendering": "rendering",
-            "processing": "searching",
-        }.get(stage, "queued")
+            "archiving": "archiving",
+            "processing": "processing",
+        }
+        if status == "running" and stage in {None, "processing"}:
+            # Persisted jobs from an older engine may not yet have a new snapshot.
+            for value in reversed(job.get("stageHistory") or []):
+                if isinstance(value, str) and value.startswith("supplementing_"):
+                    return "supplementing"
+                if value in phases and value != "processing":
+                    return phases[value]
+            return "processing"
+        if isinstance(stage, str) and stage.startswith("supplementing_"):
+            return "supplementing"
+        return phases.get(stage, "processing")
 
     def _card(self, user, owner, row, args, state, *, job=None, quota=None):
         card = {k: v for k, v in state.items() if k != "confirmationNonce"}
