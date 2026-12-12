@@ -7,7 +7,13 @@ import { WorkbenchProjectEvidenceApi, type AddProjectEvidence } from "./workbenc
 import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
 import { createProjectEpochGuard, skillRunErrorMessage, WorkbenchSkillRunsApi, type SkillRunInvalidation } from "./workbench-skill-runs-api";
 import type { ResearchArtifactsData, ResearchArtifactsTab, WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
-import type { MaterialManifestView, ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
+import type { ManifestSelectionInput, MaterialManifestView, ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
+
+// A new evidence kind must declare its allowed use before it can enter a manifest.
+const materialUses = {
+  local_file: "private_context", report_excerpt: "private_context",
+  daily: "public_lookup", topic: "public_lookup", arxiv: "public_lookup",
+} satisfies Record<ProjectEvidenceItem["kind"], ManifestSelectionInput["expectedUse"]>;
 
 type Options = {
   auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
@@ -132,7 +138,7 @@ export function useWorkbenchNatureSkills(options: Options) {
           }
         }
         return clients.manifests.create(id, { projectId, query, days: 30, mode: "local_skill", selections: evidence.filter(item => !excludedFileIds.some(fileId => item.sourceKey === `local_file:${fileId}`)).map(item => ({
-          evidenceId: item.id, pinnedRevision: item.pinnedRevision, expectedUse: item.kind === "local_file" ? "private_context" : "public_lookup",
+          evidenceId: item.id, pinnedRevision: item.pinnedRevision, expectedUse: materialUses[item.kind],
         })) }, signal);
       });
       if (scope !== currentScope.current) return;
@@ -190,9 +196,6 @@ export function useWorkbenchNatureSkills(options: Options) {
           const project = knownRuns.current[projectId!] ??= {};
           project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
           setPending(undefined); setTab("Skill 产物与运行"); latest.current.onStarted();
-        } catch (failure) {
-          if (token.isCurrent() && capturedScope === currentScope.current) setError(skillRunErrorMessage(failure));
-          throw failure;
         } finally { if (token.isCurrent() && capturedScope === currentScope.current) { busy.current = false; setPreparing(false); } }
       }} />
     <button type="button" disabled={preparing} onClick={() => { setPending(undefined); setError(""); }}>取消材料确认</button>
