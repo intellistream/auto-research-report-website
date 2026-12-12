@@ -21,6 +21,21 @@ function setup(...responses: Response[]) {
 }
 
 describe("PR-5 SkillRun HTTP contract", () => {
+  const confirmation = { skillKey: "paper_reading", workflowVersion: "v1", expectedDigest: "a".repeat(64),
+    expectedRevision: 1, requestKey: "confirm-1", confirmExplicit: true } as const;
+  it.each([401, 403, 404])("invalidates the project on confirmation failure %s", async status => {
+    const { api, fetchImpl } = setup(json({ detail: { code: "access_lost" } }, status));
+    const onInvalidated = vi.fn();
+    await expect(api.confirmAndStartSkillRun("s1", "m1", confirmation, { projectId: "p1", onInvalidated })).rejects.toMatchObject({ status });
+    expect(onInvalidated).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+  it("rejects an unexpected confirmation status or mismatched manifest", async () => {
+    const { api } = setup(json(partial, 200), json({ ...partial, manifestId: "m2" }, 202));
+    for (let i = 0; i < 2; i++) {
+      await expect(api.confirmAndStartSkillRun("s1", "m1", confirmation, { projectId: "p1" })).rejects.toMatchObject({ code: "invalid_response" });
+    }
+  });
   it("uses all five exact HTTP routes, DTOs, status codes and shared CSRF transport", async () => {
     const { api, fetchImpl } = setup(json(partial, 202), json(partial), json(partial, 202), json(partial), json(artifact));
     const create = { skillKey: "paper_reading" as const, workflowVersion: "v1", manifestId: "m1", requestKey: "create-1" };

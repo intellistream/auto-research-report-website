@@ -193,7 +193,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     return request(work, signal).then(result => { if (!contextCurrent()) throw abortError(); return result; });
   }, [contextCurrent, request]);
   const natureComposer = useRef<typeof state.composer | null>(null);
-  const nature = useWorkbenchNatureSkills({ auth, projectId: state.activeProjectId, sessionId: state.activeSessionId,
+  const nature = useWorkbenchNatureSkills({ draft: state.composer, auth, projectId: state.activeProjectId, sessionId: state.activeSessionId,
     authzEpoch: `${session.member.authz_version ?? 0}:${renderedGeneration}:${renderedContext}`,
     available: props.available && !cleared.current && !props.floating,
     canWrite: session.member.role !== "viewer" && !cleared.current,
@@ -921,6 +921,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const selected = current.current, draft = text ?? selected.composer.text;
     if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
     const natureRequest = !retryInput && !props.floating ? natureSkillRequest(draft, selected.composer.selectedSkill) : null;
+    if (!retryInput && localFiles.uploading) { setComposerNotice("文件仍在传输中，请等待上传完成。"); return; }
+    if (!retryInput && localFiles.files.some(file => file.state === "processing" && !file.parseVersion && !selected.composer.excludedFileIds?.includes(file.fileId))) {
+      setComposerNotice("有文件正在处理，请选择“本轮略过”后发送，或等待入库。"); return;
+    }
     if (natureRequest) {
       natureComposer.current = selected.composer;
       await nature.prepare(natureRequest.skill, natureRequest.query, selected.composer.references, selected.composer.excludedFileIds);
@@ -929,9 +933,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!retryInput && selected.composer.selectedSkill === "research_query") {
       dispatch({ type: "PATCH", patch: { localDraftResearchCard: { projectId: selected.activeProjectId || "", query: draft, days: 30 }, localDraftComposer: selected.composer } }); return;
     }
-    if (!retryInput && localFiles.uploading) { setComposerNotice("文件仍在传输中，请等待上传完成。"); return; }
-    if (!retryInput && localFiles.files.some(file => file.state === "processing" && !file.parseVersion && !selected.composer.excludedFileIds?.includes(file.fileId))) {
-      setComposerNotice("有文件正在处理，请选择“本轮略过”后发送，或等待入库。"); return;
+    if (!retryInput && selected.composer.references.some(ref => ref.locationId)) {
+      setComposerNotice("段落引用仅用于科研技能，请选择科研技能或移除段落引用。"); return;
     }
     const input: CreateAgentTurnInput = retryInput ? structuredClone(retryInput) : composerInput(selected.composer, draft);
     await perform(async signal => {
@@ -1642,7 +1645,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           memoryProposalProps={proposalProps} renderMemoryProposal={props.renderMemoryProposal} />
         <div hidden={params.overview && !overviewDismissed} className="wb-agent-composer-slot">{selectionPreviewSlot}
           <div className="wb-nature-composer-status">{nature.manifestCard}{nature.preparing && <p role="status">正在准备科研材料确认清单…</p>}
-            {nature.notice && <p role="alert">{nature.notice}</p>}</div>
+            {nature.notice ? <p role="alert">{nature.notice}</p> : !state.activeProjectId && !props.floating &&
+              natureSkillRequest(state.composer.text, state.composer.selectedSkill) && <p role="status">请先在左侧选择或新建所属项目</p>}</div>
           {!fileUpload && <FileTransfers transfers={localFiles.transfers} onRetry={item => void localFiles.retryTransfer(item)} onDismiss={localFiles.dismissTransfer} />}
           {localFiles.error && <p role="alert" className="wb-agent-composer-notice">{localFiles.error}<button type="button" onClick={localFiles.refresh}>重试读取文件</button></p>}
           <div className="wb-composer-files">{localFiles.files.filter(file => file.state === "processing" || file.state === "failed" || state.composer.excludedFileIds?.includes(file.fileId)).map(file => <article key={file.fileId}>
@@ -1691,6 +1695,19 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         onReturn={returnFromUpload} onUpload={uploadFiles} onRetry={item => void localFiles.retryTransfer(item)} onDismiss={localFiles.dismissTransfer} onChanged={uploadsChanged} />
       : <>
         {fileReader && <div hidden={!readingFile} className="wb-file-reader-view"><WorkbenchLocalFileReader key={fileReader.fileId} api={localFilesApi} notesApi={rawNotesApi} fileId={fileReader.fileId} context={fileReader.context} anchor={fileReader.anchor} backLabel={fileReader.fromAnswer ? "返回回答" : "文件管理"} active={readingFile} canWrite={canWrite()}
+          onSelectSegment={props.floating ? undefined : (segment, filename) => {
+            setFilesMode(null); setFileReader(undefined);
+            if (!state.activeProjectId) { setComposerNotice("请先在左侧选择或新建所属项目"); return; }
+            if (state.composer.excludedFileIds?.includes(segment.fileId)) { setComposerNotice("该文件已选择本轮略过，请先取消略过。"); return; }
+            const { fileId, parseVersion, locationId, location } = segment;
+            const page = location?.kind === "pdf" ? location.page : undefined;
+            dispatch({ type: "ADD_REFERENCE", reference: {
+              id: JSON.stringify([fileId, parseVersion, locationId]), kind: "local_file", fileId, parseVersion, locationId, page,
+              label: `${filename} · ${page ? `第 ${page} 页 · ` : ""}${locationId}`,
+            } });
+            dispatch({ type: "COMPOSER", patch: { selectedSkill: "paper_reading" } });
+            setComposerNotice("已选入原文段落，请核对问题后发送。"); focusComposer();
+          }}
           onBack={() => { if (fileReader.fromAnswer) { setFilesMode(null); setFileReader(undefined); } else { setFileListOpened(true); setFilesMode("manage"); setFileReader(previous => previous && { ...previous, visible: false }); } }}
           onChanged={() => { if (current.current.activeSessionId) void refreshSessionMessages(current.current.activeSessionId); }} /></div>}
         <div hidden={readingFile}>{fileListOpened && <>

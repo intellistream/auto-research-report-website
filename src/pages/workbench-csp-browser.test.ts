@@ -14,7 +14,7 @@ import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
 import { NATURE_SKILLS } from "./workbench-agent-skills";
 import {
   encodeSkillRunEvent, researchArtifactsFixture, skillRunArtifactFixture, skillRunEventFixture,
-  skillRunManifestFixture, skillRunPartialFixture,
+  readableManifestFixture, skillRunPartialFixture,
 } from "./workbench-skill-runs-fixtures";
 import type { Session } from "./workbench-api";
 
@@ -75,10 +75,10 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
           if (pathname.endsWith("/judgments")) return json(response, { items: researchArtifactsFixture.judgments, nextCursor: null });
           if (pathname.endsWith("/mechanism-matrix")) return json(response, { items: researchArtifactsFixture.matrix });
           if (pathname.endsWith("/material-manifests")) return json(response, {
-            ...skillRunManifestFixture, manifest: { ...skillRunManifestFixture.manifest!, query: body.query, mode: body.mode },
+            ...readableManifestFixture, manifest: { ...readableManifestFixture.manifest!, query: body.query, mode: body.mode },
           }, 201);
-          if (pathname.endsWith("/skill-runs") && method === "POST") {
-            run = { ...structuredClone(skillRunPartialFixture), skillKey: body.skillKey, manifestId: body.manifestId }; return json(response, run, 202);
+          if (pathname.endsWith("/confirm-and-start") && method === "POST") {
+            run = { ...structuredClone(skillRunPartialFixture), skillKey: body.skillKey, manifestId: readableManifestFixture.id }; return json(response, run, 202);
           }
           if (pathname.endsWith("/events")) {
             response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
@@ -183,7 +183,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       await input.fill(`@${skill.label} 分析这篇论文的机制与实验`);
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page.getByRole("region", { name: "材料确认清单", exact: true }).waitFor();
-      expect(calls.filter(call => call.path.endsWith("/skill-runs"))).toHaveLength(0);
+      expect(calls.filter(call => call.path.endsWith("/confirm-and-start"))).toHaveLength(0);
       const manifest = calls.find(call => call.path.endsWith("/material-manifests"))!;
       expect(manifest.body).toMatchObject({ mode: "local_skill", projectId: "p1" });
       expect(manifest.body.selections).toHaveLength(3);
@@ -194,7 +194,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       await page.getByText("2099-01-01T01:00:00Z", { exact: true }).waitFor();
       await page.getByText("causal_chain_reading", { exact: true }).waitFor();
       await page.getByText("已完成", { exact: true }).waitFor();
-      expect(calls.find(call => call.path.endsWith("/skill-runs"))!.body.skillKey).toBe(key);
+      expect(calls.find(call => call.path.endsWith("/confirm-and-start"))!.body.skillKey).toBe(key);
       for (const name of ["报告", "证据篮子", "机制矩阵与探新卡", "Skill 产物与运行"]) {
         await page.getByRole("tab", { name, exact: true }).click();
         await page.getByRole("tabpanel", { name, exact: true }).waitFor();
@@ -209,7 +209,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
           expect(await page.getByRole("textbox", { name: "判断内容", exact: true }).inputValue()).toBe(researchArtifactsFixture.judgments[0].claim);
         }
       }
-      for (const suffix of ["/evidence", "/judgments", "/mechanism-matrix", "/material-manifests", "/skill-runs", "/events", "/artifacts/reading-A"]) {
+      for (const suffix of ["/evidence", "/judgments", "/mechanism-matrix", "/material-manifests", "/confirm-and-start", "/events", "/artifacts/reading-A"]) {
         expect(calls.some(call => call.path.endsWith(suffix)), suffix).toBe(true);
       }
       expect(calls.some(call => call.path.endsWith("/turns"))).toBe(false);

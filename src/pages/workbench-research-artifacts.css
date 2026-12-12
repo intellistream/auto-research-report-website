@@ -162,10 +162,6 @@ details[open] > .wb-condition::after { content: " −"; }
 .wb-research-artifacts .project-evidence li > button:hover { color: #a93a35; background: #fff0ed; }
 .wb-research-artifacts .project-evidence summary { padding: 8px 0 0; }
 .wb-evidence-add { margin-bottom: 12px; }
-.wb-agent-workspace .wb-agent-mention-menu [aria-label="科研工作流技能"] svg { color: #16715a; flex: none; }
-.wb-agent-workspace .wb-agent-mention-menu [aria-label="科研工作流技能"] .wb-agent-mention-label { font-weight: 600; color: #165444; flex: none; }
-.wb-agent-workspace .wb-agent-mention-menu [aria-label="科研工作流技能"] small { white-space: normal; color: #48605c; }
-.wb-agent-workspace .wb-agent-mention-menu { max-height: min(32rem, 64dvh); }
 @container (max-width: 405px) {
   .wb-agent-reader .wb-research-tabs { margin: 8px 6px 0; }
   .wb-agent-reader .wb-research-tabpanel[data-report-panel=false] { padding: 10px 12px 24px; }
@@ -200,10 +196,6 @@ details[open] > .wb-condition::after { content: " −"; }
 .wb-agent-workspace .wb-agent-heading { flex-wrap: wrap; }
 .wb-agent-workspace .wb-agent-heading .wb-agent-actions { flex-wrap: wrap; max-width: 100%; }
 .wb-agent-workspace .wb-agent-heading .wb-agent-breadcrumb { flex: 1 0 190px; }
-.wb-agent-workspace .wb-agent-mention-menu .wb-agent-mention-option { min-height: 38px; margin-top: 0; }
-.wb-agent-workspace .wb-agent-mention-menu .wb-agent-mention-group-label { font-size: 12px; font-weight: 600; color: #46665c; }
-.wb-agent-workspace .wb-agent-mention-menu [aria-label="科研工作流技能"] { padding: 8px; border: 0; border-radius: 10px; background: #f0f7f4; }
-.wb-agent-workspace .wb-agent-mention-menu [aria-label="科研工作流技能"] button { min-height: 44px; }
 @media (min-width: 1280px) {
   /* Keep the keyed confirmation mounted when resizing or closing the reader. */
   .wb-agent-workspace[data-reader-open=true][data-reader-fullscreen=false] .wb-agent-split:has(.wb-nature-confirmation) { position: relative; }

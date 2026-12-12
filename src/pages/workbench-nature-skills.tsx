@@ -16,14 +16,14 @@ const materialUses = {
 } satisfies Record<ProjectEvidenceItem["kind"], ManifestSelectionInput["expectedUse"]>;
 
 type Options = {
-  auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
+  draft: object; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean;
   ensureSession: (signal: AbortSignal) => Promise<string>;
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
   onInvalidated: (notice: SkillRunInvalidation) => void;
   onStarted: () => void;
 };
-type Pending = { evidence: ProjectEvidenceItem[]; view: MaterialManifestView; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
+type Pending = { draft: object; evidence: ProjectEvidenceItem[]; view: MaterialManifestView; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
 const aborted = () => new DOMException("Aborted", "AbortError");
 
 /** All private bodies stay in React memory and are stamped with their requesting scope. */
@@ -32,6 +32,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   const { projectId, sessionId, authzEpoch, auth, available } = options;
   const [revocationEpoch, setRevocationEpoch] = useState(0);
   const [data, setData] = useState<ResearchArtifactsData>();
+  const [selection, setSelection] = useState<{ scope: string; evidence: ProjectEvidenceItem[] }>();
   const [pending, setPending] = useState<Pending>();
   const [loading, setLoading] = useState(false), [preparing, setPreparing] = useState(false);
   const [error, setError] = useState(""), [activeTab, setTab] = useState<ResearchArtifactsTab>("报告");
@@ -49,7 +50,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   const reset = useCallback((all = false) => {
     guard.advance(); loadVersion.current++; busy.current = false; loadingScope.current = null;
     for (const client of Object.values(clients)) client.clear();
-    setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setLoadError(""); setTab("报告");
+    setSelection(undefined); setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setLoadError(""); setTab("报告");
     setRevocationEpoch(value => value + 1);
     if (all) { knownRuns.current = {}; blocked.current.clear(); setCounts({}); }
   }, [clients, guard]);
@@ -95,7 +96,7 @@ export function useWorkbenchNatureSkills(options: Options) {
           evidence, judgments, matrix: matrix.items, runIds: [] } satisfies ResearchArtifactsData;
       });
       if (version !== loadVersion.current || capturedScope !== currentScope.current) return;
-      setData(result); setCounts(previous => ({ ...previous, [id]: result.evidence.length }));
+      setSelection(undefined); setData(result); setCounts(previous => ({ ...previous, [id]: result.evidence.length }));
     } catch (failure) {
       if (version !== loadVersion.current || capturedScope !== currentScope.current || isAgentAbortError(failure)) return;
       if (failure instanceof AgentApiError && [404, 410].includes(failure.status)) invalidate({ reason: "not_found" });
@@ -109,14 +110,20 @@ export function useWorkbenchNatureSkills(options: Options) {
   // Opening a report or changing project does not imply access to research collections.
   useEffect(() => { setPending(undefined); setTab("报告"); setError(""); busy.current = false; setPreparing(false); loadingScope.current = null; }, [scope, available]);
 
+  useLayoutEffect(() => {
+    if (pending && pending.draft !== options.draft) {
+      setPending(undefined);
+      setError("问题已变更，旧确认卡已失效，请重新核对");
+    }
+  }, [pending, options.draft]);
   const matches = data?.projectId === projectId && data.authzEpoch === authzEpoch && data.revocationEpoch === revocationEpoch;
   const runIds = projectId && sessionId ? knownRuns.current[projectId]?.[sessionId] ?? [] : [];
   const visible: ResearchArtifactsData = { projectId: projectId ?? "", authzEpoch, revocationEpoch,
-    evidence: matches ? data.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : [], runIds };
+    evidence: selection?.scope === scope ? selection.evidence : matches ? data.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : [], runIds };
 
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = []) {
     if (busy.current || !latest.current.canWrite || !available) return;
-    if (!projectId) { setError("请先选择或新建项目，再使用科研技能。"); return; }
+    if (!projectId) { setError("请先在左侧选择或新建所属项目"); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
     if (blocked.current.has(projectId)) { setError("材料或权限已变化，请重新读取项目资料后再确认。"); return; }
     busy.current = true; setPreparing(true); setError(""); setPending(undefined);
@@ -135,9 +142,10 @@ export function useWorkbenchNatureSkills(options: Options) {
         } while (cursor);
         if (references.some(ref => ref.fileId && !ref.parseVersion && !excludedFileIds.includes(ref.fileId))) throw new AgentApiError("文献尚无可确认的解析版本。", "invalid_request", 422);
         for (const ref of references.filter(item => item.fileId && item.parseVersion && !excludedFileIds.includes(item.fileId))) {
-          if (!evidence.some(item => item.sourceKey === `local_file:${ref.fileId}` && item.pinnedRevision === ref.parseVersion)) {
+          if (!evidence.some(item => item.sourceKey === `local_file:${ref.fileId}` && item.pinnedRevision === ref.parseVersion
+            && item.locator.locationId === (ref.locationId ?? null) && item.locator.page === (ref.page ?? null))) {
             evidence.push(await clients.evidence.add(projectId, { sourceKey: `local_file:${ref.fileId}`, pinnedRevision: ref.parseVersion!,
-              locator: { page: null, section: null, locationId: null, parseVersion: ref.parseVersion! } }, signal));
+              locator: { page: ref.page ?? null, section: null, locationId: ref.locationId ?? null, parseVersion: ref.parseVersion! } }, signal));
           }
         }
         const view = await clients.manifests.create(id, { projectId, query, days: 30, mode: "local_skill", selections: evidence.filter(item => !excludedFileIds.some(fileId => item.sourceKey === `local_file:${fileId}`)).map(item => ({
@@ -146,10 +154,14 @@ export function useWorkbenchNatureSkills(options: Options) {
         return { view, evidence };
       });
       if (scope !== currentScope.current) return;
-      setPending({ ...result, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() });
-      void reload();
+      setSelection({ scope, evidence: result.evidence });
+      setCounts(previous => ({ ...previous, [projectId]: result.evidence.length }));
+      setPending({ ...result, draft: options.draft, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() });
     } catch (failure) {
-      if (capturedScope === currentScope.current && !isAgentAbortError(failure)) setError(skillRunErrorMessage(failure));
+      if (capturedScope !== currentScope.current || isAgentAbortError(failure)) return;
+      if (failure instanceof AgentApiError && [401, 403, 404].includes(failure.status)) {
+        invalidate({ reason: failure.status === 401 ? "authorization_expired" : failure.status === 403 ? "source_revoked" : "not_found" });
+      } else setError(skillRunErrorMessage(failure));
     } finally { if (capturedScope === currentScope.current) { busy.current = false; setPreparing(false); } }
   }
 
@@ -195,7 +207,8 @@ export function useWorkbenchNatureSkills(options: Options) {
         const token = guard.capture(), capturedScope = currentScope.current;
         busy.current = true; setPreparing(true); setError("");
         try {
-          const run = await clients.runs.createSkillRun(manifest.sessionId, { skillKey: pending.skill, workflowVersion: "v1", manifestId: manifest.id,
+          const run = await clients.runs.confirmAndStartSkillRun(manifest.sessionId, manifest.id, {
+            skillKey: pending.skill, workflowVersion: "v1", expectedDigest: manifest.digest, expectedRevision: manifest.revision, confirmExplicit: true,
             requestKey: pending.requestKey }, { projectId: manifest.projectId, epoch: token, onInvalidated: invalidate });
           if (!token.isCurrent() || capturedScope !== currentScope.current) throw aborted();
           const project = knownRuns.current[projectId!] ??= {};
@@ -204,6 +217,7 @@ export function useWorkbenchNatureSkills(options: Options) {
         } finally { if (token.isCurrent() && capturedScope === currentScope.current) { busy.current = false; setPreparing(false); } }
       }} />
     <button type="button" disabled={preparing} onClick={() => { setPending(undefined); setError(""); }}>取消材料确认</button>
+    <small>仅取消本次分析，已存入项目的资料保留</small>
   </div>;
   const showReport = useCallback(() => setTab("报告"), []);
   return { prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard, preparing,

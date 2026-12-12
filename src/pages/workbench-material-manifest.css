@@ -9,6 +9,7 @@
 .wb-material-groups summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 0; }
 .wb-material-groups details[open] { padding-bottom: 10px; }
 .wb-material-manifest .wb-guard { color: #16604d; font-weight: 600; margin-top: 12px; }
+.wb-material-badge { background: #eaf4ee; color: #165444; padding: 3px 7px; border-radius: 6px; overflow-wrap: anywhere; }
 .wb-material-warning { padding: 10px; border-radius: 8px; color: #713f12; background: #fef9e7; }
 .wb-material-manifest code { white-space: normal; overflow-wrap: anywhere; }
 .wb-material-manifest button { width: 100%; margin-top: 10px; padding: 10px; cursor: pointer; }

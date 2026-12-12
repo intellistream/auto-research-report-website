@@ -341,9 +341,9 @@ describe("issue 185 existing session project management", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：A 第一对话" }));
       fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: destination } });
     };
-    fireEvent.click(button("选择技能与引用"));
+    searchMention("检索笔记");
     fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
-    fireEvent.click(button("选择技能与引用"));
+    searchMention("报告：");
     fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
     const referenceId = document.querySelector(".wb-agent-composer [data-ref-id]")!.getAttribute("data-ref-id");
     fireEvent.change(composer(), { target: { value: "跨项目核对原报告" } });
@@ -587,13 +587,13 @@ describe("workbench layout and navigation", () => {
   it("disables report operations and references when project reports are excluded", async () => {
     show(); await ready(); fireEvent.click(sourceSwitch("项目报告"));
     await waitFor(() => expect(sourceSwitch("项目报告").getAttribute("aria-checked")).toBe("false"));
-    fireEvent.click(screen.getByRole("button", { name: "关闭可用资料" })); fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭可用资料" })); searchMention("报告");
     expect(screen.getByRole("group", { name: "操作" })).toBeTruthy(); expect(screen.getByRole("group", { name: "引用" })).toBeTruthy();
     for (const name of ["@拆解报告", "@跨报告对比", "@报告：同名报告"]) {
       const option = screen.getAllByRole("option", { name })[0]; expect(option.getAttribute("aria-disabled")).toBe("true");
       expect(option.getAttribute("title")).toContain("开启项目报告"); fireEvent.click(option);
     }
-    expect(document.querySelector('.wb-agent-skill-pill[data-kind="skill"]')).toBeNull(); expect(turnPosts()).toHaveLength(0);
+    searchMention("深度研究"); expect(document.querySelector('.wb-agent-skill-pill[data-kind="skill"]')).toBeNull(); expect(turnPosts()).toHaveLength(0);
     expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-disabled")).toBe("false");
   });
   it("shows a read-only default source range for unassigned conversations", async () => {
@@ -634,7 +634,7 @@ describe("workbench layout and navigation", () => {
     expect(screen.getByText(/可引用 0 份在线报告，归档原文不参与/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "总结本项目最新报告的关键结论" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
-    expect(within(screen.getByRole("group", { name: "引用" })).queryAllByRole("option")).toHaveLength(0);
+    expect(screen.queryByRole("group", { name: "引用" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
     fireEvent.click(screen.getByRole("button", { name: "生成一份深度研究报告" }));
     expect(composer().value).toBe("探索一个新的研究方向"); expect(screen.getByRole("button", { name: "移除技能：深度研究" })).toBeTruthy();
@@ -651,7 +651,7 @@ describe("workbench layout and navigation", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await flush();
     expect(composer().disabled).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    searchMention("报告：");
     expect(screen.getAllByRole("option", { name: "@报告：同名报告" })).toHaveLength(2);
     expect(screen.getByRole("button", { name: "对比两份报告的主要发现" })).toBeTruthy();
 
@@ -771,8 +771,8 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
       reference: !!screen.queryByRole("button", { name: "移除引用：同名报告" }),
     });
     const draft = { text: "核对这份报告", skill: true, reference: true };
-    fireEvent.click(button("选择技能与引用")); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
-    fireEvent.click(button("选择技能与引用")); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
+    searchMention("检索笔记"); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
+    searchMention("报告："); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
     fireEvent.change(composer(), { target: { value: draft.text } });
     if (scenario !== "unsent") {
       intercept = (path, init) => {
@@ -820,8 +820,8 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
   it("retains the draft's exact report reference after browsing a different report and switching projects (#176)", async () => {
     show("/research?project=p1&session=s1&job=j1"); await ready();
     const button = (name: string) => screen.getByRole("button", { name });
-    fireEvent.click(button("选择技能与引用")); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
-    fireEvent.click(button("选择技能与引用")); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
+    searchMention("检索笔记"); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
+    searchMention("报告："); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
     const referenceId = document.querySelector(".wb-agent-composer [data-ref-id]")!.getAttribute("data-ref-id");
     expect(referenceId).toMatch(/^report:j1/);
     fireEvent.change(composer(), { target: { value: "核对第一份报告" } });
@@ -905,7 +905,7 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     await act(async () => late.resolve({ items: [report("private-a")], total: 1, offset: 0, limit: 20 })); await flush();
     expect(screen.queryByRole("button", { name: /private-a/ })).toBeNull();
     expect(calls("/api/agent/projects/p2/settings")).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    searchMention("报告：");
     expect(screen.getAllByRole("option").filter(option => option.textContent?.startsWith("@报告："))).toHaveLength(1);
   });
   it.each(["success", "failure"] as const)("fences late settings and report %s after switching conversations in the same project", async outcome => {
@@ -990,10 +990,10 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     fireEvent.change(input, { target: { value: "@", selectionStart: 1 } });
     expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy(); expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-selected")).toBe("false");
     fireEvent.keyDown(input, { key: "ArrowDown" }); expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.keyDown(input, { key: "ArrowDown" }); expect(screen.getByRole("option", { name: "@拆解报告" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input, { key: "ArrowDown" }); expect(screen.getByRole("option", { name: "@精读论文" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input, { key: "ArrowUp" }); expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input, { key: "ArrowDown" }); fireEvent.keyDown(input, { key: "Enter" });
-    expect(screen.queryByRole("listbox")).toBeNull(); expect(document.querySelector('[data-kind="skill"]')?.textContent).toContain("拆解报告"); expect(input.value).toBe("");
+    expect(screen.queryByRole("listbox")).toBeNull(); expect(document.querySelector('[data-kind="skill"]')?.textContent).toContain("精读论文"); expect(input.value).toBe("");
     fireEvent.change(input, { target: { value: "@跨报告", selectionStart: 4 } }); fireEvent.keyDown(input, { key: "Tab" });
     expect(document.querySelector('[data-kind="skill"]')?.textContent).toContain("跨报告对比");
     fireEvent.change(input, { target: { value: "@", selectionStart: 1 } }); fireEvent.keyDown(input, { key: "Escape" });
@@ -1002,7 +1002,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
   it("keeps a long reference title on one truncated line with the full text in title", async () => {
     show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
     act(() => reportSlot!.agent.onSelectSection!(sectionRef)); await flush();
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    searchMention("报告：");
     await flush();
     fireEvent.click(screen.getAllByRole("option", { name: /@报告/ })[0]);
     const chip = document.querySelector(".wb-agent-reference-chip") as HTMLElement;
@@ -1083,10 +1083,10 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
   it.each([["@拆解报告", "decompose_report"], ["@跨报告对比", "compare_reports"], ["@检索笔记", "note_lookup"]] as const)("sends %s with the exact report/section coordinates", async (label, tool) => {
     show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
     act(() => reportSlot!.agent.onSelectSection!(sectionRef)); await flush();
-    fireEvent.change(composer(), { target: { value: "@", selectionStart: 1 } }); fireEvent.click(screen.getByRole("option", { name: label }));
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.change(composer(), { target: { value: label, selectionStart: label.length } }); fireEvent.click(screen.getByRole("option", { name: label }));
+    searchMention("报告：");
     const reportOptions = screen.getAllByRole("option", { name: "@报告：同名报告" }); expect(reportOptions).toHaveLength(2); fireEvent.click(reportOptions[0]);
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@章节：同名章节" }));
+    searchMention("章节："); fireEvent.click(screen.getByRole("option", { name: "@章节：同名章节" }));
     expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy(); await send("按结构化引用分析");
     const input = JSON.parse(String(turnPosts()[0][1]?.body)); expect(input).toEqual({ message: "按结构化引用分析", tool, ...(tool === "note_lookup" ? {} : { arguments: {} }), references: [
       { id: "report:j1:version-7", kind: "report", label: "同名报告", reportId: "j1", reportVersion: "version-7", studyId: "p1" }, sectionRef,
@@ -1095,7 +1095,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
   });
   it("removes chips by stable ID even when report titles are identical", async () => {
     show(); await ready();
-    for (let index = 0; index < 2; index++) { fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[index]); }
+    for (let index = 0; index < 2; index++) { searchMention("报告："); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[index]); }
     expect(document.querySelectorAll('.wb-agent-composer [data-kind="report"]')).toHaveLength(2);
     fireEvent.click(screen.getAllByRole("button", { name: "移除引用：同名报告" })[0]); await send();
     expect(JSON.parse(String(turnPosts()[0][1]?.body)).references.map((ref: StructuredReferenceChip) => ref.reportId)).toEqual(["j2"]);
@@ -1175,7 +1175,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
 
 describe("owner note retrieval pages", () => {
   it("offers explicit published-content retrieval through the existing turn endpoint", async () => {
-    show(); await ready(); fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    show(); await ready(); searchMention("检索公开资料");
     fireEvent.click(screen.getByRole("option", { name: "@检索公开资料" }));
     await send("vLLM 调度"); expect(JSON.parse(String(turnPosts()[0][1]?.body)).tool).toBe("public_daily_search");
   });
@@ -1244,7 +1244,7 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
     show(); await ready();
     fireEvent.change(composer(), { target: { value: "需要调研的原始问题" } });
     fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: /@报告/ })[0]);
+    searchMention("报告："); fireEvent.click(screen.getAllByRole("option", { name: /@报告/ })[0]);
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(screen.queryByRole("heading", { name: "从一个研究问题开始" })).toBeNull();
   }
@@ -1804,7 +1804,7 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
   });
   it("stores no messages/drafts/references/memories/citations/report JSON after all private interactions", async () => {
     memories = [memory("privacy-memory", "preference")]; show(); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
+    searchMention("报告："); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
     const channel = await send("PRIVATE_MESSAGE_DO_NOT_PERSIST");
     await emit(channel, "message.delta", { messageId: "privacy-a", text: "PRIVATE_ASSISTANT_DO_NOT_PERSIST" });
     await emit(channel, "citation.attached", { citationId: "private-citation", reportId: "j1", title: "PRIVATE_CITATION_DO_NOT_PERSIST" });
@@ -2640,7 +2640,7 @@ describe("R1 cross-stack billing and privacy regressions", () => {
   it.each([undefined, "controlled-report-revision-7"])("uses only an authoritative report version (%s), with zero JSON reads", async version => {
     show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
     if (version) { act(() => reportSlot!.agent.onSelectSection!({ ...sectionRef, reportVersion: version })); await flush(); }
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
+    searchMention("报告："); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
     await send("分析此报告"); const reference = JSON.parse(String(turnPosts()[0][1]?.body)).references[0];
     expect(reference.reportVersion).toBe(version); expect(reference.reportVersion).not.toBe(String(jobs[0].number));
     expect(calls(/\/report\.json$/)).toHaveLength(0); expect(vi.mocked(api.report).mock.calls.filter(call => call[2] === "json")).toHaveLength(0);
@@ -2825,7 +2825,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
       act(() => reportSlot!.agent.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "原始请求" }));
     } else fireEvent.change(composer(), { target: { value: "原始请求" } });
     if (withSkill) {
-      fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
+      searchMention("检索笔记"); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
     }
     fireEvent.click(screen.getByRole("button", { name: "发送" })); await screen.findByRole("heading", { name: "已提交，正在确认" });
     return create;
@@ -3177,7 +3177,7 @@ it("restores focus to a visible reader control when memory closes after a deskto
 describe("Issue 190 immutable selected skill badges", () => {
   const userRow = (id: string) => document.querySelector(`[data-message-id="${id}:user"]`) as HTMLElement;
   function chooseSkill(label: string) {
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    searchMention(label);
     fireEvent.click(screen.getByRole("option", { name: `@${label}` }));
   }
   function seedSkill(state: AgentTurn["state"], requestedSkill: AgentTurn["requestedSkill"] = "note_lookup", orphan = false) {
@@ -3774,9 +3774,9 @@ describe("local file composer integration", () => {
   });
   it("lets a ready local file and an existing report share one normal message", async () => {
     localFileFixtures = [sample("ready")]; show(); await ready();
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    searchMention("文件：");
     fireEvent.click(await screen.findByRole("option", { name: "@文件：无敏感延迟样例.txt" }));
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    searchMention("报告：");
     const option = screen.getAllByRole("option").find(item => item.textContent?.includes("@报告："))!; fireEvent.click(option);
     await send("对照报告与本地文件");
     const body = JSON.parse(String(turnPosts()[0][1]?.body)); expect(body.references.map((ref: StructuredReferenceChip) => ref.kind).sort()).toEqual(["local_file", "report"]);
@@ -4326,7 +4326,7 @@ describe("paragraph sources in the normal workspace", () => {
     bindings: [{ bindingId: "bind", scope: "session", sessionId: "s1" }], coverage: { totalPages: 0, usablePages: [], missing: [], issues: [] }, createdAt: 0, updatedAt: 0 };
   async function selectPaper() {
     localFileFixtures = [paper]; await ready();
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));fireEvent.click(await screen.findByRole("option", { name: "@文件：Selected paper.txt" }));
+    searchMention("文件：");fireEvent.click(await screen.findByRole("option", { name: "@文件：Selected paper.txt" }));
   }
   it("streams paragraph sources, hides round evidence and tool output, and keeps the same display through switching and remount", async () => {
     const view=show();const channel=await send("A normal question without source instructions.");
@@ -4364,4 +4364,19 @@ describe("paragraph sources in the normal workspace", () => {
     await emit(channel,"turn.completed",{status:"failed",settlementState:"settled"});await flush();
     expect(composer().value).toBe("KIVI is the unchanged question.");expect(turnPosts()).toHaveLength(1);
   });
+});
+function searchMention(keyword: string) {
+  const input = composer();
+  const value = input.value.replace(/(?:^|\s)@[^\s@]*$/u, "");
+  fireEvent.change(input, { target: { value: `@${keyword}${value}`, selectionStart: keyword.length + 1 } });
+}
+
+it("keeps an unassigned research question and guides the user to a project", async () => {
+  show("/research?session=solo"); await ready();
+  const value = "@精读论文 哪些假设需要检验？";
+  fireEvent.change(composer(), { target: { value } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(await screen.findByText("请先在左侧选择或新建所属项目")).toBeTruthy();
+  expect(composer().value).toBe(value);
+  expect(turnPosts()).toHaveLength(0);
 });

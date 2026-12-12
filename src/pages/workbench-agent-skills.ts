@@ -13,9 +13,10 @@ export function isNatureSkill(value: unknown): value is NatureSkillKey {
   return typeof value === "string" && Object.hasOwn(NATURE_SKILLS, value);
 }
 export function natureSkillRequest(text: string, selected: ComposerSkill | null) {
-  const match = /^\s*@(精读论文|定义问题|设计方法|审稿诊断)(?=\s|$)\s*/u.exec(text);
-  const skill = match ? (Object.keys(NATURE_SKILLS) as NatureSkillKey[]).find(key => NATURE_SKILLS[key].label === match[1])! : selected;
-  return isNatureSkill(skill) ? { skill, query: (match ? text.slice(match[0].length) : text).trim() } : null;
+  const match = /^\s*@([^\s@]+)(?=\s|$)\s*/u.exec(text);
+  const typed = match ? (Object.keys(NATURE_SKILLS) as NatureSkillKey[]).find(key => NATURE_SKILLS[key].label === match[1]) : undefined;
+  const skill = typed ?? selected;
+  return isNatureSkill(skill) ? { skill, query: (typed && match ? text.slice(match[0].length) : text).trim() } : null;
 }
 
 export const AGENT_SKILL_LABELS: Record<AgentSkillName, string> = {

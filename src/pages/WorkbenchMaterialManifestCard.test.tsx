@@ -55,12 +55,33 @@ describe("material confirmation card", () => {
     expect(screen.queryByText("研究公开资料")).toBeNull();
     expect(screen.queryByRole("button", { name: /确认并开始分析/ })).toBeNull();
   });
-  it("shows local scope without asserting consumption or remote transfer", () => {
+  it("counts readable segments, whole files, report excerpts, leads and excluded evidence separately", () => {
+    const input = props(), manifest = input.view.manifest!;
+    manifest.mode = "local_skill";
+    const file = manifest.materials[1];
+    manifest.materials.push(
+      { ...file, evidenceId: "segment", exclusionReason: null },
+      { ...file, evidenceId: "whole", exclusionReason: null, locator: { ...file.locator, locationId: null } },
+      { ...file, evidenceId: "report", sourceKey: "report_excerpt:1", exclusionReason: null },
+      { ...file, evidenceId: "page", exclusionReason: null, locator: { ...file.locator, locationId: null, parseVersion: null } },
+    );
+    render(<WorkbenchMaterialManifestCard {...input} />);
+    expect(screen.getByText("可读正文 3 条 · 仅作线索 2 条 · 略过 1 条")).toBeTruthy();
+    expect(screen.getByText(/可读段落 · 第 3 页 · location-1/)).toBeTruthy();
+    expect(screen.getByText(/可读正文（自动选段）/)).toBeTruthy();
+    expect(screen.getByText(/可读报告摘录/)).toBeTruthy();
+    expect(screen.getByText(/已略过/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "确认并开始分析" })).toHaveProperty("disabled", false);
+  });
+  it("discloses ZDR and prevents confirmation when only leads and excluded items remain", () => {
     const input = props(); input.view.manifest!.mode = "local_skill"; input.view.unsupported = [];
     input.view.receipts[1].reason = "local_consumption_pending";
     render(<WorkbenchMaterialManifestCard {...input} />);
-    expect(screen.getByText("仅限本地处理的私有材料")).toBeTruthy();
-    expect(screen.getByText(/等待本地处理，尚未消费/)).toBeTruthy();
+    expect(screen.getByText(/零留存（ZDR）模型端点/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("仅限本地");
+    expect(screen.getByRole("button", { name: "确认并开始分析" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("alert").textContent).toContain("没有可读取的正文");
+    expect(screen.getByText(/等待授权分析，尚未消费/)).toBeTruthy();
     expect(screen.queryByText("本次仅检索公开资料，以下私有材料未传输、未消费")).toBeNull();
   });
   it("keeps 375px layout single-column and wraps long fixed identifiers", () => {
