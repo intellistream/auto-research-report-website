@@ -353,7 +353,14 @@ function releaseTerminalResearchComposerSources(state: AgentWorkspaceState, card
   let next = state;
   // Pending/confirming cards and cards absent from a snapshot retain their source for a retry.
   for (const card of cards) {
-    if (["confirmed", "rejected", "expired", "deleted"].includes(card.status)) next = releaseResearchComposerSource(next, card.callId);
+    if (["confirmed", "rejected", "expired", "deleted"].includes(card.status)) {
+      // A passive read must never edit the composer. Keep a matching source only
+      // while an uncertain confirmation awaits explicit reconciliation.
+      if (card.status === "confirmed" && Object.values(next.pendingFailures).some(failure =>
+        failure.operationKind === "research_confirm" && failure.category === "status_unknown"
+        && failure.callId === card.callId && failure.sessionId === card.sessionId)) continue;
+      next = releaseResearchComposerSource(next, card.callId);
+    }
   }
   return next;
 }
@@ -389,8 +396,13 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       return { ...state, parkedDrafts: state.parkedDrafts.map(draft =>
         draft.page === page ? { ...draft, projectId: action.projectId } : draft) };
     }
-    case "FORGET_DRAFTS": return { ...state, parkedDrafts: state.parkedDrafts.filter(draft => "sessionId" in action
-      ? draft.page !== `session:${action.sessionId}` : draft.projectId !== action.projectId) };
+    case "FORGET_DRAFTS": {
+      const active = "sessionId" in action ? state.activeSessionId === action.sessionId : state.activeProjectId === action.projectId;
+      return { ...state, ...(active ? { composer: { text: "", selectedSkill: null, references: [] },
+        localDraftComposer: undefined, localDraftResearchCard: null, researchComposerSources: {}, pendingFailures: {} } : {}),
+        parkedDrafts: state.parkedDrafts.filter(draft => "sessionId" in action
+          ? draft.page !== `session:${action.sessionId}` : draft.projectId !== action.projectId) };
+    }
     case "TOGGLE_PROJECT": {
       const ids = new Set(state.collapsedProjectIds); if (ids.has(action.projectId)) ids.delete(action.projectId); else ids.add(action.projectId);
       return { ...state, collapsedProjectIds: ids };

@@ -34,11 +34,12 @@ export default function ResearchWorkbench() {
   const isPersonalAgent = session.member.authz_version !== undefined;
   return <div className="workbench">
     {connection && <Notice error>{connection} <button disabled={validating} onClick={() => void checkSession()}>{validating ? "正在检查…" : "重试"}</button></Notice>}
-    <SignedWorkbench key={isPersonalAgent ? `${session.member.user_id}:v4:${session.member.authz_version}` : session.member.user_id} api={api} session={session} available={!connection} research={research} openResearch={openResearch} onArchives={() => navigate(archivesLocation, { state: { researchReturn: rememberResearch() } })} onClearMemory={state.onClearMemory} notifyAuthRejected={state.notifyAuthRejected} />
+    <SignedWorkbench key={isPersonalAgent ? `${session.member.user_id}:v4:${session.member.authz_version}` : session.member.user_id} api={api} session={session} available={!connection} research={research} openResearch={openResearch} onArchives={() => navigate(archivesLocation, { state: { researchReturn: rememberResearch() } })} onClearMemory={state.onClearMemory} composerDraftStore={state.composerDraftStore} notifyAuthRejected={state.notifyAuthRejected} />
   </div>;
 }
-function SignedWorkbench({ api: sourceApi, session, available, research, openResearch, onArchives, onClearMemory, notifyAuthRejected }: {
+function SignedWorkbench({ api: sourceApi, session, available, research, openResearch, onArchives, onClearMemory, composerDraftStore, notifyAuthRejected }: {
   api: WorkbenchApi; session: Session; available: boolean; research: { path: string; scrollY: number }; openResearch: (path: string) => void; onArchives: () => void;
+  composerDraftStore?: WorkbenchSessionState["composerDraftStore"];
   onClearMemory?: WorkbenchSessionState["onClearMemory"]; notifyAuthRejected?: WorkbenchSessionState["notifyAuthRejected"];
 }) {
   const isPersonalAgent = session.member.authz_version !== undefined;
@@ -80,7 +81,7 @@ function SignedWorkbench({ api: sourceApi, session, available, research, openRes
   const search = admin || archives ? context.path.slice(context.path.indexOf("?") < 0 ? context.path.length : context.path.indexOf("?")) : location.search;
   return <>
     {(visitedResearch || (!admin && !archives)) && <div hidden={admin || archives} data-workbench-view="research">
-      {isPersonalAgent ? <WorkbenchAgentWorkspace api={api} session={session} available={available} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} onClearMemory={onClearMemory} notifyAuthRejected={notifyAuthRejected} />
+      {isPersonalAgent ? <WorkbenchAgentWorkspace api={api} session={session} available={available} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} onClearMemory={onClearMemory} composerDraftStore={composerDraftStore} notifyAuthRejected={notifyAuthRejected} />
         : <WorkbenchWorkspace ownerId={session.member.user_id} api={api} available={available} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} />}
     </div>}
     {archives && <header className="wb-top wb-admin-heading"><div><span className="wb-eyebrow">个人研究工作台</span><h1>已归档报告</h1></div><Link className="wb-button" to={context.path} state={{ researchRestore: context }}>返回我的研究</Link></header>}
