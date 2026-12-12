@@ -175,7 +175,7 @@
 .wb-agent-workspace .wb-agent-research-progress { background: var(--bg-surface, #fff); }
 .wb-agent-workspace .wb-agent-progress-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .4rem; padding: 0; margin: .8rem 0; list-style: none; }
 .wb-agent-workspace .wb-agent-progress-stage { display: grid; gap: .35rem; padding-top: .5rem; border-top: 3px solid var(--border-default, #d0ded5); color: var(--ink-secondary, #54665e); font-size: .75rem; overflow-wrap: anywhere; }
-.wb-agent-workspace .wb-agent-progress-stage[data-state="complete"] { border-top-color: var(--brand-primary, #14604d); color: var(--brand-primary, #14604d); }
+.wb-agent-workspace .wb-agent-progress-stage[data-state="visited"] { border-top-color: var(--brand-primary, #14604d); color: var(--brand-primary, #14604d); }
 .wb-agent-workspace .wb-agent-progress-stage[aria-current="step"] { border-top-color: var(--brand-primary, #14604d); color: var(--ink-primary, #20302d); font-weight: 650; background: var(--brand-soft, #eaf4ee); }
 .wb-agent-workspace .wb-agent-progress-badges { display: flex; flex-wrap: wrap; gap: .35rem; }
 .wb-agent-workspace .wb-agent-open-report { margin-top: .65rem; }

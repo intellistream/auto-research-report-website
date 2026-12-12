@@ -1230,10 +1230,14 @@ def test_live_cards_follow_engine_stages_online_cutoff_and_deletion(env):
 
         assert card()["progressPhase"] == "queued"
         progression = [
+            ("processing", "processing"),
             ("searching", "searching"),
+            ("analyzing", "analyzing"),
             ("synthesizing", "synthesizing"),
+            ("processing", "synthesizing"),
             ("supplementing_1", "supplementing"),
             ("reviewing", "reviewing"),
+            ("processing", "reviewing"),
             ("revising", "revising"),
             ("rendering", "rendering"),
         ]
@@ -1243,9 +1247,11 @@ def test_live_cards_follow_engine_stages_online_cutoff_and_deletion(env):
             assert (
                 env.research.record_snapshot(job["id"], delivery["lease_token"], snapshot) is False
             )
-            stages.append(stage)
+            projected = stages[-1] if stage == "processing" and stages else stage
+            if not stages or stages[-1] != projected:
+                stages.append(projected)
             current = card()
-            assert current["jobStatus"] == "running" and current["stage"] == stage
+            assert current["jobStatus"] == "running" and current["stage"] == projected
             assert current["progressPhase"] == expected and current["reportReady"] is False
             assert current["stageHistory"] == stages
         env.publish(job, delivery=delivery)

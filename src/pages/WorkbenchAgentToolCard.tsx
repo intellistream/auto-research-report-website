@@ -90,7 +90,7 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
     </div>
   </section>;
 }
-const progressLabels: Record<string, string> = { queued: "排队中", searching: "搜索", synthesizing: "综合", supplementing: "补充检索", reviewing: "审阅", revising: "修订", rendering: "渲染", ready: "研究文件已生成", archived: "已归档", failed: "执行失败", deleted: "已删除", confirming: "正在确认研究状态", confirmed: "已确认，等待调度", rejected: "已取消研究草稿", expired: "确认已过期" };
+const progressLabels: Record<string, string> = { queued: "排队中", processing: "处理中", planning: "制定研究计划", analyzing: "阅读与分析证据", archiving: "保存研究产物", searching: "搜索", synthesizing: "综合", supplementing: "补充检索", reviewing: "审阅", revising: "修订", rendering: "渲染", ready: "研究文件已生成", archived: "已归档", failed: "执行失败", deleted: "已删除", confirming: "正在确认研究状态", confirmed: "已确认，等待调度", rejected: "已取消研究草稿", expired: "确认已过期" };
 export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: ResearchCard; onOpenReport: (id: string) => void; onRefresh?: () => void }) {
   const { phase: reportedPhase, archived, deleted, complete, readableId } = researchReportAvailability(card);
   const phase = /^supplementing(?:_\d+)?$/.test(reportedPhase) ? "supplementing" : reportedPhase;
@@ -108,8 +108,8 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
       {quality.reasonCodes.length > 0 && <div aria-label="研究限制与停止原因"><strong>研究限制与停止原因</strong><ul>{quality.reasonCodes.map(code => <li key={code}>{researchReasonLabel(code)}</li>)}</ul></div>}
       {Object.keys(quality.evidence).length > 0 && <p className="wb-agent-meta">检索到论文 {quality.evidence.papersRetrieved} 篇 · 已核查阅读 {quality.evidence.papersRead} 篇 · 直接来源 {quality.evidence.directSources} 项 · 间接参考 {quality.evidence.relatedSources} 项</p>}
     </div>}
-    <ol className="wb-agent-progress-stages">{["searching", "synthesizing", "reviewing", "rendering"].map(stage => <li className="wb-agent-progress-stage" key={stage}
-      aria-current={phase === stage ? "step" : undefined} data-state={card.stageHistory?.includes(stage) && phase !== stage ? "complete" : "pending"}>{progressLabels[stage]}</li>)}</ol>
+    <ol className="wb-agent-progress-stages">{["searching", "analyzing", "synthesizing", "reviewing", "rendering", "archiving"].map(stage => <li className="wb-agent-progress-stage" key={stage}
+      aria-current={phase === stage ? "step" : undefined} data-state={card.stageHistory?.includes(stage) && phase !== stage ? "visited" : "pending"}>{progressLabels[stage]}{card.stageHistory?.includes(stage) && phase !== stage && <span>曾进入</span>}</li>)}</ol>
     <div className="wb-agent-progress-badges">{(phase === "supplementing" || phase === "revising") && <span className="wb-agent-revision-badge">{progressLabels[phase]}</span>}
       {(card.reportArchived || phase === "archived") && <span className="wb-agent-archived-badge">原文已归档</span>}</div>
     {(card.errorCode || card.lastErrorCode) && <><p role="alert">报告生成暂时失败，请刷新查看任务状态。</p><details><summary>诊断详情</summary>{card.errorCode || card.lastErrorCode}</details></>}

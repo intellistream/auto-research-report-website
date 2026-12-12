@@ -583,18 +583,19 @@ class ResearchSkillBridge:
         if isinstance(stage, str) and stage.startswith("supplementing_"):
             return "supplementing"
         return {
-            "planning": "searching",
+            "planning": "planning",
             "searching": "searching",
             "summarizing": "synthesizing",
-            "analyzing": "synthesizing",
+            "analyzing": "analyzing",
             "synthesizing": "synthesizing",
             "supplementing": "supplementing",
             "reviewing": "reviewing",
             "revising": "revising",
             "verifying": "reviewing",
             "rendering": "rendering",
-            "processing": "searching",
-        }.get(stage, "queued")
+            "archiving": "archiving",
+            "processing": "processing",
+        }.get(stage, "processing")
 
     def _card(self, user, owner, row, args, state, *, job=None, quota=None):
         card = {k: v for k, v in state.items() if k != "confirmationNonce"}

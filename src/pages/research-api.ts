@@ -2,7 +2,8 @@ import { createResearchApiResolver, ResearchEndpointUnavailableError } from "./r
 
 type ResearchStatus = "queued" | "running" | "complete" | "failed";
 export type ResearchStage = "searching" | "supplementing_1" | "supplementing_2"
-  | "synthesizing" | "reviewing" | "revising" | "rendering";
+  | "synthesizing" | "reviewing" | "revising" | "rendering"
+  | "processing" | "planning" | "analyzing" | "supplementing" | "summarizing" | "verifying" | "archiving";
 
 export type ResearchJob = {
   id: string;
@@ -28,6 +29,7 @@ const postTimeoutMs = 30_000;
 const statuses: ResearchStatus[] = ["queued", "running", "complete", "failed"];
 const stages: ResearchStage[] = [
   "searching", "supplementing_1", "supplementing_2", "synthesizing", "reviewing", "revising", "rendering",
+  "processing", "planning", "analyzing", "supplementing", "summarizing", "verifying", "archiving",
 ];
 
 export function isResearchJobId(value: unknown): value is string {
