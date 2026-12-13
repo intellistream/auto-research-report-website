@@ -66,6 +66,7 @@ class _Owner:
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     barrier: asyncio.Task | None = None
     invalidated: bool = False
+    watchers: int = 0
 
 
 class InteractiveRevocationGate:
@@ -89,6 +90,7 @@ class InteractiveRevocationGate:
         self._interval = poll_interval
         self._timeout = abort_timeout
         self._owners: dict[str, _Owner] = {}
+        self._generation = 0
         self._background: set[asyncio.Task] = set()
         self._closed = False
         self._checks = self._failures = 0
@@ -145,11 +147,18 @@ class InteractiveRevocationGate:
             if reader is not None:
                 await asyncio.to_thread(reader.close)
 
-    def _state(self, owner):
+    def _release_idle(self, owner: str, state: _Owner) -> None:
+        if not (state.blocked or state.streams or state.barrier or state.watchers):
+            del self._owners[owner]
+
+    def _validate_owner(self, owner):
         if self._closed:
             raise RuntimeError("gate closed")
         if not isinstance(owner, str) or not 1 <= len(owner) <= 128:
             raise ValueError("invalid owner")
+
+    def _state(self, owner):
+        self._validate_owner(owner)
         if owner not in self._owners:
             self._owners[owner] = _Owner()
         return self._owners[owner]
@@ -170,8 +179,15 @@ class InteractiveRevocationGate:
         if key in state.streams:
             raise ValueError("duplicate stream")
         if not state.streams:
+            # A previous reader may still be closing when the owner re-enters.
+            def watched(_):
+                state.watchers -= 1
+                self._release_idle(owner_id, state)
+
             state.stop, state.ready = asyncio.Event(), asyncio.Event()
-            self._track(self._watch(owner_id, state, state.ready, state.stop))
+            state.watchers += 1
+            watcher = self._track(self._watch(owner_id, state, state.ready, state.stop))
+            watcher.add_done_callback(watched)
 
         def check():
             if (
@@ -224,8 +240,7 @@ class InteractiveRevocationGate:
             del state.streams[key]
             if not state.streams:
                 state.stop.set()
-                if not state.generation:
-                    self._owners.pop(owner_id, None)
+                self._release_idle(owner_id, state)
 
     def revoke_owner(
         self,
@@ -245,7 +260,9 @@ class InteractiveRevocationGate:
         state = self._state(owner_id)
         state.blocked = True
         state.invalidated = False
-        state.generation += 1
+        # Receipts must never be reused, even after dropping an idle owner.
+        self._generation += 1
+        state.generation = self._generation
         generation = state.generation
         state.stop.set()
         streams = tuple(state.streams.values())
@@ -273,12 +290,19 @@ class InteractiveRevocationGate:
         return state.barrier
 
     def reopen(self, owner_id: str, generation: int):
-        state = self._state(owner_id)
-        if state.streams or generation != state.generation or not state.invalidated:
+        self._validate_owner(owner_id)
+        state = self._owners.get(owner_id)
+        if (
+            state is None
+            or state.streams
+            or generation != state.generation
+            or not state.invalidated
+        ):
             raise RevokedError("missing completed revocation")
         state.blocked = False
         state.barrier = None
         state.invalidated = False
+        self._release_idle(owner_id, state)
 
     async def aclose(self):
         self._closed = True

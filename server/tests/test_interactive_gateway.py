@@ -280,6 +280,125 @@ def test_four_wal_owners_and_idle_sql(tmp_path, monkeypatch):
     assert not on_loop and calls["connect"] == calls["close"] == 5 and calls["execute"] > 5
 
 
+def test_reopened_owners_released_after_streams(tmp_path):
+    owners = [f"user{i}" for i in range(50)]
+    resolve = databases(tmp_path, owners)
+
+    async def scenario():
+        cache = InteractiveTreeCacheCoordinator()
+        gate = InteractiveRevocationGate(cache, resolve)
+        frames = []
+
+        async def produce(send):
+            await send(b"ok")
+
+        async def collect(frame):
+            frames.append(frame)
+
+        for owner in owners:
+            gate.reopen(owner, await gate.revoke_owner(owner))
+            await gate.run(owner, "session", "stream", produce, collect)
+
+        async with asyncio.timeout(3):
+            while gate.snapshot_metrics()["background"]:
+                await asyncio.sleep(0.001)
+        assert frames == [b"ok"] * 50
+        assert gate.snapshot_metrics()["generations"] == {}
+        assert gate.snapshot_metrics()["failures"] == 0
+        await gate.aclose()
+        await cache.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_thousand_idle_reopens_release_immediately(tmp_path):
+    async def scenario():
+        cache = InteractiveTreeCacheCoordinator()
+        gate = InteractiveRevocationGate(cache, databases(tmp_path, ()))
+        previous = 0
+        for i in range(1000):
+            owner = f"user{i}"
+            receipt = await gate.revoke_owner(owner)
+            assert receipt > previous
+            previous = receipt
+            gate.reopen(owner, receipt)
+            assert gate.snapshot_metrics()["generations"] == {}
+        await gate.aclose()
+        await cache.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_stale_receipt_after_release_cannot_reopen_blocked_owner(tmp_path):
+    async def scenario():
+        cache = InteractiveTreeCacheCoordinator()
+        gate = InteractiveRevocationGate(cache, databases(tmp_path, ()))
+        first = await gate.revoke_owner("a")
+        gate.reopen("a", first)
+        with pytest.raises(RevokedError):
+            gate.reopen("a", first)
+        assert gate.snapshot_metrics()["generations"] == {}
+        second = await gate.revoke_owner("a")
+        assert second > first
+        with pytest.raises(RevokedError):
+            gate.reopen("a", first)
+        gate.reopen("b", await gate.revoke_owner("b"))
+        assert gate.snapshot_metrics()["generations"] == {"a": second}
+        with pytest.raises(RevokedError):
+            await gate.run("a", "s", "t", unexpected, unexpected)
+        gate.reopen("a", second)
+        assert gate.snapshot_metrics()["generations"] == {}
+        await gate.aclose()
+        await cache.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_reopen_waits_for_last_overlapping_monitor_to_retire(tmp_path, monkeypatch):
+    resolve = databases(tmp_path)
+    release = threading.Event()
+    closing_first = threading.Event()
+    original = sqlite3.connect
+
+    class SlowClose(sqlite3.Connection):
+        def close(self):
+            if not closing_first.is_set():
+                closing_first.set()
+                release.wait(5)
+            super().close()
+
+    def connect(*args, **kwargs):
+        return original(*args, factory=SlowClose, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+    async def scenario():
+        cache = InteractiveTreeCacheCoordinator()
+        gate = InteractiveRevocationGate(cache, resolve)
+
+        async def empty(send):
+            pass
+
+        try:
+            await gate.run("a", "s", "first", empty, unexpected)
+            async with asyncio.timeout(2):
+                while not closing_first.is_set():
+                    await asyncio.sleep(0.001)
+                await gate.run("a", "s", "second", empty, unexpected)
+                while gate.snapshot_metrics()["background"] > 1:
+                    await asyncio.sleep(0.001)
+            receipt = await gate.revoke_owner("a")
+            gate.reopen("a", receipt)
+            assert gate.snapshot_metrics()["generations"] == {"a": receipt}
+        finally:
+            release.set()
+            await gate.aclose()
+            await cache.aclose()
+        assert gate.snapshot_metrics()["generations"] == {}
+
+    asyncio.run(scenario())
+
+
 def test_stream_identity_and_close(tmp_path):
     resolve = databases(tmp_path)
 
