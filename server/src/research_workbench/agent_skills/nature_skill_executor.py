@@ -18,7 +18,7 @@ from ..agent_runtime.answer_llm import (
     OpenAICompatibleAnswerLLMClient,
 )
 from ..agent_runtime.sse import AgentRuntimeError
-from .nature_skill_prompts import build_prompt, validate_output
+from .nature_skill_prompts import build_prompt, normalize_output
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
 
 
@@ -254,7 +254,11 @@ class NatureSkillExecutor:
             )
         if cost is None:
             raise BillingUnknownError()
-        markdown = "".join(pieces)
-        if oversized or not validate_output(stage, markdown):
+        markdown = (
+            None
+            if oversized
+            else normalize_output(stage, "".join(pieces), materials=context.materials)
+        )
+        if markdown is None:
             raise StageExecutionError("stage_output_invalid", cost_units=cost)
         return StageResult(stage.stage.requiredOutputKind, markdown, cost)

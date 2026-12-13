@@ -235,6 +235,41 @@ def _has_body(text):
     return False
 
 
+_REFERENCE_HEADING = re.compile(r"(?:\d+\.?\s+)?(?:references|bibliography|参考文献)[:：]?", re.I)
+_REFERENCE_ENTRY = re.compile(r"^\s*\[\d+\]\s*", re.M)
+_PUBLICATION = re.compile(
+    r"\b(?:19|20)\d{2}\b|et al\.|proceedings of|in proc\.|arxiv:|doi:|https?://", re.I
+)
+_BODY_MARKER = re.compile(
+    r"\bwe (?:present|propose|use|evaluate|measure|compare|study|show|find|observe)\b|"
+    r"^(?:\d+(?:\.\d+)*\s+)?(?:methods?|experiments?|results?|discussion|appendix|table \d+)\b|"
+    r"我们|实验结果|本文提出|附录|表\s*\d+",
+    re.I,
+)
+
+
+def _reference_page(lines):
+    """Require bibliographic structure, not ordinary inline citations."""
+    blocks = [text.strip() for _, text in lines]
+    heading = any(_REFERENCE_HEADING.fullmatch(t) for t in blocks[:2])
+    entries = sum(len(_REFERENCE_ENTRY.findall(t)) for t in blocks)
+    if not heading and (entries < 3 or entries * 3 < len(blocks)):
+        return False
+    for text in blocks:
+        # Citation URLs can themselves contain numbers, % escapes and "=".
+        clean = re.sub(r"https?://\S+", "", text, flags=re.I)
+        if (
+            _BODY_MARKER.search(clean)
+            or _METRIC_VALUE.search(clean)
+            or _TECHNICAL.search(clean)
+            # A title can quote a percentage in a reference ending in a publication year.
+            or (_MEASUREMENT.search(clean) and not re.search(r",\s*(?:19|20)\d{2}\.?$", clean))
+        ):
+            return False
+    signals = sum(len(_PUBLICATION.findall(t)) for t in blocks)
+    return signals >= max(1, entries // 3) and (entries > 0 or heading and signals >= 2)
+
+
 def _page_blocks(material, rows, budget, slots, page_count):
     """One contiguous window per sampled page, with inclusive source anchors."""
     pages = {}
@@ -244,13 +279,6 @@ def _page_blocks(material, rows, budget, slots, page_count):
     numbers = sorted(pages)
     if not numbers or slots <= 0:
         return []
-    if len(numbers) > slots:
-        # Include both ends of the document even for long proceedings.
-        numbers = (
-            [numbers[round(i * (len(numbers) - 1) / (slots - 1))] for i in range(slots)]
-            if slots > 1
-            else [numbers[len(numbers) // 2]]
-        )
     body_pages = {}
     for page, lines in pages.items():
         for index, (_, line) in enumerate(lines):
@@ -259,22 +287,49 @@ def _page_blocks(material, rows, budget, slots, page_count):
                 break
     if not body_pages:
         return []
+    references = {p for p in numbers if page_count > 1 and _reference_page(pages[p])}
+    # Keep an all-reference selection readable. Otherwise allocate to core pages
+    # first, even when the slot limit requires sampling a subset of the pages.
+    if references and body_pages.keys() - references:
+        core = [p for p in numbers if p not in references]
+        core_bytes = sum(len("\n".join(t for _, t in pages[p]).encode()) for p in core)
+        if core_bytes > budget or len(numbers) > slots:
+            numbers = core
+    else:
+        references.clear()
+    if len(numbers) > slots:
+        # Include both ends of the document even for long proceedings.
+        numbers = (
+            [numbers[round(i * (len(numbers) - 1) / (slots - 1))] for i in range(slots)]
+            if slots > 1
+            else [numbers[len(numbers) // 2]]
+        )
     if body_pages.keys().isdisjoint(numbers):
-        numbers[-1] = min(body_pages)
+        numbers[-1] = min(body_pages.keys() - references)
     blocks = []
     # Give short pages their actual size first and redistribute unused space.
     limits = {}
     for page in numbers:
         text = "\n".join(t for _, t in pages[page])
-        cap = EXCERPT_BYTES if page in body_pages else 256
+        cap = EXCERPT_BYTES if page in body_pages or page in references else 256
         limits[page] = min(cap, len(text.encode()))
-    for i, page in enumerate(sorted(numbers, key=limits.get)):
-        limit = min(limits[page], budget // (len(numbers) - i))
+    order = sorted(numbers, key=lambda p: (p in references, limits[p]))
+    core_count = sum(p not in references for p in numbers)
+    for i, page in enumerate(order):
+        left = (core_count if i < core_count else len(order)) - i
+        limit = min(limits[page], budget // left)
         lines = pages[page]
         start = 0
         if limits[page] > limit or limits[page] == EXCERPT_BYTES:
             # Prefer a section or table over the tail of the previous section.
             start = next((j for j, (_, t) in enumerate(lines) if _SECTION.match(t.strip())), 0)
+            # Extractors often place numeric rows before a table caption.
+            # Keep early discussion paragraphs ahead of a later section break.
+            if any(
+                re.search(r"\bscenarios?\.|\d(?:\.\d+)?%|\b(?:req/s|tokens/s)\b", t, re.I)
+                for _, t in lines[:start]
+            ):
+                start = 0
             size = len("\n".join(t for _, t in lines[start:]).encode())
             while start and size < limit:
                 previous = len(lines[start - 1][1].encode()) + 1

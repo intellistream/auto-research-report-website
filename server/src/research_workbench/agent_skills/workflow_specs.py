@@ -24,19 +24,19 @@ class StageSpec:
 
 def _stages(*pairs):
     return tuple(
-        StageSpec(key, index, 120.0 if tokens == 4096 else 145.0, 20_000, kind, 1, True, tokens)
+        StageSpec(key, index, 135.0 if tokens == 6144 else 145.0, 20_000, kind, 1, True, tokens)
         for index, (key, kind, tokens) in enumerate(pairs, start=1)
     )
 
 
 WORKFLOWS = {
     "paper_reading": _stages(
-        ("ingest_evidence", "reading_note", 4096),
+        ("ingest_evidence", "reading_note", 6144),
         ("causal_chain_reading", "reading_note", 8192),
-        ("ppt_outline_synthesis", "ppt_outline", 4096),
+        ("ppt_outline_synthesis", "ppt_outline", 6144),
     ),
     "problem_definition": _stages(
-        ("boundary_extraction", "route_card", 4096),
+        ("boundary_extraction", "route_card", 6144),
         ("limitation_wall_analysis", "route_card", 8192),
         ("route_card_drafting", "route_card", 8192),
     ),
@@ -52,7 +52,7 @@ WORKFLOWS = {
 
 
 def request_budget_seconds():
-    return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "420"))
+    return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "450"))
 
 
 def workflow(skill, version, *, timeouts=None, request_budget=None, persist_margin=5.0):
