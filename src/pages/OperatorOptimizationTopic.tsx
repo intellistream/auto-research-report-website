@@ -148,6 +148,11 @@ function AttentionComparison() {
 function OperatorGuide() {
   return (
     <div className="op-guide">
+      <section className="op-experiment" aria-labelledby="operator-primer">
+        <h2 id="operator-primer">算子为什么要少搬数据？</h2>
+        <p>模型生成文字时，矩阵乘法这样的计算步骤叫作“算子”，OPset 是我们为加快推理整理的一组算子优化。芯片上的存储空间（片上存储）像手边的小工作台，设备的大内存像远处的仓库，来回搬数据也要花时间。</p>
+        <p>做矩阵乘法时，Persistent MatMul 让同一批计算单元接连算完多个小块。用 <code>torch.empty</code> 分配输出空间时不会预先清零，只有本轮在读取前写满所有会用到的位置才安全。</p>
+      </section>
       <FusionComparison />
       <div className="op-readings">
         <section>

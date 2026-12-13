@@ -11,6 +11,14 @@ const topic = (index as unknown as TopicIndex).topics.find(row => row.id === "op
 afterEach(cleanup);
 
 describe("OPset fusion comparison", () => {
+  it("introduces the terms and the write-before-read condition before the first experiment", () => {
+    render(<MemoryRouter><OperatorOptimizationTopic topic={topic} /></MemoryRouter>);
+    const primer = screen.getByRole("region", { name: "算子为什么要少搬数据？" });
+    const experiment = screen.getByRole("region", { name: "融合后，哪次读写消失了？" });
+    expect(primer.compareDocumentPosition(experiment) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(primer.textContent).toMatch(/OPset.*片上存储.*Persistent MatMul.*torch\.empty.*读取前写满/);
+  });
+
   it("pairs each archived mean with that shape's estimated intermediate traffic", () => {
     render(<MemoryRouter><OperatorOptimizationTopic topic={topic} /></MemoryRouter>);
     const picker = within(screen.getByRole("group", { name: "选择输入行数 M" }));
