@@ -1183,24 +1183,16 @@ def test_nature_budget_config_and_admission(runs, env, go, monkeypatch, override
 
     defaults = AnswerLLMConfig()
     assert (defaults.max_tokens, defaults.timeout_s) == (2048, 45)
-    assert request_budget_seconds() == 450
-    assert all(
-        sum(stage.timeoutSeconds for stage in stages) <= 425 for stages in WORKFLOWS.values()
-    )
+    assert request_budget_seconds() == 465
+    assert sum(map(len, WORKFLOWS.values())) == 10
+    assert max(sum(s.timeoutSeconds for s in stages) for stages in WORKFLOWS.values()) == 435
     monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16385")
     with pytest.raises(ValueError):
         workflow("paper_reading", "v1")
     monkeypatch.delenv("NATURE_SKILL_MAX_OUTPUT_TOKENS")
     for stages in WORKFLOWS.values():
         for stage in stages:
-            light = stage.stageKey in {
-                "ingest_evidence",
-                "boundary_extraction",
-                "ppt_outline_synthesis",
-            }
-            assert (stage.max_output_tokens, stage.timeoutSeconds) == (
-                (6144, 135) if light else (8192, 145)
-            )
+            assert (stage.max_output_tokens, stage.timeoutSeconds) == (8192, 145)
     if override:
         monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "6200")
         monkeypatch.setenv("NATURE_SKILL_INGEST_EVIDENCE_MAX_OUTPUT_TOKENS", "4608")
@@ -1231,7 +1223,7 @@ def test_nature_budget_config_and_admission(runs, env, go, monkeypatch, override
     initial, _ = wf.create(runs)
     assert wf.get(runs, initial).json()["state"] == "completed"
     assert [x["max_tokens"] for x in go.payloads] == (
-        [4608, 6200, 6144] if override else [6144, 8192, 6144]
+        [4608, 6200, 6200] if override else [8192] * 3
     )
     if override:
         assert all(110 < c.timeout_s < 125 for c in go.configs)
@@ -1334,8 +1326,113 @@ def test_aliases_bound_to_unique_injected_ids_and_pages():
     padded = full.ljust(20000 - 3 * (len(first) - 2), "字")
     assert len(normalize_output(stage, padded)) == 20000
     assert not validate_output(stage, padded + "字")
-    for bad in ("M1 p.99]", "M1 p.3-4]", "M99 p.99]", "M1"):
+    for bad in ("M1 p.99]", "M1 p.3-5]", "M99 p.99]", "M1"):
         assert not validate_output(stage, markdown + f"\n[材料：{bad}")
+
+
+@pytest.fixture
+def citation_stage():
+    identity = str(uuid4())
+    return StageInput(
+        "run",
+        "v1",
+        WORKFLOWS["problem_definition"][0],
+        1,
+        "query",
+        tuple(dict(evidenceId=identity, page=p, text="evidence") for p in [*range(1, 15), 18, 19]),
+        (),
+        "problem_definition",
+    )
+
+
+@pytest.mark.parametrize(
+    "locator,expected",
+    [
+        *(
+            (prefix + sep + "9", [8, 9])
+            for prefix in ("p.8", "pp.8")
+            for sep in ("-", "–", "—", "~", " – p.")
+        ),
+        ("p.8-8", [8]),
+        ("p.1-11", list(range(1, 12))),
+        *((s, [3, 7]) for s in ("p.3, p.7", "p.3,7", "p.3、p.7", "p.3/p.7", "pp.3, 7")),
+        ("p.6, p.7, p.10", [6, 7, 10]),
+        ("p.2, p.11–12", [2, 11, 12]),
+        ("p.10 表1、p.12", [10, "表1", 12]),
+        ("pp.8–9 §5", [8, 9, "§5"]),
+        ("p.3,7 Table 2", [3, 7, "Table 2"]),
+        *(
+            (f"p.{p} {label}", [p, label])
+            for p, label in [
+                (10, "图7"),
+                (13, "表2"),
+                (13, "Table 2"),
+                (10, "Fig.7"),
+                (10, "Figure 7"),
+                (12, "Tab.1"),
+                (9, "§5"),
+                (9, "§6.4"),
+                (10, "Section 6.1"),
+                (18, "Appendix A"),
+                (18, "附录A"),
+            ]
+        ),
+    ],
+)
+def test_compound_citations(citation_stage, locator, expected):
+    stage = citation_stage
+    identity = stage.materials[0]["evidenceId"]
+    base = body(stage.stage.stageKey) + "\n"
+    canonical = "".join(
+        f"[材料:{identity} p.{p}]" if isinstance(p, int) else f"（{p}）" for p in expected
+    )
+    for key in ("M1", identity):
+        for colon in (":", "："):
+            assert (
+                normalize_output(stage, base + f"[材料{colon}{key} {locator}]") == base + canonical
+            )
+    assert normalize_output(stage, base + canonical) == base + canonical
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "M99 p.8–9",
+        "E p.3,7",
+        "FAKE p.10 图7",
+        "M1 p.99",
+        "M1 p.9-8",
+        "M1 p.1-50",
+        "M1 p.1-12",
+        "M1 p.14-18",
+        "M1 p.1,15,19",
+        "M1 p.3/p.99",
+        "M1 图7",
+        "M1 Table 2",
+        "M1 p.10 任意长句",
+        "M1 p.8-9 图7 FAKE",
+        "M1 p.9 Appendix FAKE",
+        "M1 p.1,",
+        "M1 p.1,,2",
+        "M1 p.1-",
+        "M1 p.0",
+        "M1 p.999999999",
+        "M1 p.3, M2 p.4",
+    ],
+)
+def test_invalid_compound_rejects_entire_output(citation_stage, bad):
+    base = body(citation_stage.stage.stageKey) + "\n[材料:M1 p.3]"
+    for colon in (":", "："):
+        assert not validate_output(citation_stage, base + f"[材料{colon}{bad}]")
+
+
+def test_compound_citation_expansion_limit(citation_stage):
+    base = body(citation_stage.stage.stageKey) + "\n[材料：M1 pp.8–9 图7]"
+    result = normalize_output(citation_stage, base)
+    padded = base + "字" * (20000 - len(result))
+    assert len(normalize_output(citation_stage, padded)) == 20000
+    assert not validate_output(citation_stage, padded + "字")
+    assert not validate_output(citation_stage, base + "[材料:M1 p.8–9")
 
 
 @pytest.mark.parametrize("bad", [":M99 p.1", ":FAKE p.1", ":E p.1", "：M99 p.99", "：M1 p.99"])

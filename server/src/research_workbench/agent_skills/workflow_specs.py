@@ -24,35 +24,35 @@ class StageSpec:
 
 def _stages(*pairs):
     return tuple(
-        StageSpec(key, index, 135.0 if tokens == 6144 else 145.0, 20_000, kind, 1, True, tokens)
-        for index, (key, kind, tokens) in enumerate(pairs, start=1)
+        StageSpec(key, index, 145.0, 20_000, kind, 1, True, 8192)
+        for index, (key, kind) in enumerate(pairs, start=1)
     )
 
 
 WORKFLOWS = {
     "paper_reading": _stages(
-        ("ingest_evidence", "reading_note", 6144),
-        ("causal_chain_reading", "reading_note", 8192),
-        ("ppt_outline_synthesis", "ppt_outline", 6144),
+        ("ingest_evidence", "reading_note"),
+        ("causal_chain_reading", "reading_note"),
+        ("ppt_outline_synthesis", "ppt_outline"),
     ),
     "problem_definition": _stages(
-        ("boundary_extraction", "route_card", 6144),
-        ("limitation_wall_analysis", "route_card", 8192),
-        ("route_card_drafting", "route_card", 8192),
+        ("boundary_extraction", "route_card"),
+        ("limitation_wall_analysis", "route_card"),
+        ("route_card_drafting", "route_card"),
     ),
     "method_design": _stages(
-        ("falsification_hypothesis", "experiment_plan", 8192),
-        ("minimal_experiment_plan", "experiment_plan", 8192),
+        ("falsification_hypothesis", "experiment_plan"),
+        ("minimal_experiment_plan", "experiment_plan"),
     ),
     "review_diagnosis": _stages(
-        ("claim_evidence_audit", "review", 8192),
-        ("weakness_and_rebuttal_diagnosis", "review", 8192),
+        ("claim_evidence_audit", "review"),
+        ("weakness_and_rebuttal_diagnosis", "review"),
     ),
 }
 
 
 def request_budget_seconds():
-    return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "450"))
+    return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "465"))
 
 
 def workflow(skill, version, *, timeouts=None, request_budget=None, persist_margin=5.0):

@@ -26,7 +26,7 @@ class StagePrompt:
 
 STAGE_PROMPTS = {
     "ingest_evidence": StagePrompt(
-        "首阶段紧扣核心事实与边界表，紧凑凝练，不重复铺陈冗长背景。先建立材料范围，再解释背景与核心问题。逐项报告实际阅读深度、缺失页和未核实主张。",
+        "各节凝练列出核心指标、页码与缺口，约 4,000–5,500 tokens 内完整收尾，严禁冗长逐段复述。先建立材料范围，再解释背景与核心问题。逐项报告实际阅读深度、缺失页和未核实主张。",
         ("材料范围与限制", "背景", "核心问题", "初步机制因果链"),
     ),
     "causal_chain_reading": StagePrompt(
@@ -41,7 +41,7 @@ STAGE_PROMPTS = {
         ("背景与核心问题", "机制与证据总结", "组会汇报 PPT 大纲", "阅读限制"),
     ),
     "boundary_extraction": StagePrompt(
-        "首阶段紧扣核心事实与边界表，紧凑凝练，不重复铺陈冗长背景。用 paper-desk 现实边界线分开线左=已核实事实和线右=待验证假设；"
+        "各节凝练列出核心指标、页码与缺口，约 4,000–5,500 tokens 内完整收尾，严禁冗长逐段复述。用 paper-desk 现实边界线分开线左=已核实事实和线右=待验证假设；"
         "按场景、触发条件、对象、当前行为、性能/资源影响、硬件/工况约束、"
         "现有方法可能失效的原因七要素组织观察，不把用户断言当事实。",
         ("问题七要素", "现实边界线", "线左：已核实事实", "线右：待验证假设"),
@@ -83,6 +83,7 @@ STAGE_PROMPTS = {
     ),
     "weakness_and_rebuttal_diagnosis": StagePrompt(
         "诊断论证漏洞与基线薄弱点，按影响和可修复性排列，区分致命缺口和表述问题。"
+        "指控重大或致命矛盾前，必须核对指标是否来自同一模型规模与同一基线，严禁把跨基线或跨规模的区间最大值绑定到单一配置。"
         "正式意见含摘要、优点、主要/次要问题、作者问题、建议与置信度，每条意见链接证据与待复核事实。"
         "回应建议给最小补证动作；未指定会议不得猜测量表分数，不杜撰新增实验。",
         ("论证漏洞与基线薄弱诊断", "正式审稿意见", "回应建议", "证据边界与未知"),
@@ -229,7 +230,7 @@ def _outside_code_fences(markdown):
 def _substantive_body(text):
     # Shared notices and citations cannot make an empty section substantive or
     # disguise the same boilerplate repeated under different headings.
-    text = re.sub(r"\[材料:[^\]]*\]|视觉未核查|本期不直接生成\s*\.pptx", "", text)
+    text = re.sub(r"\[材料[:：][^\]]*\]|视觉未核查|本期不直接生成\s*\.pptx", "", text)
     text = re.sub(r"[\W_]+", "", text).casefold()
     return re.sub(
         r"(?:(?:这个|该|本)(?:问题|方向|主题|研究))?(?:值得|需要|有待)(?:进一步)?(?:深入)?研究"
@@ -241,13 +242,40 @@ def _substantive_body(text):
 
 
 _CITATION_START = re.compile(r"\[材料[:：]")
-_CITATION = re.compile(_CITATION_START.pattern + r"([^\s\[\]]+)(?: p\.([0-9]{1,8}))?\]")
+_CITATION = re.compile(_CITATION_START.pattern + r"([^\s\[\]]+)(?:[ \t]+([^\[\]\r\n]+))?\]")
+_PAGE_ITEM = re.compile(
+    r"(pp?\.)?[ \t]*([0-9]{1,8})(?:[ \t]*[-–—~][ \t]*(?:p\.[ \t]*)?([0-9]{1,8}))?"
+    r"(?:[ \t]+((?:图|表|Fig\.|Figure|Tab\.|Table)[ \t]*[0-9]{1,4}"
+    r"|(?:§|Section)[ \t]*[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}"
+    r"|(?:Appendix|附录)[ \t]*[A-Z]))?"
+)
 _H2 = re.compile(
     r"^ {0,3}##(?:[ \t]+([^\r\n]*?)(?:[ \t]+#+[ \t]*)?)?\r?$"
     r"|^ {0,3}(?!#{1,6}(?:[ \t]|$)|(?:[-_*][ \t]*){3,}\r?$)"
     r"(\S[^\r\n]*)\r?\n {0,3}-{3,}[ \t]*\r?$",
     re.MULTILINE,
 )
+
+
+def _expand_citation(identity, locator, authorized):
+    if locator is None:
+        return f"[材料:{identity}]"
+    pieces = []
+    for index, item in enumerate(re.split(r"[,、/]", locator)):
+        match = _PAGE_ITEM.fullmatch(item.strip(" \t"))
+        if not match or (index == 0 and not match[1]):
+            return None
+        _, first, last, label = match.groups()
+        start, end = int(first), int(last or first)
+        if start < 1 or not 0 <= end - start <= 10:
+            return None
+        for page in range(start, end + 1):
+            if page not in authorized:
+                return None
+            pieces.append(f"[材料:{identity} p.{page}]")
+        if label:
+            pieces.append(f"（{label}）")
+    return "".join(pieces)
 
 
 def normalize_output(stage, markdown, *, materials=None):
@@ -266,16 +294,20 @@ def normalize_output(stage, markdown, *, materials=None):
     pieces = []
     offset = 0
     for match in citations:
-        key, page = match.groups()
+        key, locator = match.groups()
         identity = aliases.get(key, key)
-        if identity not in pages or (page and int(page) not in pages[identity]):
+        if identity not in pages:
             return None
-        pieces.extend((markdown[offset : match.start()], "[材料:", identity))
-        offset = match.end(1)
+        citation = _expand_citation(identity, locator, pages[identity])
+        if citation is None:
+            return None
+        pieces.extend((markdown[offset : match.start()], citation))
+        offset = match.end()
     pieces.append(markdown[offset:])
-    markdown = "".join(pieces)
-    if len(markdown) > stage.stage.maxOutputChars:
+    normalized = "".join(pieces)
+    if len(normalized) > stage.stage.maxOutputChars:
         return None
+    # Check the original sections so relocated figure labels cannot fill an empty body.
     sections = list(_H2.finditer(_outside_code_fences(markdown)))
     required = STAGE_PROMPTS[stage.stage.stageKey].headings
     headings = [(match[1] or match[2] or "").strip() for match in sections]
@@ -301,7 +333,7 @@ def normalize_output(stage, markdown, *, materials=None):
         return None
     if stage.skillKey == "paper_reading" and "视觉未核查" not in markdown:
         return None
-    return markdown
+    return normalized
 
 
 def validate_output(stage, markdown):
