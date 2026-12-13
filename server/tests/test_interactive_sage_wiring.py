@@ -27,6 +27,8 @@ from research_workbench.agent_runtime.answer_llm import (
 )
 from research_workbench.agent_runtime.interactive import InteractiveRuntime
 from research_workbench.agent_runtime.interactive_adapter import ExecutorConfig
+from research_workbench.agent_runtime.workers import ColdRetentionScheduler
+from research_workbench.config import WorkbenchConfig
 
 env = harness.env
 templates = host.templates
@@ -114,7 +116,16 @@ def isolated(tmp_path, monkeypatch):
     assert "sage" not in sys.modules
 
 
-def test_http(env, isolated, monkeypatch):
+@pytest.mark.parametrize(
+    "scan", [None, "empty", "archive"], ids=["routes", "empty-scan", "archive"]
+)
+def test_http(env, isolated, monkeypatch, scan):
+    resume = asyncio.Event()
+    if scan == "archive":
+        expired = env.kb.create_session(OWNER, now=env.clock() - 365 * 86400)
+    scheduler = ColdRetentionScheduler(
+        WorkbenchConfig(ORIGIN, env.kb.data_dir, minimum_free_bytes=0), env.kb, clock=env.clock
+    )
     stopped = asyncio.Event()
     stopped_at = []
 
@@ -123,7 +134,7 @@ def test_http(env, isolated, monkeypatch):
             for i in range(16):
                 yield {"text": f"offline-{i}", "paragraphIndex": 0}
                 if query == "hold":
-                    await asyncio.Event().wait()
+                    await resume.wait()
         finally:
             stopped_at.append(time.monotonic())
             stopped.set()
@@ -256,29 +267,64 @@ def test_http(env, isolated, monkeypatch):
                     assert response.status_code == 201, response.text
                     return sid, response.json()["eventsUrl"]
 
-                _, url = await turn("regular")
-                async with client.stream("GET", url) as response:
-                    assert response.status_code == 200
-                    chunks = []
-                    async for chunk in response.aiter_bytes():
-                        chunks.append(chunk)
-                        await asyncio.sleep(0.04)
-                content = b"".join(chunks)
-                assert b"event: turn.completed" in content and b"offline-15" in content
-                assert 0 < stats[0].peak <= 8
-                assert service.tree_cache.has_owner_entries(OWNER)
-                print("Execution", stats[0])
-                for action in ("file", "session", "disconnect"):
+                if scan is None:
+                    listed = await client.get("/api/agent/local-files")
+                    assert listed.status_code == 200, listed.text
+                    bound = await client.post(
+                        f"/api/agent/local-files/{file_id}/bindings", json={"scope": "global"}
+                    )
+                    assert bound.status_code == 200, bound.text
+                    assert counts == dict(connect=0, execute=0, close=0), sql
+                    _, url = await turn("regular")
+                    async with client.stream("GET", url) as response:
+                        assert response.status_code == 200
+                        chunks = []
+                        async for chunk in response.aiter_bytes():
+                            chunks.append(chunk)
+                            await asyncio.sleep(0.04)
+                    content = b"".join(chunks)
+                    assert b"event: turn.completed" in content and b"offline-15" in content
+                    assert 0 < stats[0].peak <= 8
+                    assert service.tree_cache.has_owner_entries(OWNER)
+                    print("Execution", stats[0])
+                for action in (scan,) if scan else ("file", "session", "disconnect"):
                     stopped.clear()
                     sid, url = await turn("hold")
                     async with client.stream("GET", url) as stream:
-                        async for line in stream.aiter_lines():
+                        lines = stream.aiter_lines()
+                        async for line in lines:
                             if "offline-0" in line:
                                 break
                         else:
                             pytest.fail("missing delta")
                         began = time.monotonic()
-                        if action != "disconnect":
+                        if scan:
+                            assert service.tree_cache.has_owner_entries(OWNER)
+                            await asyncio.to_thread(scheduler.run_once)
+                            receipt = time.monotonic()
+                            health = scheduler.health()
+                            print(scan, health)
+                            assert health["owners_scanned_total"] >= 1
+                            assert health["consecutive_failures"] == 0
+                            assert health["sessions_archived_total"] == int(scan == "archive")
+                            if scan == "empty":
+                                assert not admitted and not stopped.is_set()
+                                assert runtime.gate.snapshot_metrics()["active_streams"] == 1
+                                assert service.tree_cache.has_owner_entries(OWNER)
+                                resume.set()
+                                tail = "\n".join([line async for line in lines])
+                                assert "offline-15" in tail and "event: turn.completed" in tail
+                                continue
+
+                            def archived():
+                                with env.kb.existing_readonly_connection(OWNER) as db:
+                                    return db.execute(
+                                        "SELECT archived_at FROM agent_sessions WHERE session_id=?",
+                                        (expired,),
+                                    ).fetchone()[0]
+
+                            assert await asyncio.to_thread(archived) == env.clock()
+                        elif action != "disconnect":
                             path = (
                                 f"/api/agent/local-files/{file_id}"
                                 if action == "file"
@@ -287,6 +333,7 @@ def test_http(env, isolated, monkeypatch):
                             deleted = await client.delete(path)
                             assert deleted.status_code == 200, deleted.text
                             receipt = time.monotonic()
+                        if action != "disconnect":
                             assert commits and began < admitted[-1] <= commits[-1] <= receipt
                             assert not service.tree_cache.has_owner_entries(OWNER)
                     async with asyncio.timeout(3):
@@ -325,6 +372,49 @@ def test_http(env, isolated, monkeypatch):
         assert not sql
 
     asyncio.run(asyncio.wait_for(scenario(), 90))
+
+
+def test_cold_repair_and_report_admission(env, monkeypatch):
+    from research_workbench.agent_storage import (
+        apply_report_cold_archive,
+        archive_inactive_sessions,
+    )
+
+    report = str(uuid4())
+    cutoff = env.clock() + 60
+    env.kb.upsert_kb_source(OWNER, report, readable_until=cutoff)
+    _, service = app_for(env)
+    directory = env.kb.data_dir / "private-agents" / OWNER / "cold" / "sessions" / "2026-11"
+    for folder in (directory.parent.parent, directory.parent, directory):
+        folder.mkdir(mode=0o700, exist_ok=True)
+    orphan = directory / f"{uuid4()}.jsonl.gz"
+    orphan.touch(mode=0o600)
+
+    async def scenario():
+        runtime = InteractiveRuntime(service, ExecutorConfig(executor="sage"))
+        revoke = runtime.gate.revoke_owner
+        calls = []
+
+        def observe(owner, **kwargs):
+            calls.append((owner, orphan.exists()))
+            return revoke(owner, **kwargs)
+
+        monkeypatch.setattr(runtime.gate, "revoke_owner", observe)
+        try:
+            assert await asyncio.to_thread(archive_inactive_sessions, env.kb, OWNER) == 0
+            assert calls == [(OWNER, True)] and not orphan.exists()
+            assert await asyncio.to_thread(archive_inactive_sessions, env.kb, OWNER) == 0
+            assert not await asyncio.to_thread(apply_report_cold_archive, env.kb, OWNER, report)
+            assert len(calls) == 1
+            assert await asyncio.to_thread(
+                apply_report_cold_archive, env.kb, OWNER, report, now=cutoff
+            )
+            assert calls == [(OWNER, True), (OWNER, False)]
+        finally:
+            await runtime.aclose()
+            await service.aclose()
+
+    asyncio.run(scenario())
 
 
 def test_host_lifespan_and_offline_transport(isolated, worlds):
