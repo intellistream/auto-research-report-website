@@ -4,7 +4,7 @@ import {
   createProjectEpochGuard, isSkillRunBillingPending, skillRunErrorMessage,
   type SkillRunInvalidation, type WorkbenchSkillRunsApi,
 } from "./workbench-skill-runs-api";
-import type { SkillArtifact, SkillRunView, SkillSseEnvelope } from "./workbench-research-contracts";
+import type { SkillArtifactIndex, SkillArtifact, SkillRunView, SkillSseEnvelope } from "./workbench-research-contracts";
 import "./workbench-research-artifacts.css";
 
 import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
@@ -60,6 +60,78 @@ const stateLabels: Record<SkillRunView["state"], string> = {
 const artifactLabels: Record<SkillArtifact["kind"], string> = {
   reading_note: "精读笔记", ppt_outline: "组会 PPT 大纲", review: "审稿诊断", route_card: "问题路线卡", experiment_plan: "实验设计", research_report: "研究报告",
 };
+// Revisions are per kind. Only the last workflow step is marked ready,
+// so the completed reading note can still be partial when the PPT is ready.
+export function groupSkillOutputs(run: SkillRunView) {
+  const reading = run.skillKey === "paper_reading";
+  const outputs = run.artifacts.filter(item => item.state !== "revoked").sort((a, b) =>
+    b.revision - a.revision || a.id.localeCompare(b.id));
+  const reports = outputs.filter(item => item.kind !== "ppt_outline");
+  const primary = reading ? reports.find(item => item.kind === "reading_note")
+    : reports.find(item => item.state === "ready") ?? reports[0];
+  const outline = outputs.find(item => item.kind === "ppt_outline");
+  const main = [primary, outline].filter((item): item is SkillArtifactIndex => !!item);
+  return { primary, main, history: outputs.filter(item => !main.includes(item)) };
+}
+
+function RunHeading({ run, refresh, blocked }: { run: SkillRunView; refresh: ReactNode; blocked: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const steps = workflows[run.skillKey];
+  const compact = steps.length > 0 && !blocked && (run.state === "completed" || run.state === "partial");
+  const status = <strong className="wb-state">{stateLabels[run.state]}</strong>;
+  return <>
+    <div className="wb-run-heading">
+      <h3>{skillLabels[run.skillKey]}</h3>
+      {compact ? <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {status} · {steps.filter(step => run.completedStages.includes(step)).length}/{steps.length} 阶段 {expanded ? "▴" : "▾"}
+      </button> : status}
+      <small>仅本次会话可见</small>{refresh}
+    </div>
+    {(!compact || expanded) && <Progress run={run} />}
+  </>;
+}
+
+function ArtifactReader({ artifact, renderMarkdown = renderSafeSkillMarkdown }: {
+  artifact: SkillArtifact; renderMarkdown?: (markdown: string) => ReactNode;
+}) {
+  const body = useRef<HTMLDivElement>(null);
+  const [sections, setSections] = useState<HTMLElement[]>([]);
+  const [message, setMessage] = useState("");
+  useLayoutEffect(() => {
+    setSections(Array.from(body.current!.querySelectorAll<HTMLElement>("[data-section]")));
+  }, [artifact.markdown, renderMarkdown]);
+  async function copy() {
+    if (artifactUnavailable(artifact)) return;
+    try {
+      await navigator.clipboard.writeText(artifact.markdown);
+      setMessage("已复制");
+    } catch { setMessage("复制失败，请手动复制"); }
+  }
+  function download() {
+    if (artifactUnavailable(artifact)) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([artifact.markdown], { type: "text/markdown;charset=utf-8" }));
+    link.download = artifact.kind + "-v" + artifact.revision + ".md";
+    try { link.click(); } finally { URL.revokeObjectURL(link.href); }
+  }
+  return <>
+    {!!artifact.readLimitations.length && <ul className="wb-research-warning" aria-label="阅读局限">{artifact.readLimitations.map((text, i) => <li key={i}><strong>{text}</strong></li>)}</ul>}
+    <div className="wb-reading-tools">
+      {sections.length >= 2 && <details><summary>章节目录</summary>
+        <nav aria-label="章节目录">{sections.map((section, index) =>
+          <button key={index} type="button" data-level={section.dataset.section} onClick={event => {
+            event.currentTarget.closest("details")!.open = false;
+            section.scrollIntoView({ behavior: "smooth", block: "start" });
+          }}>{section.textContent}</button>)}</nav>
+      </details>}
+      <button type="button" onClick={copy}>复制 Markdown</button>
+      <button type="button" onClick={download}>导出 .md</button>
+      {message && <span role="status">{message}</span>}
+    </div>
+    <div ref={body} className="wb-research-markdown">{renderMarkdown(artifact.markdown)}</div>
+  </>;
+}
+
 const receiptLabels: Record<SkillRunView["receipts"][number]["status"], string> = {
   consumed: "已消费", not_sent: "未传输、未消费", received: "已接收，尚未确认消费", excluded: "已排除，未消费", failed: "处理失败",
 };
@@ -317,41 +389,58 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
       if (token.isCurrent()) setPending(previous => ({ ...previous, [run.id]: false }));
     }
   }
+  const refreshButton = <button className="wb-refresh" aria-label="重新读取运行状态" type="button"
+    onClick={() => { setErrors({}); setReload(value => value + 1); }}>刷新</button>;
   return <section className="wb-skill-runs" aria-label="科研 Skill 运行控制台">
 
     {erased ? <p role="status">{erased === "authorization_expired" ? "登录授权已过期，已清除本地内容。" : erased === "not_found"
       ? "运行不存在或已无权访问，已清除本地内容。" : "已撤销：原始来源已过期或删除，已清除产物正文与预览。"}</p> : <>
       {!runIds.length && <p>暂无运行记录。四大科研 Skill 的运行与深度研究记录将在这里显示。</p>}
-      <small>本会话 · 本次打开可见</small>
+
       {runIds.length > 1 && <select aria-label="切换成果" value={focused} onChange={event => choose({ latest, id: event.target.value })}>
         {runIds.map((id, index) => <option key={id} value={id}>{index + 1} · {runs[id] ? skillLabels[runs[id].skillKey] : "读取中"}</option>)}
       </select>}
-      {!!runIds.length && <button className="wb-refresh" aria-label="重新读取运行状态" type="button" onClick={() => { setErrors({}); setReload(value => value + 1); }}>刷新</button>}
+      {!!runIds.length && !runs[focused] && refreshButton}
       {Object.entries(errors).filter(([id]) => !runs[id]).map(([id, message]) => <p key={id} role="alert">{message}</p>)}
       {Object.values(runs).map(run => {
         const blocked = billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode);
         const resumable = !!run.nextStage && ["partial", "failed", "running", "queued"].includes(run.state) && run.skillKey !== "deep_research";
         const outputs = run.artifacts.map(index => artifacts[index.id]).filter(Boolean);
-        const selected = outputs.find(item => item.id === selection[run.id]) ?? outputs[0];
+        const { primary, main, history } = groupSkillOutputs({ ...run, artifacts: run.artifacts.map(index => {
+          const loaded = artifacts[index.id];
+          return loaded && loaded.revision > index.revision ? loaded : index;
+        }) });
+        const selectedId = run.artifacts.find(item => item.id === selection[run.id])?.id ?? primary?.id;
+        const historicalSelection = history.find(item => item.id === selectedId);
+        function switchButton(item: SkillArtifactIndex, historical = false) {
+          const finishedNote = item.kind === "reading_note" && run.state === "completed";
+          const label = historical ? artifactLabels[item.kind] + (item.state === "partial" ? " · 阶段草稿" : " · 历史版")
+            : item.kind === "ppt_outline" ? artifactLabels[item.kind]
+            : finishedNote ? "精读最终报告" : item.state === "ready" ? "最终报告" : "阶段草稿";
+          return <button type="button" key={item.id} aria-pressed={item.id === selectedId}
+            onClick={() => select(previous => ({ ...previous, [run.id]: item.id }))}>{label} v{item.revision}</button>;
+        }
         return <article hidden={focused !== run.id} key={run.id} className="wb-skill-run" aria-label={skillLabels[run.skillKey]}>
-          <h3>{skillLabels[run.skillKey]} <strong className="wb-state">{stateLabels[run.state]}</strong></h3>
-          <Progress run={run} />
+          <RunHeading key={run.state} run={run} refresh={refreshButton} blocked={blocked} />
+          {run.errorCode && !blocked && <p role="alert">运行异常 · {run.errorCode}</p>}
           {blocked && <p role="alert" className="wb-research-warning">费用待核销，已禁止自动重跑。请等待费用核销。</p>}
           <div className="wb-research-actions">
             {resumable && <button type="button" disabled={!canWrite || pending[run.id] || blocked} onClick={() => void act(run, "resume")}>继续下一阶段</button>}
             {!["completed", "revoked", "cancelled"].includes(run.state) && <button type="button" disabled={!canWrite || pending[run.id]} onClick={() => void act(run, "cancel")}>取消运行</button>}
           </div>
           {errors[run.id] && <p role="alert">{errors[run.id]}</p>}
-          <div className="wb-output-switch" role="group" aria-label="研究产物">{outputs.map(item => <button type="button" key={item.id}
-            aria-pressed={item === selected} onClick={() => select(previous => ({ ...previous, [run.id]: item.id }))}>
-            {artifactLabels[item.kind]}{item.state === "partial" && " · 部分产物"}</button>)}</div>
+          <div className="wb-output-switch" role="group" aria-label="研究产物">
+            {main.map(item => switchButton(item))}
+            {!!history.length && <details><summary>阶段记录{historicalSelection && " · v" + historicalSelection.revision}</summary>
+              {history.map(item => switchButton(item, true))}
+            </details>}
+          </div>
+          {selectedId && !artifacts[selectedId] && !errors[run.id] && <p role="status">正在读取正文…</p>}
           {outputs.map(artifact => {
             const unavailable = artifactUnavailable(artifact);
-            return <section hidden={artifact !== selected} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
-              {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> : <>
-                {!!artifact.readLimitations.length && <ul className="wb-research-warning" aria-label="阅读局限">{artifact.readLimitations.map((text, i) => <li key={i}><strong>{text}</strong></li>)}</ul>}
-                <div className="wb-research-markdown">{(renderMarkdown ?? renderSafeSkillMarkdown)(artifact.markdown)}</div>
-              </>}
+            return <section hidden={artifact.id !== selectedId} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
+              {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> :
+                <ArtifactReader key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown} />}
             </section>;
           })}
           <details className="wb-receipts"><summary>

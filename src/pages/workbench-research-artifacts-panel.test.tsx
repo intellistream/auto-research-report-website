@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken } from "./workbench-skill-runs-api";
-import { WorkbenchSkillRunPanel, waitForSkillRunReconnect } from "./WorkbenchSkillRunPanel";
+import { groupSkillOutputs, WorkbenchSkillRunPanel, waitForSkillRunReconnect } from "./WorkbenchSkillRunPanel";
 import { WorkbenchResearchArtifactsPanel, type WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
 import { WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
 import {
@@ -623,5 +623,67 @@ describe("foreground authorization for terminal runs", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     await advance(6000);
     expect(reads).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("versioned report reader", () => {
+  const note = { ...artifact, id: "reading-B", revision: 2,
+    markdown: "# 标题\n## 第一章\n```\n## 示例\n```\n### 第二章\n研究发现" };
+  const artifacts = [outline, artifact, note];
+  const run = { ...completed, artifacts: artifacts.map(({ id, kind, revision, state }) => ({ id, kind, revision, state })) };
+
+  it("prefers the latest note, keeps explicit selection on refresh and exposes stage details", async () => {
+    const mock = server({ run, artifacts });
+    const { container } = render(standalone(mock.api));
+    const main = await screen.findByRole("button", { name: "精读最终报告 v2" });
+    expect(main.getAttribute("aria-pressed")).toBe("true");
+    const progress = screen.getByRole("button", { name: /3\/3 阶段/ });
+    expect(container.querySelector(".wb-steps")).toBeNull();
+    fireEvent.click(progress);
+    expect(container.querySelectorAll(".wb-steps li")).toHaveLength(3);
+    const history = screen.getByText("阶段记录");
+    expect(history.closest("details")!.open).toBe(false);
+    fireEvent.click(history);
+    fireEvent.click(screen.getByRole("button", { name: /阶段草稿 v1/ }));
+    expect(screen.getByRole("heading", { name: "合成精读笔记" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /组会 PPT/ }));
+    fireEvent.click(screen.getByRole("button", { name: "重新读取运行状态" }));
+    await waitFor(() => expect(mock.streams.length).toBe(2));
+    expect(screen.getByRole("button", { name: /组会 PPT/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("ranks ready revisions first, falls back to newest draft and keeps live steps visible", async () => {
+    const items = [2, 1, 3].map(revision => ({ id: "report" + revision, kind: "review" as const, revision, state: "partial" as const }));
+    const live = { ...partial, state: "running" as const, skillKey: "review_diagnosis" as const, artifacts: items };
+    expect(groupSkillOutputs(live).primary?.revision).toBe(3);
+    expect(groupSkillOutputs({ ...live, artifacts: [items[2], { ...items[1], state: "ready" }, { ...items[0], state: "ready" }] }).primary?.revision).toBe(2);
+    render(standalone(server({ run: { ...live, artifacts: [] } }).api));
+    expect(await screen.findByRole("list", { name: "研究进度" })).toBeTruthy();
+  });
+
+  it("navigates actual headings only and copies and downloads the selected Markdown", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined), scroll = vi.fn(), click = vi.fn();
+    const createObjectURL = vi.fn(() => "blob:report"), revokeObjectURL = vi.fn();
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    vi.stubGlobal("URL", class extends URL { static createObjectURL = createObjectURL; static revokeObjectURL = revokeObjectURL; });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { click(this.download); });
+    try {
+      render(standalone(server({ run, artifacts }).api));
+      const toc = await screen.findByText("章节目录");
+      fireEvent.click(toc);
+      const target = screen.getByRole("heading", { name: "第二章" });
+      target.scrollIntoView = scroll;
+      expect(within(screen.getByRole("navigation")).getAllByRole("button")).toHaveLength(2);
+      fireEvent.click(screen.getByRole("button", { name: "第二章" }));
+      expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+      expect(toc.closest("details")!.open).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: "复制 Markdown" }));
+      await screen.findByText("已复制");
+      expect(writeText).toHaveBeenCalledWith(note.markdown);
+      fireEvent.click(screen.getByRole("button", { name: "导出 .md" }));
+      expect(click).toHaveBeenCalledWith("reading_note-v2.md");
+      expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:report");
+    } finally { vi.unstubAllGlobals(); }
   });
 });

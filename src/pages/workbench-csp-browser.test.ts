@@ -225,4 +225,129 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       throw error;
     } finally { await context.close(); }
   }, 30_000);
+
+  const workflows = [
+    ["paper_reading", "reading_note", ["ingest_evidence", "causal_chain_reading", "ppt_outline_synthesis"]],
+    ["problem_definition", "route_card", ["boundary_extraction", "limitation_wall_analysis", "route_card_drafting"]],
+    ["method_design", "experiment_plan", ["falsification_hypothesis", "minimal_experiment_plan"]],
+    ["review_diagnosis", "review", ["claim_evidence_audit", "weakness_and_rebuttal_diagnosis"]],
+  ] as const;
+  it.each(workflows)("reads the latest %s report under strict CSP", async (key, kind, stages) => {
+    loggedIn = true;
+    const { page, context, clean } = await observedPage();
+    const errors: string[] = [];
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    const reading = key === "paper_reading";
+    const revision = reading ? 2 : stages.length;
+    const artifacts = stages.map((stage, i) => ({
+      id: stage, kind: stage === "ppt_outline_synthesis" ? "ppt_outline" as const : kind,
+      revision: stage === "ppt_outline_synthesis" ? 1 : i + 1,
+      state: i === stages.length - 1 ? "ready" as const : "partial" as const,
+    })).sort((a, b) => a.kind.localeCompare(b.kind));
+    const snapshot = { ...skillRunPartialFixture, skillKey: key, state: "completed", revision: 10,
+      phase: stages.at(-1), nextStage: null, errorCode: null, completedStages: stages, artifacts };
+    const paragraph = "将请求按上下文长度分桶，在相同显存预算下重放到达序列。长输入占用连续计算窗口，短请求只能排队等待。分块预填充缩短了单次阻塞时间，但也增加了调度开销。";
+    const report = [
+      "# 长上下文推理中的调度与尾延迟", "## 一、核心发现", paragraph,
+      "### 因果链与证据", "长输入集中到达 → 预填充阻塞解码 → 尾延迟升高 [材料 1 · p. 8]",
+      "## 二、实验对照", "下表仅为合成示例，延迟单位为毫秒。",
+      "|策略|并发数|输入长度|输出长度|显存占用|首字延迟|逐字延迟|排队时间|吞吐量|命中率|批次大小|尾延迟|",
+      "|" + "---|".repeat(12), "|固定批次|32|8192|512|68 GB|410|31|190|860|41%|16|790|",
+      "|分块预填充|32|8192|512|66 GB|360|28|130|892|43%|16|610|",
+      "### 复现实验", "计算相对降幅 Δ = (T₀ − T₁) / T₀。", "```python", "delta = (base - chunked) / base", "```",
+      "## 三、适用边界", ...Array<string>(25).fill(paragraph), "## 四、反证条件", paragraph,
+    ].join("\n");
+    try {
+      let redacted = false;
+      await page.route("**/confirm-and-start", route => route.fulfill({ status: 202, json: snapshot }));
+      await page.route("**/skill-runs/**", route => {
+        const url = route.request().url();
+        if (url.endsWith("/events")) return route.fulfill({ contentType: "text/event-stream",
+          body: encodeSkillRunEvent(skillRunEventFixture("run.terminal", { state: "completed", nextStage: null, errorCode: null }, 10, 10)) });
+        const index = artifacts.find(item => url.endsWith("/artifacts/" + item.id));
+        return route.fulfill({ json: index ? { ...skillRunArtifactFixture, ...index,
+          markdown: index.kind === kind && index.revision === revision ? report : "# " + index.id } : redacted ? { ...snapshot, sourceRedacted: true } : snapshot });
+      });
+      await page.goto(origin + "/#/research?project=p1&session=s1");
+      await page.getByRole("button", { name: "会话 p1", exact: true }).waitFor();
+      await page.getByRole("textbox", { name: "消息" }).fill("@" + NATURE_SKILLS[key].label + " 分析长上下文推理的调度瓶颈");
+      await page.getByRole("button", { name: "发送", exact: true }).click();
+      await page.getByRole("button", { name: "确认并开始分析" }).click();
+      const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown");
+      await body.getByText("长上下文推理中的调度与尾延迟").waitFor();
+      const history = page.locator(".wb-output-switch details");
+      await history.locator("summary").click();
+      await history.getByRole("button", { name: /阶段草稿 v1/ }).click();
+      await body.getByText(stages[0]).waitFor();
+      await history.locator("summary").click();
+      await page.getByRole("button", { name: /最终报告/ }).click();
+      await body.getByText("长上下文推理中的调度与尾延迟").waitFor();
+      if (reading) {
+        for (const width of [1280, 1440]) {
+          await page.setViewportSize({ width, height: width * 5 / 8 });
+          for (const mode of ["default", "focus", "full"]) {
+            if (mode === "focus") await page.getByRole("button", { name: "阅读优先" }).click();
+            if (mode === "full") await page.getByRole("button", { name: "全屏阅读" }).click();
+            const metrics = await body.evaluate(el => {
+              const pane = el.closest(".wb-agent-reader")!.getBoundingClientRect();
+              const top = el.getBoundingClientRect().top - pane.top;
+              const input = document.querySelector<HTMLTextAreaElement>(".wb-agent-main textarea")!;
+              return { width: pane.width, height: pane.height, top, visible: pane.height - top,
+                input: input.getBoundingClientRect().width, overflow: document.documentElement.scrollWidth - innerWidth };
+            });
+            results.push({ width, mode, metrics });
+            expect(await body.evaluate(el => {
+              const panel = el.closest(".wb-research-tabpanel")!;
+              return Math.max(panel.scrollWidth - panel.clientWidth, el.scrollWidth - el.clientWidth);
+            })).toBe(0);
+            expect(metrics.top).toBeLessThanOrEqual(215);
+            expect(metrics.overflow).toBe(0);
+            if (mode !== "full") {
+              expect(metrics.input).toBeGreaterThan(380);
+              expect(await page.getByRole("textbox", { name: "消息" }).isEditable()).toBe(true);
+            }
+            const capture = (label: string) => page.screenshot({ path: path.join(evidenceDir, label + ".png") });
+            if (width === 1280 && mode === "default") await capture("reader-default");
+            if (width === 1280 && mode === "focus") {
+              await page.getByText("章节目录", { exact: true }).click();
+              await capture("reader-focus");
+              await page.getByText("章节目录", { exact: true }).click();
+            }
+            if (width === 1440 && mode === "full") {
+              await capture("reader-full");
+              await page.getByText("章节目录", { exact: true }).click();
+              await page.getByRole("button", { name: "二、实验对照" }).click();
+              const table = body.locator(".wb-paper-table");
+              await page.waitForFunction(() => {
+                const heading = document.querySelectorAll(".wb-skill-artifact:not([hidden]) [data-section]")[2];
+                const panel = heading.closest(".wb-research-tabpanel")!;
+                return Math.abs(heading.getBoundingClientRect().top - panel.getBoundingClientRect().top) < 2;
+              });
+              expect(await table.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+              await table.evaluate(el => el.scrollTo({ left: el.scrollWidth, behavior: "instant" }));
+              expect(await table.evaluate(el => Math.abs(el.scrollWidth - el.clientWidth - el.scrollLeft))).toBeLessThan(1);
+              await capture("reader-table");
+            }
+          }
+          await page.getByRole("button", { name: "退出全屏" }).click();
+          await page.getByRole("button", { name: "均衡三栏" }).click();
+        }
+      }
+      if (reading) {
+        // Leave both the outline and the old revision mounted during a same-revision revocation.
+        await page.getByText("章节目录", { exact: true }).click();
+        await history.locator("summary").click();
+        const start = Date.now();
+        redacted = true;
+        await page.locator(".wb-skill-artifact").first().waitFor({ state: "detached", timeout: 5_000 });
+        const remaining = await page.locator("body").textContent();
+        for (const fragment of ["长上下文推理中的调度与尾延迟", "复现实验", "ppt_outline_synthesis", "ingest_evidence", "private-pdf"]) {
+          expect(remaining).not.toContain(fragment);
+        }
+        results.push({ name: "same revision revocation", elapsedMs: Date.now() - start });
+      }
+      expect(errors).toEqual([]);
+      await clean("reader " + key);
+    } finally { await context.close(); }
+  }, 30_000);
 });
