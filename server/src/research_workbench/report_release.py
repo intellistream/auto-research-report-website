@@ -755,9 +755,7 @@ def validate_encodings(root, files, encodings):
             try:
                 with gzip.GzipFile(fileobj=stream) as compressed:
                     raw = compressed.read(identity["size"] + 1)
-            except (OSError, EOFError, zlib.error) as exc:
-                if isinstance(exc, OSError) and exc.errno is not None:
-                    raise  # An I/O fault cannot establish that an archive is invalid.
+            except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
                 raise ReleaseValidationError("encoding_gzip") from exc
         _require(
             len(raw) == identity["size"] and hashlib.sha256(raw).hexdigest() == identity["sha256"],

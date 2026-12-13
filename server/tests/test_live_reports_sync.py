@@ -2,6 +2,7 @@
 
 import contextlib
 import errno
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -10,6 +11,7 @@ import os
 import shutil
 import subprocess
 import threading
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -419,6 +421,89 @@ def test_rollback_io_fault_in_other_valid_history_aborts_without_losing_urls(
     with r.publisher.active() as snapshot:
         assert historical_media in snapshot.files
         assert all(dict(snapshot.files[name]) == metadata for name, metadata in retained.items())
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [OSError, gzip.BadGzipFile, EOFError, zlib.error],
+    ids=["io_without_errno", "bad_gzip", "truncated_gzip", "invalid_deflate"],
+)
+def test_rollback_classifies_third_history_gzip_failure(repository, monkeypatch, error_type):
+    from test_static_cache_and_live_reports import v2_snapshot_build
+
+    r = repository
+    first = r.once()
+    r.feedback("current batch")
+    r.commit()
+    r.once()
+    third, third_root = v2_snapshot_build(
+        r.root / "gzip-history", text="Immutable URL unique to the third history"
+    )
+    third_root.rename(r.publisher.snapshots / third)
+    history = sync.validate_snapshot(r.publisher.snapshots / third, third)
+    try:
+        assert history.encodings
+        retained = {
+            name: dict(metadata)
+            for name, metadata in history.files.items()
+            if sync.is_immutable_report_path(name)
+        }
+    finally:
+        history.release()
+    with r.publisher.active() as current:
+        unique = set(retained) - set(current.files)
+    assert unique
+    pointer = (r.publisher.reports / "ACTIVE").read_bytes()
+    failure = error_type("read failed")
+    if error_type is OSError:
+        assert failure.errno is None
+    validate = sync.validate_snapshot
+    read = gzip.GzipFile.read
+    checking_third, faulted = False, False
+    observed = []
+
+    def validate_history(directory, snapshot_id=None):
+        nonlocal checking_third
+        checking_third = snapshot_id == third
+        try:
+            return validate(directory, snapshot_id)
+        except (OSError, sync.ReleaseValidationError) as error:
+            if checking_third:
+                observed.append(error)
+            raise
+        finally:
+            checking_third = False
+
+    def interrupted_read(compressed, *args, **kwargs):
+        nonlocal faulted
+        if checking_third and not faulted:
+            faulted = True
+            raise failure
+        return read(compressed, *args, **kwargs)
+
+    monkeypatch.setattr(sync, "validate_snapshot", validate_history)
+    monkeypatch.setattr(gzip.GzipFile, "read", interrupted_read)
+    result = r.publisher.execute("rollback", first["active_snapshot_id"])
+    assert faulted and len(observed) == 1
+    state = r.publisher.load_state()
+    assert state["paused"] and state["pause_reason"] == "rollback"
+    assert state["pending_publication"] is None
+    if error_type is OSError:
+        assert observed[0] is failure  # The exact errno-less I/O error survives decoding.
+        assert result["status"] == "error"
+        assert (r.publisher.reports / "ACTIVE").read_bytes() == pointer
+        retried = r.publisher.execute("rollback", first["active_snapshot_id"])
+        assert retried["status"] == "rolled_back" and retried["paused"]
+        with r.publisher.active() as snapshot:
+            assert all(
+                dict(snapshot.files[name]) == metadata for name, metadata in retained.items()
+            )
+    else:
+        assert isinstance(observed[0], sync.ReleaseValidationError)
+        assert observed[0].reason == "encoding_gzip" and observed[0].__cause__ is failure
+        assert result["status"] == "rolled_back" and result["paused"]
+        with r.publisher.active() as snapshot:
+            assert not unique.intersection(snapshot.files)
 
 
 def test_rollback_skips_only_proven_invalid_historical_contract(repository):
