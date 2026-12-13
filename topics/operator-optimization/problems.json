@@ -40,7 +40,11 @@
           {
             "refId": "ascend-24990",
             "section": "What this PR does 与 Historical A/B",
-            "quoteExcerpt": "作者区分了原型对照和当前修订。前者用于解释开销来源，后者明确了填充范围与视图处理。",
+            "level": "A",
+            "checkedAt": "2026-12-13",
+            "sourceRevision": "32e10b4f14a44892af7c07da7ab5029811ff0092",
+            "applicability": "MiniMax M3.1 Flash 在 8 张 Ascend 950DT 上的解码轨迹。历史 A/B 数据仅对应早期 W4A4 原型，不能用于估算合入版本的吞吐提升。",
+            "quoteExcerpt": "（中文要点译述）作者将清零范围缩小到本轮图重放的填充行，并单独处理有偏移或不连续的输出视图。",
             "metrics": [
               "原始轨迹每卡每次重放 44 次 Fill"
             ],
@@ -196,7 +200,11 @@
           {
             "refId": "ascend-24799",
             "section": "Same-environment 8-card profile 与 Single-card operator accuracy",
-            "quoteExcerpt": "对照按形状汇总局部内核时间，保留补齐要求和下投影结果的误差检查。",
+            "level": "A",
+            "checkedAt": "2026-12-13",
+            "sourceRevision": "cdc9b19f5b057c43e3afa5e1ad8d96b0117ef1f9",
+            "applicability": "MiniMax M3.1 Flash 在 8 张 Ascend 950DT 上使用虚拟权重和 Eager 模式。MXFP8 计时只覆盖两次矩阵乘之间的内核，整模精度与服务吞吐需另测。",
+            "quoteExcerpt": "（中文要点译述）作者按激活形状对比局部内核耗时，另用单卡检查下投影结果的误差。",
             "metrics": [
               "8 × 6144 共享专家局部耗时 31.425 → 5.276 µs"
             ],
@@ -247,7 +255,11 @@
           {
             "refId": "vllm-69949",
             "section": "Overview 与 Changes after review",
-            "quoteExcerpt": "方案将选择逻辑放在每次调用中，以矩阵形状和具体设备能力共同约束路径。",
+            "level": "A",
+            "checkedAt": "2026-12-13",
+            "sourceRevision": "d1a4c11024fe8b8e31ded5d406810cf6436745e8",
+            "applicability": "仅适用于支持 FlashInfer TRT-LLM 的 SM100 或 SM103、块 FP8 输入和 BF16 输出。昇腾上的分派阈值需重新测量。",
+            "quoteExcerpt": "（中文要点译述）每次调用都要核对设备能力和矩阵形状，符合条件时才切换到 FlashInfer 的 TRT-LLM 内核。",
             "metrics": [
               "M × N ≤ 2¹⁸",
               "K 按 256 对齐"

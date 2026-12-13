@@ -65,6 +65,15 @@ describe("technical topic details", () => {
     expect(html.match(/核对 OPset 实验记录/g)).toHaveLength(3);
   });
 
+  it.each(["ascend-24990", "ascend-24799", "vllm-69949"])("shows the verified merge revision on %s", card => {
+    const html = renderDetail("operator-optimization?view=analysis&card=" + card);
+    expect(html).toContain("A · 来源事实 / 作者报告");
+    expect(html).toMatch(/[a-f0-9]{40}/);
+    expect(html).toContain("2026-12-13");
+    expect(html).toContain("适用条件");
+    expect(html).toContain("中文要点译述");
+  });
+
   it.each([
     ["hydragen", "§4.2 · 图 4"],
     ["vllm-remove-cascade", "#61126 · Overview / Validation"],
