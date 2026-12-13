@@ -152,6 +152,10 @@ def _revoke(db, identity, reason, *, excluded_evidence_ids=(), now=None):
     )
 
 
+def _size(parts):
+    return sum(len(x["text"].encode()) for x in parts)
+
+
 def _whole_file(material):
     return (
         material.sourceKey.startswith("local_file:")
@@ -170,22 +174,49 @@ _SECTION = re.compile(
 
 _METADATA = re.compile(
     r"^(?:copyright|proceedings of|isbn|issn|doi|open access|this paper is included|"
-    r"department of|university of|published by|all rights reserved|©)\b",
+    r"department of|university of|published by|all rights reserved|authors?|affiliations?|"
+    r"usenix|acm|ieee|presented at|submitted to|conference|workshop|title)\b"
+    r"|^(?:©|标题|作者|单位|机构|会议|日期|出版|版权)",
+    re.I,
+)
+_TECHNICAL = re.compile(
+    r"\d(?:\.\d+)?\s*(?:%|％|×|(?:x|ms|μs|us|ns|sec|s|[kmgt]?b(?:ps)?|hz|qps|tps)\b)"
+    r"|[\w)]\s*(?:[=≈≤≥∝]|->)\s*\S"
+    r"|\b(?:observed|measured|compared|reduced|increased|decreased|outperformed|"
+    r"we (?:use|test|find|show|propose|evaluate|measure|compare|train|sample|run)|"
+    r"(?:results?|experiments?) (?:show|confirm|indicate)|"
+    r"(?:latency|throughput|accuracy|loss|runtime) (?:fell|rose|dropped|improved|increased))\b"
+    r"|^(?:methods?|experiments?|results?|evaluation|abstract)\s*[:：—]\s*\S"
+    r"|(?:实验表明|实测|测得|我们|采用|使用|降低|提高|提升|下降|增加|减少|结果显示|验证了|翻倍|减半|优于|小于|大于|显著|保持不变)",
     re.I,
 )
 
 
 def _has_body(text):
-    """Conservative heuristic for whole PDFs, never applied to precise selections."""
+    """Recognize evidence independently of page length or section headings."""
     clean = re.sub(r"https?://\S+|(?<!\S)\S+@\S+", "", text, flags=re.I)
-    lines = [line.strip() for line in clean.splitlines() if not _METADATA.match(line.strip())]
-    prose = " ".join(lines)
-    return (
-        any(len(line) >= 24 and _SECTION.match(line) for line in lines)
-        or (len(prose) >= 40 and re.search(r"[。！？!?]|\w{3,}\.(?:\s|$)", prose) is not None)
-        or any(len(line) >= 160 for line in lines)
-        or (len(prose) >= 500 and len(lines) >= 4)
-    )
+    for line in map(str.strip, clean.splitlines()):
+        if not line or _METADATA.match(line):
+            continue
+        if _TECHNICAL.search(line):
+            return True
+        if re.search(r"university|institute of|conference on|大学|研究院|学院", line, re.I):
+            continue
+        if re.search(r"[\u4e00-\u9fff]", line) and re.search(r"[。！？；]", line):
+            return True
+        # A title (even one beginning with "Goodput") or a list of names
+        # does not establish prose. Look for a sentence or connected text.
+        words = re.findall(r"[a-zA-Z]+", line)
+        lowercase = sum(w.islower() for w in words)
+        if len(line) >= 160 and (len(words) < 4 or lowercase > len(words) // 2):
+            return True
+        if (
+            len(words) >= 4
+            and lowercase >= max(3, len(words) / 2)
+            and (re.search(r"[.!?](?:\s|$)", line) or len(words) >= 12)
+        ):
+            return True
+    return False
 
 
 def _page_blocks(material, rows, budget, slots, page_count):
@@ -204,12 +235,22 @@ def _page_blocks(material, rows, budget, slots, page_count):
             if slots > 1
             else [numbers[len(numbers) // 2]]
         )
+    body_pages = {}
+    for page, lines in pages.items():
+        for index, (_, line) in enumerate(lines):
+            if _has_body(line):
+                body_pages[page] = index
+                break
+    if not body_pages:
+        return []
+    if body_pages.keys().isdisjoint(numbers):
+        numbers[-1] = min(body_pages)
     blocks = []
     # Give short pages their actual size first and redistribute unused space.
     limits = {}
     for page in numbers:
         text = "\n".join(t for _, t in pages[page])
-        cap = 256 if not _has_body(text) else EXCERPT_BYTES
+        cap = EXCERPT_BYTES if page in body_pages else 256
         limits[page] = min(cap, len(text.encode()))
     for i, page in enumerate(sorted(numbers, key=limits.get)):
         limit = min(limits[page], budget // (len(numbers) - i))
@@ -235,6 +276,10 @@ def _page_blocks(material, rows, budget, slots, page_count):
             used += size
         end = start + max(0, len(pieces) - 1)
         text = "\n".join(pieces) if pieces else clip_utf8(lines[start][1], limit)
+        if page in body_pages and not _has_body(text):
+            # A heading can fit while the first substantive paragraph does not.
+            start = end = body_pages[page]
+            text = clip_utf8(lines[start][1], limit)
         if not text.strip():
             continue
         budget -= len(text.encode())
@@ -254,7 +299,7 @@ def _page_blocks(material, rows, budget, slots, page_count):
                 text=text,
             )
         )
-    if page_count > 1 and not any(_has_body(x["text"]) for x in blocks):
+    if not any(_has_body(x["text"]) for x in blocks):
         return []
     return sorted(blocks, key=lambda x: x["page"])
 
@@ -562,7 +607,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
                             "未选入正文，可能只有封面、元数据或超出预算，请指定正文选段。"
                         )
                         continue
-                    size = sum(len(x["text"].encode()) for x in parts)
+                    size = _size(parts)
                     pages = len({x["page"] for x in parts if x["page"] is not None})
                     scope = f"覆盖 {pages} 页，" if pages else ""
                     clipping = "有截断" if any(x["truncated"] for x in parts) else "仅限所列摘录"
@@ -656,45 +701,33 @@ class MaterialManifestStore(ProjectEvidenceStore):
             )
         return ()
 
-    def _excerpts(self, db, manifest):
-        """Same selection at confirmation, stage read and final HTTP admission."""
-        remaining = MATERIAL_BYTES
-        excerpts = []
-        counts = {}
-        selected = [m for m in manifest.materials if m.selected and m.exclusionReason is None]
-        whole_left = sum(_whole_file(m) for m in selected)
-        for m in sorted(selected, key=lambda m: (m.locator.locationId is None, _whole_file(m))):
+    def _pack_source(self, db, project, materials, budget, slots):
+        """Pack a single source within its share, preserving each pin's scope."""
+        parts = []
+        for m in sorted(materials, key=_whole_file):
+            if not budget or not slots:
+                break
             if _whole_file(m):
                 count = db.execute(
                     "SELECT count(*) FROM local_file_pages p JOIN local_files f ON f.file_id=p.file_id "
                     "WHERE p.file_id=? AND p.parse_version=? AND f.format='pdf'",
                     (m.sourceKey[11:], m.pinnedRevision),
                 ).fetchone()[0]
-                left = whole_left
-                whole_left -= 1
-                if count > 1:
-                    if remaining and len(excerpts) < 24:
-                        blocks = _page_blocks(
-                            m,
-                            self._segments(db, m, manifest.projectId),
-                            remaining // left,
-                            max(1, (24 - len(excerpts)) // left),
-                            count,
-                        )
-                        excerpts.extend(blocks)
-                        remaining -= sum(len(x["text"].encode()) for x in blocks)
+                if count:
+                    blocks = _page_blocks(m, self._segments(db, m, project), budget, slots, count)
+                    parts.extend(blocks)
+                    slots -= len(blocks)
+                    budget -= _size(blocks)
                     continue
-            for location, page, original in self._segments(db, m, manifest.projectId):
-                if not remaining or len(excerpts) >= 24:
-                    return excerpts
-                if counts.get(m.sourceKey, 0) >= 8:
+            for location, page, original in self._segments(db, m, project):
+                if not budget or not slots or len(parts) >= 8:
                     break
                 if not isinstance(original, str):
                     continue
-                text = clip_utf8(original, min(EXCERPT_BYTES, remaining))
+                text = clip_utf8(original, min(EXCERPT_BYTES, budget))
                 if not text.strip():
                     continue
-                excerpts.append(
+                parts.append(
                     dict(
                         evidenceId=m.evidenceId,
                         locationId=location,
@@ -704,8 +737,54 @@ class MaterialManifestStore(ProjectEvidenceStore):
                         text=text,
                     )
                 )
-                counts[m.sourceKey] = counts.get(m.sourceKey, 0) + 1
-                remaining -= len(text.encode())
+                slots -= 1
+                budget -= len(text.encode())
+        return parts
+
+    def _excerpts(self, db, manifest):
+        """Use identical deterministic allocation at preview, confirmation and admission."""
+        remaining, slots = MATERIAL_BYTES, 24
+        excerpts, groups = [], {}
+        for m in manifest.materials:
+            if not m.selected or m.exclusionReason is not None:
+                continue
+            if m.locator.locationId is not None:
+                exact = self._pack_source(db, manifest.projectId, [m], remaining, slots)
+                excerpts.extend(exact)
+                remaining -= _size(exact)
+                slots -= len(exact)
+            elif m.sourceKey.startswith(("local_file:", "report:")):
+                groups.setdefault(m.sourceKey, []).append(m)
+
+        # Reserve both dimensions before allowing any one source to grow.
+        shares = {}
+        for key, materials in groups.items():
+            if not slots or not remaining:
+                break
+            left = min(slots, len(groups) - len(shares))
+            parts = self._pack_source(
+                db, manifest.projectId, materials, remaining // left, slots // left
+            )
+            shares[key] = parts
+            remaining -= _size(parts)
+            slots -= len(parts)
+        # A short source can leave bytes unused even when all slots are taken.
+        # Repack earlier sources without borrowing another source's reservation.
+        if len(shares) > 1:
+            for key, parts in shares.items():
+                if not remaining and not slots:
+                    break
+                available = remaining + _size(parts)
+                capacity = slots + len(parts)
+                expanded = self._pack_source(
+                    db, manifest.projectId, groups[key], available, capacity
+                )
+                if expanded:
+                    remaining = available - _size(expanded)
+                    slots = capacity - len(expanded)
+                    shares[key] = expanded
+        for parts in shares.values():
+            excerpts.extend(parts)
         return excerpts
 
     def _gate(

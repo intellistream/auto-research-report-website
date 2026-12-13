@@ -1227,6 +1227,29 @@ def test_truncation_without_receipt_holds_reservation(runs, env, go):
     assert attempts(runs)[0]["billing_state"] == "unknown_pending"
     assert env.control.site_budget.summary()["reserved"]["tokens"] > 0
 
+    assert final["nextStage"] is None
+    response_409 = pins.call(
+        runs,
+        "POST",
+        f"/api/agent/skill-runs/{initial['id']}/resume",
+        json=dict(expectedRevision=final["revision"], requestKey="blocked-truncation"),
+    )
+    assert response_409.status_code == 409
+    assert response_409.json()["detail"]["code"] == "billing_reconciliation_required"
+    assert go.calls == ["ingest_evidence"]
+    with env.kb.transaction(OWNER) as db:
+        event = db.execute(
+            "SELECT payload_json FROM agent_skill_run_events WHERE run_id=? ORDER BY rowid DESC LIMIT 1",
+            (initial["id"],),
+        ).fetchone()
+        assert json.loads(event[0])["nextStage"] is None
+        # Simulate the accounting reconciler updating the attempt.
+        db.execute(
+            "UPDATE agent_skill_stage_attempts SET billing_state='settled' WHERE run_id=?",
+            (initial["id"],),
+        )
+    assert wf.get(runs, initial).json()["nextStage"] == "ingest_evidence"
+
 
 @pytest.mark.parametrize("limit", [{"max_request_bytes": 1024}, {"context_window_tokens": 6000}])
 def test_nature_request_limits_block_before_reservation(runs, env, go, limit):

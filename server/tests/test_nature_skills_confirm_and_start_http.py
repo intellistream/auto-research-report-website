@@ -16,6 +16,7 @@ import test_notes_memory_and_rbac_api as seed
 from fastapi.testclient import TestClient
 
 from research_workbench.agent_runtime import answer_llm
+from research_workbench.agent_skills.material_manifest import MaterialManifestStore, _page_blocks
 from research_workbench.app import create_app
 from research_workbench.auth import AuthConfig
 from research_workbench.auth.security import csrf_token
@@ -556,3 +557,145 @@ def test_precise_location_precedes_whole_file(site, pdf):
         assert parts[0]["locationId"] == exact["locationId"] and parts[0]["text"] == exact["text"]
         assert parts[0]["evidenceId"] == selections[1]["evidenceId"]
         assert parts[1]["evidenceId"] == selections[0]["evidenceId"]
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [
+            [
+                "DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving",
+                "Alice Smith, Bob Lee",
+                "University of Washington",
+                "USENIX OSDI 2024",
+                "July 2024",
+                "https://example.org",
+            ]
+        ],
+        [
+            ["Goodput Optimized LLM Serving"],
+            ["Alice Smith, Bob Lee", "Department of Computer Science and Engineering"],
+        ],
+    ],
+)
+def test_whole_cover_never_reserves(site, pages):
+    with pymupdf.open() as doc:
+        for lines in pages:
+            page = doc.new_page()
+            for i, line in enumerate(lines):
+                page.insert_text((35, 60 + i * 30), line, fontsize=9)
+        pdf = upload_pdf(site, doc.tobytes(), sum(map(len, pages)))
+    mid, body = draft(site, pdf)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 422 and result.json()["detail"]["code"] == "no_readable_material"
+    assert read(site, mid)["state"] == "draft"
+    empty_ledger(site)
+    assert site.store.control.site_budget.summary()["reserved"] == dict(tokens=0, cost_nusd=0)
+
+
+@pytest.mark.parametrize(
+    "lines", [("Observed latency fell by 30%", "p99=13ms"), ("E=mc^2", "2.4x")]
+)
+def test_short_technical_pdf(site, lines):
+    with pymupdf.open() as doc:
+        for line in lines:
+            page = doc.new_page()
+            # Satisfy the upload parser's native-text minimum using only metadata.
+            page.insert_text((35, 60), "Department of Computer Science and Engineering")
+            page.insert_text((35, 100), line)
+        pdf = upload_pdf(site, doc.tobytes(), 4)
+    mid, body = draft(site, pdf)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202
+    assert len(site.go.calls) == 3
+    for payload in site.go.payloads:
+        parts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert [(x["page"], x["text"].splitlines()[-1]) for x in parts] == list(enumerate(lines, 1))
+
+
+def material(key, location=None):
+    return SimpleNamespace(
+        sourceKey=key,
+        evidenceId=location or key,
+        pinnedRevision="v1",
+        selected=True,
+        exclusionReason=None,
+        locator=SimpleNamespace(locationId=location, page=None, parseVersion="v1"),
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "E=mc^2",
+        "p99=13ms",
+        "13ms",
+        "30%",
+        "2.4x",
+        "吞吐量翻倍。",
+        "采用分层采样",
+        "We compare schedulers",
+        "Latency fell",
+        "Method: fixed load",
+        "吞吐量翻倍",
+    ],
+)
+def test_body_evidence_without_minimum_length(text):
+    rows = [(str(i), i, text) for i in (1, 2)]
+    parts = _page_blocks(material("local_file:paper"), rows, 56000, 24, 2)
+    assert [x["text"] for x in parts] == [text, text]
+
+
+@pytest.mark.parametrize("size", [100, 4000, 7000, 12000])
+@pytest.mark.parametrize("pdf_first", [True, False])
+def test_mixed_sources_keep_budget_and_location(size, pdf_first, monkeypatch):
+    store = object.__new__(MaterialManifestStore)
+    pdf = material("local_file:paper")
+    report = material("report:large")
+    exact = material(pdf.sourceKey, "picked")
+    docs = [pdf, report] if pdf_first else [report, pdf]
+    manifest = SimpleNamespace(projectId="project", materials=[*docs, exact])
+    db = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: (19,)))
+
+    def segments(db, m, project):
+        if m is exact:
+            return [("picked", 7, "x" * 18)]
+        if m is report:
+            return [(None, None, "r" * size)] * 8
+        return [
+            (str(i), i, "Observed latency fell by 30% under load. " * 180) for i in range(1, 20)
+        ]
+
+    monkeypatch.setattr(store, "_segments", segments)
+    parts = store._excerpts(db, manifest)
+    assert parts[0]["locationId"] == "picked" and parts[0]["text"] == "x" * 18
+    assert len(parts) <= 24 and all(0 < len(x["text"].encode()) <= 12000 for x in parts)
+
+    def allocation(m):
+        group = [x for x in parts if x["evidenceId"] == m.evidenceId]
+        return len(group), sum(len(x["text"].encode()) for x in group)
+
+    pdf_count, pdf_bytes = allocation(pdf)
+    report_count, report_bytes = allocation(report)
+    assert pdf_count >= 11 and pdf_bytes >= 27000
+    assert report_count >= 1 and report_bytes >= min(8 * size, 27000)
+    assert 55000 <= 18 + pdf_bytes + report_bytes <= 56000
+    print(
+        "mixed",
+        size,
+        pdf_first,
+        allocation(pdf),
+        allocation(report),
+        len(parts),
+        18 + pdf_bytes + report_bytes,
+    )
+
+
+def test_short_result_after_long_cover_fragment():
+    rows = [("title", 1, "Goodput Optimized LLM Serving"), ("authors", 1, "Alice Smith, Bob Lee")]
+    assert _page_blocks(material("local_file:paper"), rows, 56000, 24, 1) == []
+    rows.extend(
+        [("affiliation", 1, "Department of Computer Science " * 500), ("result", 1, "p99=13ms")]
+    )
+    parts = _page_blocks(material("local_file:paper"), rows, 56000, 24, 1)
+    assert parts[0]["text"] == "p99=13ms" and parts[0]["locationId"] == "result"
