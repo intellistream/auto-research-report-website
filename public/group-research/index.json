@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "currentSnapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+  "currentSnapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
   "snapshots": [
     {
       "snapshotId": "fc1cb39cb5ef63bf289b135887335076f32c34c29a35674659097bd60fab7305",
@@ -130,6 +130,21 @@
       "previousSnapshotId": "d8f88b60b80e9f40670be0b3d6e04004372f4e34da51156268c062efc2538c9b",
       "bundlePath": "versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
       "bundleSha256": "4743ef1415e0ba7a53d69b4f720c98f762b8bcfa2415cc751be29aed035424fe",
+      "asOf": "2026-12-13",
+      "isBaseline": false,
+      "counts": {
+        "mods": 39,
+        "supportedMods": 8,
+        "relations": 14,
+        "questions": 9,
+        "reviewNeeded": 0
+      }
+    },
+    {
+      "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
+      "previousSnapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+      "bundlePath": "versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
+      "bundleSha256": "c89091d0d3cd87e65653f6a059d1fd4567c32c0e23792903e526fab5f76bcd41",
       "asOf": "2026-12-13",
       "isBaseline": false,
       "counts": {
@@ -810,7 +825,7 @@
       "aliases": [
         "Prefix-Aware Request Router"
       ],
-      "problemSummary": "前缀缓存分布在不同后端，单纯随机路由不能保证请求命中已有缓存。",
+      "problemSummary": "前缀缓存分布在不同后端，随机路由可能把请求发往缺少对应前缀的实例。",
       "relatedWorks": [
         "github:vllm-project/vllm-ascend#19708",
         "[Feature][Proxy] Add opt-in prefill session affinity",
@@ -944,7 +959,7 @@
       "aliases": [
         "SimLLM Approximate Prefix Reuse"
       ],
-      "problemSummary": "任务相似不等于推理状态完全相同，近似复用 KV 时还需要恢复混合状态并检查输出质量。",
+      "problemSummary": "任务相似时推理状态仍可能不同，近似复用 KV 需要恢复混合状态并检查输出质量。",
       "relatedWorks": [],
       "maintainerNames": [
         "谷昌伟"
@@ -1057,7 +1072,7 @@
       "aliases": [
         "Extension Manager"
       ],
-      "problemSummary": "MOD 安装完成不等于能够在当前宿主生效，启用前还需核对发现、兼容性、配置和受管运行条件。",
+      "problemSummary": "宿主启用 MOD 需要完成扩展发现、兼容性检查、配置解析和受管启动。",
       "relatedWorks": [],
       "maintainerNames": [
         "张书豪"

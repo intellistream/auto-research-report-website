@@ -4,9 +4,9 @@
   "asOf": "2026-12-13",
   "scope": {
     "expectedModCount": 39,
-    "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
-    "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
-    "sourceSha256": "4743ef1415e0ba7a53d69b4f720c98f762b8bcfa2415cc751be29aed035424fe"
+    "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
+    "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
+    "sourceSha256": "c89091d0d3cd87e65653f6a059d1fd4567c32c0e23792903e526fab5f76bcd41"
   },
   "notice": "problem、mechanism、applicability 和接口名称保留冻结公开事实。groups 是召回候选材料的中英文检索表达（含相邻方法），不声明 MOD 已实现其中每一种方法，也不补写原有故障。环节仅作辅助；自动命中只表示待核查线索，零命中不表示社区无人研究。",
   "weakTerms": [
@@ -108,9 +108,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/0",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -268,7 +268,7 @@
         "python": [
           ">=3.10"
         ],
-        "requirements_zh": "使用固定运行时和源码版本，并保持组件默认关闭。每次运行的正式请求阶段激活证据已隔离，但 tokenizer 身份和未选中重复实验的公开原始证据仍不完整，不宣称性能因果归因。",
+        "requirements_zh": "使用固定运行时和源码版本，并保持组件默认关闭。正式请求阶段的激活记录已按运行隔离，公开材料缺少 tokenizer 身份和其余重复实验原始文件。",
         "requirements_en": "Use the pinned runtime and source revision with the component default-off. Formal-request activation is isolated per run, but tokenizer identity and public raw coverage for non-selected repeats remain incomplete. No causal performance attribution is claimed."
       },
       "aliases": [
@@ -281,9 +281,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/1",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -412,9 +412,9 @@
         "startup"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/2",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -575,9 +575,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/3",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -723,7 +723,7 @@
           "Qwen3-0.6B — vLLM/vLLM-Ascend 0.23 lane",
           "Qwen2.5-3B — vLLM/vLLM-Ascend 0.23 lane"
         ],
-        "requirements_zh": "Qwen3.5 结果使用 Core f18cf803、Ascend 249ac12 加已记录构建补丁、FULL_AND_PIECEWISE graph、C12 与每 NPU 512 MiB KV。不得与 TP2/SWE 五点观察或旧 Qwen3.8 矩阵合并。功能兼容、逐单元效果与当前实例 runtime-effective 状态是不同事实。",
+        "requirements_zh": "Qwen3.5 结果使用 Core f18cf803、Ascend 249ac12 加已记录构建补丁、FULL_AND_PIECEWISE graph、C12 与每 NPU 512 MiB KV。TP2/SWE 五点观察与旧版 Qwen3.8 测试采用独立协议。功能兼容、逐单元效果与当前实例 runtime-effective 状态是不同事实。",
         "requirements_en": "The Qwen3.5 result used Core f18cf803, Ascend 249ac12 plus the recorded build patch, FULL_AND_PIECEWISE graph, C12 and 512 MiB KV/NPU. Do not pool it with the TP2/SWE five-point observation or the older Qwen3.8 matrix. Functional compatibility, per-cell effectiveness, and live runtime-effective state are separate facts."
       },
       "aliases": [
@@ -735,9 +735,9 @@
         "scheduling"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/4",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -928,9 +928,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/5",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -1069,7 +1069,7 @@
         "python": [
           ">=3.10"
         ],
-        "requirements_zh": "安装到已核对的 vLLM/vLLM-Ascend 0.23 环境，并保持组件默认关闭。canonical workload、tokenizer、公开源码版本和正式原始数据已经公开。runtime-effective 证据尚未隔离到每个正式窗口，benchmark 客户端源码关联仍待补齐，不宣称性能因果归因。",
+        "requirements_zh": "安装到已核对的 vLLM/vLLM-Ascend 0.23 环境，并保持组件默认关闭。canonical workload、tokenizer、公开源码版本和正式原始数据已经公开。正式窗口的 runtime-effective 记录与 benchmark 客户端源码版本仍需核对。",
         "requirements_en": "Install into the reviewed vLLM/vLLM-Ascend 0.23 deployment and keep the component default-off. The canonical workload and tokenizer identities, public source revision and public raw formal artifacts are available. Runtime-effective evidence is not isolated to each formal window, benchmark-client source linkage remains pending, and no causal performance attribution is claimed."
       },
       "aliases": [
@@ -1082,9 +1082,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/6",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -1232,9 +1232,9 @@
         "speculative"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/7",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -1372,9 +1372,9 @@
         "scheduling"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/8",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -1509,7 +1509,7 @@
           "Qwen3.5-35B-A3B · activation passed; tested AgentX cells not beneficial",
           "Qwen3.8 GDN family · mechanism only, no performance qualification"
         ],
-        "requirements_zh": "必须通过 ECPA 0.3 Extension Manager bundle 安装和启动，不得再经 StateAxis 打补丁或拉起。默认关闭。精确输出、并发优雅回退、图模式、显存容量收益及其他模型家族均未验收；历史 v68 与 p16/r1 观察只对原提交有效，不由 0.2.0 继承。",
+        "requirements_zh": "安装与启动统一使用 ECPA 0.3 Extension Manager bundle，原 StateAxis 补丁与启动路径不适用于该版本。默认关闭。精确输出、并发优雅回退、图模式、显存容量收益及其他模型家族均未验收；历史 v68 与 p16/r1 数据对应各自的原始提交。",
         "requirements_en": "Install and launch through the ECPA 0.3 Extension Manager bundle; do not patch or start it through StateAxis. Keep disabled by default. Exact output, graceful multi-request fallback, graph mode, memory-capacity benefit, and other model families are not qualified. Historical v68 and p16/r1 observations are commit-bounded and are not inherited by 0.2.0."
       },
       "aliases": [
@@ -1520,9 +1520,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/9",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -1699,9 +1699,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/10",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -1864,9 +1864,9 @@
       ],
       "stageIds": [],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/11",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -2020,9 +2020,9 @@
       ],
       "stageIds": [],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/12",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -2153,9 +2153,9 @@
       ],
       "stageIds": [],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/13",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -2303,9 +2303,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/14",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -2458,9 +2458,9 @@
         "scheduling"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/15",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -2644,9 +2644,9 @@
       ],
       "stageIds": [],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/16",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -2794,7 +2794,7 @@
         "python": [
           ">=3.10,<3.15"
         ],
-        "requirements_zh": "-3.55% 观察固定属于实测制品 2ca0f933，不构成当前 main d5507c2 的性能结论。实测设定通过 ECPA 启动，使用 TP2、align 混合 KV 分组、APC、异步调度和原生 MTP2；运行时生效需同时观测缓存绑定与压缩提交。",
+        "requirements_zh": "-3.55% 对应实测制品 2ca0f933，当前 main d5507c2 尚缺同条件测量。实测设定通过 ECPA 启动，使用 TP2、align 混合 KV 分组、APC、异步调度和原生 MTP2；运行时生效需同时观测缓存绑定与压缩提交。",
         "requirements_en": "The -3.55% observation is pinned to measured artifact 2ca0f933 and is not a performance claim for current main d5507c2. The measured setting used ECPA, TP2, aligned hybrid KV groups, APC, asynchronous scheduling and native MTP2. Runtime effectiveness requires cache-binding and compression-commit evidence."
       },
       "aliases": [
@@ -2807,9 +2807,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/17",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -2951,9 +2951,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/18",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -3085,7 +3085,7 @@
         "python": [
           ">=3.10"
         ],
-        "requirements_zh": "ECPA 按设计拒绝运行时启用。shared-workload 与定价分析仍是用户自有离线工具；安装或执行 CLI 不代表 vLLM 运行生效。",
+        "requirements_zh": "ECPA 按设计拒绝运行时启用。shared-workload 与定价分析仍是用户自有离线工具；CLI 在 vLLM 进程外独立运行。",
         "requirements_en": "ECPA rejects runtime enablement by design. Shared-workload and pricing analysis remain user-owned offline tools; installation or CLI execution is not vLLM runtime effectiveness."
       },
       "aliases": [
@@ -3094,9 +3094,9 @@
       ],
       "stageIds": [],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/19",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -3225,9 +3225,9 @@
       ],
       "stageIds": [],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/20",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -3364,7 +3364,7 @@
         "python": [
           "3.12"
         ],
-        "requirements_zh": "使用文档指定的 wheel 校验和及精确 native 源码/import 检查。显式 enable 与 serve 分离，effective 要求三个模块均产生成功输出回执；disable 后须排空、停止旧服务并启动新原生进程。BF16 greedy 输出存在变化（Issue #23），HTTP/非空检查不是语义 oracle。最终 Manager 包与实机包通过全部运行时文件字节建立关联，分发元数据不同；不声明通用兼容、全套 CI 全过或性能收益。",
+        "requirements_zh": "使用文档指定的 wheel 校验和及精确 native 源码/import 检查。显式 enable 与 serve 分离，effective 要求三个模块均产生成功输出回执；disable 后须排空、停止旧服务并启动新原生进程。BF16 贪心解码输出存在差异（Issue #23），HTTP 检查仅验证响应状态与非空输出。最终 Manager 包与实机包通过全部运行时文件字节建立关联，分发元数据存在差异。该检查覆盖运行时文件一致性。",
         "requirements_en": "Use the documented wheel hashes and exact native source/import checks. Explicit enablement and serve are separate; effective requires all three modules to report successful outputs. Disable applies to a drained, stopped service and a fresh native launch. BF16 greedy outputs vary (Issue #23); HTTP/nonempty checks are not a semantic oracle. The final Manager archive differs from the hardware archive only in verified distribution metadata, not runtime files. No universal compatibility, all-CI-pass or performance claim."
       },
       "aliases": [
@@ -3376,9 +3376,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/21",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -3527,7 +3527,7 @@
         "python": [
           ">=3.10"
         ],
-        "requirements_zh": "PegaFlow 仍是由外部运维者管理的服务；实测 profile 要求 30 GiB pinned pool、PegaKVConnector read_write、APC、异步调度、Mamba align 与原生 MTP2。容量规划、故障恢复和数据留存仍由外部服务承担，结果不得外推到固定模型、设备与并行拓扑之外。",
+        "requirements_zh": "PegaFlow 仍是由外部运维者管理的服务；实测 profile 要求 30 GiB pinned pool、PegaKVConnector read_write、APC、异步调度、Mamba align 与原生 MTP2。容量规划、故障恢复和数据留存由外部服务承担。",
         "requirements_en": "PegaFlow remains an external operator-owned service. The measured profile requires a 30 GiB pinned pool, PegaKVConnector read_write mode, APC, async scheduling, Mamba align, and native MTP2. Capacity planning, fault recovery, and stored-data retention remain external responsibilities; results must not be generalized beyond the pinned model, device, and parallel topology."
       },
       "aliases": [
@@ -3537,9 +3537,9 @@
       ],
       "stageIds": [],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/22",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -3720,9 +3720,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/23",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -3874,9 +3874,9 @@
         "prefill"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/24",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -4038,7 +4038,7 @@
       "modId": "mod:vllm-hust:prefix-router-migration",
       "componentId": "prefix-router-migration",
       "displayName": "Prefix Router 前缀感知路由",
-      "problem": "前缀缓存分布在不同后端，单纯随机路由不能保证请求命中已有缓存。",
+      "problem": "前缀缓存分布在不同后端，随机路由可能把请求发往缺少对应前缀的实例。",
       "problemBasis": "editorial_summary",
       "mechanism": "可独立安装的外部前缀与生命周期感知 Router，提供有界 backend 连接池、请求负载核算、权威 KV 事件恢复、OpenAI 兼容转发以及健康、就绪和指标接口。 R10 3072 修订版 · CPU 回环验证通过合成 KV 事件驱动选路。默认和可信模式拒绝旧事件协议；冻结驻留缓存缺少对应的实际事件，未进行双副本性能测试。",
       "objects": [
@@ -4078,9 +4078,9 @@
         "scheduling"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/25",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -4221,7 +4221,7 @@
         "python": [
           ">=3.10"
         ],
-        "requirements_zh": "要求固定的 CANN 9.1 / vLLM 0.23.0 源码栈、KVCompress graph-slot 回移修复 19f3221，以及 TP2、APC、MTP2、async、chunked prefill、FULL_AND_PIECEWISE、Mamba align。通过质量门槛的配置为 max_capacity_prompt=1368、beta=2、threshold=4096；默认 512/beta=20 未通过质量门槛。公开包发布和五数据集验收仍待完成；该实测配置不属于官方性能基线。",
+        "requirements_zh": "要求固定的 CANN 9.1 / vLLM 0.23.0 源码栈、KVCompress graph-slot 回移修复 19f3221，以及 TP2、APC、MTP2、async、chunked prefill、FULL_AND_PIECEWISE、Mamba align。通过质量门槛的配置为 max_capacity_prompt=1368、beta=2、threshold=4096；默认 512/beta=20 未通过质量门槛。公开包发布和五数据集验收仍待完成；该实测配置与官方性能基线配置不同。",
         "requirements_en": "Requires the pinned CANN 9.1 / vLLM 0.23.0 source stack, KVCompress graph-slot backport 19f3221, TP2, APC, MTP2, async, chunked-prefill, FULL_AND_PIECEWISE and Mamba-align. The evaluated profile uses max_capacity_prompt=1368, beta=2 and threshold=4096; default 512/beta=20 failed the quality gate. Public package availability and five-dataset qualification remain open; the measured profile is not the official performance baseline."
       },
       "aliases": [
@@ -4234,9 +4234,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/26",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -4424,9 +4424,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/27",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -4614,9 +4614,9 @@
       ],
       "stageIds": [],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/28",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -4772,9 +4772,9 @@
         "startup"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/29",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -4901,9 +4901,9 @@
         "prefill"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/30",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -5007,7 +5007,7 @@
       "modId": "mod:vllm-hust:simllm-migration",
       "componentId": "simllm-migration",
       "displayName": "SimLLM 近似前缀复用",
-      "problem": "任务相似不等于推理状态完全相同，近似复用 KV 时还需要恢复混合状态并检查输出质量。",
+      "problem": "任务相似时推理状态仍可能不同，近似复用 KV 需要恢复混合状态并检查输出质量。",
       "problemBasis": "editorial_summary",
       "mechanism": "面向 vLLM Ascend、默认关闭且可独立安装的任务相似度 KV 复用 MOD；提供任务匹配、受限 KV snapshot、worker 侧复用和 Qwen3.5 hybrid 状态恢复，无需修改宿主源码。",
       "objects": [
@@ -5057,9 +5057,9 @@
         "prefill"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/31",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -5236,9 +5236,9 @@
         "startup"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/32",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -5361,9 +5361,9 @@
       ],
       "stageIds": [],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/33",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -5507,9 +5507,9 @@
         "scheduling"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/34",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -5653,9 +5653,9 @@
       ],
       "stageIds": [],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/35",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -5804,9 +5804,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/36",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -5917,7 +5917,7 @@
       "modId": "mod:vllm-hust:vllm-hust-extension-manager",
       "componentId": "vllm-hust-extension-manager",
       "displayName": "扩展发现与启用管理",
-      "problem": "MOD 安装完成不等于能够在当前宿主生效，启用前还需核对发现、兼容性、配置和受管运行条件。",
+      "problem": "宿主启用 MOD 需要完成扩展发现、兼容性检查、配置解析和受管启动。",
       "problemBasis": "editorial_summary",
       "mechanism": "Provider-neutral 的发现、兼容性、配置、状态、plan、render、check 与受监管运行层。ECPA 0.3.0 在双 Python CI、clean-wheel 验收及一次带进程观测证据的原生昇腾生命周期通过后，以固定 GitHub Release 制品发布；这不代表所有 MOD、Provider 或性能结论都自动升级为稳定支持。",
       "objects": [
@@ -5942,9 +5942,9 @@
         "startup"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/37",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",
@@ -6097,9 +6097,9 @@
         "decode"
       ],
       "source": {
-        "sourceFile": "public/group-research/versions/c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046/bundle.json",
+        "sourceFile": "public/group-research/versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
         "jsonPointer": "/payload/mods/38",
-        "snapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
+        "snapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
         "officialSourceRefs": [
           {
             "sourceSnapshotId": "public:data__ecosystem.json@93c11151cd3511f8518beeecaab76f4eb93ebca87d0ebff396cac153f4f8494d",

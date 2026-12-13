@@ -199,11 +199,11 @@ describe("concise directory and single comparison selection",()=>{
   expect(comparisonIds(html)).toEqual([]);
   expect(render("/group-mods/not-real",data)).toContain("未找到所指定");
  });
- it("keeps old snapshots readable with an explained order fallback and an explicit paper-only state",()=>{
+ it("keeps old snapshots readable with a stable order fallback and an explicit paper-only state",()=>{
   const data=fixture();
   delete data.payload.coverage[0].primaryRelationId;
   expect(comparisonSelection(data,mainId).current?.id).toBe("rel-a");
-  expect(render("/group-mods/fixture?view=compare",data)).toContain("按快照保留顺序");
+  expect(comparisonIds(render("/group-mods/fixture?view=compare",data))).toEqual(["rel-a"]);
   data.payload.coverage[0].primaryRelationId="rel-candidate";
   expect(comparisonSelection(data,mainId).current?.id).toBe("rel-a");
   data.payload.relations=data.payload.relations.filter(r=>r.id==="rel-paper");
@@ -223,7 +223,7 @@ describe("concise directory and single comparison selection",()=>{
   expect(comparisonIds(html)).toEqual(["rel-a"]);
   expect(html).toContain("旧版 MOD 处理方法");
   expect(html).toContain("旧版社区处理方法");
-  expect(html).toContain("此版本未单列社区结果");
+  expect(html).toContain("原文未单列测试结果");
   for(const dimension of ["具体问题","处理方法","适用条件","已有结果"])expect(html).toContain('<th scope="row">'+dimension+'</th>');
  });
  it("separates internal comparison URLs from PR originals and keeps the analysis outside folded code",()=>{
@@ -466,4 +466,29 @@ it("keeps topic selection across the directory, overview and preview links",()=>
  expect(overview).toContain("按请求回载量安排存储读取");
  expect(links(overview).some(a=>a.href==="/group-mods?topic="+topic)).toBe(true);
  expect(render("/group-mods?topic=aclgraph")).toContain("昇腾 FIA 共享前缀解码");
+});
+
+it("shows every topic and its rationale without editorial instructions in the current reader",()=>{
+ const pages=[render("/group-mods"),render("/group-mods/sources"),render("/group-mods/questions")];
+ for(const mod of bundle.payload.mods){
+  const overview=render("/group-mods/"+mod.componentId+"?view=overview");
+  const topics=bundle.payload.coverage.find(c=>c.modId===mod.id)!.topicContexts;
+  for(const t of topics){
+   expect(overview).toContain(t.basis);
+   expect(links(overview).some(l=>l.href==="/topics/"+t.topicId)).toBe(true);
+  }
+  pages.push(overview,render("/group-mods/"+mod.componentId+"?view=compare"));
+ }
+ for(const a of bundle.payload.audit.filter(a=>a.preview)){
+  const page=render("/group-mods?q="+a.id);
+  for(const t of a.preview!.topicContexts!){
+   expect(page).toContain(t.basis);
+   expect(links(page).some(l=>l.href==="/topics/"+t.topicId)).toBe(true);
+  }
+  pages.push(page);
+ }
+ for(const r of bundle.payload.relations)pages.push(render("/group-mods/"+r.modId.split(":").at(-1)+"?view=compare&relation="+r.id));
+ const editorial=/不能据此|不代表|不等于|不得|不主张|不宣称|不作为|不表示|不将|不应|不构成|不硬配|不外推|不能将|本方案来源核查|Codex|不能直接|不据|不把|待填写|待明确|提示词|编辑提示|请使用|请勿|不自动证明|不声明|不继承|未宣称|不认为|不能把|不要|不宜|不直接|勿将/;
+ const messages=pages.flatMap(page=>page.replace(/<[^>]*>/g,"\n").split("\n").filter(s=>editorial.test(s)));
+ expect([...new Set(messages)]).toEqual([]);
 });

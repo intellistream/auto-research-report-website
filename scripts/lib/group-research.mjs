@@ -31,17 +31,17 @@ const nativeOwners = new Set(["hust_owned_subsystem", "organization_maintained",
 export function eligibility(component, taxonomy) {
   if (component.public_surface === false) return { decision: "excluded", reason: "来源未允许公开" };
   if (!taxonomy) return { decision: component.artifact_type === "runtime_component" ? "pending" : "excluded", reason: "未取得正式 MOD 分类" };
-  if (!["runtime_mod", "connector_mod", "tool_mod"].includes(taxonomy.kind)) return { decision: "excluded", reason: "官方分类不是运行时、连接器或工具 MOD" };
+  if (!["runtime_mod", "connector_mod", "tool_mod"].includes(taxonomy.kind)) return { decision: "excluded", reason: "其他组件类别" };
   if (!["implemented", "implemented_restricted"].includes(taxonomy.lifecycle)) return {
     decision: ["pending","research","external","retired"].includes(taxonomy.lifecycle) ? "excluded" : "pending",
     reason: "官方生命周期：" + (taxonomy.lifecycle || "未明确")
   };
   const relationship = component.repository_relationship;
-  if (["upstream_owned_component", "external_reference"].includes(relationship)) return { decision: "reference_only", reason: "上游自有组件或外部参照，不计组内成果" };
+  if (["upstream_owned_component", "external_reference"].includes(relationship)) return { decision: "reference_only", reason: "上游组件或外部参照" };
   if (["organization_native", "organization_native_component"].includes(relationship) && nativeOwners.has(component.ownership))
     return { decision: "included", reason: "正式登记且已实现的组内关联 MOD" };
   if (relationship === "upstream_adaptation" && component.ownership === "hust_maintained_external_integration")
-    return { decision: "included", reason: "HUST 适配；不主张上游原创" };
+    return { decision: "included", reason: "HUST 负责上游方法的适配" };
   if (relationship === "external_subsystem" && component.ownership === "external_contributor_maintained" && (component.advisors || []).some(a => a.relationship === "internal"))
     return { decision: "included", reason: "官方登记并具有组内导师依据的外部子系统" };
   return { decision: "pending", reason: "组内归属尚需核查" };
@@ -78,6 +78,12 @@ function projection(component, taxonomy, index, sourceId, curation) {
     const profile = (component.maintainer_profiles || []).find(p => p.login === (typeof m === "string" ? m : m.login));
     return typeof m === "string" ? { login: m, name: profile?.name_zh || profile?.name || m } : { login: m.login || "", name: m.name_zh || m.name || m.login || "未登记" };
   });
+  // Use reviewed wording only for the exact source field that was checked.
+  const copy = curation.publicDescriptions?.[component.id];
+  const description = (field,value) => {
+    const entry = copy?.[field];
+    return entry && entry.sha256 === fieldHash(value ?? null) ? entry.text : value;
+  };
   const {stages,...stageMapping}=stageMappingFor(component,taxonomy,index);
   return {
     id: "mod:vllm-hust:" + component.id, componentId: component.id, displayName: names,
@@ -88,8 +94,9 @@ function projection(component, taxonomy, index, sourceId, curation) {
       problem: curation.problemSummaries?.[component.id] || null,
       problemBasis: curation.problemSummaries?.[component.id] ? (curation.problemSummaryBasis?.[component.id] || "editorial_summary") : "source_statement",
       summary: component.summary_zh || component.summary_en || "",
-      effect: component.public_effect_zh || component.public_effect_en || null,
-      compatibility: Object.fromEntries(["status", "host", "versions", "platforms", "models", "python", "requirements_zh", "requirements_en"].filter(k => component.compatibility?.[k] !== undefined).map(k => [k, component.compatibility[k]]))
+      ...(copy?.summary_zh ? {displaySummary:description("summary_zh",component.summary_zh)} : {}),
+      effect: description("public_effect_zh",component.public_effect_zh) || component.public_effect_en || null,
+      compatibility: Object.fromEntries(["status", "host", "versions", "platforms", "models", "python", "requirements_zh", "requirements_en"].filter(k => component.compatibility?.[k] !== undefined).map(k => [k, description(k,component.compatibility[k])]))
     },
     maintainers, advisors: (component.advisors || []).map(a => a.name_zh || a.name_en).filter(Boolean), projectLead: null, repository: repo, codeVisibility: privateCode ? "private" : "public_or_unspecified",
     attribution: choice.reason, stages, stageMapping,
@@ -97,7 +104,7 @@ function projection(component, taxonomy, index, sourceId, curation) {
     fieldHashes,
     sourceRefs: [{ sourceSnapshotId: sourceId, locator: "/components/" + index, identityValue: component.id, valueSha256: fieldHash(component) }],
     unknownFields: ["独立项目负责人", "本站复现实验与研究完成状态"],
-    reviewScope: "公开登记资料核查；未安装、运行或复现实验"
+    reviewScope: "官网登记资料"
   };
 }
 const canonicalWork = id => id.startsWith("paper:arxiv:") ? id.replace(/v[0-9]+$/, "") : id;
@@ -146,13 +153,16 @@ function makeChanges(previous, mods, sources, relations, questions, asOf) {
     if (!prior) add({ kind: "mod_added", title: "新增符合纳入条件的 MOD", modIds: [mod.id], detail: mod.displayName });
     else {
       const fields = ["displayName", "maintainers", "lifecycle"].filter(k => canonical(mod[k]) !== canonical(prior[k]));
-      const sourceFacts = ({problem, problemBasis, ...facts}) => facts;
-      if (canonical(sourceFacts(mod.facts)) !== canonical(sourceFacts(prior.facts))) fields.push("facts");
+      const sourceFacts = ({problem, problemBasis, displaySummary, ...facts}) => facts;
+      if (canonical(sourceFacts(mod.facts)) !== canonical(sourceFacts(prior.facts))) {
+        if (canonical(mod.fieldHashes) !== canonical(prior.fieldHashes)) fields.push("facts");
+        else add({kind:"description_revised",title:"实测与适用条件表述修订",modIds:[mod.id],detail:mod.displayName});
+      }
       if (fields.length) add({ kind: "mod_fields_changed", title: "MOD 登记事实变化", modIds: [mod.id], detail: mod.displayName + "：" + fields.join("、") });
       if (canonical(mod.stages)!==canonical(prior.stages)||canonical(stageMappingIdentity(mod.stageMapping))!==canonical(stageMappingIdentity(prior.stageMapping)))
-        add({kind:"stage_mapping_revised",title:"推理环节展示口径修正",modIds:[mod.id],detail:mod.displayName+"：按首页八环节核对作用位置，辅助分类另存；这是展示映射修订，不代表 MOD 实现、实验或性能发生变化。",before:{stages:prior.stages},after:{stages:mod.stages,basis:mod.stageMapping.basis}});
+        add({kind:"stage_mapping_revised",title:"推理环节展示口径修正",modIds:[mod.id],detail:mod.displayName+"：更新执行环节说明。",before:{stages:prior.stages},after:{stages:mod.stages,basis:mod.stageMapping.basis}});
       if (mod.facts.problem !== prior.facts.problem || mod.facts.problemBasis !== prior.facts.problemBasis)
-        add({ kind: "problem_statement_revised", title: "问题表述修订", modIds: [mod.id], detail: mod.displayName + "：本站问题表述已修订；该记录只说明文字调整，不作为技术进展。", before: {problem: prior.facts.problem, problemBasis: prior.facts.problemBasis}, after: {problem: mod.facts.problem, problemBasis: mod.facts.problemBasis} });
+        add({ kind: "problem_statement_revised", title: "问题表述修订", modIds: [mod.id], detail: mod.displayName + "：更新问题描述。", before: {problem: prior.facts.problem, problemBasis: prior.facts.problemBasis}, after: {problem: mod.facts.problem, problemBasis: mod.facts.problemBasis} });
     }
   }
   for (const prior of old.mods) if (!mods.some(m => m.id === prior.id)) add({ kind: "mod_no_longer_included", title: "MOD 退出当前纳入范围", modIds: [prior.id], detail: "完整官方投影中的资格或公开范围变化；不代表研究失败。" });
@@ -206,7 +216,7 @@ export function buildBundle({ ecosystem, taxonomy, lock, curation, previous = nu
     id: registryId, canonicalWorkId: "public:data__ecosystem.json", kind: "official_registry",
     title: "官网公开 MOD 登记", url: "https://vllm-hust.sage.org.ai/data/ecosystem.json",
     observedOn: curation.asOf, version: lock.sourceChain, contentSha256: ecoHash,
-    reviewScope: "完整公开登记及正式 taxonomy 核查；不代表实验复现",
+    reviewScope: "官网公开登记、组件分类与生命周期",
     publicExcerpt: "按正式 MOD 分类、实现生命周期、组内归属与公开范围判定。"
   };
   const audit = ecosystem.components.map(c => ({ id: c.id, name: c.public_surface === false ? "公开范围已撤回" : c.name_zh || c.name || c.id, publicAllowed:c.public_surface!==false, kind: byId[c.id]?.kind || null, lifecycle: byId[c.id]?.lifecycle || null, ...eligibility(c, byId[c.id]) }));
@@ -215,7 +225,7 @@ export function buildBundle({ ecosystem, taxonomy, lock, curation, previous = nu
     if (!row.publicAllowed || !row.kind?.endsWith("_mod") || !["qualification_pending","pending","research"].includes(row.lifecycle)) continue;
     const i = ecosystem.components.findIndex(c => c.id === row.id);
     const m = projection(ecosystem.components[i], byId[row.id], i, registryId, curation);
-    row.preview = { summary:m.facts.summary, effect:m.facts.effect, compatibility:m.facts.compatibility,
+    row.preview = { summary:m.facts.displaySummary || m.facts.summary, effect:m.facts.effect, compatibility:m.facts.compatibility,
       maintainers:m.maintainers, advisors:m.advisors, repository:m.repository, source:m.canonicalPage };
   }
   for (const row of curation.repositoryCandidates || []) {

@@ -4,7 +4,7 @@ export type Mod = {
  id:string; componentId:string; displayName:string; sourceName:string; aliases:string[];
  eligibility:{decision:Decision;reason:string};kind:string;lifecycle:string;
  originalStatus:Record<string,string|null>;
- facts:{problem:string|null;problemBasis:string;summary:string;effect:string|null;compatibility:Record<string,unknown>};
+ facts:{problem:string|null;problemBasis:string;displaySummary?:string;summary:string;effect:string|null;compatibility:Record<string,unknown>};
  advisors?:string[]; maintainers:{login:string;name:string}[];projectLead:null;repository:string|null;codeVisibility:string;
  attribution:string;stages:string[];stageMapping?:StageMapping;canonicalPage:string;fieldHashes:Record<string,string>;
  sourceRefs:{sourceSnapshotId:string;locator:string;identityValue:string;valueSha256:string}[];

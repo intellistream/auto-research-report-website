@@ -1,7 +1,7 @@
 import { ModTopics,topicTitle } from "../features/group-mods/ModTopics";
 import { useEffect } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { Boxes, GitBranch, Search } from "lucide-react";
+import { Boxes, Search } from "lucide-react";
 import { useGroupData,groupAsset } from "../features/group-mods/data";
 import { normalize,groupTopics,filterMods,groupHref,invalidFilters,kindLabels,questionKinds,isResearchQuestion,relationStateLabels,resetModFilters } from "../features/group-mods/selectors";
 import { Badge,ComparisonCollection,Empty,External,History,ModCard,Profile,QuestionCollection,StageMappingSources } from "../features/group-mods/components";
@@ -58,7 +58,7 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
     {row?.bundlePath&&<a href={groupAsset(row.bundlePath)} download={"group-mods-"+bundle.payloadSha256.slice(0,8)+".json"}>下载所看版本 JSON</a>}</div>}
   </header>
   <nav className="gm-nav" aria-label="组内 MOD 导航"><Link aria-current={!global?"page":undefined} to={directoryHref}>MOD 与社区 PR</Link><Link aria-current={segment==="questions"?"page":undefined} to={globalHref("/questions")}>后续研究问题</Link><Link aria-current={["sources","changes"].includes(segment)?"page":undefined} to={globalHref("/sources")}>来源与口径</Link></nav>
-  {invalidObject?<Empty>未找到所指定的 MOD、视图、关系或问题。请核对链接；这里不会改为显示另一条记录。</Empty>:mod?<div>
+  {invalidObject?<Empty>未找到所指定的 MOD、视图、关系或问题。</Empty>:mod?<div>
    <Link className="gm-back" to={directoryHref}>返回 MOD 目录与筛选</Link>
    <div className="gm-card-top"><Badge>{kindLabels[mod.kind]}</Badge><Badge tone={mod.lifecycle==="implemented_restricted"?"warn":""}>{mod.lifecycle==="implemented_restricted"?"已实现，条件受限":"已实现并登记"}</Badge></div>
    {mod.componentId === "vllm-hust-opset" && !requestedSnapshot && !p.coverage.find(c=>c.modId===mod.id)?.topicContexts.some(t=>t.topicId==="operator-optimization") &&
@@ -74,7 +74,7 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
    <ModTopics topics={p.coverage.find(c=>c.modId===mod.id)?.topicContexts} detail/>
    <nav className="gm-tabs" aria-label="MOD 详情"><Link aria-current={view==="compare"?"page":undefined} to={groupHref(mod.componentId,query,{view:"compare",question:null})}>社区对照</Link><Link aria-current={view==="questions"?"page":undefined} to={groupHref(mod.componentId,query,{view:"questions",relation:null})}>后续研究问题</Link><Link aria-current={["overview","history"].includes(view)?"page":undefined} to={groupHref(mod.componentId,query,{view:"overview",relation:null,question:null})}>MOD 概况与来源</Link></nav>
    {view==="overview"?<Profile mod={mod} bundle={bundle}/>:view==="compare"?<>
-    <p className="gm-muted">“有依据”针对所述方法或边界关系；迁移收益仍需单独验证。</p>
+
     <ComparisonCollection bundle={bundle} modId={mod.id} query={query} selectedRelation={selectedRelation}/>
     <section className="gm-mod-questions" aria-labelledby="gm-mod-questions-title"><h2 id="gm-mod-questions-title">后续研究问题</h2><QuestionCollection questions={modQuestions} bundle={bundle} query={query} selectedQuestion={selectedQuestion} showAll/></section>
 
@@ -108,13 +108,12 @@ function Metric({value,label}:{value:number;label:string}){return <div><strong>{
 function Sources({bundle,historyOpen=false}:{bundle:Bundle;historyOpen?:boolean}) {
  const p=bundle.payload;const [query,setQuery]=useSearchParams();
  const decisions:Record<string,string>={included:"纳入组内主统计",reference_only:"外部参照，不计组内",pending:"待核查，未计入",excluded:"未符合本次 MOD 范围"};
- return <div className="gm-profile"><section className="gm-panel"><h2>怎样计入“已做成 MOD”</h2><p>采用官网公开登记的组件身份，并同时核对正式 MOD 分类、已实现生命周期、组内归属和公开范围。统计单位是 MOD 登记项，不是仓库、独立课题或人数。</p><p>只有 implemented / implemented_restricted 且符合组内归属的 runtime_mod、connector_mod、tool_mod 进入主统计。证据标签和性能数字不覆盖生命周期。</p><p>{p.scopeNotice}</p></section>
+ return <div className="gm-profile"><section className="gm-panel"><h2>怎样计入“已做成 MOD”</h2><p>每个官网登记的组内 MOD 按组件 ID 计一次。</p><p>只有 implemented / implemented_restricted 且符合组内归属的 runtime_mod、connector_mod、tool_mod 进入主统计。</p><p>{p.scopeNotice}</p></section>
   <StageMappingSources bundle={bundle} query={query}/>
   <section className="gm-panel"><h2>社区 PR 材料范围</h2>{p.corpusSummary?<><p>当前日报覆盖 {p.corpusSummary.periodStart} 至 {p.corpusSummary.periodEnd}；日报与专题共使用 {p.corpusSummary.inputCount} 份版本锁定的输入文件。</p><p>{p.corpusSummary.note}</p></>:<p>此快照尚未附完整社区 PR 材料范围摘要；已形成的对照以各条来源记录为准。</p>}</section>
   <section className="gm-panel"><h2>来源发布链</h2><p>官网部署会装配锁定的 benchmark 发布数据，并执行公开范围过滤。这里保存三段版本与公开文件哈希。</p><External href="https://github.com/vLLM-HUST/vllm-hust-website">官方来源仓库</External><details className="gm-source"><summary>查看版本与内容哈希</summary><pre>{JSON.stringify(p.sourceChain,null,2)}</pre></details></section>
   <section className="gm-panel"><h2>纳入与未纳入清单</h2>{Object.entries(decisions).map(([decision,label])=><details className="gm-audit" key={decision}><summary>{label} · {p.audit.filter(a=>a.decision===decision).length}</summary><ul>{p.audit.filter(a=>a.decision===decision).map(a=><li key={a.id}><strong>{a.name}</strong><span>{a.reason} · {a.kind||"无正式 MOD 分类"} · {a.lifecycle||"生命周期未明确"}</span></li>)}</ul></details>)}</section>
-  <section className="gm-panel"><h2><GitBranch size={20} aria-hidden/>更新与判断边界</h2><p>资料经离线核查后生成新快照。来源版本变化会标记受影响的判断“需复核”，不会自动确认收益、创新性或关闭研究问题。首次收录只建立基线。</p><p>维护者不自动等于负责人；“已实现登记”与“性能已验证”分别记录。公开范围撤回时，历史正文也停止提供。</p></section>
-  <details className="gm-panel gm-version-history" open={historyOpen}><summary>版本与判断记录</summary><p className="gm-muted">保留来源与表述修订，不将导入版本变化当作近期技术进展。</p><label className="gm-inline-label">仅看 MOD<select value={query.get("mod")||""} onChange={e=>{const next=new URLSearchParams(query);if(e.target.value)next.set("mod",e.target.value);else next.delete("mod");setQuery(next);}}><option value="">全部 MOD</option>{p.mods.map(m=><option key={m.id} value={m.componentId}>{m.displayName}</option>)}</select></label><History bundle={bundle} modId={query.get("mod")?"mod:vllm-hust:"+query.get("mod"):undefined}/></details>
+  <details className="gm-panel gm-version-history" open={historyOpen}><summary>版本与判断记录</summary><label className="gm-inline-label">仅看 MOD<select value={query.get("mod")||""} onChange={e=>{const next=new URLSearchParams(query);if(e.target.value)next.set("mod",e.target.value);else next.delete("mod");setQuery(next);}}><option value="">全部 MOD</option>{p.mods.map(m=><option key={m.id} value={m.componentId}>{m.displayName}</option>)}</select></label><History bundle={bundle} modId={query.get("mod")?"mod:vllm-hust:"+query.get("mod"):undefined}/></details>
  </div>;
 }
 
@@ -143,7 +142,7 @@ function AdditionalMods({bundle,query}:{bundle:Bundle;query:URLSearchParams}) {
     <p className="gm-card-meta">维护者：{info.maintainers.map(m=>m.name+"（"+m.login+"）").join("、")||"未登记"}
      {info.advisors.length>0&&" · 指导："+info.advisors.join("、")}</p>
     <details><summary>适用范围与证据</summary>
-     <p>{info.effect||"未单列公开效果。"}</p>
+     <p>{info.effect||"暂无独立测试结果。"}</p>
      {["host","versions","platforms","models","python","requirements_zh"].map(k=>{
       const value=info.compatibility[k];
       return value?<p key={k}>{Array.isArray(value)?value.join("、"):String(value)}</p>:null;

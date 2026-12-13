@@ -39,7 +39,7 @@
         "decode"
       ],
       "status": "mapped",
-      "basis": "官网 phases 明确 prefill/decode；摘要披露 Ascend 注意力执行边界组件，不扩展到输出或回收。",
+      "basis": "对比不同并发度下昇腾注意力执行路径的开关结果，观察吞吐变化。",
       "unmappedReason": null,
       "sourcePhases": [
         "prefill",
@@ -65,7 +65,7 @@
         "startup"
       ],
       "status": "mapped",
-      "basis": "摘要明确离线 Ascend 模型量化产物及混合精度 recipe 准备，属于模型准备；不表示在线执行或性能已验收。",
+      "basis": "W4A8 与 GDN W8A8 混合精度决定模型加载时的权重格式和执行时的数据读取量。",
       "unmappedReason": null,
       "sourcePhases": [
         "offline_preparation"
@@ -117,7 +117,7 @@
         "scheduling"
       ],
       "status": "mapped",
-      "basis": "摘要明确调用 preemption-policy API 执行缓存压力下的请求选择；对应请求调度。state_lifecycle 不等于请求结束后的回收。",
+      "basis": "KV 空间紧张时由抢占策略选择暂停的请求，影响活跃请求进度和恢复成本。",
       "unmappedReason": null,
       "sourcePhases": [
         "request_admission",
@@ -173,7 +173,7 @@
         "decode"
       ],
       "status": "mapped",
-      "basis": "官网 phases 明确 prefill/decode；公开摘要为 Core 注意力边界搜索，归属不表示窗口级生效或因果收益已证明。",
+      "basis": "对照注意力路径的开关、激活事件和吞吐窗口，定位不同并发度下的执行差异。",
       "unmappedReason": null,
       "sourcePhases": [
         "prefill",
@@ -225,7 +225,7 @@
         "scheduling"
       ],
       "status": "mapped",
-      "basis": "摘要明确输出长度感知的请求准入与抢占，phases 为 request_admission；不因输出预算而计入输出返回。",
+      "basis": "根据输出长度预算决定请求准入、推迟和抢占，控制长请求对执行队列的影响。",
       "unmappedReason": null,
       "sourcePhases": [
         "request_admission"
@@ -250,7 +250,7 @@
         "decode"
       ],
       "status": "mapped",
-      "basis": "官网 phases 明确 decode；摘要为循环状态编解码。状态生命周期只作辅助分类，不自动计为回收。",
+      "basis": "对门控增量层的循环状态编码和解码，权衡状态读写量与转换开销。",
       "unmappedReason": null,
       "sourcePhases": [
         "decode",
@@ -303,8 +303,8 @@
     "guarded-progress-async": {
       "stages": [],
       "status": "unmapped",
-      "basis": "公开摘要仅定位到 CorrectedWorker 中受保护的 H2D 进度复制及源生命周期检查，未区分具体 prefill/decode/结束回收时点。",
-      "unmappedReason": "公开摘要仅定位到 CorrectedWorker 中受保护的 H2D 进度复制及源生命周期检查，未区分具体 prefill/decode/结束回收时点。",
+      "basis": "异步拷贝请求进度时检查源数据生命周期，影响主机到设备的等待时间。登记资料未细分调用阶段。",
+      "unmappedReason": "异步拷贝请求进度时检查源数据生命周期，影响主机到设备的等待时间。登记资料未细分调用阶段。",
       "sourcePhases": [
         "state_lifecycle"
       ],
@@ -326,8 +326,8 @@
     "hust-joint-packed": {
       "stages": [],
       "status": "unmapped",
-      "basis": "摘要仅披露每 rank 按对象与 dtype 合并锁页主机状态分配，未说明分配发生的具体推理步骤；不能将状态管理直接当作资源回收。",
-      "unmappedReason": "摘要仅披露每 rank 按对象与 dtype 合并锁页主机状态分配，未说明分配发生的具体推理步骤；不能将状态管理直接当作资源回收。",
+      "basis": "按对象和数据类型合并锁页主机内存分配，约束每个 rank 的状态存储开销。登记资料未细分调用阶段。",
+      "unmappedReason": "按对象和数据类型合并锁页主机内存分配，约束每个 rank 的状态存储开销。登记资料未细分调用阶段。",
       "sourcePhases": [
         "state_lifecycle"
       ],
@@ -403,7 +403,7 @@
         "scheduling"
       ],
       "status": "mapped",
-      "basis": "摘要明确请求到达时选择 full-reuse、partial-reuse 或 recompute，并有真实 scheduler 决策；不把状态恢复泛化为 P/D 交接或结束回收。",
+      "basis": "请求到达时在完整复用、按块部分复用与重计算之间选择，影响首 token 等待时间。",
       "unmappedReason": null,
       "sourcePhases": [
         "request_admission",
@@ -427,8 +427,8 @@
     "kv-transfer-observability-migration": {
       "stages": [],
       "status": "unmapped",
-      "basis": "摘要为 Worker 回执与重新入队、准入、首次计算的恢复链观测；未明确属于 Prefill/Decode 分离传输，不能仅凭 KV transfer 名称映射 P/D 交接。",
-      "unmappedReason": "摘要为 Worker 回执与重新入队、准入、首次计算的恢复链观测；未明确属于 Prefill/Decode 分离传输，不能仅凭 KV transfer 名称映射 P/D 交接。",
+      "basis": "用传输回执关联重新入队、准入和首次计算，定位缓存恢复过程中的等待。登记资料未细分调用阶段。",
+      "unmappedReason": "用传输回执关联重新入队、准入和首次计算，定位缓存恢复过程中的等待。登记资料未细分调用阶段。",
       "sourcePhases": [
         "observability",
         "state_lifecycle"
@@ -482,7 +482,7 @@
         "decode"
       ],
       "status": "mapped",
-      "basis": "官网 phases 明确 prefill/decode；摘要为执行时的 MoE 专家权重卸载，而非仅离线模型准备。",
+      "basis": "专家权重卸载改变了 MoE 执行时的显存驻留量和权重读取路径。",
       "unmappedReason": null,
       "sourcePhases": [
         "prefill",
@@ -506,8 +506,8 @@
     "llm-serving-cost-pricing-model": {
       "stages": [],
       "status": "unmapped",
-      "basis": "摘要与适用条件明确是用户自有离线服务成本/定价分析 CLI、inspect-only 且拒绝运行时启用；offline_preparation 不足以证明它准备模型。",
-      "unmappedReason": "摘要与适用条件明确是用户自有离线服务成本/定价分析 CLI、inspect-only 且拒绝运行时启用；offline_preparation 不足以证明它准备模型。",
+      "basis": "离线估算服务成本和定价，为不同推理配置的资源投入与服务成本比较提供依据。登记资料未细分调用阶段。",
+      "unmappedReason": "离线估算服务成本和定价，为不同推理配置的资源投入与服务成本比较提供依据。登记资料未细分调用阶段。",
       "sourcePhases": [
         "offline_preparation",
         "observability"
@@ -530,8 +530,8 @@
     "memory-tracker": {
       "stages": [],
       "status": "unmapped",
-      "basis": "摘要明确采集计算图捕获显存并导出轨迹，但未明确捕获发生的准备/运行时点；观测工具不据此强行归入模型准备或其他步骤。",
-      "unmappedReason": "摘要明确采集计算图捕获显存并导出轨迹，但未明确捕获发生的准备/运行时点；观测工具不据此强行归入模型准备或其他步骤。",
+      "basis": "记录昇腾图捕获阶段的显存分配，用 Perfetto 轨迹定位图资源开销。登记资料未细分调用阶段。",
+      "unmappedReason": "记录昇腾图捕获阶段的显存分配，用 Perfetto 轨迹定位图资源开销。登记资料未细分调用阶段。",
       "sourcePhases": [
         "observability"
       ],
@@ -556,7 +556,7 @@
         "decode"
       ],
       "status": "mapped",
-      "basis": "摘要明确按模型层推进完整 prompt 的 prefill、独立 decode runner 生成；无跨实例 KV 交接的明确依据，不因名称含 PD 就增加 P/D 交接。",
+      "basis": "按层推进预填充，同时由独立执行器持续解码，考察两阶段如何共享执行时间。",
       "unmappedReason": null,
       "sourcePhases": [
         "prefill",
@@ -606,7 +606,7 @@
         "decode"
       ],
       "status": "mapped",
-      "basis": "官网 phases 明确 prefill/decode；摘要披露流水并行 microbatch 研究载体，跨组件不等于新增流程环节。",
+      "basis": "流水并行中按微批组织调度、通信和执行，影响各级流水的空闲时间。",
       "unmappedReason": null,
       "sourcePhases": [
         "prefill",
@@ -659,7 +659,7 @@
         "scheduling"
       ],
       "status": "mapped",
-      "basis": "摘要明确基于 KV 事件和负载选择 backend；属于请求路由/调度，事件维护与缓存状态不自动映射为结束回收。",
+      "basis": "路由器结合前缀命中、后端负载和 KV 事件选择服务实例。",
       "unmappedReason": null,
       "sourcePhases": [
         "request_admission",
@@ -686,7 +686,7 @@
         "decode"
       ],
       "status": "mapped",
-      "basis": "官网 phases 明确 prefill/decode；摘要为 query-window 打分与逐层 KV 保留，不据保留一词推导请求结束回收。",
+      "basis": "按层选择和压缩历史 KV，控制长上下文中各层保留的缓存量。",
       "unmappedReason": null,
       "sourcePhases": [
         "prefill",
@@ -739,8 +739,8 @@
     "request-lifecycle-profiler": {
       "stages": [],
       "status": "unmapped",
-      "basis": "公开摘要为 finish/preemption/KV-reclaim 回调的生命周期观测，横跨多个事件且未给出流程优化位置；不把监听结束/回收事件等同于执行输出或回收步骤。",
-      "unmappedReason": "公开摘要为 finish/preemption/KV-reclaim 回调的生命周期观测，横跨多个事件且未给出流程优化位置；不把监听结束/回收事件等同于执行输出或回收步骤。",
+      "basis": "串联请求完成、抢占和调度事件，定位请求生命周期中的延迟来源。登记资料未细分调用阶段。",
+      "unmappedReason": "串联请求完成、抢占和调度事件，定位请求生命周期中的延迟来源。登记资料未细分调用阶段。",
       "sourcePhases": [
         "observability"
       ],
@@ -764,7 +764,7 @@
         "startup"
       ],
       "status": "mapped",
-      "basis": "摘要明确在服务就绪前准备规定编译形状；正式阶段编译封锁是同一预热合同的边界，不扩展到未经定位的具体请求步骤。",
+      "basis": "在服务就绪前预热指定形状，减少正式请求触发编译造成的等待。",
       "unmappedReason": null,
       "sourcePhases": [
         "service_startup"
@@ -814,7 +814,7 @@
         "prefill"
       ],
       "status": "mapped",
-      "basis": "官网 prefill 与摘要中的任务匹配、受限 KV snapshot 和 worker 侧近似前缀复用对应输入处理；state_lifecycle 不是独立流程环节。",
+      "basis": "按任务相似度复用 KV 快照，权衡状态恢复与重新预填充的开销。",
       "unmappedReason": null,
       "sourcePhases": [
         "prefill",
@@ -864,8 +864,8 @@
     "state-page-copy": {
       "stages": [],
       "status": "unmapped",
-      "basis": "摘要仅定位到 R9 worker 共有状态存储和 State FA 页复制，未披露八环节调用位置；不从 state_lifecycle 推导结束回收。",
-      "unmappedReason": "摘要仅定位到 R9 worker 共有状态存储和 State FA 页复制，未披露八环节调用位置；不从 state_lifecycle 推导结束回收。",
+      "basis": "按页复制工作进程中的注意力状态，影响状态转移时的数据搬运量。登记资料未细分调用阶段。",
+      "unmappedReason": "按页复制工作进程中的注意力状态，影响状态转移时的数据搬运量。登记资料未细分调用阶段。",
       "sourcePhases": [
         "state_lifecycle"
       ],
@@ -887,8 +887,8 @@
     "traceloom": {
       "stages": [],
       "status": "unmapped",
-      "basis": "摘要为把 profiler 事件关联到调度步骤的时间线分析工具；没有将分析执行位置限定为推理调度环节，不将被观察对象等同工具作用阶段。",
-      "unmappedReason": "摘要为把 profiler 事件关联到调度步骤的时间线分析工具；没有将分析执行位置限定为推理调度环节，不将被观察对象等同工具作用阶段。",
+      "basis": "将性能采样事件对齐到调度步骤，定位推理时间线中的等待和执行开销。登记资料未细分调用阶段。",
+      "unmappedReason": "将性能采样事件对齐到调度步骤，定位推理时间线中的等待和执行开销。登记资料未细分调用阶段。",
       "sourcePhases": [
         "observability"
       ],
@@ -913,7 +913,7 @@
         "decode"
       ],
       "status": "mapped",
-      "basis": "官网 phases 明确 prefill/decode；摘要为宿主 communicator 上的集合通信及原生回退，不根据通信生命周期增设服务支撑环节。",
+      "basis": "通过设备通信接口派发集合通信，连接不同设备的并行执行路径。",
       "unmappedReason": null,
       "sourcePhases": [
         "prefill",
@@ -939,7 +939,7 @@
         "startup"
       ],
       "status": "mapped",
-      "basis": "摘要为 MOD 发现、兼容性检查、配置和受监管启动，官网明确 service_startup；service_lifecycle 保留作管理范围，不成为第九环节。",
+      "basis": "负责扩展发现、兼容性检查、配置生成与受监管运行，覆盖优化方案集成和上线验收。",
       "unmappedReason": null,
       "sourcePhases": [
         "service_startup",
@@ -992,7 +992,7 @@
         "scheduling"
       ],
       "status": "mapped",
-      "basis": "按已到达请求的 KV 回载量选择推进顺序。存储回载不等同于 P/D 交接。",
+      "basis": "按请求回载量安排存储读取和设备拷贝，影响会话续接时的首 token 等待时间。",
       "unmappedReason": null,
       "sourcePhases": [
         "state_lifecycle"
