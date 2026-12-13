@@ -235,6 +235,72 @@ def _has_body(text):
     return False
 
 
+_REFERENCE_HEADING = re.compile(r"(?:\d+\.?\s+)?(?:references|bibliography|参考文献)[:：]?", re.I)
+_REFERENCE_ENTRY = re.compile(r"^\s*\[\d+\]\s*", re.M)
+_PUBLICATION = re.compile(
+    r"\b(?:19|20)\d{2}\b|et al\.|proceedings of|in proc\.|arxiv:|doi:|https?://", re.I
+)
+_VENUE = re.compile(
+    r"et al\.|proceedings of|in proc\.|arxiv:|doi:|\b(?:conference|symposium|workshop|"
+    r"journal|transactions|usenix|acm|ieee|neurips|icml|iclr|osdi|sosp)\b|\d+\(\d+\):",
+    re.I,
+)
+_RELATED_WORK = re.compile(
+    r"^ *(?:\d+(?:\.\d+)*\.?\s*)?(?:(?:background and )?related works?|相关工作)[:：]?\s*$",
+    re.I | re.M,
+)
+_BODY_MARKER = re.compile(
+    r"\bwe (?:present|propose|use|evaluate|measure|compare|study|show|find|observe)\b|"
+    r"^(?:\d+(?:\.\d+)*\s+)?(?:methods?|experiments?|results?|discussion|appendix|table \d+)\b|"
+    r"我们|实验结果|本文提出|附录|表\s*\d+",
+    re.I,
+)
+
+
+def _reference_page(lines):
+    """Require bibliographic structure, not ordinary inline citations."""
+    blocks = [text.strip() for _, text in lines]
+    heading = any(_REFERENCE_HEADING.fullmatch(t) for t in blocks[:2])
+    entries = _REFERENCE_ENTRY.split("\n".join(blocks))[1:]
+    if not heading:
+        if len(entries) < 3 or len(entries) * 3 < len(blocks):
+            return False
+        # A publication may span several extractor blocks. Count distinct
+        # numbered records, never several signals from the same citation.
+        if (
+            sum(
+                bool(re.search(r"\b(?:19|20)\d{2}\b", entry) and _VENUE.search(entry))
+                for entry in entries
+            )
+            < 2
+        ):
+            return False
+    for text in blocks:
+        # Citation URLs can themselves contain numbers, % escapes and "=".
+        clean = re.sub(r"https?://\S+", "", text, flags=re.I)
+        if (
+            _RELATED_WORK.search(clean)
+            or _BODY_MARKER.search(clean)
+            or _METRIC_VALUE.search(clean)
+            or _TECHNICAL.search(clean)
+            # A title can quote a percentage in a reference ending in a publication year.
+            or (_MEASUREMENT.search(clean) and not re.search(r",\s*(?:19|20)\d{2}\.?$", clean))
+        ):
+            return False
+    signals = sum(len(_PUBLICATION.findall(t)) for t in blocks)
+    return signals >= max(1, len(entries) // 3) and (bool(entries) or heading and signals >= 2)
+
+
+def _sample_pages(numbers, slots):
+    if slots <= 0:
+        return []
+    if len(numbers) <= slots:
+        return numbers
+    if slots == 1:
+        return [numbers[len(numbers) // 2]]
+    return [numbers[round(i * (len(numbers) - 1) / (slots - 1))] for i in range(slots)]
+
+
 def _page_blocks(material, rows, budget, slots, page_count):
     """One contiguous window per sampled page, with inclusive source anchors."""
     pages = {}
@@ -244,13 +310,6 @@ def _page_blocks(material, rows, budget, slots, page_count):
     numbers = sorted(pages)
     if not numbers or slots <= 0:
         return []
-    if len(numbers) > slots:
-        # Include both ends of the document even for long proceedings.
-        numbers = (
-            [numbers[round(i * (len(numbers) - 1) / (slots - 1))] for i in range(slots)]
-            if slots > 1
-            else [numbers[len(numbers) // 2]]
-        )
     body_pages = {}
     for page, lines in pages.items():
         for index, (_, line) in enumerate(lines):
@@ -259,22 +318,57 @@ def _page_blocks(material, rows, budget, slots, page_count):
                 break
     if not body_pages:
         return []
+    references = {p for p in numbers if page_count > 1 and _reference_page(pages[p])}
+    # Keep an all-reference selection readable. Otherwise allocate to core pages
+    # first, even when the slot limit requires sampling a subset of the pages.
+    if not body_pages.keys() - references:
+        references.clear()
+    numbers = _sample_pages([p for p in numbers if p not in references], slots)
     if body_pages.keys().isdisjoint(numbers):
-        numbers[-1] = min(body_pages)
+        numbers[-1] = min(body_pages.keys() - references)
+    blocks = _pack_pages(material, pages, numbers, budget, body_pages)
+    if not any(_has_body(x["text"]) for x in blocks):
+        return []
+    remaining = budget - sum(len(x["text"].encode()) for x in blocks)
+    # Row alignment can leave a few bytes even on a saturated document.
+    # Admit complete short pages or a useful sample of a long bibliography.
+    minimum = {p: min(1024, len("\n".join(t for _, t in pages[p]).encode())) for p in references}
+    candidates = sorted(p for p in references if minimum[p] <= remaining)
+    sampled = _sample_pages(candidates, slots - len(blocks))
+    # Reduce the sample before dividing a small remainder into heading-only scraps.
+    while sum(minimum[p] for p in sampled) > remaining:
+        sampled = _sample_pages(candidates, len(sampled) - 1)
+    blocks.extend(_pack_pages(material, pages, sampled, remaining, body_pages, bibliography=True))
+    if len(blocks) < page_count:
+        for block in blocks:
+            block["truncated"] = True
+    return sorted(blocks, key=lambda x: x["page"])
+
+
+def _pack_pages(material, pages, numbers, budget, body_pages, *, bibliography=False):
     blocks = []
     # Give short pages their actual size first and redistribute unused space.
     limits = {}
     for page in numbers:
         text = "\n".join(t for _, t in pages[page])
-        cap = EXCERPT_BYTES if page in body_pages else 256
+        cap = EXCERPT_BYTES if page in body_pages or bibliography else 256
         limits[page] = min(cap, len(text.encode()))
-    for i, page in enumerate(sorted(numbers, key=limits.get)):
-        limit = min(limits[page], budget // (len(numbers) - i))
+    order = sorted(numbers, key=limits.get)
+    for i, page in enumerate(order):
+        left = len(order) - i
+        limit = min(limits[page], budget // left)
         lines = pages[page]
         start = 0
         if limits[page] > limit or limits[page] == EXCERPT_BYTES:
             # Prefer a section or table over the tail of the previous section.
             start = next((j for j, (_, t) in enumerate(lines) if _SECTION.match(t.strip())), 0)
+            # Extractors often place numeric rows before a table caption.
+            # Keep early discussion paragraphs ahead of a later section break.
+            if any(
+                re.search(r"\bscenarios?\.|\d(?:\.\d+)?%|\b(?:req/s|tokens/s)\b", t, re.I)
+                for _, t in lines[:start]
+            ):
+                start = 0
             size = len("\n".join(t for _, t in lines[start:]).encode())
             while start and size < limit:
                 previous = len(lines[start - 1][1].encode()) + 1
@@ -292,7 +386,7 @@ def _page_blocks(material, rows, budget, slots, page_count):
             used += size
         end = start + max(0, len(pieces) - 1)
         text = "\n".join(pieces) if pieces else clip_utf8(lines[start][1], limit)
-        if page in body_pages and not _has_body(text):
+        if not bibliography and page in body_pages and not _has_body(text):
             # A heading can fit while the first substantive paragraph does not.
             start = end = body_pages[page]
             text = clip_utf8(lines[start][1], limit)
@@ -307,17 +401,12 @@ def _page_blocks(material, rows, budget, slots, page_count):
                 endLocationId=lines[end][0],
                 parseVersion=material.locator.parseVersion,
                 truncated=bool(
-                    start
-                    or end < len(lines) - 1
-                    or (start == end and text != lines[start][1])
-                    or page_count > len(numbers)
+                    start or end < len(lines) - 1 or (start == end and text != lines[start][1])
                 ),
                 text=text,
             )
         )
-    if not any(_has_body(x["text"]) for x in blocks):
-        return []
-    return sorted(blocks, key=lambda x: x["page"])
+    return blocks
 
 
 class MaterialManifestStore(ProjectEvidenceStore):

@@ -416,7 +416,7 @@ def test_empty_at_execution_and_http_sqlite_off_loop(runs, env, monkeypatch):
     )
 
 
-def paper(site, cover_only=False):
+def paper(site, cover_only=False, *, bibliography=False):
     sections = [
         "Abstract Introduction",
         "Goodput definition TTFT TPOT",
@@ -463,15 +463,40 @@ def paper(site, cover_only=False):
                     for j in range(36 if i <= 12 else 35)
                 ]
             )
+            if bibliography:
+                if i in (14, 15, 16):
+                    rows = [
+                        f"[{(i - 14) * 35 + j + 1}] A. Researcher et al. Scheduling for language model inference. In Proceedings of the Systems Conference, 2024."
+                        for j in range(len(rows))
+                    ]
+                    if i == 14:
+                        rows[0] = "References"
+                        rows[2] = (
+                            "A. Author, B. Author. A language model achieving 90% of baseline quality, 2023."
+                        )
+                elif i == 12:
+                    rows[20] = "Rate (req/s)   vLLM Real System   Simulator"
+                    rows[21] = "2.0 req/s   52.8%   51.0%   deviation 1.8 percentage points"
+                    rows[22] = (
+                        "Table 2: Comparison of the SLO attainment on real systems and the simulator."
+                    )
+                elif i == 13:
+                    rows[21] = (
+                        "Long-context scenarios. For a 1M context window, KV transfer grows linearly; prefill compute grows quadratically."
+                    )
+                    rows[22] = "8 Related Work"
             for j, line in enumerate(rows):
                 page.insert_text((25, 35 + j * 21), line, fontsize=6)
         return upload_pdf(site, doc.tobytes(), 20 if cover_only else 652), sections
 
 
-def test_whole_paper_page_ranges_and_confirmation(site):
-    pdf, sections = paper(site)
+@pytest.mark.parametrize("bibliography", [False, True])
+def test_whole_paper_page_ranges_and_confirmation(site, bibliography):
+    pdf, sections = paper(site, bibliography=bibliography)
     mid, body = draft(site, pdf)
     preview = read(site, mid)["receipts"][0]["reason"]
+    if bibliography:
+        site.go.failure = lambda key: nature.response(nature.body(key) + "\n[材料:M1 p.3]")
     result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
     assert result.status_code == 202, result.text
     assert len(site.go.payloads) == 3
@@ -483,10 +508,26 @@ def test_whole_paper_page_ranges_and_confirmation(site):
         size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
         assert size <= 131072 and size + payload["max_tokens"] + 1024 <= 128000
         parts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
-        assert [x["page"] for x in parts] == list(range(1, 20))
+        expected = [i for i in range(1, 20) if not bibliography or i not in (15, 16, 17)]
+        assert [x["page"] for x in parts] == expected
+        if bibliography:
+            content = json.loads(payload["messages"][1]["content"])
+            for prior in content["durablePriorArtifacts"]:
+                assert f"[材料:{parts[0]['evidenceId']} p.3]" in prior["markdown"]
+            pages = {x["page"]: x["text"] for x in parts}
+            assert "2.0 req/s   52.8%   51.0%   deviation 1.8 percentage points" in pages[13]
+            assert (
+                "Table 2: Comparison of the SLO attainment on real systems and the simulator."
+                in pages[13]
+            )
+            assert (
+                "Long-context scenarios. For a 1M context window, KV transfer grows linearly; prefill compute grows quadratically."
+                in pages[14]
+            )
+            assert len(pages[13].encode()) > 3400 and len(pages[14].encode()) > 3400
         total = sum(len(x["text"].encode()) for x in parts)
         assert 51000 <= total <= 56000
-        assert "19 页" in preview and str(total) in preview
+        assert f"{len(expected)} 页" in preview and str(total) in preview
         for x in parts:
             source = segments[indices[x["locationId"]] : indices[x["endLocationId"]] + 1]
             assert all(s["location"]["page"] == x["page"] for s in source)
@@ -792,3 +833,102 @@ def test_model_scale_alone_is_not_evidence(scale):
         ("date", 1, "Year: 2024"),
     ]
     assert _page_blocks(material("local_file:paper"), rows, 56000, 24, 1) == []
+
+
+@pytest.mark.parametrize("heading", ["References", "Bibliography", "参考文献"])
+def test_reference_page_only_uses_spare_budget(heading):
+    source = material("local_file:paper")
+    rows = [
+        ("a", 1, "We compare latency at 12 ms under a controlled workload. " * 100),
+        ("b", 2, heading),
+        ("c", 2, "[1] A. Author et al. In Proc. Example, 2024."),
+    ]
+    assert [x["page"] for x in _page_blocks(source, rows, 4000, 24, 2)] == [1]
+    assert [x["page"] for x in _page_blocks(source, rows, 56000, 24, 2)] == [1, 2]
+    rows.extend(
+        [
+            ("d", 2, "[2] Another paper. arXiv:1234.5678"),
+            ("e", 2, "[3] Systems. Proceedings of Example, 2023."),
+            ("f", 2, "We measured latency: 12 ms in this experiment."),
+        ]
+    )
+    assert [x["page"] for x in _page_blocks(source, rows, 4000, 24, 2)] == [1, 2]
+    rows[-1] = ("f", 2, "Observed latency fell by 30%.")
+    assert [x["page"] for x in _page_blocks(source, rows, 4000, 24, 2)] == [1, 2]
+
+
+def test_related_work_with_leading_citations_reaches_all_stages(site):
+    with pymupdf.open() as doc:
+        for i in range(15):
+            page = doc.new_page()
+            for j in range(32):
+                page.insert_text(
+                    (25, 35 + j * 21),
+                    f"Page {i + 1} trial {j}. We compare throughput under the same fixed GPU budget and report observed latency for each configuration against the tuned baseline.",
+                    fontsize=6,
+                )
+        page = doc.new_page()
+        for j, line in enumerate(
+            [
+                "8 Related Work",
+                "[1] separates prefill and decoding in a shared cluster (2024).",
+                "[2] schedules requests under a fixed memory constraint.",
+                "[3] instead optimizes the placement of replicas across nodes.",
+            ]
+        ):
+            page.insert_text((25, 35 + j * 21), line, fontsize=6)
+        pdf = upload_pdf(site, doc.tobytes(), 484)
+    mid, body = draft(site, pdf)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202 and len(site.go.payloads) == 3
+    for payload in site.go.payloads:
+        parts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert [x["page"] for x in parts] == list(range(1, 17))
+        assert "8 Related Work" in parts[-1]["text"] and "across nodes." in parts[-1]["text"]
+
+
+@pytest.mark.parametrize(
+    "heading", ["8 Related Work", "Related Works", "Background and Related Work", "相关工作", None]
+)
+def test_related_work_or_single_publication_signal_is_not_bibliography(heading):
+    rows = [("core", 1, "We compare latency under a controlled workload. " * 100)]
+    if heading:
+        rows.append(("heading", 2, heading))
+    rows += [
+        ("a", 2, "[1] A. Author et al. Proceedings of Example, 2024."),
+        (
+            "b",
+            2,
+            "[2] B. Author et al. In Proc. Example, 2023."
+            if heading
+            else "[2] schedules requests under a fixed constraint.",
+        ),
+        ("c", 2, "[3] instead optimizes the placement of replicas across nodes."),
+    ]
+    assert [x["page"] for x in _page_blocks(material("local_file:paper"), rows, 4000, 24, 2)] == [
+        1,
+        2,
+    ]
+
+
+@pytest.mark.parametrize(
+    "count,size,refs,expected", [(1, 60, 24, 60), (24, 2720, 1, 10883), (1, 2720, 1, 2720)]
+)
+def test_references_reuse_actual_remaining_slots_and_bytes(count, size, refs, expected):
+    source = material("local_file:paper")
+    rows = [
+        (str(i), 1, "We compare latency under a controlled workload.".ljust(size, "x"))
+        for i in range(count)
+    ]
+    reference = "[1] A. Author et al. In Proc. Example, 2024."
+    for p in range(2, refs + 2):
+        rows.extend([(f"h{p}", p, "References"), (f"r{p}", p, reference)])
+    blocks = _page_blocks(source, rows, 56000, 24, refs + 1)
+    assert len(blocks) == min(24, refs + 1)
+    assert len(blocks[0]["text"].encode()) == expected
+    assert blocks[1]["page"] == 2 and blocks[-1]["page"] == refs + 1
+    assert all(len(x["text"].encode()) == 55 for x in blocks[1:])
+    if refs == 24:
+        tight = _page_blocks(source, rows, expected + 110, 24, refs + 1)
+        assert [x["page"] for x in tight] == [1, 2, 25]
+        assert all(x["text"] == "References\n" + reference for x in tight[1:])
