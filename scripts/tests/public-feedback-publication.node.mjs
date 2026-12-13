@@ -232,6 +232,7 @@ test("real publisher preserves pixels-only archives, accepts live content, and r
     for (const path of [
       "src", "schemas", "public", "topics", "workloads", "index.html", "vite.config.ts", "package-lock.json", "package.json",
       "data/group-research/inference-stage-mapping.v1.json", "data/group-research/research-atlas.v1.json",
+      "data/group-research/research-audit.v3.json", "data/group-research/research-comparisons.v1.json",
     ])
       await cp(join(root, path), join(dir, path), { recursive: true,
         filter: path => !path.endsWith("feedback-pages") });

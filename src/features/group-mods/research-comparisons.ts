@@ -52,12 +52,4 @@ export function countResearchComparisons(modIds: Iterable<string> = researchComp
   return counts;
 }
 
-export function comparisonSearchText(id: string) {
-  const record = researchComparisons.get(id);
-  if (!record) return "";
-  const sourceTerms = record.sources.flatMap(({ label, url }) => {
-    const pr = url.match(/\/pull\/(\d+)/)?.[1];
-    return [label, url, pr ? "#" + pr : ""];
-  });
-  return [record.axis, record.reason, ...sourceTerms].join(" ");
-}
+export { comparisonSearchText } from "./research-search";

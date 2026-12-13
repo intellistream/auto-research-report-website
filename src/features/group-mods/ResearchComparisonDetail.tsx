@@ -1,3 +1,5 @@
+import { Link } from "react-router-dom";
+import { researchTopicLinks } from "./research-topics";
 import { useEffect } from "react";
 import { Badge, Empty, External } from "./components";
 import { comparisonDescriptions, comparisonLabels } from "./research-comparisons";
@@ -27,9 +29,13 @@ export function ResearchComparisonDetail({ mod, comparison, relation }: {
 
   if (!comparison) return <Empty>尚未登记该 MOD 的复核记录。</Empty>;
   const { entry } = comparison;
+  const { topics } = researchTopicLinks(mod.id);
   const decisive = comparison.sources.filter(source => source.decisive);
   const supplementary = comparison.sources.filter(source => !source.decisive);
   return <article className="gm-profile" aria-label={mod.displayName + "社区对照"}>
+    {topics.length > 0 && <nav aria-label="关联研究专题">
+      {topics.map(topic => <Link className="gm-back" key={topic.id} to={topic.href}>返回{topic.name}专题</Link>)}
+    </nav>}
     <section className="gm-panel">
       <div className="gm-card-top"><Badge>{mod.classification}</Badge><ComparisonStatusBadge comparison={comparison} /></div>
       <h2>社区对照结论与依据</h2>

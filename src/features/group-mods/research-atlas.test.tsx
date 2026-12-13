@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { mergeResearchSearch } from "./full-mod-search";
-import { comparisonLabels, comparisonTypes, countResearchComparisons, findComparisonByRelation, researchComparisons } from "./research-comparisons";
+import { comparisonSearchText, comparisonLabels, comparisonTypes, countResearchComparisons, findComparisonByRelation, researchComparisons } from "./research-comparisons";
 import ResearchAtlas from "./ResearchAtlas";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
 import { modTopicProblems, relatedResearchMods, researchTopicLinks } from "./research-topics";
@@ -16,6 +16,7 @@ import { kvQuantizationProblems } from "../../pages/kv-quantization-data";
 import { pdProblems } from "../../pages/pd-disaggregation-data";
 import { PIPELINE_PROBLEMS } from "../../pages/pipeline-reordering";
 import { specDecProblems } from "../../pages/specdec-analysis";
+import operatorProblems from "../../../topics/operator-optimization/problems.json";
 import sloProblems from "../../../topics/slo-inference-execution/problems.json";
 import topicIndex from "../../../public/word-reports/topics.json";
 
@@ -42,6 +43,7 @@ describe("navigation between MODs and research topics", () => {
       "kv-eviction": KV_EVICTION_PROBLEMS,
       "kv-quantization": kvQuantizationProblems,
       "pd-disaggregation": pdProblems,
+      "operator-optimization": operatorProblems,
       "pipeline-reordering": PIPELINE_PROBLEMS,
       "slo-inference-execution": sloProblems,
       "speculative-decoding": specDecProblems,
@@ -97,7 +99,7 @@ describe("research overview and preserved snapshot routes", () => {
 
   it("retains all components once and the agreed two-team denominator", () => {
     expect(researchAtlas.mods).toHaveLength(83);
-    const global = mergeResearchSearch(researchAtlas, []);
+    const global = mergeResearchSearch(researchAtlas, [], comparisonSearchText);
     expect(global).toHaveLength(83);
     expect(global.find(mod => mod.componentId === "superload")?.href).toBe("/group-mods?researchMod=superload");
     expect(new Set(researchAtlas.mods.map(mod => mod.id)).size).toBe(83);

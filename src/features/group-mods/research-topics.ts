@@ -7,6 +7,7 @@ const topicNames = {
   "inference-diagnosis": "推理优化定位",
   "kv-eviction": "KV 缓存驱逐",
   "kv-quantization": "KV Cache 量化",
+  "operator-optimization": "算子优化",
   "pd-disaggregation": "PD 分离",
   "pipeline-reordering": "流水线优化",
   "slo-inference-execution": "面向 SLO 的推理执行优化",
@@ -30,6 +31,9 @@ function controlPlane(view: "scheduling" | "instances", question: string, basis:
 }
 
 export const modTopicProblems: Readonly<Record<string, readonly TopicProblem[] | undefined>> = {
+  "vllm-hust-opset": [
+    problem("operator-optimization", "fusion-intermediate-traffic", "融合怎样减少中间张量的读写，并保留正确的回退路径？", "OPset 的 Linear-SwiGLU 融合在已验证形状内减少中间结果写出和读回，专题同时核对清零消除、融合实验与适用边界。"),
+  ],
   "diffspec": [
     problem("speculative-decoding", "history", "长上下文中，草稿模型需要读哪些历史？", "DiffSpec 用目标模型的查询为历史块打分，让草稿只读取相关块和近期上下文。"),
   ],
