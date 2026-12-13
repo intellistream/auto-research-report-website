@@ -21,9 +21,9 @@
       "coverage": {
         "firstDay": "2026-10-22",
         "lastDay": "2026-12-12",
-        "days": 51,
-        "prs": 1394,
-        "distinctPrs": 1359,
+        "days": 52,
+        "prs": 1427,
+        "distinctPrs": 1392,
         "calendarDays": 52,
         "scope": "catalog_current_daily_reports; days=archived days; prs=flow occurrences, not selected candidates"
       },
@@ -3025,23 +3025,23 @@
     {
       "counts": {
         "byLabel": {
-          "verification": 43,
-          "methods": 85,
-          "runtime": 34
+          "verification": 44,
+          "methods": 87,
+          "runtime": 36
         },
         "byRepository": {
-          "vllm": 105,
-          "vllm-ascend": 57
+          "vllm": 106,
+          "vllm-ascend": 61
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 162
+        "total": 167
       },
       "coverage": {
         "days": 52,
         "firstDay": "2026-10-22",
         "lastDay": "2026-12-12",
-        "prs": 1394
+        "prs": 1427
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
@@ -3142,6 +3142,76 @@
           "url": "https://github.com/vllm-project/vllm-ascend/pull/25736",
           "version": "3298725d2416dbbcbe3e9e75e10aeacb4ba2c88a8d4fc14db4049aab6fa9203e",
           "workId": "github:vllm-project/vllm-ascend#25736"
+        },
+        {
+          "day": "2026-12-11",
+          "label": "methods",
+          "method": "rule",
+          "number": "V18",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "草稿令牌路径改用单次融合内核完成查询与键的归一化、旋转位置编码和缓存插入；上下文键值用一次 Triton 启动跨全部草稿层写入。权重加载后仅在算子语义匹配时自动启用，否则回退原有路径。",
+          "title": "融合草稿模型归一化、旋转位置编码与缓存写入",
+          "url": "https://github.com/vllm-project/vllm/pull/72349",
+          "version": "d1d5e70edd3d94617e7ccc95ffc274901b46601a66665980fe3f8b473d882eb3",
+          "workId": "github:vllm-project/vllm#72349"
+        },
+        {
+          "day": "2026-12-11",
+          "label": "methods",
+          "method": "rule",
+          "number": "A10",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "将DFlash2草稿滑动窗口注意力归为私有存储，使其不进入目标缓存所有者映射；草稿层按硬件代际改走设备侧分块的FlashAttn后端，A3选FA3、A5选CANN FlashAttn，并保留主机侧回退路径作为正确性兜底。",
+          "title": "为DFlash2草稿模型接入昇腾设备侧注意力分块",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/22253",
+          "version": "d1d5e70edd3d94617e7ccc95ffc274901b46601a66665980fe3f8b473d882eb3",
+          "workId": "github:vllm-project/vllm-ascend#22253"
+        },
+        {
+          "day": "2026-12-11",
+          "label": "verification",
+          "method": "rule",
+          "number": "A11",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "本研究新增分块验证：把BF16高低位探针打包后在Cube上投影，再用FP32求解三角系统，并写出修正、衰减和归一化键记录供采样后的提交路径使用。仅当批量乘本地头数不少于128且工作区容量足够时自动启用，其余批量与硬件仍走循环验证。",
+          "title": "为GLM-5.3-Flash解码启用分块验证以降低逐层时延",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/24619",
+          "version": "d1d5e70edd3d94617e7ccc95ffc274901b46601a66665980fe3f8b473d882eb3",
+          "workId": "github:vllm-project/vllm-ascend#24619"
+        },
+        {
+          "day": "2026-12-11",
+          "label": "runtime",
+          "method": "rule",
+          "number": "A12",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "将越界或零质量块的落点改为最后一个有效正质量块，并把块阈值、词元阈值与剩余阈值截断为非负、最终词元截断到词表上界；残差质量为零时，在冷分支扫描目标对数概率取全局最大值，正常步骤不增加访存与归约。",
+          "title": "修正投机采样尾部块回退以消除越界与零概率词元",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/24719",
+          "version": "d1d5e70edd3d94617e7ccc95ffc274901b46601a66665980fe3f8b473d882eb3",
+          "workId": "github:vllm-project/vllm-ascend#24719"
+        },
+        {
+          "day": "2026-12-11",
+          "label": "runtime",
+          "method": "rule",
+          "number": "A13",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "把接收布局恢复、因果卷积与激活、卷积状态原地更新和为状态恢复写系数合并成一个算子，在A3本地TP8/TP16、验证窗4或8时自动启用；其他形状及混合/预填充批次仍走原有回退路径。",
+          "title": "融合Kimi KDA解码的接收布局恢复与因果卷积",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/25170",
+          "version": "d1d5e70edd3d94617e7ccc95ffc274901b46601a66665980fe3f8b473d882eb3",
+          "workId": "github:vllm-project/vllm-ascend#25170"
         },
         {
           "day": "2026-12-10",
