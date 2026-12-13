@@ -3325,6 +3325,28 @@ describe("F2 durable per-request recovery and safe retries", () => {
   }
   const statusCard = (turnId = "durable") => document.querySelector(`[data-turn-id="${turnId}"]`) as HTMLElement;
 
+  it("keeps the saved question, interrupted answer and evidence when revisiting a shortened replay window", async () => {
+    const turn = seed({ state: "failed", errorCode: "answer_timeout", completedAt: stamp });
+    savedAnswer(turn.turnId, "未完成草稿（流式中断，不可作为最终结论）\n\n已生成的半段回答");
+    for (const message of details.s1.messages) message.sourceRedacted = false;
+    show();
+    await ready();
+    expect(screen.getByText(/已生成的半段回答/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" }));
+    await ready();
+    expect(screen.queryByText(/已生成的半段回答/)).toBeNull();
+    turn.replayStartSeq = 37;
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await ready();
+    expect(screen.getByText("恢复原问题")).toBeTruthy();
+    expect(screen.getByText(/已生成的半段回答/).textContent).toContain("未完成草稿");
+    expect(screen.getByText("查看本次依据")).toBeTruthy();
+    expect(screen.queryByText(/正文已隐藏/)).toBeNull();
+    expect(turnPosts()).toHaveLength(0);
+    expect(channels).toHaveLength(0);
+  });
+
   it.each(["prepared", "running", "failed", "cancelled", "completed"] as const)("recovers %s after a full reload, with and without a chapter reference", async state => {
     for (const referenced of [false, true]) {
       seed({ state, settlementState: state === "prepared" || state === "running" ? "pending" : "settled",

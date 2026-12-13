@@ -206,14 +206,18 @@ function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: strin
     sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: messageParagraphs(turn.paragraphs) } : {}), createdAt: at };
   return { ...state, activeTurn: turn, sessionDetail: { ...detail, messages: [...detail.messages, message] } };
 }
-export function turnContentUnavailable(receipt?: Partial<AgentTurn> | null, needsReplay = true): boolean {
+export function turnSourcesUnavailable(receipt?: Partial<AgentTurn> | null): boolean {
   return !!receipt && (!!receipt.referencesUnavailable
-    || ["unauthenticated", "authz_stale", "forbidden", "not_found", "stream_resume_unavailable"].includes(receipt.errorCode || "")
-    || (needsReplay && (receipt.replayStartSeq ?? 1) > 1));
+    || ["unauthenticated", "authz_stale", "forbidden", "not_found"].includes(receipt.errorCode || ""));
+}
+// Only the live buffer needs a complete sequence of deltas. Saved messages have their own source checks.
+export function liveTurnContentUnavailable(receipt?: Partial<AgentTurn> | null): boolean {
+  return turnSourcesUnavailable(receipt) || receipt?.errorCode === "stream_resume_unavailable"
+    || (receipt?.replayStartSeq ?? 1) > 1;
 }
 function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorkspaceState {
   if (receipt.sessionId !== state.activeSessionId) return state;
-  if (state.activeTurn?.turnId === receipt.turnId && turnContentUnavailable(receipt)) state = { ...state, activeTurn: {
+  if (state.activeTurn?.turnId === receipt.turnId && liveTurnContentUnavailable(receipt)) state = { ...state, activeTurn: {
     ...state.activeTurn, streamingBody: "", citations: [], paragraphs: undefined, toolCalls: [], replayIncomplete: true,
   } };
   if (!state.sessionDetail) return state;
@@ -404,7 +408,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       for (const receipt of action.detail.turns || []) next = turnStatus(next, receipt) as typeof next;
       const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
       const keepDraft = next.activeTurn?.terminalStatus === "failed" && !next.activeTurn.replayIncomplete
-        && !turnContentUnavailable(receipt || { errorCode: next.activeTurn.failure?.code })
+        && !liveTurnContentUnavailable(receipt || { errorCode: next.activeTurn.failure?.code })
         && !messages.some(message => message.turnId === next.activeTurn?.turnId && (message.role === "assistant" || message.sourceRedacted));
       if (next.activeTurn && (next.activeTurn.terminalStatus || receipt?.referencesUnavailable)) next = { ...next, activeTurn: {
         ...next.activeTurn, streamingBody: keepDraft ? next.activeTurn.streamingBody : "", citations: keepDraft ? next.activeTurn.citations : [],
