@@ -25,6 +25,7 @@ from time import monotonic
 from typing import Any
 from uuid import uuid4
 
+from ..interactive_writes import fenced
 from .note_sync import MAX_NOTE_VERSION
 from .replay_scan import FIELD_KINDS, JSON_FIELDS, bounded_rows, reference_pairs, replay_projection
 from .replay_scan import references as _references
@@ -535,6 +536,7 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
                 kb_store._delete_nodes(db, nodes)
 
 
+@fenced(lambda store, owner_user_id, *args, **kwargs: owner_user_id)
 def apply_report_cold_archive(kb_store, owner_user_id, report_id, *, now=None):
     now = kb_store._now(now)
     with kb_store.transaction(owner_user_id) as db:
@@ -668,6 +670,7 @@ def _append_private_journal(kb_store, owner, report_id, now):
         os.fsync(fd)
 
 
+@fenced(lambda store, owner_user_id, *args, **kwargs: owner_user_id)
 def purge_deleted_report(
     kb_store, owner_user_id, report_id, *, now=None, write_private_journal=True
 ):
@@ -1500,6 +1503,7 @@ def _payload_records(db, session):
                 yield dict(table=table, row=row)
 
 
+@fenced(lambda store, owner_user_id, *args, **kwargs: owner_user_id)
 def archive_inactive_sessions(kb_store, owner_user_id, *, now=None, inactive_seconds=180 * 86400):
     lease = _COLD_BUDGET.acquire(_scratch_bytes(_MAX_LINE_BYTES, _MAX_DECOMPRESSED_BYTES), 0)
     try:

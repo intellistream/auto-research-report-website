@@ -230,6 +230,14 @@ def build_local_files_router(
         params = parameters(request, {"sessionId", "studyId", "limit", "offset"})
         if "sessionId" in params and "studyId" in params:
             raise fail("invalid_request")
+        if hasattr(kb_store, "interactive"):
+            return await run_in_threadpool(
+                service.list,
+                owner,
+                session_id=params.get("sessionId"),
+                study_id=params.get("studyId"),
+                **pagination(params),
+            )
         return service.list(
             owner,
             session_id=params.get("sessionId"),
@@ -269,23 +277,42 @@ def build_local_files_router(
     async def unbind(
         file_id: str, binding_id: str, request: Request, member=Depends(member_dependency)
     ):
-        owner = authenticate(request, member)
+        owner = (
+            await run_in_threadpool(authenticate, request, member)
+            if hasattr(kb_store, "interactive")
+            else authenticate(request, member)
+        )
         parameters(request, set())
+        if hasattr(kb_store, "interactive"):
+            return await run_in_threadpool(service.unbind, owner, file_id, binding_id)
         return service.unbind(owner, file_id, binding_id)
 
     @router.post("/api/agent/local-files/{file_id}/retry")
     async def retry(file_id: str, request: Request, member=Depends(member_dependency)):
-        owner = authenticate(request, member)
+        owner = (
+            await run_in_threadpool(authenticate, request, member)
+            if hasattr(kb_store, "interactive")
+            else authenticate(request, member)
+        )
         parameters(request, set())
         body = await strict_body(request, {"retryMissing"}, optional=True)
         if "retryMissing" in body and type(body["retryMissing"]) is not bool:
             raise fail("invalid_request")
+        if hasattr(kb_store, "interactive"):
+            await run_in_threadpool(authenticate, request, member)
+            return await run_in_threadpool(
+                service.retry, owner, file_id, retry_missing=body.get("retryMissing", False)
+            )
         authenticate(request, member)
         return service.retry(owner, file_id, retry_missing=body.get("retryMissing", False))
 
     @router.delete("/api/agent/local-files/{file_id}")
     async def delete(file_id: str, request: Request, member=Depends(member_dependency)):
-        owner = authenticate(request, member)
+        owner = (
+            await run_in_threadpool(authenticate, request, member)
+            if hasattr(kb_store, "interactive")
+            else authenticate(request, member)
+        )
         parameters(request, set())
         return await run_in_threadpool(service.delete, owner, file_id)
 

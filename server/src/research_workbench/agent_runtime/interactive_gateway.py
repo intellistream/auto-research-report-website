@@ -70,9 +70,9 @@ class _Owner:
 
 
 class InteractiveRevocationGate:
-    """Use a trusted owner -> private DB path resolver. Any private DB write fences
-    that owner conservatively. Reopen only after fresh authorization. Cache lifetime
-    belongs to the caller, who should drain this gate before closing the cache.
+    """Fence on any WAL change by default. A journal-sharing application can
+    supply an ACL fingerprint and must authorize anew inside every run.
+    Drain this gate before closing the caller-owned cache.
     """
 
     def __init__(
@@ -82,12 +82,14 @@ class InteractiveRevocationGate:
         *,
         poll_interval: float = 0.04,
         abort_timeout: float = 1.0,
+        visibility: Callable[[sqlite3.Connection], bytes] | None = None,
     ):
         if not 0 < poll_interval <= 0.05 or not 0 < abort_timeout < math.inf:
             raise ValueError("invalid poll_interval or abort_timeout")
         self._cache = cache
         self._database = database
         self._interval = poll_interval
+        self._visibility = visibility
         self._timeout = abort_timeout
         self._owners: dict[str, _Owner] = {}
         self._generation = 0
@@ -123,6 +125,8 @@ class InteractiveRevocationGate:
         try:
             reader = _Reader(await asyncio.to_thread(self._database, owner), owner)
             initial = await asyncio.to_thread(reader.version)
+            if self._visibility:
+                baseline = await asyncio.to_thread(self._visibility, reader.db)
             ready.set()
             loop = asyncio.get_running_loop()
             delay = self._interval
@@ -137,13 +141,27 @@ class InteractiveRevocationGate:
                 self._checks += 1
                 version = await asyncio.to_thread(reader.version)
                 if version != initial:
-                    break
+                    if (
+                        not self._visibility
+                        or await asyncio.to_thread(self._visibility, reader.db) != baseline
+                    ):
+                        break
+                    initial = version
                 delay = max(0, self._interval - (loop.time() - start))
         except Exception:
             self._failures += 1
         finally:
             if not stop.is_set() and not self._closed and not state.blocked:
-                self._begin_revocation(owner, "private database changed or unavailable", None)
+                receipt = self._begin_revocation(
+                    owner, "private database changed or unavailable", None
+                )
+                if self._visibility:
+                    # Keep the reader cleanup independent of drain failures.
+                    def reopen(done):
+                        if not done.cancelled() and done.exception() is None:
+                            self.reopen_current(owner, done.result())
+
+                    receipt.add_done_callback(reopen)
             if reader is not None:
                 await asyncio.to_thread(reader.close)
 
@@ -288,6 +306,17 @@ class InteractiveRevocationGate:
 
         state.barrier = self._track(drain())
         return state.barrier
+
+    def reopen_current(self, owner, generation):
+        # A newer queued writer owns admission. Completed drives may still be
+        # awaiting removal by run() on the next event-loop turn.
+        state = self._owners.get(owner)
+        if self._closed or not state or state.generation != generation:
+            return
+        if state.streams:
+            asyncio.get_running_loop().call_soon(self.reopen_current, owner, generation)
+        else:
+            self.reopen(owner, generation)
 
     def reopen(self, owner_id: str, generation: int):
         self._validate_owner(owner_id)

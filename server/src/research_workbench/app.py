@@ -330,6 +330,18 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application):
         nonlocal live_reports
+        from .agent_runtime.interactive_adapter import ExecutorConfig
+
+        executor = ExecutorConfig.from_env()
+        if executor.executor == "sage" and not (
+            os.environ.get("WB_SAGE_EXECUTION_PYTHON")
+            and os.path.isabs(executor.python)
+            and os.path.isfile(executor.python)
+            and os.access(executor.python, os.X_OK)
+        ):
+            raise ValueError("invalid WB_SAGE_EXECUTION_PYTHON")
+        application.state.chat_executor = executor.executor
+        application.state.interactive = None
         with InstanceLock(config.data_dir):
             _prepare_directory(config)
             auth, store, worker, research = _services(
@@ -480,6 +492,14 @@ def create_app(
                         heartbeat_seconds=agent_heartbeat_seconds,
                         disconnect_grace_seconds=agent_disconnect_grace_seconds,
                     )
+                    if executor.executor == "sage":
+                        from .agent_runtime.interactive import InteractiveRuntime
+
+                        application.state.interactive = InteractiveRuntime(
+                            runtime_router.service, executor
+                        )
+                        store.interactive = application.state.interactive
+                        auth.store.interactive = application.state.interactive
                     runtime_router.service.revocation_dir = config.revocation_dir
                     notes_router = build_agent_notes_router(
                         **shared, integration_secret_resolver=resolver
@@ -702,6 +722,9 @@ def create_app(
                         task.cancel()
                         with suppress(asyncio.CancelledError, Exception):
                             await task
+                if application.state.interactive is not None:
+                    await application.state.interactive.aclose()
+                    application.state.interactive = None
                 if runtime_router is not None:
                     try:
                         await runtime_router.service.aclose()
@@ -857,6 +880,7 @@ def create_app(
         return JSONResponse(
             dict(
                 v4=bool(getattr(application.state, "v4", False)),
+                chat_executor=application.state.chat_executor,
                 workers=worker_health(),
                 retrievalCache=cache.stats() if cache else {"available": False},
                 sqliteWriter=writer_metrics_snapshot(),

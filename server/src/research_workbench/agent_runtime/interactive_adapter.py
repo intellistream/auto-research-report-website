@@ -1,8 +1,8 @@
 """Opt-in stream executor. Cancellation of run() means disconnect or revocation.
 
-The native producer is unchanged. SAGE requests are JSON data. Install a trusted
-workbench_sage_provider module exposing stream(request) -> async iterator of
-bytes in the isolated interpreter. Never take a module name from a chat request.
+The website uses the packaged journal provider. Standalone JSON requests use
+the trusted workbench_sage_provider installed in the isolated interpreter.
+Never take a module name from a chat request.
 Failure is closed, with no replay of potentially side-effecting requests.
 """
 
@@ -14,6 +14,7 @@ import json
 import math
 import os
 import sys
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -117,16 +118,24 @@ class InteractiveAdapter:
         self.config = config or ExecutorConfig.from_env()
 
     async def run(
-        self, native: Callable[[Send], Awaitable[None]], send: Send, *, request: object = None
+        self,
+        native: Callable[[Send], Awaitable[None]] | None,
+        send: Send,
+        *,
+        request: object = None,
+        frames=None,
     ) -> ExecutionStats | None:
         cfg = self.config
         if cfg.executor == "python":
+            if native is None:
+                raise ValueError("missing native producer")
             await native(send)
             return None
         packet = (
             json.dumps(
                 dict(
                     op="start",
+                    journal=frames is not None,
                     request=request,
                     capacity=cfg.max_in_flight,
                     max_bytes=cfg.max_bytes,
@@ -150,6 +159,15 @@ class InteractiveAdapter:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
+                # The journal provider has no network or credential requirements.
+                env={
+                    k: v
+                    for k, v in os.environ.items()
+                    if k.upper()
+                    in {"SYSTEMROOT", "PATH", "LANG", "LC_ALL", "TEMP", "TMP", "TMPDIR"}
+                }
+                if frames is not None
+                else None,
                 limit=cfg.max_bytes * 2 + 4096,
             )
         )
@@ -167,7 +185,10 @@ class InteractiveAdapter:
             raise ExecutionError("cannot start WB_SAGE_EXECUTION_PYTHON") from exc
         complete = False
         try:
-            stats = await self._exchange(process, packet, send)
+            if frames is None:
+                stats = await self._exchange(process, packet, send)
+            else:
+                stats = await self._journal(process, packet, frames, send)
             complete = True
             return stats
         finally:
@@ -177,6 +198,64 @@ class InteractiveAdapter:
             except asyncio.CancelledError:
                 await cleanup
                 raise
+
+    async def _journal(self, process, packet, frames, send):
+        """Reserve credit before reading. ACK only after the real ASGI write."""
+        credits = asyncio.Semaphore(self.config.max_in_flight)
+        expected = deque()
+        ended = False
+        try:
+            async with asyncio.timeout(self.config.io_timeout):
+                process.stdin.write(packet)
+                await process.stdin.drain()
+                if json.loads(await process.stdout.readline()) != {"op": "ready"}:
+                    raise ExecutionError("journal provider unavailable")
+        except (OSError, ValueError, TimeoutError) as exc:
+            raise ExecutionError("journal worker startup failed") from exc
+
+        async def feed():
+            nonlocal ended
+            try:
+                while True:
+                    await credits.acquire()
+                    frame = await anext(frames, None)
+                    if frame is None:
+                        ended = True
+                        process.stdin.write(b'{"op":"end"}\n')
+                        return
+                    if len(frame) > self.config.max_bytes:
+                        raise ExecutionError("journal frame too large")
+                    expected.append(frame)
+                    # Send event records, not a second copy of the SSE wire
+                    # representation. Keep canonical bytes for the return check.
+                    record = {"op": "input"}
+                    if frame != b": ping\n\n":
+                        _, event, data, _, _ = frame.split(b"\n")
+                        record.update(
+                            event=event.removeprefix(b"event: ").decode("ascii"),
+                            data=base64.b64encode(data.removeprefix(b"data: ")).decode("ascii"),
+                        )
+                    process.stdin.write(json.dumps(record, separators=(",", ":")).encode() + b"\n")
+                    await process.stdin.drain()
+            except BaseException:
+                process.stdin.close()
+                raise
+
+        async def deliver(frame):
+            if not expected or expected.popleft() != frame:
+                raise ExecutionError("journal mismatch")
+            await send(frame)
+            credits.release()
+
+        feeder = asyncio.create_task(feed())
+        try:
+            result = await self._exchange(process, b"", deliver)
+            if expected or not ended:
+                raise ExecutionError("incomplete journal")
+            return result
+        finally:
+            feeder.cancel()
+            await asyncio.gather(feeder, return_exceptions=True)
 
     async def _exchange(self, process, packet, send):
         cfg = self.config

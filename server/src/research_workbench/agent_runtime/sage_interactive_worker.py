@@ -23,8 +23,10 @@ async def execute(spec, plan_type, provider, build):
     used = peak = peak_bytes = sent = acknowledged = 0
     cancelled = False
 
+    journal = asyncio.Queue(capacity) if spec.get("journal") else None
+
     async def prepare(request):
-        return request
+        return journal if journal is not None else request
 
     async def source(request, context):
         nonlocal used, peak, peak_bytes
@@ -52,7 +54,12 @@ async def execute(spec, plan_type, provider, build):
         nonlocal cancelled, used, acknowledged
         try:
             while True:
-                line = await asyncio.to_thread(sys.stdin.buffer.readline, 64)
+                line = await asyncio.to_thread(sys.stdin.buffer.readline, budget * 2 + 128)
+                if journal is not None and line:
+                    item = json.loads(line)
+                    if item.get("op") in ("input", "end"):
+                        await journal.put(item)
+                        continue
                 if line != b'{"op":"ack"}\n' or acknowledged >= sent:
                     break
                 used -= outstanding.popleft()
@@ -133,10 +140,19 @@ def main():
         emit(op="error", reason="missing isage")
         return
     try:
-        from workbench_sage_provider import stream
+        if spec.get("journal"):
+            # -I excludes the script directory. Load only our packaged sibling.
+            from pathlib import Path
+            from runpy import run_path
+
+            stream = run_path(str(Path(__file__).with_name("journal_provider.py")))["stream"]
+        else:
+            from workbench_sage_provider import stream
     except ImportError:
         emit(op="error", reason="missing provider")
         return
+    if spec.get("journal"):
+        emit(op="ready")
     asyncio.run(serve(spec, InteractivePlan, stream, build))
 
 
