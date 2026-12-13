@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -24,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import ExitStack, contextmanager
@@ -75,6 +77,7 @@ STAGES = {
 }
 HOT_PREFIXES = (b"public/word-reports/", b"public/feedback-pages/")
 ACTIVATION_RETRY_SECONDS = 30.0
+HEALTHZ_MAX_BYTES = 65536
 
 
 class SyncError(ValueError):
@@ -84,6 +87,154 @@ class SyncError(ValueError):
 def require(condition, code):
     if not condition:
         raise SyncError(code)
+
+
+def curl_healthz(url, *, timeout):
+    """Keep body/status separate and bound both pipes, including on Windows."""
+    binary = (
+        "/usr/bin/curl"
+        if os.name == "posix" and Path("/usr/bin/curl").is_file()
+        else shutil.which("curl")
+    )
+    require(
+        binary
+        and Path(binary).is_absolute()
+        and Path(binary).is_file()
+        and os.access(binary, os.X_OK),
+        "healthz_curl_unavailable",
+    )
+    # An allowlist also removes mixed-case proxies, curl config, CA overrides,
+    # credential helpers and TLS key logging. Windows needs its system paths.
+    env = {"LANG": "C", "LC_ALL": "C"}
+    if os.name == "nt":
+        env.update(
+            (key, value)
+            for key, value in os.environ.items()
+            if key.upper() in {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE"}
+        )
+    argv = [
+        binary,
+        "-q",
+        "-sS",
+        "--noproxy",
+        "*",
+        "--proto",
+        "=http,https",
+        "--max-redirs",
+        "0",
+        "--globoff",
+        "--connect-timeout",
+        str(timeout),
+        "--max-time",
+        str(timeout),
+        "--write-out",
+        "%{stderr}%{http_code}",
+        "--",
+        url,
+    ]
+    deadline = time.monotonic() + timeout
+    try:
+        with subprocess.Popen(
+            argv,
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        ) as process:
+            completed = queue.Queue(maxsize=2)
+            readers = []
+
+            def read_pipe(name, stream, limit):
+                raw = bytearray()
+                error = None
+                try:
+                    while len(raw) <= limit:
+                        part = stream.read1(min(4096, limit + 1 - len(raw)))
+                        if not part:
+                            break
+                        raw.extend(part)
+                    if len(raw) > limit:
+                        error = (
+                            "healthz_response_too_large"
+                            if name == "body"
+                            else "healthz_curl_stderr_limit"
+                        )
+                except OSError:
+                    error = "healthz_curl_io"
+                completed.put((name, raw, error))
+
+            try:
+                for name, stream, limit in (
+                    ("body", process.stdout, HEALTHZ_MAX_BYTES),
+                    ("status", process.stderr, 4096),
+                ):
+                    reader = threading.Thread(
+                        target=read_pipe,
+                        args=(name, stream, limit),
+                        name="healthz-curl-" + name,
+                    )
+                    reader.start()
+                    readers.append(reader)
+                output = {}
+                for _ in readers:
+                    name, raw, error = completed.get(
+                        timeout=max(0, deadline - time.monotonic())
+                    )
+                    require(error is None, error)
+                    output[name] = raw
+                code = process.wait(timeout=max(0, deadline - time.monotonic()))
+                require(code != 28, "healthz_curl_timeout")
+                require(code == 0, f"healthz_curl_exit_{code}")
+                status = output["status"]
+                require(
+                    re.fullmatch(rb"[0-9]{3}", status), "healthz_curl_status_invalid"
+                )
+                require(status == b"200", "healthz_http_" + status.decode("ascii"))
+                return output["body"]
+            finally:
+                # Killing closes curl's pipe ends, so readers can always join.
+                # Popen's context then closes our handles on every exit path.
+                try:
+                    if process.poll() is None:
+                        process.kill()
+                finally:
+                    process.wait()
+                    for reader in readers:
+                        reader.join()
+    except (queue.Empty, subprocess.TimeoutExpired):
+        raise SyncError("healthz_curl_timeout") from None
+    except OSError:
+        raise SyncError("healthz_curl_io") from None
+
+
+def request_healthz(url, transport, *, timeout):
+    """One strict JSON contract for baseline confirmation and activation probes."""
+    if transport == "curl":
+        raw = curl_healthz(url, timeout=timeout)
+    else:
+        require(transport == "urllib", "healthz_transport_invalid")
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), NoRedirect()
+        )
+        try:
+            with opener.open(url, timeout=timeout) as response:
+                require(response.status == 200, f"healthz_http_{response.status}")
+                raw = response.read(HEALTHZ_MAX_BYTES + 1)
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise SyncError(f"healthz_http_{error.code}") from None
+        except (OSError, urllib.error.URLError):
+            raise SyncError("healthz_request_failed") from None
+    require(len(raw) <= HEALTHZ_MAX_BYTES, "healthz_response_too_large")
+    data = strict_json_loads(raw)
+    require(type(data) is dict, "healthz_object_required")
+    return data
 
 
 def utc_now():
@@ -1205,26 +1356,19 @@ class Publisher:
         self._activation_retry_id = snapshot_id
         self._activation_retry_after = now + ACTIVATION_RETRY_SECONDS
 
-        # No cookies, inherited proxy, credentials, redirects or raw response logs.
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, *args, **kwargs):
-                return None
-
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), NoRedirect()
-        )
         for attempt in range(3):
             try:
-                with opener.open(self.options.healthz_url, timeout=2) as response:
-                    data = strict_json_loads(response.read(65537))
-                    live = data.get("liveReports", {})
-                    if (
-                        isinstance(live, dict)
-                        and live.get("activeSnapshotId") == snapshot_id
-                        and live.get("degraded") is False
-                    ):
-                        self.state["activation_verified"] = True
-                        return
+                data = request_healthz(
+                    self.options.healthz_url, self.options.healthz_transport, timeout=2
+                )
+                live = data.get("liveReports", {})
+                if (
+                    isinstance(live, dict)
+                    and live.get("activeSnapshotId") == snapshot_id
+                    and live.get("degraded") is False
+                ):
+                    self.state["activation_verified"] = True
+                    return
             except Exception:
                 pass
             if self.stop.wait(0.2):
@@ -1279,15 +1423,9 @@ class Publisher:
         static = WorkbenchStaticFiles(directory)
         require(static.source_commit == commit, "deployed_receipt_commit")
 
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, *args, **kwargs):
-                return None
-
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), NoRedirect()
+        health = request_healthz(
+            self.options.healthz_url, self.options.healthz_transport, timeout=5
         )
-        with opener.open(self.options.healthz_url, timeout=5) as response:
-            health = strict_json_loads(response.read(65537))
         require(
             type(health) is dict
             and health.get("status") == "ok"
@@ -1596,6 +1734,9 @@ def parse_args(argv=None):
     parser.add_argument("--gc-keep-count", type=int, default=3)
     parser.add_argument("--gc-min-age-seconds", type=int, default=600)
     parser.add_argument("--healthz-url", default="")
+    parser.add_argument(
+        "--healthz-transport", choices=("urllib", "curl"), default="urllib"
+    )
     options = parser.parse_args(argv)
     require(
         options.confirm_app_baseline is None
@@ -1643,11 +1784,11 @@ def parse_args(argv=None):
             require(
                 url.scheme in ("http", "https")
                 and url.hostname
-                and not url.username
-                and not url.password
+                and url.username is None
+                and url.password is None
                 and not url.fragment
                 and not url.query
-                and not any(ord(c) < 33 for c in value),
+                and not any(ord(c) < 33 or ord(c) == 127 for c in value),
                 "url_invalid",
             )
     return options

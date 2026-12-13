@@ -443,6 +443,36 @@ After deploying the reviewed API and web package, confirm its baseline explicitl
   --healthz-url https://<currently-serving-workbench>/healthz
 ```
 
+`--healthz-transport urllib|curl` selects the shared transport for both baseline
+confirmation and activation verification; the default remains `urllib`. On hosts
+where the public health endpoint requires the watchdog's curl transport, enable
+it explicitly for **both** commands (the selection is not persisted in state):
+
+```sh
+/root/workbench/sync-venv/bin/python -I /root/workbench/scripts/sync_live_reports.py \
+  --confirm-app-baseline <deployed-40-hex-commit> \
+  --deployed-web-dir /root/workbench/releases/<reviewed-release>/web \
+  --healthz-url https://workbench.sage.org.ai/healthz --healthz-transport curl
+/root/workbench/sync-venv/bin/python -I /root/workbench/scripts/sync_live_reports.py \
+  --poll-seconds 300 \
+  --healthz-url https://workbench.sage.org.ai/healthz --healthz-transport curl
+```
+
+Curl must be installed: Linux prefers `/usr/bin/curl`; otherwise an existing
+absolute executable from `PATH` is required. It runs directly without a shell,
+with `-q`, a minimal environment and `--noproxy '*'`: inherited proxies, curl
+configuration, CA overrides and TLS key logging are removed. Only HTTP(S) is
+allowed; URL globbing and redirects are disabled. TLS certificate validation
+remains enabled, with no cookies or authentication. Both transports accept only
+HTTP 200 and a strict JSON object, with a 65,536-byte response limit. Curl streams
+at most one excess byte before aborting and bounds stderr independently to
+4,096 bytes; response bodies, URLs and raw stderr are never logged. Connection,
+transfer and Python subprocess budgets are 5 seconds for baseline confirmation
+and 2 seconds per activation probe. Every failure or timeout reaps the child and
+closes both pipes. Fixed diagnostics identify HTTP status, timeout, size or curl
+exit category without exposing response contents. The same snapshot retains its
+30-second retry interval and at most three activation probes per check.
+
 This verifies the supplied absolute directory and ancestors without symlinks,
 validates the sealed web artifact and source commit, and requires the **running**
 API's webSourceCommit **and backendSourceCommit** to match. Use the currently serving origin, not a staged

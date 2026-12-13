@@ -10,7 +10,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
+import time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,34 +39,90 @@ spec.loader.exec_module(sync)
 
 
 @contextlib.contextmanager
-def health_server(commit, backend_commit=None):
+def health_endpoint(respond):
+    requests = []
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            raw = json_bytes(
-                {
-                    "status": "ok",
-                    "service": "private-research-workbench",
-                    "webSourceCommit": commit,
-                    "backendSourceCommit": backend_commit or commit,
-                }
-            )
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            requests.append((self.path, dict(self.headers)))
+            try:
+                respond(self)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass  # Expected when a bounded client aborts a stream.
 
         def log_message(self, *_):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}/healthz"
+        yield f"http://127.0.0.1:{server.server_port}/healthz", requests
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def health_response(handler, raw, *, status=200):
+    handler.send_response(status)
+    handler.send_header("Content-Length", str(len(raw)))
+    if status in (301, 302):
+        handler.send_header("Location", "/redirect-target")
+    handler.end_headers()
+    handler.wfile.write(raw)
+
+
+def healthy_payload(commit, snapshot_id=None):
+    return {
+        "status": "ok",
+        "service": "private-research-workbench",
+        "webSourceCommit": commit,
+        "backendSourceCommit": commit,
+        "liveReports": {"activeSnapshotId": snapshot_id, "degraded": False},
+    }
+
+
+@contextlib.contextmanager
+def health_server(commit, backend_commit=None):
+    value = healthy_payload(commit)
+    value["backendSourceCommit"] = backend_commit or commit
+    with health_endpoint(lambda handler: health_response(handler, json_bytes(value))) as (url, _):
+        yield url
+
+
+@pytest.fixture
+def curl_processes(monkeypatch):
+    assert shutil.which("curl"), "Real curl is required for the offline transport regressions"
+    start = subprocess.Popen
+    processes = []
+
+    def tracked(argv, *args, **kwargs):
+        process = start(argv, *args, **kwargs)
+        if Path(argv[0]).stem == "curl":
+            processes.append((process, argv, kwargs))
+        return process
+
+    monkeypatch.setattr(sync.subprocess, "Popen", tracked)
+    yield processes
+    assert processes
+    for process, argv, kwargs in processes:
+        assert process.poll() is not None
+        assert process.stdout.closed and process.stderr.closed
+        assert Path(argv[0]).is_absolute() and Path(argv[0]).is_file()
+        assert argv[1:7] == ["-q", "-sS", "--noproxy", "*", "--proto", "=http,https"]
+        assert argv[-2] == "--" and kwargs["shell"] is False
+        assert argv[argv.index("--max-redirs") + 1] == "0"
+        assert argv[argv.index("--connect-timeout") + 1] == argv[argv.index("--max-time") + 1]
+        assert not {"-L", "--location", "-k", "--insecure", "-b", "-c", "-u", "-H"} & set(argv)
+        assert {key.upper() for key in kwargs["env"]} <= {
+            "LANG",
+            "LC_ALL",
+            "SYSTEMROOT",
+            "WINDIR",
+            "SYSTEMDRIVE",
+        }
+    assert not any(thread.name.startswith("healthz-curl-") for thread in threading.enumerate())
 
 
 class Repository:
@@ -538,7 +596,9 @@ def test_unconfirmed_activation_retries_on_noop_with_a_rate_limit(repository, mo
     class Health:
         def open(self, url, timeout):
             calls.append((url, timeout))
-            return io.BytesIO(json_bytes({"liveReports": dict(frame)}))
+            response = io.BytesIO(json_bytes({"liveReports": dict(frame)}))
+            response.status = 200
+            return response
 
     monkeypatch.setattr(sync, "time", Clock())
     monkeypatch.setattr(sync.urllib.request, "build_opener", lambda *_: Health())
@@ -606,9 +666,11 @@ def test_recovery_rechecks_activation_without_republishing(repository, monkeypat
     class Health:
         def open(self, url, timeout):
             probes.append(url)
-            return io.BytesIO(
+            response = io.BytesIO(
                 json_bytes({"liveReports": {"activeSnapshotId": snapshot_id, "degraded": False}})
             )
+            response.status = 200
+            return response
 
     monkeypatch.setattr(sync.urllib.request, "build_opener", lambda *_: Health())
     monkeypatch.setattr(r.publisher, "seal", lambda *_: pytest.fail("Recovery must not republish"))
@@ -811,3 +873,332 @@ def test_production_acknowledgment_rejects_a_different_sync_wheel(repository, mo
         r.options.healthz_url = url
         with pytest.raises(sync.SyncError, match="sync_wheel_commit"):
             r.publisher.confirm_app_baseline(r.first)
+
+
+def test_curl_confirms_baseline_and_activation(repository, curl_processes):
+    r = repository
+    r.options.healthz_transport = "curl"
+
+    def respond(handler):
+        value = healthy_payload(r.first, r.publisher.state["active_snapshot_id"])
+        health_response(handler, json_bytes(value))
+
+    with health_endpoint(respond) as (url, requests):
+        r.options.healthz_url = url
+        result = r.publisher.execute("confirm_app_baseline", r.first)
+        assert result["status"] == "app_baseline_confirmed"
+        assert r.once()["activation_verified"]
+        assert r.publisher.load_state()["activation_verified"]
+        assert len(requests) == 2
+    assert [argv[argv.index("--max-time") + 1] for _, argv, _ in curl_processes] == ["5", "2"]
+
+
+def test_curl_delayed_activation_retries_on_noop_with_rate_limit(
+    repository, monkeypatch, curl_processes
+):
+    r = repository
+    now = [100.0]
+    ready = [False]
+    real_time = sync.time
+
+    class Clock:
+        def monotonic(self):
+            return now[0]
+
+        def __getattr__(self, name):
+            return getattr(real_time, name)
+
+    def respond(handler):
+        snapshot_id = r.publisher.state["active_snapshot_id"] if ready[0] else "loading"
+        health_response(handler, json_bytes(healthy_payload(r.first, snapshot_id)))
+
+    monkeypatch.setattr(sync, "time", Clock())
+    monkeypatch.setattr(r.publisher.stop, "wait", lambda _delay: False)
+    r.options.healthz_transport = "curl"
+    with health_endpoint(respond) as (url, requests):
+        r.options.healthz_url = url
+        first = r.once()
+        assert first["status"] == "published" and not first["activation_verified"]
+        assert len(requests) == 3
+        snapshots = set(r.publisher.snapshots.iterdir())
+        monkeypatch.setattr(
+            r.publisher, "seal", lambda *_: pytest.fail("A retry must not republish")
+        )
+        ready[0] = True
+        assert not r.once()["activation_verified"] and len(requests) == 3
+        now[0] += sync.ACTIVATION_RETRY_SECONDS
+        confirmed = r.once()
+        assert confirmed["status"] == "noop" and confirmed["activation_verified"]
+        assert confirmed["active_snapshot_id"] == first["active_snapshot_id"]
+        assert r.publisher.load_state()["activation_verified"] and len(requests) == 4
+        assert set(r.publisher.snapshots.iterdir()) == snapshots
+        now[0] += sync.ACTIVATION_RETRY_SECONDS
+        r.once()
+        assert len(requests) == 4
+
+
+@pytest.mark.parametrize("status", [201, 301, 302, 403, 500])
+def test_curl_rejects_non_200_without_following_redirects(
+    repository, monkeypatch, curl_processes, status
+):
+    r = repository
+    r.options.healthz_transport = "curl"
+    monkeypatch.setattr(r.publisher.stop, "wait", lambda _delay: False)
+    r.publisher.state["active_snapshot_id"] = "a" * 64
+    raw = json_bytes(healthy_payload(r.first, "a" * 64))
+
+    def respond(handler):
+        health_response(handler, raw, status=200 if handler.path == "/redirect-target" else status)
+
+    with health_endpoint(respond) as (url, requests):
+        r.options.healthz_url = url
+        result = r.publisher.execute("confirm_app_baseline", r.first)
+        assert result["status"] == "error" and result["reason"] == f"healthz_http_{status}"
+        r.publisher.state["active_snapshot_id"] = "a" * 64
+        r.publisher.verify_activation()
+        assert not r.publisher.state["activation_verified"]
+        assert len(requests) == 4 and all(path == "/healthz" for path, _ in requests)
+
+
+@pytest.mark.parametrize(
+    "case,reason",
+    [
+        ("invalid_json", "json_invalid"),
+        ("duplicate_key", "json_duplicate_key"),
+        ("non_object", "healthz_object_required"),
+        ("missing_status", "deployed_health_commit"),
+        ("wrong_status", "deployed_health_commit"),
+        ("wrong_service", "deployed_health_commit"),
+        ("wrong_web_commit", "deployed_health_commit"),
+        ("missing_backend_commit", "deployed_backend_commit"),
+        ("wrong_backend_commit", "deployed_backend_commit"),
+    ],
+)
+def test_curl_baseline_enforces_strict_health_contract(repository, curl_processes, case, reason):
+    r = repository
+    value = healthy_payload(r.first)
+    if case == "missing_status":
+        del value["status"]
+    elif case == "wrong_status":
+        value["status"] = "error"
+    elif case == "wrong_service":
+        value["service"] = "other"
+    elif case == "wrong_web_commit":
+        value["webSourceCommit"] = "0" * 40
+    elif case == "missing_backend_commit":
+        del value["backendSourceCommit"]
+    elif case == "wrong_backend_commit":
+        value["backendSourceCommit"] = "0" * 40
+    raw = {
+        "invalid_json": b"not json",
+        "duplicate_key": b'{"status":"ok","status":"ok"}',
+        "non_object": b"[]",
+    }.get(case, json_bytes(value))
+    r.options.healthz_transport = "curl"
+    with health_endpoint(lambda handler: health_response(handler, raw)) as (url, _):
+        r.options.healthz_url = url
+        result = r.publisher.execute("confirm_app_baseline", r.first)
+        assert result["status"] == "error" and result["reason"] == reason
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"not json",
+        b'{"liveReports":{},"liveReports":{}}',
+        b"[]",
+        b"{}",
+        json_bytes({"liveReports": []}),
+        json_bytes({"liveReports": {"degraded": False}}),
+        json_bytes({"liveReports": {"activeSnapshotId": "a" * 64}}),
+        json_bytes({"liveReports": {"activeSnapshotId": "a" * 64, "degraded": True}}),
+        json_bytes({"liveReports": {"activeSnapshotId": "a" * 64, "degraded": 0}}),
+        json_bytes({"liveReports": {"activeSnapshotId": "b" * 64, "degraded": False}}),
+    ],
+    ids=[
+        "invalid-json",
+        "duplicate-key",
+        "non-object",
+        "missing-live",
+        "non-object-live",
+        "missing-snapshot",
+        "missing-degraded",
+        "degraded",
+        "false-like",
+        "wrong-snapshot",
+    ],
+)
+def test_curl_activation_rejects_unhealthy_payload(repository, monkeypatch, curl_processes, raw):
+    r = repository
+    r.options.healthz_transport = "curl"
+    r.publisher.state["active_snapshot_id"] = "a" * 64
+    monkeypatch.setattr(r.publisher.stop, "wait", lambda _delay: False)
+    with health_endpoint(lambda handler: health_response(handler, raw)) as (url, requests):
+        r.options.healthz_url = url
+        r.publisher.verify_activation()
+        assert not r.publisher.state["activation_verified"] and len(requests) == 3
+
+
+def test_curl_accepts_exact_body_limit_without_status_bytes(curl_processes):
+    raw = b'{"padding":"' + b"x" * (sync.HEALTHZ_MAX_BYTES - 15) + b'"}\n'
+    assert len(raw) == sync.HEALTHZ_MAX_BYTES
+    with health_endpoint(lambda handler: health_response(handler, raw)) as (url, _):
+        assert sync.request_healthz(url, "curl", timeout=2) == {"padding": "x" * (len(raw) - 15)}
+
+
+def test_curl_treats_url_globs_as_one_literal_path(curl_processes):
+    with health_endpoint(lambda handler: health_response(handler, b"{}")) as (url, requests):
+        url += "/{one,two}/[1-3]"
+        options = sync.parse_args(["--once", "--healthz-transport", "curl", "--healthz-url", url])
+        assert sync.request_healthz(options.healthz_url, options.healthz_transport, timeout=2) == {}
+        assert [path for path, _ in requests] == ["/healthz/{one,two}/[1-3]"]
+
+
+def test_curl_aborts_an_unbounded_response_after_one_excess_byte(curl_processes):
+    disconnected = threading.Event()
+
+    def respond(handler):
+        handler.send_response(200)
+        handler.end_headers()
+        try:
+            while True:
+                handler.wfile.write(b"x" * 4096)
+                handler.wfile.flush()
+        finally:
+            disconnected.set()
+
+    with health_endpoint(respond) as (url, _):
+        started = time.monotonic()
+        with pytest.raises(sync.SyncError, match="^healthz_response_too_large$"):
+            sync.request_healthz(url, "curl", timeout=2)
+        assert time.monotonic() - started < 1.5
+        assert disconnected.wait(1)
+
+
+@pytest.mark.parametrize("timeout", [2, 5])
+def test_curl_slow_response_times_out_and_reaps_child(curl_processes, timeout):
+    release = threading.Event()
+    finished = threading.Event()
+
+    def respond(handler):
+        try:
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b"{")
+            handler.wfile.flush()
+            release.wait(10)
+        finally:
+            finished.set()
+
+    with health_endpoint(respond) as (url, _):
+        started = time.monotonic()
+        try:
+            with pytest.raises(sync.SyncError, match="^healthz_curl_timeout$"):
+                sync.request_healthz(url, "curl", timeout=timeout)
+            assert timeout - 0.3 <= time.monotonic() - started < timeout + 1.5
+        finally:
+            release.set()
+        assert finished.wait(1)
+
+
+def test_curl_ignores_inherited_proxies_and_curl_config(tmp_path, monkeypatch, curl_processes):
+    with health_endpoint(lambda handler: health_response(handler, b"proxy trap")) as (
+        proxy,
+        proxy_hits,
+    ):
+        proxy = proxy.removesuffix("/healthz")
+        for key in (
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "Http_Proxy",
+        ):
+            monkeypatch.setenv(key, proxy)
+        for key in ("NO_PROXY", "no_proxy", "No_Proxy"):
+            monkeypatch.setenv(key, "")
+        for key in ("HOME", "CURL_HOME", "XDG_CONFIG_HOME"):
+            monkeypatch.setenv(key, str(tmp_path))
+        (tmp_path / ".curlrc").write_text(
+            f'proxy = "{proxy}"\nnoproxy = ""\nheader = "Authorization: fixture-secret"\n'
+            'header = "Cookie: fixture-secret"\n',
+            encoding="utf-8",
+        )
+        with health_endpoint(lambda handler: health_response(handler, b'{"direct":true}')) as (
+            url,
+            hits,
+        ):
+            assert sync.request_healthz(url, "curl", timeout=2) == {"direct": True}
+            assert len(hits) == 1 and not proxy_hits
+            assert not {key.lower() for key in hits[0][1]} & {"authorization", "cookie"}
+
+
+@pytest.mark.parametrize(
+    "code,reason",
+    [
+        ("import time; time.sleep(60)", "healthz_curl_timeout"),
+        (
+            "import os,time; os.write(2,b'fixture-secret'*1000); time.sleep(60)",
+            "healthz_curl_stderr_limit",
+        ),
+        ("import sys; sys.stderr.write('fixture-secret'); sys.exit(7)", "healthz_curl_exit_7"),
+        (
+            "import os; os.write(1,b'{}'); os.write(2,b'200fixture-secret')",
+            "healthz_curl_status_invalid",
+        ),
+    ],
+    ids=["python-deadline", "bounded-stderr", "sanitized-exit", "invalid-status"],
+)
+def test_curl_subprocess_guards_cleanup_and_sanitize_errors(monkeypatch, code, reason):
+    start = subprocess.Popen
+    children = []
+
+    def substitute(_argv, **kwargs):
+        # Deliberately ignore curl's own timeout to test the Python-side guard.
+        process = start([sys.executable, "-c", code], **kwargs)
+        children.append(process)
+        return process
+
+    monkeypatch.setattr(sync.subprocess, "Popen", substitute)
+    started = time.monotonic()
+    with pytest.raises(sync.SyncError, match="^" + reason + "$"):
+        sync.request_healthz("http://127.0.0.1/healthz", "curl", timeout=0.3)
+    assert time.monotonic() - started < 1.5
+    assert len(children) == 1 and children[0].poll() is not None
+    assert children[0].stdout.closed and children[0].stderr.closed
+    assert not any(thread.name.startswith("healthz-curl-") for thread in threading.enumerate())
+
+
+def test_healthz_transport_defaults_to_urllib_and_rejects_invalid_choice():
+    assert sync.parse_args(["--once"]).healthz_transport == "urllib"
+    assert sync.parse_args(["--once", "--healthz-transport", "curl"]).healthz_transport == "curl"
+    with pytest.raises(sync.SyncError, match="^arguments_invalid$"):
+        sync.parse_args(["--once", "--healthz-transport", "wget"])
+
+
+@pytest.mark.parametrize("binary", [None, "curl", "/nonexistent/offline-curl"])
+def test_curl_requires_an_existing_absolute_executable(monkeypatch, binary):
+    monkeypatch.setattr(sync.Path, "is_file", lambda _: False)
+    monkeypatch.setattr(sync.shutil, "which", lambda _: binary)
+    with pytest.raises(sync.SyncError, match="^healthz_curl_unavailable$"):
+        sync.request_healthz("http://127.0.0.1/healthz", "curl", timeout=2)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///etc/passwd",
+        "http://127.0.0.1/healthz?q=1",
+        "http://127.0.0.1/healthz#frag",
+        "http://user:pass@127.0.0.1/healthz",
+        "http://@127.0.0.1/healthz",
+        "http://127.0.0.1/healthz\n",
+        "http://127.0.0.1/healthz\x7f",
+        "--next",
+    ],
+)
+def test_curl_transport_requires_a_validated_health_url(url):
+    with pytest.raises(sync.SyncError):
+        sync.parse_args(["--once", "--healthz-transport", "curl", "--healthz-url", url])
