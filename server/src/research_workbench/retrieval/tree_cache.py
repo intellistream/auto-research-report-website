@@ -4,6 +4,8 @@ Leases pin entries through asynchronous retrieval. Eviction never closes an inde
 in use; pinned bytes remain charged until release, including invalidated entries.
 """
 
+from __future__ import annotations
+
 import shutil
 import sqlite3
 import sys
@@ -11,7 +13,7 @@ import tempfile
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
@@ -20,6 +22,7 @@ from types import SimpleNamespace
 
 from .decision_rag import LocalFTS5Index
 from .transport_security import bounded_integer
+from .tree_builder import KBTree
 
 MAX_CACHE_BYTES = 512 * 1024 * 1024
 
@@ -111,6 +114,38 @@ class TreeCacheEntry:
     size_bytes: int
     users: int = 0
     valid: bool = True
+    owner_id: str = ""
+
+
+CacheIdentity = tuple[str, int, str]
+
+
+class TreeLease:
+    """One pinned reference. Release on a worker, since the last release may close SQLite."""
+
+    def __init__(
+        self, cache: KBTreeCache, key: CacheIdentity, entry: TreeCacheEntry, transient: bool
+    ) -> None:
+        self._cache = cache
+        self._key = key
+        self.entry = entry
+        self._transient = transient
+        self._released = False
+
+    def retain(self) -> TreeLease:
+        """Pin the same result for another waiter, including disk fallbacks."""
+        with self._cache._lock:
+            if self._released or not self.entry.valid or self._cache._closed:
+                raise RuntimeError("tree lease unavailable")
+            self.entry.users += 1
+            return TreeLease(self._cache, self._key, self.entry, self._transient)
+
+    def release(self) -> None:
+        """Return this reference exactly once."""
+        with self._cache._condition:
+            if not self._released:
+                self._released = True
+                self._cache._release(self._key, self.entry, self._transient)
 
 
 def _close_entries(*collections):
@@ -201,16 +236,7 @@ class KBTreeCache:
         set, supplied by the runtime's streaming DB preflight. Unknown factories
         reserve the available budget before being invoked and must fit it.
         """
-        if (
-            not isinstance(owner_user_id, str)
-            or not 1 <= len(owner_user_id) <= 128
-            or type(kb_generation) is not int
-            or not 1 <= kb_generation < 2**63
-            or not isinstance(tree_fingerprint, str)
-            or not 1 <= len(tree_fingerprint) <= 128
-        ):
-            raise ValueError("invalid cache identity")
-        key = (owner_user_id, kb_generation, tree_fingerprint)
+        key = self._identity(owner_user_id, kb_generation, tree_fingerprint)
         entry, transient = self._checkout(key, builder, builder_bytes, wait=wait)
         try:
             yield entry
@@ -220,14 +246,71 @@ class KBTreeCache:
             raise
         finally:
             with self._condition:
-                entry.users -= 1
-                if transient:
-                    entry.index.close()
-                    self._transient_bytes -= entry.size_bytes
-                    del self._transients[id(entry)]
-                elif not entry.users and (self._closed or not entry.valid):
-                    self._remove(key)
-                self._condition.notify_all()
+                self._release(key, entry, transient)
+
+    def _release(self, key: CacheIdentity, entry: TreeCacheEntry, transient: bool) -> None:
+        entry.users -= 1
+        if transient and not entry.users:
+            entry.index.close()
+            self._transient_bytes -= entry.size_bytes
+            del self._transients[id(entry)]
+        elif not entry.users and (self._closed or not entry.valid):
+            self._remove(key)
+        self._condition.notify_all()
+
+    @staticmethod
+    def _identity(owner_user_id: str, kb_generation: int, tree_fingerprint: str) -> CacheIdentity:
+        if (
+            not isinstance(owner_user_id, str)
+            or not 1 <= len(owner_user_id) <= 128
+            or type(kb_generation) is not int
+            or not 1 <= kb_generation < 2**63
+            or not isinstance(tree_fingerprint, str)
+            or not 1 <= len(tree_fingerprint) <= 128
+        ):
+            raise ValueError("invalid cache identity")
+        return (owner_user_id, kb_generation, tree_fingerprint)
+
+    @contextmanager
+    def metadata(self) -> Iterator[None]:
+        """Serialize external epoch transitions with publication. Never wait or do I/O here."""
+        with self._lock:
+            yield
+
+    def has_owner_entries(self, owner_id: str, *, valid_only: bool = False) -> bool:
+        """Check reusable keys, optionally including invalid pins and temporary indexes."""
+        with self._lock:
+            if valid_only:
+                return any(
+                    key[0] == owner_id and entry.valid for key, entry in self._entries.items()
+                )
+            return any(key[0] == owner_id for key in self._entries) or any(
+                entry.owner_id == owner_id for entry in self._transients.values()
+            )
+
+    def acquire_hot_lease(
+        self, owner_user_id: str, kb_generation: int, tree_fingerprint: str
+    ) -> TreeLease | None:
+        """Pin a valid hit without construction, waiting for admission, or SQLite I/O."""
+        key = self._identity(owner_user_id, kb_generation, tree_fingerprint)
+        with self._lock:
+            entry = self._cached(key)
+            return TreeLease(self, key, entry, False) if entry is not None else None
+
+    def acquire_guarded_lease(
+        self,
+        key: CacheIdentity,
+        builder: Callable[[], KBTree],
+        *,
+        builder_bytes: int | None,
+        check_epoch: Callable[[], None],
+    ) -> TreeLease:
+        """Worker checkout with a metadata-only guard that raises on revocation."""
+        key = self._identity(*key)
+        entry, transient = self._checkout_guarded(
+            key, builder, builder_bytes, check_epoch=check_epoch
+        )
+        return TreeLease(self, key, entry, transient)
 
     def _cached(self, key):
         if self._closed:
@@ -241,7 +324,20 @@ class KBTreeCache:
         return None
 
     def _checkout(self, key, builder, builder_bytes, *, wait=True):
+        return self._checkout_guarded(key, builder, builder_bytes, wait=wait, check_epoch=None)
+
+    def _checkout_guarded(
+        self,
+        key: CacheIdentity,
+        builder: Callable[[], KBTree],
+        builder_bytes: int | None,
+        *,
+        wait: bool = True,
+        check_epoch: Callable[[], None] | None,
+    ) -> tuple[TreeCacheEntry, bool]:
         with self._lock:
+            if check_epoch is not None:
+                check_epoch()
             entry = self._cached(key)
             if entry is not None:
                 return entry, False
@@ -260,6 +356,8 @@ class KBTreeCache:
             tree = None
             try:
                 with self._condition:
+                    if check_epoch is not None:
+                        check_epoch()
                     entry = self._cached(key)
                     if entry is not None:
                         return entry, False
@@ -276,6 +374,8 @@ class KBTreeCache:
                         self._oversized += int(initial > self.max_bytes)
                         raise TreeCacheCapacityError()
                     reserved = initial
+                    if check_epoch is not None:
+                        check_epoch()
                 tree = builder()
                 tree_bytes = estimate_tree_entry_bytes(tree, include_fts_estimate=False)
                 estimated = estimate_tree_entry_bytes(tree)
@@ -346,6 +446,8 @@ class KBTreeCache:
                 with self._condition:
                     if self._closed:
                         raise RuntimeError("tree cache closed")
+                    if check_epoch is not None:
+                        check_epoch()
                     transient = disk or epoch != self._epoch or key in self._entries
                     if not transient and len(self._entries) >= self.max_entries:
                         for old_key, old in tuple(self._entries.items()):
@@ -354,7 +456,7 @@ class KBTreeCache:
                                 self._evictions += 1
                                 break
                         transient = len(self._entries) >= self.max_entries
-                    entry = TreeCacheEntry(tree, index, reserved, users=1)
+                    entry = TreeCacheEntry(tree, index, reserved, users=1, owner_id=key[0])
                     if transient:
                         self._transients[id(entry)] = entry
                         self._transient_bytes += reserved
