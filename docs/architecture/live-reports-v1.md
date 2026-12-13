@@ -464,6 +464,22 @@ tampering. Baseline evidence survives pure-static publications, recovery and rol
 
 ### Controlled upgrade and two rollback levels
 
+Project evidence reads an excerpt and its identity fields from the same acquired
+publication, including the v1 web fallback during migration. Current searchable
+topic mappings share the activation validator: the canonical route must point
+back to the same hash and path; same-path query aliases remain valid. PNG source
+verification streams under the 64 MiB media limit rather than the 32 MiB JSON
+limit.
+
+Unconfirmed activation is checked again on a later noop, at most once per 30
+seconds for the same snapshot in a running publisher. Recovery may check
+immediately; restarting the publisher also resets this in-memory limit. Each
+check has at most three probes and requires an exact snapshot ID and literal
+`degraded: false`. It updates diagnostic state without rebuilding the snapshot.
+Rollback skips only proven snapshot-contract violations: an indeterminate I/O
+failure aborts with pause preserved and leaves ACTIVE unchanged, so an operator
+can retry without silently dropping historical URLs.
+
 1. Freeze reviewed app/content SHAs, existing ACTIVE/state, old API and sync
    wheels, script hashes and current release. Run offline tests first. Stop the
    old publisher for the entire transition; never run two publisher versions.

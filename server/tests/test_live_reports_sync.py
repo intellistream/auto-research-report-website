@@ -1,8 +1,10 @@
 """Offline publisher tests: real Git objects, publication journals and leased files."""
 
 import contextlib
+import errno
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -360,6 +362,177 @@ def test_rollback_pairs_indexes_and_retains_hashes_while_paused(repository):
     assert r.once()["status"] == "paused"
     assert r.publisher.execute("resume")["status"] == "resumed"
     assert r.once()["status"] == "published"
+
+
+@pytest.mark.parametrize("io_errno", [errno.EMFILE, errno.EIO])
+def test_rollback_io_fault_in_other_valid_history_aborts_without_losing_urls(
+    repository, monkeypatch, io_errno
+):
+    from PIL import Image
+    from test_static_cache_and_live_reports import v2_snapshot_build
+
+    r = repository
+    first = r.once()
+    r.feedback("current batch")
+    r.commit()
+    r.once()
+    pixels = io.BytesIO()
+    with Image.new("RGB", (2, 2), "green") as image:
+        image.save(pixels, format="PNG")
+    raw = pixels.getvalue()
+    historical_media = f"feedback-pages/media/{hashlib.sha256(raw).hexdigest()}.png"
+    third, third_root = v2_snapshot_build(
+        r.root / "other-history",
+        text="Archive present only in the third history",
+        mutate=lambda data, _manifest: data.update({historical_media: raw}),
+    )
+    third_root.rename(r.publisher.snapshots / third)
+    third_snapshot = sync.validate_snapshot(r.publisher.snapshots / third, third)
+    try:
+        retained = {
+            name: dict(metadata)
+            for name, metadata in third_snapshot.files.items()
+            if sync.is_immutable_report_path(name)
+        }
+    finally:
+        third_snapshot.release()
+    pointer = (r.publisher.reports / "ACTIVE").read_bytes()
+    validate = sync.validate_snapshot
+    faulted = False
+
+    def transient_fault(directory, snapshot_id=None):
+        nonlocal faulted
+        if snapshot_id == third and not faulted:
+            faulted = True
+            raise OSError(io_errno, "simulated historical I/O failure")
+        return validate(directory, snapshot_id)
+
+    monkeypatch.setattr(sync, "validate_snapshot", transient_fault)
+    failed = r.publisher.execute("rollback", first["active_snapshot_id"])
+    assert faulted and failed["status"] == "error"
+    assert (r.publisher.reports / "ACTIVE").read_bytes() == pointer
+    state = r.publisher.load_state()
+    assert state["paused"] and state["pause_reason"] == "rollback"
+    assert state["pending_publication"] is None
+    retried = r.publisher.execute("rollback", first["active_snapshot_id"])
+    assert retried["status"] == "rolled_back" and retried["paused"]
+    with r.publisher.active() as snapshot:
+        assert historical_media in snapshot.files
+        assert all(dict(snapshot.files[name]) == metadata for name, metadata in retained.items())
+
+
+def test_rollback_skips_only_proven_invalid_historical_contract(repository):
+    r = repository
+    first = r.once()
+    r.feedback("current batch")
+    r.commit()
+    r.once()
+    invalid = r.publisher.snapshots / ("0" * 64)
+    invalid.mkdir()
+    (invalid / "LEASE").write_bytes(b"")
+    (invalid / sync.REPORTS_MANIFEST).write_bytes(b"not a snapshot")
+    result = r.publisher.execute("rollback", first["active_snapshot_id"])
+    assert result["status"] == "rolled_back" and result["paused"]
+
+
+def test_unconfirmed_activation_retries_on_noop_with_a_rate_limit(repository, monkeypatch):
+    r = repository
+    now = [100.0]
+    real_time = sync.time
+
+    class Clock:
+        def monotonic(self):
+            return now[0]
+
+        def __getattr__(self, name):
+            return getattr(real_time, name)
+
+    frame = {"activeSnapshotId": "not loaded yet", "degraded": False}
+    calls = []
+
+    class Health:
+        def open(self, url, timeout):
+            calls.append((url, timeout))
+            return io.BytesIO(json_bytes({"liveReports": dict(frame)}))
+
+    monkeypatch.setattr(sync, "time", Clock())
+    monkeypatch.setattr(sync.urllib.request, "build_opener", lambda *_: Health())
+    monkeypatch.setattr(r.publisher.stop, "wait", lambda _delay: False)
+    r.options.healthz_url = "http://127.0.0.1/healthz"
+    first = r.once()
+    snapshot_id = first["active_snapshot_id"]
+    assert first["status"] == "published" and not first["activation_verified"]
+    assert len(calls) == 3
+    snapshots = set(r.publisher.snapshots.iterdir())
+    monkeypatch.setattr(r.publisher, "seal", lambda *_: pytest.fail("A retry must not republish"))
+    frame.update(activeSnapshotId=snapshot_id, degraded=False)
+    early = r.once()
+    assert early["status"] == "noop" and not early["activation_verified"]
+    assert len(calls) == 3
+    # Degraded, stale, absent and false-like values cannot confirm activation.
+    for unhealthy in (
+        {"activeSnapshotId": snapshot_id, "degraded": True},
+        {"activeSnapshotId": "0" * 64, "degraded": False},
+        {"activeSnapshotId": snapshot_id},
+        {"activeSnapshotId": snapshot_id, "degraded": 0},
+    ):
+        now[0] += sync.ACTIVATION_RETRY_SECONDS
+        frame.clear()
+        frame.update(unhealthy)
+        before = len(calls)
+        result = r.once()
+        assert result["status"] == "noop" and not result["activation_verified"]
+        assert len(calls) == before + 3
+        r.once()
+        assert len(calls) == before + 3  # No additional probe within the interval.
+    now[0] += sync.ACTIVATION_RETRY_SECONDS
+    frame.clear()
+    frame.update(activeSnapshotId=snapshot_id, degraded=False)
+    before = len(calls)
+    confirmed = r.once()
+    assert confirmed["status"] == "noop" and confirmed["activation_verified"]
+    assert confirmed["active_snapshot_id"] == snapshot_id and len(calls) == before + 1
+    assert r.publisher.load_state()["activation_verified"]
+    assert set(r.publisher.snapshots.iterdir()) == snapshots
+    now[0] += sync.ACTIVATION_RETRY_SECONDS
+    r.once()
+    assert len(calls) == before + 1
+
+
+def test_recovery_rechecks_activation_without_republishing(repository, monkeypatch):
+    r = repository
+    r.once()
+    r.feedback("crash after pointer replacement")
+    r.commit()
+    replace = r.publisher.replace_active
+
+    def crash(snapshot_id):
+        replace(snapshot_id)
+        raise SystemExit("simulated crash before bookkeeping")
+
+    monkeypatch.setattr(r.publisher, "replace_active", crash)
+    with pytest.raises(SystemExit):
+        r.publisher.execute("once")
+    monkeypatch.setattr(r.publisher, "replace_active", replace)
+    snapshot_id = r.publisher.pointer()
+    snapshots = set(r.publisher.snapshots.iterdir())
+    probes = []
+
+    class Health:
+        def open(self, url, timeout):
+            probes.append(url)
+            return io.BytesIO(
+                json_bytes({"liveReports": {"activeSnapshotId": snapshot_id, "degraded": False}})
+            )
+
+    monkeypatch.setattr(sync.urllib.request, "build_opener", lambda *_: Health())
+    monkeypatch.setattr(r.publisher, "seal", lambda *_: pytest.fail("Recovery must not republish"))
+    r.options.healthz_url = "http://127.0.0.1/healthz"
+    result = r.once()
+    assert result["status"] == "noop" and result["activation_verified"]
+    assert result["pending_publication"] is None
+    assert result["active_snapshot_id"] == snapshot_id and len(probes) == 1
+    assert set(r.publisher.snapshots.iterdir()) == snapshots
 
 
 @pytest.mark.parametrize("mode", ["100755", "120000", "160000"])

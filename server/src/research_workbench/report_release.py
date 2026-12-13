@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -755,6 +756,8 @@ def validate_encodings(root, files, encodings):
                 with gzip.GzipFile(fileobj=stream) as compressed:
                     raw = compressed.read(identity["size"] + 1)
             except (OSError, EOFError, zlib.error) as exc:
+                if isinstance(exc, OSError) and exc.errno is not None:
+                    raise  # An I/O fault cannot establish that an archive is invalid.
                 raise ReleaseValidationError("encoding_gzip") from exc
         _require(
             len(raw) == identity["size"] and hashlib.sha256(raw).hexdigest() == identity["sha256"],
@@ -863,6 +866,37 @@ def validate_report_indexes(root, files):
     return documents
 
 
+def searchable_topic_path(route):
+    """The shared discovery boundary for current topic pages and query aliases."""
+    if not isinstance(route, str):
+        return None
+    try:
+        parsed = urlsplit(route)
+    except (TypeError, ValueError):
+        return None
+    if (
+        parsed.scheme
+        or parsed.netloc
+        or not re.fullmatch(r"/topics/[a-z0-9-]+", parsed.path)
+        or "version=" in parsed.query
+    ):
+        return None
+    return parsed.path
+
+
+def validate_topic_page_mapping(index, route, version, canonical):
+    """A searchable alias must point back to its own registered canonical path."""
+    try:
+        valid = (
+            isinstance(canonical, str)
+            and index.get(canonical) == version
+            and urlsplit(canonical).path == searchable_topic_path(route)
+        )
+    except ValueError:
+        valid = False
+    _require(valid, "feedback_topic_mapping")
+
+
 def validate_feedback_indexes(root, files, catalog):
     """Validate every archive, including history no longer selected by the index.
 
@@ -929,6 +963,9 @@ def validate_feedback_indexes(root, files, catalog):
         ),
         "feedback_route",
     )
+    for route, version in index.items():
+        if searchable_topic_path(route) is not None:
+            validate_topic_page_mapping(index, route, version, documents[version]["route"])
     day = max(catalog["days"])
     route = f"/reports/{day}"
     current_route = f"{route}?version={catalog['days'][day]['current']}"

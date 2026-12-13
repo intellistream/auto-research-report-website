@@ -74,6 +74,7 @@ STAGES = {
     "confirm_app_baseline",
 }
 HOT_PREFIXES = (b"public/word-reports/", b"public/feedback-pages/")
+ACTIVATION_RETRY_SECONDS = 30.0
 
 
 class SyncError(ValueError):
@@ -634,6 +635,8 @@ class Publisher:
         self.locked = False
         self.git = None
         self.gid = None
+        self._activation_retry_id = None
+        self._activation_retry_after = 0.0
 
     def directory(self, path, mode, uid=None, gid=None):
         safe_path(path)
@@ -1118,6 +1121,7 @@ class Publisher:
             finally:
                 snapshot.release()
             self.finish_publication(pending)
+            self.verify_activation()
         elif active == pending["previous_id"]:
             # The pointer was never committed. Retry from upstream next cycle.
             self.state["pending_publication"] = None
@@ -1183,9 +1187,23 @@ class Publisher:
         self.finish_publication(pending)
 
     def verify_activation(self):
-        self.state["activation_verified"] = False
-        if not self.options.healthz_url:
+        snapshot_id = self.state["active_snapshot_id"]
+        if (
+            not self.options.healthz_url
+            or snapshot_id is None
+            or self.state["activation_verified"]
+        ):
             return
+        now = time.monotonic()
+        if (
+            self._activation_retry_id == snapshot_id
+            and now < self._activation_retry_after
+        ):
+            return
+        # Bound retries within a long-running publisher. A new process may probe
+        # immediately after recovery; a new snapshot always gets its own probe.
+        self._activation_retry_id = snapshot_id
+        self._activation_retry_after = now + ACTIVATION_RETRY_SECONDS
 
         # No cookies, inherited proxy, credentials, redirects or raw response logs.
         class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1200,9 +1218,11 @@ class Publisher:
                 with opener.open(self.options.healthz_url, timeout=2) as response:
                     data = strict_json_loads(response.read(65537))
                     live = data.get("liveReports", {})
-                    if live.get("activeSnapshotId") == self.state[
-                        "active_snapshot_id"
-                    ] and not live.get("degraded", True):
+                    if (
+                        isinstance(live, dict)
+                        and live.get("activeSnapshotId") == snapshot_id
+                        and live.get("degraded") is False
+                    ):
                         self.state["activation_verified"] = True
                         return
             except Exception:
@@ -1375,6 +1395,7 @@ class Publisher:
                     last_accepted_commit=commit, allow_non_fast_forward_once=False
                 )
                 self.note_poll()
+                self.verify_activation()
                 return {"status": "noop"}
             with self.candidate_directory() as directory:
                 self.stage = "extract"
@@ -1410,8 +1431,9 @@ class Publisher:
                     continue
                 try:
                     snapshot = validate_snapshot(self.snapshots / name, name)
-                except (OSError, ValueError):
-                    continue  # The union includes all OTHER valid snapshots only.
+                except ReleaseValidationError:
+                    continue  # Only a proven contract violation can be omitted.
+                # Unknown I/O failures must abort: this archive may own unique URLs.
                 sources[name] = snapshot
                 stack.callback(snapshot.release)
             selection = {

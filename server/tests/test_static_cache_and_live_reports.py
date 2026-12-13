@@ -1599,6 +1599,92 @@ def test_app_lifespan_poll_health_and_shutdown(tmp_path, monkeypatch):
         assert exclusive_available(root)
 
 
+@pytest.mark.parametrize("case", ["wrong_topic", "missing_canonical", "same_path_alias"])
+def test_v2_topic_mapping_contract_matches_search(tmp_path, case):
+    from types import SimpleNamespace
+
+    from research_workbench.public_content_search import search_publications
+    from research_workbench.public_content_source import PublicSourceResolver, SourceResolutionError
+
+    def topics(data, _manifest):
+        index = json.loads(data["feedback-pages/index.json"])
+        versions = {}
+        for topic, text in (("a", "needlealpha"), ("b", "needlebeta")):
+            canonical = f"/topics/{topic}"
+            if topic == "a" and case != "wrong_topic":
+                canonical += "?view=canonical"
+            document = {
+                "page": f"topics-{topic}",
+                "route": canonical,
+                "title": topic,
+                "blocks": [{"text": text, "context": topic}],
+            }
+            raw = json_bytes(document)
+            version = digest(raw)
+            data[f"feedback-pages/documents/{version}.json"] = raw
+            index[f"/topics/{topic}"] = version
+            versions[topic] = version
+        if case == "wrong_topic":
+            index["/topics/a"] = versions["b"]
+        if case == "same_path_alias":
+            index["/topics/a?view=canonical"] = versions["a"]
+            index["/topics/a?card=detail"] = versions["a"]
+        data["feedback-pages/index.json"] = json_bytes(index)
+        data["feedback-pages/release.json"] = json_bytes(
+            {"inputs": "c" * 64, "index": digest(data["feedback-pages/index.json"])}
+        )
+
+    reports = tmp_path / "reports"
+    first, _ = v2_snapshot_build(reports)
+    sid, root = v2_snapshot_build(reports, mutate=topics)
+    manager = LiveReportsManager(reports)
+    activate(reports, first)
+    manager.reload_if_changed()
+    try:
+        if case == "same_path_alias":
+            snapshot = validate_snapshot(root, sid)
+            snapshot.release()
+            activate(reports, sid)
+            manager.reload_if_changed()
+            assert manager.summary()["activeSnapshotId"] == sid
+            results = search_publications(
+                PublicSourceResolver(live_manager=lambda: manager), "needlealpha"
+            )
+            assert len(results["results"]) == 1
+            assert results["results"][0]["text"] == "needlealpha"
+        else:
+            with pytest.raises(ReleaseValidationError, match="feedback_topic_mapping"):
+                validate_snapshot(root, sid)
+            activate(reports, sid)
+            manager.reload_if_changed()
+            assert manager.summary()["activeSnapshotId"] == first
+            assert manager.summary()["degraded"]
+            # Legacy web reads enforce the very same mapping rule as activation.
+            manifest = json.loads((root / releases.REPORTS_MANIFEST).read_bytes())
+            resolver = PublicSourceResolver(
+                SimpleNamespace(directory=root, files=manifest["files"])
+            )
+            with pytest.raises(SourceResolutionError, match="version_mismatch"):
+                search_publications(resolver, "needlealpha")
+    finally:
+        manager.close()
+
+
+def test_snapshot_gzip_io_fault_is_not_misclassified_as_invalid_content(tmp_path, monkeypatch):
+    import errno
+
+    sid, root = v2_snapshot_build(tmp_path)
+
+    def io_fault(*_args, **_kwargs):
+        raise OSError(errno.EIO, "simulated gzip input failure")
+
+    monkeypatch.setattr(releases.gzip.GzipFile, "read", io_fault)
+    with pytest.raises(OSError) as error:
+        validate_snapshot(root, sid)
+    assert error.value.errno == errno.EIO
+    assert exclusive_available(root)
+
+
 def test_v2_http_pair_cache_exclusive_and_last_good(tmp_path):
     reports, web = tmp_path / "reports", tmp_path / "web"
     first, _ = v2_snapshot_build(reports)
