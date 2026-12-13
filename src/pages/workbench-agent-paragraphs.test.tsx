@@ -116,3 +116,46 @@ it("reuses the backend resource identity across different transport attachment I
   show(message([{text:"One paragraph",citations:[{...file(),resourceId:"same-resource",citationId:"one"}]},{text:"Another paragraph",citations:[{...file(),resourceId:"same-resource",citationId:"two"}]}]));
   expect(screen.getAllByRole("button",{name:"来源 1"})).toHaveLength(2);expect(screen.queryByText("来源 2")).toBeNull();
 });
+describe("workbench answer Markdown (#277)", () => {
+  const sample = [
+    "# 先分清三个来源", "", "- **事实**：管理 KV。", "- *公开证据*", "",
+    "## 按已知事实重建", "", "| 维度 | 内容 |", "|---|---|", "| 缓存 | 释放 |", "",
+    "### 步骤", "", "1. 输入", "   - 硬件", "2. 来源", "", "#### 示意", "",
+    "> 示例", "", "配置 `cache_size`，[文档](https://example.org/doc)。", "",
+    "```py", "if ok:", "", "    run()", "```",
+  ].join("\n");
+  it.each(["body", "paragraph", "cited"])("renders semantic %s while preserving structured citations", mode => {
+    const citations = mode === "cited" ? [file()] : [];
+    show(mode === "body" ? message(undefined, {body:sample}) : message([{text:sample, citations}]));
+    const root = screen.getByRole("article");
+    for (const selector of ["h1","h2","h3","h4","strong","em","ol ul li","blockquote","p code","table th","table td"]) {
+      expect(root.querySelector(selector), selector).toBeTruthy();
+    }
+    expect(root.querySelector("pre code")?.textContent).toBe("if ok:\n\n    run()\n");
+    expect(screen.getByRole("region", {name:"回答表格"}).tabIndex).toBe(0);
+    const link=screen.getByRole("link",{name:"文档"});
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(screen.queryAllByText("来源 1")).toHaveLength(citations.length);
+  });
+
+  it("keeps model text separate from real sources and never loads markup or images", () => {
+    show(message(undefined,{body:"**引用** [1] [不可跳转](javascript:noop) ![图片说明](https://example.org/i)\n\n<iframe srcdoc='x'></iframe>\n\n<img src=x onerror=noop>"}));
+    expect(document.querySelector(".wb-agent-message img, iframe, script, [onerror], a, .wb-agent-citations")).toBeNull();
+    for (const part of ["[1]","不可跳转","图片说明"]) expect(document.body.textContent).toContain(part);
+  });
+  it("keeps user text literal", () => {
+    show(message(undefined, {role:"user",body:sample}));
+    expect(document.querySelector(".wb-agent-message-body")?.textContent).toBe(sample);
+    expect(document.querySelector("table, h1, a")).toBeNull();
+  });
+  it("keeps a fence, table and nested list intact across paragraph boundaries without losing sources", () => {
+    show(message(["```ts\nif (ok) {", "  run();\n}\n```", "| A | B |", "|---|---|", "| x | y |", "1. 准备", "   - 设备", "2. 开始"]
+      .map((text, i) => ({text,citations:i===0||i===3||i===6?[file()]:[]}))));
+    expect(document.querySelector("pre code")?.textContent).toBe("if (ok) {\n\n  run();\n}\n");
+    expect(screen.getByRole("cell",{name:"y"})).toBeTruthy();
+    expect(document.querySelector("ol ul li")?.textContent).toContain("设备");
+    expect(document.querySelectorAll("[data-paragraph-index]")).toHaveLength(8);
+    for (const n of [1,4,7]) expect(screen.getByLabelText(`第 ${n} 段来源`).textContent).toContain("来源 1");
+  });
+});
