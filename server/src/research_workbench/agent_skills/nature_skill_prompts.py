@@ -230,7 +230,8 @@ def _outside_code_fences(markdown):
 def _substantive_body(text):
     # Shared notices and citations cannot make an empty section substantive or
     # disguise the same boilerplate repeated under different headings.
-    text = re.sub(r"\[材料[:：][^\]]*\]|视觉未核查|本期不直接生成\s*\.pptx", "", text)
+    text = _CITATION_WITH_LABEL.sub("", text)
+    text = re.sub(r"视觉未核查|本期不直接生成\s*\.pptx", "", text)
     text = re.sub(r"[\W_]+", "", text).casefold()
     return re.sub(
         r"(?:(?:这个|该|本)(?:问题|方向|主题|研究))?(?:值得|需要|有待)(?:进一步)?(?:深入)?研究"
@@ -243,16 +244,22 @@ def _substantive_body(text):
 
 _CITATION_START = re.compile(r"\[材料[:：]")
 _CITATION = re.compile(_CITATION_START.pattern + r"([^\s\[\]]+)(?:[ \t]+([^\[\]\r\n]+))?\]")
+_LABEL = (
+    r"(?:图|表|Fig\.|Figure|Tab\.|Table)[ \t]*[0-9]{1,4}"
+    r"|(?:§|Section)[ \t]*[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}"
+    r"|(?:Appendix|附录)[ \t]*[A-Z]"
+)
+_CITATION_WITH_LABEL = re.compile(_CITATION.pattern + rf"(?:（(?:{_LABEL})）|\((?:{_LABEL})\))?")
 _PAGE_ITEM = re.compile(
     r"(pp?\.)?[ \t]*([0-9]{1,8})(?:[ \t]*[-–—~][ \t]*(?:p\.[ \t]*)?([0-9]{1,8}))?"
-    r"(?:[ \t]+((?:图|表|Fig\.|Figure|Tab\.|Table)[ \t]*[0-9]{1,4}"
-    r"|(?:§|Section)[ \t]*[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}"
-    r"|(?:Appendix|附录)[ \t]*[A-Z]))?"
+    rf"(?:[ \t]+({_LABEL}))?"
 )
 _H2 = re.compile(
     r"^ {0,3}##(?:[ \t]+([^\r\n]*?)(?:[ \t]+#+[ \t]*)?)?\r?$"
     r"|^ {0,3}(?!#{1,6}(?:[ \t]|$)|(?:[-_*][ \t]*){3,}\r?$)"
-    r"(\S[^\r\n]*)\r?\n {0,3}-{3,}[ \t]*\r?$",
+    r"(?![>|]|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|\r?$)|-+[ \t]*\r?$)"
+    r"(?!:?-+:?[ \t]*\|)"
+    r"(\S[^\r\n]*)\r?\n {0,3}-+[ \t]*\r?$",
     re.MULTILINE,
 )
 
@@ -267,7 +274,7 @@ def _expand_citation(identity, locator, authorized):
             return None
         _, first, last, label = match.groups()
         start, end = int(first), int(last or first)
-        if start < 1 or not 0 <= end - start <= 10:
+        if start < 1 or not 1 <= end - start + 1 <= 10:
             return None
         for page in range(start, end + 1):
             if page not in authorized:
@@ -307,8 +314,8 @@ def normalize_output(stage, markdown, *, materials=None):
     normalized = "".join(pieces)
     if len(normalized) > stage.stage.maxOutputChars:
         return None
-    # Check the original sections so relocated figure labels cannot fill an empty body.
-    sections = list(_H2.finditer(_outside_code_fences(markdown)))
+    # Validate exactly the canonical sections that will be stored and reused.
+    sections = list(_H2.finditer(_outside_code_fences(normalized)))
     required = STAGE_PROMPTS[stage.stage.stageKey].headings
     headings = [(match[1] or match[2] or "").strip() for match in sections]
     if (
@@ -320,8 +327,8 @@ def normalize_output(stage, markdown, *, materials=None):
         return None
     bodies = []
     for index, match in enumerate(sections):
-        end = sections[index + 1].start() if index + 1 < len(sections) else len(markdown)
-        body = _substantive_body(markdown[match.end() : end])
+        end = sections[index + 1].start() if index + 1 < len(sections) else len(normalized)
+        body = _substantive_body(normalized[match.end() : end])
         concise_question = headings[index] in {"核心问题", "可证伪问题"}
         if len(body) < (8 if concise_question else 16) or len(set(body)) < (
             6 if concise_question else 8
@@ -331,7 +338,7 @@ def normalize_output(stage, markdown, *, materials=None):
             bodies.append(body)
     if len(set(bodies)) == 1:
         return None
-    if stage.skillKey == "paper_reading" and "视觉未核查" not in markdown:
+    if stage.skillKey == "paper_reading" and "视觉未核查" not in normalized:
         return None
     return normalized
 

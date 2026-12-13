@@ -1354,7 +1354,7 @@ def citation_stage():
             for sep in ("-", "–", "—", "~", " – p.")
         ),
         ("p.8-8", [8]),
-        ("p.1-11", list(range(1, 12))),
+        ("p.1-10", list(range(1, 11))),
         *((s, [3, 7]) for s in ("p.3, p.7", "p.3,7", "p.3、p.7", "p.3/p.7", "pp.3, 7")),
         ("p.6, p.7, p.10", [6, 7, 10]),
         ("p.2, p.11–12", [2, 11, 12]),
@@ -1403,6 +1403,7 @@ def test_compound_citations(citation_stage, locator, expected):
         "M1 p.99",
         "M1 p.9-8",
         "M1 p.1-50",
+        "M1 p.1-11",
         "M1 p.1-12",
         "M1 p.14-18",
         "M1 p.1,15,19",
@@ -1443,6 +1444,68 @@ def test_unknown_alias_rejected_even_alongside_valid_citation(runs, env, go, bad
     final = wf.get(runs, initial).json()
     assert final["errorCode"] == "stage_output_invalid" and not final["artifacts"]
     assert go.calls == ["ingest_evidence"] and attempts(runs)[0]["cost_units"] == COST
+
+
+@pytest.mark.parametrize("label", ["Table 2", "Fig. 7", "图7", "§5", "Section 6.4", "附录A"])
+def test_citation_labels_cannot_disguise_duplicate_sections(citation_stage, label):
+    key = citation_stage.stage.stageKey
+    inside = f"[材料:M1 p.1 {label}]"
+    outside = f"[材料:M1 p.1]（{label}）"
+    ascii_label = f"[材料:M1 p.1]({label})"
+    for marker in (outside, ascii_label):
+        mixed = "\n".join(
+            f"## {heading}\n各次实验均采用同一模型规模和相同硬件预算，比较端到端延迟。"
+            + (inside if index % 2 else marker)
+            for index, heading in enumerate(STAGE_PROMPTS[key].headings)
+        )
+        assert normalize_output(citation_stage, mixed) is None
+        valid = body(key) + "\n" + inside + marker
+        result = normalize_output(citation_stage, valid)
+        assert result and normalize_output(citation_stage, result) == result
+        assert result == normalize_output(citation_stage, valid.replace(inside, outside))
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "\n## 补充说明\n" + "".join(f"[材料:M1 p.1]（Table {i}）" for i in range(1, 5)),
+        "\n## 补充说明\n" + "".join(f"[材料:M1 p.1 Table {i}]" for i in range(1, 5)),
+        "".join(f"\n补充说明{i}\n--\n正文" for i in range(4)),
+    ],
+)
+def test_empty_supplement_cannot_reach_next_stage(runs, env, go, suffix):
+    view, _, _ = local_manifest(runs, env)
+    go.transform = lambda key, text: text + suffix
+    initial, _ = wf.create(runs, view=view)
+    final = wf.get(runs, initial).json()
+    assert final["errorCode"] == "stage_output_invalid" and not final["artifacts"]
+    assert go.calls == ["ingest_evidence"]
+
+
+@pytest.mark.parametrize("underline", ["-", "--", "---"])
+def test_setext_boundaries(citation_stage, underline):
+    base = body(citation_stage.stage.stageKey) + "\n[材料:M1]"
+    assert not validate_output(citation_stage, base + f"\n补充说明\n{underline}\n正文")
+    extra = [
+        f"\n补充说明{i}\n{underline}\n应补充真实请求分布与调优次数，排除负载漂移导致的替代解释。"
+        for i in range(4)
+    ]
+    assert validate_output(citation_stage, base + "".join(extra[:3]))
+    assert not validate_output(citation_stage, base + "".join(extra))
+    for line in (
+        "- item",
+        "* item",
+        "+ item",
+        "1. item",
+        "2) item",
+        "> 引用",
+        "|列|",
+        "|---|",
+        "---|---",
+        "",
+    ):
+        assert validate_output(citation_stage, base + f"\n{line}\n{underline}")
+    assert validate_output(citation_stage, base + f"\n~~~\n示例\n{underline}\n~~~")
 
 
 @pytest.mark.parametrize("extra", [1, 2, 3, 4])
