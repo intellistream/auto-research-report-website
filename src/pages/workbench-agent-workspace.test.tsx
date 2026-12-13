@@ -331,18 +331,20 @@ describe("issue 273 cross-route drafts", () => {
     try {
       render(<StrictMode><HashRouter><WorkbenchSessionProvider><SearchRouteHarness /></WorkbenchSessionProvider></HashRouter></StrictMode>);
       await ready();
-      fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
-      fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
+      // The main workbench's compact action menu only shows primary skills.
+      // Search by keyword to select a secondary skill and a report reference.
+      searchMention("检索笔记");
+      fireEvent.click(await screen.findByRole("option", { name: "@检索笔记" }));
       searchMention("报告：");
-      const option = (await screen.findAllByRole("option")).find(item => item.textContent?.includes("@报告："));
-      expect(option).toBeTruthy(); fireEvent.click(option!);
+      const options = await screen.findAllByRole("option", { name: /^@报告：/ });
+      fireEvent.click(options[0]);
       const reference = screen.getByRole("button", { name: /^移除引用：/ }).getAttribute("aria-label")!;
       fireEvent.change(composer(), { target: { value: "跨专题导航的原始研究草稿" } });
       fireEvent.click(await screen.findByLabelText("本轮略过"));
       fireEvent.click(screen.getByRole("button", { name: "顶部全局搜索" }));
       fireEvent.click(screen.getByRole("tab", { name: "专题与推理环节" }));
       fireEvent.change(screen.getByRole("searchbox", { name: "全局搜索关键词" }), { target: { value: "流水线优化" } });
-      fireEvent.click(await within(screen.getByRole("listbox", { name: "搜索结果" })).findByRole("option", { name: /流水线优化/ }));
+      fireEvent.click(await within(screen.getByRole("listbox", { name: "搜索结果" })).findByRole("option", { name: /^流水线优化 · 技术专题/ }));
       await waitFor(() => expect(window.location.hash).toContain("/topics/pipeline-reordering"));
       expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
@@ -362,9 +364,9 @@ describe("issue 273 cross-route drafts", () => {
   }
   it.each(["/research?project=p1", "/research?project=p1&session=s1"])("restores the exact unsent composer after a real route unmount: %s", async path => {
     showRoute(path); await ready();
+    searchMention("检索笔记");
+    fireEvent.click(await screen.findByRole("option", { name: "@检索笔记" }));
     fireEvent.change(composer(), { target: { value: "未发送的研究草稿" } });
-    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
-    fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
     fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
     expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
