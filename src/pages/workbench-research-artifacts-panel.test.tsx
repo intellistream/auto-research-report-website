@@ -668,7 +668,8 @@ describe("versioned report reader", () => {
     vi.stubGlobal("URL", class extends URL { static createObjectURL = createObjectURL; static revokeObjectURL = revokeObjectURL; });
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { click(this.download); });
     try {
-      render(standalone(server({ run, artifacts }).api));
+      const mock = server({ run, artifacts });
+      render(standalone(mock.api));
       const toc = await screen.findByText("章节目录");
       fireEvent.click(toc);
       const target = screen.getByRole("heading", { name: "第二章" });
@@ -677,13 +678,126 @@ describe("versioned report reader", () => {
       fireEvent.click(screen.getByRole("button", { name: "第二章" }));
       expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
       expect(toc.closest("details")!.open).toBe(false);
+      const reads = vi.spyOn(mock.api, "getSkillRun");
       fireEvent.click(screen.getByRole("button", { name: "复制 Markdown" }));
       await screen.findByText("已复制");
+      expect(reads).toHaveBeenCalledTimes(1);
       expect(writeText).toHaveBeenCalledWith(note.markdown);
       fireEvent.click(screen.getByRole("button", { name: "导出 .md" }));
-      expect(click).toHaveBeenCalledWith("reading_note-v2.md");
+      await waitFor(() => expect(click).toHaveBeenCalledWith("reading_note-v2.md"));
+      expect(reads).toHaveBeenCalledTimes(2);
       expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
       expect(revokeObjectURL).toHaveBeenCalledWith("blob:report");
     } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe("retained drafts after SSE closes", () => {
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const actions = ["复制 Markdown", "导出 .md"] as const;
+  const button = (name: string) => screen.getByRole("button", { name });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function closedRun(run: SkillRunView) {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const writeText = vi.fn(), createObjectURL = vi.fn(() => "blob:test");
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    vi.stubGlobal("URL", class extends URL { static createObjectURL = createObjectURL; static revokeObjectURL = vi.fn(); });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const mock = server({ run }), view = privateScope(mock.api);
+    await act(async () => {});
+    await act(async () => mock.streams[0].close());
+    const reads = vi.spyOn(mock.api, "getSkillRun");
+    expect(view.container.textContent).toContain(artifact.markdown.split("\n")[1]);
+    expect(view.container.textContent).toContain("private-pdf");
+    for (const action of actions) expect(button(action)).toBeTruthy();
+    function noTransfer() {
+      expect(writeText).not.toHaveBeenCalled();
+      expect(createObjectURL).not.toHaveBeenCalled();
+      expect(download).not.toHaveBeenCalled();
+    }
+    return { mock, view, reads, visibility, noTransfer, checkErased() {
+      view.expectErased();
+      expect(view.container.outerHTML).not.toContain("private-pdf");
+      for (const action of actions) expect(view.container.textContent).not.toContain(action);
+      noTransfer();
+    } };
+  }
+
+  describe.each(["cancelled", "failed", "partial", "completed"] as const)("%s with reading_note v1", state => {
+    const run = { ...partial, state };
+    it.each(["poll", "foreground", ...actions])("revokes the entire scope via %s", async trigger => {
+      const { mock, reads, visibility, checkErased } = await closedRun(run);
+      mock.setRun({ ...run, sourceRedacted: true });
+      if (trigger === "poll") {
+        await advance(2999);
+        expect(reads).not.toHaveBeenCalled();
+        await advance(1);
+      } else if (trigger === "foreground") {
+        visibility.mockReturnValue("hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+        await advance(9000);
+        expect(reads).not.toHaveBeenCalled();
+        visibility.mockReturnValue("visible");
+        await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      } else {
+        await act(async () => { fireEvent.click(button(trigger)); });
+      }
+      expect(reads).toHaveBeenCalledTimes(1);
+      checkErased();
+      await advance(9000);
+      expect(reads).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe.each(actions)("%s preflight", action => {
+    it.each([401, 403, 404])("erases on HTTP %i", async status => {
+      const { mock, checkErased } = await closedRun(completed);
+      mock.fetchImpl.mockResolvedValueOnce(json({}, status));
+      await act(async () => { fireEvent.click(button(action)); });
+      checkErased();
+    });
+
+    it.each(["offline", "version", "missing"])("blocks an unconfirmed body on %s", async reason => {
+      const { mock, reads, noTransfer, checkErased } = await closedRun(completed);
+      if (reason === "offline") reads.mockRejectedValueOnce(new Error("offline"));
+      else mock.setRun({ ...completed, artifacts: reason === "missing" ? [] :
+        completed.artifacts.map(item => ({ ...item, revision: item.revision + 1 })) });
+      await act(async () => { fireEvent.click(button(action)); });
+      if (reason === "missing") checkErased();
+      else expect(screen.getByText(/无法确认权限或版本/)).toBeTruthy();
+      noTransfer();
+    });
+
+    it.each(["timeout", "switch", "unmount", "revocation", "hidden"])("fences a late success after %s", async reason => {
+      const { mock, view, reads, visibility, noTransfer, checkErased } = await closedRun(completed);
+      let finish!: (run: SkillRunView) => void;
+      reads.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      fireEvent.click(button(action));
+      const signal = reads.mock.calls[0][1]!.signal!;
+      expect(signal.aborted).toBe(false);
+      noTransfer();
+      if (reason === "switch") {
+        fireEvent.click(screen.getByRole("button", { name: /组会 PPT/ }));
+        fireEvent.click(screen.getByRole("button", { name: /精读最终报告/ }));
+      } else if (reason === "unmount") view.unmount();
+      else if (reason === "hidden") {
+        visibility.mockReturnValue("hidden");
+        await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      } else if (reason === "revocation") {
+        mock.setRun({ ...completed, sourceRedacted: true });
+        await advance(3000);
+        checkErased();
+      } else {
+        await advance(4999);
+        expect(signal.aborted).toBe(false);
+        await advance(1);
+        expect(screen.getByText(/无法确认权限或版本/)).toBeTruthy();
+      }
+      expect(signal.aborted).toBe(true);
+      await act(async () => { finish(completed); });
+      noTransfer();
+    });
   });
 });

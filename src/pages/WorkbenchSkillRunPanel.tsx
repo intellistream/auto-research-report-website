@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { agentAbortable } from "./workbench-agent-api";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import {
   createProjectEpochGuard, isSkillRunBillingPending, skillRunErrorMessage,
@@ -91,7 +92,9 @@ function RunHeading({ run, refresh, blocked }: { run: SkillRunView; refresh: Rea
   </>;
 }
 
-function ArtifactReader({ artifact, renderMarkdown = renderSafeSkillMarkdown }: {
+function ArtifactReader({ artifact, selected, authorize, renderMarkdown = renderSafeSkillMarkdown }: {
+  selected: boolean;
+  authorize: (artifact: SkillArtifact, signal: AbortSignal, commit: () => void) => Promise<void>;
   artifact: SkillArtifact; renderMarkdown?: (markdown: string) => ReactNode;
 }) {
   const body = useRef<HTMLDivElement>(null);
@@ -100,15 +103,44 @@ function ArtifactReader({ artifact, renderMarkdown = renderSafeSkillMarkdown }: 
   useLayoutEffect(() => {
     setSections(Array.from(body.current!.querySelectorAll<HTMLElement>("[data-section]")));
   }, [artifact.markdown, renderMarkdown]);
+  const transfer = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    setMessage("");
+    return () => {
+      transfer.current?.abort();
+      transfer.current = null;
+    };
+  }, [artifact, selected]);
+
+  async function requestTransfer(action: () => void) {
+    if (!selected || transfer.current || document.visibilityState === "hidden" || body.current?.closest("[hidden]")) return;
+    const request = new AbortController();
+    transfer.current = request;
+    const cancel = () => request.abort();
+    document.addEventListener("visibilitychange", cancel);
+    const deadline = setTimeout(cancel, RECHECK_TIMEOUT_MS);
+    setMessage("正在核对权限…");
+    try {
+      await authorize(artifact, request.signal, () => {
+        setMessage("");
+        if (transfer.current !== request || !body.current || body.current.closest("[hidden]")) return;
+        action();
+      });
+    } catch {
+      if (transfer.current === request) setMessage("无法确认权限或版本，操作已取消，请刷新后重试。");
+    } finally {
+      clearTimeout(deadline);
+      document.removeEventListener("visibilitychange", cancel);
+      if (transfer.current === request) transfer.current = null;
+    }
+  }
   async function copy() {
-    if (artifactUnavailable(artifact)) return;
     try {
       await navigator.clipboard.writeText(artifact.markdown);
       setMessage("已复制");
     } catch { setMessage("复制失败，请手动复制"); }
   }
   function download() {
-    if (artifactUnavailable(artifact)) return;
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([artifact.markdown], { type: "text/markdown;charset=utf-8" }));
     link.download = artifact.kind + "-v" + artifact.revision + ".md";
@@ -124,8 +156,8 @@ function ArtifactReader({ artifact, renderMarkdown = renderSafeSkillMarkdown }: 
             section.scrollIntoView({ behavior: "smooth", block: "start" });
           }}>{section.textContent}</button>)}</nav>
       </details>}
-      <button type="button" onClick={copy}>复制 Markdown</button>
-      <button type="button" onClick={download}>导出 .md</button>
+      <button type="button" onClick={() => void requestTransfer(copy)}>复制 Markdown</button>
+      <button type="button" onClick={() => void requestTransfer(download)}>导出 .md</button>
       {message && <span role="status">{message}</span>}
     </div>
     <div ref={body} className="wb-research-markdown">{renderMarkdown(artifact.markdown)}</div>
@@ -139,6 +171,13 @@ const RECHECK_TIMEOUT_MS = 5_000;
 function artifactUnavailable(artifact: SkillArtifact): boolean {
   return artifact.state === "revoked" || !artifact.markdown.trim()
     || (artifact.readableUntil !== null && Date.parse(artifact.readableUntil) <= Date.now());
+}
+function needsMonitoring(run?: SkillRunView) {
+  return run && (run.state === "completed" || run.state === "partial"
+    || ((run.state === "failed" || run.state === "cancelled") && run.artifacts.some(item => item.state !== "revoked")));
+}
+function isRevoked(view: SkillRunView) {
+  return view.state === "revoked" || view.sourceRedacted || view.artifacts.some(index => index.state === "revoked");
 }
 /** Normal completion and either scope's cancellation release the same timer/listeners. */
 export function waitForSkillRunReconnect(...signals: readonly AbortSignal[]): Promise<void> {
@@ -190,9 +229,34 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
     select({}); setRuns({}); setArtifacts(() => ({})); setErrors({}); setPending({}); setBillingBlocked({}); setErased(notice.reason);
     invalidatedCallback.current?.(notice);
   }
+  // A source can disappear between polls. Check the current index and
+  // start the copy or download synchronously after the last scope check.
+  async function authorizeTransfer(artifact: SkillArtifact, signal: AbortSignal, commit: () => void) {
+    const { runId, id } = artifact;
+    const epoch = guard.capture();
+    const snapshot = await agentAbortable(api.getSkillRun(runId, {
+      projectId, epoch, signal, onInvalidated: notice => {
+        if (epoch.isCurrent() && !signal.aborted) erase(notice);
+      },
+    }), signal);
+    if (!epoch.isCurrent() || signal.aborted) return;
+    const index = snapshot.artifacts.find(item => item.id === id);
+    if (isRevoked(snapshot) || !index || artifactUnavailable(artifact)) {
+      erase({ reason: "source_revoked", runId });
+      return;
+    }
+    const current = currentRuns.current[runId], live = artifactIndexes.current[id];
+    if (!current || snapshot.id !== runId || snapshot.projectId !== projectId || snapshot.sessionId !== current.sessionId
+      || snapshot.revision < current.revision || index.revision !== artifact.revision || index.kind !== artifact.kind
+      || index.state !== artifact.state || live?.runId !== runId || live.revision !== artifact.revision
+      || live.state !== artifact.state || loadedArtifacts.current[id] !== artifact) {
+      throw new Error("Artifact version changed");
+    }
+    commit();
+  }
   function applySnapshot(view: SkillRunView, onlyChanges = false) {
     if (view.projectId !== projectId) return false;
-    if (view.state === "revoked" || view.sourceRedacted || view.artifacts.some(index => index.state === "revoked")) {
+    if (isRevoked(view)) {
       erase({ reason: "source_revoked", runId: view.id }); return false;
     }
     if (onlyChanges && currentRuns.current[view.id]?.revision === view.revision) return false;
@@ -236,7 +300,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
     const monitored = new Set<string>();
     function monitor(view: SkillRunView) {
       const { id } = view;
-      if (monitored.has(id) || (view.state !== "completed" && view.state !== "partial")) return;
+      if (monitored.has(id) || !needsMonitoring(view)) return;
       monitored.add(id);
       // Each controller identifies one generation, including across hide/show cycles.
       let attempt: { controller: AbortController; deadline: ReturnType<typeof setTimeout> } | undefined;
@@ -249,8 +313,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
       }
       async function recheck() {
         if (!active() || attempt || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
-        const state = currentRuns.current[id]?.state;
-        if (state !== "completed" && state !== "partial") return;
+        if (!needsMonitoring(currentRuns.current[id])) return;
         const request = new AbortController();
         const deadline = setTimeout(cancelAttempt, RECHECK_TIMEOUT_MS);
         attempt = { controller: request, deadline };
@@ -440,7 +503,8 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
             const unavailable = artifactUnavailable(artifact);
             return <section hidden={artifact.id !== selectedId} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
               {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> :
-                <ArtifactReader key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown} />}
+                <ArtifactReader key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
+                  selected={focused === run.id && artifact.id === selectedId} authorize={authorizeTransfer} />}
             </section>;
           })}
           <details className="wb-receipts"><summary>
