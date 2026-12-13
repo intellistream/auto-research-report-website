@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "asOf": "2026-11-26",
+  "asOf": "2026-12-13",
   "sources": [
     {
       "id": "github:vllm-project/vllm#66558",
@@ -4067,7 +4067,7 @@
       }
     }
   ],
-  "scopeNotice": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
+  "scopeNotice": "MOD 登记与仓库元数据核对至 2026-12-13。社区 PR 初筛和方法对照沿用原快照的材料与核查日期。待核验、研究中及仅有仓库声明的项目单列，均不计入已实现数量。",
   "problemSummaries": {
     "adm": "多卡 DP 调度需要跨 rank 同步元数据，合并通信时仍须保持原生 token 向量和图模式结果一致。",
     "ascend-attention-boundary": "公开资料说明了昇腾注意力边界组件及并发对照实验，尚未明确其针对的原有性能瓶颈。",
@@ -4106,7 +4106,8 @@
     "traceloom": "定位推理阶段的执行过程，需要把 profiler 时间线中的事件与调度步骤对应起来。",
     "unified-communication-migration": "不同设备的集合通信需要统一调用接口，同时复用宿主持有的通信器和进程组，避免两套通信生命周期并存。",
     "vllm-hust-extension-manager": "MOD 安装完成不等于能够在当前宿主生效，启用前还需核对发现、兼容性、配置和受管运行条件。",
-    "vllm-hust-opset": "Persistent MatMul 的冗余清零与分开执行的 Linear、SwiGLU 会增加算子工作；优化范围限于已验证的 batch-invariant Graph/Triton 路径。"
+    "vllm-hust-opset": "Persistent MatMul 的冗余清零与分开执行的 Linear、SwiGLU 会增加算子工作；优化范围限于已验证的 batch-invariant Graph/Triton 路径。",
+    "superload": "前缀 KV 从存储回载到昇腾显存时，如何避免低回载量请求长时间等待大块读取与拷贝？"
   },
   "problemSummaryBasis": {
     "ascend-attention-boundary": "source_insufficient",
@@ -4345,5 +4346,29 @@
     },
     "inputCount": 98,
     "note": "当前日报有 882 个独立主 PR，正文另引用 1 个前置 PR；实际使用的专题补充 114 个，去重后共 997 个 PR、2056 条来源观察。主条目、正文引用和专题角色分别保留。当前已整理 11 个 PR 原文与必要代码、3 篇固定版本论文；全量材料初筛不等于逐条原文核查，部分线索仍待审阅。 38 个 MOD 均完成此版本初筛，共 209 条 MOD—PR 线索；其中 8 条已进入原文及必要代码核查，201 条仍待核查。"
-  }
+  },
+  "repositoryCandidates": [
+    {
+      "id": "ascend-fia-decode-replay",
+      "name": "昇腾 FIA 共享前缀解码",
+      "preview": {
+        "summary": "以每层一次分页 CANN FIA 调用处理共享前缀请求，结合动态后缀掩码与解码图回放。实验范围为单卡 910B2、Qwen3 BF16 离线解码，默认关闭。",
+        "effect": "QASPER 共享前缀配对实验固定生成 32 token，仓库报告输出吞吐提升 4.68%。未覆盖多卡图、推测解码或在线部署。",
+        "compatibility": {
+          "platforms": [
+            "910B2 single-rank Qwen3 BF16 offline decode"
+          ]
+        },
+        "maintainers": [
+          {
+            "login": "hellolazy1024",
+            "name": "hellolazy"
+          }
+        ],
+        "advisors": [],
+        "repository": "https://github.com/vLLM-HUST/vllm-ascend-fia-shared-prefix",
+        "source": "https://github.com/vLLM-HUST/vllm-ascend-fia-shared-prefix/blob/e4488783eb1150f030094058feec8feae5337082/MOD_METADATA.json"
+      }
+    }
+  ]
 }

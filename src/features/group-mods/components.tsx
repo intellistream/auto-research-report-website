@@ -78,7 +78,7 @@ export function Profile({mod,bundle}:{mod:Mod;bundle:Bundle}) {
     {Object.entries(mod.originalStatus).map(([k,v])=><div className="gm-kv-row" key={k}><dt>{k}</dt><dd>{v||"未明确"}</dd></div>)}
    </dl></details></section>
   <section className="gm-panel"><h2>归属与来源</h2><p>{mod.attribution}</p>
-   <p>官方登记维护者：{mod.maintainers.map(m=>m.name+"（"+m.login+"）").join("、")||"未登记"}。独立项目负责人未明确。</p>
+   <p>官方登记维护者：{mod.maintainers.map(m=>m.name+"（"+m.login+"）").join("、")||"未登记"}。{mod.advisors?.length ? "登记指导："+mod.advisors.join("、")+"。" : ""}独立项目负责人未明确。</p>
    <div className="gm-actions"><External href={mod.canonicalPage}>官网 MOD 登记</External>{mod.repository?<External href={mod.repository}>公开实现仓库</External>:<span>本次来源未登记公开实现仓库</span>}</div>
    {source&&<SourceDetail source={source}/>}
    <details className="gm-source"><summary>具体登记定位</summary>{mod.sourceRefs.map(r=><dl className="gm-kv" key={r.locator}><dt>JSON 定位</dt><dd><code>{r.locator}</code></dd><dt>登记 ID</dt><dd>{r.identityValue}</dd><dt>字段内容 SHA-256</dt><dd><code>{r.valueSha256}</code></dd></dl>)}</details>

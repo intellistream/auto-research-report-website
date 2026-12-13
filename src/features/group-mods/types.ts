@@ -5,7 +5,7 @@ export type Mod = {
  eligibility:{decision:Decision;reason:string};kind:string;lifecycle:string;
  originalStatus:Record<string,string|null>;
  facts:{problem:string|null;problemBasis:string;summary:string;effect:string|null;compatibility:Record<string,unknown>};
- maintainers:{login:string;name:string}[];projectLead:null;repository:string|null;codeVisibility:string;
+ advisors?:string[]; maintainers:{login:string;name:string}[];projectLead:null;repository:string|null;codeVisibility:string;
  attribution:string;stages:string[];stageMapping?:StageMapping;canonicalPage:string;fieldHashes:Record<string,string>;
  sourceRefs:{sourceSnapshotId:string;locator:string;identityValue:string;valueSha256:string}[];
  unknownFields:string[];reviewScope:string;
@@ -37,7 +37,7 @@ export type Change={id:string;kind:string;recordedOn:string;title:string;detail:
 export type Bundle={schemaVersion:1;ruleVersion:string;payloadSha256:string;payload:{
  asOf:string;stageMappingVersion?:string;corpusSummary?:CorpusSummary;sourceChain:Record<string,unknown>;previousSnapshotId:string|null;mods:Mod[];relations:Relation[];questions:Question[];
  sourceSnapshots:Source[];coverage:Coverage[];reviews:{id:string;entityId:string;recordedAt:string;actor:string;action:string;rationale:string}[];
- changes:Change[];audit:{id:string;name:string;decision:Decision;reason:string;kind:string|null;lifecycle:string|null}[];
+ changes:Change[];audit:{preview?:{summary:string;effect:string|null;compatibility:Record<string,unknown>;maintainers:Mod["maintainers"];advisors:string[];repository:string|null;source:string};id:string;name:string;decision:Decision;reason:string;kind:string|null;lifecycle:string|null}[];
  stages:Record<string,string>;scopeNotice:string;
 }};
 export type Snapshot={snapshotId:string;previousSnapshotId:string|null;bundlePath:string|null;bundleSha256:string|null;asOf:string;isBaseline:boolean;withdrawn?:boolean;aliases?:string[];counts:{mods:number;supportedMods:number;relations:number;questions:number;reviewNeeded:number}};

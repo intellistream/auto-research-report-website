@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Boxes, GitBranch, Search } from "lucide-react";
 import { useGroupData,groupAsset } from "../features/group-mods/data";
-import { filterMods,groupHref,invalidFilters,kindLabels,questionKinds,isResearchQuestion,relationStateLabels,resetModFilters } from "../features/group-mods/selectors";
+import { normalize,filterMods,groupHref,invalidFilters,kindLabels,questionKinds,isResearchQuestion,relationStateLabels,resetModFilters } from "../features/group-mods/selectors";
 import { Badge,ComparisonCollection,Empty,External,History,ModCard,Profile,QuestionCollection,StageMappingSources } from "../features/group-mods/components";
 import type { Bundle,GroupIndex } from "../features/group-mods/types";
 import { inferenceStageNames, isInferenceStage, legacyStageLabels, modStageView } from "../features/group-mods/stages";
@@ -88,12 +88,13 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
    <StageDistribution bundle={bundle} selectedStage={isInferenceStage(selectedStage)?selectedStage:null} onSelect={stage=>update("stage",stage)}/>
    {isInferenceStage(selectedStage)&&<section className="gm-panel"><h2>{inferenceStageNames[selectedStage as keyof typeof inferenceStageNames]}关注的问题</h2>{stageExamples.length?<><p className="gm-muted">本轮登记项目的问题示例；据各项目公开资料归纳。</p><ul>{stageExamples.slice(0,3).map(m=><li key={m.id}><Link to={groupHref(m.componentId,query,{view:"overview"})}>{m.displayName}</Link>：{m.facts.problem||m.facts.summary}</li>)}</ul></>:<p>当前快照尚无可确认映射到此环节的 MOD；不表示该方向没有研究。</p>}</section>}
    {Object.hasOwn(legacyStageLabels,selectedStage)&&<p className="gm-notice" role="status">此链接保留旧辅助分类“{legacyStageLabels[selectedStage]}”的筛选。该分类不对应独立推理环节，不计入八环节图表；选择具体环节或重置可退出旧分类筛选。</p>}
-   <div className="gm-filters"><label className="gm-search"><span><Search size={15} aria-hidden/>检索 MOD</span><input value={query.get("q")||""} onChange={e=>update("q",e.target.value)} placeholder="名称、问题、PR 编号或维护者"/></label>
+   <div className="gm-filters"><label className="gm-search"><span><Search size={15} aria-hidden/>检索 MOD</span><input value={query.get("q")||""} onChange={e=>update("q",e.target.value)} placeholder="名称、问题、PR、维护者或指导教师"/></label>
     <label>推理环节<select value={isInferenceStage(selectedStage)?selectedStage:""} onChange={e=>update("stage",e.target.value)}><option value="">全部环节</option>{Object.entries(inferenceStageNames).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
     <label>类型<select value={query.get("kind")||""} onChange={e=>update("kind",e.target.value)}><option value="">全部类型</option>{Object.entries(kindLabels).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></label>
     <label>对照状态<select value={query.get("relationStatus")||""} onChange={e=>update("relationStatus",e.target.value)}><option value="">全部状态</option>{Object.entries(relationStateLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
     <button type="button" onClick={()=>setQuery(resetModFilters(query))}>重置筛选</button></div>
    {invalidFilters(bundle,query).length>0&&<p className="gm-notice">已忽略无效筛选：{invalidFilters(bundle,query).join("、")}</p>}
+   <AdditionalMods bundle={bundle} query={query}/>
    <p className="gm-result" role="status">{filtered.length} / {p.mods.length} 个 MOD{selectedStage&&" · "+(isInferenceStage(selectedStage)?inferenceStageNames[selectedStage as keyof typeof inferenceStageNames]:legacyStageLabels[selectedStage]?"旧辅助分类："+legacyStageLabels[selectedStage]:"全部环节")}</p>
    <p className="gm-muted">有据社区对照优先显示。问题与约束据公开资料归纳；候选与尚未评估的项目分别保留，不硬配 PR。</p>
    {filtered.length?<div className="gm-grid">{filtered.map(m=><ModCard key={m.id} mod={m} bundle={bundle} query={query}/>)}</div>:<Empty>当前筛选未收录对应已实现 MOD；这不代表该方向无人研究。</Empty>}
@@ -118,4 +119,40 @@ function Sources({bundle,historyOpen=false}:{bundle:Bundle;historyOpen?:boolean}
   <section className="gm-panel"><h2><GitBranch size={20} aria-hidden/>更新与判断边界</h2><p>资料经离线核查后生成新快照。来源版本变化会标记受影响的判断“需复核”，不会自动确认收益、创新性或关闭研究问题。首次收录只建立基线。</p><p>维护者不自动等于负责人；“已实现登记”与“性能已验证”分别记录。公开范围撤回时，历史正文也停止提供。</p></section>
   <details className="gm-panel gm-version-history" open={historyOpen}><summary>版本与判断记录</summary><p className="gm-muted">保留来源与表述修订，不将导入版本变化当作近期技术进展。</p><label className="gm-inline-label">仅看 MOD<select value={query.get("mod")||""} onChange={e=>{const next=new URLSearchParams(query);if(e.target.value)next.set("mod",e.target.value);else next.delete("mod");setQuery(next);}}><option value="">全部 MOD</option>{p.mods.map(m=><option key={m.id} value={m.componentId}>{m.displayName}</option>)}</select></label><History bundle={bundle} modId={query.get("mod")?"mod:vllm-hust:"+query.get("mod"):undefined}/></details>
  </div>;
+}
+
+function AdditionalMods({bundle,query}:{bundle:Bundle;query:URLSearchParams}) {
+ const search=normalize(query.get("q")||"");
+ const kind=query.get("kind");
+ if(query.get("stage")||query.get("relationStatus"))return null;
+ const rows=bundle.payload.audit.filter(row=>{
+  const info=row.preview;
+  if(!info || (kind && row.kind!==kind))return false;
+  return normalize([row.name,row.id,info.repository,info.summary,info.effect,...info.advisors,
+   ...info.maintainers.map(m=>m.name+" "+m.login)].join(" ")).includes(search);
+ });
+ if(!rows.length)return null;
+ const labels:Record<string,string>={qualification_pending:"资格待核验",pending:"待确认",research:"研究中"};
+ return <details className="gm-panel" key={query.toString()} open={Boolean(search)}>
+  <summary>其他 MOD 线索 · {rows.length} 项（未计入已实现数量）</summary>
+  <p className="gm-muted">仅按关键词与类型筛选。推理环节和社区对照统计只覆盖已实现的登记项。</p>
+  <div className="gm-grid">{rows.map(row=>{
+   const info=row.preview!;
+   return <section className="gm-panel" key={row.id}>
+    <Badge tone="warn">{labels[row.lifecycle||""]||"仅仓库声明"}</Badge>
+    <h3>{row.name}</h3><p>{info.summary}</p>
+    <p className="gm-card-meta">维护者：{info.maintainers.map(m=>m.name+"（"+m.login+"）").join("、")||"未登记"}
+     {info.advisors.length>0&&" · 指导："+info.advisors.join("、")}</p>
+    <details><summary>适用范围与证据</summary>
+     <p>{info.effect||"未单列公开效果。"}</p>
+     {["host","versions","platforms","models","python","requirements_zh"].map(k=>{
+      const value=info.compatibility[k];
+      return value?<p key={k}>{Array.isArray(value)?value.join("、"):String(value)}</p>:null;
+     })}
+    </details>
+    <div className="gm-actions"><External href={info.source}>查看来源</External>
+     {info.repository&&<External href={info.repository}>实现仓库</External>}</div>
+   </section>;
+  })}</div>
+ </details>;
 }

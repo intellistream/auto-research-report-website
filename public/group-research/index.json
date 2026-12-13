@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "currentSnapshotId": "02168a73bd33f8eae8f307f7984c859e0ada7e9c9f32727847c8a899e5b468c7",
+  "currentSnapshotId": "d8f88b60b80e9f40670be0b3d6e04004372f4e34da51156268c062efc2538c9b",
   "snapshots": [
     {
       "snapshotId": "fc1cb39cb5ef63bf289b135887335076f32c34c29a35674659097bd60fab7305",
@@ -109,6 +109,21 @@
       "aliases": [
         "a4645920954e135dac253f68226f1959b1ce602c94925e66167b7ad685635f88"
       ]
+    },
+    {
+      "snapshotId": "d8f88b60b80e9f40670be0b3d6e04004372f4e34da51156268c062efc2538c9b",
+      "previousSnapshotId": "02168a73bd33f8eae8f307f7984c859e0ada7e9c9f32727847c8a899e5b468c7",
+      "bundlePath": "versions/d8f88b60b80e9f40670be0b3d6e04004372f4e34da51156268c062efc2538c9b/bundle.json",
+      "bundleSha256": "6753798e8b44775067016af5519f40b854054f6daf6c35add5984bf45d00c0f6",
+      "asOf": "2026-12-13",
+      "isBaseline": false,
+      "counts": {
+        "mods": 39,
+        "supportedMods": 8,
+        "relations": 14,
+        "questions": 9,
+        "reviewNeeded": 0
+      }
     }
   ],
   "modSearchIndex": [
@@ -758,6 +773,25 @@
         "张书豪"
       ],
       "stageIds": [],
+      "topicIds": [],
+      "eligibilityLabel": "已实现，条件受限"
+    },
+    {
+      "componentId": "superload",
+      "displayName": "SuperLoad KV 前缀回载",
+      "aliases": [
+        "SuperLoad KV Prefix Reload",
+        "SuperLoad"
+      ],
+      "problemSummary": "前缀 KV 从存储回载到昇腾显存时，如何避免低回载量请求长时间等待大块读取与拷贝？",
+      "relatedWorks": [],
+      "maintainerNames": [
+        "黄振业",
+        "张睿诚"
+      ],
+      "stageIds": [
+        "scheduling"
+      ],
       "topicIds": [],
       "eligibilityLabel": "已实现，条件受限"
     },

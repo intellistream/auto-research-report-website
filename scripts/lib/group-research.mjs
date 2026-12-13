@@ -91,7 +91,7 @@ function projection(component, taxonomy, index, sourceId, curation) {
       effect: component.public_effect_zh || component.public_effect_en || null,
       compatibility: Object.fromEntries(["status", "host", "versions", "platforms", "models", "python", "requirements_zh", "requirements_en"].filter(k => component.compatibility?.[k] !== undefined).map(k => [k, component.compatibility[k]]))
     },
-    maintainers, projectLead: null, repository: repo, codeVisibility: privateCode ? "private" : "public_or_unspecified",
+    maintainers, advisors: (component.advisors || []).map(a => a.name_zh || a.name_en).filter(Boolean), projectLead: null, repository: repo, codeVisibility: privateCode ? "private" : "public_or_unspecified",
     attribution: choice.reason, stages, stageMapping,
     canonicalPage: "https://vllm-hust.sage.org.ai/plugins.html#" + component.id,
     fieldHashes,
@@ -182,6 +182,8 @@ function makeChanges(previous, mods, sources, relations, questions, asOf) {
 function effectiveState(p) {
  const clean = value => {
   if (Array.isArray(value)) return value.map(clean);
+  if (value?.sourceId === "public:data__ecosystem.json" && value.identityValue && value.jsonPointer)
+    value = {...value,jsonPointer:value.jsonPointer.replace(/[/]components[/][0-9]+[/]/,"/components/@"+value.identityValue+"/")};
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).filter(([k])=>!["observedOn","updatedAt","assessedOn","lastReviewedOn","firstRecordedOn","sourceSnapshotId","generatedAt"].includes(k)).map(([k,v])=>[k,clean(v)]));
   return value;
  };
@@ -209,8 +211,28 @@ export function buildBundle({ ecosystem, taxonomy, lock, curation, previous = nu
   };
   const audit = ecosystem.components.map(c => ({ id: c.id, name: c.public_surface === false ? "公开范围已撤回" : c.name_zh || c.name || c.id, publicAllowed:c.public_surface!==false, kind: byId[c.id]?.kind || null, lifecycle: byId[c.id]?.lifecycle || null, ...eligibility(c, byId[c.id]) }));
   const mods = ecosystem.components.map((c, i) => byId[c.id] && projection(c, byId[c.id], i, registryId, curation)).filter(m => m && m.eligibility.decision === "included").sort((a,b) => a.id.localeCompare(b.id, "en"));
+  for (const row of audit) {
+    if (!row.publicAllowed || !row.kind?.endsWith("_mod") || !["qualification_pending","pending","research"].includes(row.lifecycle)) continue;
+    const i = ecosystem.components.findIndex(c => c.id === row.id);
+    const m = projection(ecosystem.components[i], byId[row.id], i, registryId, curation);
+    row.preview = { summary:m.facts.summary, effect:m.facts.effect, compatibility:m.facts.compatibility,
+      maintainers:m.maintainers, advisors:m.advisors, repository:m.repository, source:m.canonicalPage };
+  }
+  for (const row of curation.repositoryCandidates || []) {
+    if (ecosystem.components.some(c => c.id === row.id || c.canonical_repository === row.preview.repository)) continue;
+    check(safeUrl(row.preview.source) && safeUrl(row.preview.repository), "Unsafe repository candidate");
+    audit.push({...row, decision:"pending", publicAllowed:true, kind:null, lifecycle:null, reason:"组织仓库已声明 MOD，官网尚未登记"});
+  }
   const currentSources = [registrySource, ...normalizeSources(curation, lock)];
   const prior = previous?.payload;
+  // A registry insertion moves JSON pointers without changing cited evidence.
+  function relocate(ref) {
+    if (ref.sourceId !== "public:data__ecosystem.json") return ref;
+    const index = ecosystem.components.findIndex(c => c.id === ref.identityValue);
+    const jsonPointer = ref.jsonPointer.replace(/[/]components[/][0-9]+[/]/, "/components/" + index + "/");
+    check(index >= 0 && fieldHash(pointer(ecosystem,jsonPointer)) === ref.valueSha256, "Unverified registry citation: " + ref.identityValue);
+    return {...ref,jsonPointer};
+  }
   const relations = curation.relations.filter(r => mods.some(m => m.id === r.modId)).map(raw => {
     const r = structuredClone(raw), old = prior?.relations.find(x => x.id === r.id);
     const curationHash=fieldHash(raw);
@@ -237,15 +259,23 @@ export function buildBundle({ ecosystem, taxonomy, lock, curation, previous = nu
       ...r, curationHash, reviewedAgainst, currentAgainst: current, reviewNeeded,
       reviewNeededReasons: reviewNeeded ? ["所依赖的 MOD 字段或社区版本已改变；以下为上次确认判断。"] : [],
       sourceSnapshotId: reviewNeeded && old ? old.sourceSnapshotId : community.id,
-      modEvidence: reviewNeeded && old ? old.modEvidence : r.modEvidence.map(ref => ({ ...ref, sourceSnapshotId: registryId })),
+      modEvidence: reviewNeeded && old ? old.modEvidence : r.modEvidence.map(ref => ({ ...relocate(ref), sourceSnapshotId: registryId })),
       applicability: { ...r.applicability, checks: r.applicability.checks.map(c => ({ ...c, result: c.result.startsWith("incompatible") ? "incompatible" : c.result === "not_same_protocol" ? "different" : ["matched","different","unknown","not_applicable"].includes(c.result) ? c.result : "unknown" })) }
     };
   }).sort((a,b) => a.id.localeCompare(b.id, "en"));
+  const questionRefs = q => {
+    const refs = (q.sourceRefs || []).filter(e => e.sourceId === "public:data__ecosystem.json");
+    if (q.relations.some(id => relations.find(r => r.id === id)?.reviewNeeded)) {
+      const old = prior?.questions.find(item => item.id === q.id);
+      if (old) return old.sourceRefs.filter(e => e.sourceId === "public:data__ecosystem.json");
+    }
+    return refs.map(relocate);
+  };
   const questions = curation.questions.filter(q => q.mods.every(id => mods.some(m => m.id === id))).map(q => ({
     ...q, modIds: q.mods, relationIds: q.relations,
     reviewNeeded: q.relations.some(id => (relations.find(r => r.id === id)?.reviewNeeded || relations.find(r => r.id === id)?.reviewStatus==="withdrawn")),
     minimumValidation: { prerequisites: q.prerequisite, baselines: q.baseline, controls: q.controls, metrics: q.metrics, failureCriterion: q.failure },
-    sourceRefs: [...(q.sourceRefs || []).filter(e => e.sourceId === "public:data__ecosystem.json"), ...q.relations.flatMap(id => relations.find(r => r.id === id)?.communityEvidence || [])]
+    sourceRefs: [...questionRefs(q), ...q.relations.flatMap(id => relations.find(r => r.id === id)?.communityEvidence || [])]
   })).sort((a,b) => a.id.localeCompare(b.id, "en"));
   const coverage = mods.map(m => {
     const rows = relations.filter(r => r.modId === m.id);
@@ -253,7 +283,7 @@ export function buildBundle({ ecosystem, taxonomy, lock, curation, previous = nu
     return { modId: m.id, topicContexts: seed?.topicContexts || [], officialProfile: "source_ready",
       comparisonStatus: rows.some(r => r.reviewNeeded) ? "review_needed" : rows.some(r => r.reviewStatus === "supported") ? "has_supported_comparison" : rows.some(r => r.reviewStatus === "candidate") ? "candidate_only" : rows.length ? "assessed_without_supported_comparison" : "not_yet_assessed",
       missingEvidenceMessage: seed?.screening ? seed.screening.note : rows.length && rows.every(r=>["unsupported","withdrawn"].includes(r.reviewStatus)) ? "本轮已核查的线索未构成方法对照；其判断记录另列，不作为待跟进候选。" : "本轮尚未完成该 MOD 的社区方法对照；不表示社区没有相关工作。",
-      searchScope: curation.scopeNotice, assessedOn: curation.asOf,
+      searchScope: seed?.searchScope || curation.scopeNotice, assessedOn: seed?.assessedOn || curation.asOf,
       ...(seed?.primaryRelationId ? {primaryRelationId:seed.primaryRelationId} : {}),
       ...(seed?.screening ? {screening:seed.screening} : {}) };
   });

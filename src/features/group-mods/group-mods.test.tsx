@@ -8,6 +8,7 @@ import { decodeBundle,digest,validateIndex } from "./data";
 import { comparisonSelection,filterMods,searchMods,groupHref,stageDistribution,resetModFilters,relationState } from "./selectors";
 import { QuestionCard } from "./components";
 import { inferenceStageNames,modStageView,stageMappingVersion } from "./stages";
+import legacyMapping from "../../../data/group-research/inference-stage-mapping.20261126.json";
 import mappingDocument from "../../../data/group-research/inference-stage-mapping.v1.json";
 import type { Bundle,GroupIndex,Question,Relation,Source } from "./types";
 
@@ -337,11 +338,11 @@ describe("research body, review states and legacy routes",()=>{
     await expect(decodeBundle(raw+" ",index,alias)).rejects.toThrow("文件校验");
    }
   }
-  for(const aliases of [[row.snapshotId],["../escape"],[row.aliases![0],row.aliases![0]]]){
+  for(const aliases of [[row.snapshotId],["../escape"],[baselineRow.aliases![0],baselineRow.aliases![0]]]){
    const invalid=structuredClone(index);invalid.snapshots.find(s=>s.snapshotId===row.snapshotId)!.aliases=aliases;
    expect(()=>validateIndex(invalid)).toThrow("别名");
   }
-  const collision=structuredClone(index);collision.snapshots[0].aliases=[row.aliases![0]];
+  const collision=structuredClone(index);collision.snapshots.at(-1)!.aliases=[baselineRow.aliases![0]];
   expect(()=>validateIndex(collision)).toThrow("别名");
  });
  it("validates frozen bundle hashes and rejects traversal, nonexistent snapshots and tampering",async()=>{
@@ -399,7 +400,7 @@ describe("eight-stage scope and immutable legacy compatibility",()=>{
    const view=stageDistribution(older);
    expect(view.stages.map(s=>s.id)).toEqual(ids);
    expect(view.legacyProjectionCount).toBe(older.payload.mods.length);
-   expect(view.total).toBe(Object.values(mappingDocument.mods).reduce((n,m)=>n+m.stages.length,0));
+   expect(view.total).toBe(Object.values(legacyMapping.mods).reduce((n,m)=>n+m.stages.length,0));
    expect(render("/group-mods/sources",older)).toContain("历史快照的原始分类和下载文件保持不变");
    const pricing=older.payload.mods.find(m=>m.componentId==="llm-serving-cost-pricing-model")!;
    expect(pricing.stages).toContain("startup");
@@ -440,4 +441,16 @@ it("renders configured topic navigation and report citations",()=>{
  expect(links(html).some(a=>a.href==="https://github.com/example/runtime/pull/101")).toBe(true);
  coverage.topicContexts=[];
  expect(render("/group-mods/fixture?view=compare",data)).not.toContain("继续阅读相关专题");
+});
+
+it("separates repository declarations and pending MODs from implemented counts",()=>{
+ const page=render("/group-mods?q=hellolazy1024");
+ expect(page).toContain("昇腾 FIA 共享前缀解码");
+ expect(page).toContain("仅仓库声明");
+ expect(page).toContain("4.68%");
+ expect(render("/group-mods?q=vspec")).toContain("资格待核验");
+ expect(render("/group-mods?q=SuperLoad")).toContain("SuperLoad KV 前缀回载");
+ expect(bundle.payload.audit.filter(a=>a.preview)).toHaveLength(18);
+ expect(bundle.payload.mods.some(m=>m.componentId==="ascend-fia-decode-replay")).toBe(false);
+ expect(render("/group-mods/superload?view=overview")).toContain("打包前的连接器入口");
 });

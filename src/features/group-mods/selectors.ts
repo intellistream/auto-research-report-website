@@ -22,7 +22,7 @@ export function filterMods(bundle:Bundle,query:URLSearchParams):Mod[] {
  return bundle.payload.mods.filter(m=>
   stageMatches(m)&&(!kind||!Object.hasOwn(kindLabels,kind)||m.kind===kind)&&
   (!state||!Object.hasOwn(relationStateLabels,state)||relationState(bundle,m.id)===state)&&
-  (!q||normalize([m.displayName,m.sourceName,m.facts.problem,m.facts.summary,...m.aliases,...m.maintainers.map(v=>v.name+" "+v.login),...bundle.payload.relations.filter(r=>r.modId===m.id).flatMap(r=>{const source=bundle.payload.sourceSnapshots.find(s=>s.id===r.sourceSnapshotId);return [r.communityWorkId,source?.title,source?.titleZh];})].join(" ")).includes(q))
+  (!q||normalize([m.componentId,m.displayName,m.sourceName,m.repository,m.facts.effect,...(m.advisors||[]),m.facts.problem,m.facts.summary,...m.aliases,...m.maintainers.map(v=>v.name+" "+v.login),...bundle.payload.relations.filter(r=>r.modId===m.id).flatMap(r=>{const source=bundle.payload.sourceSnapshots.find(s=>s.id===r.sourceSnapshotId);return [r.communityWorkId,source?.title,source?.titleZh];})].join(" ")).includes(q))
  );
 }
 // The denominator always covers all valid eight-stage associations in this snapshot.
