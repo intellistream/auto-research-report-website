@@ -1808,9 +1808,9 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush(); expect(signal?.aborted).toBe(true);
     await act(async () => pending.resolve(await new Response("<h1>保留的报告</h1>").blob()));
     openReportPane(); const frame = await screen.findByTitle("当前报告预览"); expect(vi.mocked(api.report).mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(frame.hasAttribute("srcdoc")).toBe(false);
-    const preview = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as Blob;
-    expect(await preview.text()).not.toContain("保留的报告");
+    expect(frame.hasAttribute("src")).toBe(false);
+    expect(frame.getAttribute("srcdoc")).toContain("私密报告正文");
+    expect(frame.getAttribute("srcdoc")).not.toContain("保留的报告");
   });
   it("stores no messages/drafts/references/memories/citations/report JSON after all private interactions", async () => {
     memories = [memory("privacy-memory", "preference")]; show(); await ready();
