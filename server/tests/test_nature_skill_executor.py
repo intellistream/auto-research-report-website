@@ -97,8 +97,8 @@ def body(stage_key):
     )
 
 
-def response(text, *, usage=True):
-    chunks = [dict(choices=[dict(delta=dict(content=text), finish_reason="stop")])]
+def response(text, *, usage=True, reason="stop", single=False):
+    chunks = [dict(choices=[dict(delta=dict(content=text), finish_reason=reason)])]
     if usage:
         chunks.append(
             dict(
@@ -110,6 +110,14 @@ def response(text, *, usage=True):
                     opencode=dict(billing_source="go", list_cost="0.000001234"),
                 ),
             )
+        )
+    if single:
+        return httpx.Response(
+            200,
+            json=dict(
+                choices=[dict(message=dict(content=text), finish_reason=reason)],
+                usage=chunks[-1]["usage"],
+            ),
         )
     data = "".join("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n" for chunk in chunks)
     return httpx.Response(
@@ -208,6 +216,10 @@ def test_four_nature_skills_real_go_protocol_prompts_artifacts_and_ledgers(runs,
     assert final["state"] == "completed", final
     assert go.calls == [stage.stageKey for stage in WORKFLOWS[skill]]
     for index, sent in enumerate(go.payloads):
+        spec = WORKFLOWS[skill][index]
+        config = go.configs[index]
+        assert sent["max_tokens"] == config.max_tokens == spec.max_output_tokens
+        assert spec.timeoutSeconds * 0.8 < config.timeout_s < spec.timeoutSeconds
         content = json.loads(sent["messages"][1]["content"])
         assert len(content["durablePriorArtifacts"]) == index
         excerpt = content["authorizedExcerpts"][0]
@@ -459,7 +471,7 @@ def test_prompt_total_material_bytes_and_prior_run_isolation():
 
 
 def test_async_real_executor_endpoints_sqlite_connect_execute_zero(runs, env, go, monkeypatch):
-    counts = dict(connect=0, execute=0)
+    counts = dict(connect=0, execute=0, executemany=0)
     original = sqlite3.connect
     view = wf.manifest(runs)
 
@@ -471,6 +483,10 @@ def test_async_real_executor_endpoints_sqlite_connect_execute_zero(runs, env, go
             return False
 
     class Traced(sqlite3.Connection):
+        def executemany(self, *args, **kwargs):
+            counts["executemany"] += int(on_loop())
+            return super().executemany(*args, **kwargs)
+
         def execute(self, *args, **kwargs):
             counts["execute"] += int(on_loop())
             return super().execute(*args, **kwargs)
@@ -499,7 +515,7 @@ def test_async_real_executor_endpoints_sqlite_connect_execute_zero(runs, env, go
         ).status_code
         == 200
     )
-    assert counts == dict(connect=0, execute=0)
+    assert counts == dict(connect=0, execute=0, executemany=0)
 
 
 @pytest.mark.parametrize(
@@ -1136,3 +1152,87 @@ def test_control_ledger_and_events_only_store_safe_scalars(runs, env, go, caplog
     )
     assert all(private not in exposed for private in (question, PRIVATE, model_text, SECRET))
     assert go.model_calls == 0
+
+
+@pytest.mark.parametrize(
+    "single,reason", [(False, "length"), (False, "max_tokens"), (True, "length")]
+)
+def test_truncated_paid_answer_never_advances(runs, env, go, single, reason):
+    view, item, _ = local_manifest(runs, env)
+    go.failure = lambda key: response(
+        body(key) + f"\n[材料:{item['id']} p.1] 用解析模型或", reason=reason, single=single
+    )
+    initial, _ = wf.create(runs, view=view)
+    final = wf.get(runs, initial).json()
+    assert final["errorCode"] == "stage_output_truncated" and final["state"] == "failed"
+    assert final["artifacts"] == final["completedStages"] == []
+    assert go.calls == ["ingest_evidence"]
+    assert len(calls(runs)) == len(attempts(runs)) == 1
+    assert attempts(runs)[0]["billing_state"] == "settled"
+    assert attempts(runs)[0]["cost_units"] == calls(runs)[0]["cost_nusd"] == COST
+    assert env.control.get_daily_usage_summary(OWNER) == dict(turns=1, tokens=40, cost_nusd=COST)
+    assert env.control.site_budget.summary()["reserved"] == dict(tokens=0, cost_nusd=0)
+
+
+def test_nature_budget_config_and_admission(runs, env, go, monkeypatch):
+    from research_workbench.agent_skills.workflow_specs import request_budget_seconds, workflow
+
+    defaults = AnswerLLMConfig()
+    assert (defaults.max_tokens, defaults.timeout_s) == (2048, 45)
+    assert request_budget_seconds() == 420
+    assert all(
+        sum(stage.timeoutSeconds for stage in stages) <= 415 for stages in WORKFLOWS.values()
+    )
+    monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16385")
+    with pytest.raises(ValueError):
+        workflow("paper_reading", "v1")
+    monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "6200")
+    monkeypatch.setenv("NATURE_SKILL_INGEST_EVIDENCE_MAX_OUTPUT_TOKENS", "4608")
+    monkeypatch.setenv("NATURE_SKILL_STAGE_TIMEOUT_S", "125")
+    monkeypatch.setenv("NATURE_SKILL_REQUEST_BUDGET_S", "390")
+    assert request_budget_seconds() == 390
+
+    def reserved():
+        with env.control.connection() as db:
+            return tuple(
+                db.execute(
+                    "SELECT reserved_tokens,reserved_cost_nusd FROM wb_agent_usage_ledger WHERE state='running'"
+                ).fetchone()
+            ), env.control.site_budget.summary()["reserved"]
+
+    async def check(key):
+        member, site = await asyncio.to_thread(reserved)
+        sent = go.payloads[-1]
+        tokens = (
+            len(json.dumps(sent, ensure_ascii=False, separators=(",", ":")).encode())
+            + 1024
+            + sent["max_tokens"]
+        )
+        cost = max(defaults.max_cost_nusd, tokens * 10_000)
+        assert member == (tokens, cost) and site == dict(tokens=tokens, cost_nusd=cost)
+
+    go.hook = check
+    initial, _ = wf.create(runs)
+    assert wf.get(runs, initial).json()["state"] == "completed"
+    assert [x["max_tokens"] for x in go.payloads] == [4608, 6200, 4096]
+    assert all(110 < c.timeout_s < 125 for c in go.configs)
+
+
+def test_truncation_without_receipt_holds_reservation(runs, env, go):
+    go.failure = lambda key: response(body(key), reason="length", usage=False)
+    initial, _ = wf.create(runs)
+    final = wf.get(runs, initial).json()
+    assert final["errorCode"] == "stage_output_truncated" and not final["artifacts"]
+    assert go.calls == ["ingest_evidence"]
+    assert attempts(runs)[0]["billing_state"] == "unknown_pending"
+    assert env.control.site_budget.summary()["reserved"]["tokens"] > 0
+
+
+@pytest.mark.parametrize("limit", [{"max_request_bytes": 1024}, {"context_window_tokens": 6000}])
+def test_nature_request_limits_block_before_reservation(runs, env, go, limit):
+    runs.runner.executor.config = replace(runs.runner.executor.config, **limit)
+    view, _, _ = local_manifest(runs, env, text="正文" * 2000)
+    initial, _ = wf.create(runs, view=view)
+    assert wf.get(runs, initial).json()["state"] == "failed"
+    assert not calls(runs) and not go.calls
+    assert env.control.site_budget.summary()["reserved"] == dict(tokens=0, cost_nusd=0)

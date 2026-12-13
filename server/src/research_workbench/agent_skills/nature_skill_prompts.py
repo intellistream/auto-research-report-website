@@ -8,7 +8,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-MATERIAL_BYTES = 36_000
+MATERIAL_BYTES = 56_000
 EXCERPT_BYTES = 12_000
 PRIOR_BYTES = 24_000
 QUERY_BYTES = 4_000
@@ -124,6 +124,9 @@ def build_prompt(stage):
         + "\n"
         + template.focus
         + f"\n输出结构化 Markdown，总字符数不超过 {stage.stage.maxOutputChars}；"
+        f"输出上限 {stage.stage.max_output_tokens} tokens，按章节分配篇幅并预留结尾，先确保所有必选节完整。"
+        "省去寒暄和复述。用紧凑表格对齐页码、表号、指标数值、基线及实验条件，区分实机、仿真和推算。"
+        "按本阶段需要指出隐含前提与反证，实验给最小复现协议，审稿按 Major/Minor 逐条列依据、影响和补证。"
         "每节必须有具体分析或明确的材料缺口，不能只重复标题和套话。按顺序使用以下二级标题：\n"
         + "\n".join("## " + heading for heading in template.headings)
     )

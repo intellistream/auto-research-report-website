@@ -109,6 +109,7 @@ class AnswerLLMConfig:
     context_window_tokens: int = 128_000
     # Conservative per-call reservation, never a substituted actual price.
     max_cost_nusd: int = 250_000_000
+    accept_json_completion: bool = False
 
     def __post_init__(self):
         try:
@@ -491,16 +492,67 @@ class OpenAICompatibleAnswerLLMClient:
                 )
             if response.headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
                 raise AnswerLLMError("invalid_response")
-            if (
-                response.headers.get("content-type", "").split(";")[0].strip()
-                != "text/event-stream"
-            ):
+            mime = response.headers.get("content-type", "").split(";")[0].strip()
+            single = self.config.accept_json_completion and mime == "application/json"
+            if not single and mime != "text/event-stream":
                 raise AnswerLLMError("invalid_response")
             buf, total = bytearray(), 0
             finished = False
             iterator = (
                 response.aiter_bytes() if response.is_stream_consumed else response.aiter_raw()
             )
+
+            async def consume(data):
+                nonlocal finished
+                try:
+                    value = json.loads(data)
+                    if not isinstance(value, dict) or "error" in value:
+                        raise ValueError
+                    if value.get("model") not in {
+                        None,
+                        self.config.model,
+                        "moonshotai/" + self.config.model,
+                    }:
+                        raise ValueError
+                    if value.get("usage") is not None:
+                        receipt.update(_usage(value["usage"], require_go=is_opencode))
+                    choices = value.get("choices", [])
+                    if not isinstance(choices, list) or len(choices) > 1:
+                        raise ValueError
+                    for choice in choices:
+                        delta = choice.get("message" if single else "delta", {})
+                        text = delta.get("content") or ""
+                        if not isinstance(text, str):
+                            raise ValueError
+                        text.encode("utf-8")
+                        finish_reason = choice.get("finish_reason")
+                        if finish_reason is not None:
+                            if not isinstance(finish_reason, str):
+                                raise ValueError
+                            if self.config.accept_json_completion and (
+                                receipt.get("finish_reason") == "length"
+                                or finish_reason.lower()
+                                in {
+                                    "length",
+                                    "max_tokens",
+                                    "max_output_tokens",
+                                    "max_completion_tokens",
+                                    "token_limit",
+                                    "max_length",
+                                }
+                            ):
+                                finish_reason = "length"
+                            receipt["finish_reason"] = (
+                                finish_reason if finish_reason in FINISH_REASONS else "other"
+                            )
+                            finished = True
+                        if text:
+                            await queue.put(AnswerLLMStreamChunk(text=text))
+                except AnswerLLMError:
+                    raise
+                except (ValueError, TypeError, AttributeError, UnicodeError, RecursionError):
+                    raise AnswerLLMError("invalid_response") from None
+
             async for chunk in iterator:
                 check_deadline()
                 total += len(chunk)
@@ -510,6 +562,8 @@ class OpenAICompatibleAnswerLLMClient:
                 ):
                     raise AnswerLLMError("response_too_large")
                 buf.extend(chunk)
+                if single:
+                    continue
                 while b"\n" in buf:
                     check_deadline()
                     line, _, rest = buf.partition(b"\n")
@@ -530,44 +584,17 @@ class OpenAICompatibleAnswerLLMClient:
                         receipt["elapsed_ms"] = int((time.monotonic() - start) * 1000)
                         await queue.put(AnswerLLMStreamChunk(done=True, **receipt))
                         return
-                    try:
-                        value = json.loads(data)
-                        if not isinstance(value, dict) or "error" in value:
-                            raise ValueError
-                        if value.get("model") not in {
-                            None,
-                            self.config.model,
-                            "moonshotai/" + self.config.model,
-                        }:
-                            raise ValueError
-                        if value.get("usage") is not None:
-                            receipt.update(_usage(value["usage"], require_go=is_opencode))
-                        choices = value.get("choices", [])
-                        if not isinstance(choices, list) or len(choices) > 1:
-                            raise ValueError
-                        for choice in choices:
-                            delta = choice.get("delta", {})
-                            text = delta.get("content") or ""
-                            if not isinstance(text, str):
-                                raise ValueError
-                            text.encode("utf-8")
-                            finish_reason = choice.get("finish_reason")
-                            if finish_reason is not None:
-                                if not isinstance(finish_reason, str):
-                                    raise ValueError
-                                receipt["finish_reason"] = (
-                                    finish_reason if finish_reason in FINISH_REASONS else "other"
-                                )
-                                finished = True
-                            if text:
-                                await queue.put(AnswerLLMStreamChunk(text=text))
-                    except AnswerLLMError:
-                        raise
-                    except (ValueError, TypeError, AttributeError, UnicodeError, RecursionError):
-                        raise AnswerLLMError("invalid_response") from None
+                    await consume(data)
                 if len(buf) > self.config.max_line_bytes:
                     raise AnswerLLMError("response_too_large")
             check_deadline()
+            if single:
+                await consume(buf)
+                if not finished:
+                    raise AnswerLLMError("invalid_response")
+                receipt["elapsed_ms"] = int((time.monotonic() - start) * 1000)
+                await queue.put(AnswerLLMStreamChunk(done=True, **receipt))
+                return
             raise AnswerLLMError("provider_unavailable", retryable=True, error_kind="stream_error")
 
     async def complete(self, messages, **kwargs):

@@ -97,6 +97,10 @@ def pdf(site):
                 f"Observed latency on trial {i} was {i + 12} milliseconds under fixed load.",
             )
         data = doc.tobytes()
+    return upload_pdf(site, data, 10)
+
+
+def upload_pdf(site, data, count):
     resp = site.client.post(
         AGENT + "/local-files",
         params=dict(filename="measurements.pdf", studyId=site.project),
@@ -106,18 +110,26 @@ def pdf(site):
     assert resp.status_code == 202, resp.text
     file_id = resp.json()["file"]["fileId"]
     path = AGENT + "/local-files/" + file_id
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 90
     while True:
         file = site.client.get(path, params=dict(studyId=site.project)).json()["file"]
         if file["state"] == "ready":
             break
         assert time.monotonic() < deadline and file["state"] != "failed", file
         time.sleep(0.1)
-    data = site.client.get(
-        path + "/content",
-        params=dict(sessionId=site.path.split("/")[-1], parseVersion=file["parseVersion"]),
-    ).json()
-    assert len(data["segments"]) == 10, data
+    data = {"segments": []}
+    for offset in range(0, count, 100):
+        batch = site.client.get(
+            path + "/content",
+            params=dict(
+                sessionId=site.path.split("/")[-1],
+                parseVersion=file["parseVersion"],
+                limit=100,
+                offset=offset,
+            ),
+        ).json()
+        data["segments"].extend(batch["segments"])
+    assert len(data["segments"]) == count
     return data
 
 
@@ -257,7 +269,7 @@ def test_pdf_to_artifacts(site, pdf, skill):
     assert "event: run." in site.client.get(run + "/events").text
     for artifact in final["artifacts"]:
         assert site.client.get(run + "/artifacts/" + artifact["id"]).json()["markdown"]
-    expected = pdf["segments"][-1:] if exact else pdf["segments"][:8]
+    expected = pdf["segments"][-1:] if exact else pdf["segments"]
     for payload in site.go.payloads:
         excerpts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
         assert [e["locationId"] for e in excerpts] == [s["locationId"] for s in expected]
@@ -401,3 +413,146 @@ def test_empty_at_execution_and_http_sqlite_off_loop(runs, env, monkeypatch):
     print(
         f"event_loop sqlite3 connect/execute = {counts['connect']}/{counts['execute']}, model_calls = {go.model_calls}"
     )
+
+
+def paper(site, cover_only=False):
+    sections = [
+        "Abstract Introduction",
+        "Goodput definition TTFT TPOT",
+        "Problem formulation",
+        "System overview",
+        "Design prefill decode",
+        "Algorithm placement",
+        "Algorithm search",
+        "Algorithm periodic replanning",
+        "Experiments 6.1 Testbed 32 A100",
+        "Results 6.2 ShareGPT",
+        "Table 3 6.3 OPT-66B",
+        "Ablation 6.4 simulation",
+        "Discussion 7 long context limitations",
+        "Conclusion",
+        "References",
+        "References",
+        "Appendix",
+        "Appendix",
+    ]
+    cover = [
+        "DistServe Disaggregating Prefill and Decoding for Goodput Optimized LLM Serving",
+        "USENIX Symposium on Operating Systems Design and Implementation",
+        "Department of Computer Science and Engineering University Research Group",
+        "Authors and affiliations for the operating systems conference paper",
+        "Proceedings of the Symposium on Operating Systems Design and Implementation",
+        "https://example.org/conference/osdi24/presentation/distserve",
+        "ISBN 978-1-0000000-0-0",
+        "Open Access to the Proceedings of the Symposium",
+        "Santa Clara",
+        "July 2024",
+    ]
+    # Match the historical first-eight-fragment byte count exactly.
+    cover[5] += "/" + "a" * (513 - sum(map(len, cover[:8])))
+    with pymupdf.open() as doc:
+        for i in range(2 if cover_only else 19):
+            page = doc.new_page()
+            rows = (
+                cover
+                if not i or cover_only
+                else [
+                    (sections[i - 1] if j == 0 else f"Page {i + 1} trial {j}")
+                    + " We compare throughput under the same fixed GPU budget and report the observed latency for each configuration against the tuned baseline."
+                    for j in range(36 if i <= 12 else 35)
+                ]
+            )
+            for j, line in enumerate(rows):
+                page.insert_text((25, 35 + j * 21), line, fontsize=6)
+        return upload_pdf(site, doc.tobytes(), 20 if cover_only else 652), sections
+
+
+def test_whole_paper_page_ranges_and_confirmation(site):
+    pdf, sections = paper(site)
+    mid, body = draft(site, pdf)
+    preview = read(site, mid)["receipts"][0]["reason"]
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202, result.text
+    assert len(site.go.payloads) == 3
+    segments = pdf["segments"]
+    assert sum(len(s["text"].encode()) for s in segments[:8]) == 514
+    assert "有截断" in preview
+    indices = {s["locationId"]: i for i, s in enumerate(segments)}
+    for payload in site.go.payloads:
+        size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
+        assert size <= 131072 and size + payload["max_tokens"] + 1024 <= 128000
+        parts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert [x["page"] for x in parts] == list(range(1, 20))
+        total = sum(len(x["text"].encode()) for x in parts)
+        assert 51000 <= total <= 56000
+        assert "19 页" in preview and str(total) in preview
+        for x in parts:
+            source = segments[indices[x["locationId"]] : indices[x["endLocationId"]] + 1]
+            assert all(s["location"]["page"] == x["page"] for s in source)
+            assert x["text"] == "\n".join(s["text"] for s in source)
+            if x["page"] > 1:
+                assert sections[x["page"] - 2] in x["text"]
+        print(
+            "coverage",
+            total,
+            size,
+            [
+                (
+                    x["page"],
+                    len(x["text"].encode()),
+                    indices[x["locationId"]] + 1,
+                    indices[x["endLocationId"]] + 1,
+                )
+                for x in parts
+            ],
+        )
+
+
+def test_cover_only_fails_before_billing(site):
+    pdf, _ = paper(site, True)
+    mid, body = draft(site, pdf)
+    assert "封面" in read(site, mid)["receipts"][0]["reason"]
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 422 and result.json()["detail"]["code"] == "no_readable_material"
+    empty_ledger(site)
+
+
+def test_precise_location_precedes_whole_file(site, pdf):
+    views = [read(site, draft(site, pdf, exact=exact)[0]) for exact in (False, True)]
+    selections = [
+        {
+            k: view["manifest"]["materials"][0][k]
+            for k in ("evidenceId", "pinnedRevision", "expectedUse")
+        }
+        for view in views
+    ]
+    result = site.client.post(
+        site.path + "/material-manifests",
+        json=dict(
+            projectId=site.project,
+            query="Measure latency",
+            days=7,
+            mode="local_skill",
+            selections=selections,
+        ),
+    )
+    assert result.status_code == 201, result.text
+    view = result.json()
+    result = site.client.post(
+        route(site, view["id"]) + "-and-start",
+        json=SKILL
+        | dict(
+            expectedDigest=view["manifest"]["digest"],
+            expectedRevision=view["revision"],
+            requestKey=str(uuid4()),
+            confirmExplicit=True,
+        ),
+    )
+    assert result.status_code == 202, result.text
+    assert len(site.go.payloads) == 3
+    exact = pdf["segments"][-1]
+    for payload in site.go.payloads:
+        parts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert parts[0]["locationId"] == exact["locationId"] and parts[0]["text"] == exact["text"]
+        assert parts[0]["evidenceId"] == selections[1]["evidenceId"]
+        assert parts[1]["evidenceId"] == selections[0]["evidenceId"]

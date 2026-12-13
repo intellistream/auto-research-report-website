@@ -4,6 +4,7 @@ Timeout overrides are server configuration, never client input. Execution is
 adapter-injected: the control plane does not import a model or an engine SDK.
 """
 
+import os
 from dataclasses import dataclass, replace
 
 WORKFLOW_VERSION = "v1"
@@ -18,46 +19,67 @@ class StageSpec:
     requiredOutputKind: str
     maxBoundedLoops: int
     billable: bool
+    max_output_tokens: int
 
 
 def _stages(*pairs):
     return tuple(
-        StageSpec(key, index, 60.0, 20_000, kind, 1, True)
-        for index, (key, kind) in enumerate(pairs, start=1)
+        StageSpec(key, index, 120.0 if tokens == 4096 else 145.0, 20_000, kind, 1, True, tokens)
+        for index, (key, kind, tokens) in enumerate(pairs, start=1)
     )
 
 
 WORKFLOWS = {
     "paper_reading": _stages(
-        ("ingest_evidence", "reading_note"),
-        ("causal_chain_reading", "reading_note"),
-        ("ppt_outline_synthesis", "ppt_outline"),
+        ("ingest_evidence", "reading_note", 4096),
+        ("causal_chain_reading", "reading_note", 8192),
+        ("ppt_outline_synthesis", "ppt_outline", 4096),
     ),
     "problem_definition": _stages(
-        ("boundary_extraction", "route_card"),
-        ("limitation_wall_analysis", "route_card"),
-        ("route_card_drafting", "route_card"),
+        ("boundary_extraction", "route_card", 4096),
+        ("limitation_wall_analysis", "route_card", 8192),
+        ("route_card_drafting", "route_card", 8192),
     ),
     "method_design": _stages(
-        ("falsification_hypothesis", "experiment_plan"),
-        ("minimal_experiment_plan", "experiment_plan"),
+        ("falsification_hypothesis", "experiment_plan", 8192),
+        ("minimal_experiment_plan", "experiment_plan", 8192),
     ),
     "review_diagnosis": _stages(
-        ("claim_evidence_audit", "review"),
-        ("weakness_and_rebuttal_diagnosis", "review"),
+        ("claim_evidence_audit", "review", 8192),
+        ("weakness_and_rebuttal_diagnosis", "review", 8192),
     ),
 }
 
 
-def workflow(skill, version, *, timeouts=None, request_budget=120.0, persist_margin=5.0):
+def request_budget_seconds():
+    return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "420"))
+
+
+def workflow(skill, version, *, timeouts=None, request_budget=None, persist_margin=5.0):
     if version != WORKFLOW_VERSION or skill not in WORKFLOWS:
         raise ValueError("unsupported_workflow")
+    if request_budget is None:
+        request_budget = request_budget_seconds()
+    cap = int(os.getenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16384"))
+    if not 64 <= cap <= 16384:
+        raise ValueError("invalid Nature token cap")
     if not 1 <= persist_margin < request_budget <= 3600:
         raise ValueError("invalid workflow request budget")
     stages = []
     for spec in WORKFLOWS[skill]:
-        timeout = (timeouts or {}).get(spec.stageKey, spec.timeoutSeconds)
+        timeout = (timeouts or {}).get(
+            spec.stageKey, float(os.getenv("NATURE_SKILL_STAGE_TIMEOUT_S", spec.timeoutSeconds))
+        )
+        tokens = int(
+            os.getenv(
+                f"NATURE_SKILL_{spec.stageKey.upper()}_MAX_OUTPUT_TOKENS", spec.max_output_tokens
+            )
+        )
+        if not 64 <= tokens <= 16384:
+            raise ValueError("invalid stage output budget")
         if type(timeout) not in (float, int) or not 0 < timeout <= request_budget - persist_margin:
             raise ValueError("stage timeout must leave persistence headroom")
-        stages.append(replace(spec, timeoutSeconds=float(timeout)))
+        stages.append(
+            replace(spec, timeoutSeconds=float(timeout), max_output_tokens=min(cap, tokens))
+        )
     return tuple(stages)

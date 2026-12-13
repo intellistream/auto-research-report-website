@@ -8,6 +8,7 @@ They neither charge usage nor assert that a material was consumed.
 import hashlib
 import hmac
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -149,6 +150,113 @@ def _revoke(db, identity, reason, *, excluded_evidence_ids=(), now=None):
         reason=reason,
         now=now,
     )
+
+
+def _whole_file(material):
+    return (
+        material.sourceKey.startswith("local_file:")
+        and material.locator.locationId is None
+        and material.locator.page is None
+    )
+
+
+_SECTION = re.compile(
+    r"^(?:§?\d+(?:\.\d+)*\s+)?(?:abstract|introduction|goodput|design|algorithm|"
+    r"evaluation|experiment\w*|results|ablation|discussion|limitations?|conclusion|table\s+\d+)\b"
+    r"|^(?:摘要|引言|算法|实验|消融|讨论|局限|结论|表\s*\d+)",
+    re.I,
+)
+
+
+_METADATA = re.compile(
+    r"^(?:copyright|proceedings of|isbn|issn|doi|open access|this paper is included|"
+    r"department of|university of|published by|all rights reserved|©)\b",
+    re.I,
+)
+
+
+def _has_body(text):
+    """Conservative heuristic for whole PDFs, never applied to precise selections."""
+    clean = re.sub(r"https?://\S+|(?<!\S)\S+@\S+", "", text, flags=re.I)
+    lines = [line.strip() for line in clean.splitlines() if not _METADATA.match(line.strip())]
+    prose = " ".join(lines)
+    return (
+        any(len(line) >= 24 and _SECTION.match(line) for line in lines)
+        or (len(prose) >= 40 and re.search(r"[。！？!?]|\w{3,}\.(?:\s|$)", prose) is not None)
+        or any(len(line) >= 160 for line in lines)
+        or (len(prose) >= 500 and len(lines) >= 4)
+    )
+
+
+def _page_blocks(material, rows, budget, slots, page_count):
+    """One contiguous window per sampled page, with inclusive source anchors."""
+    pages = {}
+    for location, page, text in rows:
+        if page is not None and isinstance(text, str) and text.strip():
+            pages.setdefault(page, []).append((location, text))
+    numbers = sorted(pages)
+    if not numbers or slots <= 0:
+        return []
+    if len(numbers) > slots:
+        # Include both ends of the document even for long proceedings.
+        numbers = (
+            [numbers[round(i * (len(numbers) - 1) / (slots - 1))] for i in range(slots)]
+            if slots > 1
+            else [numbers[len(numbers) // 2]]
+        )
+    blocks = []
+    # Give short pages their actual size first and redistribute unused space.
+    limits = {}
+    for page in numbers:
+        text = "\n".join(t for _, t in pages[page])
+        cap = 256 if not _has_body(text) else EXCERPT_BYTES
+        limits[page] = min(cap, len(text.encode()))
+    for i, page in enumerate(sorted(numbers, key=limits.get)):
+        limit = min(limits[page], budget // (len(numbers) - i))
+        lines = pages[page]
+        start = 0
+        if limits[page] > limit or limits[page] == EXCERPT_BYTES:
+            # Prefer a section or table over the tail of the previous section.
+            start = next((j for j, (_, t) in enumerate(lines) if _SECTION.match(t.strip())), 0)
+            size = len("\n".join(t for _, t in lines[start:]).encode())
+            while start and size < limit:
+                previous = len(lines[start - 1][1].encode()) + 1
+                if size + previous > limit:
+                    break
+                size += previous
+                start -= 1
+        pieces = []
+        used = 0
+        for _, line in lines[start:]:
+            size = len(line.encode()) + int(bool(pieces))
+            if used + size > limit:
+                break
+            pieces.append(line)
+            used += size
+        end = start + max(0, len(pieces) - 1)
+        text = "\n".join(pieces) if pieces else clip_utf8(lines[start][1], limit)
+        if not text.strip():
+            continue
+        budget -= len(text.encode())
+        blocks.append(
+            dict(
+                evidenceId=material.evidenceId,
+                page=page,
+                locationId=lines[start][0],
+                endLocationId=lines[end][0],
+                parseVersion=material.locator.parseVersion,
+                truncated=bool(
+                    start
+                    or end < len(lines) - 1
+                    or (start == end and text != lines[start][1])
+                    or page_count > len(numbers)
+                ),
+                text=text,
+            )
+        )
+    if page_count > 1 and not any(_has_body(x["text"]) for x in blocks):
+        return []
+    return sorted(blocks, key=lambda x: x["page"])
 
 
 class MaterialManifestStore(ProjectEvidenceStore):
@@ -441,6 +549,24 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 materials=sorted(materials, key=lambda m: m.evidenceId),
                 receipts=sorted(receipts, key=lambda r: r.evidenceId),
             )
+            if manifest.mode == "local_skill" and any(_whole_file(m) for m in materials):
+                preview = self._excerpts(db, manifest)
+                by_id = {r.evidenceId: r for r in manifest.receipts}
+                for material in manifest.materials:
+                    if not _whole_file(material):
+                        continue
+                    parts = [x for x in preview if x["evidenceId"] == material.evidenceId]
+                    receipt = by_id[material.evidenceId]
+                    if not parts:
+                        receipt.reason = (
+                            "未选入正文，可能只有封面、元数据或超出预算，请指定正文选段。"
+                        )
+                        continue
+                    size = sum(len(x["text"].encode()) for x in parts)
+                    pages = len({x["page"] for x in parts if x["page"] is not None})
+                    scope = f"覆盖 {pages} 页，" if pages else ""
+                    clipping = "有截断" if any(x["truncated"] for x in parts) else "仅限所列摘录"
+                    receipt.reason = f"仅限当前账号本项目。每阶段预计抽样，{scope}摘录 {size} UTF-8 字节，{clipping}，尚未发送。"
             manifest.digest = compute_manifest_digest(manifest)
             db.execute(
                 "INSERT INTO agent_material_manifests VALUES(?,?,?,?,?,?,?,'draft',?)",
@@ -536,7 +662,28 @@ class MaterialManifestStore(ProjectEvidenceStore):
         excerpts = []
         counts = {}
         selected = [m for m in manifest.materials if m.selected and m.exclusionReason is None]
-        for m in sorted(selected, key=lambda m: m.locator.locationId is None):
+        whole_left = sum(_whole_file(m) for m in selected)
+        for m in sorted(selected, key=lambda m: (m.locator.locationId is None, _whole_file(m))):
+            if _whole_file(m):
+                count = db.execute(
+                    "SELECT count(*) FROM local_file_pages p JOIN local_files f ON f.file_id=p.file_id "
+                    "WHERE p.file_id=? AND p.parse_version=? AND f.format='pdf'",
+                    (m.sourceKey[11:], m.pinnedRevision),
+                ).fetchone()[0]
+                left = whole_left
+                whole_left -= 1
+                if count > 1:
+                    if remaining and len(excerpts) < 24:
+                        blocks = _page_blocks(
+                            m,
+                            self._segments(db, m, manifest.projectId),
+                            remaining // left,
+                            max(1, (24 - len(excerpts)) // left),
+                            count,
+                        )
+                        excerpts.extend(blocks)
+                        remaining -= sum(len(x["text"].encode()) for x in blocks)
+                    continue
             for location, page, original in self._segments(db, m, manifest.projectId):
                 if not remaining or len(excerpts) >= 24:
                     return excerpts
