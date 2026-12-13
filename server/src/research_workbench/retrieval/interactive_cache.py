@@ -84,7 +84,10 @@ class InteractiveTreeCacheCoordinator:
         self._maintenance = ThreadPoolExecutor(1, thread_name_prefix="tree-maintenance")
         self._epochs: dict[str, int] = {}
         self._pending: set[str] = set()
+        self._unscheduled: set[str] = set()
         self._invalidators: set[asyncio.Task[None]] = set()
+        self._releases: set[asyncio.Task[None]] = set()
+        self._stop_retry = asyncio.Event()
         self._flights: dict[tuple[CacheIdentity, int], _Flight] = {}
         self._active = self._hits = self._misses = self._coalesced = 0
         self._stale = self._retries = 0
@@ -111,16 +114,28 @@ class InteractiveTreeCacheCoordinator:
         if not isinstance(owner_id, str) or not 1 <= len(owner_id) <= 128:
             raise ValueError("invalid owner")
         with self._cache.metadata():
+            if self._loop.is_closed() or not self._loop.is_running():
+                raise RuntimeError("coordinator event loop unavailable")
             if self._closing is not None:
                 raise RuntimeError("coordinator closing")
             epoch = self._epochs.get(owner_id, 0) + 1
             self._epochs[owner_id] = epoch
             if owner_id not in self._pending:
                 self._pending.add(owner_id)
-                self._loop.call_soon_threadsafe(self._schedule, owner_id)
+                try:
+                    self._loop.call_soon_threadsafe(self._schedule, owner_id)
+                except BaseException:
+                    # No task owns this request. Keep the epoch and block stale
+                    # hits until a later invalidation successfully schedules.
+                    self._pending.remove(owner_id)
+                    self._unscheduled.add(owner_id)
+                    raise
+                self._unscheduled.discard(owner_id)
             return epoch
 
     def _schedule(self, owner: str) -> None:
+        if self._stop_retry.is_set():
+            return  # Shutdown has taken ownership of all pending requests.
         task = self._loop.create_task(self._invalidate(owner))
         self._invalidators.add(task)
         task.add_done_callback(self._invalidators.discard)
@@ -133,6 +148,8 @@ class InteractiveTreeCacheCoordinator:
     def _owner_busy(self, owner: str) -> bool:
         # The pending fence prevents new checkouts. A stale builder may still
         # own an unpublished connection until it reaches the publication guard.
+        # Its cleanup can fail after the initial purge has already returned.
+        self._cache.retry_cleanup(owner)
         with self._cache.metadata():
             return self._cache.has_owner_entries(owner) or any(
                 identity[0] == owner for identity, _ in self._flights
@@ -140,7 +157,7 @@ class InteractiveTreeCacheCoordinator:
 
     async def _invalidate(self, owner: str) -> None:
         delay = 0.005
-        while True:
+        while not self._stop_retry.is_set():
             with self._cache.metadata():
                 epoch = self._epochs[owner]
             try:
@@ -148,6 +165,8 @@ class InteractiveTreeCacheCoordinator:
                 # Invalid pins stay charged until the last reader exits. Do not
                 # repeatedly invalidate the whole cache while waiting for them.
                 while await self._loop.run_in_executor(self._maintenance, self._owner_busy, owner):
+                    if self._stop_retry.is_set():
+                        return
                     await asyncio.sleep(delay)
                     delay = min(0.1, delay * 2)
                     with self._cache.metadata():
@@ -161,7 +180,11 @@ class InteractiveTreeCacheCoordinator:
             except Exception:
                 with self._cache.metadata():
                     self._retries += 1
-                await asyncio.sleep(delay)
+                try:
+                    async with asyncio.timeout(delay):
+                        await self._stop_retry.wait()
+                except TimeoutError:
+                    pass
                 delay = min(0.5, delay * 2)
 
     def _guard(self, owner: str, epoch: int) -> None:
@@ -178,7 +201,7 @@ class InteractiveTreeCacheCoordinator:
                 return
             del self._flights[token]
             if not flight.result.cancelled() and flight.result.exception() is None:
-                self._loop.run_in_executor(self._maintenance, flight.result.result().release)
+                self._release(flight.result.result(), reader=False)
             self._changed.set()
 
     async def _checkout(
@@ -189,7 +212,7 @@ class InteractiveTreeCacheCoordinator:
         with self._cache.metadata():
             if self._closing is not None:
                 raise RuntimeError("coordinator closing")
-            if owner in self._pending:
+            if owner in self._pending or owner in self._unscheduled:
                 raise StaleTreeError("owner invalidation pending")
             epoch = self._epochs.get(owner, 0)
             lease = self._cache.acquire_hot_lease(*identity)
@@ -230,10 +253,35 @@ class InteractiveTreeCacheCoordinator:
                 flight.waiters -= 1
                 self._retire(token, flight)
 
-    def _released(self, _: asyncio.Future[None]) -> None:
-        with self._cache.metadata():
-            self._active -= 1
-            self._changed.set()
+    async def _bounded_cleanup(self, operation: Callable[[], None]) -> None:
+        """Retry only idempotent cleanup operations, never reader work."""
+        for attempt in range(3):
+            try:
+                await self._loop.run_in_executor(self._maintenance, operation)
+                return
+            except Exception:
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(0.005 * 2**attempt)
+
+    def _release(self, lease: TreeLease, *, reader: bool) -> asyncio.Task[None]:
+        """Keep even abandoned seed releases alive through retries and shutdown."""
+        task = self._loop.create_task(self._bounded_cleanup(lease.release))
+        self._releases.add(task)
+
+        def finished(done: asyncio.Task[None]) -> None:
+            # A cancelled reader may no longer await this result. Failed
+            # physical closes stay charged in the native cache for close().
+            if not done.cancelled():
+                done.exception()
+            self._releases.discard(done)
+            with self._cache.metadata():
+                if reader:
+                    self._active -= 1
+                self._changed.set()
+
+        task.add_done_callback(finished)
+        return task
 
     @asynccontextmanager
     async def acquire(
@@ -250,24 +298,35 @@ class InteractiveTreeCacheCoordinator:
         try:
             yield lease.entry
         finally:
-            released = self._loop.run_in_executor(self._maintenance, lease.release)
-            released.add_done_callback(self._released)
-            await asyncio.shield(released)
+            await asyncio.shield(self._release(lease, reader=True))
 
     async def _drain(self) -> None:
-        while True:
-            self._changed.clear()
-            with self._cache.metadata():
-                if not (self._active or self._flights or self._pending):
-                    break
-            await self._changed.wait()
-        await asyncio.gather(*self._invalidators)
         try:
-            # FIFO behind every seed release, including abandoned builds.
-            await self._loop.run_in_executor(self._maintenance, self._cache.close)
+            while self._active or self._flights or self._releases:
+                self._changed.clear()
+                await self._changed.wait()
+
+            # Readers and builders are gone. Take over any unfinished purge
+            # with a finite retry budget, then close *all* owners regardless.
+            self._stop_retry.set()
+            await asyncio.gather(*self._invalidators)
+            failure = None
+            for owner in tuple(self._pending):
+                try:
+                    await self._bounded_cleanup(partial(self._purge, owner))
+                except Exception as error:
+                    failure = error
+            await self._bounded_cleanup(self._cache.close)
+            with self._cache.metadata():
+                self._pending.clear()
+                self._unscheduled.clear()
+            if failure is not None:
+                raise failure
         finally:
-            await asyncio.to_thread(self._builders.shutdown)
-            await asyncio.to_thread(self._maintenance.shutdown)
+            try:
+                await asyncio.to_thread(self._builders.shutdown)
+            finally:
+                await asyncio.to_thread(self._maintenance.shutdown)
 
     async def aclose(self) -> None:
         """Reject new work, drain pins and invalidations, and join both pools once."""
@@ -276,4 +335,6 @@ class InteractiveTreeCacheCoordinator:
         with self._cache.metadata():
             if self._closing is None:
                 self._closing = self._loop.create_task(self._drain())
+                # Observe failures even if every caller cancelled its shield.
+                self._closing.add_done_callback(lambda t: None if t.cancelled() else t.exception())
         await asyncio.shield(self._closing)

@@ -1,8 +1,11 @@
 """Offline interleavings driven by explicit gates, with timeouts only as deadlock guards."""
 
 import asyncio
+import gc
+import shutil
 import sqlite3
 import threading
+import time
 from collections import Counter
 from contextlib import closing
 from dataclasses import replace
@@ -16,7 +19,7 @@ from research_workbench.retrieval.interactive_cache import (
     StaleTreeError,
 )
 from research_workbench.retrieval.tree_builder import build_report_tree
-from research_workbench.retrieval.tree_cache import KBTreeCache
+from research_workbench.retrieval.tree_cache import KBTreeCache, TreeCacheCapacityError
 
 KEY = InteractiveTreeKey("alice", "project", "p", 1, "source-v1", "visible-v1")
 
@@ -398,5 +401,340 @@ def test_cancelled_waiters_and_close_leave_no_tasks_threads_or_pins(sqlite_probe
             assert not any(
                 t.name.startswith(("tree-build", "tree-maintenance")) for t in threading.enumerate()
             )
+
+    asyncio.run(scenario())
+
+
+def assert_drained(cache, native, handles):
+    stats = cache.snapshot_metrics()
+    assert stats.entry_count == stats.active_leases == stats.in_flight == 0
+    assert stats.pending_invalidations == 0
+    assert not native._pending_cleanup and not native._transients
+    assert not handles
+    accounting = native.stats()
+    assert accounting["current_bytes"] == accounting["transient_bytes"] == 0
+    assert accounting["live_bytes"] == accounting["reserved_bytes"] == 0
+
+
+def test_blocked_close_keeps_charge_without_stalling_other_owner_or_loop(monkeypatch, sqlite_probe):
+    async def scenario():
+        native = KBTreeCache()
+        cache = InteractiveTreeCacheCoordinator(native)
+        a = await read(cache)
+        bob = replace(KEY, owner_id="bob")
+        b = await read(cache, bob)
+        started, resume = threading.Event(), threading.Event()
+        close = a.index.close
+
+        def slow_close():
+            started.set()
+            assert resume.wait(5)
+            close()
+
+        monkeypatch.setattr(a.index, "close", slow_close)
+        cache.request_invalidation("alice")
+        try:
+            await until(started.is_set)
+            start = time.perf_counter()
+            heartbeat = asyncio.Event()
+            asyncio.get_running_loop().call_soon(heartbeat.set)
+            async with cache.acquire(bob, unexpected) as hit:
+                elapsed = time.perf_counter() - start
+                assert hit is b
+                await heartbeat.wait()
+                pulse = time.perf_counter() - start
+                assert native.has_owner_entries("alice")
+                assert not native.has_owner_entries("alice", valid_only=True)
+                assert native.stats()["current_bytes"] == a.size_bytes + b.size_bytes
+                assert cache.snapshot_metrics().pending_invalidations == 1
+                await asyncio.sleep(0.25)
+                assert not resume.is_set() and a in native._pending_cleanup
+                print(f"hot_ms={elapsed * 1000:.4f} heartbeat_ms={pulse * 1000:.4f}")
+                assert elapsed < 0.1 and pulse < 0.15
+                resume.set()
+        finally:
+            resume.set()
+            await cache.aclose()
+        assert_drained(cache, native, sqlite_probe)
+
+    asyncio.run(scenario())
+
+
+def test_failed_memory_close_is_still_charged_and_retried(monkeypatch, sqlite_probe):
+    async def scenario():
+        native = KBTreeCache()
+        cache = InteractiveTreeCacheCoordinator(native)
+        entry = await read(cache)
+        close = entry.index.close
+        attempts = 0
+
+        def flaky():
+            nonlocal attempts
+            attempts += 1
+            assert entry.users == 0
+            assert entry in native._pending_cleanup
+            assert native.stats()["current_bytes"] == entry.size_bytes
+            assert native.has_owner_entries("alice") and len(sqlite_probe) == 1
+            if attempts == 1:
+                raise OSError("temporary close failure")
+            close()
+
+        monkeypatch.setattr(entry.index, "close", flaky)
+        cache.request_invalidation("alice")
+        await until(lambda: not cache.snapshot_metrics().pending_invalidations)
+        assert attempts == 2 and cache.snapshot_metrics().invalidation_retries == 1
+        assert_drained(cache, native, sqlite_probe)
+        await cache.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_discard_failure_after_purge_remains_charged_until_retry(monkeypatch, sqlite_probe):
+    async def scenario():
+        native = KBTreeCache()
+        cache = InteractiveTreeCacheCoordinator(native)
+        indexed, purged, resume = threading.Event(), threading.Event(), threading.Event()
+        index_tree = LocalFTS5Index.index_tree
+        invalidate = native.invalidate_owner
+        close = LocalFTS5Index.close
+        attempts = 0
+
+        def gated(index, *args, **kwargs):
+            index_tree(index, *args, **kwargs)
+            indexed.set()
+            assert resume.wait(10)
+
+        def purge(owner):
+            invalidate(owner)
+            purged.set()
+
+        def flaky(index):
+            nonlocal attempts
+            attempts += 1
+            assert native.stats()["reserved_bytes"] > 0
+            assert native.has_owner_entries("alice")
+            if attempts == 1:
+                raise OSError("discard failed")
+            close(index)
+
+        monkeypatch.setattr(LocalFTS5Index, "index_tree", gated)
+        monkeypatch.setattr(LocalFTS5Index, "close", flaky)
+        monkeypatch.setattr(native, "invalidate_owner", purge)
+        task = asyncio.create_task(read(cache))
+        await until(indexed.is_set)
+        cache.request_invalidation("alice")
+        await until(purged.is_set)
+        resume.set()
+        with pytest.raises(OSError, match="discard failed"):
+            await task
+        await until(lambda: not cache.snapshot_metrics().pending_invalidations)
+        assert attempts == 2
+        assert_drained(cache, native, sqlite_probe)
+        await cache.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("abandon", [False, True])
+def test_disk_cleanup_retries_only_unfinished_step(monkeypatch, sqlite_probe, abandon):
+    async def scenario():
+        native = KBTreeCache(max_bytes=400_000)
+        cache = InteractiveTreeCacheCoordinator(native)
+        errors = []
+        asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: errors.append(ctx))
+        started, resume = threading.Event(), threading.Event()
+        original = shutil.rmtree
+        paths = []
+        closed = []
+        close = LocalFTS5Index.close
+
+        def counted(index):
+            closed.append(index)
+            close(index)
+
+        def flaky(path):
+            paths.append(path)
+            assert not sqlite_probe
+            assert len(closed) == 1 and path.exists()
+            assert native.stats()["transient_bytes"] > 0
+            assert native.has_owner_entries("alice")
+            if len(paths) == 1:
+                raise PermissionError("directory temporarily busy")
+            original(path)
+
+        def build():
+            started.set()
+            assert resume.wait(10)
+            return tree()
+
+        monkeypatch.setattr(LocalFTS5Index, "close", counted)
+        monkeypatch.setattr(shutil, "rmtree", flaky)
+        task = asyncio.create_task(read(cache, builder=build))
+        await until(started.is_set)
+        if abandon:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        resume.set()
+        if not abandon:
+            entry = await task
+            assert entry.users == 0
+        await until(lambda: len(paths) == 2 and native.stats()["live_bytes"] == 0)
+        await cache.aclose()
+        assert paths[0] == paths[1] and not paths[0].exists()
+        assert len(closed) == 1
+        assert_drained(cache, native, sqlite_probe)
+        gc.collect()
+        await asyncio.sleep(0)
+        assert not errors
+
+    asyncio.run(scenario())
+
+
+def test_permanent_invalidation_failure_has_bounded_shared_close(monkeypatch, sqlite_probe):
+    async def scenario():
+        errors = []
+        asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: errors.append(ctx))
+        before = asyncio.all_tasks()
+        native = KBTreeCache()
+        cache = InteractiveTreeCacheCoordinator(native)
+        calls = 0
+
+        def broken(owner):
+            nonlocal calls
+            calls += 1
+            raise ValueError("permanent invalidation failure")
+
+        monkeypatch.setattr(native, "invalidate_owner", broken)
+        async with cache.acquire(KEY, tree):
+            cache.request_invalidation("alice")
+            await until(lambda: cache.snapshot_metrics().invalidation_retries >= 2)
+            first = asyncio.create_task(cache.aclose())
+            second = asyncio.create_task(cache.aclose())
+            await asyncio.sleep(0)
+            assert not first.done() and not second.done()
+            with pytest.raises(RuntimeError, match="closing"):
+                await read(cache)
+            with pytest.raises(RuntimeError, match="closing"):
+                cache.request_invalidation("bob")
+        results = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 3)
+        assert all(isinstance(r, ValueError) and "permanent" in str(r) for r in results)
+        with pytest.raises(ValueError, match="permanent"):
+            await cache.aclose()
+        assert calls == cache.snapshot_metrics().invalidation_retries + 3
+        assert_drained(cache, native, sqlite_probe)
+        assert not any(
+            t.is_alive() for pool in (cache._maintenance, cache._builders) for t in pool._threads
+        )
+        assert asyncio.all_tasks() == before
+        del first, second, results
+        gc.collect()
+        await asyncio.sleep(0)
+        assert not errors
+
+    asyncio.run(scenario())
+
+
+def test_closed_loop_rejects_repeated_invalidations():
+    async def create():
+        return InteractiveTreeCacheCoordinator()
+
+    cache = asyncio.run(create())
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="event loop"):
+            cache.request_invalidation("alice")
+        assert cache.snapshot_metrics().pending_invalidations == 0
+
+
+def test_permanent_close_error_preserves_handle_for_explicit_recovery(monkeypatch, sqlite_probe):
+    async def scenario():
+        native = KBTreeCache()
+        cache = InteractiveTreeCacheCoordinator(native)
+        entry = await read(cache)
+        calls = 0
+
+        def broken():
+            nonlocal calls
+            calls += 1
+            raise OSError("index unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(entry.index, "close", broken)
+            with pytest.raises(OSError, match="index unavailable"):
+                await asyncio.wait_for(cache.aclose(), 3)
+        assert calls == 3
+        assert entry.users == 0 and entry in native._pending_cleanup
+        assert native.stats()["current_bytes"] == entry.size_bytes
+        assert not any(
+            t.is_alive() for pool in (cache._maintenance, cache._builders) for t in pool._threads
+        )
+        await asyncio.to_thread(native.close)
+        assert_drained(cache, native, sqlite_probe)
+
+    asyncio.run(scenario())
+
+
+def test_scheduling_failure_keeps_fence_but_no_phantom_pending(monkeypatch, sqlite_probe):
+    async def scenario():
+        cache = InteractiveTreeCacheCoordinator()
+        await read(cache)
+
+        def reject(*args):
+            raise RuntimeError("scheduling failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio.get_running_loop(), "call_soon_threadsafe", reject)
+            for _ in range(2):
+                with pytest.raises(RuntimeError, match="scheduling failed"):
+                    cache.request_invalidation("alice")
+                assert cache.snapshot_metrics().pending_invalidations == 0
+                with pytest.raises(StaleTreeError):
+                    await read(cache, builder=unexpected)
+        assert cache.request_invalidation("alice") == 3
+        await until(lambda: not cache.snapshot_metrics().pending_invalidations)
+        await cache.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancel_all", [True, False])
+def test_open_cache_cancellation_during_disk_build_or_capacity_failure(cancel_all, sqlite_probe):
+    async def scenario():
+        native = KBTreeCache(max_bytes=400_000)
+        cache = InteractiveTreeCacheCoordinator(native)
+        resume = threading.Event()
+        builds = 0
+
+        def build():
+            nonlocal builds
+            builds += 1
+            assert resume.wait(10)
+            return tree()
+
+        async def reader():
+            async with cache.acquire(KEY, build, builder_bytes=None if cancel_all else 1):
+                pytest.fail("cancelled or over capacity")
+
+        tasks = [asyncio.create_task(reader()) for _ in range(8)]
+        await until(lambda: builds == 1 and cache.snapshot_metrics().coalesced == 7)
+        cancelled = tasks if cancel_all else tasks[:1]
+        for task in cancelled:
+            task.cancel()
+        results = await asyncio.gather(*cancelled, return_exceptions=True)
+        assert all(isinstance(r, asyncio.CancelledError) for r in results)
+        resume.set()
+        if not cancel_all:
+            others = await asyncio.gather(*tasks[1:], return_exceptions=True)
+            assert len(others) == 7 and all(isinstance(r, TreeCacheCapacityError) for r in others)
+        await until(
+            lambda: not cache.snapshot_metrics().in_flight and not native.stats()["live_bytes"]
+        )
+        assert builds == 1
+        assert native.stats()["disk_fallbacks"] == int(cancel_all)
+        assert_drained(cache, native, sqlite_probe)
+        if not cancel_all:
+            await read(cache)
+            assert_drained(cache, native, sqlite_probe)
+        await cache.aclose()
 
     asyncio.run(scenario())

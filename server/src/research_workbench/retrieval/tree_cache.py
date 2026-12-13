@@ -82,14 +82,15 @@ class TreeCacheCapacityError(RuntimeError):
 class _DiskIndex(LocalFTS5Index):
     def __init__(self):
         self.directory = Path(tempfile.mkdtemp(prefix="workbench-fts-"))
-        try:
-            super().__init__(self.directory / "index.sqlite3")
-            self._connection.executescript(
-                "PRAGMA cache_size=-128; PRAGMA temp_store=FILE; PRAGMA mmap_size=0;"
-            )
-        except BaseException:
-            self.close()
-            raise
+        self._closed = False
+        self._removed = False
+
+    def open(self) -> None:
+        """Keep the directory reachable by the builder if SQLite setup fails."""
+        super().__init__(self.directory / "index.sqlite3")
+        self._connection.executescript(
+            "PRAGMA cache_size=-128; PRAGMA temp_store=FILE; PRAGMA mmap_size=0;"
+        )
 
     def index_tree(self, tree, *, replace_sources=True):
         # The base implementation materializes all JSON/search rows at once.
@@ -99,12 +100,17 @@ class _DiskIndex(LocalFTS5Index):
             super().index_tree(SimpleNamespace(nodes=(node,)), replace_sources=False)
 
     def close(self):
-        try:
+        if not self._closed:
             if hasattr(self, "_connection"):
                 super().close()
-        finally:
-            if self.directory.exists():
+            self._closed = True
+        if not self._removed:
+            try:
                 shutil.rmtree(self.directory)
+            except FileNotFoundError:
+                if self.directory.exists():
+                    raise
+            self._removed = True
 
 
 @dataclass(eq=False)
@@ -115,6 +121,16 @@ class TreeCacheEntry:
     users: int = 0
     valid: bool = True
     owner_id: str = ""
+
+
+@dataclass
+class _Cleanup:
+    """The original charge remains live until this handle closes successfully."""
+
+    entry: TreeCacheEntry
+    transient: bool = False
+    construction: bool = False
+    running: bool = False
 
 
 CacheIdentity = tuple[str, int, str]
@@ -145,10 +161,14 @@ class TreeLease:
         with self._cache._condition:
             if not self._released:
                 self._released = True
-                self._cache._release(self._key, self.entry, self._transient)
+                self._cache._unpin(self._key, self.entry, self._transient)
+        self._cache._cleanup(self.entry)
 
 
-def _close_entries(*collections):
+def _close_entries(pending, *collections):
+    for item in pending.values():
+        item.entry.index.close()
+    pending.clear()
     for entries in collections:
         for entry in tuple(entries.values()):
             entry.index.close()
@@ -165,50 +185,100 @@ class KBTreeCache:
         self._epoch = 0
         self._entries = OrderedDict()
         self._transients = {}
+        self._pending_cleanup: dict[TreeCacheEntry, _Cleanup] = {}
         self._closed = False
         self._bytes = self._transient_bytes = self._reserved = self._peak = 0
         self._hits = self._misses = self._evictions = self._oversized = 0
         self._disk_fallbacks = self._capacity_rejections = 0
-        self._finalizer = weakref.finalize(self, _close_entries, self._entries, self._transients)
+        self._finalizer = weakref.finalize(
+            self, _close_entries, self._pending_cleanup, self._entries, self._transients
+        )
 
     def _charged(self):
         return self._bytes + self._transient_bytes + self._reserved
 
-    def _remove(self, key):
+    def _detach(self, key: CacheIdentity) -> TreeCacheEntry:
+        """Under the metadata lock, take an unpinned index out of circulation."""
         entry = self._entries.pop(key)
-        entry.index.close()
-        self._bytes -= entry.size_bytes
-        self._condition.notify_all()
+        self._pending_cleanup[entry] = _Cleanup(entry)
+        return entry
+
+    def _cleanup(self, entry: TreeCacheEntry) -> None:
+        """Claim one detached handle. A failed close remains discoverable for retry."""
+        with self._lock:
+            item = self._pending_cleanup.get(entry)
+            if item is None or item.running:
+                return
+            item.running = True
+        self._finish_cleanup(item)
+
+    def _finish_cleanup(self, item: _Cleanup, *, keep_reservation: bool = False) -> None:
+        entry = item.entry
+        try:
+            entry.index.close()
+        except BaseException:
+            with self._condition:
+                item.running = False
+                self._condition.notify_all()
+            raise
+        with self._condition:
+            del self._pending_cleanup[entry]
+            if item.construction:
+                if not keep_reservation:
+                    self._reserved -= entry.size_bytes
+            elif item.transient:
+                self._transient_bytes -= entry.size_bytes
+            else:
+                self._bytes -= entry.size_bytes
+            self._condition.notify_all()
+
+    def _discard_index(
+        self, owner: str, index: LocalFTS5Index, size: int, *, fallback: bool = False
+    ) -> None:
+        # Transfer the construction charge before doing I/O. On successful
+        # fallback the same reservation protects the tree until it is resized.
+        entry = TreeCacheEntry(None, index, size, valid=False, owner_id=owner)
+        item = _Cleanup(entry, construction=True, running=True)
+        with self._lock:
+            self._pending_cleanup[entry] = item
+        self._finish_cleanup(item, keep_reservation=fallback)
 
     def _reserve(self, amount, *, previous=0, wait=True):
-        # Called under _condition, including while a construction reservation is
-        # resized. Never release an existing charge before its allocation closes.
+        # Re-evaluate admission and victim selection after every unlocked close.
         deadline = time.monotonic() + (ADMISSION_TIMEOUT if wait else 0)
         while True:
-            if self._closed:
-                raise RuntimeError("tree cache closed")
-            for key, entry in tuple(self._entries.items()):
+            with self._condition:
+                if self._closed:
+                    raise RuntimeError("tree cache closed")
                 if self._charged() - previous + amount <= self.max_bytes:
-                    break
-                if not entry.users:
-                    self._remove(key)
-                    self._evictions += 1
-            if self._charged() - previous + amount <= self.max_bytes:
-                self._reserved += amount - previous
-                self._peak = max(self._peak, self._charged())
-                return True
-            remaining = deadline - time.monotonic()
-            if amount > self.max_bytes or remaining <= 0:
-                return False
-            self._condition.wait(remaining)
+                    self._reserved += amount - previous
+                    self._peak = max(self._peak, self._charged())
+                    return True
+                victim = next(
+                    (entry for entry, item in self._pending_cleanup.items() if not item.running),
+                    None,
+                )
+                if victim is None:
+                    for key, entry in self._entries.items():
+                        if not entry.users:
+                            victim = self._detach(key)
+                            self._evictions += 1
+                            break
+                if victim is None:
+                    remaining = deadline - time.monotonic()
+                    if amount > self.max_bytes or remaining <= 0:
+                        return False
+                    self._condition.wait(remaining)
+                    continue
+            self._cleanup(victim)
 
     @contextmanager
     def reserve(self, amount):
         """Nonblocking scratch reservation; never acquire owner storage here."""
         if type(amount) is not int or amount < 1:
             raise ValueError("invalid tree construction bound")
-        with self._condition:
-            if not self._reserve(amount, wait=False):
+        if not self._reserve(amount, wait=False):
+            with self._condition:
                 self._oversized += int(amount > self.max_bytes)
                 self._capacity_rejections += 1
                 raise TreeCacheCapacityError()
@@ -246,16 +316,16 @@ class KBTreeCache:
             raise
         finally:
             with self._condition:
-                self._release(key, entry, transient)
+                self._unpin(key, entry, transient)
+            self._cleanup(entry)
 
-    def _release(self, key: CacheIdentity, entry: TreeCacheEntry, transient: bool) -> None:
+    def _unpin(self, key: CacheIdentity, entry: TreeCacheEntry, transient: bool) -> None:
         entry.users -= 1
         if transient and not entry.users:
-            entry.index.close()
-            self._transient_bytes -= entry.size_bytes
             del self._transients[id(entry)]
+            self._pending_cleanup[entry] = _Cleanup(entry, transient=True)
         elif not entry.users and (self._closed or not entry.valid):
-            self._remove(key)
+            self._detach(key)
         self._condition.notify_all()
 
     @staticmethod
@@ -284,8 +354,10 @@ class KBTreeCache:
                 return any(
                     key[0] == owner_id and entry.valid for key, entry in self._entries.items()
                 )
-            return any(key[0] == owner_id for key in self._entries) or any(
-                entry.owner_id == owner_id for entry in self._transients.values()
+            return (
+                any(key[0] == owner_id for key in self._entries)
+                or any(entry.owner_id == owner_id for entry in self._transients.values())
+                or any(entry.owner_id == owner_id for entry in self._pending_cleanup)
             )
 
     def acquire_hot_lease(
@@ -370,11 +442,13 @@ class KBTreeCache:
                     )
                     if type(initial) is not int or initial < 1:
                         raise ValueError("invalid tree construction bound")
-                    if not self._reserve(initial, wait=wait):
+                if not self._reserve(initial, wait=wait):
+                    with self._lock:
                         self._oversized += int(initial > self.max_bytes)
-                        raise TreeCacheCapacityError()
-                    reserved = initial
-                    if check_epoch is not None:
+                    raise TreeCacheCapacityError()
+                reserved = initial
+                if check_epoch is not None:
+                    with self._lock:
                         check_epoch()
                 tree = builder()
                 tree_bytes = estimate_tree_entry_bytes(tree, include_fts_estimate=False)
@@ -390,17 +464,10 @@ class KBTreeCache:
                         or key in self._entries
                     )
                     self._oversized += int(estimated > self.max_bytes)
+                if not disk:
+                    disk = not self._reserve(estimated, previous=reserved, wait=wait)
                     if not disk:
-                        disk = not self._reserve(estimated, previous=reserved, wait=wait)
-                        if not disk:
-                            reserved = estimated
-                    if disk:
-                        # Account retained Python nodes and per-node serialization
-                        # too; an enormous tree cannot hide behind a disk filename.
-                        size = 4 * tree_bytes + DISK_INDEX_BYTES
-                        if not self._reserve(size, previous=reserved, wait=wait):
-                            raise TreeCacheCapacityError()
-                        reserved = size
+                        reserved = estimated
                 if not disk:
                     index = LocalFTS5Index()
                     # Enforce page growth *before* insertion, rather than merely
@@ -412,27 +479,27 @@ class KBTreeCache:
                     except sqlite3.DatabaseError as error:
                         if error.sqlite_errorcode != sqlite3.SQLITE_FULL:
                             raise
-                        index.close()
-                        index = None
                         disk = True
                     else:
                         actual = index._connection.execute("PRAGMA page_count").fetchone()[0]
                         page_size = index._connection.execute("PRAGMA page_size").fetchone()[0]
                         size = max(estimated, tree_bytes + actual * page_size + 128 * 1024)
-                        with self._condition:
-                            if not self._reserve(size, previous=reserved, wait=wait):
-                                index.close()
-                                index = None
-                                disk = True
-                            else:
-                                reserved = size
+                        disk = not self._reserve(size, previous=reserved, wait=wait)
+                        if not disk:
+                            reserved = size
                 if disk:
-                    with self._condition:
-                        size = 4 * tree_bytes + DISK_INDEX_BYTES
-                        if not self._reserve(size, previous=reserved, wait=wait):
-                            raise TreeCacheCapacityError()
-                        reserved = size
+                    if index is not None:
+                        old_index, old_size = index, reserved
+                        index, reserved = None, 0
+                        self._discard_index(key[0], old_index, old_size, fallback=True)
+                        reserved = old_size
+                    # Account retained nodes and per-node serialization on disk too.
+                    size = 4 * tree_bytes + DISK_INDEX_BYTES
+                    if not self._reserve(size, previous=reserved, wait=wait):
+                        raise TreeCacheCapacityError()
+                    reserved = size
                     index = _DiskIndex()
+                    index.open()
                     # Bound the temporary file too. Unexpected disk growth takes
                     # the same explicit owner-FTS fallback as exhausted RAM.
                     pages = max(32, (estimated + SQLITE_PAGE_BYTES - 1) // SQLITE_PAGE_BYTES)
@@ -448,14 +515,32 @@ class KBTreeCache:
                         raise RuntimeError("tree cache closed")
                     if check_epoch is not None:
                         check_epoch()
-                    transient = disk or epoch != self._epoch or key in self._entries
-                    if not transient and len(self._entries) >= self.max_entries:
+                    victim = None
+                    if (
+                        not disk
+                        and epoch == self._epoch
+                        and key not in self._entries
+                        and len(self._entries) >= self.max_entries
+                    ):
                         for old_key, old in tuple(self._entries.items()):
                             if not old.users:
-                                self._remove(old_key)
+                                victim = self._detach(old_key)
                                 self._evictions += 1
                                 break
-                        transient = len(self._entries) >= self.max_entries
+                if victim is not None:
+                    self._cleanup(victim)
+                with self._condition:
+                    # Eviction may have interleaved with invalidation or shutdown.
+                    if self._closed:
+                        raise RuntimeError("tree cache closed")
+                    if check_epoch is not None:
+                        check_epoch()
+                    transient = (
+                        disk
+                        or epoch != self._epoch
+                        or key in self._entries
+                        or len(self._entries) >= self.max_entries
+                    )
                     entry = TreeCacheEntry(tree, index, reserved, users=1, owner_id=key[0])
                     if transient:
                         self._transients[id(entry)] = entry
@@ -474,40 +559,54 @@ class KBTreeCache:
                 raise
             finally:
                 tree = None
-                try:
-                    if index is not None:
-                        index.close()
-                finally:
+                if index is not None:
+                    self._discard_index(key[0], index, reserved)
+                elif reserved:
                     with self._condition:
                         self._reserved -= reserved
                         self._condition.notify_all()
-
         finally:
             self._construction_lock.release()
 
-    def invalidate_owner(self, owner_user_id):
+    def _invalidate(
+        self, owner: str | None, *, all_owners: bool = False, closing: bool = False
+    ) -> None:
         with self._condition:
+            if closing:
+                self._closed = True
             self._epoch += 1
             for key, entry in tuple(self._entries.items()):
-                if key[0] == owner_user_id:
+                if all_owners or key[0] == owner:
                     entry.valid = False
                     if not entry.users:
-                        self._remove(key)
+                        self._detach(key)
             self._condition.notify_all()
+        self.retry_cleanup(owner, all_owners=all_owners)
+
+    def retry_cleanup(self, owner: str | None, *, all_owners: bool = False) -> None:
+        """Retry detached handles on a worker without invalidating fresh entries."""
+        with self._lock:
+            pending = [
+                entry for entry in self._pending_cleanup if all_owners or entry.owner_id == owner
+            ]
+        failure = None
+        for entry in pending:
+            try:
+                self._cleanup(entry)
+            except Exception as error:
+                # One broken handle must not prevent unrelated closes.
+                failure = error
+        if failure is not None:
+            raise failure
+
+    def invalidate_owner(self, owner_user_id):
+        self._invalidate(owner_user_id)
 
     def clear(self):
-        with self._condition:
-            self._epoch += 1
-            for key, entry in tuple(self._entries.items()):
-                entry.valid = False
-                if not entry.users:
-                    self._remove(key)
-            self._condition.notify_all()
+        self._invalidate(None, all_owners=True)
 
     def close(self):
-        with self._condition:
-            self._closed = True
-            self.clear()
+        self._invalidate(None, all_owners=True, closing=True)
 
     def record_owner_disk_fallback(self):
         with self._lock:
