@@ -1243,7 +1243,7 @@
   "/topics/kv-quantization?view=analysis&card=pr-vllm-30141&problem=quantization-granularity": "0851658d8717795a5d7c7506f9116515ae6b66ccc3b87972e7ffa69cfc17316b",
   "/topics/kv-quantization?view=analysis&card=pr-vllm-33695&problem=serving-benefit": "7c422e3d62bd09d923642e53039026608e5596805d1cc1f9c66ef6e49f54711c",
   "/topics/kv-quantization?view=analysis": "570820be3497a65fda8d882e440997ec1e71be637283ea7e333437c453d1add3",
-  "/topics/operator-optimization": "b0bd8d63cb104c61b6db451b820c41c75349ef8e092cb61c6b262ee723b295c8",
+  "/topics/operator-optimization": "3be564ecb5ac1674341a253ba620540b261a695bfa6730ec4728d933172e8861",
   "/topics/operator-optimization?view=analysis&card=ascend-24799&problem=linear-swiglu": "d1ccbcb47adf6f75f30f15b082cbd153f2f82a79c42077efa90a5c20e8bf2d9c",
   "/topics/operator-optimization?view=analysis&card=ascend-24990&problem=output-initialization": "e78e0b21800991489efcce059057321da753fcdb793dad909513b9b7e6ebe5ff",
   "/topics/operator-optimization?view=analysis&card=flashattention-io&problem=fusion-intermediate-traffic": "2dc4301489212488b7334980df1c584af2b21c0f3f85b036b20de5dcd31d6540",

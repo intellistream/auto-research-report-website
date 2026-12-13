@@ -28,7 +28,7 @@ describe("OPset fusion comparison", () => {
     expect(screen.getByText("0.4095")).toBeDefined();
     fireEvent.click(select("256"));
     expect(screen.getByText(/回退到原生路径/)).toBeDefined();
-    const fusion = within(screen.getByRole("region", { name: "融合后，哪次读写消失了？" }));
+    const fusion = within(screen.getByRole("group", { name: "当前行数的对比结果" }));
     expect(fusion.queryByText(/MiB|耗时降低|0.4095/)).toBeNull();
     fireEvent.click(select("128"));
     expect(screen.getByText("18.5 MiB")).toBeDefined();
@@ -37,6 +37,21 @@ describe("OPset fusion comparison", () => {
     expect(screen.getByText("0.145 MiB")).toBeDefined();
     expect(screen.getByText(/15.93%/)).toBeDefined();
     expect(select("256").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("keeps both SDs for each measured shape in the collapsed experiment notes", () => {
+    render(<MemoryRouter><OperatorOptimizationTopic topic={topic} /></MemoryRouter>);
+    const summary = screen.getByText("计算依据与实验条件");
+    expect(summary.closest("details")?.open).toBe(false);
+    fireEvent.click(summary);
+    const table = screen.getByRole("table", { name: /均值 ± 标准差/ });
+    expect(summary.closest("details")?.contains(table)).toBe(true);
+    expect(Array.from(table.querySelectorAll("tbody tr"), row =>
+      Array.from(row.children, cell => cell.textContent))).toEqual([
+      ["1", "0.5001 ± 0.0115", "0.4204 ± 0.0083"],
+      ["32", "0.4989 ± 0.0126", "0.4095 ± 0.0100"],
+      ["128", "0.5416 ± 0.0111", "0.4507 ± 0.0068"],
+    ]);
   });
 
   it("separates quadratic prefill storage from linear shared KV reads and leaves OPset unchanged", () => {

@@ -9,20 +9,20 @@ import type { Topic } from "./TopicPages";
 import "./operator-optimization.css";
 
 const problems = loadProblems([material]);
-const archive = "https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/819b1975f346dca514f58880ca62518850100b2d/archive/mod-git-20261022/vllm-hust-opset/snapshot/docs/optimizations/";
-const fusionReport = archive + "linear-swiglu-graph.md";
-const matmulReport = archive + "persistent-matmul-empty.md";
+const archive = "https://github.com/vLLM-HUST/vllm-hust-benchmark/blob/819b1975f346dca514f58880ca62518850100b2d/archive/mod-git-20261022/vllm-hust-opset/snapshot/docs/";
+const fusionReport = archive + "optimizations/linear-swiglu-graph.md";
+const matmulReport = archive + "optimizations/persistent-matmul-empty.md";
 const experimentReports: Record<string, string> = {
   "output-initialization": matmulReport,
   "linear-swiglu": fusionReport,
   "shape-dispatch": fusionReport,
 };
 
-// OPset's Qwen2.5-7B BF16 projection. Times are recorded means in ms.
+// OPset's Qwen2.5-7B BF16 projection. Means and sample SDs are in ms.
 const samples = [
-  { rows: 1, native: 0.5001, fused: 0.4204, reduction: 15.93 },
-  { rows: 32, native: 0.4989, fused: 0.4095, reduction: 17.92 },
-  { rows: 128, native: 0.5416, fused: 0.4507, reduction: 16.79 },
+  { rows: 1, native: 0.5001, nativeSd: 0.0115, fused: 0.4204, fusedSd: 0.0083, reduction: 15.93 },
+  { rows: 32, native: 0.4989, nativeSd: 0.0126, fused: 0.4095, fusedSd: 0.0100, reduction: 17.92 },
+  { rows: 128, native: 0.5416, nativeSd: 0.0111, fused: 0.4507, fusedSd: 0.0068, reduction: 16.79 },
   { rows: 256, native: null },
 ] as const;
 
@@ -46,7 +46,7 @@ function FusionComparison() {
         </div>
       </div>
       <p>在 Qwen2.5-7B 的前馈层，Linear 为每个 token 算出 gate 和 up 两组特征。SwiGLU 用 gate 控制 up 的通过量，再把结果交给下投影。M 表示这次矩阵乘处理的 token 行数。</p>
-      <div className="op-comparison" aria-live="polite">
+      <div className="op-comparison" role="group" aria-label="当前行数的对比结果" aria-live="polite">
         <div className="op-lanes">
           <div className="op-lane">
             <h3>原生路径</h3>
@@ -90,8 +90,25 @@ function FusionComparison() {
       </div>
       <details>
         <summary>计算依据与实验条件</summary>
+        <table className="op-samples">
+          <caption>算子耗时（ms，均值 ± 标准差 SD）</caption>
+          <thead>
+            <tr><th scope="col">M</th><th scope="col">原生</th><th scope="col">融合</th></tr>
+          </thead>
+          <tbody>
+            {samples.map(item => item.native === null ? null : (
+              <tr key={item.rows}>
+                <th scope="row">{item.rows}</th>
+                <td>{item.native.toFixed(4)} ± {item.nativeSd.toFixed(4)}</td>
+                <td>{item.fused.toFixed(4)} ± {item.fusedSd.toFixed(4)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p>标准差越小，这组采样的耗时越集中。实验在 Ascend 910B2 上测试 Qwen2.5-7B 的 BF16 前馈层，只计从 gate/up 投影到激活输出的时间。每种行数下，两条路径各预热 10 次，再采样 50 次，每次计时前后同步 NPU。模型加载、主机与设备间的数据传输、编译和预热均不计时。</p>
         <p>矩阵乘的输入宽度 K = 3,584，单路中间宽度 N = 18,944。gate 和 up 合起来有 M × 2N 个 BF16 元素，每个占 2 字节。省去的逻辑读写量为 M × 2N × 2 × 2 字节。缓存命中、分块和片上溢出都会影响实际 HBM 流量。</p>
-        <p>图中只比较 gate/up 投影到激活输出的区间。融合内核在片上计算 gate × sigmoid(gate) × up，两条路径的最终输出均为 M × N。实验使用未量化的 Graph/Triton 路径，每组预热 10 次，取 50 次同步采样的均值。图结构不匹配时，即使 M ≤ 128 也会回退。<a href={fusionReport}>查阅逐形状均值与标准差</a></p>
+        <p>原生路径先做矩阵乘法，再调用 <code>npu_swiglu</code>。融合内核在片上计算 gate × sigmoid(gate) × up，两条路径的最终输出均为 M × N。结果仅适用于未量化的 Graph/Triton 路径。图结构不匹配时，即使 M ≤ 128 也会回退。</p>
+        <a href={fusionReport}>查阅实验原文</a> · <a href={archive + "benchmark-methodology.md"}>查阅测量方法</a>
       </details>
     </section>
   );
