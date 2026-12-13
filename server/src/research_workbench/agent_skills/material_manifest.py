@@ -179,9 +179,25 @@ _METADATA = re.compile(
     r"|^(?:©|标题|作者|单位|机构|会议|日期|出版|版权)",
     re.I,
 )
+# A bare B is ambiguous in model titles (Llama 7B, OPT-175B). Accept an
+# explicit byte unit or a prefixed unit instead. Match only, never rewrite text.
+_MEASUREMENT = re.compile(
+    r"\d\s*(?:%|％|×|毫秒|微秒|纳秒|秒|百分比|[千兆吉太]?字节|"
+    r"(?:x|ms|μs|us|ns|sec|s|[kmgt]b|[kmgt]?bps|hz|qps|tps|"
+    r"(?:milli|micro|nano)?seconds?|percent|(?:kilo|mega|giga|tera)?bytes?|"
+    r"(?:tokens?|requests?)(?:\s+per\s+|\s*/\s*)(?:seconds?|s))\b)",
+    re.I,
+)
+# Unitless readings need a metric label, so dates and bibliographic numbers
+# such as "Year: 2024" cannot establish body evidence.
+_METRIC_VALUE = re.compile(
+    r"(?:\b(?:latency|throughput|goodput|accuracy|loss|runtime|speedup|p\d{1,3}|"
+    r"ttft|tpot|qps|tps)|延迟|时延|吞吐量?|百分比|准确率|耗时)"
+    r"\s*[:：=]\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?![\d.]|b\b)",
+    re.I,
+)
 _TECHNICAL = re.compile(
-    r"\d(?:\.\d+)?\s*(?:%|％|×|(?:x|ms|μs|us|ns|sec|s|[kmgt]?b(?:ps)?|hz|qps|tps)\b)"
-    r"|[\w)]\s*(?:[=≈≤≥∝]|->)\s*\S"
+    r"[\w)]\s*(?:[=≈≤≥∝]|->)\s*\S"
     r"|\b(?:observed|measured|compared|reduced|increased|decreased|outperformed|"
     r"we (?:use|test|find|show|propose|evaluate|measure|compare|train|sample|run)|"
     r"(?:results?|experiments?) (?:show|confirm|indicate)|"
@@ -198,7 +214,7 @@ def _has_body(text):
     for line in map(str.strip, clean.splitlines()):
         if not line or _METADATA.match(line):
             continue
-        if _TECHNICAL.search(line):
+        if _MEASUREMENT.search(line) or _METRIC_VALUE.search(line) or _TECHNICAL.search(line):
             return True
         if re.search(r"university|institute of|conference on|大学|研究院|学院", line, re.I):
             continue

@@ -559,9 +559,71 @@ def test_precise_location_precedes_whole_file(site, pdf):
         assert parts[1]["evidenceId"] == selections[0]["evidenceId"]
 
 
+def upload_lines(site, pages):
+    with pymupdf.open() as doc:
+        for lines in pages:
+            page = doc.new_page()
+            for i, line in enumerate(lines):
+                page.insert_text((35, 60 + i * 30), line, fontsize=9)
+        return upload_pdf(site, doc.tobytes(), sum(map(len, pages)))
+
+
+def test_model_cover_explicit_location_stays_readable(site):
+    pdf = upload_lines(
+        site,
+        [
+            [
+                "Department of Computer Science and Engineering",
+                "Alice Smith, Bob Lee",
+                "Efficient Inference for Llama 7B Models",
+            ]
+        ],
+    )
+    mid, body = draft(site, pdf, exact=True)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202 and len(site.go.calls) == 3
+    selected = pdf["segments"][-1]
+    for payload in site.go.payloads:
+        [part] = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert part["locationId"] == selected["locationId"] and part["text"] == selected["text"]
+
+
+@pytest.mark.parametrize(
+    "readings",
+    [
+        ["Latency: 12 milliseconds", "Throughput: 300 tokens per second"],
+        ["Latency: 12 ms", "Throughput: 300 tokens per second"],
+        ["Latency: 12 ms"],
+    ],
+)
+def test_full_and_abbreviated_units_in_report(site, readings):
+    lines = ["Department of Computer Science and Engineering", *readings]
+    pdf = upload_lines(site, [lines])
+    mid, body = draft(site, pdf)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202 and len(site.go.calls) == 3
+    for payload in site.go.payloads:
+        [part] = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert part["page"] == 1 and part["text"] == "\n".join(lines)
+
+
 @pytest.mark.parametrize(
     "pages",
     [
+        [
+            [
+                "Efficient Inference for Llama Models",
+                "Alice Smith, Bob Lee",
+                "Department of Computer Science and Engineering",
+            ]
+        ],
+        [
+            [
+                "Efficient Inference for Llama 7B Models",
+                "Alice Smith, Bob Lee",
+                "Department of Computer Science and Engineering",
+            ]
+        ],
         [
             [
                 "DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving",
@@ -579,12 +641,7 @@ def test_precise_location_precedes_whole_file(site, pdf):
     ],
 )
 def test_whole_cover_never_reserves(site, pages):
-    with pymupdf.open() as doc:
-        for lines in pages:
-            page = doc.new_page()
-            for i, line in enumerate(lines):
-                page.insert_text((35, 60 + i * 30), line, fontsize=9)
-        pdf = upload_pdf(site, doc.tobytes(), sum(map(len, pages)))
+    pdf = upload_lines(site, pages)
     mid, body = draft(site, pdf)
     result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
     assert result.status_code == 422 and result.json()["detail"]["code"] == "no_readable_material"
@@ -630,6 +687,32 @@ def material(key, location=None):
         "E=mc^2",
         "p99=13ms",
         "13ms",
+        "Latency: 12",
+        "Throughput: 300",
+        "Goodput: 4.5 requests/s",
+        "p99: 13",
+        "12 milliseconds",
+        "1 millisecond",
+        "2 seconds",
+        "1 microsecond",
+        "9 nanoseconds",
+        "300 tokens per second",
+        "1 request per second",
+        "4.5 requests/s",
+        "30 percent",
+        "1 byte",
+        "2 kilobytes",
+        "3 megabytes",
+        "4 gigabytes",
+        "5 terabytes",
+        "2 KB",
+        "3 Gbps",
+        "延迟：12",
+        "吞吐: 300",
+        "百分比：30",
+        "12毫秒",
+        "5微秒",
+        "3秒",
         "30%",
         "2.4x",
         "吞吐量翻倍。",
@@ -699,3 +782,13 @@ def test_short_result_after_long_cover_fragment():
     )
     parts = _page_blocks(material("local_file:paper"), rows, 56000, 24, 1)
     assert parts[0]["text"] == "p99=13ms" and parts[0]["locationId"] == "result"
+
+
+@pytest.mark.parametrize("scale", ["7B", "13B", "66B", "70B", "175B", "405B", "1.5B"])
+def test_model_scale_alone_is_not_evidence(scale):
+    rows = [
+        ("title", 1, f"Efficient Inference for Llama-{scale} Models"),
+        ("authors", 1, "Alice Smith, Bob Lee"),
+        ("date", 1, "Year: 2024"),
+    ]
+    assert _page_blocks(material("local_file:paper"), rows, 56000, 24, 1) == []
