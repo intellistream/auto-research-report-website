@@ -1,5 +1,6 @@
 import type { AgentWorkspaceState, AgentFailureRecord } from "./workbench-agent-state";
 import type { CreateAgentTurnInput } from "./workbench-agent-contracts";
+import type { CreateSkillRun } from "./workbench-research-contracts";
 
 export interface PendingTurnOperation {
   idempotencyKey: string; sessionId: string; baselineTurnIds: ReadonlySet<string>; requestFingerprint: string;
@@ -7,12 +8,17 @@ export interface PendingTurnOperation {
   failure: AgentFailureRecord;
 }
 
+export type PendingNatureOperation = {
+  projectId: string; sessionId: string; payload: CreateSkillRun;
+  snapshot?: AgentWorkspaceState["composer"];
+};
+
 export type ComposerDraftSnapshot = {
   parkedDrafts: AgentWorkspaceState["parkedDrafts"];
   pendingTurns: Map<string, PendingTurnOperation>;
   unresolved: Map<string, Record<string, AgentFailureRecord>>;
   researchSources: AgentWorkspaceState["researchComposerSources"];
-  uncertainNatureSessionId?: string;
+  pendingNature: Map<string, PendingNatureOperation>;
 };
 
 /** Private, tab-memory-only storage. Revocation fences writes from old mounts. */

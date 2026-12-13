@@ -29,7 +29,7 @@ import {
   agentFailure, agentWorkspaceReducer, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
   researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
-import type { ComposerDraftStore, PendingTurnOperation } from "./workbench-composer-drafts";
+import type { ComposerDraftStore, PendingTurnOperation, PendingNatureOperation } from "./workbench-composer-drafts";
 import { parseAgentResearchParams, researchPath, validSectionParam } from "./workbench-navigation";
 import WorkbenchWorkspaceResize, { useAgentReaderWidth, useAgentSidebarWidth } from "./WorkbenchWorkspaceResize";
 import WorkbenchReportPanel from "./WorkbenchReportPanel";
@@ -106,6 +106,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const pendingTurnOpRef = useRef(new Map<string, PendingTurnOperation>());
   const unresolvedBySessionRef = useRef(new Map<string, Record<string, AgentFailureRecord>>());
   const pendingResearchConfirm = useRef<AgentFailureRecord | null>(null);
+  const pendingNatureRef = useRef(new Map<string, PendingNatureOperation>());
   const deadMemoryIdsRef = useRef(new Set<string>());
   const memoryHydrationEpochRef = useRef(new Map<string, number>());
   const supersededCards = useRef(new Set<string>());
@@ -154,9 +155,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const removed = "sessionId" in action ? [action.sessionId] : [
         ...selected.sessions.filter(item => item.studyId === action.projectId).map(item => item.sessionId),
         ...selected.parkedDrafts.filter(draft => draft.projectId === action.projectId && draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
+        ...[...pendingNatureRef.current.values()].filter(operation => operation.projectId === action.projectId).map(operation => operation.sessionId),
         ...(selected.activeProjectId === action.projectId && selected.activeSessionId ? [selected.activeSessionId] : []),
       ];
-      for (const id of removed) { pendingTurnOpRef.current.delete(id); unresolvedBySessionRef.current.delete(id); }
+      for (const id of removed) { pendingTurnOpRef.current.delete(id); unresolvedBySessionRef.current.delete(id); pendingNatureRef.current.delete(id); }
     }
     if (next.activeSessionId) {
       const unresolved = Object.fromEntries(Object.entries(next.pendingFailures)
@@ -204,18 +206,29 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     return request(work, signal).then(result => { if (!contextCurrent()) throw abortError(); return result; });
   }, [contextCurrent, request]);
   const natureComposer = useRef<typeof state.composer | null>(null);
-  const submittedNatureComposer = useRef<typeof state.composer | null>(null);
   const nature = useWorkbenchNatureSkills({ auth, projectId: state.activeProjectId, sessionId: state.activeSessionId,
     authzEpoch: `${session.member.authz_version ?? 0}:${renderedGeneration}:${renderedContext}`,
     available: props.available && !cleared.current && !props.floating,
     canWrite: session.member.role !== "viewer" && !cleared.current,
     ensureSession, request,
-    onSubmitting: () => { submittedNatureComposer.current = natureComposer.current; },
-    onStarted: () => {
-      submittedNatureComposer.current = null;
-      dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
-      if (current.current.composer === natureComposer.current) dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
-      natureComposer.current = null;
+    pendingOperation: state.activeSessionId ? pendingNatureRef.current.get(state.activeSessionId) : undefined,
+    onSubmitting: operation => {
+      if (cleared.current || !alive.current || current.current.activeSessionId !== operation.sessionId || current.current.activeProjectId !== operation.projectId) return false;
+      const prior = pendingNatureRef.current.get(operation.sessionId);
+      if (prior) return prior.payload.requestKey === operation.payload.requestKey;
+      pendingNatureRef.current.set(operation.sessionId, { ...operation, snapshot: natureComposer.current ?? undefined });
+      return true;
+    },
+    onSettled: (operation, started) => {
+      const prior = pendingNatureRef.current.get(operation.sessionId);
+      if (!prior || prior.payload.requestKey !== operation.payload.requestKey) return;
+      pendingNatureRef.current.delete(operation.sessionId);
+      if (started && current.current.activeSessionId === operation.sessionId && current.current.activeProjectId === operation.projectId) {
+        dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
+        if (current.current.composer === prior.snapshot) dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
+        natureComposer.current = null;
+      }
+      dispatch({ type: "PATCH", patch: {} });
     },
     onInvalidated: notice => {
       if (notice.reason === "authorization_expired") { authLostRef.current(new AgentApiError("登录授权已过期。", "unauthenticated", 401)); return; }
@@ -300,7 +313,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     // unmount must not cancel that new request by clearing the shared API twice.
     if (cleared.current) return;
     cleared.current = true; generation.current++; contextEpoch.current++;
-    resetNature(true); natureComposer.current = null; submittedNatureComposer.current = null;
+    resetNature(true); natureComposer.current = null; pendingNatureRef.current.clear();
     for (const controller of controllers.current.keys()) controller.abort(); controllers.current.clear();
     // Every cleanup runs even if an injected client's clear method throws.
     for (const clear of [() => activeHandle.current?.abort(), () => streamClient.clear(), () => agentApi.clear(),
@@ -338,6 +351,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (saved) {
       pendingTurnOpRef.current = new Map(saved.pendingTurns);
       unresolvedBySessionRef.current = new Map(saved.unresolved);
+      pendingNatureRef.current = new Map(saved.pendingNature);
       dispatch({ type: "PATCH", patch: { parkedDrafts: saved.parkedDrafts, researchComposerSources: saved.researchSources } });
       const route = parseAgentResearchParams(propsRef.current.researchSearch);
       const projectId = route.projectId || route.legacyStudyId || null;
@@ -345,8 +359,6 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         : route.newDraft ? { type: "START_NEW_SESSION", projectId }
         : { type: "SELECT_PROJECT", projectId, legacyConversationId: route.legacyConversationId });
       routeConversation.current = route.legacyConversationId;
-      if (route.sessionId && saved.uncertainNatureSessionId === route.sessionId)
-        setComposerNotice("离开页面时科研运行的启动回执尚未确认，请先查看本项目的 Skill 产物与运行记录，不要重复提交。");
     }
     const unsubscribe = props.onClearMemory?.(wipeAllMemory);
     return () => {
@@ -357,16 +369,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         const selected = current.current;
         const page = selected.activeSessionId ? `session:${selected.activeSessionId}` : selected.composerPage;
         const parkedDrafts = selected.parkedDrafts.filter(draft => draft.projectId !== selected.activeProjectId || draft.page !== page);
-        // A dispatched Nature run is not an unsent draft. Do not restore its input
-        // as a new paid request when the start receipt was interrupted.
-        if (hasComposerDraft(selected.composer) && selected.composer !== submittedNatureComposer.current)
+        // Preserve input independently of its request; outstanding operations
+        // prevent fresh submissions until the original receipt is reconciled.
+        if (hasComposerDraft(selected.composer))
           parkedDrafts.push({ projectId: selected.activeProjectId, page, composer: selected.composer });
         const unresolved = new Map(unresolvedBySessionRef.current);
         const pending = pendingResearchConfirm.current;
         if (pending?.sessionId) unresolved.set(pending.sessionId, { ...unresolved.get(pending.sessionId), [pending.key]: pending });
         store.save(lease, { parkedDrafts, pendingTurns: new Map(pendingTurnOpRef.current), unresolved,
-          researchSources: selected.researchComposerSources,
-          uncertainNatureSessionId: submittedNatureComposer.current && selected.activeSessionId ? selected.activeSessionId : undefined });
+          researchSources: selected.researchComposerSources, pendingNature: new Map(pendingNatureRef.current) });
       }
       alive.current = false; wipeAllMemory();
     };
@@ -379,7 +390,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       dispatch({ type: "SET_FAILURE", failure: pending });
       pendingResearchConfirm.current = null;
     }
-    resetNature(); natureComposer.current = null; submittedNatureComposer.current = null; setComposerNotice("");
+    resetNature(); natureComposer.current = null; setComposerNotice("");
     setFilesMode(null); setFileListOpened(false); setFileUpload(undefined); setFileReader(undefined); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null;
     dispatch({ type: "PATCH", patch: { localDraftComposer: undefined } });
     detailRefreshing.current = false;
@@ -416,7 +427,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (propsRef.current.composerDraftStore) {
           const selected = current.current;
           const owned = new Set(projects.map(project => project.id));
-          const draftProjects = new Set([selected.activeProjectId, ...selected.parkedDrafts.map(draft => draft.projectId)]);
+          const draftProjects = new Set([selected.activeProjectId, ...selected.parkedDrafts.map(draft => draft.projectId), ...[...pendingNatureRef.current.values()].map(operation => operation.projectId)]);
           for (const id of draftProjects) if (id && !owned.has(id)) dispatch({ type: "FORGET_DRAFTS", projectId: id });
         }
         publish({ type: "PATCH", patch: { projects, projectsLoading: false } });
@@ -437,7 +448,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           const remembered = new Set([
             ...selected.parkedDrafts.filter(draft => draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
             ...Object.values(selected.researchComposerSources).map(source => source.sessionId),
-            ...pendingTurnOpRef.current.keys(), ...unresolvedBySessionRef.current.keys(),
+            ...pendingTurnOpRef.current.keys(), ...unresolvedBySessionRef.current.keys(), ...pendingNatureRef.current.keys(),
           ]);
           for (const id of remembered) if (id !== selected.activeSessionId && !owned.has(id)) dispatch({ type: "FORGET_DRAFTS", sessionId: id });
         }
@@ -1005,7 +1016,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
 
   async function sendTurn(retryInput?: CreateAgentTurnInput, text?: string) {
     const selected = current.current, draft = text ?? selected.composer.text;
-    if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
+    if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.has(selected.activeSessionId)) || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
     const natureRequest = !retryInput && !props.floating ? natureSkillRequest(draft, selected.composer.selectedSkill) : null;
     if (natureRequest) {
       natureComposer.current = selected.composer;
@@ -1590,7 +1601,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const renameSession = (id: string, title: string) => perform(async signal => { const item = await request(next => agentApi.renameSession(id, title, next), signal); const detail = current.current.sessionDetail;
     dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === id ? item : old), ...(detail?.sessionId === id ? { sessionDetail: { ...detail, ...item } } : {}) } }); void loadIndex(); });
   async function moveSession(target: AgentSession, projectId: string | null, newProjectName?: string) {
-    if (!canWrite() || writeLock.current || turnUncertain()) throw new Error("请等待当前操作完成后再移动对话。");
+    if (!canWrite() || writeLock.current || turnUncertain() || pendingNatureRef.current.has(target.sessionId)) throw new Error("请等待当前操作完成后再移动对话。");
     const epoch = generation.current, context = contextEpoch.current;
     writeLock.current = true; setBusy(true);
     try {
@@ -1747,7 +1758,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
               dispatch({ type: "COMPOSER", patch: { excludedFileIds: [...ids], references: current.current.composer.references.filter(ref => !ids.has(ref.fileId || "")) } });
             }} />本轮略过</label>}
             {file.state === "failed" && file.error?.retryable !== false && <button type="button" onClick={() => void localFilesApi.retry(file.fileId).then(filesChanged).catch(() => setComposerNotice("重试处理失败，请从文件管理查看详情。"))}>重试处理</button>}
-          </article>)}</div>{composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer composer={state.composer} memberRole={session.member.role} disabled={!props.available || busy || nature.preparing || state.sessionLoading || uncertain || !sessionReady}
+          </article>)}</div>{composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer composer={state.composer} memberRole={session.member.role} disabled={!props.available || busy || nature.preparing || nature.uncertain || state.sessionLoading || uncertain || !sessionReady}
           settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, parseVersion: file.parseVersion || undefined, label: file.filename }))}
           streaming={isTurnStreaming(state.activeTurn) || hasActiveServerTurn()} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}
           onChange={patch => { setComposerNotice(""); dispatch({ type: "COMPOSER", patch }); }} onSelectSkill={skill => {

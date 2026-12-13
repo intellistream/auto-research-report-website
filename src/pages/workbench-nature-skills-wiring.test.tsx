@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import WorkbenchAgentWorkspace from "./WorkbenchAgentWorkspace";
+import { createComposerDraftStore } from "./workbench-composer-drafts";
 import type { WorkbenchAgentWorkspaceProps } from "./WorkbenchAgentWorkspace";
 import { WorkbenchApi, type Session } from "./workbench-api";
 import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
@@ -317,6 +318,58 @@ it("clears the active project's artifacts and draft when the project is deleted"
   await waitFor(() => expect(document.querySelector(".wb-research-artifacts")?.getAttribute("data-project-id")).toBe(""));
   expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown); expect(input().value).toBe("");
   expect(document.body.textContent).not.toContain("DELETED PROJECT DRAFT"); expect(streams.every(stream => stream.closed)).toBe(true);
+});
+function NatureRouteHarness({ store }: { store: ReturnType<typeof createComposerDraftStore> }) {
+  const location = useLocation(), navigate = useNavigate();
+  return <><button onClick={() => navigate("/topics/aclgraph")}>离开工作台</button>
+    <button onClick={() => navigate(-1)}>返回工作台</button>
+    {location.pathname === "/research" && <Harness overrides={{ composerDraftStore: store }} />}</>;
+}
+async function mountNatureRoute() {
+  const store = createComposerDraftStore();
+  render(<StrictMode><MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><NatureRouteHarness store={store} /></MemoryRouter></StrictMode>);
+  await screen.findByRole("button", { name: "会话 p1" });
+  await waitFor(() => expect(input().disabled).toBe(false));
+}
+async function leaveAndReturn() {
+  fireEvent.click(screen.getByRole("button", { name: "离开工作台" }));
+  expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "返回工作台" }));
+  await screen.findByRole("textbox", { name: "消息" });
+}
+it.each([422, 503])("retains the original Nature draft after definite rejection %s and route unmount", async status => {
+  await mountNatureRoute(); await prepare(); const draft = input().value;
+  interceptor = (path, init) => path.endsWith("/skill-runs") && init.method === "POST"
+    ? json({ detail: { code: status === 503 ? "stage_executor_unavailable" : "invalid_request" } }, status) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "按以上材料和费用范围确认" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  await leaveAndReturn();
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe(draft); expect(screen.getByRole("button", { name: "移除技能：精读论文" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "核实原科研运行" })).toBeNull();
+  expect(posts("/skill-runs")).toHaveLength(1);
+});
+it("restores an unknown Nature operation across repeated route unmounts and explicitly reuses the original payload", async () => {
+  await mountNatureRoute(); await prepare();
+  interceptor = (path, init) => path.endsWith("/skill-runs") && init.method === "POST" ? Promise.reject(new TypeError("lost receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "按以上材料和费用范围确认" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  const original = posts("/skill-runs")[0][1]?.body;
+  await leaveAndReturn(); await screen.findByRole("button", { name: "核实原科研运行" });
+  await leaveAndReturn(); await screen.findByRole("button", { name: "核实原科研运行" });
+  expect(input().disabled).toBe(true); expect(posts("/skill-runs")).toHaveLength(1);
+  interceptor = (path, init) => path.endsWith("/skill-runs") && init.method === "POST"
+    ? json({ detail: { code: "stage_executor_unavailable" } }, 503) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "核实原科研运行" }));
+  await screen.findByText("科研执行器尚未接入，暂时无法启动或恢复。");
+  expect(input().disabled).toBe(true); expect(posts("/skill-runs")[1][1]?.body).toBe(original);
+  interceptor = undefined;
+  fireEvent.click(screen.getByRole("button", { name: "核实原科研运行" }));
+  await waitFor(() => expect(posts("/skill-runs")).toHaveLength(3));
+  expect(posts("/skill-runs")[2][1]?.body).toBe(original);
+  await waitFor(() => expect(input().value).toBe(""));
+  expect(posts("/material-manifests")).toHaveLength(1);
+  expect(posts("/turns")).toHaveLength(0);
 });
 const untrustedScientificText = '<script>globalThis.injected = true</script><img src="https://assets.invalid/probe.png"> ![](https://assets.invalid/image.png) [原文](https://assets.invalid/paper)';
 it.each(["artifact", "judgment", "report_excerpt"])("keeps untrusted %s content literal without injecting scripts, images or anchors", async surface => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider, type StructuredReferenceChip } from "./workbench-agent-contracts";
 import { NATURE_SKILLS, type NatureSkillKey } from "./workbench-agent-skills";
-import { WorkbenchMaterialManifestApi } from "./workbench-material-manifest-api";
+import { isManifestRebuildError, WorkbenchMaterialManifestApi } from "./workbench-material-manifest-api";
 import { WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
 import { WorkbenchProjectEvidenceApi, type AddProjectEvidence } from "./workbench-project-evidence-api";
 import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
@@ -15,14 +15,17 @@ const materialUses = {
   daily: "public_lookup", topic: "public_lookup", arxiv: "public_lookup",
 } satisfies Record<ProjectEvidenceItem["kind"], ManifestSelectionInput["expectedUse"]>;
 
+import type { PendingNatureOperation } from "./workbench-composer-drafts";
+
 type Options = {
   auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean;
   ensureSession: (signal: AbortSignal) => Promise<string>;
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
   onInvalidated: (notice: SkillRunInvalidation) => void;
-  onSubmitting?: () => void;
-  onStarted: () => void;
+  pendingOperation?: PendingNatureOperation;
+  onSubmitting: (operation: PendingNatureOperation) => boolean;
+  onSettled: (operation: PendingNatureOperation, started: boolean) => void;
 };
 type Pending = { view: MaterialManifestView; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
 const aborted = () => new DOMException("Aborted", "AbortError");
@@ -116,7 +119,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     evidence: matches ? data.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : [], runIds };
 
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = []) {
-    if (busy.current || !latest.current.canWrite || !available) return;
+    if (busy.current || !latest.current.canWrite || !available || latest.current.pendingOperation) return;
     if (!projectId) { setError("请先选择或新建项目，再使用科研技能。"); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
     if (blocked.current.has(projectId)) { setError("材料或权限已变化，请重新读取项目资料后再确认。"); return; }
@@ -187,29 +190,63 @@ export function useWorkbenchNatureSkills(options: Options) {
       {blocked.current.has(projectId ?? "") && <div><p role="status">来源或访问已撤销，已清除项目正文、运行态和草稿。请重新读取项目资料。</p>
         <button type="button" disabled={!available || loading} onClick={() => { if (projectId) blocked.current.delete(projectId); void reload(); }}>重新读取项目资料</button></div>}</>,
   };
-  const manifestCard = pending && pending.view.projectId === projectId && <div className="wb-nature-confirmation">
-    <p><strong>@{NATURE_SKILLS[pending.skill].label}</strong> · {NATURE_SKILLS[pending.skill].description}</p>
+  const outstanding = options.pendingOperation?.projectId === projectId && options.pendingOperation.sessionId === sessionId
+    ? options.pendingOperation : undefined;
+  const currentCard = pending && pending.view.projectId === projectId && pending.view.sessionId === sessionId ? pending : undefined;
+  async function submitOperation(operation: PendingNatureOperation, recovering: boolean) {
+    if (busy.current || !latest.current.canWrite || !latest.current.available
+      || operation.projectId !== latest.current.projectId || operation.sessionId !== latest.current.sessionId) return;
+    if (!latest.current.onSubmitting(operation)) return;
+    const token = guard.capture(), capturedScope = currentScope.current;
+    busy.current = true; setPreparing(true); setError("");
+    try {
+      const run = await clients.runs.createSkillRun(operation.sessionId, operation.payload,
+        { projectId: operation.projectId, epoch: token, onInvalidated: invalidate });
+      if (!token.isCurrent() || capturedScope !== currentScope.current) throw aborted();
+      if (run.skillKey !== operation.payload.skillKey || run.workflowVersion !== operation.payload.workflowVersion)
+        throw new AgentApiError("Invalid skill run response.", "invalid_response", 200);
+      const project = knownRuns.current[operation.projectId] ??= {};
+      project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
+      setPending(undefined); setTab("Skill 产物与运行"); latest.current.onSettled(operation, true);
+    } catch (failure) {
+      if (token.isCurrent() && capturedScope === currentScope.current) {
+        // Rejection of a retry cannot prove that a previous lost receipt never started.
+        if (!recovering && failure instanceof AgentApiError
+          && (failure.status === 422 || (failure.status === 503 && failure.code === "stage_executor_unavailable") || isManifestRebuildError(failure))) {
+          latest.current.onSettled(operation, false);
+        } else if (recovering && isManifestRebuildError(failure)) {
+          setPending(undefined); setError(skillRunErrorMessage(failure));
+        }
+      }
+      throw failure;
+    } finally {
+      if (token.isCurrent() && capturedScope === currentScope.current) { busy.current = false; setPreparing(false); }
+    }
+  }
+  const manifestCard = currentCard && <div className="wb-nature-confirmation">
+    <p><strong>@{NATURE_SKILLS[currentCard.skill].label}</strong> · {NATURE_SKILLS[currentCard.skill].description}</p>
     <p>本次选用当前项目证据篮子及显式引用的本地文献；费用按所选技能的各阶段实际用量结算，恢复只执行未完成阶段。未发送的私有材料以回执为准。</p>
-    <WorkbenchMaterialManifestCard view={pending.view} disabled={!options.canWrite || !available}
+    <WorkbenchMaterialManifestCard view={currentCard.view} disabled={!options.canWrite || !available}
       feeSummary="确认后才启动分阶段科研运行；可能产生模型费用，计入当前账号配额，实际消费以逐材料回执为准。"
-      onRebuild={() => prepare(pending.skill, pending.query, pending.references, pending.excludedFileIds)} onConfirm={async manifest => {
-        if (busy.current || !latest.current.canWrite) return;
-        const token = guard.capture(), capturedScope = currentScope.current;
-        busy.current = true; setPreparing(true); setError("");
-        try {
-          latest.current.onSubmitting?.();
-          const run = await clients.runs.createSkillRun(manifest.sessionId, { skillKey: pending.skill, workflowVersion: "v1", manifestId: manifest.id,
-            requestKey: pending.requestKey }, { projectId: manifest.projectId, epoch: token, onInvalidated: invalidate });
-          if (!token.isCurrent() || capturedScope !== currentScope.current) throw aborted();
-          const project = knownRuns.current[projectId!] ??= {};
-          project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
-          setPending(undefined); setTab("Skill 产物与运行"); latest.current.onStarted();
-        } finally { if (token.isCurrent() && capturedScope === currentScope.current) { busy.current = false; setPreparing(false); } }
+      onRebuild={() => prepare(currentCard.skill, currentCard.query, currentCard.references, currentCard.excludedFileIds)} onConfirm={async manifest => {
+        const prior = latest.current.pendingOperation;
+        if (prior && prior.payload.requestKey !== currentCard.requestKey) return;
+        await submitOperation(prior ?? { sessionId: manifest.sessionId, projectId: manifest.projectId,
+          payload: { skillKey: currentCard.skill, workflowVersion: "v1", manifestId: manifest.id, requestKey: currentCard.requestKey } }, !!prior);
       }} />
-    <button type="button" disabled={preparing} onClick={() => { setPending(undefined); setError(""); }}>取消材料确认</button>
+    <button type="button" disabled={preparing || !!outstanding} onClick={() => { setPending(undefined); setError(""); }}>取消材料确认</button>
   </div>;
+  const recoveryCard = outstanding && (!currentCard || currentCard.requestKey !== outstanding.payload.requestKey) &&
+    <div className="wb-nature-confirmation" role="status">
+      <p>科研运行的启动回执尚未确认。可沿用原请求核实或继续启动，不会创建新的请求标识。</p>
+      <button type="button" disabled={preparing || !options.canWrite || !available} onClick={() => {
+        void submitOperation(outstanding, true).catch(failure => {
+          if (!isAgentAbortError(failure)) setError(skillRunErrorMessage(failure));
+        });
+      }}>核实原科研运行</button>
+    </div>;
   const showReport = useCallback(() => setTab("报告"), []);
-  return { prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard, preparing,
+  return { prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{manifestCard}{recoveryCard}</>, preparing, uncertain: !!outstanding,
     notice: error, showReport };
 }
 
