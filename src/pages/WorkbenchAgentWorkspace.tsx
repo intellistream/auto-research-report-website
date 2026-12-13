@@ -150,11 +150,20 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         ...unresolvedBySessionRef.current.get(next.activeSessionId) } };
     }
     if (action.type === "FORGET_DRAFTS") {
-      const removed = "sessionId" in action ? [action.sessionId] : current.current.sessions.filter(item => item.studyId === action.projectId).map(item => item.sessionId);
+      const selected = current.current;
+      const removed = "sessionId" in action ? [action.sessionId] : [
+        ...selected.sessions.filter(item => item.studyId === action.projectId).map(item => item.sessionId),
+        ...selected.parkedDrafts.filter(draft => draft.projectId === action.projectId && draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
+        ...(selected.activeProjectId === action.projectId && selected.activeSessionId ? [selected.activeSessionId] : []),
+      ];
       for (const id of removed) { pendingTurnOpRef.current.delete(id); unresolvedBySessionRef.current.delete(id); }
     }
-    if (next.activeSessionId) unresolvedBySessionRef.current.set(next.activeSessionId, Object.fromEntries(Object.entries(next.pendingFailures)
-      .filter(([, failure]) => failure.category === "status_unknown" || failure.operationKind === "research_supersede")));
+    if (next.activeSessionId) {
+      const unresolved = Object.fromEntries(Object.entries(next.pendingFailures)
+        .filter(([, failure]) => failure.category === "status_unknown" || failure.operationKind === "research_supersede"));
+      if (Object.keys(unresolved).length) unresolvedBySessionRef.current.set(next.activeSessionId, unresolved);
+      else unresolvedBySessionRef.current.delete(next.activeSessionId);
+    }
     if (next.activeTurn) next = { ...next, activeTurn: { ...next.activeTurn, memoryProposals: next.activeTurn.memoryProposals.map(item =>
       deadMemoryIdsRef.current.has(item.memoryId) ? { ...item, body: "", sourceRefs: [], state: "retracted", unavailable: true } : item) } };
     if (next.activeProjectId !== current.current.activeProjectId || next.activeSessionId !== current.current.activeSessionId
@@ -329,15 +338,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (saved) {
       pendingTurnOpRef.current = new Map(saved.pendingTurns);
       unresolvedBySessionRef.current = new Map(saved.unresolved);
-      dispatch({ type: "PATCH", patch: { parkedDrafts: saved.parkedDrafts } });
+      dispatch({ type: "PATCH", patch: { parkedDrafts: saved.parkedDrafts, researchComposerSources: saved.researchSources } });
       const route = parseAgentResearchParams(propsRef.current.researchSearch);
       const projectId = route.projectId || route.legacyStudyId || null;
       dispatch(route.sessionId ? { type: "SELECT_SESSION", projectId, sessionId: route.sessionId }
         : route.newDraft ? { type: "START_NEW_SESSION", projectId }
         : { type: "SELECT_PROJECT", projectId, legacyConversationId: route.legacyConversationId });
       routeConversation.current = route.legacyConversationId;
-      if (route.sessionId) dispatch({ type: "PATCH", patch: { researchComposerSources: Object.fromEntries(
-        Object.entries(saved.researchSources).filter(([, source]) => source.sessionId === route.sessionId)) } });
       if (route.sessionId && saved.uncertainNatureSessionId === route.sessionId)
         setComposerNotice("离开页面时科研运行的启动回执尚未确认，请先查看本项目的 Skill 产物与运行记录，不要重复提交。");
     }
@@ -374,7 +381,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }
     resetNature(); natureComposer.current = null; submittedNatureComposer.current = null; setComposerNotice("");
     setFilesMode(null); setFileListOpened(false); setFileUpload(undefined); setFileReader(undefined); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null;
-    dispatch({ type: "PATCH", patch: { localDraftComposer: undefined, researchComposerSources: {} } });
+    dispatch({ type: "PATCH", patch: { localDraftComposer: undefined } });
     detailRefreshing.current = false;
     cardReads.current.clear();
     streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null; streamClient.clear();
@@ -420,8 +427,20 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         for (;;) { const page = await agentApi.listSessions({ limit: 100, offset }, signal); const before = rows.size;
           page.sessions.forEach(item => rows.set(item.sessionId, item)); offset += page.sessions.length;
           if (signal.aborted) throw abortError();
-          if (!page.sessions.length || rows.size === before || page.hasMore === false || (page.total !== undefined ? offset >= page.total : !page.hasMore)) return [...rows.values()]; }
+          if (page.hasMore === false || (page.total !== undefined ? offset >= page.total : !page.hasMore)) return [...rows.values()];
+          if (!page.sessions.length || rows.size === before) throw new WorkbenchError("对话列表不完整，请重新加载。", "invalid_response");
+        }
       }, undefined, false).then(sessions => {
+        if (version !== readVersions.current.index) return;
+        if (propsRef.current.composerDraftStore) {
+          const selected = current.current, owned = new Set(sessions.map(item => item.sessionId));
+          const remembered = new Set([
+            ...selected.parkedDrafts.filter(draft => draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
+            ...Object.values(selected.researchComposerSources).map(source => source.sessionId),
+            ...pendingTurnOpRef.current.keys(), ...unresolvedBySessionRef.current.keys(),
+          ]);
+          for (const id of remembered) if (id !== selected.activeSessionId && !owned.has(id)) dispatch({ type: "FORGET_DRAFTS", sessionId: id });
+        }
         const detail = current.current.sessionDetail, summary = sessions.find(item => item.sessionId === detail?.sessionId);
         publish({ type: "PATCH", patch: { sessions, sessionsLoading: false,
           ...(detail && summary ? { sessionDetail: { ...detail, title: summary.title } } : {}) } });

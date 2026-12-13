@@ -299,6 +299,7 @@ describe("issue 273 cross-route drafts", () => {
     sessionState = useWorkbenchSession();
     return <><button onClick={() => navigate("/topics/aclgraph")}>测试打开专题</button>
       <button onClick={() => navigate(-1)}>测试后退</button>
+      <button onClick={() => navigate("/research")}>测试工作台首页</button>
       <output data-testid="route">{location.pathname + location.search}</output>
       {location.pathname === "/research" && <ResearchWorkbench />}</>;
   }
@@ -365,6 +366,25 @@ describe("issue 273 cross-route drafts", () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull());
     expect(composer().value).toBe("");
+    expect(confirmations()).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
+  });
+  it("clears a confirmed research draft after returning through the workbench landing page", async () => {
+    showRoute("/research?project=p1&session=s1"); await ready();
+    fireEvent.change(composer(), { target: { value: "需要核实的研究问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
+    intercept = (path, init) => path.endsWith("/confirm") && init.method === "POST" ? Promise.reject(new TypeError("lost response")) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    fireEvent.click(screen.getByRole("button", { name: "测试打开专题" }));
+    cards = cards.map(card => ({ ...card, status: "confirmed", jobId: "j1" }));
+    fireEvent.click(screen.getByRole("button", { name: "测试工作台首页" })); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(composer().value).toBe("需要核实的研究问题");
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(composer().value).toBe(""));
     expect(confirmations()).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
   });
   it.each(["account", "authz"])("clears parked drafts when %s changes while on a public page", async kind => {

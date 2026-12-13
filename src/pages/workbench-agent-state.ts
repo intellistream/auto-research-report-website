@@ -193,7 +193,7 @@ function selectContext(state: AgentWorkspaceState, projectId: string | null, ses
   return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
     sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
     researchCards: [], researchCardsLoading: false, researchCardsError: "", composer, composerPage, parkedDrafts,
-    localDraftComposer: undefined, researchComposerSources: {},
+    localDraftComposer: undefined,
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,
     reader: projectId !== state.activeProjectId ? createInitialAgentWorkspaceState().reader : state.reader };
 }
@@ -398,8 +398,14 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     }
     case "FORGET_DRAFTS": {
       const active = "sessionId" in action ? state.activeSessionId === action.sessionId : state.activeProjectId === action.projectId;
+      const removedSessions = new Set("sessionId" in action ? [action.sessionId] : [
+        ...state.sessions.filter(item => item.studyId === action.projectId).map(item => item.sessionId),
+        ...state.parkedDrafts.filter(draft => draft.projectId === action.projectId && draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
+        ...(active && state.activeSessionId ? [state.activeSessionId] : []),
+      ]);
       return { ...state, ...(active ? { composer: { text: "", selectedSkill: null, references: [] },
-        localDraftComposer: undefined, localDraftResearchCard: null, researchComposerSources: {}, pendingFailures: {} } : {}),
+        localDraftComposer: undefined, localDraftResearchCard: null, pendingFailures: {} } : {}),
+        researchComposerSources: Object.fromEntries(Object.entries(state.researchComposerSources).filter(([, source]) => !removedSessions.has(source.sessionId))),
         parkedDrafts: state.parkedDrafts.filter(draft => "sessionId" in action
           ? draft.page !== `session:${action.sessionId}` : draft.projectId !== action.projectId) };
     }
