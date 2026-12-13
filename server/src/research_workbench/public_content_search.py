@@ -73,8 +73,10 @@ def search_publications(resolver, query):
             (f"daily:{day}@{record['current']}", day + " 日报")
             for day, record in sorted(catalog["days"].items(), reverse=True)
         ]
-        page_root, page_files = (None, {})
-        if resolver.static is not None:
+        # Reuse the already held paired v2 lease. A second acquisition could
+        # otherwise combine a catalog from one batch with pages from the next.
+        page_root, page_files = root, files
+        if "feedback-pages/index.json" not in files and resolver.static is not None:
             page_root, page_files = leases.enter_context(resolver.snapshot(website_asset=True))
         pages, page_index = topic_pages(resolver, page_root, page_files)
         candidates = [

@@ -451,3 +451,268 @@ def test_composed_app_keeps_public_resolver_and_phase2d_services(worlds, sealed,
         headers={"Idempotency-Key": "composed-forged"},
     )
     assert rejected.status_code == 422, rejected.text
+
+
+@pytest.fixture
+def live_page(tmp_path):
+    from test_static_cache_and_live_reports import DAY, activate, feedback_data, v2_snapshot_build
+
+    from research_workbench.report_release import LiveReportsManager
+
+    reports = tmp_path / "reports"
+    first, old_root = v2_snapshot_build(reports)
+
+    def retain(data, manifest):
+        for name, raw in feedback_data().items():
+            if "/documents/" in name or "/media/" in name:
+                data[name] = raw
+
+    second, new_root = v2_snapshot_build(reports, text="Updated text", mutate=retain)
+    manager = LiveReportsManager(reports)
+    activate(reports, first)
+    manager.reload_if_changed()
+    resolver = PublicSourceResolver(live_manager=lambda: manager)
+    index = json.loads((old_root / "feedback-pages/index.json").read_bytes())
+    version = index["/reports/latest"]
+    target = {"dailyReportId": f"page:reports-{DAY}@{version}", "anchor": anchor("/blocks/0", 0, 9)}
+    try:
+        yield resolver, target, manager, reports, first, second, old_root, new_root
+    finally:
+        manager.close()
+
+
+def test_live_v2_page_media_old_history_and_exclusive_source(live_page, monkeypatch):
+    from test_static_cache_and_live_reports import activate, exclusive_available
+
+    from research_workbench.project_evidence.resolver import EvidenceResolver
+
+    resolver, target, manager, reports, first, second, old_root, new_root = live_page
+    assert resolver.resolve(target, "Published")["artifactSha256"] in target["dailyReportId"]
+    assert (
+        resolver.resolve(target, "Published", for_generation=True)["highlightText"] == "Published"
+    )
+    evidence = EvidenceResolver(None, None, public_resolver=resolver, clock=lambda: 0)
+    assert evidence._public_identity(target, resolver.resolve(target)).prKey is None
+    image_target = {**target, "anchor": anchor("/blocks/1", 0, 6)}
+    reads = []
+    original = SafeDirectory.read
+    switched = False
+
+    def read(root, name, **kwargs):
+        nonlocal switched
+        raw = original(root, name, **kwargs)
+        if name.startswith("feedback-pages/"):
+            reads.append((root.path, name))
+        if name.startswith("feedback-pages/documents/") and not switched:
+            switched = True
+            activate(reports, second)
+            manager.reload_if_changed()
+        return raw
+
+    monkeypatch.setattr(SafeDirectory, "read", read)
+    result = resolver.resolve(image_target, "Figure")
+    assert result["media"]
+    selected = [(root, name) for root, name in reads if root == old_root]
+    assert any("/documents/" in name for _, name in selected)
+    assert any("/media/" in name for _, name in selected)
+    assert manager.summary()["activeSnapshotId"] == second
+    if __import__("os").name == "posix":
+        assert exclusive_available(old_root)
+    assert resolver.resolve(target, "Published")["highlightText"] == "Published"
+    with pytest.raises(SourceResolutionError, match="quote_mismatch"):
+        resolver.resolve(target, "forged")
+    with pytest.raises(SourceResolutionError, match="version_mismatch"):
+        resolver.resolve(
+            {**target, "dailyReportId": target["dailyReportId"].replace("reports-", "other-", 1)}
+        )
+    with pytest.raises(SourceResolutionError, match="not_report_body"):
+        resolver.resolve(image_target, for_generation=True)
+    # A sealed web copy cannot mask a missing v2 archive.
+    static = SimpleNamespace(directory=old_root, files={})
+    resolver.static = static
+    with pytest.raises(SourceResolutionError, match="source_unavailable"):
+        resolver.resolve(
+            {**target, "dailyReportId": target["dailyReportId"].split("@")[0] + "@" + "0" * 64}
+        )
+    image = new_root / f"feedback-pages/media/{result['media']}.png"
+    raw = image.read_bytes()
+    image.write_bytes(b"X" * len(raw))
+    with pytest.raises(SourceResolutionError, match="artifact_mismatch"):
+        resolver.resolve(image_target)
+    image.unlink()
+    with pytest.raises(SourceResolutionError, match="source_unavailable"):
+        resolver.resolve(image_target)
+
+
+def test_v1_live_page_keeps_whole_website_fallback(tmp_path):
+    from test_static_cache_and_live_reports import DAY, activate, feedback_data, snapshot_build
+
+    from research_workbench.report_release import LiveReportsManager
+
+    reports = tmp_path / "reports"
+    sid, _ = snapshot_build(reports)
+    web = tmp_path / "web"
+    files = {}
+    for name, raw in feedback_data().items():
+        path = web / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        files[name] = {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
+    index = json.loads((web / "feedback-pages/index.json").read_bytes())
+    manager = LiveReportsManager(reports)
+    activate(reports, sid)
+    manager.reload_if_changed()
+    try:
+        resolver = PublicSourceResolver(
+            SimpleNamespace(directory=web, files=files), live_manager=lambda: manager
+        )
+        result = resolver.resolve(
+            {
+                "dailyReportId": f"page:reports-{DAY}@{index['/reports/latest']}",
+                "anchor": anchor("/blocks/0", 0, 9),
+            }
+        )
+        assert result["highlightText"] == "Published"
+    finally:
+        manager.close()
+
+
+def test_live_v2_page_real_notes_rbac_roundtrip(live_page, api_factory, monkeypatch):
+    resolver, target, *_ = live_page
+    original = harness.build_agent_notes_router
+
+    def configured_router(**kwargs):
+        router = original(**kwargs)
+        router.service.public_source_resolver = resolver
+        return router
+
+    monkeypatch.setattr(harness, "build_agent_notes_router", configured_router)
+    api = api_factory()
+    event = harness.note_event(target=target, highlightText="Published")
+    created = api.request(
+        "PUT", harness.item_path(), json=event, headers={"Idempotency-Key": "live-page-create"}
+    )
+    assert created.status_code == 200, created.text
+    assert "Published" in api.request("GET", harness.item_path()).text
+    assert api.request("GET", harness.item_path(), owner=harness.OTHER).status_code == 404
+
+
+def test_live_v2_page_real_feedback_submit_and_rbac(live_page, worlds, monkeypatch):
+    from functools import partial
+
+    _, target, _, reports, *_ = live_page
+    # Use the composed app's own manager and shared resolver, including its
+    # normal auth/CSRF/feedback routes, against temporary private stores.
+    # The fixture's publication files are not an application web receipt.
+    # Only a small separately sealed web base is needed by the composed app.
+    from test_static_cache_and_live_reports import web_build
+
+    web = reports.parent / "feedback-api-web"
+    web_build(web)
+    monkeypatch.setattr(
+        matrix,
+        "WorkbenchConfig",
+        partial(
+            matrix.WorkbenchConfig,
+            web_dir=web,
+            reports_dir=reports,
+            feedback_reviewer_ids=frozenset({harness.OWNER}),
+        ),
+    )
+    api = worlds()
+    body = {
+        "target": target,
+        "highlightText": "Published",
+        "rating": "problem",
+        "reason": "other",
+        "note": "Offline v2 check",
+    }
+    path = "/api/feedback/v1/items"
+    headers = {"Idempotency-Key": "live-v2-feedback"}
+    created = api.request("POST", path, json=body, headers=headers)
+    assert created.status_code == 201, created.text
+    detail = path + "/" + created.json()["id"]
+    assert api.request("GET", detail).json()["snapshot"]["highlightText"] == "Published"
+    assert api.request("GET", detail, owner=harness.OTHER).status_code == 404
+    assert (
+        api.request(
+            "POST",
+            path,
+            json=body | {"highlightText": "forged"},
+            headers={"Idempotency-Key": "forged-live-v2"},
+        ).status_code
+        == 422
+    )
+    assert (
+        api.client.post(path, json=body, headers=api.headers(csrf=False) | headers).status_code
+        == 403
+    )
+
+
+def test_public_search_reuses_same_v2_lease_across_activation(tmp_path, monkeypatch):
+    from test_static_cache_and_live_reports import activate, json_bytes, v2_snapshot_build
+
+    from research_workbench.public_content_search import search_publications
+    from research_workbench.report_release import LiveReportsManager
+
+    reports = tmp_path / "reports"
+
+    def topic(text):
+        def update(data, manifest):
+            document = {
+                "page": "topics-example",
+                "route": "/topics/example",
+                "title": "Example",
+                "blocks": [{"text": text, "context": "Example"}],
+            }
+            raw = json_bytes(document)
+            version = hashlib.sha256(raw).hexdigest()
+            data[f"feedback-pages/documents/{version}.json"] = raw
+            index = json.loads(data["feedback-pages/index.json"])
+            index[document["route"]] = version
+            data["feedback-pages/index.json"] = json_bytes(index)
+            data["feedback-pages/release.json"] = json_bytes(
+                {
+                    "inputs": "c" * 64,
+                    "index": hashlib.sha256(data["feedback-pages/index.json"]).hexdigest(),
+                }
+            )
+
+        return update
+
+    first, _ = v2_snapshot_build(reports, mutate=topic("pinneduniquetoken"))
+    second, _ = v2_snapshot_build(reports, mutate=topic("newuniquetoken"))
+    manager = LiveReportsManager(reports)
+    activate(reports, first)
+    manager.reload_if_changed()
+    resolver = PublicSourceResolver(live_manager=lambda: manager)
+    original_read, original_acquire = SafeDirectory.read, manager.acquire
+    switched, acquisitions = False, []
+
+    def read(root, name, **kwargs):
+        nonlocal switched
+        raw = original_read(root, name, **kwargs)
+        if name == "word-reports/catalog.json" and not switched:
+            switched = True
+            activate(reports, second)
+            manager.reload_if_changed()
+        return raw
+
+    def acquire():
+        acquisitions.append(True)
+        return original_acquire()
+
+    monkeypatch.setattr(SafeDirectory, "read", read)
+    monkeypatch.setattr(manager, "acquire", acquire)
+    try:
+        result = search_publications(resolver, "pinneduniquetoken")
+        assert len(acquisitions) == 1
+        assert len(result["results"]) == 1
+        assert result["results"][0]["text"] == "pinneduniquetoken"
+        assert manager.summary()["activeSnapshotId"] == second
+        assert (
+            search_publications(resolver, "newuniquetoken")["results"][0]["text"]
+            == "newuniquetoken"
+        )
+    finally:
+        manager.close()

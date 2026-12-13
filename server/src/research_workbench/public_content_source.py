@@ -11,7 +11,7 @@ from datetime import date
 from urllib.parse import quote, unquote
 
 from .public_reader_note_policy import is_internal_review as _internal_review
-from .report_release import MAX_JSON_BYTES, SafeDirectory, strict_json_loads
+from .report_release import MAX_JSON_BYTES, REPORTS_V2, SafeDirectory, strict_json_loads
 
 PUBLIC_PROJECTION = "public-text-v1"
 SPACE = "[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*"
@@ -261,12 +261,15 @@ class PublicSourceResolver:
         self.live_manager = live_manager
 
     @contextmanager
-    def snapshot(self, *, website_asset=False):
+    def snapshot(self, *, website_asset=False, feedback_page=False):
         """One sealed publication lease for a bounded read operation."""
         snapshot, root = None, None
         try:
-            manager = None if website_asset else self.live_manager()
+            manager = None if website_asset and not feedback_page else self.live_manager()
             snapshot = manager.acquire() if manager is not None else None
+            if snapshot is not None and feedback_page and snapshot.release_format != REPORTS_V2:
+                snapshot.release()
+                snapshot = None
             if snapshot:
                 root, files = snapshot.root, snapshot.files
             elif self.static is not None:
@@ -307,7 +310,10 @@ class PublicSourceResolver:
         if kind == "page":
             path = f"feedback-pages/documents/{version}.json"
         website_asset = analysis or kind == "page"
-        with self.snapshot(website_asset=website_asset) as (root, files):
+        with self.snapshot(website_asset=website_asset, feedback_page=kind == "page") as (
+            root,
+            files,
+        ):
             metadata = files.get(path)
             if metadata is None:
                 raise SourceResolutionError("source_unavailable")

@@ -245,7 +245,9 @@ class EvidenceResolver:
             if analysis
             else f"word-reports/{key if kind == 'daily' else 'topic-reports/' + key}/{version}/report.json"
         )
-        with self.public.snapshot(website_asset=analysis or kind == "page") as (root, files):
+        with self.public.snapshot(
+            website_asset=analysis or kind == "page", feedback_page=kind == "page"
+        ) as (root, files):
             document = self.public.read_document(root, files, path)
         if kind == "daily" and "/blocks/" in pointer:
             parts = pointer.split("/")

@@ -42,6 +42,7 @@ from .archive_contract import (
     require_archive_schema,
 )
 from .assistant_chat import chat_router
+from .build_provenance import read_build_commit
 from .config import WorkbenchConfig, authentication_config
 from .feedback_api import build_feedback_router
 from .feedback_store import FeedbackStore
@@ -54,6 +55,7 @@ from .site_budget_api import SiteBudgetBoundary
 from .web import WorkbenchStaticFiles
 
 LOG = logging.getLogger(__name__)
+BACKEND_SOURCE_COMMIT = read_build_commit()
 
 
 class _BoundaryFastAPI(FastAPI):
@@ -800,6 +802,10 @@ def create_app(
     @application.get("/healthz")
     async def health():
         result = {"status": "ok", "service": "private-research-workbench"}
+        if BACKEND_SOURCE_COMMIT is not None:
+            result["backendSourceCommit"] = BACKEND_SOURCE_COMMIT
+        if static is not None:
+            result["webSourceCommit"] = static.source_commit
         if live_reports is not None:
             result["liveReports"] = live_reports.summary()
         return result
