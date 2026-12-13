@@ -249,7 +249,9 @@ _LABEL = (
     r"|(?:§|Section)[ \t]*[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}"
     r"|(?:Appendix|附录)[ \t]*[A-Z]"
 )
-_CITATION_WITH_LABEL = re.compile(_CITATION.pattern + rf"(?:（(?:{_LABEL})）|\((?:{_LABEL})\))?")
+_CITATION_WITH_LABEL = re.compile(
+    _CITATION.pattern + rf"(?:[ \t\u3000]*(?:（(?:{_LABEL})）|\((?:{_LABEL})\)))?"
+)
 _PAGE_ITEM = re.compile(
     r"(pp?\.)?[ \t]*([0-9]{1,8})(?:[ \t]*[-–—~][ \t]*(?:p\.[ \t]*)?([0-9]{1,8}))?"
     rf"(?:[ \t]+({_LABEL}))?"

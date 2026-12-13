@@ -25,6 +25,7 @@ from research_workbench.agent_skills.nature_skill_prompts import (
     EXCERPT_BYTES,
     MATERIAL_BYTES,
     STAGE_PROMPTS,
+    _substantive_body,
     build_prompt,
     clip_utf8,
     normalize_output,
@@ -1446,13 +1447,13 @@ def test_unknown_alias_rejected_even_alongside_valid_citation(runs, env, go, bad
     assert go.calls == ["ingest_evidence"] and attempts(runs)[0]["cost_units"] == COST
 
 
+@pytest.mark.parametrize("gap", ["", " ", "\t", "\u3000"])
 @pytest.mark.parametrize("label", ["Table 2", "Fig. 7", "图7", "§5", "Section 6.4", "附录A"])
-def test_citation_labels_cannot_disguise_duplicate_sections(citation_stage, label):
+def test_citation_labels_cannot_disguise_duplicate_sections(citation_stage, label, gap):
     key = citation_stage.stage.stageKey
     inside = f"[材料:M1 p.1 {label}]"
     outside = f"[材料:M1 p.1]（{label}）"
-    ascii_label = f"[材料:M1 p.1]({label})"
-    for marker in (outside, ascii_label):
+    for marker in (f"[材料:M1 p.1]{gap}（{label}）", f"[材料:M1 p.1]{gap}({label})"):
         mixed = "\n".join(
             f"## {heading}\n各次实验均采用同一模型规模和相同硬件预算，比较端到端延迟。"
             + (inside if index % 2 else marker)
@@ -1465,10 +1466,40 @@ def test_citation_labels_cannot_disguise_duplicate_sections(citation_stage, labe
         assert result == normalize_output(citation_stage, valid.replace(inside, outside))
 
 
+@pytest.mark.parametrize("brackets", ["（）", "()"])
+@pytest.mark.parametrize("gap", ["", " ", "\t", "\u3000"])
+def test_label_only_supplement_is_empty(citation_stage, brackets, gap):
+    base = body(citation_stage.stage.stageKey) + "\n## 补充证据\n"
+    labels = "\n".join(
+        f"[材料:M1 p.1]{gap}{brackets[0]}Table {i}{brackets[1]}" for i in range(1, 5)
+    )
+    assert not validate_output(citation_stage, base + labels)
+    assert _substantive_body(labels.replace("]", "]\n")) == "table1table2table3table4"
+    note = "各组实验在相同硬件预算下复测并比较吞吐和延迟"
+    assert _substantive_body(f"[材料:M1 p.1]{gap}{brackets[0]}{note}{brackets[1]}") == note
+
+
+def test_spaced_labels_cannot_disguise_duplicate_sections_in_executor(runs, env, go):
+    view, _, _ = local_manifest(runs, env)
+    go.transform = (
+        lambda key, text: "\n".join(
+            f"## {heading}\n各次实验均采用同一模型规模和相同硬件预算，比较端到端延迟。"
+            + ("[材料:M1 p.1 Table 2]" if i % 2 else "[材料:M1 p.1] （Table 2）")
+            for i, heading in enumerate(STAGE_PROMPTS[key].headings)
+        )
+        + "\n视觉未核查。"
+    )
+    initial, _ = wf.create(runs, view=view)
+    final = wf.get(runs, initial).json()
+    assert final["errorCode"] == "stage_output_invalid" and not final["artifacts"]
+    assert go.calls == ["ingest_evidence"]
+
+
 @pytest.mark.parametrize(
     "suffix",
     [
         "\n## 补充说明\n" + "".join(f"[材料:M1 p.1]（Table {i}）" for i in range(1, 5)),
+        "\n## 补充证据\n" + "\n".join(f"[材料:M1 p.1] （Table {i}）" for i in range(1, 5)),
         "\n## 补充说明\n" + "".join(f"[材料:M1 p.1 Table {i}]" for i in range(1, 5)),
         "".join(f"\n补充说明{i}\n--\n正文" for i in range(4)),
     ],
