@@ -1,13 +1,31 @@
-"""Independent routes; tool confirmation integration is intentionally deferred."""
+"""Manifest creation, explicit confirmation and readback."""
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import field_validator
 from starlette.concurrency import run_in_threadpool
 
 from ..agent_runtime.api import strict_body
 from ..project_evidence.api import EvidenceRoute, parameters
 from ..project_evidence.resolver import EvidenceResolver
-from ..research_contracts import CreateMaterialManifest, MaterialManifestView
+from ..research_contracts import (
+    CreateMaterialManifest,
+    Digest,
+    MaterialManifestView,
+    ResumeSkillRun,
+)
 from .material_manifest import MaterialManifestStore
+
+
+class ConfirmManifest(ResumeSkillRun):
+    expectedDigest: Digest
+    confirmExplicit: bool
+
+    @field_validator("confirmExplicit", mode="before")
+    @classmethod
+    def explicit(cls, value):
+        if value is not True:
+            raise ValueError("explicit confirmation required")
+        return value
 
 
 def build_material_manifest_router(
@@ -29,7 +47,7 @@ def build_material_manifest_router(
         response_model=MaterialManifestView,
     )
     async def create(sessionId: str, request: Request, member=Depends(member_dependency)):
-        service.authenticate(request, member, write=True)
+        await run_in_threadpool(service.authenticate, request, member, write=True)
         parameters(request, set())
         raw = await strict_body(
             request,
@@ -38,6 +56,21 @@ def build_material_manifest_router(
         )
         body = CreateMaterialManifest.model_validate(raw)
         return await run_in_threadpool(service.create, request, member, sessionId, body)
+
+    @router.post(
+        "/sessions/{sessionId}/material-manifests/{manifestId}/confirm",
+        response_model=MaterialManifestView,
+    )
+    async def confirm(
+        sessionId: str, manifestId: str, request: Request, member=Depends(member_dependency)
+    ):
+        actor = await run_in_threadpool(service.authenticate, request, member, write=True)
+        parameters(request, set())
+        fields = set(ConfirmManifest.model_fields)
+        body = ConfirmManifest.model_validate(await strict_body(request, fields, fields))
+        return await run_in_threadpool(
+            service.confirm_for_session, actor, sessionId, manifestId, body
+        )
 
     @router.get("/material-manifests/{manifestId}", response_model=MaterialManifestView)
     def get(manifestId: str, request: Request, member=Depends(member_dependency)):

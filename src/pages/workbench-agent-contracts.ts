@@ -123,7 +123,7 @@ export type StructuredReferenceKind = "report" | "section" | "note" | "daily_rep
 export interface StructuredReferenceChip {
   id: string; kind: StructuredReferenceKind; label: string; reportId?: string; reportVersion?: string;
   jsonPointer?: string; sectionId?: string; sectionTitle?: string; nodeId?: string; noteId?: string;
-  dailyReportId?: string; studyId?: string; anchor?: string; fileId?: string; parseVersion?: string;
+  dailyReportId?: string; studyId?: string; anchor?: string; fileId?: string; parseVersion?: string; locationId?: string; page?: number;
 }
 export interface RetrievalTraceHit extends Partial<LocalFileAnchor> {
   resourceId: string; text: string; sourceId: string; sourceArchived: boolean; score: number | null;

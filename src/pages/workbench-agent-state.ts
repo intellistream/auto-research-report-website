@@ -1,7 +1,7 @@
 import { agentCitationIdentity, messageParagraphs, updateAgentParagraph, type AgentLiveParagraph } from "./workbench-agent-paragraphs";
 import type { Job, Study } from "./workbench-api";
 import type { ContentFailure } from "./WorkbenchContentState";
-import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
+import type { ComposerSkill } from "./workbench-agent-skills";
 import { feedbackLookupPage, type FeedbackLookupPage, type FeedbackLookupArguments } from "./agent-feedback-results";
 import { noteLookupPage, type NoteLookupArguments, type NoteLookupPage } from "./agent-note-results";
 import {
@@ -29,11 +29,6 @@ export function researchReportAvailability(card: ResearchCard) {
   return { phase, archived, deleted, complete, readableId };
 }
 export const RESEARCH_DAYS: readonly ResearchDays[] = [7, 30, 90, 180, 365];
-export const SKILL_LABELS: Partial<Record<AgentSkillName, string>> = {
-  research_query: AGENT_SKILL_LABELS.research_query, decompose_report: AGENT_SKILL_LABELS.decompose_report,
-  compare_reports: AGENT_SKILL_LABELS.compare_reports, note_lookup: AGENT_SKILL_LABELS.note_lookup,
-  auto_retrieval: "自动检索", public_daily_search: "检索公开资料", feedback_lookup: "查询我的反馈",
-};
 export interface AgentFailureRecord {
   key: string; inspected?: boolean; authoritativeUnavailable?: boolean;
   category: AgentFailureCategory; code: string; message: string; retryable: boolean;
@@ -121,7 +116,7 @@ export interface AgentWorkspaceState {
   usage: AgentUsageSummary | null; usageError: string;
   researchCards: ResearchCard[]; researchCardsLoading: boolean; researchCardsError: string;
   activeTurn: AgentLiveTurn | null; pendingFailures: Record<string, AgentFailureRecord>; localDraftResearchCard?: LocalResearchDraft | null;
-  composer: { excludedFileIds?: string[]; text: string; selectedSkill: AgentSkillName | null; references: StructuredReferenceChip[]; noteLookup?: NoteLookupArguments; feedbackLookup?: FeedbackLookupArguments };
+  composer: { excludedFileIds?: string[]; text: string; selectedSkill: ComposerSkill | null; references: StructuredReferenceChip[]; noteLookup?: NoteLookupArguments; feedbackLookup?: FeedbackLookupArguments };
   composerPage: string;
   parkedDrafts: { projectId: string | null; page: string; composer: AgentWorkspaceState["composer"] }[];
   localDraftComposer?: AgentWorkspaceState["composer"];

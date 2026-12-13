@@ -22,6 +22,7 @@ import InferenceDiagnosisTopic from "./InferenceDiagnosisTopic";
 import DistributedParallelTopic from "./DistributedParallelTopic";
 import RsiTopic from "./RsiTopic";
 import SparseKvTopic from "./SparseKvTopic";
+import OperatorOptimizationTopic from "./OperatorOptimizationTopic";
 
 export type Entry = {
   workId: string;
@@ -81,7 +82,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
   return (
     <div className="topic-page">
       {topic && (view === "analysis-source" || (view === "report" && query.has("version"))) &&
-        <ArchivedRelatedGroupMods topicId={topic.id} hideEmpty={topic.id === "rsi"} />}
+        <ArchivedRelatedGroupMods topicId={topic.id} hideEmpty={topic.id === "rsi" || topic.id === "operator-optimization"} />}
       {topic ? (
         view === "analysis-source" ? (
           <PinnedAnalysis topic={topic.id} version={query.get("version") ?? ""} />
@@ -109,6 +110,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
           <RsiTopic topic={topic} />
         ) : topic.id === "sparse-kv" ? (
           <SparseKvTopic topic={topic} />
+        ) : topic.id === "operator-optimization" ? (
+          <OperatorOptimizationTopic topic={topic} />
         ) : topic.academicPaper && (view !== "report" || !topic.report) ? (
           <TopicAcademicPaper key={topic.academicPaper.version} topic={topic} paper={topic.academicPaper} reportAvailable={index?.schemaVersion === 2 && Boolean(topic.report)} />
         ) : index?.schemaVersion === 2 && topic.report ? (

@@ -82,6 +82,11 @@ def runs(manifests, env):
 
 
 def manifest(runs, *, items=None, **patch):
+    if items is None:
+        # Success paths require a real excerpt. Keep arXiv-only drafts for rejection tests.
+        if not hasattr(runs, "report"):
+            runs.report = pins.pin(runs, **pins.report_source(runs, runs.env))
+        items = [mm.selection(runs.report, "private_context")]
     view = mm.draft(runs, items=items, mode="local_skill", **patch)
     mm.gate(runs, view, key="confirm-" + str(uuid4()))
     return view

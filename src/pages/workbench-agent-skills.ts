@@ -1,5 +1,24 @@
 import type { AgentSkillName } from "./workbench-agent-contracts";
 
+export const NATURE_SKILLS = {
+  paper_reading: { label: "精读论文", description: "拆解因果链，整理组会提纲" },
+  problem_definition: { label: "定义问题", description: "找出研究缺口，形成探新卡" },
+  method_design: { label: "设计方法", description: "对齐基线，设计验证实验" },
+  review_diagnosis: { label: "审稿诊断", description: "核对证据，指出论证漏洞" },
+} as const;
+export type NatureSkillKey = keyof typeof NATURE_SKILLS;
+// Composer modes are separate from the ordinary chat tool wire contract.
+export type ComposerSkill = AgentSkillName | NatureSkillKey;
+export function isNatureSkill(value: unknown): value is NatureSkillKey {
+  return typeof value === "string" && Object.hasOwn(NATURE_SKILLS, value);
+}
+export function natureSkillRequest(text: string, selected: ComposerSkill | null) {
+  const match = /^\s*@([^\s@]+)(?=\s|$)\s*/u.exec(text);
+  const typed = match ? (Object.keys(NATURE_SKILLS) as NatureSkillKey[]).find(key => NATURE_SKILLS[key].label === match[1]) : undefined;
+  const skill = typed ?? selected;
+  return isNatureSkill(skill) ? { skill, query: (typed && match ? text.slice(match[0].length) : text).trim() } : null;
+}
+
 export const AGENT_SKILL_LABELS: Record<AgentSkillName, string> = {
   auto_retrieval: "自动检索", feedback_lookup: "查询我的反馈",
   kb_decision_search: "检索知识库", report_section_reader: "阅读报告章节", public_daily_search: "检索公开日报",

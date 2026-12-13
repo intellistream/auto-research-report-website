@@ -99,6 +99,8 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
   {invalidObject?<Empty>未找到所指定的 MOD、视图、关系或问题。请核对链接；这里不会改为显示另一条记录。</Empty>:mod?<div>
    <Link className="gm-back" to={directoryHref}>返回 MOD 目录与筛选</Link>
    <div className="gm-card-top"><Badge>{kindLabels[mod.kind]}</Badge><Badge tone={mod.lifecycle==="implemented_restricted"?"warn":""}>{mod.lifecycle==="implemented_restricted"?"已实现，条件受限":"已实现并登记"}</Badge></div>
+   {mod.componentId === "vllm-hust-opset" && !requestedSnapshot &&
+    <Link className="gm-back" to="/topics/operator-optimization">算子优化专题 · 查看清零消除与融合实验</Link>}
    {mod.componentId === "pyramidkv-ascend-migration" && <PyramidKvMmluEvidence/>}
    <nav className="gm-tabs" aria-label="MOD 详情"><Link aria-current={view==="compare"?"page":undefined} to={groupHref(mod.componentId,query,{view:"compare",question:null})}>社区对照</Link><Link aria-current={view==="questions"?"page":undefined} to={groupHref(mod.componentId,query,{view:"questions",relation:null})}>后续研究问题</Link><Link aria-current={["overview","history"].includes(view)?"page":undefined} to={groupHref(mod.componentId,query,{view:"overview",relation:null,question:null})}>MOD 概况与来源</Link></nav>
    {view==="overview"?<Profile mod={mod} bundle={bundle}/>:view==="compare"?<>
