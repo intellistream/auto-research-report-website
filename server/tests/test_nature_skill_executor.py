@@ -1280,9 +1280,10 @@ def test_nature_request_limits_block_before_reservation(runs, env, go, limit):
     assert env.control.site_budget.summary()["reserved"] == dict(tokens=0, cost_nusd=0)
 
 
-def test_short_citation_in_durable_artifacts_and_prior_context(runs, env, go):
+@pytest.mark.parametrize("colon", [":", "："])
+def test_short_citation_in_durable_artifacts_and_prior_context(runs, env, go, colon):
     view, item, _ = local_manifest(runs, env)
-    go.failure = lambda key: response(body(key) + "\n[材料:M1 p.1] [材料:M1]")
+    go.failure = lambda key: response(body(key) + f"\n[材料{colon}M1 p.1] [材料{colon}M1]")
     initial, _ = wf.create(runs, view=view)
     final = wf.get(runs, initial).json()
     assert final["state"] == "completed" and len(go.calls) == 3
@@ -1329,12 +1330,18 @@ def test_aliases_bound_to_unique_injected_ids_and_pages():
     for invalid in ("M99 p.1", "FAKE p.1", "E p.3", "M2 p.3", "M1 p.1", "empty p.2", "M1 p.3-9"):
         assert not validate_output(stage, markdown + f"\n[材料:{invalid}]")
     assert normalize_output(stage, markdown, materials=prompt.materials[:1]) is None
+    full = markdown.replace("材料:", "材料：")
+    padded = full.ljust(20000 - 3 * (len(first) - 2), "字")
+    assert len(normalize_output(stage, padded)) == 20000
+    assert not validate_output(stage, padded + "字")
+    for bad in ("M1 p.99]", "M1 p.3-4]", "M99 p.99]", "M1"):
+        assert not validate_output(stage, markdown + f"\n[材料：{bad}")
 
 
-@pytest.mark.parametrize("bad", ["M99", "FAKE", "E"])
+@pytest.mark.parametrize("bad", [":M99 p.1", ":FAKE p.1", ":E p.1", "：M99 p.99", "：M1 p.99"])
 def test_unknown_alias_rejected_even_alongside_valid_citation(runs, env, go, bad):
     view, _, _ = local_manifest(runs, env)
-    go.transform = lambda key, text: text + f"\n[材料:{bad} p.1]"
+    go.transform = lambda key, text: text + f"\n[材料:M1 p.1] [材料{bad}]"
     initial, _ = wf.create(runs, view=view)
     final = wf.get(runs, initial).json()
     assert final["errorCode"] == "stage_output_invalid" and not final["artifacts"]
@@ -1354,6 +1361,15 @@ def test_ordered_required_headings_and_supplements(extra):
         for heading in sections
     ]
     assert validate_output(stage, base + "".join(supplements[:extra])) == (extra <= 3)
+    setext = [s.replace("## ", "").replace("\n应", "\n---\n应") for s in supplements]
+    assert validate_output(stage, base + "".join(setext[:extra])) == (extra <= 3)
+    assert not validate_output(stage, base + supplements[0] + "".join(setext[1:]))
+    assert not validate_output(stage, base + "\n补充标题\n---\n正文")
+    assert not validate_output(stage, base + "\n##")
+    assert not validate_output(
+        stage, base + "\n##   \n这是一段有充分文字但缺少标题的补充说明内容。"
+    )
+    assert validate_output(stage, base + "\n\n---\n\n|列|\n|---|\n|值|\n~~~\n##\n标题\n---\n~~~")
     assert validate_output(stage, base.replace("## 基线", supplements[0] + "\n## 基线"))
     assert not validate_output(stage, base.replace("## 基线", "## 材料缺口"))
     assert not validate_output(

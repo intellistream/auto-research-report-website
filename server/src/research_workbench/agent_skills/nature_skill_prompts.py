@@ -240,7 +240,14 @@ def _substantive_body(text):
     )
 
 
-_CITATION = re.compile(r"\[材料:([^\s\[\]]+)(?: p\.([0-9]{1,8}))?\]")
+_CITATION_START = re.compile(r"\[材料[:：]")
+_CITATION = re.compile(_CITATION_START.pattern + r"([^\s\[\]]+)(?: p\.([0-9]{1,8}))?\]")
+_H2 = re.compile(
+    r"^ {0,3}##(?:[ \t]+([^\r\n]*?)(?:[ \t]+#+[ \t]*)?)?\r?$"
+    r"|^ {0,3}(?!#{1,6}(?:[ \t]|$)|(?:[-_*][ \t]*){3,}\r?$)"
+    r"(\S[^\r\n]*)\r?\n {0,3}-{3,}[ \t]*\r?$",
+    re.MULTILINE,
+)
 
 
 def normalize_output(stage, markdown, *, materials=None):
@@ -254,7 +261,7 @@ def normalize_output(stage, markdown, *, materials=None):
         if material.get("text", "").strip():
             pages[material["evidenceId"]].add(material.get("page"))
     citations = list(_CITATION.finditer(markdown))
-    if (pages and not citations) or len(citations) != markdown.count("[材料:"):
+    if (pages and not citations) or len(citations) != len(_CITATION_START.findall(markdown)):
         return None
     pieces = []
     offset = 0
@@ -263,21 +270,15 @@ def normalize_output(stage, markdown, *, materials=None):
         identity = aliases.get(key, key)
         if identity not in pages or (page and int(page) not in pages[identity]):
             return None
-        pieces.extend((markdown[offset : match.start(1)], identity))
+        pieces.extend((markdown[offset : match.start()], "[材料:", identity))
         offset = match.end(1)
     pieces.append(markdown[offset:])
     markdown = "".join(pieces)
     if len(markdown) > stage.stage.maxOutputChars:
         return None
-    sections = list(
-        re.finditer(
-            r"^ {0,3}##[ \t]+([^\r\n]*?)(?:[ \t]+#+[ \t]*)?\r?$",
-            _outside_code_fences(markdown),
-            re.MULTILINE,
-        )
-    )
+    sections = list(_H2.finditer(_outside_code_fences(markdown)))
     required = STAGE_PROMPTS[stage.stage.stageKey].headings
-    headings = [match[1].strip() for match in sections]
+    headings = [(match[1] or match[2] or "").strip() for match in sections]
     if (
         len(headings) > len(required) + 3
         or not all(headings)

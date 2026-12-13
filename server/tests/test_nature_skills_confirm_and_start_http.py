@@ -855,3 +855,80 @@ def test_reference_page_only_uses_spare_budget(heading):
     assert [x["page"] for x in _page_blocks(source, rows, 4000, 24, 2)] == [1, 2]
     rows[-1] = ("f", 2, "Observed latency fell by 30%.")
     assert [x["page"] for x in _page_blocks(source, rows, 4000, 24, 2)] == [1, 2]
+
+
+def test_related_work_with_leading_citations_reaches_all_stages(site):
+    with pymupdf.open() as doc:
+        for i in range(15):
+            page = doc.new_page()
+            for j in range(32):
+                page.insert_text(
+                    (25, 35 + j * 21),
+                    f"Page {i + 1} trial {j}. We compare throughput under the same fixed GPU budget and report observed latency for each configuration against the tuned baseline.",
+                    fontsize=6,
+                )
+        page = doc.new_page()
+        for j, line in enumerate(
+            [
+                "8 Related Work",
+                "[1] separates prefill and decoding in a shared cluster (2024).",
+                "[2] schedules requests under a fixed memory constraint.",
+                "[3] instead optimizes the placement of replicas across nodes.",
+            ]
+        ):
+            page.insert_text((25, 35 + j * 21), line, fontsize=6)
+        pdf = upload_pdf(site, doc.tobytes(), 484)
+    mid, body = draft(site, pdf)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202 and len(site.go.payloads) == 3
+    for payload in site.go.payloads:
+        parts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert [x["page"] for x in parts] == list(range(1, 17))
+        assert "8 Related Work" in parts[-1]["text"] and "across nodes." in parts[-1]["text"]
+
+
+@pytest.mark.parametrize(
+    "heading", ["8 Related Work", "Related Works", "Background and Related Work", "相关工作", None]
+)
+def test_related_work_or_single_publication_signal_is_not_bibliography(heading):
+    rows = [("core", 1, "We compare latency under a controlled workload. " * 100)]
+    if heading:
+        rows.append(("heading", 2, heading))
+    rows += [
+        ("a", 2, "[1] A. Author et al. Proceedings of Example, 2024."),
+        (
+            "b",
+            2,
+            "[2] B. Author et al. In Proc. Example, 2023."
+            if heading
+            else "[2] schedules requests under a fixed constraint.",
+        ),
+        ("c", 2, "[3] instead optimizes the placement of replicas across nodes."),
+    ]
+    assert [x["page"] for x in _page_blocks(material("local_file:paper"), rows, 4000, 24, 2)] == [
+        1,
+        2,
+    ]
+
+
+@pytest.mark.parametrize(
+    "count,size,refs,expected", [(1, 60, 24, 60), (24, 2720, 1, 10883), (1, 2720, 1, 2720)]
+)
+def test_references_reuse_actual_remaining_slots_and_bytes(count, size, refs, expected):
+    source = material("local_file:paper")
+    rows = [
+        (str(i), 1, "We compare latency under a controlled workload.".ljust(size, "x"))
+        for i in range(count)
+    ]
+    reference = "[1] A. Author et al. In Proc. Example, 2024."
+    for p in range(2, refs + 2):
+        rows.extend([(f"h{p}", p, "References"), (f"r{p}", p, reference)])
+    blocks = _page_blocks(source, rows, 56000, 24, refs + 1)
+    assert len(blocks) == min(24, refs + 1)
+    assert len(blocks[0]["text"].encode()) == expected
+    assert blocks[1]["page"] == 2 and blocks[-1]["page"] == refs + 1
+    assert all(len(x["text"].encode()) == 55 for x in blocks[1:])
+    if refs == 24:
+        tight = _page_blocks(source, rows, expected + 110, 24, refs + 1)
+        assert [x["page"] for x in tight] == [1, 2, 25]
+        assert all(x["text"] == "References\n" + reference for x in tight[1:])
