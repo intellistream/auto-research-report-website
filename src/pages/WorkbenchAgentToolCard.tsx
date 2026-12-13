@@ -1,3 +1,4 @@
+import WorkbenchAgentUsage from "./WorkbenchAgentUsage";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 import { useState, type ReactNode } from "react";
 import WorkbenchMemoryProposal from "./WorkbenchMemoryProposal";
@@ -77,7 +78,7 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
     <label>时间范围<select aria-label="研究时间范围" value={days} disabled={busy || readonly} onChange={event => setDays(Number(event.target.value) as ResearchDays)}>
       {RESEARCH_DAYS.map(value => <option key={value} value={value}>{value} 天</option>)}</select></label>
     <p className="wb-agent-confirm-eta">预计需要十几分钟。点击开始研究后会消耗 1 次研究次数。</p>
-    {(remaining === 0 || (quota && quota.remainingActive <= 0)) && <p role="status">当前请求次数较多，请稍后再试。</p>}
+    <WorkbenchAgentUsage usage={usage ?? null} confirmation={{ remaining, activeFull: !!quota && quota.remainingActive <= 0 }} />
     {readonly && <p className="wb-agent-readonly-banner">当前账号为只读权限，不能发起研究。</p>}
     {expired && <p role="status">确认已过期，开始研究时将重新核对。</p>}
     {serverCard?.lastErrorCode && <p role="status">上次请求未能执行，请核对后重试。</p>}

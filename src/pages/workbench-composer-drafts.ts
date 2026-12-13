@@ -1,6 +1,6 @@
 import type { AgentWorkspaceState, AgentFailureRecord } from "./workbench-agent-state";
 import type { CreateAgentTurnInput } from "./workbench-agent-contracts";
-import type { CreateSkillRun } from "./workbench-research-contracts";
+import type { WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 
 export interface PendingTurnOperation {
   idempotencyKey: string; sessionId: string; baselineTurnIds: ReadonlySet<string>; requestFingerprint: string;
@@ -9,7 +9,8 @@ export interface PendingTurnOperation {
 }
 
 export type PendingNatureOperation = {
-  projectId: string; sessionId: string; payload: CreateSkillRun;
+  projectId: string; sessionId: string; manifestId: string;
+  payload: Parameters<WorkbenchSkillRunsApi["confirmAndStartSkillRun"]>[2];
   snapshot?: AgentWorkspaceState["composer"];
 };
 

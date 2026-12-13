@@ -130,6 +130,16 @@ class WorkflowRunner:
                 )
                 if materials is None:
                     return
+                if not materials:
+                    await self._stop(
+                        identity,
+                        lease,
+                        spec,
+                        attempt,
+                        state="failed",
+                        error_code="no_readable_material",
+                    )
+                    return
                 artifacts = tuple(
                     [
                         await asyncio.to_thread(self.store.get_artifact, identity, run_id, item.id)
