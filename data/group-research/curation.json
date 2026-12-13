@@ -3172,7 +3172,14 @@
       "modId": "mod:vllm-hust:vllm-hust-extension-manager",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "rsi",
+          "title": "推理引擎自进化（RSI）",
+          "relation": "context_only",
+          "basis": "负责扩展发现、兼容性检查、配置生成与受监管运行，覆盖优化方案集成和上线验收。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3191,7 +3198,14 @@
       "modId": "mod:vllm-hust:pegaflow-vllm-connectors",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "distributed-inference-control-plane",
+          "title": "分布式推理控制面",
+          "relation": "context_only",
+          "basis": "对接外部 PegaFlow 服务，在昇腾设备与外部缓存之间保存和加载 KV。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3210,7 +3224,20 @@
       "modId": "mod:vllm-hust:adm",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "distributed-parallel-optimization",
+          "title": "分布式并行计算优化",
+          "relation": "context_only",
+          "basis": "DP 各 rank 通过一次 CPU 组集合通信同步调度元数据和图模式。"
+        },
+        {
+          "topicId": "distributed-inference-control-plane",
+          "title": "分布式推理控制面",
+          "relation": "context_only",
+          "basis": "DP 各 rank 通过一次 CPU 组集合通信同步调度元数据和图模式。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3229,7 +3256,20 @@
       "modId": "mod:vllm-hust:bidkv",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "kv-eviction",
+          "title": "KV 缓存驱逐",
+          "relation": "context_only",
+          "basis": "KV 空间紧张时由抢占策略选择暂停的请求，影响活跃请求进度和恢复成本。"
+        },
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "KV 空间紧张时由抢占策略选择暂停的请求，影响活跃请求进度和恢复成本。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3251,26 +3291,9 @@
       "topicContexts": [
         {
           "topicId": "speculative-decoding",
+          "title": "推测解码",
           "relation": "context_only",
-          "basis": "官方能力域/summary/compatibility与现有专题范围对照；用于导航，不证明方法相同",
-          "sourceRefs": [
-            {
-              "sourceId": "public:data__ecosystem.json",
-              "jsonPointer": "/components/13/summary_zh",
-              "identityValue": "diffspec",
-              "valueSha256": "ce5e5c08b87b10f577dea0a781f86d464b3bf5e4de640a2da212519379d504e5"
-            }
-          ],
-          "topicVersion": "e5a303f8d4534cc4d0ff3ed17051e44bf26c9dc952df51e9a3a8ace7dcee399d",
-          "topicSourceRefs": [
-            {
-              "sourceId": "website:public/word-reports/topics.json",
-              "commit": "f7271219eb8a1941b0110855197e854eb4944122",
-              "jsonPointer": "/topics/2/report/version",
-              "valueSha256": "dfe925e132bdf53ab88cd8a7aa4be3a2ee35b7adfcdf10a788eff7e88694af38",
-              "fileSha256": "fc4838c599071249dab56fd656ce694e7b229650e87be87297dbe10e8af0d6ed"
-            }
-          ]
+          "basis": "从已提交的 KV 中选择草稿上下文，供后续候选生成与验证使用。"
         }
       ],
       "missingEvidenceMessage": null,
@@ -3292,7 +3315,14 @@
       "modId": "mod:vllm-hust:ascend-quant-toolkit",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "W4A8 与 GDN W8A8 混合精度决定模型加载时的权重格式和执行时的数据读取量。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3311,7 +3341,20 @@
       "modId": "mod:vllm-hust:kvcompress-ascend",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "sparse-kv",
+          "title": "稀疏 KV",
+          "relation": "context_only",
+          "basis": "在混合缓存组中转换和压缩 KV 状态，影响历史数据的保留量与读取开销。"
+        },
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "在混合缓存组中转换和压缩 KV 状态，影响历史数据的保留量与读取开销。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3330,7 +3373,14 @@
       "modId": "mod:vllm-hust:prefix-router-migration",
       "officialProfile": "source_ready",
       "comparisonStatus": "has_supported_comparison",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "distributed-inference-control-plane",
+          "title": "分布式推理控制面",
+          "relation": "context_only",
+          "basis": "路由器结合前缀命中、后端负载和 KV 事件选择服务实例。"
+        }
+      ],
       "missingEvidenceMessage": null,
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3350,7 +3400,14 @@
       "modId": "mod:vllm-hust:pyramidkv-ascend-migration",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "sparse-kv",
+          "title": "稀疏 KV",
+          "relation": "context_only",
+          "basis": "按层选择和压缩历史 KV，控制长上下文中各层保留的缓存量。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3369,7 +3426,14 @@
       "modId": "mod:vllm-hust:slicegpt-migration",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "模型转换后由运行时加载压缩产物，改变权重规模和推理访存需求。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3388,7 +3452,14 @@
       "modId": "mod:vllm-hust:quantized-kv-cache-migration",
       "officialProfile": "source_ready",
       "comparisonStatus": "has_supported_comparison",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "kv-quantization",
+          "title": "KV Cache 量化",
+          "relation": "context_only",
+          "basis": "按通道动态量化 KV，使用 INT8 存储历史键值。"
+        }
+      ],
       "missingEvidenceMessage": null,
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3408,7 +3479,14 @@
       "modId": "mod:vllm-hust:simllm-migration",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "按任务相似度复用 KV 快照，权衡状态恢复与重新预填充的开销。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3427,7 +3505,14 @@
       "modId": "mod:vllm-hust:unified-communication-migration",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "distributed-parallel-optimization",
+          "title": "分布式并行计算优化",
+          "relation": "context_only",
+          "basis": "通过设备通信接口派发集合通信，连接不同设备的并行执行路径。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3446,7 +3531,20 @@
       "modId": "mod:vllm-hust:kv-transfer-observability-migration",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "inference-diagnosis",
+          "title": "推理优化定位",
+          "relation": "context_only",
+          "basis": "用传输回执关联重新入队、准入和首次计算，定位缓存恢复过程中的等待。"
+        },
+        {
+          "topicId": "distributed-inference-control-plane",
+          "title": "分布式推理控制面",
+          "relation": "context_only",
+          "basis": "用传输回执关联重新入队、准入和首次计算，定位缓存恢复过程中的等待。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3465,7 +3563,14 @@
       "modId": "mod:vllm-hust:pipeline-microbatch-migration",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "distributed-parallel-optimization",
+          "title": "分布式并行计算优化",
+          "relation": "context_only",
+          "basis": "流水并行中按微批组织调度、通信和执行，影响各级流水的空闲时间。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3484,7 +3589,14 @@
       "modId": "mod:vllm-hust:request-lifecycle-profiler",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "inference-diagnosis",
+          "title": "推理优化定位",
+          "relation": "context_only",
+          "basis": "串联请求完成、抢占和调度事件，定位请求生命周期中的延迟来源。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3503,7 +3615,14 @@
       "modId": "mod:vllm-hust:llm-serving-cost-pricing-model",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "inference-diagnosis",
+          "title": "推理优化定位",
+          "relation": "context_only",
+          "basis": "离线估算服务成本和定价，为不同推理配置的资源投入与服务成本比较提供依据。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3522,7 +3641,20 @@
       "modId": "mod:vllm-hust:kv-materialization-arrival-control",
       "officialProfile": "source_ready",
       "comparisonStatus": "has_supported_comparison",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "请求到达时在完整复用、按块部分复用与重计算之间选择，影响首 token 等待时间。"
+        },
+        {
+          "topicId": "kv-eviction",
+          "title": "KV 缓存驱逐",
+          "relation": "context_only",
+          "basis": "请求到达时在完整复用、按块部分复用与重计算之间选择，影响首 token 等待时间。"
+        }
+      ],
       "missingEvidenceMessage": null,
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3544,27 +3676,16 @@
       "comparisonStatus": "not_yet_assessed",
       "topicContexts": [
         {
-          "topicId": "aclgraph",
+          "topicId": "operator-optimization",
+          "title": "算子优化",
           "relation": "context_only",
-          "basis": "官方能力域/summary/compatibility与现有专题范围对照；用于导航，不证明方法相同",
-          "sourceRefs": [
-            {
-              "sourceId": "public:data__ecosystem.json",
-              "jsonPointer": "/components/43/summary_zh",
-              "identityValue": "ascend-attention-boundary",
-              "valueSha256": "ed282d437b5139f670bd8fcf8f5acfd10939cad40e1231e65b1f5556bc3696bd"
-            }
-          ],
-          "topicVersion": "6dd5554a521e6faeb3477353dd6258a54089733402109dec9c3555eb67ba1d66",
-          "topicSourceRefs": [
-            {
-              "sourceId": "website:public/word-reports/topics.json",
-              "commit": "f7271219eb8a1941b0110855197e854eb4944122",
-              "jsonPointer": "/topics/0/report/version",
-              "valueSha256": "a2f8da29ce2dfe6eaa97152caa43f5bb19a20a7c7cb58e4d4495d853441b9bcb",
-              "fileSha256": "fc4838c599071249dab56fd656ce694e7b229650e87be87297dbe10e8af0d6ed"
-            }
-          ]
+          "basis": "对比不同并发度下昇腾注意力执行路径的开关结果，观察吞吐变化。"
+        },
+        {
+          "topicId": "inference-diagnosis",
+          "title": "推理优化定位",
+          "relation": "context_only",
+          "basis": "对比不同并发度下昇腾注意力执行路径的开关结果，观察吞吐变化。"
         }
       ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
@@ -3585,7 +3706,14 @@
       "modId": "mod:vllm-hust:gdn-state-codec",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "对门控增量层的循环状态编码和解码，权衡状态读写量与转换开销。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3607,27 +3735,16 @@
       "comparisonStatus": "not_yet_assessed",
       "topicContexts": [
         {
-          "topicId": "aclgraph",
+          "topicId": "operator-optimization",
+          "title": "算子优化",
           "relation": "context_only",
-          "basis": "官方能力域/summary/compatibility与现有专题范围对照；用于导航，不证明方法相同",
-          "sourceRefs": [
-            {
-              "sourceId": "public:data__ecosystem.json",
-              "jsonPointer": "/components/45/summary_zh",
-              "identityValue": "vllm-hust-opset",
-              "valueSha256": "16cb2a3bbc8403e3d4c54d10b6f6a12dd3c93e6d775e1f57ea318b168faac0df"
-            }
-          ],
-          "topicVersion": "6dd5554a521e6faeb3477353dd6258a54089733402109dec9c3555eb67ba1d66",
-          "topicSourceRefs": [
-            {
-              "sourceId": "website:public/word-reports/topics.json",
-              "commit": "f7271219eb8a1941b0110855197e854eb4944122",
-              "jsonPointer": "/topics/0/report/version",
-              "valueSha256": "a2f8da29ce2dfe6eaa97152caa43f5bb19a20a7c7cb58e4d4495d853441b9bcb",
-              "fileSha256": "fc4838c599071249dab56fd656ce694e7b229650e87be87297dbe10e8af0d6ed"
-            }
-          ]
+          "basis": "消除矩阵乘法的冗余清零，并在图执行中融合线性层与激活计算。"
+        },
+        {
+          "topicId": "aclgraph",
+          "title": "ACLGraph：昇腾推理图执行",
+          "relation": "context_only",
+          "basis": "消除矩阵乘法的冗余清零，并在图执行中融合线性层与激活计算。"
         }
       ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
@@ -3650,27 +3767,16 @@
       "comparisonStatus": "candidate_only",
       "topicContexts": [
         {
-          "topicId": "aclgraph",
+          "topicId": "inference-diagnosis",
+          "title": "推理优化定位",
           "relation": "context_only",
-          "basis": "官方能力域/summary/compatibility与现有专题范围对照；用于导航，不证明方法相同",
-          "sourceRefs": [
-            {
-              "sourceId": "public:data__ecosystem.json",
-              "jsonPointer": "/components/49/summary_zh",
-              "identityValue": "core-attention-boundary",
-              "valueSha256": "ce93f50134cb0afaf42d2e4ea608b05f08496642fc6714e956e74215f7900add"
-            }
-          ],
-          "topicVersion": "6dd5554a521e6faeb3477353dd6258a54089733402109dec9c3555eb67ba1d66",
-          "topicSourceRefs": [
-            {
-              "sourceId": "website:public/word-reports/topics.json",
-              "commit": "f7271219eb8a1941b0110855197e854eb4944122",
-              "jsonPointer": "/topics/0/report/version",
-              "valueSha256": "a2f8da29ce2dfe6eaa97152caa43f5bb19a20a7c7cb58e4d4495d853441b9bcb",
-              "fileSha256": "fc4838c599071249dab56fd656ce694e7b229650e87be87297dbe10e8af0d6ed"
-            }
-          ]
+          "basis": "对照注意力路径的开关、激活事件和吞吐窗口，定位不同并发度下的执行差异。"
+        },
+        {
+          "topicId": "operator-optimization",
+          "title": "算子优化",
+          "relation": "context_only",
+          "basis": "对照注意力路径的开关、激活事件和吞吐窗口，定位不同并发度下的执行差异。"
         }
       ],
       "missingEvidenceMessage": "只有候选关联；缺少同一调用点与接口契约证据，尚无有依据的方法对照。",
@@ -3691,7 +3797,20 @@
       "modId": "mod:vllm-hust:muxpd",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "pd-disaggregation",
+          "title": "PD 分离",
+          "relation": "context_only",
+          "basis": "按层推进预填充，同时由独立执行器持续解码，考察两阶段如何共享执行时间。"
+        },
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "按层推进预填充，同时由独立执行器持续解码，考察两阶段如何共享执行时间。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3713,26 +3832,9 @@
       "topicContexts": [
         {
           "topicId": "aclgraph",
+          "title": "ACLGraph：昇腾推理图执行",
           "relation": "context_only",
-          "basis": "官方能力域/summary/compatibility与现有专题范围对照；用于导航，不证明方法相同",
-          "sourceRefs": [
-            {
-              "sourceId": "public:data__ecosystem.json",
-              "jsonPointer": "/components/56/summary_zh",
-              "identityValue": "graph-coverage",
-              "valueSha256": "f16de9b608b8398ad5341be9fca1fa0718c3e20fdcf541795c9d4d87d0d54f51"
-            }
-          ],
-          "topicVersion": "6dd5554a521e6faeb3477353dd6258a54089733402109dec9c3555eb67ba1d66",
-          "topicSourceRefs": [
-            {
-              "sourceId": "website:public/word-reports/topics.json",
-              "commit": "f7271219eb8a1941b0110855197e854eb4944122",
-              "jsonPointer": "/topics/0/report/version",
-              "valueSha256": "a2f8da29ce2dfe6eaa97152caa43f5bb19a20a7c7cb58e4d4495d853441b9bcb",
-              "fileSha256": "fc4838c599071249dab56fd656ce694e7b229650e87be87297dbe10e8af0d6ed"
-            }
-          ]
+          "basis": "根据实际批次的查询 token 数扩充图捕获规格，改变回放可覆盖的请求形状。"
         }
       ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
@@ -3753,7 +3855,14 @@
       "modId": "mod:vllm-hust:prefill-admission",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "限制单次长预填充的工作量，让短请求在同一轮 token 预算下更早获得执行机会。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3772,7 +3881,14 @@
       "modId": "mod:vllm-hust:hust-m01-correction",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "工作进程校正请求状态并校验活动快照，决定下一步执行可使用的请求状态。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3791,7 +3907,14 @@
       "modId": "mod:vllm-hust:hust-joint-packed",
       "officialProfile": "source_ready",
       "comparisonStatus": "has_supported_comparison",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "按对象和数据类型合并锁页主机内存分配，约束每个 rank 的状态存储开销。"
+        }
+      ],
       "missingEvidenceMessage": null,
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3814,26 +3937,15 @@
       "topicContexts": [
         {
           "topicId": "aclgraph",
+          "title": "ACLGraph：昇腾推理图执行",
           "relation": "context_only",
-          "basis": "官方能力域/summary/compatibility与现有专题范围对照；用于导航，不证明方法相同",
-          "sourceRefs": [
-            {
-              "sourceId": "public:data__ecosystem.json",
-              "jsonPointer": "/components/61/summary_zh",
-              "identityValue": "sealed-serving-warmup",
-              "valueSha256": "c00379a4241c0e8fc9f6f3fb6b659d46280f7e79de94482057cc57e33a08e98f"
-            }
-          ],
-          "topicVersion": "6dd5554a521e6faeb3477353dd6258a54089733402109dec9c3555eb67ba1d66",
-          "topicSourceRefs": [
-            {
-              "sourceId": "website:public/word-reports/topics.json",
-              "commit": "f7271219eb8a1941b0110855197e854eb4944122",
-              "jsonPointer": "/topics/0/report/version",
-              "valueSha256": "a2f8da29ce2dfe6eaa97152caa43f5bb19a20a7c7cb58e4d4495d853441b9bcb",
-              "fileSha256": "fc4838c599071249dab56fd656ce694e7b229650e87be87297dbe10e8af0d6ed"
-            }
-          ]
+          "basis": "在服务就绪前预热指定形状，减少正式请求触发编译造成的等待。"
+        },
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "在服务就绪前预热指定形状，减少正式请求触发编译造成的等待。"
         }
       ],
       "missingEvidenceMessage": null,
@@ -3855,7 +3967,14 @@
       "modId": "mod:vllm-hust:guarded-progress-async",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "异步拷贝请求进度时检查源数据生命周期，影响主机到设备的等待时间。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3875,7 +3994,14 @@
       "modId": "mod:vllm-hust:capacity-tuning",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "分别限制同时执行和保留状态的请求数，调节排队时间与驻留开销。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3894,7 +4020,14 @@
       "modId": "mod:vllm-hust:short-prefill-tail",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "优先完成短预填充尾段，使请求更早进入首 token 生成阶段。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3913,7 +4046,14 @@
       "modId": "mod:vllm-hust:intern-s2",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "模型加载时校验词表和昇腾运行条件，决定请求能否进入专用执行路径。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3932,7 +4072,14 @@
       "modId": "mod:vllm-hust:state-page-copy",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "按页复制工作进程中的注意力状态，影响状态转移时的数据搬运量。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3951,7 +4098,20 @@
       "modId": "mod:vllm-hust:betterscale",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "distributed-parallel-optimization",
+          "title": "分布式并行计算优化",
+          "relation": "context_only",
+          "basis": "多卡异步执行依赖各设备的状态管理，执行席位与常驻席位共同约束并发。"
+        },
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "多卡异步执行依赖各设备的状态管理，执行席位与常驻席位共同约束并发。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3970,7 +4130,14 @@
       "modId": "mod:vllm-hust:traceloom",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "inference-diagnosis",
+          "title": "推理优化定位",
+          "relation": "context_only",
+          "basis": "将性能采样事件对齐到调度步骤，定位推理时间线中的等待和执行开销。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -3989,7 +4156,14 @@
       "modId": "mod:vllm-hust:latchmoe",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "专家权重卸载改变了 MoE 执行时的显存驻留量和权重读取路径。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -4008,7 +4182,20 @@
       "modId": "mod:vllm-hust:dla",
       "officialProfile": "source_ready",
       "comparisonStatus": "not_yet_assessed",
-      "topicContexts": [],
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "根据输出长度预算决定请求准入、推迟和抢占，控制长请求对执行队列的影响。"
+        },
+        {
+          "topicId": "kv-eviction",
+          "title": "KV 缓存驱逐",
+          "relation": "context_only",
+          "basis": "根据输出长度预算决定请求准入、推迟和抢占，控制长请求对执行队列的影响。"
+        }
+      ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
       "scope": "MOD 按官网公开登记与正式分类纳入；PR 初筛范围为 catalog 当前日报及实际路由专题的去重并集。正式对照仅覆盖已经核对双方问题、机制和条件的条目；未核查、候选、否定和实验未运行分别保留，不据此宣称社区无相关工作。",
       "nextAction": "离线补充PR/论文的具体机制与条件定位，再审阅关联；不可用标题匹配自动转成有依据。",
@@ -4030,26 +4217,15 @@
       "topicContexts": [
         {
           "topicId": "aclgraph",
+          "title": "ACLGraph：昇腾推理图执行",
           "relation": "context_only",
-          "basis": "官方能力域/summary/compatibility与现有专题范围对照；用于导航，不证明方法相同",
-          "sourceRefs": [
-            {
-              "sourceId": "public:data__ecosystem.json",
-              "jsonPointer": "/components/79/summary_zh",
-              "identityValue": "memory-tracker",
-              "valueSha256": "5c0d33b26b848de5eb23d94ec090ea6c37c58e839d931f3486be9eec7ff6dc10"
-            }
-          ],
-          "topicVersion": "6dd5554a521e6faeb3477353dd6258a54089733402109dec9c3555eb67ba1d66",
-          "topicSourceRefs": [
-            {
-              "sourceId": "website:public/word-reports/topics.json",
-              "commit": "f7271219eb8a1941b0110855197e854eb4944122",
-              "jsonPointer": "/topics/0/report/version",
-              "valueSha256": "a2f8da29ce2dfe6eaa97152caa43f5bb19a20a7c7cb58e4d4495d853441b9bcb",
-              "fileSha256": "fc4838c599071249dab56fd656ce694e7b229650e87be87297dbe10e8af0d6ed"
-            }
-          ]
+          "basis": "记录昇腾图捕获阶段的显存分配，用 Perfetto 轨迹定位图资源开销。"
+        },
+        {
+          "topicId": "inference-diagnosis",
+          "title": "推理优化定位",
+          "relation": "context_only",
+          "basis": "记录昇腾图捕获阶段的显存分配，用 Perfetto 轨迹定位图资源开销。"
         }
       ],
       "missingEvidenceMessage": "当前核查集尚未为该MOD完成社区方法对照；不表示社区没有相关工作。",
@@ -4065,6 +4241,17 @@
         "pendingCount": 0,
         "note": "已对本轮 997 个独立 PR 的站内字段完成规则初筛。0 条召回线索中，0 条已读原文与必要代码，0 条仍待核查。 规则未召回不表示社区没有相关工作。 初筛、来源阅读、关系判断与实验验证分别记录。"
       }
+    },
+    {
+      "modId": "mod:vllm-hust:superload",
+      "topicContexts": [
+        {
+          "topicId": "slo-inference-execution",
+          "title": "面向 SLO 的推理执行优化",
+          "relation": "context_only",
+          "basis": "按请求回载量安排存储读取和设备拷贝，影响会话续接时的首 token 等待时间。"
+        }
+      ]
     }
   ],
   "scopeNotice": "MOD 登记与仓库元数据核对至 2026-12-13。社区 PR 初筛和方法对照沿用原快照的材料与核查日期。待核验、研究中及仅有仓库声明的项目单列，均不计入已实现数量。",
@@ -4370,5 +4557,187 @@
         "source": "https://github.com/vLLM-HUST/vllm-ascend-fia-shared-prefix/blob/e4488783eb1150f030094058feec8feae5337082/MOD_METADATA.json"
       }
     }
-  ]
+  ],
+  "previewTopics": {
+    "accepted-state-fusion": [
+      {
+        "topicId": "operator-optimization",
+        "title": "算子优化",
+        "relation": "context_only",
+        "basis": "将已接受 token 的计数、前缀写回和尾部填充合并为一次 Triton 调用，减少推测解码后的状态更新次数。"
+      },
+      {
+        "topicId": "speculative-decoding",
+        "title": "推测解码",
+        "relation": "context_only",
+        "basis": "将已接受 token 的计数、前缀写回和尾部填充合并为一次 Triton 调用，减少推测解码后的状态更新次数。"
+      }
+    ],
+    "ascend-adaptive-quantized-kv": [
+      {
+        "topicId": "kv-quantization",
+        "title": "KV Cache 量化",
+        "relation": "context_only",
+        "basis": "自适应调整昇腾 KV 缓存的量化方式，涉及历史键值的存储精度。"
+      }
+    ],
+    "ascend-attention-optimizations": [
+      {
+        "topicId": "operator-optimization",
+        "title": "算子优化",
+        "relation": "context_only",
+        "basis": "共享前缀、FA/FIA 与 RoPE 改动集中在注意力计算和数据布局。"
+      }
+    ],
+    "ascend-fia-decode-replay": [
+      {
+        "topicId": "operator-optimization",
+        "title": "算子优化",
+        "relation": "context_only",
+        "basis": "每层用一次分页 FIA 处理共享前缀，并在解码图回放时更新后缀掩码。"
+      },
+      {
+        "topicId": "aclgraph",
+        "title": "ACLGraph：昇腾推理图执行",
+        "relation": "context_only",
+        "basis": "每层用一次分页 FIA 处理共享前缀，并在解码图回放时更新后缀掩码。"
+      }
+    ],
+    "ascend-mapped-kv-offload": [
+      {
+        "topicId": "slo-inference-execution",
+        "title": "面向 SLO 的推理执行优化",
+        "relation": "context_only",
+        "basis": "主机映射内存承担部分 KV 存储，影响解码时的设备访存和缓存读取。"
+      }
+    ],
+    "cuda-mtp": [
+      {
+        "topicId": "speculative-decoding",
+        "title": "推测解码",
+        "relation": "context_only",
+        "basis": "在 CUDA 上接入 Qwen3.5 多词元预测，涉及候选生成和运行时适配。"
+      }
+    ],
+    "gdn-optimizations": [
+      {
+        "topicId": "operator-optimization",
+        "title": "算子优化",
+        "relation": "context_only",
+        "basis": "优化 GDN 归一化、门控、张量布局和递归状态更新。"
+      }
+    ],
+    "greedy-bf16-native": [
+      {
+        "topicId": "speculative-decoding",
+        "title": "推测解码",
+        "relation": "context_only",
+        "basis": "对贪心 MTP 请求直接从 BF16 分数取最大值，选出目标与补位 token。"
+      },
+      {
+        "topicId": "operator-optimization",
+        "title": "算子优化",
+        "relation": "context_only",
+        "basis": "对贪心 MTP 请求直接从 BF16 分数取最大值，选出目标与补位 token。"
+      }
+    ],
+    "hybrid-spec": [
+      {
+        "topicId": "speculative-decoding",
+        "title": "推测解码",
+        "relation": "context_only",
+        "basis": "为 Qwen3.5 的两步多词元预测定义候选验证所需的状态接口。"
+      }
+    ],
+    "knorm-migration": [
+      {
+        "topicId": "sparse-kv",
+        "title": "稀疏 KV",
+        "relation": "context_only",
+        "basis": "通过 KNorm 压缩历史 KV，涉及保留哪些键值以及如何与前缀缓存共用数据。"
+      }
+    ],
+    "kv-tiering-migration": [
+      {
+        "topicId": "sparse-kv",
+        "title": "稀疏 KV",
+        "relation": "context_only",
+        "basis": "KV 在设备、主机和文件系统之间分层存放，恢复时需要选择回载位置。"
+      },
+      {
+        "topicId": "slo-inference-execution",
+        "title": "面向 SLO 的推理执行优化",
+        "relation": "context_only",
+        "basis": "KV 在设备、主机和文件系统之间分层存放，恢复时需要选择回载位置。"
+      }
+    ],
+    "opfuse": [
+      {
+        "topicId": "operator-optimization",
+        "title": "算子优化",
+        "relation": "context_only",
+        "basis": "融合相邻计算步骤，改变昇腾算子的调用次数和中间数据传递方式。"
+      }
+    ],
+    "prefill-microflow": [
+      {
+        "topicId": "operator-optimization",
+        "title": "算子优化",
+        "relation": "context_only",
+        "basis": "调整预填充中的 GDN 和 FlashAttention 路径，影响首 token 前的计算开销。"
+      },
+      {
+        "topicId": "slo-inference-execution",
+        "title": "面向 SLO 的推理执行优化",
+        "relation": "context_only",
+        "basis": "调整预填充中的 GDN 和 FlashAttention 路径，影响首 token 前的计算开销。"
+      }
+    ],
+    "runtime-micro-optimizations": [
+      {
+        "topicId": "slo-inference-execution",
+        "title": "面向 SLO 的推理执行优化",
+        "relation": "context_only",
+        "basis": "复用解码元数据和块表，减少采样、复制与文本组装中的主机开销。"
+      }
+    ],
+    "scheduler-policy-lab": [
+      {
+        "topicId": "slo-inference-execution",
+        "title": "面向 SLO 的推理执行优化",
+        "relation": "context_only",
+        "basis": "比较请求调度策略与基线，观察不同顺序对排队和执行的影响。"
+      }
+    ],
+    "sglang-prepared-dispatch": [
+      {
+        "topicId": "aclgraph",
+        "title": "ACLGraph：昇腾推理图执行",
+        "relation": "context_only",
+        "basis": "图记录阶段预封装 FIA 固定参数，运行时按实际 KV 长度调用算子。"
+      },
+      {
+        "topicId": "operator-optimization",
+        "title": "算子优化",
+        "relation": "context_only",
+        "basis": "图记录阶段预封装 FIA 固定参数，运行时按实际 KV 长度调用算子。"
+      }
+    ],
+    "split-batch-full-graph-migration": [
+      {
+        "topicId": "aclgraph",
+        "title": "ACLGraph：昇腾推理图执行",
+        "relation": "context_only",
+        "basis": "将批次拆分规划与双流回放结合，协调完整计算图的并行执行。"
+      }
+    ],
+    "vspec": [
+      {
+        "topicId": "speculative-decoding",
+        "title": "推测解码",
+        "relation": "context_only",
+        "basis": "在推理进程内接入草稿模型和 EAGLE 路径，衔接候选生成与验证。"
+      }
+    ]
+  }
 }

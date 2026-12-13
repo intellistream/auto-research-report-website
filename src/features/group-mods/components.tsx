@@ -1,3 +1,4 @@
+import { ModTopics } from "./ModTopics";
 import { Link } from "react-router-dom";
 import { BookOpen, CheckCircle2, CircleHelp, FileSearch, FlaskConical, GitBranch, Layers, ShieldCheck } from "lucide-react";
 import type { Bundle, Mod, Question, Relation, Source } from "./types";
@@ -25,9 +26,10 @@ export function ModCard({mod,bundle,query}:{mod:Mod;bundle:Bundle;query:URLSearc
  return <article className="gm-card">
   <div className="gm-card-top"><Badge>{kindLabels[mod.kind]}</Badge><Badge tone={mod.lifecycle==="implemented_restricted"?"warn":""}>{mod.lifecycle==="implemented_restricted"?"已实现，条件受限":"已实现并登记"}</Badge></div>
   <h3><Link to={groupHref(mod.componentId,query,{view:"overview",relation:null,question:null})}>{mod.displayName}</Link></h3>
+  <ModTopics topics={bundle.payload.coverage.find(c=>c.modId===mod.id)?.topicContexts}/>
   <p className="gm-card-summary">{mod.facts.problem||mod.facts.summary}</p>
-  <p className="gm-card-meta">{stageView.stages.length?stageView.stages.map(id=>inferenceStageNames[id as keyof typeof inferenceStageNames]).join("、"):"八环节位置尚未明确"}<br/>登记维护者：{mod.maintainers.map(m=>m.name).join("、")||"未登记"}</p>
-  <div className="gm-card-bottom">{featured?<Link to={groupHref(mod.componentId,query,{view:"compare",relation:null,question:null})}>查看社区对照</Link>:clue?<Link to={groupHref(mod.componentId,query,{view:"compare",relation:clue.id,question:null})}>查看待核查线索</Link>:<span>社区对照待整理</span>}</div>
+  <p className="gm-card-meta">{stageView.stages.length?stageView.stages.map(id=>inferenceStageNames[id as keyof typeof inferenceStageNames]).join("、"):null}{stageView.stages.length>0&&<br/>}维护者：{mod.maintainers.map(m=>m.name).join("、")||"未登记"}</p>
+  <div className="gm-card-bottom">{featured?<Link to={groupHref(mod.componentId,query,{view:"compare",relation:null,question:null})}>查看社区对照</Link>:clue?<Link to={groupHref(mod.componentId,query,{view:"compare",relation:clue.id,question:null})}>查看待核查线索</Link>:null}</div>
  </article>;
 }
 function valueText(v:unknown):string {if(v==null)return "未明确";if(Array.isArray(v))return v.map(valueText).join("；");if(typeof v==="object")return Object.entries(v).map(([k,val])=>k+"："+valueText(val)).join("；");return String(v);}
@@ -43,7 +45,7 @@ export function SourceDetail({source}:{source:Source}) {
 function StageMappingDetail({bundle,mod}:{bundle:Bundle;mod:Mod}) {
  const view=modStageView(bundle,mod);
  return <div className="gm-stage-basis">
-  <p>{view.stages.length?"作用环节："+view.stages.map(id=>inferenceStageNames[id as keyof typeof inferenceStageNames]).join("、"):"八环节位置尚未明确；此 MOD 保留在完整目录，不计入环节关联。"}</p>
+  <p>{view.stages.length?"作用环节："+view.stages.map(id=>inferenceStageNames[id as keyof typeof inferenceStageNames]).join("、"):"公开资料未标明具体执行环节。"}</p>
   <p>{view.basis}</p>
   <p className="gm-muted">官网阶段分类（辅助资料）：{view.sourcePhases.length?view.sourcePhases.map(id=>(sourcePhaseLabels[id]||id)+"（"+id+"）").join("、"):"此版本未提供可核对的原始阶段分类"}。</p>
   {view.compatibilityProjection&&<p className="gm-muted">原始快照分类：{mod.stages.map(id=>bundle.payload.stages[id]||id).join("、")||"未列出"}。历史正文保留，当前页面另用八环节映射展示。</p>}
@@ -55,9 +57,9 @@ export function StageMappingSources({bundle,query}:{bundle:Bundle;query:URLSearc
  return <section className="gm-panel"><h2>八环节与 MOD 映射口径</h2>
   <p>与首页一致，按{Object.values(inferenceStageNames).join("、")}的顺序展示；“全部环节”只表示不限制筛选。</p>
   <p>{mappedCount} 个 MOD 有可核对的环节位置，共 {total} 次有效关联；{unmappedCount} 个尚未映射，仍可在目录与社区对照中阅读。一个 MOD 涉及多环节时分环节关联，但目录只显示一次。</p>
-  <p>状态生命周期、可观测与服务管理是官网辅助分类，不能直接当作新的推理流程环节，也不能统一改名为资源回收。占比分母使用所看快照的全部有效八环节关联，不随列表筛选变化。</p>
+  <p>状态生命周期、可观测与服务管理单列为辅助分类。占比分母使用所看快照的全部有效八环节关联，不随列表筛选变化。</p>
   {legacyProjectionCount>0&&<p className="gm-notice">此历史快照的原始分类和下载文件保持不变。页面仅在摘要哈希与官网分类版本相符时采用已核对映射；不匹配的来源保留未映射说明。旧辅助分类 stage 链接仍按其原始含义筛选，不改成新的流程环节。</p>}
-  <details className="gm-stage-mapping-list"><summary>逐项映射依据（{bundle.payload.mods.length} 个 MOD）</summary><p className="gm-muted">映射版本 {bundle.payload.stageMappingVersion||stageMappingVersion}；下列判断仅说明展示位置，不表示实现、兼容或性能验收。</p>{bundle.payload.mods.map(mod=><section key={mod.id}><h3><Link to={groupHref(mod.componentId,query,{view:"overview",relation:null,question:null})}>{mod.displayName}</Link></h3><StageMappingDetail bundle={bundle} mod={mod}/></section>)}</details>
+  <details className="gm-stage-mapping-list"><summary>逐项映射依据（{bundle.payload.mods.length} 个 MOD）</summary><p className="gm-muted">映射版本 {bundle.payload.stageMappingVersion||stageMappingVersion}。</p>{bundle.payload.mods.map(mod=><section key={mod.id}><h3><Link to={groupHref(mod.componentId,query,{view:"overview",relation:null,question:null})}>{mod.displayName}</Link></h3><StageMappingDetail bundle={bundle} mod={mod}/></section>)}</details>
  </section>;
 }
 export function Profile({mod,bundle}:{mod:Mod;bundle:Bundle}) {
@@ -66,10 +68,10 @@ export function Profile({mod,bundle}:{mod:Mod;bundle:Bundle}) {
  const labels:Record<string,string>={status:"来源兼容状态",host:"宿主",versions:"固定版本",platforms:"硬件与执行模式",models:"模型",python:"Python",requirements_zh:"资格条件",requirements_en:"资格条件（原文）"};
  return <div className="gm-profile">
   <section className="gm-panel"><h2><Layers size={20} aria-hidden/>针对的问题与约束</h2>
-   {mod.facts.problem&&<><p>{mod.facts.problem}</p><small>{mod.facts.problemBasis==="source_insufficient"?"当前来源未明确具体问题，不从功能名称反推原有故障或瓶颈。":"本站根据官方实现摘要、已报告结果与适用条件归纳，非作者原文逐句引用。"}</small></>}
+   {mod.facts.problem&&<p>{mod.facts.problem}</p>}
    <h3>官方实现摘要</h3><p>{mod.facts.summary}</p></section>
   <section className="gm-panel"><h2>推理环节与来源分类</h2><StageMappingDetail bundle={bundle} mod={mod}/></section>
-  <section className="gm-panel"><h2>社区材料核查进度</h2>{screening?<><p>已完成本轮材料初筛，召回 {screening.candidateCount} 条线索；已核查 {screening.reviewedCount} 条，待核查 {screening.pendingCount} 条。</p><p className="gm-muted">{screening.note}</p>{screening.candidateCount===0&&<p className="gm-muted">初筛未召回线索不表示社区没有相关工作。</p>}</>:<p>{coverage?.missingEvidenceMessage||"此快照未单列该 MOD 的材料初筛与核查进度；对照以各条来源记录为准。"}</p>}</section>
+  <section className="gm-panel"><h2>社区材料核查进度</h2>{screening?<><p>已完成本轮材料初筛，召回 {screening.candidateCount} 条线索；已核查 {screening.reviewedCount} 条，待核查 {screening.pendingCount} 条。</p><p className="gm-muted">{screening.note}</p></>:<p>{coverage?.missingEvidenceMessage||"此快照未单列该 MOD 的材料初筛与核查进度；对照以各条来源记录为准。"}</p>}</section>
   <section className="gm-panel"><h2><ShieldCheck size={20} aria-hidden/>已报告成果与边界</h2>
    <p className="gm-preserve">{mod.facts.effect||"官方公开资料尚未单列效果；实现登记不等于性能收益已确认。"}</p>
    <p className="gm-notice">以上为官方资料中的结果及条件。本次核查未运行 MOD 或复现实验。</p>
@@ -78,7 +80,7 @@ export function Profile({mod,bundle}:{mod:Mod;bundle:Bundle}) {
     {Object.entries(mod.originalStatus).map(([k,v])=><div className="gm-kv-row" key={k}><dt>{k}</dt><dd>{v||"未明确"}</dd></div>)}
    </dl></details></section>
   <section className="gm-panel"><h2>归属与来源</h2><p>{mod.attribution}</p>
-   <p>官方登记维护者：{mod.maintainers.map(m=>m.name+"（"+m.login+"）").join("、")||"未登记"}。{mod.advisors?.length ? "登记指导："+mod.advisors.join("、")+"。" : ""}独立项目负责人未明确。</p>
+   <p>维护者：{mod.maintainers.map(m=>m.name+"（"+m.login+"）").join("、")||"未登记"}。{mod.advisors?.length ? "指导："+mod.advisors.join("、")+"。" : ""}</p>
    <div className="gm-actions"><External href={mod.canonicalPage}>官网 MOD 登记</External>{mod.repository?<External href={mod.repository}>公开实现仓库</External>:<span>本次来源未登记公开实现仓库</span>}</div>
    {source&&<SourceDetail source={source}/>}
    <details className="gm-source"><summary>具体登记定位</summary>{mod.sourceRefs.map(r=><dl className="gm-kv" key={r.locator}><dt>JSON 定位</dt><dd><code>{r.locator}</code></dd><dt>登记 ID</dt><dd>{r.identityValue}</dd><dt>字段内容 SHA-256</dt><dd><code>{r.valueSha256}</code></dd></dl>)}</details>
@@ -139,7 +141,7 @@ export function ComparisonCollection({bundle,modId,query,selectedRelation}:{bund
    {!prs.length&&!!papers.length&&<p className="gm-notice">本 MOD 当前仅有论文参照，尚未形成有据社区 PR 对照。</p>}
    {defaultFromSnapshotOrder&&<p className="gm-muted">此版本未指定默认核心{prs.length?" PR":"论文"}，按快照保留顺序显示首条有据{prs.length?" PR":"论文参照"}；可在上方切换。</p>}
   </section>}
-  {!prs.length&&!papers.length&&<Empty>{bundle.payload.coverage.find(c=>c.modId===modId)?.missingEvidenceMessage||"本轮尚未完成该 MOD 的有据社区方法对照；不表示社区没有相关工作。"}</Empty>}
+  {!prs.length&&!papers.length&&<Empty>{bundle.payload.coverage.find(c=>c.modId===modId)?.missingEvidenceMessage||"暂无已核查的社区方法对照。"}</Empty>}
   {current?.reviewStatus==="supported"&&<Comparison relation={current} bundle={bundle}/>}
   {!!candidates.length&&<details className="gm-panel gm-secondary gm-candidate-records" open={current?.reviewStatus==="candidate"}><summary>待核查线索（{candidates.length}） · 不计入有据对照</summary><p className="gm-muted">以下关系仍待核查，不能据此推导共同方法、可直接复用能力或性能收益。选择一条查看核查范围。</p>{choices(candidates)}{current?.reviewStatus==="candidate"&&<Comparison relation={current} bundle={bundle}/>}</details>}
   {!!rejected.length&&<details className="gm-panel gm-secondary gm-rejected-records" open={current?.reviewStatus==="unsupported"||current?.reviewStatus==="withdrawn"}><summary>已否定或撤回的关系（{rejected.length}）</summary><p className="gm-muted">保留判断及来源记录，不列为可跟进候选。</p>{choices(rejected)}{(current?.reviewStatus==="unsupported"||current?.reviewStatus==="withdrawn")&&<Comparison relation={current} bundle={bundle}/>}</details>}

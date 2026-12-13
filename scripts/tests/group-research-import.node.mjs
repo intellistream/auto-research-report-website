@@ -285,3 +285,25 @@ test("registry insertions relocate evidence and suppress repository duplicates",
  assert.ok(!payload.audit.some(a=>a.id==="different"));
  assert.equal(payload.mods.length,2);
 });
+
+test("all implemented and preview MODs link to live topics in both directions",async()=>{
+ const {topics}=JSON.parse(await readFile(path.join(root,"public/word-reports/topics.json"),"utf8"));
+ const titles=new Map(topics.map(t=>[t.id,t.title]));
+ const check=(contexts,indexRow,id)=>{
+  assert.ok(contexts?.length,id);
+  assert.equal(new Set(contexts.map(c=>c.topicId)).size,contexts.length,id);
+  for(const item of contexts){
+   assert.ok(titles.has(item.topicId),id);
+   assert.equal(item.title,titles.get(item.topicId),id);
+   assert.ok(item.basis.trim(),id);
+  }
+  assert.deepEqual(indexRow.topicIds,contexts.map(c=>c.topicId),id);
+ };
+ for(const mod of real.payload.mods){
+  check(real.payload.coverage.find(c=>c.modId===mod.id).topicContexts,
+   registry.modSearchIndex.find(m=>m.componentId===mod.componentId),mod.id);
+ }
+ for(const row of real.payload.audit.filter(a=>a.preview)){
+  check(row.preview.topicContexts,registry.previewTopics.find(m=>m.componentId===row.id),row.id);
+ }
+});

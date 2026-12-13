@@ -223,6 +223,9 @@ export function buildBundle({ ecosystem, taxonomy, lock, curation, previous = nu
     check(safeUrl(row.preview.source) && safeUrl(row.preview.repository), "Unsafe repository candidate");
     audit.push({...row, decision:"pending", publicAllowed:true, kind:null, lifecycle:null, reason:"组织仓库已声明 MOD，官网尚未登记"});
   }
+  for (const row of audit) {
+    if (row.preview && curation.previewTopics?.[row.id]) row.preview.topicContexts = curation.previewTopics[row.id];
+  }
   const currentSources = [registrySource, ...normalizeSources(curation, lock)];
   const prior = previous?.payload;
   // A registry insertion moves JSON pointers without changing cited evidence.
@@ -282,11 +285,18 @@ export function buildBundle({ ecosystem, taxonomy, lock, curation, previous = nu
     const seed = curation.projectCoverage.find(c => c.modId === m.id);
     return { modId: m.id, topicContexts: seed?.topicContexts || [], officialProfile: "source_ready",
       comparisonStatus: rows.some(r => r.reviewNeeded) ? "review_needed" : rows.some(r => r.reviewStatus === "supported") ? "has_supported_comparison" : rows.some(r => r.reviewStatus === "candidate") ? "candidate_only" : rows.length ? "assessed_without_supported_comparison" : "not_yet_assessed",
-      missingEvidenceMessage: seed?.screening ? seed.screening.note : rows.length && rows.every(r=>["unsupported","withdrawn"].includes(r.reviewStatus)) ? "本轮已核查的线索未构成方法对照；其判断记录另列，不作为待跟进候选。" : "本轮尚未完成该 MOD 的社区方法对照；不表示社区没有相关工作。",
+      missingEvidenceMessage: seed?.screening ? seed.screening.note : rows.length && rows.every(r=>["unsupported","withdrawn"].includes(r.reviewStatus)) ? "本轮已核查的线索未构成方法对照；其判断记录另列，不作为待跟进候选。" : "暂无已核查的社区方法对照。",
       searchScope: seed?.searchScope || curation.scopeNotice, assessedOn: seed?.assessedOn || curation.asOf,
       ...(seed?.primaryRelationId ? {primaryRelationId:seed.primaryRelationId} : {}),
       ...(seed?.screening ? {screening:seed.screening} : {}) };
   });
+  if (curation.previewTopics) {
+    for (const item of [...coverage,...audit.filter(a=>a.preview).map(a=>a.preview)]) {
+      const links=item.topicContexts;
+      check(links?.length && links.every(t=>t.topicId && t.title?.trim() && t.basis?.trim()) &&
+        new Set(links.map(t=>t.topicId)).size===links.length, "Missing or duplicate MOD topic mapping");
+    }
+  }
   const sources = new Map((prior?.sourceSnapshots || []).map(s => [s.id,s]));
   currentSources.forEach(s => sources.set(s.id,s));
   const reviews = new Map((prior?.reviews || []).map(r => [r.id,r]));
@@ -466,6 +476,9 @@ export async function publishLocal(bundle, rootDir, previous, auditDir) {
   const row = { snapshotId: bundle.payloadSha256, previousSnapshotId: p.previousSnapshotId, bundlePath: "versions/" + bundle.payloadSha256 + "/bundle.json", bundleSha256: sha(bytes), asOf: p.asOf, isBaseline: !previous, counts: { mods:p.mods.length, supportedMods:supported.size, relations:p.relations.length, questions:p.questions.length, reviewNeeded:p.relations.filter(r=>r.reviewNeeded).length } };
   const result = {
     schemaVersion:1, currentSnapshotId:bundle.payloadSha256, snapshots:[...snapshots,row],
+    previewTopics:p.audit.filter(a=>a.preview?.topicContexts).map(a=>({
+      componentId:a.id,displayName:a.name,topicIds:a.preview.topicContexts.map(t=>t.topicId)
+    })),
     modSearchIndex:p.mods.map(m=>({componentId:m.componentId,displayName:m.displayName,aliases:m.aliases,problemSummary:m.facts.problem || m.facts.summary,relatedWorks:p.relations.filter(r=>r.modId===m.id).flatMap(r=>{const s=p.sourceSnapshots.find(s=>s.id===r.sourceSnapshotId);return [r.communityWorkId,s?.title,s?.titleZh].filter(Boolean);}),maintainerNames:m.maintainers.map(v=>v.name),stageIds:m.stages,topicIds:p.coverage.find(c=>c.modId===m.id)?.topicContexts.map(t=>t.topicId)||[],eligibilityLabel:m.lifecycle==="implemented_restricted"?"已实现，条件受限":"已实现并登记"}))
   };
   await writeFile(path.join(rootDir,"index.json.tmp"),JSON.stringify(result,null,2)+"\n");

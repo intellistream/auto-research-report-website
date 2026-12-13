@@ -81,7 +81,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
 
   return (
     <div className="topic-page">
-      {topic && <RelatedGroupMods topicId={topic.id} hideEmpty={topic.id === "rsi" || topic.id === "operator-optimization"} />}
+      {topic && <RelatedGroupMods topicId={topic.id} />}
       {topic ? (
         view === "analysis-source" ? (
           <PinnedAnalysis topic={topic.id} version={query.get("version") ?? ""} />

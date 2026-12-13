@@ -111,7 +111,7 @@ describe("snapshot-based filtering and navigation",()=>{
    const name=data.payload.stages[stage];
    expect(html).toMatch(new RegExp('aria-pressed="true"[^>]*>[\\s\\S]*?'+name));
    expect(html).toContain("共 "+total+" 次 MOD 与环节关联");
-   expect(html).toContain("当前筛选未收录");
+   expect(html).toContain("没有符合筛选条件的已实现 MOD");
    const filters=html.match(/<div class="gm-filters">[\s\S]*?<\/div>/)![0];
    const positions=["检索 MOD","推理环节","类型","对照状态","重置筛选"].map(label=>filters.indexOf(label));
    expect(positions.every(n=>n>=0)).toBe(true);
@@ -166,7 +166,7 @@ describe("concise directory and single comparison selection",()=>{
   expect(card).not.toContain("查看社区对照");
   data.payload.relations=[];
   card=articles(render("/group-mods",data))[0];
-  expect(card).toContain("社区对照待整理");
+  expect(card).not.toContain("查看社区对照");
   expect(links(card)).toHaveLength(1);
   expect(links(card)[0].href).toContain("view=overview");
  });
@@ -295,7 +295,7 @@ describe("research body, review states and legacy routes",()=>{
   expect(relationState(data,mainId)).toBe("rejected");
   expect(filterMods(data,new URLSearchParams({relationStatus:"candidate"}))).toEqual([]);
   expect(filterMods(data,new URLSearchParams({relationStatus:"rejected"})).map(m=>m.id)).toEqual([mainId]);
-  expect(articles(render("/group-mods",data))[0]).toContain("社区对照待整理");
+  expect(articles(render("/group-mods",data))[0]).not.toContain("查看社区对照");
  });
  it("keeps three main links, source history, old views and question deep links usable",()=>{
   const data=fixture(),directory=render("/group-mods",data);
@@ -371,7 +371,7 @@ describe("eight-stage scope and immutable legacy compatibility",()=>{
   data.payload.mods[0].stages=[];
   data.payload.mods[0].stageMapping={...data.payload.mods[0].stageMapping!,status:"unmapped",unmappedReason:"夹具仅披露状态生命周期",sourcePhases:["state_lifecycle"]};
   const card=articles(render("/group-mods",data))[0];
-  expect(card).toContain("八环节位置尚未明确");
+  expect(card).not.toContain("八环节位置尚未明确");
   expect(card).not.toContain("KV / 状态管理");
   expect(stageDistribution(data).mappedCount).toBe(1);
   expect(stageDistribution(data).unmappedCount).toBe(1);
@@ -418,7 +418,7 @@ describe("eight-stage scope and immutable legacy compatibility",()=>{
   expect(html).toContain("state_lifecycle");
   expect(html).toContain("原始快照分类：KV / 状态管理");
   expect(html).toContain("/phases");
-  expect(html).toContain("八环节位置尚未明确");
+  expect(html).toContain("公开资料未标明具体执行环节");
   expect(html).toContain("映射版本与来源定位");
  });
 });
@@ -453,4 +453,17 @@ it("separates repository declarations and pending MODs from implemented counts",
  expect(bundle.payload.audit.filter(a=>a.preview)).toHaveLength(18);
  expect(bundle.payload.mods.some(m=>m.componentId==="ascend-fia-decode-replay")).toBe(false);
  expect(render("/group-mods/superload?view=overview")).toContain("打包前的连接器入口");
+});
+
+it("keeps topic selection across the directory, overview and preview links",()=>{
+ const topic="slo-inference-execution";
+ const html=render("/group-mods?topic="+topic);
+ expect(articles(html)).toHaveLength(index.modSearchIndex.filter(m=>m.topicIds?.includes(topic)).length);
+ expect(html).toContain("SuperLoad KV 前缀回载");
+ expect(html).not.toContain("昇腾 FIA 共享前缀解码");
+ expect(links(html).some(a=>a.href==="/topics/"+topic)).toBe(true);
+ const overview=render("/group-mods/superload?topic="+topic);
+ expect(overview).toContain("按请求回载量安排存储读取");
+ expect(links(overview).some(a=>a.href==="/group-mods?topic="+topic)).toBe(true);
+ expect(render("/group-mods?topic=aclgraph")).toContain("昇腾 FIA 共享前缀解码");
 });

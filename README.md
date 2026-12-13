@@ -306,6 +306,8 @@ ACL Graph 的问题路线、证据判断与研究反馈由 [`topics/aclgraph/sur
 
 目录单列 18 项线索，含上述 11 项资格待核验、排除项中的 4 项 pending 和 2 项 research，以及仅有组织仓库 MOD_METADATA.json 声明的昇腾 FIA 共享前缀解码。仓库补充项在 curation.json 的 repositoryCandidates 中固定来源提交。官网收录同 ID 或同仓库时停止补充。维护者与指导教师分别显示。性能记录保留原始适用条件，不能替代实现资格。
 
+已实现项目在 curation.json 的 projectCoverage 中维护专题，其他项目使用 previewTopics。每项至少关联一个已发布专题，并说明具体执行问题。专题关联独立于推理环节统计和社区 PR 对照。
+
 社区核查沿用既有记录（11 条有依据对照、2 条候选、1 条未支持，8 个研究假设和 1 个验证待办）。检索配置已更新到 39 项。新增检索配置不代表已经完成社区对照或复现实验。
 
 主界面围绕具体 MOD—PR 对照：直接显示双方进展、关联依据、同维度机制差异、固定版本代码位置及对组内研究的意义。候选线索收在次要位置，不计有据对照。后续研究以 purpose=research 记录，必须有 supported 的具体 PR 和完整推理依据；purpose=verification 可独立于 PR，放入附属验证待办。Core 窗口级生效核查不再关联 #21191。
