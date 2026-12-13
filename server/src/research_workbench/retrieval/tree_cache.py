@@ -15,9 +15,9 @@ import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
-from threading import Condition, RLock
+from threading import Condition, Event, RLock, get_ident
 from types import SimpleNamespace
 
 from .decision_rag import LocalFTS5Index
@@ -124,13 +124,22 @@ class TreeCacheEntry:
 
 
 @dataclass
+class _CleanupAttempt:
+    """One physical close. Waiters retain this result even if a retry starts."""
+
+    thread_id: int = field(default_factory=get_ident)
+    done: Event = field(default_factory=Event)
+    error: BaseException | None = None
+
+
+@dataclass
 class _Cleanup:
     """The original charge remains live until this handle closes successfully."""
 
     entry: TreeCacheEntry
     transient: bool = False
     construction: bool = False
-    running: bool = False
+    attempt: _CleanupAttempt | None = None
 
 
 CacheIdentity = tuple[str, int, str]
@@ -203,22 +212,29 @@ class KBTreeCache:
         self._pending_cleanup[entry] = _Cleanup(entry)
         return entry
 
-    def _cleanup(self, entry: TreeCacheEntry) -> None:
-        """Claim one detached handle. A failed close remains discoverable for retry."""
+    def _cleanup(self, entry: TreeCacheEntry) -> _CleanupAttempt | None:
+        """Close a detached handle or return the attempt already doing so."""
         with self._lock:
             item = self._pending_cleanup.get(entry)
-            if item is None or item.running:
-                return
-            item.running = True
+            if item is None:
+                return None
+            if item.attempt is not None:
+                return item.attempt
+            item.attempt = _CleanupAttempt()
         self._finish_cleanup(item)
+        return None
 
     def _finish_cleanup(self, item: _Cleanup, *, keep_reservation: bool = False) -> None:
         entry = item.entry
+        attempt = item.attempt
+        assert attempt is not None
         try:
             entry.index.close()
-        except BaseException:
+        except BaseException as error:
             with self._condition:
-                item.running = False
+                attempt.error = error
+                item.attempt = None
+                attempt.done.set()
                 self._condition.notify_all()
             raise
         with self._condition:
@@ -230,6 +246,7 @@ class KBTreeCache:
                 self._transient_bytes -= entry.size_bytes
             else:
                 self._bytes -= entry.size_bytes
+            attempt.done.set()
             self._condition.notify_all()
 
     def _discard_index(
@@ -238,14 +255,23 @@ class KBTreeCache:
         # Transfer the construction charge before doing I/O. On successful
         # fallback the same reservation protects the tree until it is resized.
         entry = TreeCacheEntry(None, index, size, valid=False, owner_id=owner)
-        item = _Cleanup(entry, construction=True, running=True)
+        item = _Cleanup(entry, construction=True, attempt=_CleanupAttempt())
         with self._lock:
             self._pending_cleanup[entry] = item
         self._finish_cleanup(item, keep_reservation=fallback)
 
+    def _reclaim(self, entry: TreeCacheEntry) -> bool:
+        """Admission is best effort. Explicit cleanup still reports failures."""
+        try:
+            return self._cleanup(entry) is None
+        except Exception:
+            # The detached handle stays charged and available for a later retry.
+            return False
+
     def _reserve(self, amount, *, previous=0, wait=True):
         # Re-evaluate admission and victim selection after every unlocked close.
         deadline = time.monotonic() + (ADMISSION_TIMEOUT if wait else 0)
+        attempted: set[TreeCacheEntry] = set()
         while True:
             with self._condition:
                 if self._closed:
@@ -255,7 +281,11 @@ class KBTreeCache:
                     self._peak = max(self._peak, self._charged())
                     return True
                 victim = next(
-                    (entry for entry, item in self._pending_cleanup.items() if not item.running),
+                    (
+                        entry
+                        for entry, item in self._pending_cleanup.items()
+                        if item.attempt is None and entry not in attempted
+                    ),
                     None,
                 )
                 if victim is None:
@@ -270,7 +300,8 @@ class KBTreeCache:
                         return False
                     self._condition.wait(remaining)
                     continue
-            self._cleanup(victim)
+            if not self._reclaim(victim):
+                attempted.add(victim)
 
     @contextmanager
     def reserve(self, amount):
@@ -528,7 +559,7 @@ class KBTreeCache:
                                 self._evictions += 1
                                 break
                 if victim is not None:
-                    self._cleanup(victim)
+                    self._reclaim(victim)
                 with self._condition:
                     # Eviction may have interleaved with invalidation or shutdown.
                     if self._closed:
@@ -580,24 +611,71 @@ class KBTreeCache:
                     entry.valid = False
                     if not entry.users:
                         self._detach(key)
+            # Capture running attempts at the same instant as detachment. A
+            # concurrent retry must not replace the result owed to this close.
+            pending = self._cleanup_snapshot(owner, all_owners)
             self._condition.notify_all()
-        self.retry_cleanup(owner, all_owners=all_owners)
+        self._clean_batch(pending, wait=closing)
+
+    def _cleanup_snapshot(
+        self, owner: str | None, all_owners: bool
+    ) -> list[tuple[TreeCacheEntry, _CleanupAttempt | None]]:
+        return [
+            (entry, item.attempt)
+            for entry, item in self._pending_cleanup.items()
+            if all_owners or entry.owner_id == owner
+        ]
 
     def retry_cleanup(self, owner: str | None, *, all_owners: bool = False) -> None:
         """Retry detached handles on a worker without invalidating fresh entries."""
         with self._lock:
-            pending = [
-                entry for entry in self._pending_cleanup if all_owners or entry.owner_id == owner
-            ]
-        failure = None
-        for entry in pending:
-            try:
-                self._cleanup(entry)
-            except Exception as error:
-                # One broken handle must not prevent unrelated closes.
-                failure = error
-        if failure is not None:
-            raise failure
+            pending = self._cleanup_snapshot(owner, all_owners)
+        self._clean_batch(pending, wait=False)
+
+    def _clean_batch(
+        self, pending: list[tuple[TreeCacheEntry, _CleanupAttempt | None]], *, wait: bool
+    ) -> None:
+        failures: list[BaseException] = []
+        seen: set[TreeCacheEntry] = set()
+        reentrant = False
+        while pending:
+            running = []
+            for entry, attempt in pending:
+                try:
+                    if attempt is None:
+                        attempt = self._cleanup(entry)
+                    if wait and attempt is not None:
+                        if attempt.thread_id == get_ident():
+                            reentrant = True
+                        else:
+                            running.append(attempt)
+                except Exception as error:
+                    # One broken handle must not prevent unrelated closes.
+                    failures.append(error)
+            if not wait:
+                break
+            for attempt in running:
+                if reentrant and not attempt.done.is_set():
+                    # Two different close callbacks may both reenter close().
+                    # Neither may block the other callback from returning.
+                    failures.append(RuntimeError("reentrant close during concurrent cleanup"))
+                    continue
+                attempt.done.wait()
+                if attempt.error is not None:
+                    failures.append(attempt.error)
+            # A last reader may have detached another handle while we waited.
+            # Never retry a failed attempt within this same close operation.
+            seen.update(entry for entry, _ in pending)
+            with self._lock:
+                pending = [
+                    (entry, item.attempt)
+                    for entry, item in self._pending_cleanup.items()
+                    if entry not in seen
+                ]
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise BaseExceptionGroup("tree index cleanup failed", failures)
 
     def invalidate_owner(self, owner_user_id):
         self._invalidate(owner_user_id)

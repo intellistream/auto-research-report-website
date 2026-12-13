@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 
@@ -30,6 +31,224 @@ def tree(text="needle"):
 
 def unexpected():
     pytest.fail("unexpected build")
+
+
+def test_busy_owner_does_not_block_other_owners_admission(monkeypatch, sqlite_probe):
+    def scenario():
+        native = KBTreeCache(max_bytes=1_300_000)
+
+        def single_section(body="needle"):
+            return build_report_tree({"sections": [{"title": "Hi", "body": body}]}, report_id="r")
+
+        with native.acquire("a", 1, "source", single_section) as a:
+            assert a.index.search("needle")
+        with native.acquire("b", 1, "source", single_section) as b:
+            assert b.size_bytes == a.size_bytes
+        assert 580_000 < a.size_bytes < 610_000
+        attempts = 0
+
+        def busy():
+            nonlocal attempts
+            attempts += 1
+            raise OSError("A busy")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(a.index, "close", busy)
+            with pytest.raises(OSError, match="A busy"):
+                native.invalidate_owner("a")
+            for i in range(3):
+                builder = (lambda: single_section("citrus")) if not i else unexpected
+                with native.acquire("c", 1, "source", builder) as c:
+                    assert c.owner_id == "c" and c is not a and c is not b
+                    assert c.index.search("citrus") and not c.index.search("needle")
+                    assert not native.has_owner_entries("b")
+                    assert native.stats()["live_bytes"] == a.size_bytes + c.size_bytes
+                    assert native.stats()["peak_bytes"] <= native.max_bytes
+                    assert a in native._pending_cleanup
+            assert attempts == 2  # Original failure and one attempt during admission.
+            assert native.stats()["evictions"] == 1
+            assert len(sqlite_probe) == 2
+            with pytest.raises(OSError, match="A busy"):
+                native.retry_cleanup("a")
+        native.retry_cleanup("a")
+        assert not native.has_owner_entries("a")
+        native.close()
+        assert not native._pending_cleanup and not sqlite_probe and not native._charged()
+
+    asyncio.run(asyncio.to_thread(scenario))
+
+
+def test_scratch_reclamation_skips_failed_handles_once_per_reservation(monkeypatch, sqlite_probe):
+    def scenario():
+        native = KBTreeCache(max_bytes=1_300_000)
+        calls = Counter()
+
+        def busy(owner):
+            calls[owner] += 1
+            raise OSError(owner)
+
+        with monkeypatch.context() as patch:
+            for owner in ("a", "b"):
+                with native.acquire(owner, 1, "source", tree) as entry:
+                    patch.setattr(entry.index, "close", lambda owner=owner: busy(owner))
+            with pytest.raises(TreeCacheCapacityError), native.reserve(native.max_bytes):
+                pytest.fail("unclosed handles cannot be spent as free bytes")
+            assert calls == {"a": 1, "b": 1}
+            assert len(native._pending_cleanup) == len(sqlite_probe) == 2
+            with (
+                pytest.raises(TreeCacheCapacityError),
+                native.acquire("c", 1, "source", unexpected),
+            ):
+                pytest.fail("expected capacity rejection before invoking the builder")
+            assert calls == {"a": 2, "b": 2}
+            with pytest.raises(ExceptionGroup) as errors:
+                native.close()
+            assert {str(error) for error in errors.value.exceptions} == {"a", "b"}
+            assert native.stats()["reserved_bytes"] == 0
+        native.close()
+        assert not native._pending_cleanup and not native._charged() and not sqlite_probe
+
+    asyncio.run(asyncio.to_thread(scenario))
+
+
+@pytest.mark.parametrize("first_operation", ["close", "clear"])
+@pytest.mark.parametrize("fail", [True, False])
+def test_native_close_joins_in_progress_attempt(first_operation, fail, monkeypatch, sqlite_probe):
+    native = KBTreeCache()
+    entered, waiting, resume = threading.Event(), threading.Event(), threading.Event()
+    attempts = 0
+    physical_closes = 0
+
+    def warm():
+        with native.acquire("a", 1, "source", tree) as entry:
+            return entry
+
+    with ThreadPoolExecutor(2) as pool:
+        entry = pool.submit(warm).result(10)
+        close = entry.index.close
+
+        def gated_close():
+            nonlocal attempts, physical_closes
+            attempts += 1
+            assert not native._lock._is_owned()
+            if attempts == 1:
+                entered.set()
+                assert resume.wait(10)
+                if fail:
+                    raise OSError("A busy")
+            physical_closes += 1
+            close()
+
+        monkeypatch.setattr(entry.index, "close", gated_close)
+        first = pool.submit(getattr(native, first_operation))
+        try:
+            assert entered.wait(10)
+            with native.metadata():
+                done = native._pending_cleanup[entry].attempt.done
+            wait = done.wait
+
+            def observed_wait():
+                assert not native._lock._is_owned()
+                waiting.set()
+                assert wait(10)
+
+            monkeypatch.setattr(done, "wait", observed_wait)
+            second = pool.submit(native.close)
+            assert waiting.wait(5)
+            assert not second.done() and not first.done()
+            assert native.stats()["current_bytes"] == entry.size_bytes
+        finally:
+            resume.set()
+        for future in (first, second):
+            if fail:
+                with pytest.raises(OSError, match="A busy"):
+                    future.result(10)
+            else:
+                assert future.result(10) is None
+        assert attempts == 1
+        if fail:
+            assert entry in native._pending_cleanup and len(sqlite_probe) == 1
+            assert native.stats()["current_bytes"] == entry.size_bytes
+        pool.submit(native.close).result(10)
+    assert attempts == 1 + int(fail) and physical_closes == 1
+    assert not native._charged() and not native._pending_cleanup and not sqlite_probe
+
+
+def test_reentrant_close_does_not_wait_for_its_own_attempt(monkeypatch, sqlite_probe):
+    def scenario():
+        native = KBTreeCache()
+        with native.acquire("a", 1, "source", tree) as entry:
+            close = entry.index.close
+
+        def reenter():
+            done = native._pending_cleanup[entry].attempt.done
+            monkeypatch.setattr(done, "wait", unexpected)
+            native.close()
+            assert native.stats()["current_bytes"] == entry.size_bytes
+            close()
+
+        monkeypatch.setattr(entry.index, "close", reenter)
+        native.close()
+        assert not native._charged() and not native._pending_cleanup and not sqlite_probe
+
+    asyncio.run(asyncio.to_thread(scenario))
+
+
+def test_close_joins_last_release_detached_during_another_close(monkeypatch, sqlite_probe):
+    native = KBTreeCache()
+    first, last, waiting = (threading.Event() for _ in range(3))
+    resume_first, resume_last = threading.Event(), threading.Event()
+
+    def warm():
+        with native.acquire("a", 1, "source", tree) as a:
+            pass
+        with native.acquire("b", 1, "source", tree) as b:
+            pass
+        return a, b
+
+    with ThreadPoolExecutor(2) as pool:
+        a, b = pool.submit(warm).result(10)
+        lease = native.acquire_hot_lease("b", 1, "source")
+        close_a = a.index.close
+
+        def slow():
+            first.set()
+            assert resume_first.wait(10)
+            close_a()
+
+        def broken():
+            last.set()
+            assert resume_last.wait(10)
+            raise OSError("last release failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(a.index, "close", slow)
+            patch.setattr(b.index, "close", broken)
+            closing = pool.submit(native.close)
+            try:
+                assert first.wait(10)
+                releasing = pool.submit(lease.release)
+                assert last.wait(10)
+                with native.metadata():
+                    done = native._pending_cleanup[b].attempt.done
+                wait = done.wait
+
+                def observe():
+                    waiting.set()
+                    assert wait(10)
+
+                patch.setattr(done, "wait", observe)
+                resume_first.set()
+                assert waiting.wait(5)
+                assert not closing.done()
+            finally:
+                resume_first.set()
+                resume_last.set()
+            for future in (releasing, closing):
+                with pytest.raises(OSError, match="last release failed"):
+                    future.result(10)
+        pool.submit(native.close).result(10)
+    assert not native._pending_cleanup and not native._charged() and not sqlite_probe
 
 
 async def read(cache, key=KEY, builder=tree):
