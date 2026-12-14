@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { WorkbenchError, errorMessage, isAbort, type Job, type WorkbenchApi } from "./workbench-api";
 import { ResearchProgress } from "./ResearchQuery";
@@ -13,7 +13,8 @@ export default function WorkbenchJobCard({ api, job, available, busy, retryDisab
   const more = useRef<HTMLDetailsElement>(null), alive = useRef(true), download = useRef<AbortController | undefined>(undefined), readable = useRef(false);
   const [downloading, setDownloading] = useState(false), [downloadError, setDownloadError] = useState(""), [downloadArchived, setDownloadArchived] = useState(false);
   const [failedFormat, setFailedFormat] = useState<ReportFormat | null>(null);
-  useEffect(() => {
+  // A native <details> can open as soon as the card is visible, before passive effects run.
+  useLayoutEffect(() => {
     alive.current = true;
     const close = (event: PointerEvent) => { if (more.current && event.target instanceof Node && !more.current.contains(event.target)) more.current.open = false; };
     document.addEventListener("pointerdown", close); return () => { alive.current = false; download.current?.abort(); document.removeEventListener("pointerdown", close); };
