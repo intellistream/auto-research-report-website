@@ -3,6 +3,18 @@ import { sanitizeHttpUrl } from "./workbench-report-model";
 
 const policy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">`;
 
+function fragmentTarget(href: string, ids: Set<string>): string | undefined {
+  if (!href.startsWith("#") || href.length === 1) return;
+  const fragment = href.slice(1);
+  try {
+    const decoded = decodeURIComponent(fragment);
+    if (ids.has(decoded)) return decoded;
+  } catch {
+    // A literal percent is valid in an HTML id. Never resolve it outside this document.
+  }
+  return ids.has(fragment) ? fragment : undefined;
+}
+
 /** Build only the sandboxed reading copy. Downloads always use the original file. */
 export function reportPreviewDocument(html: string): string {
   const doc = DOMPurify.sanitize(html, {
@@ -26,8 +38,9 @@ export function reportPreviewDocument(html: string): string {
   for (const link of body.querySelectorAll("a[href]")) {
     const href = link.getAttribute("href")!;
     // Bare fragments in srcdoc resolve against the embedding workbench URL.
-    if (/^#[\w.-]+$/.test(href) && ids.has(href.slice(1))) {
-      link.setAttribute("href", "about:srcdoc" + href);
+    const target = fragmentTarget(href, ids);
+    if (target) {
+      link.setAttribute("href", "about:srcdoc#" + encodeURIComponent(target));
       continue;
     }
     const source = sanitizeHttpUrl(href);

@@ -64,4 +64,34 @@ test("original report TOC scrolls inside the same document for both report forma
       assert.equal(page.url(), origin);
     }
   }
+
+  // A narrow reading pane with a sticky TOC and real history entries.
+  await page.setViewportSize({ width: 380, height: 640 });
+  await page.addStyleTag({content: "#app{max-width:340px;overflow:auto} iframe{width:100%;height:400px}"});
+  const targets = ["相关论文", "section:1", "part[1]", "papers"];
+  const fragments = [...targets.slice(0, 3), "%70apers", encodeURIComponent(targets[0])];
+  const html = `<style>nav{position:sticky;top:0;height:40px}section{height:600px;scroll-margin-top:40px}</style>
+    <nav>${fragments.map((f, i) => `<a href="#${f}">go${i}</a>`).join(" ")}<a href="#%ZZ">bad</a></nav>
+    <div style="height:500px"></div>${targets.map(id => `<section id="${id}">${id}</section>`).join("")}`;
+  await page.evaluate(report => window.preview("narrow", report), html);
+  const pane = page.frameLocator("iframe");
+  await pane.getByText("bad").waitFor();
+  assert.equal(await pane.getByText("bad").getAttribute("href"), null);
+  const child = page.mainFrame().childFrames()[0];
+  async function check(index) {
+    const id = targets[index % targets.length];
+    await child.waitForURL(url => url.href === "about:srcdoc#" + encodeURIComponent(id));
+    await child.waitForFunction(id => Math.abs(document.getElementById(id).getBoundingClientRect().top - 40) < 1, id);
+    assert.equal(page.url(), origin);
+  }
+  for (const i of [0, 1, 2, 3, 4, 4]) {
+    const link = pane.getByRole("link", { name: "go" + i });
+    if (i === 3) await link.press("Enter");
+    else await link.click();
+    await check(i);
+  }
+  await page.evaluate(() => history.back());
+  await check(3);
+  await page.evaluate(() => history.forward());
+  await check(4);
 });

@@ -16,6 +16,7 @@ import test_notes_memory_and_rbac_api as seed
 from fastapi.testclient import TestClient
 
 from research_workbench.agent_runtime import answer_llm
+from research_workbench.agent_skills.material_manifest import MaterialManifestStore, _page_blocks
 from research_workbench.app import create_app
 from research_workbench.auth import AuthConfig
 from research_workbench.auth.security import csrf_token
@@ -97,6 +98,10 @@ def pdf(site):
                 f"Observed latency on trial {i} was {i + 12} milliseconds under fixed load.",
             )
         data = doc.tobytes()
+    return upload_pdf(site, data, 10)
+
+
+def upload_pdf(site, data, count):
     resp = site.client.post(
         AGENT + "/local-files",
         params=dict(filename="measurements.pdf", studyId=site.project),
@@ -106,18 +111,26 @@ def pdf(site):
     assert resp.status_code == 202, resp.text
     file_id = resp.json()["file"]["fileId"]
     path = AGENT + "/local-files/" + file_id
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 90
     while True:
         file = site.client.get(path, params=dict(studyId=site.project)).json()["file"]
         if file["state"] == "ready":
             break
         assert time.monotonic() < deadline and file["state"] != "failed", file
         time.sleep(0.1)
-    data = site.client.get(
-        path + "/content",
-        params=dict(sessionId=site.path.split("/")[-1], parseVersion=file["parseVersion"]),
-    ).json()
-    assert len(data["segments"]) == 10, data
+    data = {"segments": []}
+    for offset in range(0, count, 100):
+        batch = site.client.get(
+            path + "/content",
+            params=dict(
+                sessionId=site.path.split("/")[-1],
+                parseVersion=file["parseVersion"],
+                limit=100,
+                offset=offset,
+            ),
+        ).json()
+        data["segments"].extend(batch["segments"])
+    assert len(data["segments"]) == count
     return data
 
 
@@ -257,7 +270,7 @@ def test_pdf_to_artifacts(site, pdf, skill):
     assert "event: run." in site.client.get(run + "/events").text
     for artifact in final["artifacts"]:
         assert site.client.get(run + "/artifacts/" + artifact["id"]).json()["markdown"]
-    expected = pdf["segments"][-1:] if exact else pdf["segments"][:8]
+    expected = pdf["segments"][-1:] if exact else pdf["segments"]
     for payload in site.go.payloads:
         excerpts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
         assert [e["locationId"] for e in excerpts] == [s["locationId"] for s in expected]
@@ -401,3 +414,521 @@ def test_empty_at_execution_and_http_sqlite_off_loop(runs, env, monkeypatch):
     print(
         f"event_loop sqlite3 connect/execute = {counts['connect']}/{counts['execute']}, model_calls = {go.model_calls}"
     )
+
+
+def paper(site, cover_only=False, *, bibliography=False):
+    sections = [
+        "Abstract Introduction",
+        "Goodput definition TTFT TPOT",
+        "Problem formulation",
+        "System overview",
+        "Design prefill decode",
+        "Algorithm placement",
+        "Algorithm search",
+        "Algorithm periodic replanning",
+        "Experiments 6.1 Testbed 32 A100",
+        "Results 6.2 ShareGPT",
+        "Table 3 6.3 OPT-66B",
+        "Ablation 6.4 simulation",
+        "Discussion 7 long context limitations",
+        "Conclusion",
+        "References",
+        "References",
+        "Appendix",
+        "Appendix",
+    ]
+    cover = [
+        "DistServe Disaggregating Prefill and Decoding for Goodput Optimized LLM Serving",
+        "USENIX Symposium on Operating Systems Design and Implementation",
+        "Department of Computer Science and Engineering University Research Group",
+        "Authors and affiliations for the operating systems conference paper",
+        "Proceedings of the Symposium on Operating Systems Design and Implementation",
+        "https://example.org/conference/osdi24/presentation/distserve",
+        "ISBN 978-1-0000000-0-0",
+        "Open Access to the Proceedings of the Symposium",
+        "Santa Clara",
+        "July 2024",
+    ]
+    # Match the historical first-eight-fragment byte count exactly.
+    cover[5] += "/" + "a" * (513 - sum(map(len, cover[:8])))
+    with pymupdf.open() as doc:
+        for i in range(2 if cover_only else 19):
+            page = doc.new_page()
+            rows = (
+                cover
+                if not i or cover_only
+                else [
+                    (sections[i - 1] if j == 0 else f"Page {i + 1} trial {j}")
+                    + " We compare throughput under the same fixed GPU budget and report the observed latency for each configuration against the tuned baseline."
+                    for j in range(36 if i <= 12 else 35)
+                ]
+            )
+            if bibliography:
+                if i in (14, 15, 16):
+                    rows = [
+                        f"[{(i - 14) * 35 + j + 1}] A. Researcher et al. Scheduling for language model inference. In Proceedings of the Systems Conference, 2024."
+                        for j in range(len(rows))
+                    ]
+                    if i == 14:
+                        rows[0] = "References"
+                        rows[2] = (
+                            "A. Author, B. Author. A language model achieving 90% of baseline quality, 2023."
+                        )
+                elif i == 12:
+                    rows[20] = "Rate (req/s)   vLLM Real System   Simulator"
+                    rows[21] = "2.0 req/s   52.8%   51.0%   deviation 1.8 percentage points"
+                    rows[22] = (
+                        "Table 2: Comparison of the SLO attainment on real systems and the simulator."
+                    )
+                elif i == 13:
+                    rows[21] = (
+                        "Long-context scenarios. For a 1M context window, KV transfer grows linearly; prefill compute grows quadratically."
+                    )
+                    rows[22] = "8 Related Work"
+            for j, line in enumerate(rows):
+                page.insert_text((25, 35 + j * 21), line, fontsize=6)
+        return upload_pdf(site, doc.tobytes(), 20 if cover_only else 652), sections
+
+
+@pytest.mark.parametrize("bibliography", [False, True])
+def test_whole_paper_page_ranges_and_confirmation(site, bibliography):
+    pdf, sections = paper(site, bibliography=bibliography)
+    mid, body = draft(site, pdf)
+    preview = read(site, mid)["receipts"][0]["reason"]
+    if bibliography:
+        site.go.failure = lambda key: nature.response(nature.body(key) + "\n[材料:M1 p.3]")
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202, result.text
+    assert len(site.go.payloads) == 3
+    segments = pdf["segments"]
+    assert sum(len(s["text"].encode()) for s in segments[:8]) == 514
+    assert "有截断" in preview
+    indices = {s["locationId"]: i for i, s in enumerate(segments)}
+    for payload in site.go.payloads:
+        size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
+        assert size <= 131072 and size + payload["max_tokens"] + 1024 <= 128000
+        parts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        expected = [i for i in range(1, 20) if not bibliography or i not in (15, 16, 17)]
+        assert [x["page"] for x in parts] == expected
+        if bibliography:
+            content = json.loads(payload["messages"][1]["content"])
+            for prior in content["durablePriorArtifacts"]:
+                assert f"[材料:{parts[0]['evidenceId']} p.3]" in prior["markdown"]
+            pages = {x["page"]: x["text"] for x in parts}
+            assert "2.0 req/s   52.8%   51.0%   deviation 1.8 percentage points" in pages[13]
+            assert (
+                "Table 2: Comparison of the SLO attainment on real systems and the simulator."
+                in pages[13]
+            )
+            assert (
+                "Long-context scenarios. For a 1M context window, KV transfer grows linearly; prefill compute grows quadratically."
+                in pages[14]
+            )
+            assert len(pages[13].encode()) > 3400 and len(pages[14].encode()) > 3400
+        total = sum(len(x["text"].encode()) for x in parts)
+        assert 51000 <= total <= 56000
+        assert f"{len(expected)} 页" in preview and str(total) in preview
+        for x in parts:
+            source = segments[indices[x["locationId"]] : indices[x["endLocationId"]] + 1]
+            assert all(s["location"]["page"] == x["page"] for s in source)
+            assert x["text"] == "\n".join(s["text"] for s in source)
+            if x["page"] > 1:
+                assert sections[x["page"] - 2] in x["text"]
+        print(
+            "coverage",
+            total,
+            size,
+            [
+                (
+                    x["page"],
+                    len(x["text"].encode()),
+                    indices[x["locationId"]] + 1,
+                    indices[x["endLocationId"]] + 1,
+                )
+                for x in parts
+            ],
+        )
+
+
+def test_cover_only_fails_before_billing(site):
+    pdf, _ = paper(site, True)
+    mid, body = draft(site, pdf)
+    assert "封面" in read(site, mid)["receipts"][0]["reason"]
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 422 and result.json()["detail"]["code"] == "no_readable_material"
+    empty_ledger(site)
+
+
+def test_precise_location_precedes_whole_file(site, pdf):
+    views = [read(site, draft(site, pdf, exact=exact)[0]) for exact in (False, True)]
+    selections = [
+        {
+            k: view["manifest"]["materials"][0][k]
+            for k in ("evidenceId", "pinnedRevision", "expectedUse")
+        }
+        for view in views
+    ]
+    result = site.client.post(
+        site.path + "/material-manifests",
+        json=dict(
+            projectId=site.project,
+            query="Measure latency",
+            days=7,
+            mode="local_skill",
+            selections=selections,
+        ),
+    )
+    assert result.status_code == 201, result.text
+    view = result.json()
+    result = site.client.post(
+        route(site, view["id"]) + "-and-start",
+        json=SKILL
+        | dict(
+            expectedDigest=view["manifest"]["digest"],
+            expectedRevision=view["revision"],
+            requestKey=str(uuid4()),
+            confirmExplicit=True,
+        ),
+    )
+    assert result.status_code == 202, result.text
+    assert len(site.go.payloads) == 3
+    exact = pdf["segments"][-1]
+    for payload in site.go.payloads:
+        parts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert parts[0]["locationId"] == exact["locationId"] and parts[0]["text"] == exact["text"]
+        assert parts[0]["evidenceId"] == selections[1]["evidenceId"]
+        assert parts[1]["evidenceId"] == selections[0]["evidenceId"]
+
+
+def upload_lines(site, pages):
+    with pymupdf.open() as doc:
+        for lines in pages:
+            page = doc.new_page()
+            for i, line in enumerate(lines):
+                page.insert_text((35, 60 + i * 30), line, fontsize=9)
+        return upload_pdf(site, doc.tobytes(), sum(map(len, pages)))
+
+
+def test_model_cover_explicit_location_stays_readable(site):
+    pdf = upload_lines(
+        site,
+        [
+            [
+                "Department of Computer Science and Engineering",
+                "Alice Smith, Bob Lee",
+                "Efficient Inference for Llama 7B Models",
+            ]
+        ],
+    )
+    mid, body = draft(site, pdf, exact=True)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202 and len(site.go.calls) == 3
+    selected = pdf["segments"][-1]
+    for payload in site.go.payloads:
+        [part] = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert part["locationId"] == selected["locationId"] and part["text"] == selected["text"]
+
+
+@pytest.mark.parametrize(
+    "readings",
+    [
+        ["Latency: 12 milliseconds", "Throughput: 300 tokens per second"],
+        ["Latency: 12 ms", "Throughput: 300 tokens per second"],
+        ["Latency: 12 ms"],
+    ],
+)
+def test_full_and_abbreviated_units_in_report(site, readings):
+    lines = ["Department of Computer Science and Engineering", *readings]
+    pdf = upload_lines(site, [lines])
+    mid, body = draft(site, pdf)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202 and len(site.go.calls) == 3
+    for payload in site.go.payloads:
+        [part] = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert part["page"] == 1 and part["text"] == "\n".join(lines)
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [
+            [
+                "Efficient Inference for Llama Models",
+                "Alice Smith, Bob Lee",
+                "Department of Computer Science and Engineering",
+            ]
+        ],
+        [
+            [
+                "Efficient Inference for Llama 7B Models",
+                "Alice Smith, Bob Lee",
+                "Department of Computer Science and Engineering",
+            ]
+        ],
+        [
+            [
+                "DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving",
+                "Alice Smith, Bob Lee",
+                "University of Washington",
+                "USENIX OSDI 2024",
+                "July 2024",
+                "https://example.org",
+            ]
+        ],
+        [
+            ["Goodput Optimized LLM Serving"],
+            ["Alice Smith, Bob Lee", "Department of Computer Science and Engineering"],
+        ],
+    ],
+)
+def test_whole_cover_never_reserves(site, pages):
+    pdf = upload_lines(site, pages)
+    mid, body = draft(site, pdf)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 422 and result.json()["detail"]["code"] == "no_readable_material"
+    assert read(site, mid)["state"] == "draft"
+    empty_ledger(site)
+    assert site.store.control.site_budget.summary()["reserved"] == dict(tokens=0, cost_nusd=0)
+
+
+@pytest.mark.parametrize(
+    "lines", [("Observed latency fell by 30%", "p99=13ms"), ("E=mc^2", "2.4x")]
+)
+def test_short_technical_pdf(site, lines):
+    with pymupdf.open() as doc:
+        for line in lines:
+            page = doc.new_page()
+            # Satisfy the upload parser's native-text minimum using only metadata.
+            page.insert_text((35, 60), "Department of Computer Science and Engineering")
+            page.insert_text((35, 100), line)
+        pdf = upload_pdf(site, doc.tobytes(), 4)
+    mid, body = draft(site, pdf)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202
+    assert len(site.go.calls) == 3
+    for payload in site.go.payloads:
+        parts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert [(x["page"], x["text"].splitlines()[-1]) for x in parts] == list(enumerate(lines, 1))
+
+
+def material(key, location=None):
+    return SimpleNamespace(
+        sourceKey=key,
+        evidenceId=location or key,
+        pinnedRevision="v1",
+        selected=True,
+        exclusionReason=None,
+        locator=SimpleNamespace(locationId=location, page=None, parseVersion="v1"),
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "E=mc^2",
+        "p99=13ms",
+        "13ms",
+        "Latency: 12",
+        "Throughput: 300",
+        "Goodput: 4.5 requests/s",
+        "p99: 13",
+        "12 milliseconds",
+        "1 millisecond",
+        "2 seconds",
+        "1 microsecond",
+        "9 nanoseconds",
+        "300 tokens per second",
+        "1 request per second",
+        "4.5 requests/s",
+        "30 percent",
+        "1 byte",
+        "2 kilobytes",
+        "3 megabytes",
+        "4 gigabytes",
+        "5 terabytes",
+        "2 KB",
+        "3 Gbps",
+        "延迟：12",
+        "吞吐: 300",
+        "百分比：30",
+        "12毫秒",
+        "5微秒",
+        "3秒",
+        "30%",
+        "2.4x",
+        "吞吐量翻倍。",
+        "采用分层采样",
+        "We compare schedulers",
+        "Latency fell",
+        "Method: fixed load",
+        "吞吐量翻倍",
+    ],
+)
+def test_body_evidence_without_minimum_length(text):
+    rows = [(str(i), i, text) for i in (1, 2)]
+    parts = _page_blocks(material("local_file:paper"), rows, 56000, 24, 2)
+    assert [x["text"] for x in parts] == [text, text]
+
+
+@pytest.mark.parametrize("size", [100, 4000, 7000, 12000])
+@pytest.mark.parametrize("pdf_first", [True, False])
+def test_mixed_sources_keep_budget_and_location(size, pdf_first, monkeypatch):
+    store = object.__new__(MaterialManifestStore)
+    pdf = material("local_file:paper")
+    report = material("report:large")
+    exact = material(pdf.sourceKey, "picked")
+    docs = [pdf, report] if pdf_first else [report, pdf]
+    manifest = SimpleNamespace(projectId="project", materials=[*docs, exact])
+    db = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: (19,)))
+
+    def segments(db, m, project):
+        if m is exact:
+            return [("picked", 7, "x" * 18)]
+        if m is report:
+            return [(None, None, "r" * size)] * 8
+        return [
+            (str(i), i, "Observed latency fell by 30% under load. " * 180) for i in range(1, 20)
+        ]
+
+    monkeypatch.setattr(store, "_segments", segments)
+    parts = store._excerpts(db, manifest)
+    assert parts[0]["locationId"] == "picked" and parts[0]["text"] == "x" * 18
+    assert len(parts) <= 24 and all(0 < len(x["text"].encode()) <= 12000 for x in parts)
+
+    def allocation(m):
+        group = [x for x in parts if x["evidenceId"] == m.evidenceId]
+        return len(group), sum(len(x["text"].encode()) for x in group)
+
+    pdf_count, pdf_bytes = allocation(pdf)
+    report_count, report_bytes = allocation(report)
+    assert pdf_count >= 11 and pdf_bytes >= 27000
+    assert report_count >= 1 and report_bytes >= min(8 * size, 27000)
+    assert 55000 <= 18 + pdf_bytes + report_bytes <= 56000
+    print(
+        "mixed",
+        size,
+        pdf_first,
+        allocation(pdf),
+        allocation(report),
+        len(parts),
+        18 + pdf_bytes + report_bytes,
+    )
+
+
+def test_short_result_after_long_cover_fragment():
+    rows = [("title", 1, "Goodput Optimized LLM Serving"), ("authors", 1, "Alice Smith, Bob Lee")]
+    assert _page_blocks(material("local_file:paper"), rows, 56000, 24, 1) == []
+    rows.extend(
+        [("affiliation", 1, "Department of Computer Science " * 500), ("result", 1, "p99=13ms")]
+    )
+    parts = _page_blocks(material("local_file:paper"), rows, 56000, 24, 1)
+    assert parts[0]["text"] == "p99=13ms" and parts[0]["locationId"] == "result"
+
+
+@pytest.mark.parametrize("scale", ["7B", "13B", "66B", "70B", "175B", "405B", "1.5B"])
+def test_model_scale_alone_is_not_evidence(scale):
+    rows = [
+        ("title", 1, f"Efficient Inference for Llama-{scale} Models"),
+        ("authors", 1, "Alice Smith, Bob Lee"),
+        ("date", 1, "Year: 2024"),
+    ]
+    assert _page_blocks(material("local_file:paper"), rows, 56000, 24, 1) == []
+
+
+@pytest.mark.parametrize("heading", ["References", "Bibliography", "参考文献"])
+def test_reference_page_only_uses_spare_budget(heading):
+    source = material("local_file:paper")
+    rows = [
+        ("a", 1, "We compare latency at 12 ms under a controlled workload. " * 100),
+        ("b", 2, heading),
+        ("c", 2, "[1] A. Author et al. In Proc. Example, 2024."),
+    ]
+    assert [x["page"] for x in _page_blocks(source, rows, 4000, 24, 2)] == [1]
+    assert [x["page"] for x in _page_blocks(source, rows, 56000, 24, 2)] == [1, 2]
+    rows.extend(
+        [
+            ("d", 2, "[2] Another paper. arXiv:1234.5678"),
+            ("e", 2, "[3] Systems. Proceedings of Example, 2023."),
+            ("f", 2, "We measured latency: 12 ms in this experiment."),
+        ]
+    )
+    assert [x["page"] for x in _page_blocks(source, rows, 4000, 24, 2)] == [1, 2]
+    rows[-1] = ("f", 2, "Observed latency fell by 30%.")
+    assert [x["page"] for x in _page_blocks(source, rows, 4000, 24, 2)] == [1, 2]
+
+
+def test_related_work_with_leading_citations_reaches_all_stages(site):
+    with pymupdf.open() as doc:
+        for i in range(15):
+            page = doc.new_page()
+            for j in range(32):
+                page.insert_text(
+                    (25, 35 + j * 21),
+                    f"Page {i + 1} trial {j}. We compare throughput under the same fixed GPU budget and report observed latency for each configuration against the tuned baseline.",
+                    fontsize=6,
+                )
+        page = doc.new_page()
+        for j, line in enumerate(
+            [
+                "8 Related Work",
+                "[1] separates prefill and decoding in a shared cluster (2024).",
+                "[2] schedules requests under a fixed memory constraint.",
+                "[3] instead optimizes the placement of replicas across nodes.",
+            ]
+        ):
+            page.insert_text((25, 35 + j * 21), line, fontsize=6)
+        pdf = upload_pdf(site, doc.tobytes(), 484)
+    mid, body = draft(site, pdf)
+    result = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
+    assert result.status_code == 202 and len(site.go.payloads) == 3
+    for payload in site.go.payloads:
+        parts = json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+        assert [x["page"] for x in parts] == list(range(1, 17))
+        assert "8 Related Work" in parts[-1]["text"] and "across nodes." in parts[-1]["text"]
+
+
+@pytest.mark.parametrize(
+    "heading", ["8 Related Work", "Related Works", "Background and Related Work", "相关工作", None]
+)
+def test_related_work_or_single_publication_signal_is_not_bibliography(heading):
+    rows = [("core", 1, "We compare latency under a controlled workload. " * 100)]
+    if heading:
+        rows.append(("heading", 2, heading))
+    rows += [
+        ("a", 2, "[1] A. Author et al. Proceedings of Example, 2024."),
+        (
+            "b",
+            2,
+            "[2] B. Author et al. In Proc. Example, 2023."
+            if heading
+            else "[2] schedules requests under a fixed constraint.",
+        ),
+        ("c", 2, "[3] instead optimizes the placement of replicas across nodes."),
+    ]
+    assert [x["page"] for x in _page_blocks(material("local_file:paper"), rows, 4000, 24, 2)] == [
+        1,
+        2,
+    ]
+
+
+@pytest.mark.parametrize(
+    "count,size,refs,expected", [(1, 60, 24, 60), (24, 2720, 1, 10883), (1, 2720, 1, 2720)]
+)
+def test_references_reuse_actual_remaining_slots_and_bytes(count, size, refs, expected):
+    source = material("local_file:paper")
+    rows = [
+        (str(i), 1, "We compare latency under a controlled workload.".ljust(size, "x"))
+        for i in range(count)
+    ]
+    reference = "[1] A. Author et al. In Proc. Example, 2024."
+    for p in range(2, refs + 2):
+        rows.extend([(f"h{p}", p, "References"), (f"r{p}", p, reference)])
+    blocks = _page_blocks(source, rows, 56000, 24, refs + 1)
+    assert len(blocks) == min(24, refs + 1)
+    assert len(blocks[0]["text"].encode()) == expected
+    assert blocks[1]["page"] == 2 and blocks[-1]["page"] == refs + 1
+    assert all(len(x["text"].encode()) == 55 for x in blocks[1:])
+    if refs == 24:
+        tight = _page_blocks(source, rows, expected + 110, 24, refs + 1)
+        assert [x["page"] for x in tight] == [1, 2, 25]
+        assert all(x["text"] == "References\n" + reference for x in tight[1:])

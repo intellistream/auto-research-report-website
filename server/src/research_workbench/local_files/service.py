@@ -12,6 +12,7 @@ from pathlib import Path
 from time import time
 from uuid import UUID, uuid4
 
+from ..interactive_writes import fenced
 from .errors import fail
 from .policy import allowed, citation_fields
 
@@ -326,11 +327,15 @@ class LocalFileService:
                 )
             ]
         if stale:
-            with self.kb.transaction(owner) as db:
-                db.executemany(
-                    "DELETE FROM local_file_bindings WHERE binding_id=?", [(b,) for b in stale]
-                )
-                self.kb._bump(db, generation=True)
+            self._drop_bindings(owner, stale)
+
+    @fenced(lambda store, owner, stale: owner)
+    def _drop_bindings(self, owner, stale):
+        with self.kb.transaction(owner) as db:
+            db.executemany(
+                "DELETE FROM local_file_bindings WHERE binding_id=?", [(b,) for b in stale]
+            )
+            self.kb._bump(db, generation=True)
 
     def bind(self, owner, file_id, value):
         scope, target = self.target(owner, value)
@@ -346,6 +351,7 @@ class LocalFileService:
             (str(uuid4()), file_id, scope, target, self.clock()),
         )
 
+    @fenced(lambda store, owner, *args, **kwargs: owner)
     def unbind(self, owner, file_id, binding_id):
         with self.kb.transaction(owner) as db:
             self._get(db, file_id)
@@ -585,6 +591,7 @@ class LocalFileService:
             (str(uuid4()), file_id, version, now, now, json_text(plan or {})),
         )
 
+    @fenced(lambda store, owner, *args, **kwargs: owner)
     def retry(self, owner, file_id, *, retry_missing=False):
         with self.kb.transaction(owner) as db:
             row = self._get(db, file_id)
@@ -687,6 +694,7 @@ class LocalFileService:
                 ),
             )
 
+    @fenced(lambda store, owner, *args, **kwargs: owner)
     def delete(self, owner, file_id):
         with self.kb.connection(owner) as db:
             self._get(db, file_id, deleted=True)

@@ -759,6 +759,32 @@ describe("workbench layout and navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "收起报告栏" }));
     expect(currentWorkspace().getAttribute("data-reader-open")).toBe("false");
   });
+  it.each([
+    ["active_execution_limit", "已有问答正在执行或收尾，请等它结束后再发送。"],
+    ["daily_quota_limit", "今日剩余问答额度不足，请在每日额度重置后再发送。"],
+    ["future_reason", "当前可用额度不足，请查看用量或联系管理员。"],
+  ])("shows the admission reason %s returned by the create endpoint", async (reason, message) => {
+    intercept = (path, init) => path.endsWith("/turns") && init.method === "POST"
+      ? json({ detail: { code: "quota_exceeded", message: "The configured quota has been reached.", reason } }, 429) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "测试问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(1);
+    expect(calls(/\/events$/)).toHaveLength(0);
+    expect(composer().value).toBe("测试问题");
+  });
+  it("shows a stream rate limit on the accepted turn without resending", async () => {
+    intercept = path => path.endsWith("/events")
+      ? json({ detail: { code: "rate_limited", message: "Please wait before trying again." } }, 429) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "测试问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("原请求已提交，回答流连接过于频繁。请稍后恢复这个请求。")).toBeTruthy();
+    expect(calls(/\/events$/)).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull();
+  });
   it("keeps a friendly backend quota failure after quota cards are removed", async () => {
     intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? json({ detail: { code: "quota_exceeded", message: "当前请求次数较多，请稍后再试。" } }, 429) : undefined;
     show(); await ready(); fireEvent.change(composer(), { target: { value: "测试问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
@@ -3324,6 +3350,28 @@ describe("F2 durable per-request recovery and safe retries", () => {
     details.s1.messages.push({ messageId: `${turnId}:answer`, turnId, sessionId: "s1", role: "assistant", body, sourceRefs: [], createdAt: stamp });
   }
   const statusCard = (turnId = "durable") => document.querySelector(`[data-turn-id="${turnId}"]`) as HTMLElement;
+
+  it("keeps the saved question, interrupted answer and evidence when revisiting a shortened replay window", async () => {
+    const turn = seed({ state: "failed", errorCode: "answer_timeout", completedAt: stamp });
+    savedAnswer(turn.turnId, "未完成草稿（流式中断，不可作为最终结论）\n\n已生成的半段回答");
+    for (const message of details.s1.messages) message.sourceRedacted = false;
+    show();
+    await ready();
+    expect(screen.getByText(/已生成的半段回答/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" }));
+    await ready();
+    expect(screen.queryByText(/已生成的半段回答/)).toBeNull();
+    turn.replayStartSeq = 37;
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await ready();
+    expect(screen.getByText("恢复原问题")).toBeTruthy();
+    expect(screen.getByText(/已生成的半段回答/).textContent).toContain("未完成草稿");
+    expect(screen.getByText("查看本次依据")).toBeTruthy();
+    expect(screen.queryByText(/正文已隐藏/)).toBeNull();
+    expect(turnPosts()).toHaveLength(0);
+    expect(channels).toHaveLength(0);
+  });
 
   it.each(["prepared", "running", "failed", "cancelled", "completed"] as const)("recovers %s after a full reload, with and without a chapter reference", async state => {
     for (const referenced of [false, true]) {

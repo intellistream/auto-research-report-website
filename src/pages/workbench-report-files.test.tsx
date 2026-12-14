@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchApi, WorkbenchError } from "./workbench-api";
+import { reportPreviewDocument } from "./workbench-report-preview";
 import WorkbenchJobCard from "./WorkbenchJobCard";
 import WorkbenchReportFiles, { type ReportFileReader } from "./WorkbenchReportFiles";
 const now = Date.parse("2026-11-29T02:00:00Z"), deadline = new Date(now + 30 * 86400000).toISOString();
@@ -21,6 +22,25 @@ beforeEach(async () => {
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.restoreAllMocks();vi.useRealTimers();});
 const settle=()=>act(async()=>{await Promise.resolve();await Promise.resolve();});
 describe("single-format report reading with owner deadline",()=>{
+  it("resolves real fragment ids after a single decode and tolerates malformed escapes", () => {
+    const ids = ["相关论文", "section:1", "part[1]", "papers", "100%"];
+    const links = [...ids, encodeURIComponent(ids[0]), "%70apers", "%ZZ", "%E0%A4", "%2570apers", "missing"];
+    const html = ids.map(id => `<h2 id="${id}">title</h2>`).join("") +
+      links.map(href => `<a href="#${href}">link</a>`).join("");
+    const doc = new DOMParser().parseFromString(reportPreviewDocument(html), "text/html");
+    for (const id of ids) expect(doc.getElementById(id)).toBeTruthy();
+    expect(Array.from(doc.links, a => a.getAttribute("href"))).toEqual(
+      [...ids, ids[0], "papers"].map(id => "about:srcdoc#" + encodeURIComponent(id)));
+  });
+  it("retains only embedded raster images and removes active report markup", () => {
+    const raster = ["png","jpeg","gif","webp"].map(type => `data:image/${type};base64,AAAA`);
+    const html = [...raster, "data:image/svg+xml;base64,AAAA", "https://example.org/file.png"]
+      .map(src => `<img src="${src}" onerror="alert(1)">`).join("") +
+      '<script>void 0</script><a href="javascript:void(0)" onclick="alert(1)">link</a>';
+    const doc = new DOMParser().parseFromString(reportPreviewDocument(html), "text/html");
+    expect(Array.from(doc.querySelectorAll("img[src]"), img => img.getAttribute("src"))).toEqual(raster);
+    expect(doc.querySelector("script, [onerror], [onclick], a[href]")).toBeNull();
+  });
   it.each([
     ["pull-requests", "papers", "gaps"],
     ["abstract", "research-questions", "section-1", "section-2", "taxonomy", "pull-requests", "papers", "gaps"],
