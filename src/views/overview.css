@@ -917,3 +917,23 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.issue-highlights { display:grid; gap:14px; padding-block:12px }
+.issue-highlights a { display:block; text-decoration:none; line-height:1.55 }
+.issue-highlights a:hover strong { text-decoration:underline }
+.issue-highlights strong { font-size:16px; color:var(--brand-primary) }
+.issue-highlights p { margin:4px 0 0; font-size:14px; color:var(--ink-secondary); line-height:1.7; overflow-wrap:anywhere }
+.overview-v3 .overview-hero-copy h1 { font-size:clamp(26px,3vw,36px); margin-block:12px 0 }
+.overview-v3 .overview-latest-card { align-self:center }
+.overview-v3 .overview-kpi-grid { display:flex; flex-wrap:wrap; gap:10px 20px; padding:12px 0; border-block:1px solid var(--border-default) }
+.overview-kpi-grid .kpi-card { display:flex; flex-direction:row; align-items:center; flex-wrap:wrap; gap:6px; padding:0; background:none; box-shadow:none; border:0 }
+.overview-kpi-grid .kpi-card dd { margin:0; gap:3px }
+.overview-kpi-grid .kpi-card dd strong { font-size:18px }
+.overview-kpi-grid .kpi-sub,.overview-kpi-grid .kpi-mini-bar { display:none }
+
+@media(max-width:720px) {
+  .overview-v3 .overview-hero { padding:16px; gap:16px }
+  .overview-hero .overview-badges { display:none }
+  .overview-v3 .overview-hero-copy h1 { margin:0 }
+  .issue-highlights { gap:10px }
+}

@@ -920,7 +920,12 @@ function renderAuxiliary(target){
     const metric=g.nodes.find(node=>plot.title.startsWith(node.id+' · '));
     add(card,'h3',metric?metricLabel(metric)+plot.title.slice(metric.id.length):plot.title);add(card,'p',plot.note);
     const legend=add(card,'div','');legend.className='plot-legend';
-    plot.series.forEach((series,i)=>{const item=add(legend,'span','');item.style.color=['#2675b8','#ca782a','#427f65'][i%3];add(item,'i','');item.append(document.createTextNode(series.label+' · n='+(series.original_count??series.values.length)+(series.original_count>series.values.length?'（展示 '+series.values.length+'）':'')));});
+    const options=add(card,'details','');
+    add(options,'summary','选择系列 · '+plot.series.length+' 项');
+    const search=add(options,'input','');
+    search.type='search';search.placeholder='搜索系列';search.setAttribute('aria-label','搜索系列');
+    const choices=add(options,'div','');choices.className='series-options';
+    search.oninput=()=>{for(const row of choices.children) row.hidden=!row.textContent.toLowerCase().includes(search.value.trim().toLowerCase())};
     const chart=svg('svg',{viewBox:'0 0 980 260','aria-label':plot.title});
     card.append(chart);
     const values=plot.series.flatMap(x=>x.values);
@@ -938,16 +943,26 @@ function renderAuxiliary(target){
     chart.append(svg('text',{x:880,y:255,fill:'#486179','font-size':12},plot.unit));
     for(const [i,series] of plot.series.entries()){
       const color=['#2675b8','#ca782a','#427f65'][i%3];
+      const layer=svg('g',{});chart.append(layer);
+      const item=add(legend,'span','');item.style.color=color;add(item,'i','');
+      item.append(document.createTextNode(series.label+' · n='+(series.original_count??series.values.length)+(series.original_count>series.values.length?'（展示 '+series.values.length+'）':'')));
+      const row=add(choices,'label',''),toggle=add(row,'input','');
+      toggle.type='checkbox';toggle.checked=true;row.append(document.createTextNode(series.label));
+      toggle.onchange=()=>{
+        if(!choices.querySelector('input:checked')) toggle.checked=true;
+        item.hidden=!toggle.checked;
+        layer.style.display=toggle.checked?'':'none';
+      };
       if(plot.kind==='ecdf'){
         const sorted=[...series.values].sort((a,b)=>a-b);
-        if(series.full_distribution&&series.original_count>series.values.length){let cumulative=0,d='M '+xx(series.full_distribution.min)+' 205';for(const bin of series.full_distribution.bins){cumulative+=bin.count;d+=' H '+xx(bin.high)+' V '+(205-165*cumulative/series.full_distribution.count)}chart.append(svg('path',{d,fill:'none',stroke:color,'stroke-width':2}));continue}
+        if(series.full_distribution&&series.original_count>series.values.length){let cumulative=0,d='M '+xx(series.full_distribution.min)+' 205';for(const bin of series.full_distribution.bins){cumulative+=bin.count;d+=' H '+xx(bin.high)+' V '+(205-165*cumulative/series.full_distribution.count)}layer.append(svg('path',{d,fill:'none',stroke:color,'stroke-width':2}));continue}
         let d='M '+xx(sorted[0])+' 205';
         sorted.forEach((v,j)=>{d+=' H '+xx(v)+' V '+(205-165*(j+1)/sorted.length)});
-        chart.append(svg('path',{d,fill:'none',stroke:color,'stroke-width':2}));
+        layer.append(svg('path',{d,fill:'none',stroke:color,'stroke-width':2}));
       }else{
         const y=55+i*55;
-        chart.append(svg('text',{x:10,y:y+4,fill:color,'font-size':12},series.label));
-        series.values.forEach((v,j)=>chart.append(svg('circle',{cx:xx(v),cy:y+(j%3-1)*5,r:4,fill:color})));
+        layer.append(svg('text',{x:10,y:y+4,fill:color,'font-size':12},series.label));
+        series.values.forEach((v,j)=>layer.append(svg('circle',{cx:xx(v),cy:y+(j%3-1)*5,r:4,fill:color})));
       }
     }
     if(plot.kind==='ecdf')chart.append(svg('text',{x:8,y:48,fill:'#486179','font-size':12},'累计比例 1'));

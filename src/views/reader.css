@@ -889,3 +889,10 @@
     align-items: flex-start;
   }
 }
+
+@media (max-width:1200px) {
+  .reader-columns .reader-toc-wrap { position:sticky; top:calc(var(--header-height) + 4px); z-index:60; align-self:start; min-width:0 }
+  .reader-toc-mobile-btn { box-shadow:var(--shadow-xs) }
+  .reader-toc-wrap .reader-toc.open { position:absolute; inset-inline:0; top:100%; z-index:1; max-height:calc(100dvh - var(--header-height) - 80px); overflow:auto; overscroll-behavior:contain; box-shadow:var(--shadow-md); background:var(--bg-surface) }
+  .reader-article section[id] { scroll-margin-top:calc(var(--header-height) + 68px) }
+}

@@ -145,14 +145,17 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
             <CalendarDays size={14} aria-hidden /> REPORT ARCHIVE
           </span>
           <h1>日报档案</h1>
+          {days[0] && <Link className="archive-latest" to={`/reports/${days[0]}`}>阅读最新一期 · {days[0]} ↗</Link>}
           <p>按北京时间自然日归档，支持跨期检索工程 PR 与推理环节。工程条目按期累计，同一 PR 跨期可重复计入。</p>
         </div>
 
+      </header>
+      <details className="archive-history">
+        <summary>历史下载与累计数据</summary>
         <a className="docx-secondary archive-zip-btn" href={historyArchive}>
           <Download size={16} aria-hidden />
           <span>历史 Word 原件归档 ZIP（10-23 至 11-08）</span>
         </a>
-      </header>
 
       {/* Archive Summary Strip */}
       <dl className="archive-kpi-strip" aria-label="档案累计规模">
@@ -181,6 +184,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
           </dd>
         </div>
       </dl>
+      </details>
 
       {/* Interactive Search & Filter Console */}
       <section className="archive-toolbar" aria-label="档案检索与筛选">

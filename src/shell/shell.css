@@ -809,3 +809,23 @@
     display: none;
   }
 }
+
+.more-label { display:none }
+@media (max-width: 520px) {
+  .site-brand .brand-detail,.site-brand-text small { display:none }
+  .site-header-inner,.site-header-actions,.site-header .site-brand { gap:6px }
+  .site-header-inner { padding-inline:10px }
+}
+@media (min-width: 1024px) and (max-width: 1440px) {
+  .site-nav-desktop { display:flex; gap:2px }
+  .site-nav-desktop a:not(:is(:nth-child(-n+3),.primary-research)),
+  .site-nav-mobile a:is(:nth-child(-n+3),.primary-research) { display:none }
+  .site-mobile-toggle { display:flex; gap:4px; width:auto; padding:0 10px; white-space:nowrap }
+  .more-label { display:inline; font-size:14px }
+  .site-nav-mobile { position:absolute; right:var(--site-gutter); width:230px; padding:8px; border-radius:12px; box-shadow:var(--shadow-md) }
+  .site-header-inner { gap:12px }
+  .site-nav-desktop a { padding-inline:8px }
+}
+.reading-load { min-height:65vh; padding-top:1rem }
+.reading-load [role=status] { margin:24px 0; color:var(--ink-secondary) }
+.reading-load::after { content:""; display:block; height:180px; background:repeating-linear-gradient(var(--bg-muted) 0 14px, transparent 14px 36px); border-radius:6px }

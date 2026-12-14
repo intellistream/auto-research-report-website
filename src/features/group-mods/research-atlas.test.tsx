@@ -280,3 +280,12 @@ describe("research overview and preserved snapshot routes", () => {
     for (const text of ["24,696 → 27,814", "67.98 → 70.52", "10/10 → 8/10", "双 rank 搜索分支生效待证"]) expect(core).toContain(text);
   });
 });
+
+it("treats 投机解码 and 推测解码 as aliases without renaming research projects", () => {
+  const ids = (search: string) => filterResearchMods(researchAtlas, new URLSearchParams({ search })).map(mod => mod.id);
+  expect(ids("投机解码").length).toBeGreaterThan(0);
+  expect(ids("推测解码")).toEqual(ids("投机解码"));
+  const category = researchAtlas.categories.find(item => item.name === "投机解码");
+  expect(category).toBeDefined();
+  expect(render("/group-mods?category=" + category!.id)).toContain("查看 " + researchAtlas.mods.filter(m => m.classification === category!.id).length + " 项");
+});

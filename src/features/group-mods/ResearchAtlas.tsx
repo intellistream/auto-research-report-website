@@ -74,7 +74,7 @@ export default function ResearchAtlas() {
           </button>)}
         </div>
       </section>}
-      <ResearchDirections showComparisons={communityView} selected={query.get("category")} onSelect={id => update("category", id)} />
+      <ResearchDirections count={visible.length} showComparisons={communityView} selected={query.get("category")} onSelect={id => update("category", id)} />
       <div className="gm-filters">
         <label className="gm-search"><span><Search size={15} aria-hidden />检索 MOD</span>
           <input value={query.get("search") ?? ""} onChange={e => update("search", e.target.value)} placeholder="名称、问题、PR 编号或人员" /></label>
@@ -93,7 +93,7 @@ export default function ResearchAtlas() {
         </select></label>
         <button type="button" onClick={() => setQuery(communityView ? { view: "research-community" } : {})}>重置筛选</button>
       </div>
-      <p className="gm-result" role="status">{visible.length} / {directory.length} 项 MOD 与支撑组件</p>
+      <p id="mod-results" tabIndex={-1} className="gm-result" role="status">{visible.length} / {directory.length} 项 MOD 与支撑组件</p>
       {visible.length ? <div className="gm-grid">{visible.map(mod => <ResearchCard key={mod.id} mod={mod} comparison={researchComparisons.get(mod.id)}
           showComparison={communityView} href={researchHref(query, { researchMod: mod.id })} compareHref={researchHref(query, { researchMod: mod.id, section: "compare" })} />)}</div>
         : <Empty>当前条件没有匹配的 MOD，可以调整或重置筛选。</Empty>}

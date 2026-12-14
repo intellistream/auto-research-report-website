@@ -107,7 +107,7 @@ export default function DailyReportReader({
   version: Version;
   result?: { data?: Report; error?: string };
 }) {
-  const [query] = useSearchParams();
+  const [query, setQuery] = useSearchParams();
   const record = catalog.days[day];
   const report = result?.data;
   const readerIntro = useMemo(() => report ? publicDailyIntro(report) : [], [report]);
@@ -116,8 +116,15 @@ export default function DailyReportReader({
   const flow = useMemo(() => (report ? reportFlow(report, version.sha256) : []), [report, version.sha256]);
   const section = query.get("section");
 
-  const [sourceFilter, setSourceFilter] = useState<"" | "vllm" | "ascend" | "paper">("");
-  const [searchTerm, setSearchTerm] = useState("");
+  const source = query.get("readerSource");
+  const sourceFilter = source === "vllm" || source === "ascend" || source === "paper" ? source : "";
+  const searchTerm = query.get("readerQuery") ?? "";
+  function updateFilters(source: string, term: string) {
+    const next = new URLSearchParams(query);
+    if (source) next.set("readerSource", source); else next.delete("readerSource");
+    if (term) next.set("readerQuery", term); else next.delete("readerQuery");
+    setQuery(next, { replace: true });
+  }
   const [activeSection, setActiveSection] = useState<string>("");
   const [tocMobileOpen, setTocMobileOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string>("");
@@ -154,8 +161,6 @@ export default function DailyReportReader({
   );
 
   useEffect(() => {
-    setSourceFilter("");
-    setSearchTerm("");
     setTocMobileOpen(false);
   }, [day, version.sha256]);
 
@@ -356,7 +361,7 @@ export default function DailyReportReader({
               type="button"
               aria-pressed={sourceFilter === key}
               className={sourceFilter === key ? "pill-btn active" : "pill-btn"}
-              onClick={() => setSourceFilter(key as typeof sourceFilter)}
+              onClick={() => updateFilters(key, searchTerm)}
             >
               {label}
             </button>
@@ -368,7 +373,7 @@ export default function DailyReportReader({
           <input
             type="search"
             value={searchTerm}
-            onChange={(event) => setSearchTerm(event.target.value)}
+            onChange={(event) => updateFilters(sourceFilter, event.target.value)}
             placeholder="在本期正文中检索算子、模型、PR 编号…"
             aria-label="在本期正文中检索"
             autoComplete="off"
@@ -378,7 +383,7 @@ export default function DailyReportReader({
               type="button"
               className="archive-clear-input"
               aria-label="清空页内搜索"
-              onClick={() => setSearchTerm("")}
+              onClick={() => updateFilters(sourceFilter, "")}
             >
               <X size={13} />
             </button>
@@ -394,8 +399,7 @@ export default function DailyReportReader({
               type="button"
               className="filter-reset-btn"
               onClick={() => {
-                setSourceFilter("");
-                setSearchTerm("");
+                updateFilters("", "");
                 if (filteredAnchor) requestAnimationFrame(() => document.getElementById(section)?.scrollIntoView({ block: "start" }));
               }}
             >
@@ -407,7 +411,12 @@ export default function DailyReportReader({
 
       {/* Main 2-Column Reader Workspace */}
       <div className="docx-columns reader-columns">
-        <aside className="reader-toc-wrap">
+        <aside className="reader-toc-wrap" onKeyDown={event => {
+          if (event.key === "Escape") {
+            setTocMobileOpen(false);
+            event.currentTarget.querySelector("button")?.focus();
+          }
+        }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setTocMobileOpen(false); }}>
           <button
             type="button"
             className="reader-toc-mobile-btn"
@@ -436,7 +445,10 @@ export default function DailyReportReader({
                   key={item.key}
                   to={reportLink(item.key)}
                   aria-current={isCurrent ? "location" : undefined}
-                  onClick={() => setTocMobileOpen(false)}
+                  onClick={() => {
+                    setTocMobileOpen(false);
+                    if (section === item.key) document.getElementById(item.key)?.scrollIntoView({ block: "start" });
+                  }}
                 >
                   <span className="toc-index">{String(idx + 1).padStart(2, "0")}</span>
                   <span className="toc-text">{stripLeadingIndex(item.title)}</span>
@@ -516,6 +528,17 @@ export default function DailyReportReader({
                     }
                     if (block.kind === "group") {
                       if (isFiltering) return null;
+                      const next = item.blocks[index + 1];
+                      const after = item.blocks[index + 2];
+                      if (next?.kind === "entry" && (!after || after.kind === "group")) {
+                        const title = next.title.replace(/\s/g, "");
+                        const group = block.title.replace(/\s/g, "");
+                        // Single-entry headings sometimes omit a short qualifier in the entry title.
+                        let prefix = 0;
+                        while (prefix < group.length && group[prefix] === title[prefix]) prefix++;
+                        if (group === title || (group.length >= 14 && prefix >= 10 && title.length - group.length <= 3
+                          && title.length > group.length && title.endsWith(group.slice(prefix)))) return null;
+                      }
                       return (
                         <h3 key={index} className="reader-group-heading">
                           {block.title}
@@ -627,8 +650,7 @@ export default function DailyReportReader({
                 type="button"
                 className="docx-secondary"
                 onClick={() => {
-                  setSourceFilter("");
-                  setSearchTerm("");
+                  updateFilters("", "");
                 }}
               >
                 显示本期全部内容

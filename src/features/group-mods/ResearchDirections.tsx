@@ -12,7 +12,7 @@ const directions = researchAtlas.categories.map((category, index) => {
   return { ...category, count: mods.length, ours, other, unknown: mods.length - ours - other, color: colors[index], share: 100 * mods.length / total, comparisons };
 });
 
-export function ResearchDirections({ selected, onSelect, showComparisons }: { selected: string | null; onSelect: (id: string) => void; showComparisons: boolean }) {
+export function ResearchDirections({ selected, onSelect, showComparisons, count }: { count: number; selected: string | null; onSelect: (id: string) => void; showComparisons: boolean }) {
   let offset = 0;
   return <section className="gm-stage-section" aria-labelledby="research-directions">
     <h2 id="research-directions">按研究方向查看</h2>
@@ -32,13 +32,19 @@ export function ResearchDirections({ selected, onSelect, showComparisons }: { se
         </div>
       </figure>
       <div className="gm-stages" role="group" aria-label="按研究方向筛选 MOD">
-        {directions.map(item => <button key={item.id} type="button" aria-pressed={item.id === selected} onClick={() => onSelect(item.id === selected ? "" : item.id)}>
+        {directions.map(item => <div key={item.id} className="direction-choice"><button type="button" aria-pressed={item.id === selected} onClick={() => onSelect(item.id === selected ? "" : item.id)}>
           <i className="gm-stage-swatch" aria-hidden="true" style={{ background: item.color }} />
           <span className="gm-stage-name">{item.name}<small>{item.count} 项 · 张书豪组 {item.ours} · 其他老师组 {item.other}{item.unknown > 0 && ` · 归属未确认 ${item.unknown}`}</small>
             {showComparisons && <small>{comparisonTypes.filter(kind => item.comparisons[kind] > 0)
               .map(kind => comparisonLabels[kind] + " " + item.comparisons[kind] + " 项").join(" · ")}</small>}</span>
           <strong>{item.share.toFixed(1)}%</strong>
-        </button>)}
+        </button>
+          {item.id === selected && <button type="button" className="direction-results" onClick={() => {
+            const target = document.getElementById("mod-results");
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView({ block: "start" });
+          }}>查看 {count} 项 ↓</button>}
+        </div>)}
       </div>
     </div>
     <p className="gm-stage-note gm-muted">占比按全部 {total} 项计算。点选方向筛选目录，再点一次取消。</p>

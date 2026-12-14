@@ -95,7 +95,7 @@ export default function DocxPreview() {
           <Routes><Route path="/workloads/:slug?" element={<WorkloadAnalysis />} /></Routes>
         </Suspense>
       ) : groupRoute ? (
-        <Suspense fallback={<div className="overview-status-card" role="status">正在打开组内 MOD…</div>}><Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes></Suspense>
+        <AsyncLoadBoundary fallback={<PageLoadError />}><Suspense fallback={<section className="reading-load"><h1>组内 MOD</h1><p role="status">正在打开组内 MOD…</p></section>}><Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes></Suspense></AsyncLoadBoundary>
       ) : pathname === "/contributors" ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开贡献者页面…</div>}>
           <Contributors />

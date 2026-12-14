@@ -67,3 +67,20 @@
 .sd-scope-stages{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr);gap:.3rem;align-items:center}
 .sd-evidence-dialog{--acl-modal-accent:var(--brand-primary);width:min(900px,calc(100% - 2rem))}.sd-card-detail .acl-v2-field-grid p,.sd-card-detail .acl-v2-evidence p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.sd-card-detail .acl-v2-evidence p{font-size:.82rem}.sd-dialog-position{font-size:.8rem;align-self:center}.sd-card-relevance{border-left:3px solid var(--brand-primary);padding-left:.65rem}.sd-dialog-header .acl-summary-orig{display:block;overflow:visible}
 @media(max-width:480px){.sd-scope-stages{grid-template-columns:1fr}.sd-scope-stages>span{transform:rotate(90deg)}.sd-analysis-filter input{min-width:0;width:100%}.sd-evidence-dialog{width:calc(100% - 1rem);max-height:calc(100dvh - 1rem)}}
+
+.problem-menu { position:sticky; top:calc(var(--header-height) + 8px); z-index:45; align-self:start; min-width:0; background:var(--bg-surface); border-radius:10px; box-shadow:var(--shadow-sm) }
+.problem-menu .sd-analysis-jump { display:grid; grid-template-columns:1fr; padding:8px; max-height:calc(100dvh - var(--header-height) - 88px); overflow:auto; overscroll-behavior:contain }
+.problem-menu button { line-height:1.45; font-size:14px }
+.problem-toggle { width:100%; color:var(--brand-primary); font-weight:650 }
+@media(min-width:1201px) {
+  .specdec-analysis { grid-template-columns:238px minmax(0,1fr) }
+  .specdec-analysis > * { grid-column:2; min-width:0 }
+  .specdec-analysis > .problem-menu { grid-column:1; grid-row:1 / span 4; position:sticky }
+  .specdec-analysis > .sd-analysis-intro { grid-row:1 }
+  .problem-toggle { display:none }
+}
+@media(max-width:1200px) {
+  .problem-menu .sd-analysis-jump { position:absolute; top:100%; inset-inline:0; background:var(--bg-surface); box-shadow:var(--shadow-md) }
+  .problem-menu .sd-analysis-jump[data-open=false] { display:none }
+  .specdec-analysis .sd-analysis-problem { scroll-margin-top:calc(var(--header-height) + 72px) }
+}

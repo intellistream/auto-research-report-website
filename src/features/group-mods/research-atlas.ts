@@ -54,7 +54,7 @@ export function isResearchAtlasRoute(pathname: string, query: URLSearchParams) {
     && (!query.has("relation") || query.has("researchMod"));
 }
 
-const normalized = (value: string) => value.normalize("NFKC").toLocaleLowerCase();
+const normalized = (value: string) => value.normalize("NFKC").toLocaleLowerCase().replaceAll("投机解码", "推测解码");
 
 export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams, comparisonText?: (id: string) => string) {
   const team = query.get("team");
@@ -65,7 +65,7 @@ export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams,
     if (team && mod.team !== team) return false;
     if (category && mod.classification !== category) return false;
     if (status && mod.registryStatus !== status) return false;
-    const text = normalized([mod.id, mod.displayName, mod.englishName, mod.classification, mod.subcategory, mod.background, mod.problem, mod.idea, mod.people, mod.contribution, mod.effect, ...Object.values(mod.summary), comparisonText?.(mod.id)].join(" "));
+    const text = normalized([mod.id, mod.displayName, mod.englishName, mod.classification, atlas.categories.find(c => c.id === mod.classification)?.name, mod.subcategory, mod.background, mod.problem, mod.idea, mod.people, mod.contribution, mod.effect, ...Object.values(mod.summary), comparisonText?.(mod.id)].join(" "));
     return words.every(word => text.includes(word));
   });
 }

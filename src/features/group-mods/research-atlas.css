@@ -19,3 +19,7 @@
 .gm-atlas .gm-atlas-sources { list-style: none; margin: 0; padding-left: 0; }
 .gm-atlas-source { margin-top: .9rem; scroll-margin-top: 5rem; overflow-wrap: anywhere; }
 .gm-atlas-source + .gm-atlas-source { border-top: 1px solid var(--border-subtle); padding-top: .8rem; }
+
+.direction-choice { display: grid; min-width:0; align-content:start }
+.gm-stages .direction-choice .direction-results { display:block; color:var(--brand-primary); background:var(--brand-soft); min-height:40px; text-align:center; font-weight:650 }
+#mod-results { scroll-margin-top:calc(var(--header-height) + 20px) }

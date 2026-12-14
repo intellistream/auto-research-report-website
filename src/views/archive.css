@@ -469,3 +469,17 @@
     display: none;
   }
 }
+
+.archive-history summary { cursor:pointer; color:var(--brand-primary); font-weight:600; padding:10px 0 }
+.archive-history .archive-zip-btn { margin-bottom:12px }
+@media(max-width:720px) {
+  .archive-v3 .archive-hero { padding:0; border:0; background:none; box-shadow:none }
+  .archive-hero-copy :is(p,.docx-eyebrow) { display:none }
+  .archive-v3 { gap:12px }
+  .archive-v3 .archive-toolbar { grid-row:2; padding:12px; gap:10px }
+  .archive-v3 .archive-filter-pills { gap:8px }
+  .archive-v3 .archive-hero h1 { margin:0; font-size:26px }
+  .archive-v3 .archive-month-section { gap:8px }
+}
+
+.archive-latest { display:inline-flex; align-items:center; min-height:44px; font-weight:650; font-size:14px }

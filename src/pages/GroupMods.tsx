@@ -49,8 +49,8 @@ export default function GroupMods() {
 }
 function SnapshotGroupMods() {
  const [query]=useSearchParams();const result=useGroupData(query.get("snapshot"));
- if(result.error)return <section className="gm-page"><h1>组内 MOD</h1><p className="gm-error" role="alert">{result.error}</p><Link to="/group-mods">打开当前有效快照</Link></section>;
- if(!result.bundle||!result.index)return <p className="overview-status-card" role="status">正在核验并打开组内 MOD 数据…</p>;
+ if(result.error)return <section className="gm-page"><h1>组内 MOD</h1><p className="gm-error" role="alert">{result.error}</p><button type="button" onClick={() => window.location.reload()}>重试</button> <Link to="/group-mods">打开当前有效快照</Link></section>;
+ if(!result.bundle||!result.index)return <section className="reading-load"><h1>组内 MOD</h1><p role="status">正在核验并打开组内 MOD 数据…</p></section>;
  return <GroupModContent bundle={result.bundle} index={result.index}/>;
 }
 export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex}) {

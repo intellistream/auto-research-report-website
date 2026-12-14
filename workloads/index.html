@@ -1,15 +1,16 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>全周期观测 · Workload Observatory</title>
+<title>负载分析 · 推理性能研报</title>
 <link rel="stylesheet" href="./observatory.css">
-<aside class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div>Workload<small>OBSERVATORY</small></div></div><a class="workbench-return" href="../#/">← 返回 Workbench</a><div class="nav-label">观测与分析</div><nav aria-label="页面导航"><a class="active" href="#data-import">当前结果</a><a href="#anomaly-decisions">诊断总览</a><a href="#batch">关系与证据</a><a href="#within-analysis">类内分析</a><a href="#supplementary-stage">分布与对照</a><a href="#review-stage">AI 分析</a></nav><div class="sidebar-foot">C · 负载条件　B · 实际行为<br>P · 系统压力　Z · 运行配置</div></aside>
-<header class="page-header" id="overview"><a class="workbench-mobile" href="../#/">返回 Workbench</a><h1>负载异常诊断</h1><p id="load-status" role="status">正在读取分析结果…</p></header>
+<aside class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div>推理性能研报<small>SAGE · WORKLOAD</small></div></div><a class="workbench-return" href="../#/">← 返回研报总览</a><div class="nav-label">观测与分析</div><nav aria-label="页面导航"><a class="active" href="#data-import">当前结果</a><a href="#anomaly-decisions">诊断总览</a><a href="#batch">关系与证据</a><a href="#within-analysis">类内分析</a><a href="#supplementary-stage">分布与对照</a><a href="#review-stage">AI 分析</a></nav><div class="sidebar-foot">C · 负载条件　B · 实际行为<br>P · 系统压力　Z · 运行配置</div></aside>
+<header class="page-header" id="overview"><nav class="workload-path" aria-label="面包屑"><a href="../#/">推理性能研报</a> / 负载分析</nav><h1>负载异常诊断</h1><p id="load-status" role="status">正在读取分析结果…</p></header>
 <section class="panel" id="data-import">
 <div class="source-heading">
 <div><h2>当前分析结果</h2><p id="website-status"></p><div class="source-meta" id="active-run"></div></div>
 <div class="source-actions"><button id="data-audit-button">数据详情</button></div>
 </div>
+<div id="plot-summary" role="status" hidden></div>
 <p id="selection-notice" role="status" hidden></p>
 <details id="source-controls"><summary>切换负载或运行</summary>
 <div class="toolbar" id="data-selectors"><label>来源<select id="source-kind"><option value="offline">开源 · 负载刻画</option><option value="production">线上 · 问题诊断</option><option value="unclassified">待标注来源</option></select></label><label>负载类别<select id="workload-choice"></select></label><label>数据集<select id="dataset-choice"></select></label><label>分析记录<select id="run-choice"></select></label><button class="primary" id="apply-selection">应用选择</button></div>

@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { loginRouteFor } from "./workbench-navigation";
-import { publicSelectionPath, type PublicSelection } from "./public-content-source";
+import { type PublicSelection } from "./public-content-source";
 import { WorkbenchError, type WorkbenchApi } from "./workbench-api";
 import type { CreationReceipt, Evaluation, FeedbackPage } from "./content-feedback-types";
 import "./content-feedback.css";
@@ -154,6 +154,7 @@ export function SelectionFeedback(props: SelectionFeedbackProps) {
 
 function SelectionFeedbackDrawer({ selection, preview, disabled = false, onOpened, sourceId, persistent = true }: SelectionFeedbackProps) {
   const state = useWorkbenchSession();
+  const location = useLocation();
   const id = useId();
   const [draft, setDraft] = useState<PublicSelection | null>(null);
   const [open, setOpen] = useState(false);
@@ -258,7 +259,7 @@ function SelectionFeedbackDrawer({ selection, preview, disabled = false, onOpene
         <div className="public-notes-body">
           {draft && <><h3>选取的原文</h3><blockquote aria-label="反馈对应的原文">{draft.highlightText}</blockquote></>}
           {preview ? <p>公开预览仅展示选文。真实提交请进入工作台。</p>
-            : !state?.session ? <Link to={loginRouteFor(draft ? publicSelectionPath(draft.target) : "/feedback")}>登录后反馈</Link>
+            : !state?.session ? <Link to={loginRouteFor(location.pathname, location.search)}>登录并返回此处</Link>
             : !draft ? (open && (sourceId || selection?.target.dailyReportId)
               ? <FeedbackHistory api={state.api} source={(sourceId || selection?.target.dailyReportId)!} />
               : open ? <p>请先打开一份原文，查看对应反馈。</p> : null)

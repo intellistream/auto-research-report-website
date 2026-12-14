@@ -16,7 +16,7 @@ import DirectionDistribution from "../pages/DirectionDistribution";
 import InferenceMap from "../pages/InferenceMap";
 import ReportTrends, { uniquePRs } from "../pages/ReportTrends";
 import { selectChapterIntros, type FlowIndex } from "../pages/chapter-intros";
-import { localReports, type Catalog } from "../pages/report-preview-data";
+import { localReports, useJson, type Report, type Catalog } from "../pages/report-preview-data";
 import spotlight from "virtual:topic-spotlight";
 import OverviewFilters from "./OverviewFilters";
 import "./overview.css";
@@ -48,7 +48,24 @@ export default function OverviewPage({
 
   const latestDay = days[0];
   const latest = catalog.days[latestDay];
-  const latestCounts = latest.versions.find((version) => version.sha256 === latest.current)?.counts;
+  const latestVersion = latest.versions.find(version => version.sha256 === latest.current);
+  const latestCounts = latestVersion?.counts;
+  const report = useJson<Report>(latestVersion?.path);
+  const highlights = useMemo(() => {
+    const candidates = report?.data?.sections?.flatMap(section => section.blocks.flatMap(block => {
+      if (block.kind !== "entry" || block.needsReview || block.titlePending) return [];
+      const effect = block.paragraphs.map(parts => parts.map(p => p.text).join(""))
+        .find(line => /^效果与边界[：:]/.test(line))?.slice(6).trim();
+      if (!effect) return [];
+      const evidence = effect.match(/^[^。！？]+[。！？]/)?.[0].replace(/\s*\n+\s*/g, "") ?? effect;
+      return [{ number: block.number, title: block.title, evidence }];
+    })) ?? [];
+    const concise = candidates.filter(row => row.evidence.length <= 120 && /[0-9]/.test(row.evidence) && /完成|启动|降低|提升|减少|通过|→|%/.test(row.evidence));
+    const pool = [...concise, ...candidates];
+    const first = pool[0];
+    const second = pool.find(item => item.number[0] !== first.number[0]) ?? pool.find(item => item.number !== first.number);
+    return first ? second ? [first, second] : [first] : [];
+  }, [report?.data]);
 
   function selectStage(stage: string) {
     const next = new URLSearchParams(query);
@@ -138,9 +155,13 @@ export default function OverviewPage({
             </span>
           </div>
           <h1>推理性能研报</h1>
-          <p className="overview-hero-lead">
-            按日期持续追踪大模型推理引擎工程演进，沿<strong>单个请求的全生命周期</strong>拆解优化机制、适用边界与可核验源码证据。
-          </p>
+          {highlights.length ? <div className="issue-highlights" aria-label="本期结论">
+            <span className="docx-eyebrow">本期结论 · {latestDay}</span>
+            {highlights.map(row => <Link key={row.number} to={`/reports/${latestDay}?section=${row.number}`}>
+              <strong><span>{row.number.startsWith("A") ? "Ascend" : row.number.startsWith("V") ? "vLLM" : "论文"} · {row.number}</span> {row.title} ↗</strong>
+              <p>{row.evidence}</p>
+            </Link>)}
+          </div> : <p className="overview-hero-lead">按日期持续追踪大模型推理引擎工程演进，沿单个请求的全生命周期拆解优化机制、适用边界与可核验源码证据。</p>}
           <div className="overview-hero-actions">
             <a
               href="#lifecycle-explorer"

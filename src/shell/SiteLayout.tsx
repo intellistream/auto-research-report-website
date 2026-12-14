@@ -53,9 +53,34 @@ export default function SiteLayout({
   wide?: boolean;
   children: ReactNode;
 }) {
-  const { pathname } = useLocation();
-  const previousPath = useRef(pathname);
   const mainRef = useRef<HTMLElement>(null);
+  const { pathname, search } = useLocation();
+  useEffect(() => {
+    const params = new URLSearchParams(search);
+    const day = pathname.match(/^\/reports\/\d{4}-(\d{2})-(\d{2})$/);
+    const views: Record<string,string> = { analysis: "专题剖析", evidence: "PR 与趋势", report: "研究报告" };
+    const titles: Record<string,string> = { "/reports": "日报档案", "/topics": "技术专题", "/contributors": "贡献者", "/research": "研究查询", "/login": "登录", "/register": "注册" };
+    const update = () => {
+      let title = titles[pathname];
+      if (day) title = Number(day[1]) + " 月 " + Number(day[2]) + " 日日报";
+      if (pathname.startsWith("/topics/")) {
+        const name = pathname.endsWith("/speculative-decoding") ? "推测解码" : mainRef.current?.querySelector("h1")?.textContent?.trim();
+        title = [name || "技术专题", views[params.get("view") ?? ""]].filter(Boolean).join(" · ");
+      }
+      if (pathname.startsWith("/group-mods")) {
+        const name = mainRef.current?.querySelector("h1")?.textContent?.trim();
+        title = name && name !== "组内 MOD" ? name + " · 组内 MOD" : "组内 MOD";
+      }
+      const next = title ? title + " · 推理性能研报" : "推理性能研报";
+      if (document.title !== next) document.title = next;
+    };
+    update();
+    if (!mainRef.current || !/^\/(topics|group-mods)/.test(pathname)) return;
+    const observer = new MutationObserver(update);
+    observer.observe(mainRef.current, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, [pathname, search]);
+  const previousPath = useRef(pathname);
   const [searchOpen, setSearchOpen] = useState(false);
   const [assistantHidden, setAssistantHidden] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -136,14 +161,14 @@ export default function SiteLayout({
         </div>
       )}
 
-      <header className="site-header">
+      <header className="site-header" onKeyDown={e => { if (e.key === "Escape") setMobileMenuOpen(false); }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setMobileMenuOpen(false); }}>
         <div className="site-header-inner">
           <Link className="site-brand" to="/" aria-label="社区研报首页">
             <span className="site-brand-emblem" aria-hidden="true">
               <Activity size={19} strokeWidth={2.3} />
             </span>
             <span className="site-brand-text">
-              <strong>推理性能研报</strong>
+              <strong>推理<span className="brand-detail">性能</span>研报</strong>
               <small translate="no">SAGE · INFERENCE RESEARCH</small>
             </span>
           </Link>
@@ -163,7 +188,7 @@ export default function SiteLayout({
             </NavLink>
             <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
             <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
-            <NavLink to="/research">
+            <NavLink className="primary-research" to="/research">
               <Search size={15} aria-hidden />
               研究查询
             </NavLink>
@@ -206,14 +231,14 @@ export default function SiteLayout({
               aria-label={mobileMenuOpen ? "收起导航菜单" : "展开导航菜单"}
               onClick={() => setMobileMenuOpen((v) => !v)}
             >
-              {mobileMenuOpen ? <X size={19} aria-hidden /> : <Menu size={19} aria-hidden />}
+              <span className="more-label">更多</span>{mobileMenuOpen ? <X size={19} aria-hidden /> : <Menu size={19} aria-hidden />}
             </button>
             <WorkbenchAccount />
           </div>
         </div>
 
         {mobileMenuOpen && (
-          <nav className="site-nav-mobile" aria-label="移动端主导航">
+          <nav onClick={() => setMobileMenuOpen(false)} className="site-nav-mobile" aria-label="移动端主导航">
             <NavLink to="/" end>
               <Compass size={16} aria-hidden />
               优化总览
@@ -228,7 +253,7 @@ export default function SiteLayout({
             </NavLink>
             <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
             <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
-            <NavLink to="/research">
+            <NavLink className="primary-research" to="/research">
               <Search size={16} aria-hidden />
               研究查询
             </NavLink>

@@ -37,9 +37,3 @@
   .wb-header-signin > span { display: none; }
   .wb-header-signin, .wb-header-signin-unavailable > summary { width: 2.75rem; padding: .5rem; }
 }
-
-@media (min-width: 1161px) and (max-width: 1300px) {
-  .site-nav-desktop { display: none; }
-  .site-mobile-toggle { display: inline-grid; }
-  .site-nav-mobile { display: grid; gap: 4px; }
-}

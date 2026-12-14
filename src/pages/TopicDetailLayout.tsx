@@ -61,10 +61,15 @@ export default function TopicDetailLayout({
             const target = document.getElementById("topic-related-mods");
             target?.focus({ preventScroll: true });
             target?.scrollIntoView({ block: "start" });
-          }}>关联 MOD</button>}
+          }}>关联 MOD <span aria-hidden="true">（{mods.length}）</span></button>}
       </TopicSectionNav>
       {children}
-      {mods.length > 0 && <RelatedGroupMods mods={mods} />}
+      {mods.length > 0 && <><RelatedGroupMods mods={mods} />
+        <button className="topic-return" type="button" onClick={() => {
+          const trigger = document.querySelector<HTMLButtonElement>(".topic-related-mods-jump");
+          trigger?.focus({ preventScroll: true });
+          trigger?.scrollIntoView({ block: "center" });
+        }}>↑ 返回专题导航</button></>}
     </div>
   );
 }
