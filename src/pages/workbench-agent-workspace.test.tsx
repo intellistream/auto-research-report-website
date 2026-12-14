@@ -392,7 +392,7 @@ describe("floating assistant session revalidation and IME draft isolation", () =
   it("does not expose an editor to an anonymous member", async () => {
     serverSession = undefined; await showAssistant();
     expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
-    expect(screen.getByRole("link", { name: "登录工作台" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "登录并返回此处" }).getAttribute("href")).toContain("/login?next=");
   });
 
   it("keeps a viewer's textarea and actions disabled during checks", async () => {

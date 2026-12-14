@@ -11,9 +11,17 @@ import { readerInputs, previousPublicIndex, isPinnedPublicRoute, preservedPublic
 
 const dir = fileURLToPath(new URL("../public/feedback-pages/", import.meta.url));
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const pendingWrites = new Map();
 async function immutable(folder, extension, bytes) {
   const digest = sha(bytes),
     path = dir + folder + "/" + digest + extension;
+  // A second capture must not compare against a partially written file.
+  if (pendingWrites.has(path)) return pendingWrites.get(path);
+  const pending = writeSnapshot(folder, path, bytes, digest);
+  pendingWrites.set(path, pending);
+  try { return await pending; } finally { pendingWrites.delete(path); }
+}
+async function writeSnapshot(folder, path, bytes, digest) {
   await mkdir(dir + folder, { recursive: true });
   try {
     await writeFile(path, bytes, { flag: "wx" });
@@ -209,7 +217,7 @@ try {
     }
   }
   let number = 0;
-  const pages = await Promise.all(Array.from({ length: 3 }, () => context.newPage()));
+  const pages = await Promise.all(Array.from({ length: Math.min(10, Math.max(1, Number.parseInt(process.env.FEEDBACK_WORKERS, 10) || 3)) }, () => context.newPage()));
   for (const page of pages) page.on("pageerror", (error) => console.error(page.url(), error.message));
   while (queue.length) {
     const batch = queue.splice(0, pages.length);
