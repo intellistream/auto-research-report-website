@@ -870,8 +870,11 @@ def test_stage_configuration_timeout_headroom_and_legacy_deep_enum(runs):
     for skill in WORKFLOWS:
         for stage in workflow(skill, "v1"):
             assert stage.maxOutputChars > 0 and 0 <= stage.maxBoundedLoops <= 3
-            assert stage.timeoutSeconds <= 115
-    for timeout in (0, -1, 116, float("inf"), float("nan")):
+            assert 120 <= stage.timeoutSeconds <= 150
+    assert (
+        workflow("paper_reading", "v1", timeouts={"ingest_evidence": 460})[0].timeoutSeconds == 460
+    )
+    for timeout in (0, -1, 461, float("inf"), float("nan")):
         with pytest.raises(ValueError):
             workflow("paper_reading", "v1", timeouts={"ingest_evidence": timeout})
     parsed = CreateSkillRun(

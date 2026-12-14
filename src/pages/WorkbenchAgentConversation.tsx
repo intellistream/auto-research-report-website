@@ -7,7 +7,7 @@ import WorkbenchTurnEvidence from "./WorkbenchTurnEvidence";
 import type { TurnEvidence } from "./workbench-agent-contracts";
 import WorkbenchContentState from "./WorkbenchContentState";
 import { agentTurnErrorMessage, type AgentMessage, type AgentTurn, type MemberRole, type ResearchCard, type WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
-import { isTurnStreaming, turnContentUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
+import { isTurnStreaming, liveTurnContentUnavailable, turnSourcesUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
 import { FeedbackLookupCard } from "./agent-feedback-results";
 import WorkbenchAgentMessage, { AgentSkillBadge } from "./WorkbenchAgentMessage";
 import { AgentFailureCard, NoteLookupCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
@@ -63,8 +63,7 @@ const HistoricalMessages = memo(function HistoricalMessages({ messages, turns, p
   const attached = new Set<string>();
   return <div className="wb-agent-messages">{messages?.map(message => {
     const receipt = turns.find(turn => turn.turnId === message.turnId);
-    // Stored completed messages do not need SSE replay; source/auth checks still apply.
-    const unavailable = turnContentUnavailable(receipt, receipt?.state !== "completed");
+    const unavailable = turnSourcesUnavailable(receipt);
     return <div key={message.messageId}>
       <HistoricalMessage message={unavailable ? { ...message, sourceRedacted: true } : message} onOpenReport={onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />
       {!unavailable && message.role === "assistant" && !message.sourceRedacted && message.paragraphs === undefined && message.turnId && props.onLoadTurnSources && <WorkbenchTurnEvidence
@@ -86,7 +85,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
   const merged = !!turn && state.sessionDetail?.messages.some(message => message.role === "assistant" && message.turnId === turn.turnId);
   const turns = state.sessionDetail?.turns || [], savedTurn = turns.find(item => item.turnId === turn?.turnId);
   const paragraphAnswer = turn?.paragraphs !== undefined || state.sessionDetail?.messages.some(message => message.turnId === turn?.turnId && message.role === "assistant" && message.paragraphs !== undefined);
-  const contentUnavailable = !!turn?.replayIncomplete || turnContentUnavailable(savedTurn);
+  const contentUnavailable = !!turn?.replayIncomplete || liveTurnContentUnavailable(savedTurn);
   return <>
     <header className="wb-agent-heading" hidden={props.hidden}><button className="wb-agent-icon-button wb-agent-drawer-toggle" aria-label="打开项目与对话" title="打开项目与对话" aria-controls={props.sidebarId || "wb-agent-sidebar"} onClick={props.onToggleDrawer}><Menu size={18} aria-hidden="true" /></button><div className="wb-agent-breadcrumb">
       <span className="wb-agent-meta">{project?.name || (state.activeProjectId ? "项目" : "未归入项目")}</span>

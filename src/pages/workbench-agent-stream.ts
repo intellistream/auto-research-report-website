@@ -301,7 +301,7 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
           connection.abort();
         }
         check();
-        if (failure instanceof AgentApiError && (failure.authLost || failure.code === "stream_resume_unavailable"
+        if (failure instanceof AgentApiError && (failure.authLost || failure.code === "rate_limited" || failure.code === "stream_resume_unavailable"
           || failure.code === "frame_too_large" || failure.code === "invalid_response"
           || (failure.status > 0 && failure.status < 500 && failure.status !== 429))) throw failure;
         if (completion) break;

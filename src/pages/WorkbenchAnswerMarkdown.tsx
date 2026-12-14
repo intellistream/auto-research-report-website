@@ -1,3 +1,6 @@
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import { memo } from "react";
 import { AsyncLoadBoundary } from "../shell/AsyncLoadBoundary";
 import ResearchAssistantMarkdown from "../shell/ResearchAssistantMarkdown";
@@ -16,6 +19,27 @@ export const WorkbenchAnswerMarkdown = memo(function WorkbenchAnswerMarkdown({ t
 const listMarker = /^\s*(?:[-+*]|\d+[.)])\s/;
 const tableDivider = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 
+// A paragraph break normally ends a table. Only join explicit pipe-delimited
+// rows of the same width. A new header wins, even if its divider is split off.
+function columns(line: string) {
+  const cells = line.trim().replace(/\\./g, "x").replace(/^\||\|$/g, "");
+  return cells.split("|").length;
+}
+
+const parser = unified().use(remarkParse).use(remarkGfm);
+function shareDefinitions(groups: Group[]) {
+  if (groups.length < 2 || !groups.some(g => g.text.includes("]:"))) return;
+  // Parse the original blocks, so examples in code fences never define links.
+  // Prefix only definitions, never prose, and keep the renderer's URL policy.
+  const source = groups.map(g => g.text).join("\n\n");
+  const definitions = parser.parse(source).children.flatMap(node =>
+    node.type === "definition" && node.position
+      ? [source.slice(node.position.start.offset, node.position.end.offset)] : []);
+  if (!definitions.length) return;
+  const prefix = definitions.join("\n") + "\n\n";
+  for (const group of groups) if (group.text.includes("[")) group.text = prefix + group.text;
+}
+
 type Part = { index: number; key: number; paragraph: AgentParagraph };
 type Group = { text: string; parts: Part[] };
 
@@ -23,15 +47,19 @@ type Group = { text: string; parts: Part[] };
 // when the producer splits it, and place the original source lists after it.
 export function markdownGroups(paragraphs: AgentParagraph[]) {
   const groups: Group[] = [];
-  let fence = "", list = false, table = false, lastLine = "";
+  let fence = "", list = false, tableWidth = 0, lastLine = "";
   paragraphs.forEach((paragraph, index) => {
     const { text } = paragraph;
     if (!text.trim() && !fence) return;
     const key = (paragraph as AgentParagraph & { paragraphIndex?: number }).paragraphIndex ?? index;
     const part = { index, key, paragraph };
     const lines = text.split(/\r?\n/);
-    const row = !fence && lastLine.includes("|") && lines[0].includes("|")
-      && (table || tableDivider.test(lines[0]));
+    const nextLine = lines[1] ?? paragraphs[index + 1]?.text.split(/\r?\n/, 1)[0] ?? "";
+    const divider = lines[0].includes("|") && tableDivider.test(lines[0]);
+    const newTable = nextLine.includes("|") && tableDivider.test(nextLine);
+    const row = !fence && lastLine.includes("|") && (tableWidth
+      ? !divider && !newTable && /^ {0,3}\|.*\|\s*$/.test(lines[0]) && columns(lines[0]) === tableWidth
+      : divider && columns(lastLine) === columns(lines[0]));
     const continuation = list && (listMarker.test(text) || /^(?: {2}|\t)/.test(text));
     if (fence || row || continuation) {
       const group = groups[groups.length - 1];
@@ -39,7 +67,9 @@ export function markdownGroups(paragraphs: AgentParagraph[]) {
       group.parts.push(part);
     } else {
       groups.push({ text, parts: [part] });
-      list = table = false;
+      list = false;
+      tableWidth = 0;
+      lastLine = "";
     }
     for (const line of lines) {
       const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -48,9 +78,13 @@ export function markdownGroups(paragraphs: AgentParagraph[]) {
         else if (match[1].startsWith(fence) && !match[2].trim()) fence = "";
       }
       if (!fence && listMarker.test(line)) list = true;
-      table = !fence && line.includes("|") && (table || (lastLine.includes("|") && tableDivider.test(line)));
+      if (fence || !line.includes("|")) tableWidth = 0;
+      else if (lastLine.includes("|") && tableDivider.test(line) && columns(lastLine) === columns(line)) {
+        tableWidth = columns(line);
+      }
       lastLine = line;
     }
   });
+  shareDefinitions(groups);
   return groups;
 }

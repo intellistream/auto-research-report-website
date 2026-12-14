@@ -226,3 +226,59 @@ details[open] > .wb-condition::after { content: " −"; }
   .wb-agent-reader .wb-steps { padding-block: 8px; margin-block: 6px; }
   .wb-agent-reader .wb-research-tabs { margin-top: 4px; }
 }
+
+/* Keep the report controls in the scrolling pane. Only the reader heading and tabs stay fixed. */
+.wb-agent-workspace .wb-agent-reader-heading .wb-reader-preset {
+  padding: 4px 8px; min-height: 30px; font-size: 12px; color: #116049; background: #edf6f2; border: none;
+}
+.wb-agent-workspace .wb-agent-reader-resizer:is(:hover,:focus-visible) {
+  box-shadow: 0 0 0 4px #13826224;
+}
+.wb-agent-workspace .wb-agent-reader-resizer::before {
+  content: ""; position: absolute; top: 48%; left: 50%; transform: translateX(-50%);
+  width: 4px; height: 36px; border-radius: 4px; background: #93b7ac;
+}
+.wb-skill-runs .wb-skill-run { border: 0; margin: 0; padding: 0; }
+.wb-skill-run > .wb-research-actions:empty { display: none; }
+.wb-skill-runs > select { max-width: 100%; }
+.wb-run-heading, .wb-reading-tools, .wb-skill-run .wb-output-switch {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
+}
+.wb-research-tabpanel .wb-run-heading h3 { font-size: 14px; margin: 0; padding: 0; }
+.wb-run-heading small { margin-left: auto; color: var(--muted); }
+.wb-run-heading .wb-state { margin: 0; padding: 1px 6px; }
+.wb-research-tabpanel .wb-run-heading button, .wb-research-tabpanel .wb-run-heading .wb-refresh,
+.wb-research-tabpanel .wb-reading-tools button, .wb-research-tabpanel .wb-skill-run .wb-output-switch button {
+  position: static; min-height: 28px; padding: 2px 3px; font-size: 13px; background: transparent;
+}
+.wb-research-tabpanel .wb-skill-run .wb-output-switch { margin: 0; }
+.wb-skill-run .wb-output-switch details { margin-left: auto; }
+.wb-skill-run .wb-output-switch details[open] { flex-basis: 100%; }
+.wb-skill-run :is(.wb-reading-tools,.wb-output-switch) summary { line-height: 28px; }
+.wb-reading-tools { position: relative; margin-block: 2px; }
+.wb-reading-tools nav {
+  position: absolute; inset: 100% 0 auto; z-index: 2; padding: 6px; max-height: 32vh; overflow: auto;
+  background: white; border: 1px solid var(--rule); border-radius: 10px; box-shadow: 0 6px 16px #1739311a;
+}
+.wb-research-tabpanel .wb-reading-tools nav button { display: block; width: 100%; text-align: left; padding-left: 10px; }
+.wb-research-tabpanel .wb-reading-tools nav [data-level="3"] { padding-left: 26px; color: var(--muted); }
+.wb-reading-tools [role=status] { color: var(--green); font-size: 12px; }
+.wb-skill-artifact > .wb-research-warning { margin: 0; padding: 2px 8px; }
+.wb-skill-artifact .wb-paper-table { scroll-behavior: smooth; container-type: inline-size; }
+.wb-skill-artifact .wb-paper-table :is(th,td) { min-width: max(6em, 25cqw); }
+@container (min-width: 600px) {
+  .wb-skill-artifact .wb-paper-table :is(th,td) { min-width: max(6em, 12.5cqw); }
+}
+[data-reader-fullscreen=true] .wb-skill-runs { max-width: 860px; margin-inline: auto; }
+
+@media (min-width: 1280px) {
+  .wb-agent-workspace .wb-agent-reader:has(.wb-skill-runs) .wb-agent-reader-heading {
+    min-height: 42px; padding: 3px 14px;
+  }
+  .wb-agent-reader:has(.wb-skill-runs) .wb-research-tabs { margin: 4px 12px 0; padding: 3px; }
+  .wb-agent-reader:has(.wb-skill-runs) .wb-research-tabs button { min-height: 30px; padding: 2px; }
+  .wb-agent-reader .wb-research-tabpanel[data-report-panel=false]:has(.wb-skill-runs) { padding: 6px 14px 24px; }
+}
+@media (max-width: 1279px) {
+  .wb-agent-reader .wb-reader-preset { display: none; }
+}

@@ -158,4 +158,39 @@ describe("workbench answer Markdown (#277)", () => {
     expect(document.querySelectorAll("[data-paragraph-index]")).toHaveLength(8);
     for (const n of [1,4,7]) expect(screen.getByLabelText(`第 ${n} 段来源`).textContent).toContain("来源 1");
   });
+
+  const firstTable = "| A | B |\n|---|---|\n| a | b |";
+  it.each(["body", "paragraphs"])("keeps prose, consecutive tables and reference links in %s", mode => {
+    const blocks = [firstTable, "结论 | 优先做 X | 不要执行 Y", firstTable,
+      "| C | D | E |\n|---|---|---|\n| x | y | z |", "参阅 [文档][ref]。", "[ref]: https://example.org/doc"];
+    show(mode === "body" ? message(undefined, { body: blocks.join("\n\n") })
+      : message(blocks.map((text,i) => ({text,citations:i === 4 ? [file()] : []}))));
+    expect(screen.getByText(blocks[1]).tagName).toBe("P");
+    expect(screen.getAllByRole("table").map(t => t.querySelectorAll("th").length)).toEqual([2,2,3]);
+    expect(screen.getByRole("cell", {name:"z"})).toBeTruthy();
+    expect(screen.getByRole("link", {name:"文档"}).getAttribute("href")).toBe("https://example.org/doc");
+    if (mode === "paragraphs") expect(screen.getByLabelText("第 5 段来源")).toBeTruthy();
+  });
+  it("recognises a second table when its divider arrives in a separate paragraph", () => {
+    show(message([firstTable, "| C | D |", "|---|---|", "| x | y |"].map(text => ({text, citations:[]}))));
+    expect(screen.getAllByRole("table")).toHaveLength(2);
+    expect(screen.getByRole("columnheader", {name:"C"})).toBeTruthy();
+  });
+  it("does not use fenced definitions or leak link definitions into another message", () => {
+    show(message(["[read][ref]", "```md\n[ref]: https://example.org/wrong\n```", "[ref]: https://example.org/right"].map(text=>({text,citations:[]}))));
+    show(message([{text:"[read][ref]",citations:[]}]));
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.getByRole("link").getAttribute("href")).toBe("https://example.org/right");
+  });
+  it.each(["javascript:noop", "data:text/plain,test", "//example.org", "https://name:pass@example.org"])
+    ("keeps link text but does not navigate to %s", url => {
+      const blocks = [`[inline](${url}) and [defined][ref]`, `[ref]: ${url}`];
+      show(message(undefined, {body:blocks.join("\n\n")}));
+      show(message(blocks.map(text => ({text,citations:[]}))));
+      expect(screen.queryByRole("link")).toBeNull();
+      for (const article of screen.getAllByRole("article")) {
+        expect(article.textContent).toContain("defined");
+        expect(article.textContent).toContain("inline");
+      }
+    });
 });
