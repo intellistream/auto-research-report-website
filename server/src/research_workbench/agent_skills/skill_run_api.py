@@ -4,7 +4,7 @@ import asyncio
 import re
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 from ..agent_runtime.api import strict_body
@@ -130,12 +130,18 @@ def build_skill_run_router(
 
     @router.get("/skill-runs/{runId}/artifacts/{artifactId}", response_model=SkillArtifact)
     async def artifact(
-        runId: str, artifactId: str, request: Request, member=Depends(member_dependency)
+        runId: str,
+        artifactId: str,
+        request: Request,
+        response: Response,
+        member=Depends(member_dependency),
     ):
         parameters(request, set())
-        return await asyncio.to_thread(
-            store.get_artifact, await identity(request, member), runId, artifactId
+        result, length = await asyncio.to_thread(
+            store.get_artifact, await identity(request, member), runId, artifactId, with_length=True
         )
+        response.headers["X-Artifact-Chars"] = str(length)
+        return result
 
     @router.get("/skill-runs/{runId}/verification")
     @router.get("/skill-runs/{runId}/stage-content")

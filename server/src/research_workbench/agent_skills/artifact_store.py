@@ -92,7 +92,7 @@ class ArtifactStore(MaterialManifestStore):
                     if manifest_row["state"] != "confirmed":
                         raise fail(409, "confirmation_required")
                     self._verify_dependencies(db, row, manifest)
-                    if stage_record.recover_unsent(self, db, control, row, identity.owner):
+                    if stage_record.reconcile(self, db, control, row, identity.owner):
                         manifest = self._valid(
                             self._row(db, row["manifest_id"]),
                             db,
@@ -200,7 +200,7 @@ class ArtifactStore(MaterialManifestStore):
         with self.access(identity, run_id) as (db, _, row, _):
             return stage_record.read(db, row, self.clock(), artifact, attempt, stage, content)
 
-    def get_artifact(self, identity, run_id, artifact_id):
+    def get_artifact(self, identity, run_id, artifact_id, *, with_length=False):
         with self.access(identity, run_id) as (db, _, row, _):
             self._expire_artifacts(db, row)
             artifact = db.execute(
@@ -209,7 +209,20 @@ class ArtifactStore(MaterialManifestStore):
             ).fetchone()
             if artifact is None:
                 raise fail(404, "not_found")
-            return SkillArtifact.model_validate_json(artifact["body_json"])
+            body = SkillArtifact.model_validate_json(artifact["body_json"])
+            if not with_length:
+                return body
+            # Count persisted Unicode code points independently of the diagnostic.
+            extra = (
+                db.execute(
+                    "SELECT COALESCE(SUM(length(json_extract(body_json,'$'))),0) "
+                    "FROM research_stage_record WHERE run_id=? AND artifact_id=? AND record_kind='content_part' AND readable_until>?",
+                    (run_id, artifact_id, self.clock()),
+                ).fetchone()[0]
+                if body.state != "revoked"
+                else 0
+            )
+            return body, len(body.markdown) + extra
 
     @staticmethod
     def model_call_key(owner, run_id, version, stage_key, attempt):
@@ -713,7 +726,7 @@ class ArtifactStore(MaterialManifestStore):
         with self.fenced(identity, lease) as values:
             if values is None:
                 return False
-            db, _, row, manifest = values
+            db, control, row, manifest = values
             billing_state = self._attempt(db, row, lease, spec, attempt)
             if (
                 not isinstance(result.markdown, str)
@@ -744,9 +757,14 @@ class ArtifactStore(MaterialManifestStore):
                     (m.sourceKey,),
                 )
             ]
+            recovering = billing_state == "unknown_pending" and result.verification is not None
             if result.verification:
-                if billing_state == "unknown_pending":
-                    raise StageExecutionError("billing_unknown", billing_unknown=True)
+                if recovering:
+                    if stage_record.settlement(
+                        self, control, row, identity.owner, spec.stageKey, attempt
+                    ) != ("settled", result.cost_units):
+                        raise StageExecutionError("billing_unknown", billing_unknown=True)
+                    stage_record.forget(db, lease.run_id, spec.stageKey, attempt)
                 cutoffs.append(stage_record.cutoff(db, manifest, self.clock(), lease.run_id))
             artifact = SkillArtifact(
                 id=str(uuid4()),
@@ -814,6 +832,9 @@ class ArtifactStore(MaterialManifestStore):
                 dict(artifactId=artifact.id, artifactRevision=revision, state=artifact.state),
                 self.clock(),
             )
+            if recovering and next_stage:
+                self._terminal(db, lease, "partial", checkpoint)
+                return False
             if next_stage is None:
                 self._terminal(db, lease, "completed", checkpoint)
             return True

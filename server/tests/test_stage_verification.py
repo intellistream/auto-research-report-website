@@ -100,6 +100,11 @@ def test_paid_body(runs, go, reason, raw, finish):
     assert diag["finish"] == finish and diag["charsInBody"] == len(raw)
     tail = n.pins.call(runs, "GET", root + "stage-content" + query).json()["markdown"]
     if complete:
+        artifact = n.pins.call(runs, "GET", root + "artifacts/" + final["artifacts"][0]["id"])
+        assert len(artifact.json()["markdown"]) == 200000
+        assert (
+            int(artifact.headers["X-Artifact-Chars"]) == diag["charsStored"] == 200000 + len(tail)
+        )
         assert tail == "x" * 20 + "\n" + PENDING
     else:
         assert len(go.calls) == 1 and tail == raw.strip()[:400000]
@@ -227,3 +232,55 @@ def test_private_draft_erased_with_source(runs, env, go):
         assert n.pins.call(runs, "GET", root + endpoint + "?attempt=1").status_code == 409
     with env.kb.connection(n.OWNER) as db:
         assert not db.execute("SELECT * FROM research_stage_record").fetchall()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("前[材料:M1 p.3正常后文）尾", "前[待核对页码]正常后文）尾"),
+        ("前（材料:M1 p.3正常后文]尾", "前[待核对页码]正常后文]尾"),
+        ("前[材料:M1 p.3](仅限单机 测量值)尾", "前[材料:id p.3](仅限单机 测量值)尾"),
+        ("前[材料:M1 p.3](实测)（仅限单机）尾", "前[材料:id p.3](实测)（仅限单机）尾"),
+        ("前[材料:M1 p.3]" + "(single machine)尾", "前[材料:id p.3](single machine)尾"),
+        ("前[材料:M1 p.3" + " " * 260 + "]尾", "前[待核对页码]尾"),
+        ("前[材料:M1 p.3" + ", p.1" * 80 + "]尾", "前[待核对页码]尾"),
+        ("前[材料:M2 p.1](https://example.org/a(b))尾", "前[待核对页码]尾"),
+        ("[材料:M1 p.1][ref]\n\n[ref]: https://example.org", "[材料:id p.1]\n\n"),
+        ("[材料:M1 p.1][]\n\n[材料:M1 p.1]: https://example.org", "[材料:id p.1]\n\n"),
+        (
+            "[材料:M1 p.1](<https://a/b>)[材料:M1 p.3](../p)[材料:M1 p.3](#p)",
+            "[材料:id p.1][材料:id p.3][材料:id p.3]",
+        ),
+    ],
+)
+def test_local_marker_boundaries(raw, expected):
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0], attempt=1, skillKey="review_diagnosis"
+    )
+    result, diag = verify(stage, raw, [dict(evidenceId="id", text="text", page=p) for p in (1, 3)])
+    assert result == expected and diag["charsStored"] == len(expected)
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [
+        "\n\n",
+        "\n \t\n",
+        "\n~~~\n[材料:M2 p.8]\n~~~\n",
+        "\n\x60\x60\x60\n[材料:M2 p.8]\n\x60\x60\x60\n",
+    ],
+)
+def test_inline_code_paragraphs(separator):
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0], attempt=1, skillKey="review_diagnosis"
+    )
+    raw = (
+        "\x60未配对"
+        + separator
+        + "正文[材料:M2 p.8]"
+        + separator
+        + "另一段\x60\n\n\x60同段\n[材料:M2 p.8]\x60"
+    )
+    result, diag = verify(stage, raw, [])
+    assert result == raw.replace("正文[材料:M2 p.8]", "正文" + PENDING)
+    assert diag["atoms"] == 1

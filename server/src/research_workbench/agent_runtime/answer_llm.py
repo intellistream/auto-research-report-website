@@ -7,6 +7,7 @@ A local fallback never resends a paid request or invents a zero-cost settlement.
 from __future__ import annotations
 
 import asyncio
+import errno
 import inspect
 import json
 import logging
@@ -304,6 +305,30 @@ def _usage(value, *, require_go=False):
     return receipt
 
 
+def _transient_tcp_error(exc):
+    if type(exc) not in {httpx.ConnectError, httpx.ConnectTimeout}:
+        return False
+    transient = type(exc) is httpx.ConnectTimeout
+    for _ in range(8):
+        exc = exc.__cause__ or exc.__context__
+        if exc is None:
+            return transient
+        if isinstance(exc, (ssl.SSLError, socket.gaierror, socket.herror, PermissionError)):
+            return False
+        if isinstance(exc, OSError):
+            if isinstance(exc, TimeoutError) and exc.errno is None:
+                continue
+            if exc.errno not in {
+                errno.ECONNREFUSED,
+                errno.ENETUNREACH,
+                errno.EHOSTUNREACH,
+                errno.ETIMEDOUT,
+            }:
+                return False
+            transient = True
+    return False
+
+
 class OpenAICompatibleAnswerLLMClient:
     def __init__(self, config=None, *, transport=None, **options):
         if config is not None and options:
@@ -391,15 +416,17 @@ class OpenAICompatibleAnswerLLMClient:
         receipt = {}
         start = time.monotonic()
 
-        written = False
-        connects = 0
+        tcp = "idle"
 
         async def trace(name, info):
-            nonlocal written, connects
-            if name.endswith("connect_tcp.started"):
-                connects += 1
-            if "send_request" in name:
-                written = True
+            nonlocal tcp
+            if tcp == "idle" and name == "connection.connect_tcp.started":
+                tcp = "connecting"
+            elif tcp == "connecting" and name == "connection.connect_tcp.failed":
+                tcp = "failed"
+            else:
+                # Includes successful connect, TLS, HTTP, proxy and replay.
+                tcp = "ineligible"
 
         async def produce():
             failure = None
@@ -418,23 +445,11 @@ class OpenAICompatibleAnswerLLMClient:
                     error_kind=exc.error_kind,
                 )
             except Exception as exc:
-                cause = exc
-                certificate = False
-                for _ in range(8):
-                    if not cause:
-                        break
-                    certificate |= isinstance(cause, (ssl.SSLError, PermissionError)) or any(
-                        token in str(cause).lower()
-                        for token in ("certificate", "ssl", "tls", "denied", "blocked", "policy")
-                    )
-                    cause = cause.__cause__ or cause.__context__
                 unsent = (
                     self._single_send
-                    and (connects == 1 or (self._mock and not connects))
-                    and not written
+                    and tcp in {"connecting", "failed"}
                     and "http_status" not in receipt
-                    and not certificate
-                    and type(exc) in {httpx.ConnectError, httpx.ConnectTimeout}
+                    and _transient_tcp_error(exc)
                 )
                 timeout = isinstance(exc, (TimeoutError, httpx.TimeoutException))
                 failure = AnswerLLMError(

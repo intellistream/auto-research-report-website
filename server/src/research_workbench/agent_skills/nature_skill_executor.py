@@ -114,15 +114,21 @@ class NatureSkillExecutor:
                 )
         elif not_sent:
             cost = 0
-        self.store.record_model_billing(
-            stage.identity,
-            stage.lease,
-            stage.stage,
-            stage.attempt,
-            cost=cost,
-            not_sent=not_sent and cost == 0,
-            previous_receipts=previous_receipts,
-        )
+        try:
+            self.store.record_model_billing(
+                stage.identity,
+                stage.lease,
+                stage.stage,
+                stage.attempt,
+                cost=cost,
+                not_sent=not_sent and cost == 0,
+                previous_receipts=previous_receipts,
+            )
+        except Exception:
+            # The control transaction committed. finish_stage rechecks its totals
+            # under the fence and persists the output and private charge together.
+            if not self.verification or not_sent or cost is None:
+                raise
         return cost
 
     async def __call__(self, stage):
@@ -231,9 +237,15 @@ class NatureSkillExecutor:
         cost = None
 
         def settle(*, not_sent):
-            return self._settle(
-                stage, call, receipt, not_sent=not_sent, previous_receipts=previous_receipts
-            )
+            try:
+                return self._settle(
+                    stage, call, receipt, not_sent=not_sent, previous_receipts=previous_receipts
+                )
+            except Exception:
+                if not self.verification or not_sent or call is None:
+                    raise
+                # An interrupted control writer cannot establish payment.
+                return None
 
         try:
             while True:
@@ -285,7 +297,6 @@ class NatureSkillExecutor:
                         raise
                     network = 2
                     client = self.client_factory(config)
-            cost = await worker(lambda: settle(not_sent=False))
         except asyncio.CancelledError:
             await client.aclose()
             await asyncio.to_thread(settle, not_sent=not sent)
@@ -361,6 +372,8 @@ class NatureSkillExecutor:
             await client.aclose()
             await asyncio.to_thread(settle, not_sent=not sent)
             raise
+        else:
+            cost = await worker(lambda: settle(not_sent=False))
         if self.verification:
             raw = "".join(pieces)
             finish = (

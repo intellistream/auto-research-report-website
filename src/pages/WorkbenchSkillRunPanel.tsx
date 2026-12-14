@@ -218,6 +218,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
     loadedArtifacts.current = update(loadedArtifacts.current);
     renderArtifacts(loadedArtifacts.current);
   }
+  const [readErrors, setReadErrors] = useState<Record<string, number>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [billingBlocked, setBillingBlocked] = useState<Record<string, boolean>>({});
@@ -236,7 +237,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
   useLayoutEffect(() => () => { guard.advance(); currentRuns.current = {}; loadedArtifacts.current = {}; busy.current.clear(); }, [guard]);
   function erase(notice: SkillRunInvalidation) {
     guard.advance(); currentRuns.current = {}; loadedArtifacts.current = {}; artifactIndexes.current = {}; busy.current.clear();
-    setDrafts({}); setChecks({}); select({}); setRuns({}); setArtifacts(() => ({})); setErrors({}); setPending({}); setBillingBlocked({}); setErased(notice.reason);
+    setReadErrors({}); setDrafts({}); setChecks({}); select({}); setRuns({}); setArtifacts(() => ({})); setErrors({}); setPending({}); setBillingBlocked({}); setErased(notice.reason);
     invalidatedCallback.current?.(notice);
   }
   // A source can disappear between polls. Check the current index and
@@ -309,24 +310,46 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
           setDrafts(old => ({ ...old, [key]: draft }));
       }
     }
+    const reading = new Set<string>();
     async function loadArtifact(runId: string, id: string) {
-      let artifact = await api.getSkillArtifact(runId, id, options); check();
-      const v = await api.getVerification?.(runId, id, options).catch(() => null); check();
-      if (v) {
-        if (v.charsStored > 200_000) {
+      const revision = artifactIndexes.current[id]?.revision;
+      const key = id + "/" + revision + "/" + currentRuns.current[runId]?.revision;
+      if (reading.has(key)) return;
+      reading.add(key);
+      try {
+        let artifact = await api.getSkillArtifact(runId, id, options); check();
+        if (artifactUnavailable(artifact)) { erase({ reason: "source_revoked", runId }); return; }
+        const v = await api.getVerification(runId, id, options); check();
+        const expected = artifact.contentLength ?? v?.charsStored ?? Array.from(artifact.markdown).length;
+        if (v && (v.finish !== "stop" || v.charsStored !== expected)) throw new Error("Artifact size mismatch");
+        if (expected > 200_000) {
+          if (!v || Array.from(artifact.markdown).length !== 200_000) throw new Error("Missing artifact metadata");
           const tail = await api.getStageContent(runId, id, v, options); check();
+          if (tail.readableUntil * 1000 <= Date.now()) { erase({ reason: "source_revoked", runId }); return; }
           artifact = { ...artifact, markdown: artifact.markdown + tail.markdown };
         }
-        setChecks(old => ({ ...old, [id]: v }));
+        if (Array.from(artifact.markdown).length !== expected) throw new Error("Incomplete artifact");
+        const index = artifactIndexes.current[id];
+        if (!index || index.runId !== runId || index.state === "revoked" || artifact.revision < index.revision) return;
+        if (v) setChecks(old => ({ ...old, [id]: v }));
+        setReadErrors(old => ({ ...old, [id]: 0 }));
+        setArtifacts(previous => {
+          if ((previous[id]?.revision ?? 0) > artifact.revision) return previous;
+          return { ...previous, [id]: artifact };
+        });
+      } catch (error) {
+        if (active() && !isAgentAbortError(error) && artifactIndexes.current[id]?.revision === revision) {
+          // Wait for an explicit read retry or a new snapshot before trying again.
+          setArtifacts(old => {
+            const remaining = { ...old };
+            delete remaining[id];
+            return remaining;
+          });
+          setReadErrors(old => ({ ...old, [id]: revision }));
+          return;
+        }
       }
-      // Losing any dependent body also invalidates report/draft previews in the host.
-      if (artifactUnavailable(artifact)) { erase({ reason: "source_revoked", runId }); return; }
-      const index = artifactIndexes.current[id];
-      if (!index || index.runId !== runId || index.state === "revoked" || artifact.revision < index.revision) return;
-      setArtifacts(previous => {
-        if ((previous[id]?.revision ?? 0) > artifact.revision) return previous;
-        return { ...previous, [id]: artifact };
-      });
+      reading.delete(key);
     }
     // Terminal streams can close before another tab deletes a source.
     const monitored = new Set<string>();
@@ -386,9 +409,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
         return index.state !== "revoked" && (!loaded || loaded.runId !== view.id
           || loaded.revision < index.revision || artifactUnavailable(loaded));
       });
-      void Promise.all(missing.map(index => loadArtifact(view.id, index.id))).catch(error => {
-        if (active() && !isAgentAbortError(error)) setErrors(previous => ({ ...previous, [view.id]: skillRunErrorMessage(error) }));
-      });
+      for (const index of missing) void loadArtifact(view.id, index.id);
     }
     async function refresh(id: string) { const view = await api.getSkillRun(id, options); await receive(view); return view; }
     function event(frame: SkillSseEnvelope) {
@@ -406,7 +427,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
       } else if (frame.type === "artifact.updated") {
         if ((artifactIndexes.current[frame.data.artifactId]?.revision ?? 0) > frame.data.artifactRevision) return;
         artifactIndexes.current[frame.data.artifactId] = { runId: frame.runId, revision: frame.data.artifactRevision, state: frame.data.state };
-        void loadArtifact(frame.runId, frame.data.artifactId).catch(report);
+        void loadArtifact(frame.runId, frame.data.artifactId);
       } else if (frame.type === "run.terminal") void refresh(frame.runId).catch(report);
       function report(error: unknown) {
         if (active() && !isAgentAbortError(error)) setErrors(previous => ({ ...previous, [frame.runId]: skillRunErrorMessage(error) }));
@@ -499,21 +520,24 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
       {!!runIds.length && !runs[focused] && refreshButton}
       {Object.entries(errors).filter(([id]) => !runs[id]).map(([id, message]) => <p key={id} role="alert">{message}</p>)}
       {Object.values(runs).map(run => {
-        const blocked = billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode);
         const failedKey = run.id + "/" + run.revision;
+        const blocked = billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode)
+          || checks[failedKey]?.nextAction === "reconcile";
         const draft = drafts[failedKey];
         const retry = run.state === "failed" || !run.completedStages.length;
         const resumable = !!run.nextStage && ["partial", "failed"].includes(run.state) && run.skillKey !== "deep_research" && run.errorCode !== "store_failed";
-        const outputs = run.artifacts.map(index => artifacts[index.id]).filter(Boolean);
+        const outputs = run.artifacts.filter(index => artifacts[index.id]?.revision >= index.revision
+          && !readErrors[index.id]).map(index => artifacts[index.id]);
         const { primary, main, history } = groupSkillOutputs({ ...run, artifacts: run.artifacts.map(index => {
           const loaded = artifacts[index.id];
           return loaded && loaded.revision > index.revision ? loaded : index;
         }) });
         const selectedId = run.artifacts.find(item => item.id === selection[run.id])?.id ?? primary?.id;
+        const selectedReady = outputs.some(item => item.id === selectedId);
         const historicalSelection = history.find(item => item.id === selectedId);
         function switchButton(item: SkillArtifactIndex, historical = false) {
           const finishedNote = item.kind === "reading_note" && run.state === "completed";
-          const label = historical ? artifactLabels[item.kind] + (item.state === "partial" ? " · 阶段草稿" : " · 历史版")
+          const label = !outputs.some(output => output.id === item.id) ? "正文待读取" : historical ? artifactLabels[item.kind] + (item.state === "partial" ? " · 阶段草稿" : " · 历史版")
             : item.kind === "ppt_outline" ? artifactLabels[item.kind]
             : finishedNote ? "精读最终报告" : item.state === "ready" ? "最终报告" : "阶段草稿";
           return <button type="button" key={item.id} aria-pressed={item.id === selectedId}
@@ -538,11 +562,17 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
               {history.map(item => switchButton(item, true))}
             </details>}
           </div>
-          {selectedId && checks[selectedId] && <div role="status">
+          {selectedId && selectedReady && checks[selectedId] && <div role="status">
             <strong>{verificationSummary(checks[selectedId])}</strong>
             <p>{checks[selectedId].codes.map(c => (verificationMessages.get(c.code) ?? "待复核") + " × " + c.count).join(" · ")}</p>
           </div>}
-          {selectedId && !artifacts[selectedId] && !errors[run.id] && <p role="status">正在读取正文…</p>}
+          {selectedId && !selectedReady && (readErrors[selectedId]
+            ? <div role="alert" className="wb-stage-failure">正文或核验信息读取失败，暂不能复制或导出。
+              <button type="button" onClick={() => {
+                setReadErrors(old => ({ ...old, [selectedId]: 0 }));
+                setReload(value => value + 1);
+              }}>仅重试读取正文</button></div>
+            : !errors[run.id] && <p role="status">正在读取正文…</p>)}
           {outputs.map(artifact => {
             const unavailable = artifactUnavailable(artifact);
             return <section hidden={artifact.id !== selectedId} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>

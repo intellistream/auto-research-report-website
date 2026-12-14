@@ -85,7 +85,8 @@ function runView(value: unknown, scope: { id?: string; sessionId?: string; proje
 // Reuse Pilot-1's cookie/CSRF/error transport, including its no-write-retry rule.
 class SkillRunTransport extends AgentHttpClient {
   send<T>(path: string, method: "GET" | "POST", body: unknown, signal: AbortSignal, parse: (value: unknown) => T): Promise<T> {
-    return this.request(path, { method, body, signal, parse });
+    const responseType = method === "GET" && path.split("?")[0].endsWith("/verification") ? "nullable-json" : undefined;
+    return this.request(path, { method, body, signal, parse, responseType });
   }
 }
 
@@ -148,7 +149,7 @@ export class WorkbenchSkillRunsApi {
     }
   }
   private http<T>(path: string, method: "GET" | "POST", body: unknown, status: number,
-    options: SkillRunRequestOptions, parse: (value: unknown) => T, runId?: string): Promise<T> {
+    options: SkillRunRequestOptions, parse: (value: unknown) => T, runId?: string, readHeaders?: (headers: Headers) => void): Promise<T> {
     return this.scoped(options, async (signal, check) => {
       const network = new AbortController(), abortNetwork = () => network.abort();
       signal.addEventListener("abort", abortNetwork, { once: true });
@@ -161,6 +162,7 @@ export class WorkbenchSkillRunsApi {
           throw parseAgentApiError(response, body, { dispatched: true, write: method === "POST" });
         }
         if (response.ok && response.status !== status) throw invalidResponse();
+        if (response.ok) readHeaders?.(response.headers);
         return response;
       };
       try { return await new SkillRunTransport(this.auth, { ...this.options, fetchImpl }).send(path, method, body, signal, parse); }
@@ -171,7 +173,7 @@ export class WorkbenchSkillRunsApi {
             options.onInvalidated?.({ reason: "source_revoked", runId });
           else if (error.status !== 409) options.onInvalidated?.({ reason: "not_found", runId });
         }
-        if (runId && error instanceof AgentApiError && (error.status === 0 || error.status >= 500 && error.code !== "stage_executor_unavailable"))
+        if (runId && (method === "POST" || path === root(runId)) && error instanceof AgentApiError && (error.status === 0 || error.status >= 500 && error.code !== "stage_executor_unavailable"))
           options.onInvalidated?.({ reason: "not_found", runId });
         throw error;
       }
@@ -219,11 +221,17 @@ export class WorkbenchSkillRunsApi {
       return part;
     }, runId);
   }
-  getSkillArtifact(runId: string, artifactId: string, options: SkillRunRequestOptions = {}): Promise<SkillArtifact> {
+  getSkillArtifact(runId: string, artifactId: string, options: SkillRunRequestOptions = {}): Promise<SkillArtifact & { contentLength?: number }> {
+    let contentLength: number | undefined;
     return this.http(`${root(runId)}/artifacts/${agentPathId(artifactId)}`, "GET", undefined, 200, options, value => {
       if (!validArtifact(value) || value.runId !== runId || value.id !== artifactId) throw invalidResponse();
-      return value;
-    }, runId);
+      return contentLength === undefined ? value : { ...value, contentLength };
+    }, runId, headers => {
+      const count = headers.get("X-Artifact-Chars");
+      if (count === null) return;
+      if (!/^\d{1,6}$/.test(count) || Number(count) > 400_000) throw invalidResponse();
+      contentLength = Number(count);
+    });
   }
 
   /** One authenticated connection. Reconnect with the returned cursor; never rerun a stage. */

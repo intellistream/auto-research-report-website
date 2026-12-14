@@ -23,12 +23,66 @@ ATOM = re.compile(
     re.I,
 )
 SEP = re.compile(r" *(?:vs\.?|[,，、;；]) *", re.I)
-LINK = re.compile(r"\([^()\n]{0,1024}\)")
+REFERENCE = re.compile(r"^ {0,3}\[([^\[\]\r\n]{1,256})\]:[ \t]*(\S+)[ \t]*$")
+SUFFIX = re.compile(r"\[([^\[\]\r\n]{0,256})\]")
+DESTINATION = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*:|[/?#]|\.\.?/|[a-zA-Z0-9_~.%+-]+(?:/|$))")
+
+
+def label(value):
+    return " ".join(value.casefold().split())
+
+
+def link_end(line, start, pos, definitions, used):
+    """Remove real destinations only. Prose in parentheses is not a URL."""
+    ref = SUFFIX.match(line, pos)
+    if ref:
+        key = label(ref[1] or line[start + 1 : pos - 1])
+        if key in definitions:
+            used.add(key)
+            return ref.end()
+    if not line.startswith("(", pos):
+        return pos
+    depth = 1
+    escaped = False
+    for index in range(pos + 1, min(pos + 2049, len(line))):
+        char = line[index]
+        if char in "\r\n\0":
+            break
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == "(":
+            depth += 1
+            if depth > 8:
+                break
+        elif char == ")":
+            depth -= 1
+            if not depth:
+                target = line[pos + 1 : index].strip()
+                if target.startswith("<") and target.endswith(">"):
+                    target = target[1:-1]
+                if DESTINATION.match(target) and not re.search(r"[\s<>]", target):
+                    return index + 1
+                break
+    return pos
 
 
 def text_nodes(markdown):
     masked = list(_outside_code_fences(markdown))
-    ticks = list(re.finditer(r"\x60+", "".join(masked)))
+    # Masked fences are blank lines too. Preserve offsets across soft breaks.
+    paragraph = []
+    for token in re.finditer(r"^[ \t]*\r?$|\x60+", "".join(masked), re.M):
+        if token[0].startswith("\x60"):
+            paragraph.append(token)
+        else:
+            mask_spans(masked, paragraph)
+            paragraph = []
+    mask_spans(masked, paragraph)
+    return "".join(masked)
+
+
+def mask_spans(masked, ticks):
     ends, pairs = {}, {}
     for tick in reversed(ticks):
         n = len(tick[0])
@@ -41,7 +95,6 @@ def text_nodes(markdown):
         if start >= stop and start in pairs:
             stop = pairs[start]
             masked[start:stop] = ["\0"] * (stop - start)
-    return "".join(masked)
 
 
 def parse(text, match):
@@ -61,19 +114,31 @@ def parse(text, match):
         sep = SEP.match(window, pos)
         if not sep or not ATOM.match(window, sep.end()):
             break
+        if len(atoms) == 32:
+            break
         pos = sep.end()
-    tail = window[pos:].lstrip(" ")
-    if key and tail.startswith(CLOSE[match[1]]):
-        return start + len(window) - len(tail) + 1, alias, atoms or [None], None
-    end = re.match(r"[^\n\r\0\[［【(（\]］】)）]*[]］】)）]", window)
-    if end:
-        return (
-            start + end.end(),
-            alias,
-            [],
-            "ambiguous_locator" if "材料" in window[: end.end()] else "citation_syntax",
-        )
-    return start + pos, alias, [], "citation_syntax"
+    end = start + pos
+    # Isolate overflowing lists in a linear pass without expanding extra atoms.
+    # A separator belongs to the marker only if another locator follows it.
+    overflow = False
+    while atoms:
+        sep = SEP.match(text, end)
+        if not sep:
+            break
+        atom = ATOM.match(text, sep.end(), sep.end() + 256)
+        if not atom:
+            break
+        overflow = True
+        end = atom.end()
+    # Scan only whitespace beyond the token budget, never adjacent prose.
+    close = end
+    while close < len(text) and text[close] in " \t　":
+        close += 1
+    if close < len(text) and text[close] in CLOSE.values():
+        if key and not overflow and close - match.start() < 256 and text[close] == CLOSE[match[1]]:
+            return close + 1, alias, atoms or [None], None
+        return close + 1, alias, [], "citation_syntax"
+    return end, alias, [], "citation_syntax"
 
 
 def locate(identity, atom, sources):
@@ -129,10 +194,24 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         stored += len(value)
 
     masked = text_nodes(markdown)
+    lines = masked.splitlines(True)
+    definitions = {}
+    definition_parts = []
+    used = set()
+    for block, line in enumerate(lines, 1):
+        definition = REFERENCE.fullmatch(line.rstrip("\r\n"))
+        if definition:
+            definitions[block] = label(definition[1])
+    labels = set(definitions.values())
     offset = 0
-    for block, line in enumerate(masked.splitlines(True), 1):
+    for block, line in enumerate(lines, 1):
         raw = markdown[offset : offset + len(line)]
         offset += len(line)
+        if block in definitions:
+            # Defer removal until forward and backward references are resolved.
+            definition_parts.append((definitions[block], len(pieces)))
+            append(raw)
+            continue
         cursor = 0
         for match in OPEN.finditer(line):
             if match.start() < cursor:
@@ -140,9 +219,8 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
             append(raw[cursor : match.start()])
             groups += 1
             cursor, key, items, error = parse(line, match)
-            link = LINK.match(line, cursor)
-            if link and raw[cursor - 1 : cursor] == "]":
-                cursor = link.end()
+            if match[1] == "[" and raw[cursor - 1 : cursor] == "]":
+                cursor = link_end(line, match.start(), cursor, labels, used)
             for atom in items or [None]:
                 atoms += 1
                 code, value = (
@@ -155,6 +233,11 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
                     located += 1
                     append(value)
         append(raw[cursor:])
+    for key, index in definition_parts:
+        if key in used:
+            body = pieces[index].rstrip("\r\n")
+            pieces[index] = pieces[index][len(body) :]
+            stored -= len(body)
     if finish == "stop" and not atoms and sources:
         issue("missing_citation", len(masked.splitlines()))
         append("\n" + PENDING)
