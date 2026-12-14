@@ -42,15 +42,96 @@ def generate(text):
         SLOTS.release()
 
 
+LINE_WIDTH = 32
+PAGE_CELL_WIDTH = 32
+REFERENCE = re.compile(r"\[材料:([^\]\s]+) p\.(\d+)\]|p\.\s*\d+(?:[-–]\d+)?|第\s*\d+\s*页")
+
+
+@dataclass(frozen=True)
+class Citation:
+    locator: str
+    source: str = ""
+    alias: int = 0
+
+    @property
+    def label(self):
+        return f"材料{self.alias} {self.locator}" if self.source else self.locator
+
+
+def wrapped_lines(line, sources):
+    """Carry citation objects with their line, even when a paragraph spans slides."""
+    current = ""
+    refs = []
+    start = 0
+    for match in REFERENCE.finditer(line):
+        # Ordinary text may wrap, but the following reference must fit as a unit.
+        plain = current + line[start : match.start()]
+        offset = 0
+        while len(plain) - offset > LINE_WIDTH:
+            part = plain[offset : offset + LINE_WIDTH].rstrip()
+            if part:
+                yield part, refs
+            refs = []
+            offset += LINE_WIDTH
+            while offset < len(plain) and plain[offset].isspace():
+                offset += 1
+        current = plain[offset:]
+        if match[1]:
+            alias = sources.setdefault(match[1], len(sources) + 1)
+            ref = Citation(f"p.{match[2]}", match[1], alias)
+            token = f"[{ref.label}]"
+        else:
+            ref = Citation(match[0])
+            token = match[0]
+        if len(token) > LINE_WIDTH:
+            raise ValueError("citation_too_long")
+        if current.strip() and len(current) + len(token) > LINE_WIDTH:
+            yield current.rstrip(), refs
+            current, refs = "", []
+        current = current.lstrip() + token
+        refs.append(ref)
+        start = match.end()
+    if not refs:
+        for part in textwrap.wrap(line, LINE_WIDTH, break_on_hyphens=False):
+            yield part, []
+        return
+    tail = line[start:]
+    room = LINE_WIDTH - len(current)
+    yield (current + tail[:room]).rstrip(), refs
+    for part in textwrap.wrap(tail[room:].lstrip(), LINE_WIDTH, break_on_hyphens=False):
+        yield part, []
+
+
+def page_cell(refs):
+    if not refs:
+        return "页码待核对"
+    labels = [ref.label for ref in refs]
+    for count in range(len(labels), -1, -1):
+        visible = " · ".join(labels[:count])
+        remaining = len(labels) - count
+        if remaining:
+            visible += f" … 等 {remaining} 处见备注"
+        if len(visible) <= PAGE_CELL_WIDTH:
+            return visible.strip()
+
+
 @dataclass(frozen=True)
 class SlideSpec:
     title: str
     claim: str
     conditions: str
     bullets: list[str]
-    citations: str
+    citations: tuple[Citation, ...]
     notes: str
     figureRef: str | None = None
+
+    def speaker_notes(self):
+        sources = {ref.alias: ref.source for ref in self.citations if ref.source}
+        return [
+            *self.notes.splitlines(),
+            *(f"材料{alias} · {source}" for alias, source in sources.items()),
+            *(f"原页 · {ref.label}" for ref in self.citations),
+        ]
 
 
 def plan(text):
@@ -59,10 +140,7 @@ def plan(text):
     title = "研究简报"
     lines = []
     sources = {}
-
-    def short_citation(match):
-        alias = sources.setdefault(match[1], len(sources) + 1)
-        return f"[材料{alias} p.{match[2]}]"
+    citations = []
 
     def flush():
         if not lines:
@@ -70,7 +148,6 @@ def plan(text):
         if len(pages) >= MAX_PAGES:
             raise ValueError("page_limit")
         body = "\n".join(lines)
-        cites = list(dict.fromkeys(re.findall(r"p\.\s*\d+(?:[-–]\d+)?|第\s*\d+\s*页", body)))
         conditions = next(
             (v for v in lines if re.search(r"基线|对照|条件|负载|模型|baseline|SLO", v)),
             "比较条件待核对",
@@ -81,16 +158,12 @@ def plan(text):
                 lines[0],
                 conditions,
                 lines[1:],
-                " · ".join(cites) or "页码待核对",
-                body
-                + "\n"
-                + PENDING
-                + "".join(
-                    f"\n材料{n} · {source}" for source, n in sources.items() if f"[材料{n} " in body
-                ),
+                tuple(dict.fromkeys(citations)),
+                body + "\n" + PENDING,
             )
         )
         lines.clear()
+        citations.clear()
 
     for line in text.splitlines():
         line = line.strip()
@@ -99,18 +172,22 @@ def plan(text):
         if re.match(r"^#{1,3}\s", line):
             flush()
             label = line.lstrip("# ").strip()
-            title = label[:26]
-            if len(label) <= 26:
-                continue
+            # A heading containing a reference belongs in the wrapped body, too.
+            if REFERENCE.search(label):
+                title = "研究简报"
+            else:
+                title = label[:26]
+                if len(label) <= 26:
+                    continue
             line = label
-        line = re.sub(r"\[材料:([^\]\s]+) p\.(\d+)\]", short_citation, line)
-        parts = textwrap.wrap(line, 32, break_on_hyphens=False)
+        parts = list(wrapped_lines(line, sources))
         if len(lines) + len(parts) > 7:
             flush()
-        for part in parts:
+        for part, refs in parts:
             if len(lines) == 7:
                 flush()
             lines.append(part)
+            citations.extend(refs)
     flush()
     if not pages:
         raise ValueError("empty_slides")
@@ -129,11 +206,11 @@ def box(i, x, y, w, h, lines, size, color="173152", notes=False):
 
 def table(page):
     cells = ""
-    for label, value in [("比较条件", page.conditions), ("原页", page.citations)]:
+    for label, value in [("比较条件", page.conditions), ("原页", page_cell(page.citations))]:
         cells += (
             "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>"
             + paragraph(label, 1200, "00786A")
-            + paragraph(value[:32], 1200)
+            + paragraph(value, 1200)
             + '</a:txBody><a:tcPr><a:solidFill><a:srgbClr val="E9F4F2"/></a:solidFill></a:tcPr></a:tc>'
         )
     return f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="证据核对"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="620000" y="4820000"/><a:ext cx="10900000" cy="1000000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="7300000"/><a:gridCol w="3600000"/></a:tblGrid><a:tr h="1000000">{cells}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>'
@@ -248,7 +325,7 @@ def render(pages):
                 "49637A",
             )
             notes = box(
-                2, 400000, 1100000, 6000000, 7400000, page.notes.splitlines(), 1400, notes=True
+                2, 400000, 1100000, 6000000, 7400000, page.speaker_notes(), 1400, notes=True
             )
             part(
                 f"slides/slide{i}",
