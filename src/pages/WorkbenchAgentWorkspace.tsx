@@ -1556,6 +1556,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
               natureSkillRequest(state.composer.text, state.composer.selectedSkill) && <p role="status">请先在左侧选择或新建所属项目</p>}</div>
           <ComposerFiles {...fileProps} />
           {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer composer={state.composer} memberRole={session.member.role} disabled={!props.available || busy || nature.preparing || state.sessionLoading || uncertain || !sessionReady}
+          textDisabled={!(props.available || props.draftEditable) || cleared.current || busy || nature.preparing || state.sessionLoading || uncertain || !sessionReady}
           settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, parseVersion: file.parseVersion || undefined, label: file.filename }))}
           streaming={isTurnStreaming(state.activeTurn) || hasActiveServerTurn()} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}
           onChange={patch => { setComposerNotice(""); dispatch({ type: "COMPOSER", patch }); }} onSelectSkill={skill => {

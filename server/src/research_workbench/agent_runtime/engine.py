@@ -20,7 +20,7 @@ import secrets
 import sys
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
-from time import time
+from time import monotonic, time
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
@@ -3264,6 +3264,15 @@ class AgentRuntimeService:
             if window is not None:
                 window.published = sequence
             state.changed.set()
+            if event_type == "message.delta" and payload.get("text") and not state.first_token_observed:
+                state.first_token_observed = True
+                if state.execution_began is not None:
+                    runtime = getattr(self, "interactive", None)
+                    observe_lifecycle(
+                        "first_token", at=self.clock(), turn_id=state.turn_id,
+                        executor_kind=runtime.adapter.config.executor if runtime else "python",
+                        timings={"first_token_ms": (monotonic() - state.execution_began) * 1000},
+                    )
 
     def _emit_checked(self, state, event_type, payload, source_ids, retained_source_ids):
         self.check_side_effects(state)
@@ -3320,6 +3329,13 @@ class AgentRuntimeService:
         return meta
 
     async def _execute(self, state):
+        if state.execution_began is None:
+            state.execution_began = monotonic()
+            observe_lifecycle(
+                "executor_ready", at=self.clock(), turn_id=state.turn_id,
+                executor_kind="python",
+                timings={"executor_ready_ms": (monotonic() - state.execution_began) * 1000},
+            )
         pieces, paragraphs, saved_citations = [], [], []
         state.answer_progress = dict(
             pieces=pieces, paragraphs=paragraphs, citations=saved_citations

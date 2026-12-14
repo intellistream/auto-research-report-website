@@ -273,13 +273,14 @@ it("erases project A on switching and fences a delayed artifact body", async () 
   expect(document.querySelector(".wb-research-artifacts")!.getAttribute("data-project-id")).toBe("p2");
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull(); expect(streams.every(stream => stream.closed)).toBe(true);
 });
-it.each(["source.revoked", "401", "logout"])("immediately clears private report, draft, materials and artifacts on %s", async reason => {
-  await mount(); await prepare(); await confirm(); fireEvent.change(input(), { target: { value: "PRIVATE DRAFT" } });
+it.each(["source.revoked", "401", "403-source", "410-source", "logout"])("immediately clears private report, draft, materials and artifacts on %s", async reason => {
+  await mount(false, { draftEditable: true }); await prepare(); await confirm(); fireEvent.change(input(), { target: { value: "PRIVATE DRAFT" } });
   if (reason === "logout") act(() => { clearPrivate!(); });
-  else if (reason === "401") {
-    interceptor = path => path.includes("/skill-runs/") ? json({ detail: { code: "unauthenticated" } }, 401) : undefined;
+  else if (reason === "401" || reason.endsWith("-source")) {
+    const status = reason === "401" ? 401 : reason === "403-source" ? 403 : 410;
+    interceptor = path => path.includes("/skill-runs/") ? json({ detail: { code: status === 401 ? "unauthenticated" : "source_revoked" } }, status) : undefined;
     await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("run.terminal", { state: "partial", nextStage: "synthesis", errorCode: null }, 9, 9))); });
-    await screen.findByText("私人工作区已清空，请重新确认登录状态。");
+    if (status === 401) await screen.findByText("私人工作区已清空，请重新确认登录状态。");
   } else await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))); });
   await waitFor(() => expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown.split("\n")[1]));
   expect(document.body.textContent).not.toContain("PRIVATE DRAFT"); expect((screen.queryByRole("textbox", { name: "消息" }) as HTMLTextAreaElement | null)?.value ?? "").not.toContain("PRIVATE DRAFT");

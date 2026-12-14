@@ -18,6 +18,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 
 from .interactive_gateway import Send
 
@@ -124,11 +125,19 @@ class InteractiveAdapter:
         *,
         request: object = None,
         frames=None,
+        on_ready: Callable[[float], None] | None = None,
     ) -> ExecutionStats | None:
+        began = monotonic()
+
+        def ready():
+            if on_ready is not None:
+                on_ready((monotonic() - began) * 1000)
+
         cfg = self.config
         if cfg.executor == "python":
             if native is None:
                 raise ValueError("missing native producer")
+            ready()
             await native(send)
             return None
         packet = (
@@ -188,7 +197,7 @@ class InteractiveAdapter:
             if frames is None:
                 stats = await self._exchange(process, packet, send)
             else:
-                stats = await self._journal(process, packet, frames, send)
+                stats = await self._journal(process, packet, frames, send, on_ready=ready)
             complete = True
             return stats
         finally:
@@ -199,7 +208,7 @@ class InteractiveAdapter:
                 await cleanup
                 raise
 
-    async def _journal(self, process, packet, frames, send):
+    async def _journal(self, process, packet, frames, send, *, on_ready=None):
         """Reserve credit before reading. ACK only after the real ASGI write."""
         credits = asyncio.Semaphore(self.config.max_in_flight)
         expected = deque()
@@ -210,6 +219,8 @@ class InteractiveAdapter:
                 await process.stdin.drain()
                 if json.loads(await process.stdout.readline()) != {"op": "ready"}:
                     raise ExecutionError("journal provider unavailable")
+                if on_ready is not None:
+                    on_ready()
         except (OSError, ValueError, TimeoutError) as exc:
             raise ExecutionError("journal worker startup failed") from exc
 

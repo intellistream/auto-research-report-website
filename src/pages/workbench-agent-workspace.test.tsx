@@ -6,6 +6,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ResearchWorkbench from "./ResearchWorkbench";
+import WorkbenchSelectionAssistant from "../shell/WorkbenchSelectionAssistant";
+import { useAgentSelection } from "./AgentSelectionContext";
 import { WorkbenchSessionProvider, useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
 import WorkbenchAgentWorkspace, { type WorkbenchAgentReportSlotProps, type WorkbenchAgentWorkspaceProps } from "./WorkbenchAgentWorkspace";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
@@ -296,6 +298,88 @@ function SessionControls() {
   return <><button onClick={() => navigate("/research/archives")}>测试归档</button><button onClick={() => navigate("/research?project=p1&session=s1")}>测试返回</button></>;
 }
 function showResearch(path = "/research") { return render(<MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><SessionControls /><ResearchWorkbench /></WorkbenchSessionProvider></MemoryRouter>); }
+
+function AssistantSelection() {
+  const selection = useAgentSelection();
+  return <button onClick={() => selection?.openSelection({ id: "public-draft", kind: "public_selection", label: "日报选文",
+    dailyReportId: `daily:2026-12-12@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fintro%2F0&s=0&e=2" }, "日报片段")}>测试选文</button>;
+}
+async function showAssistant() {
+  render(<MemoryRouter initialEntries={["/reports/2026-12-12"]}><WorkbenchSessionProvider><SessionControls />
+    <WorkbenchSelectionAssistant><AssistantSelection /></WorkbenchSelectionAssistant></WorkbenchSessionProvider></MemoryRouter>);
+  await waitFor(() => expect(sessionState?.checking).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "测试选文" }));
+  await screen.findByRole("dialog", { name: "小马 AI 检索" }); await flush();
+}
+
+describe("floating assistant session revalidation and IME draft isolation", () => {
+  const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+  it.each(["interval", "focus", "pageshow", "visibilitychange"])("keeps the same composing textarea during %s while fencing every action", async trigger => {
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    await showAssistant();
+    const input = composer(); await waitFor(() => expect(input.disabled).toBe(false));
+    input.focus(); const blur = vi.fn(), ended = vi.fn();
+    input.addEventListener("blur", blur); input.addEventListener("compositionend", ended);
+    fireEvent.change(input, { target: { value: "请你" } }); fireEvent.compositionStart(input);
+    for (const text of ["g", "ge"]) { fireEvent.compositionUpdate(input, { data: text }); fireEvent.change(input, { target: { value: "请你" + text } }); }
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/session" ? pending.promise : undefined;
+    if (trigger === "interval") {
+      const refresh = intervals.mock.calls.find(([, delay]) => delay === 15_000)![0] as () => void;
+      act(() => refresh());
+    } else act(() => { (trigger === "visibilitychange" ? document : window).dispatchEvent(new Event(trigger)); });
+    await waitFor(() => expect(sessionState?.validating).toBe(true));
+    expect(composer()).toBe(input); expect(input.disabled).toBe(false); expect(document.activeElement).toBe(input);
+    const count = fetcher.mock.calls.length;
+    expect(button("发送").disabled).toBe(true); expect(button("上传文献").disabled).toBe(true);
+    fireEvent.click(button("发送")); fireEvent.click(button("上传文献"));
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true, isComposing: true });
+    fireEvent.compositionUpdate(input, { data: "gei" }); fireEvent.change(input, { target: { value: "请你gei" } });
+    expect(ended).not.toHaveBeenCalled(); expect(blur).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input, { data: "给" }); fireEvent.change(input, { target: { value: "请你给" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true }); fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+    expect(fetcher.mock.calls).toHaveLength(count); expect(turnPosts()).toHaveLength(0);
+    expect(input.value).toBe("请你给"); expect(document.activeElement).toBe(input);
+    await act(async () => { pending.resolve(json(serverSession)); }); await flush();
+    expect(input.disabled).toBe(false); expect(button("发送").disabled).toBe(false);
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+  }, 20_000);
+
+  it.each([[401, "session_expired"], [403, "member_disabled"]] as const)("clears draft, selection and API credentials on revalidation %s", async (status, code) => {
+    await showAssistant(); fireEvent.change(composer(), { target: { value: "敏感未发送草稿" } });
+    intercept = path => path === "/api/session" ? json({ detail: { code } }, status) : undefined;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
+    expect(document.body.textContent).not.toContain("敏感未发送草稿"); expect(document.body.textContent).not.toContain("日报片段");
+    expect(sessionState?.session).toBeUndefined(); expect(sessionState?.api.getCsrfToken()).toBe("");
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("does not expose an editor to an anonymous member", async () => {
+    serverSession = undefined; await showAssistant();
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
+    expect(screen.getByRole("link", { name: "登录工作台" })).toBeTruthy();
+  });
+
+  it("keeps a viewer's textarea and actions disabled during checks", async () => {
+    serverSession = login("viewer", 2, "viewer"); await showAssistant();
+    expect(composer().disabled).toBe(true); expect(composer().value).toBe("");
+    const pending = deferred<Response>(); intercept = path => path === "/api/session" ? pending.promise : undefined;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(composer().disabled).toBe(true); expect(button("发送").disabled).toBe(true);
+    await act(async () => pending.resolve(json(serverSession)));
+  });
+
+  it.each(["account", "authz"])("discards the draft and selection on %s change after a silent check", async kind => {
+    await showAssistant(); fireEvent.change(composer(), { target: { value: "原账号敏感草稿" } });
+    serverSession = kind === "account" ? login("other") : login("owner-a", 3);
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
+    fireEvent.click(button("打开小马 AI 检索")); await flush();
+    expect(composer().value).toBe(""); expect(document.body.textContent).not.toContain("日报片段");
+  });
+});
 
 
 

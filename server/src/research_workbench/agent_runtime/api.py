@@ -97,6 +97,10 @@ class AgentRoute(APIRoute):
             code = "internal_error"
             if handshake:
                 request.state.agent_observation_id = str(uuid4())
+                request.state.agent_handshake_began = began
+                request.state.agent_handshake_timings = dict(
+                    state_read_ms=0, lock_wait_ms=0, reconcile_ms=0, lease_tx_ms=0
+                )
             try:
                 if any(key.lower() in _FORBIDDEN_QUERY for key in request.query_params):
                     raise fail("invalid_request")
@@ -120,6 +124,11 @@ class AgentRoute(APIRoute):
                 response = JSONResponse({"detail": safe.detail}, status_code=500)
             if handshake:
                 rejected = response.status_code >= 400
+                elapsed_ms = (monotonic() - began) * 1000
+                timings = request.state.agent_handshake_timings
+                # Includes the host's member dependency before the route executes.
+                timings.setdefault("auth_ms", elapsed_ms)
+                timings["handshake_total_ms"] = elapsed_ms
                 observe_lifecycle(
                     "stream_handshake_rejected" if rejected else "stream_handshake_accepted",
                     at=time(),
@@ -130,7 +139,8 @@ class AgentRoute(APIRoute):
                     if rejected
                     else None,
                     status="rejected" if rejected else "accepted",
-                    duration_ms=(monotonic() - began) * 1000,
+                    duration_ms=elapsed_ms,
+                    timings=timings,
                 )
             for key, value in _HTTP_HEADERS.items():
                 response.headers.setdefault(key, value)
@@ -638,16 +648,25 @@ def build_agent_runtime_router(
     @router.get("/turns/{turn_id}/events")
     @router.post("/turns/{turn_id}/events")
     async def events(turn_id: str, request: Request, member=Depends(member_dependency)):
-        owner, _, session_hash = await authenticate_async(request, member, stream=True)
+        timings = request.state.agent_handshake_timings
+        try:
+            owner, _, session_hash = await authenticate_async(request, member, stream=True)
+        finally:
+            timings["auth_ms"] = (monotonic() - request.state.agent_handshake_began) * 1000
         if request.method == "POST":
             await strict_body(request, set(), optional=True)
-        state = await service.load_state(owner, turn_id)
+        began = monotonic()
+        try:
+            state = await service.load_state(owner, turn_id)
+        finally:
+            timings["state_read_ms"] = (monotonic() - began) * 1000
         request.state.agent_observed_turn = state.turn_id
         headers = request.headers.getlist("last-event-id")
         if len(headers) > 1:
             raise fail("stream_resume_unavailable")
         handle = await service.streams.connect(
-            state, auth_session_hash=session_hash, last_event_id=headers[0] if headers else None
+            state, auth_session_hash=session_hash, last_event_id=headers[0] if headers else None,
+            timings=timings,
         )
         return CancellableSSEResponse(service.streams, state, handle)
 
