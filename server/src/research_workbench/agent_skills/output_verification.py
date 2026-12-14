@@ -17,15 +17,43 @@ PENDING = "[待核对页码]"
 OPEN = re.compile(r"([\[［【(（])[ \t　]*材料[ \t　]*[:：][ \t　]*")
 CLOSE = dict(zip("[［【(（", "]］】)）", strict=True))
 KEY = re.compile(r"[\w.-]{1,128}", re.ASCII)
+# Match against the whole (size-limited) line, never a sliced partial token.
+# Possessive spaces avoid backtracking over arbitrarily long padding.
 ATOM = re.compile(
-    r" *(pp?\.)? *([0-9]{1,8})(?: *[-–—] *(?:pp?\. *)?([0-9]{1,8}))?"
-    r"(?: *,? *(Fig(?:ure)?\.?|Tab(?:le)?\.?|图|表) *([0-9]{1,4})(?: +caption)?)?",
+    r" *+(pp?\. *+)?([0-9]{1,8}+)(?: *+[-–—] *+(?:pp?\. *+)?([0-9]{1,8}+))?"
+    r"(?: *+,? *+(Fig(?:ure)?\.?|Tab(?:le)?\.?|图|表) *+([0-9]{1,4}+)(?: ++caption)?)?",
     re.I,
 )
-SEP = re.compile(r" *(?:vs\.?|[,，、;；]) *", re.I)
-REFERENCE = re.compile(r"^ {0,3}\[([^\[\]\r\n]{1,256})\]:[ \t]*(\S+)[ \t]*$")
+SEP = re.compile(r" *+(?:vs\.?|[,，、;；]) *+", re.I)
+OTHER_SOURCE = re.compile(r"[\w.-]{1,128} +(?=pp?\.)", re.ASCII | re.I)
+REFERENCE = re.compile(r"^ {0,3}\[([^\[\]\r\n]{1,256})\]:[ \t]*([^\r\n]{1,2048})$")
 SUFFIX = re.compile(r"\[([^\[\]\r\n]{0,256})\]")
-DESTINATION = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*:|[/?#]|\.\.?/|[a-zA-Z0-9_~.%+-]+(?:/|$))")
+ORDINARY_REF = re.compile(r"\[([^\[\]\r\n]{1,256})\](?:\[([^\[\]\r\n]{0,256})\])?")
+TARGET = re.compile(
+    r"(<[^<>\r\n\0]+>|[^\s<>\0]+)"
+    r"""(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?"""
+)
+DESTINATION = re.compile(
+    r"(?:(?:https?|ftps?)://|mailto:|[/?#]|\.\.?/|[\w~.%+-]+/|[\w~.%+-]+\.[a-z][a-z0-9]{0,15}(?=[?#]|$))",
+    re.I,
+)
+
+
+def is_destination(value):
+    target = TARGET.fullmatch(value.strip())
+    if not target:
+        return False
+    path = target[1]
+    if path.startswith("<"):
+        path = path[1:-1]
+    return bool(DESTINATION.match(path))
+
+
+def ordinary_labels(fragment):
+    for match in ORDINARY_REF.finditer(fragment):
+        if match[2] is None and fragment.startswith("(", match.end()):
+            continue
+        yield label(match[2] or match[1])
 
 
 def label(value):
@@ -44,6 +72,7 @@ def link_end(line, start, pos, definitions, used):
         return pos
     depth = 1
     escaped = False
+    quote = None
     for index in range(pos + 1, min(pos + 2049, len(line))):
         char = line[index]
         if char in "\r\n\0":
@@ -52,6 +81,11 @@ def link_end(line, start, pos, definitions, used):
             escaped = False
         elif char == "\\":
             escaped = True
+        elif quote:
+            if char == quote:
+                quote = None
+        elif char in ("'", '"') and line[index - 1] in " \t":
+            quote = char
         elif char == "(":
             depth += 1
             if depth > 8:
@@ -59,10 +93,7 @@ def link_end(line, start, pos, definitions, used):
         elif char == ")":
             depth -= 1
             if not depth:
-                target = line[pos + 1 : index].strip()
-                if target.startswith("<") and target.endswith(">"):
-                    target = target[1:-1]
-                if DESTINATION.match(target) and not re.search(r"[\s<>]", target):
+                if is_destination(line[pos + 1 : index]):
                     return index + 1
                 break
     return pos
@@ -100,41 +131,39 @@ def mask_spans(masked, ticks):
 def parse(text, match):
     """Consume only recognizable tokens on an unterminated marker."""
     start = match.end()
-    window = text[start : start + 256].replace("\t", " ").replace("　", " ")
-    key = KEY.match(window)
-    pos = key.end() if key else 0
+    key = KEY.match(text, start)
+    end = key.end() if key else start
     alias = key[0] if key else ""
     atoms = []
-    while len(atoms) < 32:
-        atom = ATOM.match(window, pos)
+    overflow = mixed = False
+    while True:
+        pos = end
+        if atoms:
+            sep = SEP.match(text, end)
+            if not sep:
+                break
+            pos = sep.end()
+            source = OTHER_SOURCE.match(text, pos)
+            if source:
+                pos = source.end()
+                mixed = True
+        atom = ATOM.match(text, pos)
         if not atom or (not atoms and not atom[1]):
             break
-        atoms.append(atom.groups())
-        pos = atom.end()
-        sep = SEP.match(window, pos)
-        if not sep or not ATOM.match(window, sep.end()):
-            break
-        if len(atoms) == 32:
-            break
-        pos = sep.end()
-    end = start + pos
-    # Isolate overflowing lists in a linear pass without expanding extra atoms.
-    # A separator belongs to the marker only if another locator follows it.
-    overflow = False
-    while atoms:
-        sep = SEP.match(text, end)
-        if not sep:
-            break
-        atom = ATOM.match(text, sep.end(), sep.end() + 256)
-        if not atom:
-            break
-        overflow = True
         end = atom.end()
+        # Beyond the budget, keep scanning complete tokens for the delimiter
+        # without retaining or expanding any additional locators.
+        if len(atoms) >= 32 or end - match.start() >= 256:
+            overflow = True
+        if not overflow or not atoms:
+            atoms.append(atom.groups())
     # Scan only whitespace beyond the token budget, never adjacent prose.
     close = end
     while close < len(text) and text[close] in " \t　":
         close += 1
     if close < len(text) and text[close] in CLOSE.values():
+        if mixed:
+            return close + 1, alias, [], "ambiguous_locator"
         if key and not overflow and close - match.start() < 256 and text[close] == CLOSE[match[1]]:
             return close + 1, alias, atoms or [None], None
         return close + 1, alias, [], "citation_syntax"
@@ -198,9 +227,10 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     definitions = {}
     definition_parts = []
     used = set()
+    ordinary = set()
     for block, line in enumerate(lines, 1):
         definition = REFERENCE.fullmatch(line.rstrip("\r\n"))
-        if definition:
+        if definition and is_destination(definition[2]):
             definitions[block] = label(definition[1])
     labels = set(definitions.values())
     offset = 0
@@ -212,13 +242,16 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
             definition_parts.append((definitions[block], len(pieces)))
             append(raw)
             continue
+        locators = line.replace("\t", " ").replace("　", " ")
         cursor = 0
-        for match in OPEN.finditer(line):
+        for match in OPEN.finditer(locators):
             if match.start() < cursor:
                 continue
+            if labels:
+                ordinary.update(ordinary_labels(line[cursor : match.start()]))
             append(raw[cursor : match.start()])
             groups += 1
-            cursor, key, items, error = parse(line, match)
+            cursor, key, items, error = parse(locators, match)
             if match[1] == "[" and raw[cursor - 1 : cursor] == "]":
                 cursor = link_end(line, match.start(), cursor, labels, used)
             for atom in items or [None]:
@@ -232,9 +265,11 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
                 else:
                     located += 1
                     append(value)
+        if labels:
+            ordinary.update(ordinary_labels(line[cursor:]))
         append(raw[cursor:])
     for key, index in definition_parts:
-        if key in used:
+        if key in used and key not in ordinary:
             body = pieces[index].rstrip("\r\n")
             pieces[index] = pieces[index][len(body) :]
             stored -= len(body)

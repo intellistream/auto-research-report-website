@@ -45,7 +45,7 @@ def test_distserve_review_9():
     text, diag = verify(stage, raw, materials)
     assert text == (
         "前[待核对页码]后[材料:id p.3][材料:id p.11]甲[材料:id p.13]（Tab.2）"
-        "乙[材料:id p.2]（Fig.1）丙[待核对页码]丁[待核对页码]戊[待核对页码]后文\n"
+        "乙[材料:id p.2]（Fig.1）丙[待核对页码]丁[待核对页码](bad)戊[待核对页码]后文\n"
         + raw.split("\n", 1)[1]
     )
     assert (diag["groups"], diag["atoms"], diag["located"]) == (7, 8, 4)
@@ -244,6 +244,13 @@ def test_private_draft_erased_with_source(runs, env, go):
         ("前[材料:M1 p.3]" + "(single machine)尾", "前[材料:id p.3](single machine)尾"),
         ("前[材料:M1 p.3" + " " * 260 + "]尾", "前[待核对页码]尾"),
         ("前[材料:M1 p.3" + ", p.1" * 80 + "]尾", "前[待核对页码]尾"),
+        ("前[材料:M1 p.1" + ", p.11–p.13" * 80 + "]尾", "前[待核对页码]尾"),
+        (
+            "前[材料:M1 p.1" + ", p.11–p.13 Fig.2" * 80 + "正常正文）尾",
+            "前[待核对页码]正常正文）尾",
+        ),
+        ("[材料:M1 p.3, M2 p.1]尾", "[待核对页码]尾"),
+        ("[材料:M1 p.3, M2 p.1 Fig.3, M3 p.2]正文", "[待核对页码]正文"),
         ("前[材料:M2 p.1](https://example.org/a(b))尾", "前[待核对页码]尾"),
         ("[材料:M1 p.1][ref]\n\n[ref]: https://example.org", "[材料:id p.1]\n\n"),
         ("[材料:M1 p.1][]\n\n[材料:M1 p.1]: https://example.org", "[材料:id p.1]\n\n"),
@@ -284,3 +291,112 @@ def test_inline_code_paragraphs(separator):
     result, diag = verify(stage, raw, [])
     assert result == raw.replace("正文[材料:M2 p.8]", "正文" + PENDING)
     assert diag["atoms"] == 1
+
+
+@pytest.mark.parametrize("tail", ["TAIL", "a\x00b", "a🚀"])
+def test_primary_length_survives_stage_loss(runs, env, go, tail):
+    view, _, _ = n.local_manifest(runs, env)
+    runs.runner.executor.config = n.replace(runs.runner.executor.config, max_chunk_bytes=512 * 1024)
+    first = "x" * 200000 if tail == "TAIL" else "🚀" + "x" * 199999
+    go.failure = lambda key: n.response(first + tail, reason="stop", single=True)
+    run, _ = n.wf.create(runs, view=view)
+    final = n.wf.get(runs, run).json()
+    aid = final["artifacts"][0]["id"]
+    root = f"/api/agent/skill-runs/{run['id']}/"
+    query = "?artifactId=" + aid
+    expected = first + tail + "\n" + PENDING
+    response = n.pins.call(runs, "GET", root + "artifacts/" + aid)
+    diag = n.pins.call(runs, "GET", root + "verification" + query).json()
+    content = n.pins.call(runs, "GET", root + "stage-content" + query).json()
+    assert response.json()["markdown"] + content["markdown"] == expected
+    assert int(response.headers["X-Artifact-Chars"]) == diag["charsStored"] == len(expected)
+    with env.kb.transaction(n.OWNER) as db:
+        verification_row = db.execute(
+            "SELECT * FROM research_stage_record WHERE artifact_id=? AND record_kind='verification'",
+            (aid,),
+        ).fetchone()
+        db.execute("DELETE FROM research_stage_record WHERE artifact_id=?", (aid,))
+    response = n.pins.call(runs, "GET", root + "artifacts/" + aid)
+    assert response.status_code == 200 and response.json()["markdown"] == first
+    assert int(response.headers["X-Artifact-Chars"]) == len(expected) > 200000
+    verification = n.pins.call(runs, "GET", root + "verification" + query)
+    assert verification.status_code == 200 and verification.json() is None
+    with env.kb.transaction(n.OWNER) as db:
+        db.execute(
+            "UPDATE agent_skill_runs SET checkpoint_json=json_remove(checkpoint_json,'$.artifactChars') WHERE run_id=?",
+            (run["id"],),
+        )
+    assert n.pins.call(runs, "GET", root + "artifacts/" + aid).status_code == 409
+    # Older full pages can still supply the original total from their diagnostic.
+    with env.kb.transaction(n.OWNER) as db:
+        db.execute(
+            "INSERT INTO research_stage_record VALUES(?,?,?,?,?,?,?,?)", tuple(verification_row)
+        )
+    legacy = n.pins.call(runs, "GET", root + "artifacts/" + aid)
+    assert int(legacy.headers["X-Artifact-Chars"]) == len(expected)
+
+
+def verified_text(raw):
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0], attempt=1, skillKey="review_diagnosis"
+    )
+    text, diag = verify(stage, raw, [dict(evidenceId="id", text="text", page=1)])
+    assert len(text) == diag["charsStored"]
+    return text
+
+
+@pytest.mark.parametrize("title", ["", ' "注释"', " '注释'", " (注释)", ' "标题含右括号)"'])
+@pytest.mark.parametrize("before", [True, False])
+def test_shared_and_exclusive_reference_definitions(title, before):
+    definition = "[ref]: https://example.org" + title
+    for ordinary in (
+        "[指南][ref]",
+        "[REF][]",
+        "[ref]",
+        "[指南][REF]及[指南][ref]",
+        "",
+        "\x60[ref]\x60",
+    ):
+        prose = "正文" + ordinary + "。见[材料:M1 p.1][ref]"
+        raw = (
+            definition + "\n\n" + prose if before else prose + "\n\n" + definition + "\n正文下一行"
+        )
+        expected = raw.replace("[材料:M1 p.1][ref]", "[材料:id p.1]")
+        if not ordinary or ordinary.startswith("\x60"):
+            expected = expected.replace(definition, "")
+        assert verified_text(raw) == expected
+
+
+def test_folded_reference_labels():
+    raw = "[指南][a   B]。见[材料:M1 p.1][A b]\n\n[a\tb]: <https://example.org> '注释'\n正文下一行"
+    assert verified_text(raw) == raw.replace("[材料:M1 p.1][A b]", "[材料:id p.1]")
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        'https://example.org/page "注释"',
+        "https://example.org/a(b) '注释'",
+        "<https://example.org/a(b)> (注释)",
+        'page.html "注释)"',
+        "foo/bar",
+        "doc.pdf#page=2",
+        "mailto:user@example.org",
+        "ftp://example.org",
+        "//example.org",
+        "/path",
+        "./path",
+        "../path",
+        "#anchor",
+        "?query",
+    ],
+)
+def test_material_link_with_title(target):
+    assert verified_text("[材料:M1 p.1](" + target + ")(p99)尾") == "[材料:id p.1](p99)尾"
+
+
+@pytest.mark.parametrize(
+    "note", ["p99", "TTFT", "batch=8", "A100", "单机（实测）", "single machine", "仅限单机 测量值"]
+)
+def test_plain_metric_parentheses(note):
+    assert verified_text("[材料:M1 p.1](" + note + ")尾") == "[材料:id p.1](" + note + ")尾"

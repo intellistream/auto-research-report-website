@@ -320,10 +320,14 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
         let artifact = await api.getSkillArtifact(runId, id, options); check();
         if (artifactUnavailable(artifact)) { erase({ reason: "source_revoked", runId }); return; }
         const v = await api.getVerification(runId, id, options); check();
-        const expected = artifact.contentLength ?? v?.charsStored ?? Array.from(artifact.markdown).length;
+        const firstLength = Array.from(artifact.markdown).length;
+        // Legacy Nature reports were capped at 20k. A full page needs proof
+        // even if both the length header and the verification rows disappeared.
+        if (!v && firstLength >= 200_000) throw new Error("Missing artifact verification");
+        const expected = artifact.contentLength ?? v?.charsStored ?? firstLength;
         if (v && (v.finish !== "stop" || v.charsStored !== expected)) throw new Error("Artifact size mismatch");
         if (expected > 200_000) {
-          if (!v || Array.from(artifact.markdown).length !== 200_000) throw new Error("Missing artifact metadata");
+          if (!v || firstLength !== 200_000) throw new Error("Missing artifact metadata");
           const tail = await api.getStageContent(runId, id, v, options); check();
           if (tail.readableUntil * 1000 <= Date.now()) { erase({ reason: "source_revoked", runId }); return; }
           artifact = { ...artifact, markdown: artifact.markdown + tail.markdown };
@@ -567,7 +571,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
             <p>{checks[selectedId].codes.map(c => (verificationMessages.get(c.code) ?? "待复核") + " × " + c.count).join(" · ")}</p>
           </div>}
           {selectedId && !selectedReady && (readErrors[selectedId]
-            ? <div role="alert" className="wb-stage-failure">正文或核验信息读取失败，暂不能复制或导出。
+            ? <div role="alert" className="wb-stage-failure">正文或核验信息读取失败，可能缺少分片或核验信息，暂不能复制或导出。
               <button type="button" onClick={() => {
                 setReadErrors(old => ({ ...old, [selectedId]: 0 }));
                 setReload(value => value + 1);

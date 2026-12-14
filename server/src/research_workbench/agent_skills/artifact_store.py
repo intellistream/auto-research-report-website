@@ -212,17 +212,22 @@ class ArtifactStore(MaterialManifestStore):
             body = SkillArtifact.model_validate_json(artifact["body_json"])
             if not with_length:
                 return body
-            # Count persisted Unicode code points independently of the diagnostic.
-            extra = (
-                db.execute(
-                    "SELECT COALESCE(SUM(length(json_extract(body_json,'$'))),0) "
-                    "FROM research_stage_record WHERE run_id=? AND artifact_id=? AND record_kind='content_part' AND readable_until>?",
-                    (run_id, artifact_id, self.clock()),
-                ).fetchone()[0]
-                if body.state != "revoked"
-                else 0
-            )
-            return body, len(body.markdown) + extra
+            first = len(body.markdown)
+            if body.state == "revoked":
+                return body, first
+            # Written with the primary artifact, independent of the expendable
+            # verification/continuation rows. Old full pages need a diagnostic.
+            expected = json.loads(row["checkpoint_json"]).get("artifactChars", {}).get(artifact_id)
+            if expected is None and first < CAPACITY:
+                return body, first
+            if expected is None:
+                diagnostic = stage_record.read(
+                    db, row, self.clock(), artifact_id, None, None, False
+                )
+                expected = diagnostic.get("charsStored") if diagnostic else None
+            if type(expected) is not int or not first <= expected <= LIMIT:
+                raise fail(409, "artifact_incomplete")
+            return body, expected
 
     @staticmethod
     def model_call_key(owner, run_id, version, stage_key, attempt):
@@ -806,6 +811,8 @@ class ArtifactStore(MaterialManifestStore):
                 )
             self._dependencies(db, manifest, "artifact", artifact.id, revision)
             checkpoint = json.loads(row["checkpoint_json"])
+            if len(result.markdown) >= CAPACITY:
+                checkpoint.setdefault("artifactChars", {})[artifact.id] = len(result.markdown)
             checkpoint["completedStages"].append(spec.stageKey)
             checkpoint.update(nextStage=next_stage, errorCode=None)
             db.execute(

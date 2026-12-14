@@ -40,14 +40,14 @@ it.each(["output_length", "billing_unknown"])("first stage %s is red, revocation
   expect(screen.queryByText(/截至第/)).toBeNull();
 });
 
-it.each(["503", "missing tail", "wrong length", "missing metadata"])("blocks incomplete reports on %s and retries reads only", async mode => {
-  const first = "文".repeat(200000), tail = "尾片🚀";
+it.each(["503", "missing tail", "wrong length", "missing metadata", "lost records", "lost header", "NUL"])("blocks incomplete reports on %s and retries reads only", async mode => {
+  const first = "🚀" + "x".repeat(199999), tail = mode === "NUL" ? "a\0b\n[待核对页码]" : "尾片🚀";
   const run = { ...skillRunPartialFixture, state: "completed", nextStage: null, errorCode: null };
-  const total = 200003, resumeSkillRun = vi.fn();
+  const total = 200000 + Array.from(tail).length, resumeSkillRun = vi.fn();
   let failed = true;
   const getVerification = vi.fn(async () => {
     if (failed && mode === "503") throw new Error("503");
-    if (failed && mode === "missing metadata") return null;
+    if (failed && ["missing metadata", "lost records", "lost header", "NUL"].includes(mode)) return null;
     return { ...projection, charsStored: failed && mode === "wrong length" ? total + 1 : total };
   });
   const getStageContent = vi.fn(async () => ({
@@ -55,12 +55,13 @@ it.each(["503", "missing tail", "wrong length", "missing metadata"])("blocks inc
   }));
   const api = {
     getSkillRun: async () => run, resumeSkillRun, getVerification, getStageContent,
-    getSkillArtifact: async () => ({ ...skillRunArtifactFixture, markdown: first, contentLength: total }),
+    getSkillArtifact: async () => ({ ...skillRunArtifactFixture, markdown: first,
+      contentLength: failed && mode === "lost header" ? undefined : failed && mode === "lost records" ? 200000 : total }),
     streamSkillRunEvents: () => new Promise(() => {}),
   } as unknown as WorkbenchSkillRunsApi;
   render(createElement(WorkbenchSkillRunPanel, {
     api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true,
-    renderMarkdown: value => value.slice(-4),
+    renderMarkdown: value => value.slice(first.length).replace("\0", "␀"),
   }));
   const retry = await screen.findByText("仅重试读取正文");
   expect(screen.getByText(/正文或核验信息读取失败/)).toBeTruthy();
@@ -68,7 +69,7 @@ it.each(["503", "missing tail", "wrong length", "missing metadata"])("blocks inc
   expect(getStageContent).toHaveBeenCalledTimes(mode === "missing tail" ? 1 : 0);
   failed = false;
   fireEvent.click(retry);
-  await screen.findByText(tail);
+  await screen.findByText(tail.replace("\0", "␀").replace("\n", " "));
   expect(screen.getByText(/精读最终报告/)).toBeTruthy();
   expect(screen.getByText("导出 .md")).toBeTruthy();
   const writeText = vi.fn();
@@ -99,4 +100,21 @@ it("blocks ordinary retry when the durable diagnostic requires reconciliation", 
   render(createElement(WorkbenchSkillRunPanel, { api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true }));
   await screen.findByText(/费用待核销，已禁止自动重跑/);
   expect((screen.getByText("重试本阶段") as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("exports a short legacy report with no length header and null verification", async () => {
+  const getStageContent = vi.fn(), resumeSkillRun = vi.fn();
+  const api = {
+    getSkillRun: async () => ({ ...skillRunPartialFixture, state: "completed", nextStage: null, errorCode: null }),
+    getSkillArtifact: async () => ({ ...skillRunArtifactFixture, markdown: "旧稿正文" }),
+    getVerification: async () => null, getStageContent, resumeSkillRun,
+    streamSkillRunEvents: () => new Promise(() => {}),
+  } as unknown as WorkbenchSkillRunsApi;
+  render(createElement(WorkbenchSkillRunPanel, { api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true }));
+  await screen.findByText("旧稿正文");
+  expect(screen.getByText("复制 Markdown")).toBeTruthy();
+  expect(screen.getByText("导出 .md")).toBeTruthy();
+  expect(screen.queryByText("仅重试读取正文")).toBeNull();
+  expect(getStageContent).not.toHaveBeenCalled();
+  expect(resumeSkillRun).not.toHaveBeenCalled();
 });
