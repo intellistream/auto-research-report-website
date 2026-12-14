@@ -2,6 +2,7 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { memo } from "react";
+import type { Nodes } from "mdast";
 import { AsyncLoadBoundary } from "../shell/AsyncLoadBoundary";
 import ResearchAssistantMarkdown from "../shell/ResearchAssistantMarkdown";
 import type { AgentParagraph } from "./workbench-agent-contracts";
@@ -27,14 +28,31 @@ function columns(line: string) {
 }
 
 const parser = unified().use(remarkParse).use(remarkGfm);
+// Parsed destinations/titles have already decoded escapes and entities. Encode
+// their delimiters again so serializing a definition preserves those values.
+function definitionValue(value: string) {
+  return value.replace(/[&<>"\\\r\n]/g, char => `&#${char.charCodeAt(0)};`);
+}
+
 function shareDefinitions(groups: Group[]) {
   if (groups.length < 2 || !groups.some(g => g.text.includes("]:"))) return;
   // Parse the original blocks, so examples in code fences never define links.
   // Prefix only definitions, never prose, and keep the renderer's URL policy.
   const source = groups.map(g => g.text).join("\n\n");
-  const definitions = parser.parse(source).children.flatMap(node =>
-    node.type === "definition" && node.position
-      ? [source.slice(node.position.start.offset, node.position.end.offset)] : []);
+  const definitions: string[] = [];
+  const seen = new Set<string>();
+  function visit(node: Nodes) {
+    if (node.type === "code" || node.type === "inlineCode" || node.type === "html") return;
+    if (node.type === "definition" && !seen.has(node.identifier)) {
+      seen.add(node.identifier);
+      // The parser's normalized identifier retains label escapes. Do not use
+      // raw source slices, which can include blockquote/list container markers.
+      const title = node.title == null ? "" : ` "${definitionValue(node.title)}"`;
+      definitions.push(`[${node.identifier}]: <${definitionValue(node.url)}>${title}`);
+    }
+    if ("children" in node) for (const child of node.children) visit(child);
+  }
+  visit(parser.parse(source));
   if (!definitions.length) return;
   const prefix = definitions.join("\n") + "\n\n";
   for (const group of groups) if (group.text.includes("[")) group.text = prefix + group.text;

@@ -182,6 +182,58 @@ describe("workbench answer Markdown (#277)", () => {
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(screen.getByRole("link").getAttribute("href")).toBe("https://example.org/right");
   });
+  it.each([
+    { name:"blockquote definition", blocks:["参阅 [文档][ref]。", "> [ref]: https://example.org/doc"], href:"https://example.org/doc" },
+    { name:"list definition", blocks:["参阅 [文档][ref]。", "- [ref]: https://example.org/doc"], href:"https://example.org/doc" },
+    { name:"nested first, top-level duplicate", blocks:["参阅 [文档][ref]。\n\n> [ref]: https://example.org/first", "[ref]: https://other.example/second"], href:"https://example.org/first" },
+    { name:"top-level first, nested duplicate", blocks:["参阅 [文档][ref]。\n\n[ref]: https://example.org/first", "- [ref]: https://other.example/second"], href:"https://example.org/first" },
+    { name:"deeply nested definition", blocks:["参阅 [文档][ref]。", "> - [ref]: https://example.org/doc"], href:"https://example.org/doc" },
+    { name:"normalized duplicate labels", blocks:["参阅 [文档][MY REF]。\n\n> [My   Ref]: https://example.org/first", "[my ref]: https://other.example/second"], href:"https://example.org/first" },
+    { name:"escaped label", blocks:["参阅 [文档][r\\[ef]。", "> [r\\[ef]: https://example.org/doc"], href:"https://example.org/doc" },
+    { name:"entity label", blocks:["参阅 [文档][A&amp;B]。", "- [A&amp;B]: https://example.org/doc"], href:"https://example.org/doc" },
+    { name:"escaped destination and title", blocks:["参阅 [文档][ref]。", '> [ref]: <https://example.org/a(b)?a=1&amp;copy;=2>\n>   "A &quot;quoted&quot; title"'], href:"https://example.org/a(b)?a=1&copy;=2" },
+  ])("shares $name in document order with the same target as body", ({blocks, href}) => {
+    show(message(undefined, {body:blocks.join("\n\n")}));
+    show(message(blocks.map(text => ({text,citations:[]}))));
+    const articles = screen.getAllByRole("article");
+    for (const article of articles) {
+      const link = within(article).getByRole("link", {name:"文档"});
+      expect(link.getAttribute("href")).toBe(href);
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    }
+    // Sharing definitions must not introduce extra blockquote/list containers.
+    for (const selector of ["blockquote", "ul", "li"]) {
+      expect(articles[1].querySelectorAll(selector).length).toBe(articles[0].querySelectorAll(selector).length);
+    }
+  });
+  it.each([">", "-"])("rejects unsafe destinations in %s definitions without changing first-definition priority", marker => {
+    for (const url of ["javascript:noop", "data:text/plain,test", "//evil.com", "https://user:pass@example.org"]) {
+      const blocks = [`参阅 [文档][ref]。\n\n${marker} [ref]: ${url}`, "[ref]: https://example.org/later"];
+      show(message(undefined, {body:blocks.join("\n\n")}));
+      show(message(blocks.map(text => ({text,citations:[]}))));
+      expect(screen.queryByRole("link")).toBeNull();
+      for (const article of screen.getAllByRole("article")) expect(article.textContent).toContain("文档");
+      cleanup();
+    }
+  });
+  it.each([
+    ["```md\n[ref]: https://example.org/wrong\n```"],
+    ["~~~md\n[ref]: https://example.org/wrong\n~~~"],
+    ["```md", "[ref]: https://example.org/wrong", "```"],
+    ["    [ref]: https://example.org/wrong"],
+    ["> ```md\n> [ref]: https://example.org/wrong\n> ```"],
+    ["- ```md\n  [ref]: https://example.org/wrong\n  ```"],
+    [">     [ref]: https://example.org/wrong"],
+  ].map(blocks => ({blocks})))("does not hoist code definitions from $blocks", ({blocks}) => {
+    const text = ["[read][ref]", ...blocks, "> [ref]: https://example.org/right"];
+    show(message(undefined, {body:text.join("\n\n")}));
+    show(message(text.map(text => ({text,citations:[]}))));
+    for (const article of screen.getAllByRole("article")) {
+      expect(within(article).getByRole("link", {name:"read"}).getAttribute("href")).toBe("https://example.org/right");
+      expect(article.querySelector("pre code")?.textContent).toContain("[ref]: https://example.org/wrong");
+    }
+  });
   it.each(["javascript:noop", "data:text/plain,test", "//example.org", "https://name:pass@example.org"])
     ("keeps link text but does not navigate to %s", url => {
       const blocks = [`[inline](${url}) and [defined][ref]`, `[ref]: ${url}`];
