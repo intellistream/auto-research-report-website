@@ -79,8 +79,13 @@ export interface AgentSession {
   consentVersion?: string | null; createdAt?: string; lastActiveAt?: string; archivedAt?: string | null; messageCount?: number;
 }
 export interface AgentSessionListPage { sessions: AgentSession[]; total?: number; limit?: number; offset?: number; hasMore?: boolean; }
+export type AnswerKind = "synthesized" | "retrieval_only";
+export function isAnswerKind(value: unknown): value is AnswerKind {
+  return value === "synthesized" || value === "retrieval_only";
+}
 export interface AgentParagraph { text: string; citations: AgentCitation[]; }
 export interface AgentMessage {
+  answerKind?: AnswerKind;
   messageId: string; turnId: string; sessionId: string; role: "user" | "assistant" | "system";
   body: string; sourceRefs: string[]; createdAt: string; sourceRedacted?: boolean;
   paragraphs?: AgentParagraph[];
@@ -120,7 +125,10 @@ export function agentTurnErrorMessage(code: string | null): string {
 }
 export type AgentSkillName = "auto_retrieval" | "kb_decision_search" | "report_section_reader" | "note_lookup" | "feedback_lookup" | "public_daily_search" | "research_query" | "decompose_report" | "compare_reports";
 export type StructuredReferenceKind = "report" | "section" | "note" | "daily_report" | "public_selection" | "local_file";
+// Selection-time UI metadata. Symbol keys survive composer copies but never enter JSON requests.
+export const selectionPageCount = Symbol("selectionPageCount");
 export interface StructuredReferenceChip {
+  [selectionPageCount]?: number;
   id: string; kind: StructuredReferenceKind; label: string; reportId?: string; reportVersion?: string;
   jsonPointer?: string; sectionId?: string; sectionTitle?: string; nodeId?: string; noteId?: string;
   dailyReportId?: string; studyId?: string; anchor?: string; fileId?: string; parseVersion?: string; locationId?: string; page?: number;
@@ -152,7 +160,7 @@ export interface AgentSSEPayloads {
   "tool.called": { callId: string; tool: AgentSkillName; status: "started" | "pending_confirmation";
     confirmationHash?: string; argumentsDigest?: string; projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number };
   "tool.result": { callId: string; status: "completed" | "pending_confirmation"; result: Record<string, unknown> & { hits?: RetrievalTraceHit[]; mode?: string; sourceArchived?: boolean }; sourceArchived: boolean };
-  "message.delta": { messageId: string; text: string; sourceArchived?: boolean; paragraphIndex?: number };
+  "message.delta": { answerKind?: AnswerKind; messageId: string; text: string; sourceArchived?: boolean; paragraphIndex?: number };
   "citation.attached": AgentCitation & { paragraphIndex?: number };
   "memory.proposed": { proposalId: string; body: string; memoryType?: AgentMemoryType; sourceRefs?: string[] };
   "memory.updated": { memoryId: string; version: number; operation: "created" | "updated" | "confirmed" | "retracted" };

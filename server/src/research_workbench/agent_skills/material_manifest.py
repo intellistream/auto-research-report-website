@@ -131,6 +131,8 @@ def _revoke(db, identity, reason, *, excluded_evidence_ids=(), now=None):
         if evidence_id not in excluded_evidence_ids
     ]
     clean = {"materials": [], "receipts": receipts, "invalidationReason": reason}
+    if "_preview" in body:
+        clean["_preview"] = {"revoked": True}
     if "_confirmation" in body:
         clean["_confirmation"] = body["_confirmation"]
     db.execute(
@@ -605,6 +607,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
         try:
             body = json.loads(row["body_json"])
             body.pop("_confirmation", None)
+            body.pop("_preview", None)
             manifest = ResearchRunMaterialManifest.model_validate(body)
             if (
                 manifest.ownerId != owner
@@ -663,83 +666,84 @@ class MaterialManifestStore(ProjectEvidenceStore):
         with self.kb.transaction(owner) as db, self.control.connection() as control:
             self._authorize(control, owner, epoch, session_hash, body.projectId, write=True)
             self._session_project(db, session, body.projectId)
-            materials, receipts = [], []
-            for selection in body.selections:
-                material = self._material(owner, body.projectId, db, control, selection)
-                reason = (
-                    UNSUPPORTED
-                    if body.mode == "deep_research" and material.expectedUse == "private_context"
-                    else "local_consumption_pending"
-                    if material.expectedUse == "private_context"
-                    else "public_lookup_pending"
+            return self._create(db, control, owner, epoch, session_hash, session, body)
+
+    def _create(self, db, control, owner, epoch, session_hash, session, body, *, identity=None):
+        materials, receipts = [], []
+        for selection in body.selections:
+            material = self._material(owner, body.projectId, db, control, selection)
+            reason = (
+                UNSUPPORTED
+                if body.mode == "deep_research" and material.expectedUse == "private_context"
+                else "local_consumption_pending"
+                if material.expectedUse == "private_context"
+                else "public_lookup_pending"
+            )
+            material.exclusionReason = UNSUPPORTED if reason == UNSUPPORTED else None
+            materials.append(material)
+            receipts.append(
+                MaterialReceipt(
+                    evidenceId=material.evidenceId,
+                    status="not_sent",
+                    reason=reason,
+                    consumedDigest=None,
+                    consumerStage="local_skill" if body.mode == "local_skill" else None,
                 )
-                material.exclusionReason = UNSUPPORTED if reason == UNSUPPORTED else None
-                materials.append(material)
-                receipts.append(
-                    MaterialReceipt(
-                        evidenceId=material.evidenceId,
-                        status="not_sent",
-                        reason=reason,
-                        consumedDigest=None,
-                        consumerStage="local_skill" if body.mode == "local_skill" else None,
-                    )
-                )
-            manifest = ResearchRunMaterialManifest(
-                schemaVersion=1,
-                id=str(uuid4()),
-                ownerId=owner,
-                projectId=body.projectId,
-                sessionId=session,
-                revision=1,
-                authzVersion=epoch,
-                query=body.query,
-                days=body.days,
-                mode=body.mode,
-                digest="0" * 64,
-                materials=sorted(materials, key=lambda m: m.evidenceId),
-                receipts=sorted(receipts, key=lambda r: r.evidenceId),
             )
-            if manifest.mode == "local_skill" and any(_whole_file(m) for m in materials):
-                preview = self._excerpts(db, manifest)
-                by_id = {r.evidenceId: r for r in manifest.receipts}
-                for material in manifest.materials:
-                    if not _whole_file(material):
-                        continue
-                    parts = [x for x in preview if x["evidenceId"] == material.evidenceId]
-                    receipt = by_id[material.evidenceId]
-                    if not parts:
-                        receipt.reason = (
-                            "未选入正文，可能只有封面、元数据或超出预算，请指定正文选段。"
-                        )
-                        continue
-                    size = _size(parts)
-                    pages = len({x["page"] for x in parts if x["page"] is not None})
-                    scope = f"覆盖 {pages} 页，" if pages else ""
-                    clipping = "有截断" if any(x["truncated"] for x in parts) else "仅限所列摘录"
-                    receipt.reason = f"仅限当前账号本项目。每阶段预计抽样，{scope}摘录 {size} UTF-8 字节，{clipping}，尚未发送。"
-            manifest.digest = compute_manifest_digest(manifest)
-            db.execute(
-                "INSERT INTO agent_material_manifests VALUES(?,?,?,?,?,?,?,'draft',?)",
-                (
-                    manifest.id,
-                    body.projectId,
-                    session,
-                    1,
-                    manifest.digest,
-                    epoch,
-                    manifest.model_dump_json(),
-                    self.clock(),
-                ),
-            )
-            db.executemany(
-                "INSERT OR IGNORE INTO agent_research_dependencies VALUES(?,'manifest',?,1)",
-                [(item.sourceKey, manifest.id) for item in materials],
-            )
-            row = self._row(db, manifest.id)
-            manifest = self._valid(row, db, control, owner, epoch)
-            self._authorize(control, owner, epoch, session_hash, body.projectId, write=True)
-            self.kb._bump(db)
-            return self._view(row, manifest)
+        manifest = ResearchRunMaterialManifest(
+            schemaVersion=1,
+            id=identity or str(uuid4()),
+            ownerId=owner,
+            projectId=body.projectId,
+            sessionId=session,
+            revision=1,
+            authzVersion=epoch,
+            query=body.query,
+            days=body.days,
+            mode=body.mode,
+            digest="0" * 64,
+            materials=sorted(materials, key=lambda m: m.evidenceId),
+            receipts=sorted(receipts, key=lambda r: r.evidenceId),
+        )
+        if manifest.mode == "local_skill" and any(_whole_file(m) for m in materials):
+            preview = self._excerpts(db, manifest)
+            by_id = {r.evidenceId: r for r in manifest.receipts}
+            for material in manifest.materials:
+                if not _whole_file(material):
+                    continue
+                parts = [x for x in preview if x["evidenceId"] == material.evidenceId]
+                receipt = by_id[material.evidenceId]
+                if not parts:
+                    receipt.reason = "未选入正文，可能只有封面、元数据或超出预算，请指定正文选段。"
+                    continue
+                size = _size(parts)
+                pages = len({x["page"] for x in parts if x["page"] is not None})
+                scope = f"覆盖 {pages} 页，" if pages else ""
+                clipping = "有截断" if any(x["truncated"] for x in parts) else "仅限所列摘录"
+                receipt.reason = f"仅限当前账号本项目。每阶段预计抽样，{scope}摘录 {size} UTF-8 字节，{clipping}，尚未发送。"
+        manifest.digest = compute_manifest_digest(manifest)
+        db.execute(
+            "INSERT INTO agent_material_manifests VALUES(?,?,?,?,?,?,?,'draft',?)",
+            (
+                manifest.id,
+                body.projectId,
+                session,
+                1,
+                manifest.digest,
+                epoch,
+                manifest.model_dump_json(),
+                self.clock(),
+            ),
+        )
+        db.executemany(
+            "INSERT OR IGNORE INTO agent_research_dependencies VALUES(?,'manifest',?,1)",
+            [(item.sourceKey, manifest.id) for item in materials],
+        )
+        row = self._row(db, manifest.id)
+        manifest = self._valid(row, db, control, owner, epoch)
+        self._authorize(control, owner, epoch, session_hash, body.projectId, write=True)
+        self.kb._bump(db)
+        return self._view(row, manifest)
 
     def get(self, request, member, identity):
         owner, epoch, session_hash = self.authenticate(request, member)
@@ -909,7 +913,40 @@ class MaterialManifestStore(ProjectEvidenceStore):
             control, owner, authz_version, auth_session_hash, row["study_id"], write=True
         )
         self._session_project(db, row["session_id"], row["study_id"])
-        manifest = self._valid(row, db, control, owner, authz_version)
+        body = json.loads(row["body_json"])
+        preview = body.get("_preview")
+        if preview and row["state"] == "draft":
+            from .library_preview import FileRequest, _check_file
+
+            for material in body.get("materials", []):
+                if material["sourceKey"].startswith("local_file:"):
+                    file = FileRequest(
+                        fileId=material["sourceKey"][11:],
+                        parseVersion=material["pinnedRevision"],
+                        locationId=material["locator"]["locationId"],
+                    )
+                    try:
+                        _check_file(self, writer, owner, row["session_id"], row["study_id"], file)
+                    except HTTPException as error:
+                        if error.status_code == 404:
+                            raise fail(409, "source_revoked") from None
+                        raise
+        try:
+            manifest = self._valid(row, db, control, owner, authz_version)
+        except HTTPException as error:
+            if not preview or error.status_code != 409:
+                raise
+            if error.detail.get("reason") in {
+                "source_unavailable",
+                "manifest_revoked",
+                "dependencies_changed",
+            }:
+                raise fail(409, "source_revoked") from None
+            raise fail(409, "version_conflict") from None
+        if preview and row["state"] == "draft":
+            from .library_preview import verify_preview
+
+            verify_preview(self, db, manifest, preview)
         self._authorize(
             control, owner, authz_version, auth_session_hash, row["study_id"], write=True
         )
@@ -919,6 +956,8 @@ class MaterialManifestStore(ProjectEvidenceStore):
             or type(expected_revision) is not int
             or expected_revision != manifest.revision
         ):
+            if preview:
+                raise fail(409, "version_conflict")
             raise conflict("confirmation_changed")
         return row, manifest
 
@@ -1017,6 +1056,8 @@ class MaterialManifestStore(ProjectEvidenceStore):
         if row["state"] != "draft":
             raise conflict("already_confirmed")
         body = manifest.model_dump(mode="json") | {"_confirmation": binding}
+        if preview := json.loads(row["body_json"]).get("_preview"):
+            body["_preview"] = preview
         db.execute(
             "UPDATE agent_material_manifests SET state='confirmed',body_json=? WHERE manifest_id=?",
             (canonical(body), manifest_id),

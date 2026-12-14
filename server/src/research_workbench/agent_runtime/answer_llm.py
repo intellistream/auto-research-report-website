@@ -646,8 +646,13 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
             if coverage.get("firstDay"):
                 text += f" 覆盖日期：{coverage['firstDay']} 至 {coverage['lastDay']}。"
             text += " 可打开 /#/reports 按日期核对；历史提问和旧回答不作为本次日报证据。"
-        return dict(text=text, citations=list(evidence.citations))
-    text = "\n\n".join(hit["text"] for hit in evidence.data.get("hits", [])) or (
+        result = dict(text=text, citations=list(evidence.citations))
+        if facts:
+            result["answerKind"] = "retrieval_only"
+        return result
+    excerpts = "\n\n".join(hit["text"] for hit in evidence.data.get("hits", []))
+    has_material = bool(excerpts.strip())
+    text = excerpts or (
         "Research query draft is ready for your confirmation."
         if tool in {"research_query", "research_query_draft"}
         else "No matching evidence was found in the enabled sources."
@@ -655,6 +660,7 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
     if evidence.data.get("status") == "project_required":
         text = evidence.data["message"]
     elif tool == "public_daily_search":
+        has_material = any(item["text"].strip() for item in evidence.data.get("results", []))
         lines = ["以下是公开资料的关键词检索结果（未调用回答模型）："]
         lines.extend(item["text"] for item in evidence.data.get("results", []))
         if not evidence.data.get("results"):
@@ -665,6 +671,7 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
     elif tool == "auto_retrieval":
         from types import SimpleNamespace
 
+        has_material = False
         lines = [evidence.data["summary"]]
         lines.extend(evidence.data.get("warnings", []))
         for source in evidence.data.get("sources", []):
@@ -676,9 +683,9 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
                     )
                     continue
                 child = SimpleNamespace(data=source["data"], citations=())
-                lines.append(
-                    source["label"] + "：\n" + deterministic_answer(child, source["tool"])["text"]
-                )
+                material = deterministic_answer(child, source["tool"])
+                has_material |= material.get("answerKind") == "retrieval_only"
+                lines.append(source["label"] + "：\n" + material["text"])
         text = "\n\n".join(lines)
     elif tool == "feedback_lookup":
         data = evidence.data
@@ -737,6 +744,7 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
         from .sse import json_line
 
         text = json_line(evidence.data)
+        has_material = bool(evidence.data)
     selected = evidence.data.get("selectedContent", {}).get("items", [])
     if selected:
         text = (
@@ -757,7 +765,15 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
             f"第 {where} 页的扫描内容尚未完成视觉复核，该表读数待复核。"
             "以下仅为已入库的 OCR 摘录，不能据此确认数值；请点击回答引用打开原表核对。\n\n" + text
         )
-    return dict(text=text, citations=list(evidence.citations))
+    result = dict(text=text, citations=list(evidence.citations))
+    if (
+        (has_material or any(item["excerpt"].strip() for item in selected))
+        and tool not in {"research_query", "research_query_draft", "feedback_lookup", "note_lookup"}
+        and evidence.data.get("status") != "project_required"
+        and not evidence.data.get("clarification")
+    ):
+        result["answerKind"] = "retrieval_only"
+    return result
 
 
 def build_answer_generator(client, *, allow_fallback=True):
@@ -1074,7 +1090,9 @@ def build_answer_generator(client, *, allow_fallback=True):
                     delivery_state="completed",
                     usage=last,
                 )
-            # ParagraphDecoder only attaches IDs selected by the model from this request.
+            # Metadata only: ParagraphDecoder owns the selected citations.
+            if not _planning:
+                yield {"answerKind": "synthesized"}
 
         except asyncio.CancelledError:
             if not send_admitted:

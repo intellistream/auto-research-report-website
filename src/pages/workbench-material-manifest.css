@@ -20,3 +20,4 @@
   .wb-material-groups { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 100%; }
   .wb-material-manifest { padding: 12px; }
 }
+.wb-scope-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 12px; overflow-wrap: anywhere; }
