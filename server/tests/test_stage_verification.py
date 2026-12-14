@@ -1,7 +1,5 @@
 import asyncio
-import html
 import json
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -482,17 +480,88 @@ def test_material_markdown_boundaries(raw, expected, shared):
     assert verified_text(raw) == expected
 
 
+def definition_cases():
+    for nl in ("\n", "\r\n"):
+        for separator, visible in (
+            ("", ""),
+            (" \t", ""),
+            ("~~~\n正文\n~~~", "正文\n\n"),
+            ("正文", "正文\n"),
+        ):
+            boundary = nl + separator.replace("\n", nl) + nl
+            suffix = "(https://example.org/page" + boundary + '  "注释")尾'
+            yield (
+                "前[材料:M1 p.1]" + suffix,
+                "前[材料:id p.1]" + suffix,
+                "前[材料:id p.1](https://example.org/page\n" + visible + '"注释")尾',
+                None,
+            )
+            suffix = "尾" + nl * 2 + "[ref]:" + boundary + "  https://example.org"
+            raw = "前[材料:M1 p.1][ref]" + suffix
+            if separator == "正文":
+                expected = "前[材料:id p.1]" + suffix.replace("[ref]:", r"\[ref]:")
+                prefix = "前[材料:id p.1]尾"
+            else:
+                expected = "前[材料:id p.1][ref]" + suffix
+                prefix = "前[材料:id p.1][ref]尾"
+            yield raw, expected, prefix + "\n[ref]:\n" + visible + "https://example.org", None
+
+        for word in ("README", "manual"):
+            definition = nl * 2 + "[材料:id p.1]: " + word
+            guide = "[指南][材料:ID   p.1]。"
+            yield (
+                guide + "前[材料:id p.1]尾" + definition,
+                guide + "前［材料:id p.1］尾" + definition,
+                "指南。前［材料:id p.1］尾",
+                word,
+            )
+            for source, marker in (("[材料:id p.1]", "[材料:id p.1]"), ("[材料:M2 p.1]", PENDING)):
+                yield (
+                    source + nl * 2 + marker + ": " + word,
+                    marker + nl * 2 + "\\" + marker + ": " + word,
+                    marker + "\n" + marker + ": " + word,
+                    None,
+                )
+            yield (
+                "前[材料:M1 p.1][ref]尾" + nl * 2 + "[ref]:" + nl + word,
+                "前[材料:id p.1]尾" + nl * 2 + r"\[ref]:" + nl + word,
+                "前[材料:id p.1]尾\n[ref]:\n" + word,
+                None,
+            )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [(raw, expected) for raw, expected, _, _ in definition_cases()]
+)
+def test_link_scan_stops_at_paragraph_or_prose(raw, expected):
+    assert verified_text(raw) == expected, raw
+
+
 def test_material_micromark_rendering():
     root = Path(__file__).resolve().parents[2]
     if not shutil.which("node") or not (root / "node_modules/micromark").exists():
         pytest.skip("requires repository frontend dependencies")
-    cases = list(markdown_cases())
-    outputs = [verified_text(raw) for raw, _, _ in cases]
+    cases = list(definition_cases())
+    for raw, expected, shared in markdown_cases():
+        visible = (
+            ("指南。" if shared else "")
+            + "前"
+            + expected.split("前", 1)[1].split("尾", 1)[0]
+            + "尾"
+        )
+        cases.append((raw, expected, visible, "https://example.org" if shared else None))
+    outputs = [verified_text(raw) for raw, _, _, _ in cases]
     script = """
         import { micromark } from 'micromark';
+        import { JSDOM } from 'jsdom';
         import { readFileSync } from 'node:fs';
         const inputs=JSON.parse(readFileSync(0,'utf8'));
-        process.stdout.write(JSON.stringify(inputs.map(text=>micromark(text))));
+        const body=new JSDOM().window.document.body;
+        process.stdout.write(JSON.stringify(inputs.map(text=>{
+            body.innerHTML=micromark(text);
+            const links=Array.from(body.querySelectorAll('a'), a=>[a.textContent,a.getAttribute('href')]);
+            return [body.textContent.trim(),links];
+        })));
     """
     rendered = json.loads(
         subprocess.run(
@@ -502,25 +571,12 @@ def test_material_micromark_rendering():
             cwd=root,
             capture_output=True,
             check=True,
-            timeout=30,
+            timeout=90,
         ).stdout
     )
-    for (raw, expected, shared), body in zip(cases, rendered, strict=True):
-        assert re.findall(r"<a\b[^>]*>(.*?)</a>", body) == (["指南"] if shared else []), raw
-        visible = html.unescape(re.sub(r"<[^>]+>", "", body)).strip()
-        assert (
-            visible
-            == ("指南。" if shared else "")
-            + "前"
-            + expected.split("前", 1)[1].split("尾", 1)[0]
-            + "尾"
-        ), raw
-
-
-@pytest.mark.parametrize("boundary", ["\n\n", "\r\n \t\r\n", "\n~~~\n正文\n~~~\n", "\n正文\n"])
-def test_link_scan_stops_at_paragraph_or_prose(boundary):
-    for suffix in (
-        "(https://example.org/page" + boundary + '  "注释")尾',
-        "[ref]尾\n\n[ref]:" + boundary + "  https://example.org",
+    for (raw, expected, visible, href), output, (text, links) in zip(
+        cases, outputs, rendered, strict=True
     ):
-        assert verified_text("前[材料:M1 p.1]" + suffix) == "前[材料:id p.1]" + suffix
+        assert output == expected, raw
+        assert links == ([["指南", href]] if href else []), raw
+        assert text == visible, raw

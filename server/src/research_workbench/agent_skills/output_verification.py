@@ -36,7 +36,7 @@ RATIO = re.compile(
 SUFFIX = re.compile(r"\[([^\[\]\r\n]{0,256})\]")
 ORDINARY_REF = re.compile(r"\[([^\[\]\r\n]{1,256})\](?:\[([^\[\]\r\n]{0,256})\])?")
 TARGET = re.compile(
-    r"(<[^<>\r\n\0]+>|[^\s<>\0]+)"
+    r"(<[^<>\r\n\0]*>|[^\s<>\0]+)"
     r"""(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?"""
 )
 DESTINATION = re.compile(
@@ -82,14 +82,21 @@ def reference_lines(lines):
             size += len(lines[last])
             value = lines[last].strip(" \t\r\n")
             last += 1
-        if not value or not is_destination(value):
+        # CommonMark binds even a bare word on the next line. That is not
+        # evidence that the word is disposable: it may be adjacent prose.
+        if not TARGET.fullmatch(value):
+            continue
+        key = label(match[1])
+        if not is_destination(value):
+            # Protect only the definition opener. Process following prose normally.
+            definitions[block] = (key, True, False)
             continue
         if last < len(lines) and len(lines[last]) + size <= 2048:
             title = lines[last].strip(" \t\r\n")
-            if title and is_destination(value + " " + title):
+            if title and TARGET.fullmatch(value + " " + title):
                 last += 1
         for number in range(block, last + 1):
-            definitions[number] = (label(match[1]), number == last)
+            definitions[number] = (key, number == last, True)
     return definitions
 
 
@@ -285,7 +292,7 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     masked = text_nodes(markdown)
     lines = masked.splitlines(True)
     definitions = reference_lines(lines)
-    labels = {key for key, _ in definitions.values()}
+    labels = {key for key, _, _ in definitions.values()}
     definition_parts = []
     material_parts = []
     used = set()
@@ -308,8 +315,8 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         if cursor >= len(line):
             continue
         if block in definitions and not cursor:
-            key, last = definitions[block]
-            definition_parts.append((key, len(pieces), last))
+            key, last, removable = definitions[block]
+            definition_parts.append((key, len(pieces), last, removable))
             append(raw)
             continue
         locators = line.replace("\t", " ").replace("　", " ")
@@ -357,11 +364,16 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         issue("missing_citation", len(lines))
         append("\n")
         marker(PENDING)
-    for key, index, last in definition_parts:
+    for key, index, last, removable in definition_parts:
         if key in used and key not in ordinary:
             original = pieces[index]
-            pieces[index] = original[len(original.rstrip("\r\n")) :] if last else ""
-            stored -= len(original) - len(pieces[index])
+            if removable:
+                pieces[index] = original[len(original.rstrip("\r\n")) :] if last else ""
+            else:
+                # An escape keeps the literal bracket visible. At capacity use
+                # a same-length full-width opener instead of losing the last character.
+                pieces[index] = original.replace("[", r"\[" if stored < LIMIT else "［", 1)
+            stored += len(pieces[index]) - len(original)
     # Shared shortcut definitions must continue to work for ordinary links.
     # Full-width brackets are visible in both plain text and CommonMark.
     shared_labels = ordinary & labels
