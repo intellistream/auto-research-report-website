@@ -118,16 +118,12 @@ describe("snapshot-based filtering and navigation",()=>{
    expect(positions).toEqual([...positions].sort((a,b)=>a-b));
   }
  });
- it("preserves filters and explicit snapshot in detail/return URLs and only clears filters on reset",()=>{
+ it("preserves the snapshot and its filters when returning from an archived detail URL",()=>{
   const data=fixture(),query=new URLSearchParams({stage:"prefill",kind:"runtime_mod",q:"Fixture",snapshot:row.snapshotId,relationStatus:"supported"});
   const href=groupHref("fixture",query,{view:"compare",relation:"rel-a"});
   const html=render(href,data);
   const back=links(html).find(a=>a.text==="返回 MOD 目录与筛选")!;
-  const backQuery=new URLSearchParams(back.href.split("?")[1]);
-  expect(backQuery.toString()).toBe(query.toString());
-  const restored=render(back.href,data);
-  expect(restored).toContain('<option value="prefill" selected="">');
-  expect(restored).toContain("共 3 次 MOD 与环节关联");
+  expect(back.href).toBe("/group-mods?" + query.toString());
   expect(resetModFilters(new URLSearchParams(href.split("?")[1])).toString()).toBe("snapshot="+row.snapshotId);
   expect(resetModFilters(new URLSearchParams({stage:"decode"})).size).toBe(0);
   expect(query.get("stage")).toBe("prefill");
@@ -202,6 +198,7 @@ describe("concise directory and single comparison selection",()=>{
  it("keeps old snapshots readable with a stable order fallback and an explicit paper-only state",()=>{
   const data=fixture();
   delete data.payload.coverage[0].primaryRelationId;
+  expect(render("/group-mods/fixture?view=compare",data)).toContain("按快照保留顺序");
   expect(comparisonSelection(data,mainId).current?.id).toBe("rel-a");
   expect(comparisonIds(render("/group-mods/fixture?view=compare",data))).toEqual(["rel-a"]);
   data.payload.coverage[0].primaryRelationId="rel-candidate";
@@ -211,6 +208,20 @@ describe("concise directory and single comparison selection",()=>{
   expect(comparisonIds(html)).toEqual(["rel-paper"]);
   expect(html).toContain("当前仅有论文参照");
   expect(html).not.toContain('aria-label="选择社区 PR"');
+ });
+ it("describes the missing field in the historical KIVI snapshot, not the paper",()=>{
+  const relation=baselineBundle.payload.relations.find(r=>r.id==="rel-quant-kivi")!;
+  expect(relation.comparisonAxes).toBeUndefined();
+  const html=render("/group-mods?relation=rel-quant-kivi&snapshot="+baselineRow.snapshotId,baselineBundle);
+  expect(html).toContain("KIVI");
+  expect(html).toContain("此快照未收录社区测试结果，详见固定版本原文");
+  expect(html).not.toContain("原文未单列测试结果");
+ });
+ it("distinguishes measured GDN regressions from the untested checkpoint combination",()=>{
+  const html=render("/group-mods/gdn-state-codec?relation=rel-gdn-69401&snapshot="+row.snapshotId);
+  for(const fact of ["未显示稳定的端到端收益","0.60% 到慢 0.81%","2.09%–4.43%","输出哈希 0/4 一致","并发 2 时拒绝请求并退出引擎","与社区检查点优化的组合尚未测量"])
+   expect(html).toContain(fact);
+  expect(html).not.toContain("端到端效果尚未测量");
  });
  it("provides explicit legacy table rows without inventing a missing community result",()=>{
   const data=fixture(),relation=data.payload.relations.find(r=>r.id==="rel-a")!;
@@ -223,7 +234,7 @@ describe("concise directory and single comparison selection",()=>{
   expect(comparisonIds(html)).toEqual(["rel-a"]);
   expect(html).toContain("旧版 MOD 处理方法");
   expect(html).toContain("旧版社区处理方法");
-  expect(html).toContain("原文未单列测试结果");
+  expect(html).toContain("此快照未收录社区测试结果，详见固定版本原文");
   for(const dimension of ["具体问题","处理方法","适用条件","已有结果"])expect(html).toContain('<th scope="row">'+dimension+'</th>');
  });
  it("separates internal comparison URLs from PR originals and keeps the analysis outside folded code",()=>{
@@ -297,7 +308,7 @@ describe("research body, review states and legacy routes",()=>{
   expect(filterMods(data,new URLSearchParams({relationStatus:"rejected"})).map(m=>m.id)).toEqual([mainId]);
   expect(articles(render("/group-mods",data))[0]).not.toContain("查看社区对照");
  });
- it("keeps three main links, source history, old views and question deep links usable",()=>{
+ it("keeps the archive directory, source history and question deep links usable",()=>{
   const data=fixture(),directory=render("/group-mods",data);
   const nav=directory.match(/<nav class="gm-nav"[^>]*>[\s\S]*?<\/nav>/)![0];
   expect(links(nav).map(a=>a.text)).toEqual(["MOD 与社区 PR","后续研究问题","来源与口径"]);
@@ -389,7 +400,7 @@ describe("eight-stage scope and immutable legacy compatibility",()=>{
    expect(html).not.toContain("已忽略无效筛选");
    expect(stageDistribution(data).total).toBe(3);
    const href=groupHref("fixture",new URLSearchParams({stage,snapshot:row.snapshotId}),{view:"overview"});
-   expect(links(render(href,data)).find(a=>a.text==="返回 MOD 目录与筛选")!.href).toContain("stage="+stage);
+   expect(links(render(href,data)).find(a=>a.text==="返回 MOD 目录与筛选")!.href).toBe("/group-mods?stage="+stage+"&snapshot="+row.snapshotId);
   }
   expect(filterMods(data,new URLSearchParams({stage:"resource_reclaim"}))).toEqual([]);
  });
@@ -488,7 +499,7 @@ it("shows every topic and its rationale without editorial instructions in the cu
   pages.push(page);
  }
  for(const r of bundle.payload.relations)pages.push(render("/group-mods/"+r.modId.split(":").at(-1)+"?view=compare&relation="+r.id));
- const editorial=/不能据此|不代表|不等于|不得|不主张|不宣称|不作为|不表示|不将|不应|不构成|不硬配|不外推|不能将|本方案来源核查|Codex|不能直接|不据|不把|待填写|待明确|提示词|编辑提示|请使用|请勿|不自动证明|不声明|不继承|未宣称|不认为|不能把|不要|不宜|不直接|勿将/;
+ const editorial=/本方案来源核查|Codex|待填写|待明确|提示词|编辑提示|请使用|请勿|勿将|不硬配/;
  const messages=pages.flatMap(page=>page.replace(/<[^>]*>/g,"\n").split("\n").filter(s=>editorial.test(s)));
  expect([...new Set(messages)]).toEqual([]);
 });

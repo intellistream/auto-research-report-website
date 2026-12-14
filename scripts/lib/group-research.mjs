@@ -231,7 +231,7 @@ export function buildBundle({ ecosystem, taxonomy, lock, curation, previous = nu
   for (const row of curation.repositoryCandidates || []) {
     if (ecosystem.components.some(c => c.id === row.id || c.canonical_repository === row.preview.repository)) continue;
     check(safeUrl(row.preview.source) && safeUrl(row.preview.repository), "Unsafe repository candidate");
-    audit.push({...row, decision:"pending", publicAllowed:true, kind:null, lifecycle:null, reason:"组织仓库已声明 MOD，官网尚未登记"});
+    audit.push({...row, preview: {...row.preview}, decision:"pending", publicAllowed:true, kind:null, lifecycle:null, reason:"组织仓库已声明 MOD，官网尚未登记"});
   }
   for (const row of audit) {
     if (row.preview && curation.previewTopics?.[row.id]) row.preview.topicContexts = curation.previewTopics[row.id];

@@ -2164,7 +2164,7 @@
         },
         {
           "dimension": "已有结果",
-          "mod": "公开登记：TTFT四格回退2.09%–4.43%，128-token输出哈希0/4一致，并发2 fail-closed；端到端效果尚未测量。",
+          "mod": "已测四格未显示稳定的端到端收益，中位耗时从快 0.60% 到慢 0.81%。TTFT 均回退 2.09%–4.43%，128-token 输出哈希 0/4 一致，并发 2 时拒绝请求并退出引擎。与社区检查点优化的组合尚未测量。",
           "community": "作者报告 GDN prefill 内核降时≥34%，约占完整step的2%；端到端吞吐噪声±10%无法分辨收益。输出、final state、所用检查点bitwise检查通过。报告实验对比2b97e2f516与ad227db3ce；代码引用另固定本次head。"
         }
       ],
@@ -4633,6 +4633,16 @@
       "previousReviewId": "initial:rel-graph-67489",
       "fingerprint": "28e268abfcfb944dbe0bb5bafa17b61f07532eea926de526104a55d71a77e136",
       "rationale": "精简适用条件与结论表述，保留原证据、对照状态和测量范围。"
+    },
+    {
+      "id": "gdn-results-20261214",
+      "entityId": "rel-gdn-69401",
+      "recordedAt": "2026-12-14",
+      "actor": "Codex",
+      "action": "revise",
+      "previousReviewId": "copy-20261213-rel-gdn-69401",
+      "fingerprint": "8a0c42473fc85975b474e8067ee7a2ec5c4e715dbf077882883bb97b5785a525",
+      "rationale": "区分已测的端到端负向结果与尚未测量的组合，不改变证据和对照判定。"
     }
   ],
   "corpusSummary": {

@@ -10,6 +10,16 @@ import { stageDistribution } from "./selectors";
 export function External({href,children}:{href:string;children:React.ReactNode}) {
  const url=publicUrl(href);return url?<a href={url} target="_blank" rel="noopener noreferrer">{children}</a>:<span>{children}</span>;
 }
+export function PyramidKvMmluEvidence() {
+ return <section className="gm-mod-questions">
+    <h2>MMLU-Pro · 短输入未触发 PyramidKV 压缩</h2>
+    <p>Qwen3.5-35B-A3B BF16、910B2、TP2。12,032 条提示长度为 898–2,910 token，低于该配置超过 4,096 token 的准入条件。固定 70 题上，关闭与开启压缩分别答对 56 题和 55 题，两组压缩提交均为 0。</p>
+    <p>该配对用于核对未触发条件。单题答案变化的原因尚未确定。</p>
+    <a className="gm-back" href="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/a9598f74a4dad857e9cce6a55821bce2ef1347db/reports/pyramidkv-rc2-mmlu-20261201/contract.json">负载版本与运行契约</a>
+    {" · "}<a className="gm-back" href="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/tree/a9598f74a4dad857e9cce6a55821bce2ef1347db/reports/pyramidkv-rc2-mmlu-20261201">公开配对实测</a>
+    {" · "}<a className="gm-back" href="https://github.com/intellistream/llm-workload-mod-evidence/blob/0542b5783dc53e765e655606d65ce9302795b707/docs/evidence/pyramidkv-mmlu-pro-rc2.md">研究记录（需仓库权限）</a>
+   </section>;
+}
 export function Badge({children,tone=""}:{children:React.ReactNode;tone?:string}){return <span className={"gm-badge "+tone}>{children}</span>;}
 export function CommunityIdentity({source,compact=false}:{source:Source;compact?:boolean}) {
  const status=source.kind==="pr"?(source.version.merged?"已合入":source.version.state==="closed"?"已关闭，未合入":source.version.draft?"草稿，未合入":source.version.state==="open"?"开放，未合入":"合入状态未记录"):String(source.version.edition||"固定论文版本");
@@ -73,7 +83,8 @@ export function Profile({mod,bundle}:{mod:Mod;bundle:Bundle}) {
   <section className="gm-panel"><h2>推理环节与来源分类</h2><StageMappingDetail bundle={bundle} mod={mod}/></section>
   <section className="gm-panel"><h2>社区材料核查进度</h2>{screening?<><p>初筛找到 {screening.candidateCount} 条线索；已核查 {screening.reviewedCount} 条，待核查 {screening.pendingCount} 条。</p><p className="gm-muted">{screening.note}</p></>:<p>{coverage?.missingEvidenceMessage||"此快照未单列该 MOD 的材料初筛与核查进度；对照以各条来源记录为准。"}</p>}</section>
   <section className="gm-panel"><h2><ShieldCheck size={20} aria-hidden/>已报告成果与边界</h2>
-   <p className="gm-preserve">{mod.facts.effect||"公开登记未列出独立测试结果。"}</p>
+   <p className="gm-preserve">{mod.facts.effect||"此快照未收录独立测试结果。"}</p>
+   <p className="gm-notice">以上条件和结果来自公开登记，本站未复现实验。</p>
 
    <details><summary>适用条件与原始状态</summary><dl className="gm-kv">
     {Object.entries(mod.facts.compatibility).filter(([k])=>k!=="requirements_en"||!mod.facts.compatibility.requirements_zh).map(([k,v])=><div className="gm-kv-row" key={k}><dt>{labels[k]||k}</dt><dd>{valueText(v)}</dd></div>)}
@@ -104,7 +115,7 @@ export function Comparison({relation:r,bundle}:{relation:Relation;bundle:Bundle;
   {dimension:"具体问题",mod:mod.facts.problem||mod.facts.summary,community:r.commonProblem},
   {dimension:"处理方法",mod:r.modApproach,community:r.communityApproach},
   {dimension:"适用条件",mod:r.applicability.checks.map(c=>c.dimension+"："+c.mod).join("；")||"此版本未单列适用条件。",community:r.applicability.checks.map(c=>c.dimension+"："+c.community).join("；")||"此版本未单列适用条件。"},
-  {dimension:"已有结果",mod:mod.facts.effect||"官方公开资料尚未单列效果。",community:"原文未单列测试结果。"},
+  {dimension:"已有结果",mod:mod.facts.effect||"官方公开资料尚未单列效果。",community:"此快照未收录社区测试结果，详见固定版本原文。"},
  ];
  return <article className="gm-panel gm-comparison" id={r.id} tabIndex={-1}>
   <div className="gm-card-top"><Badge tone={r.reviewStatus==="supported"?"":"warn"}>{relationLabels[r.reviewStatus]}</Badge><Badge tone={r.applicability.state==="incompatible"?"warn":""}>{applicabilityNames[r.applicability.state]||"适用条件待核查"}</Badge>{r.reviewNeeded&&<Badge tone="warn">需复核</Badge>}</div>
@@ -120,7 +131,7 @@ export function Comparison({relation:r,bundle}:{relation:Relation;bundle:Bundle;
   {!!r.differences.length&&<><h3>机制差异</h3><ul>{r.differences.map((d,i)=><li key={i}>{d}</li>)}</ul></>}
   <h3>关系结论</h3><p>{r.researchSignificance||r.reusableCapability}</p><p>{r.conclusionScope}</p>
   <EvidenceLinks relation={r} bundle={bundle} code/>
-  <p>{r.forbiddenInference}</p>
+  <p className="gm-notice"><strong>迁移收益未验证。</strong>{r.forbiddenInference}</p>
   <details><summary>完整适用条件与验证边界</summary><div className="gm-condition-list">{r.applicability.checks.map((c,i)=><section className="gm-condition" key={i}><header><strong>{c.dimension}</strong><Badge tone={c.result==="incompatible"?"warn":""}>{resultNames[c.result]||"尚未明确"}</Badge></header><div><p><span>MOD</span>{c.mod}</p><p><span>社区工作</span>{c.community}</p></div></section>)}</div></details>
   {!!r.codeReferences?.length&&<details className="gm-code-references"><summary>代码摘录与固定版本（{r.codeReferences.length}）</summary>{r.codeReferences.map(e=><div key={e.url+e.label}><p><span>{e.side==="mod"?"MOD":"社区"}</span><External href={e.url}>{e.label}</External></p><p><small>固定版本 <code>{e.revision}</code></small></p><pre>{e.excerpt}</pre></div>)}</details>}
   <p className="gm-muted">核查日期：{r.assessedOn}</p>
@@ -129,7 +140,7 @@ export function Comparison({relation:r,bundle}:{relation:Relation;bundle:Bundle;
  </article>;
 }
 export function ComparisonCollection({bundle,modId,query,selectedRelation}:{bundle:Bundle;modId:string;query:URLSearchParams;selectedRelation:string|null}) {
- const {prs,papers,candidates,rejected,current}=comparisonSelection(bundle,modId,selectedRelation);
+ const {prs,papers,candidates,rejected,current,defaultFromSnapshotOrder}=comparisonSelection(bundle,modId,selectedRelation);
  const mod=bundle.payload.mods.find(m=>m.id===modId)!;
  function choices(rows:Relation[]) {
   return <ul className="gm-relation-choices">{rows.map(r=>{const source=bundle.payload.sourceSnapshots.find(s=>s.id===r.sourceSnapshotId);return <li key={r.id}><Link aria-current={current?.id===r.id?"page":undefined} to={groupHref(mod.componentId,query,{view:"compare",relation:r.id,question:null})}><span className="gm-choice-id">{source?sourceIdentity(source):r.communityWorkId}</span><strong>{source?.titleZh||source?.title||r.communityWorkId}</strong><span className="gm-choice-reason">{r.commonProblem}</span></Link></li>;})}</ul>;
@@ -138,6 +149,7 @@ export function ComparisonCollection({bundle,modId,query,selectedRelation}:{bund
   {(!!prs.length||!!papers.length)&&<section className="gm-panel gm-comparison-picker" aria-labelledby="gm-comparison-picker-title"><h2 id="gm-comparison-picker-title">选择比较对象</h2>
    {!!prs.length&&<nav aria-label="选择社区 PR"><h3>社区 PR</h3>{choices(prs)}</nav>}
    {!!papers.length&&<nav aria-label="选择论文参照"><h3>论文参照</h3>{choices(papers)}</nav>}
+   {defaultFromSnapshotOrder&&<p className="gm-muted">此版本未指定默认对照，按快照保留顺序显示首条有据记录。</p>}
    {!prs.length&&!!papers.length&&<p className="gm-notice">本 MOD 当前仅有论文参照，尚未形成有据社区 PR 对照。</p>}
   </section>}
   {!prs.length&&!papers.length&&<Empty>{bundle.payload.coverage.find(c=>c.modId===modId)?.missingEvidenceMessage||"暂无已核查的社区方法对照。"}</Empty>}

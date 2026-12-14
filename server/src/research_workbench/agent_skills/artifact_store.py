@@ -150,7 +150,7 @@ class ArtifactStore(MaterialManifestStore):
             phase=row["phase"],
             heartbeatAt=iso(row["heartbeat_at"]),
             completedStages=checkpoint.get("completedStages", []),
-            nextStage=checkpoint.get("nextStage"),
+            nextStage=self._visible_next_stage(db, row["run_id"], checkpoint),
             errorCode="source_revoked"
             if row["state"] == "revoked"
             else checkpoint.get("errorCode"),
@@ -355,6 +355,10 @@ class ArtifactStore(MaterialManifestStore):
             ).fetchone()
         )
 
+    def _visible_next_stage(self, db, run_id, checkpoint):
+        # Keep the durable resume point intact for a later reconciled attempt.
+        return None if self._unknown(db, run_id) else checkpoint.get("nextStage")
+
     def resume_run(self, identity, run_id, body):
         with self.access(identity, run_id, write=True) as (db, control, row, manifest):
             if row["state"] == "revoked":
@@ -416,7 +420,9 @@ class ArtifactStore(MaterialManifestStore):
                 run_id,
                 "run.terminal",
                 dict(
-                    state="cancelled", nextStage=checkpoint.get("nextStage"), errorCode="cancelled"
+                    state="cancelled",
+                    nextStage=self._visible_next_stage(db, run_id, checkpoint),
+                    errorCode="cancelled",
                 ),
                 self.clock(),
             )
@@ -817,7 +823,7 @@ class ArtifactStore(MaterialManifestStore):
             "run.terminal",
             dict(
                 state=state,
-                nextStage=checkpoint.get("nextStage"),
+                nextStage=self._visible_next_stage(db, lease.run_id, checkpoint),
                 errorCode=checkpoint.get("errorCode"),
             ),
             self.clock(),

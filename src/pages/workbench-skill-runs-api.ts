@@ -117,7 +117,6 @@ export class WorkbenchSkillRunsApi {
   }
   private invalidate(response: Response, options: SkillRunRequestOptions, check: () => void, runId?: string) {
     check();
-    if (response.status === 403) options.onInvalidated?.({ reason: "source_revoked", runId });
     if (response.status === 401 || response.status === 404) {
       options.onInvalidated?.({ reason: response.status === 401 ? "authorization_expired" : "not_found", runId });
     }
@@ -139,6 +138,17 @@ export class WorkbenchSkillRunsApi {
         return response;
       };
       try { return await new SkillRunTransport(this.auth, { ...this.options, fetchImpl }).send(path, method, body, signal, parse); }
+      catch (error) {
+        check();
+        if (error instanceof AgentApiError && [403, 409, 410].includes(error.status)) {
+          if ([error.code, error.details?.reason].some(code => code === "source_revoked" || code === "access_lost" || code === "manifest_revoked"))
+            options.onInvalidated?.({ reason: "source_revoked", runId });
+          else if (error.status !== 409) options.onInvalidated?.({ reason: "not_found", runId });
+        }
+        if (runId && error instanceof AgentApiError && (error.status === 0 || error.status >= 500 && error.code !== "stage_executor_unavailable"))
+          options.onInvalidated?.({ reason: "not_found", runId });
+        throw error;
+      }
       finally { network.abort(); signal.removeEventListener("abort", abortNetwork); }
     });
   }
@@ -195,7 +205,7 @@ export class WorkbenchSkillRunsApi {
       if (!response.ok) {
         const { body } = await readAgentAuthErrorBody(response, signal, this.options); check();
         const error = parseAgentApiError(response, body);
-        if (response.status === 403 && error.code === "source_revoked") this.invalidate(response, options, check, runId);
+        if ([403, 409, 410].includes(response.status) && error.code === "source_revoked") options.onInvalidated?.({ reason: "source_revoked", runId });
         if (error.authLost) { this.auth.onAuthLost?.(error); if (this.options.onAuthLost !== this.auth.onAuthLost) this.options.onAuthLost?.(error); }
         throw error;
       }

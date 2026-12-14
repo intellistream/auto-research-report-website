@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "currentSnapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
+  "currentSnapshotId": "3f06c13694ded86749c913cbada7cdf89b59fa0f376d4d5345ad65ac08ebf5da",
   "snapshots": [
     {
       "snapshotId": "fc1cb39cb5ef63bf289b135887335076f32c34c29a35674659097bd60fab7305",
@@ -145,6 +145,21 @@
       "previousSnapshotId": "c90a9d32f42dd1e3d94b8093c3d90fef8d68c69ffbe069f3d9f31a40863c9046",
       "bundlePath": "versions/855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a/bundle.json",
       "bundleSha256": "c89091d0d3cd87e65653f6a059d1fd4567c32c0e23792903e526fab5f76bcd41",
+      "asOf": "2026-12-13",
+      "isBaseline": false,
+      "counts": {
+        "mods": 39,
+        "supportedMods": 8,
+        "relations": 14,
+        "questions": 9,
+        "reviewNeeded": 0
+      }
+    },
+    {
+      "snapshotId": "3f06c13694ded86749c913cbada7cdf89b59fa0f376d4d5345ad65ac08ebf5da",
+      "previousSnapshotId": "855bbf30dcae4a202b5af758b731244e8710a1b222a90421b46153d28c8bba9a",
+      "bundlePath": "versions/3f06c13694ded86749c913cbada7cdf89b59fa0f376d4d5345ad65ac08ebf5da/bundle.json",
+      "bundleSha256": "024acf4972336c2dad656a2761c30e5fc72be541fa1021328e80aa26600ca850",
       "asOf": "2026-12-13",
       "isBaseline": false,
       "counts": {

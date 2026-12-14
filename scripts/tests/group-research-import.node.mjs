@@ -307,3 +307,31 @@ test("all implemented and preview MODs link to live topics in both directions",a
   check(row.preview.topicContexts,registry.previewTopics.find(m=>m.componentId===row.id),row.id);
  }
 });
+
+test("reviewed public descriptions fall back independently when a source field changes",()=>{
+ const input=fixture(), original=input.ecosystem.components[0];
+ input.curation.publicDescriptions={one:{
+  summary_zh:{sha256:fieldHash(original.summary_zh),text:"核对后的摘要"},
+  public_effect_zh:{sha256:fieldHash(original.public_effect_zh),text:"核对后的结果"}
+ }};
+ assert.equal(buildBundle(input).payload.mods[0].facts.effect,"核对后的结果");
+ original.public_effect_zh="修订后的来源原文";
+ const {facts}=buildBundle(input).payload.mods[0];
+ assert.equal(facts.effect,original.public_effect_zh);
+ assert.equal(facts.displaySummary,"核对后的摘要");
+});
+
+test("rejects invalid repository preview URLs and duplicate topic mappings without mutating inputs",()=>{
+ const input=fixture(),preview={repository:"https://example.org/fia",source:"https://example.org/fia/metadata"};
+ input.curation.repositoryCandidates=[{id:"fia",name:"FIA",preview}];
+ for(const [field,value] of [["repository","not a URL"],["source","file:///tmp/metadata"],["source","https://name@example.org/"]]){
+  const bad=structuredClone(input);
+  bad.curation.repositoryCandidates[0].preview[field]=value;
+  assert.throws(()=>buildBundle(bad),/Unsafe repository candidate/);
+ }
+ const topic={topicId:"aclgraph",title:"ACLGraph",basis:"图回放"};
+ input.curation.projectCoverage=input.ecosystem.components.map(c=>({modId:"mod:vllm-hust:"+c.id,topicContexts:[topic]}));
+ input.curation.previewTopics={fia:[topic,topic]};
+ assert.throws(()=>buildBundle(input),/duplicate MOD topic/);
+ assert.ok(!Object.hasOwn(preview,"topicContexts"));
+});

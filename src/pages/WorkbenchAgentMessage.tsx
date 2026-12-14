@@ -87,12 +87,18 @@ export default function WorkbenchAgentMessage({ message, onOpenReport, onOpenLoc
     <div className="wb-agent-message-label">{message.role === "user" ? "你" : message.role === "system" ? "系统" : "助手"}{streaming && " · 正在回答"}
       {message.role === "user" && !message.sourceRedacted && <AgentSkillBadge skill={message.requestedSkill} />}
     </div>
-    {message.sourceRedacted ? <><p>该消息引用的原始来源已过期或删除，正文已隐藏。</p>{(message.citations?.some(citation => citation.sourceDeleted) || message.paragraphs?.some(paragraph => paragraph.citations.some(citation => citation.sourceDeleted))) && <p>来源已删除</p>}</> : paragraphAnswer ?
+    {message.sourceRedacted ? <><p>该消息引用的原始来源已过期或删除，正文已隐藏。</p>{(message.citations?.some(citation => citation.sourceDeleted) || message.paragraphs?.some(paragraph => paragraph.citations.some(citation => citation.sourceDeleted))) && <p>来源已删除</p>}</> : <>
+      {message.role === "assistant" && message.answerKind === "retrieval_only" && <aside className="wb-agent-stream-warning">
+        <strong>未生成综合回答，以下仅为检索材料。</strong>
+        <p>可查看原始来源，核对本次用量后，稍后重新提问或修改问题再发送。</p>
+      </aside>}
+      {paragraphAnswer ?
       <ParagraphAnswer paragraphs={message.paragraphs!} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} /> : <>
       <div className="wb-agent-message-body" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.body}</div>
       {!!message.references?.length && <AgentReferenceBadges references={message.references} onOpenReport={onOpenReport} />}
       {message.citationNotice && <p className="wb-agent-meta">{message.citationNotice}</p>}
       {!!message.citations?.length && <AgentCitations citations={message.citations} onOpenReport={onOpenReport} onOpenLocalFile={onOpenLocalFile} />}
+      </>}
     </>}
   </article>;
 }

@@ -28,7 +28,7 @@ export function renderSafeSkillMarkdown(markdown: string): ReactNode {
       blocks.push(<pre key={key}><code>{lines.slice(start, i++).join("\n")}</code></pre>);
     } else if (heading) {
       const Tag = heading[1].length === 3 ? "h5" : "h4";
-      blocks.push(<Tag key={key}>{inline(heading[2])}</Tag>);
+      blocks.push(<Tag key={key} data-section={heading[1].length > 1 ? heading[1].length : undefined}>{inline(heading[2])}</Tag>);
     } else if (line.includes("|") && lines[i]?.includes("|") && cells(lines[i]).every(cell => /^:?-{3,}:?$/.test(cell))) {
       const start = ++i;
       while (i < lines.length && lines[i].includes("|")) i++;
