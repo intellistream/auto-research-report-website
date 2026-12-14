@@ -1450,20 +1450,43 @@ def test_turn_after_notes_read_rechecks_concurrently_unlinked_sidecar(worlds, mo
 
     # Linux stat can finish after SQLite's last connection unlinks a sidecar:
     # the returned inode snapshot then has zero links. Force that interleaving
-    # on the request thread, while the real outbox continues polling.
+    # during this turn's reservation, while the real outbox continues polling.
     stat = os.stat
     snapshot = list(stat(env.path))
     snapshot[3] = 0  # st_nlink
-    request_thread = env.client.portal.call(get_ident)
+    loop_thread = env.client.portal.call(get_ident)
+    reserve_turn = type(env.ledger).reserve_turn
+    reservation_thread = None
     observed = []
+    rechecked = []
+    directory = None
+
+    def reserve(ledger, *args, **kwargs):
+        nonlocal reservation_thread
+        assert get_ident() != loop_thread
+        reservation_thread = get_ident()
+        try:
+            return reserve_turn(ledger, *args, **kwargs)
+        finally:
+            reservation_thread = None
 
     def unlinked(path, *args, **kwargs):
-        if path == env.path.name + suffix and get_ident() == request_thread and not observed:
-            assert kwargs["follow_symlinks"] is False
-            observed.append(path)
-            return os.stat_result(snapshot)
+        nonlocal directory
+        if get_ident() == reservation_thread and not rechecked:
+            if observed:
+                # The very next stat must retry this name in the same directory.
+                assert path == observed[0] and kwargs["dir_fd"] == directory
+                assert kwargs["follow_symlinks"] is False
+                rechecked.append(path)
+            elif path == env.path.name + suffix:
+                directory = kwargs["dir_fd"]
+                assert kwargs["follow_symlinks"] is False
+                observed.append(path)
+                return os.stat_result(snapshot)
         return stat(path, *args, **kwargs)
 
+    # context_work copies the ledger, so wrap the class method, not the original instance.
+    monkeypatch.setattr(type(env.ledger), "reserve_turn", reserve)
     monkeypatch.setattr(control_schema.os, "stat", unlinked)
     raw = b'{"message":"hi"}'
     raw += b" " * (128 * 1024 - len(raw))
@@ -1473,6 +1496,7 @@ def test_turn_after_notes_read_rechecks_concurrently_unlinked_sidecar(worlds, mo
         headers=env.headers() | {"Content-Type": "application/json", "Idempotency-Key": "unlink"},
     )
     assert observed == [env.path.name + suffix]
+    assert rechecked == observed
     assert response.status_code == 201
 
 
