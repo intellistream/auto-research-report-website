@@ -31,6 +31,52 @@ export function useWorkbenchFileDialogs(options: FileContext) {
   const [fileUpload, setFileUpload] = useState<{ target: LocalFileUploadTarget; returnMode: "session" | "study" | "manage" | null; batchId: string }>();
   const [fileReader, setFileReader] = useState<{ fileId: string; context: LocalFileContext; anchor?: LocalFileAnchor; visible?: boolean; fromAnswer?: boolean }>();
   const [filesRevision, setFilesRevision] = useState(0);
+  // The upload dialog owns polling while open. Continue unfinished transfers
+  // after closing, without scanning or selecting the rest of the catalog.
+  const candidates = useRef(new Map<string, AbortController>());
+  const clearCandidates = useCallback(() => {
+    for (const controller of candidates.current.values()) controller.abort();
+    candidates.current.clear();
+  }, []);
+  useLayoutEffect(() => clearCandidates, [clearCandidates, contextCurrent, available]);
+
+  function chooseUpload(file: LocalFileRecord, checked: boolean) {
+    if (!contextCurrent() || !canWrite()) return;
+    const { references, excludedFileIds } = current.current.composer;
+    if (checked) {
+      if (file.state !== "ready" || !file.parseVersion || excludedFileIds?.includes(file.fileId)
+        || references.some(ref => ref.fileId === file.fileId)) return;
+      dispatch({ type: "ADD_REFERENCE", reference: fileReference(file) });
+    } else {
+      dispatch({ type: "COMPOSER", patch: { references: references.filter(ref => ref.id !== fileReference(file).id) } });
+    }
+  }
+  function uploadReady(file: LocalFileRecord) {
+    if (!contextCurrent() || candidates.current.has(file.fileId)) return;
+    candidates.current.set(file.fileId, new AbortController());
+    chooseUpload(file, true);
+  }
+  useEffect(() => {
+    if (fileUpload) return;
+    for (const transfer of localFiles.transfers) {
+      if (transfer.state !== "uploaded" || !transfer.record || candidates.current.has(transfer.record.fileId)) continue;
+      const controller = new AbortController();
+      const { signal } = controller, { target } = transfer, { fileId } = transfer.record;
+      candidates.current.set(fileId, controller);
+      let timer: ReturnType<typeof setTimeout>;
+      signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+      const follow = async () => {
+        if (signal.aborted || !contextCurrent() || !canWrite()) return;
+        try {
+          const record = await localFilesApi.detail(fileId, target, signal);
+          if (signal.aborted || record.fileId !== fileId || !contextCurrent()) return;
+          if (record.state === "processing") timer = setTimeout(follow, 2000);
+          else chooseUpload(record, true);
+        } catch { if (!signal.aborted && contextCurrent()) localFiles.refresh(); }
+      };
+      void follow();
+    }
+  }, [fileUpload, localFiles.transfers]);
   useEffect(() => { if (!fileUpload) localFiles.clearCompletedTransfers(); }, [fileUpload, localFiles.transfers, localFiles.clearCompletedTransfers]);
 
   const activeBatch = useRef(fileUpload);
@@ -41,14 +87,14 @@ export function useWorkbenchFileDialogs(options: FileContext) {
   const { resetTransfers } = localFiles;
   const resetDialogs = useCallback(() => {
     activeBatch.current = undefined;
-    resetTransfers();
+    clearCandidates(); resetTransfers();
     setSourcesOpen(false);
     setFilesMode(null);
     setFileListOpened(false);
     setFileUpload(undefined);
     setFileReader(undefined);
     setFilesRevision(0);
-  }, [resetTransfers]);
+  }, [resetTransfers, clearCandidates]);
   async function openFiles(mode: "session" | "study" | "manage") {
     if (!available || cleared.current) return;
     setFileListOpened(true);
@@ -57,9 +103,9 @@ export function useWorkbenchFileDialogs(options: FileContext) {
       await perform(async signal => { await ensureSession(signal); if (signal.aborted || !contextCurrent()) return; setFilesMode(mode); setFileReader(undefined); });
     } else { setFilesMode(mode); setFileReader(undefined); }
   }
-  function uploadScope(returnMode: "session" | "study" | "manage" | null): "session" | "study" {
+  function uploadScope(_returnMode: "session" | "study" | "manage" | null): "session" | "study" {
     const active = current.current;
-    return returnMode === "study" || returnMode === "manage" && active.activeProjectId && !active.activeSessionId ? "study" : "session";
+    return active.activeProjectId ? "study" : "session";
   }
   function uploadTargetReady(scope: "session" | "study") {
     if (!canWrite() || writeLock.current) return false;
@@ -82,7 +128,7 @@ export function useWorkbenchFileDialogs(options: FileContext) {
     else await perform(async signal => { const id = await ensureSession(signal); if (signal.aborted || !contextCurrent()) return; show({ sessionId: id }); });
   }
   function returnFromUpload() {
-    setFilesMode(fileUpload?.returnMode ?? null); setFileUpload(undefined); localFiles.clearCompletedTransfers();
+    setFilesMode(fileUpload?.returnMode ?? null); setFileUpload(undefined);
   }
   function selectLocalFileReference(reference: StructuredReferenceChip) {
     dispatch({ type: "COMPOSER", patch: { excludedFileIds: current.current.composer.excludedFileIds?.filter(id => id !== reference.fileId) } });
@@ -93,11 +139,16 @@ export function useWorkbenchFileDialogs(options: FileContext) {
     const active = current.current, sessionId = active.activeSessionId;
     if (!sessionId || !uploadTargetReady("session") || !contextCurrent() || signal.aborted) return;
     // Recheck the actual conversation scope; upload ownership alone does not grant use here.
-    const latest = await localFilesApi.detail(file.fileId, { sessionId }, signal);
+    chooseUpload(file, false);
+    let latest: LocalFileRecord;
+    try { latest = await localFilesApi.detail(file.fileId, { sessionId }, signal); }
+    catch (error) { if (!signal.aborted) chooseUpload(file, false); throw error; }
     if (!contextCurrent() || signal.aborted || !uploadTargetReady("session") || current.current.activeSessionId !== sessionId) return;
-    if (latest.fileId !== file.fileId || latest.state !== "ready" || !latest.parseVersion)
+    if (latest.fileId !== file.fileId || latest.state !== "ready" || !latest.parseVersion) {
+      chooseUpload(file, false);
       throw new AgentApiError("文件尚未入库或已不可用，请核对当前状态。", "file_not_ready", 409);
-    setFileUpload(undefined); localFiles.clearCompletedTransfers();
+    }
+    setFileUpload(undefined);
     selectLocalFileReference(fileReference(latest));
   }
   const openLocalFile = useCallback((anchor: LocalFileAnchor) => {
@@ -138,5 +189,5 @@ export function useWorkbenchFileDialogs(options: FileContext) {
   return { resetDialogs, sourcesOpen, setSourcesOpen, openFiles, openLocalFile, openFileUpload, filesChanged,
     filesMode, setFilesMode, fileListOpened, setFileListOpened, fileUpload, fileReader, setFileReader,
     readingFile, filesRevision, returnFromUpload, uploadTargetReady, uploadScope, uploadFiles, uploadsChanged,
-    referenceUploadedFile, openManagedFile, selectLocalFileReference };
+    uploadReady, chooseUpload, referenceUploadedFile, openManagedFile, selectLocalFileReference };
 }

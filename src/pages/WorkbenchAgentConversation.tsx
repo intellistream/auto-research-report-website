@@ -40,13 +40,15 @@ function SourceNotices({ turn }: { turn: AgentTurn }) { return <>{turn.sourceNot
 function TurnStatusCard({ turn, props, showSkill = false }: { turn: AgentTurn; props: WorkbenchAgentConversationProps; showSkill?: boolean }) {
   if (turn.state === "completed") return <SourceNotices turn={turn} />;
   const active = turn.state === "prepared" || turn.state === "running";
+  const cancellation = props.state.cancellation?.turnId === turn.turnId ? props.state.cancellation : undefined;
   const settled = turn.settlementState === "settled";
   const retry = !active && settled && turn.retryable && !turn.referencesUnavailable && !!turn.retryInput;
   const blocked = props.disabled || props.busy || props.recoveryBusy || props.memberRole === "viewer";
   return <section className="wb-agent-failure-card" aria-label="请求状态" data-turn-id={turn.turnId} data-state={turn.state}>
-    <SourceNotices turn={turn} /><h3>{active ? "请求进行中" : turn.state === "cancelled" ? "已取消" : "失败"}</h3>
+    <SourceNotices turn={turn} />
+    <h3>{active ? (cancellation ? "取消执行" : "请求进行中") : turn.state === "cancelled" ? "已取消" : "失败"}</h3>
     {showSkill && <AgentSkillBadge skill={turn.requestedSkill} />}
-    {active ? <p role="status">{turn.state === "prepared" ? "请求已保存，等待连接助手…" : "助手正在回答…"}</p>
+    {active ? <p role="status">{cancellation?.message ?? (turn.state === "prepared" ? "请求已保存，等待连接助手…" : "助手正在回答…")}</p>
       : <><p role="status">{agentTurnErrorMessage(turn.errorCode || (turn.state === "cancelled" ? "cancelled" : "internal_error"))}</p><p>{settled ? "已结算" : "结算确认中"}</p></>}
     {turn.referencesUnavailable && <p>部分引用已不可用，请重新选择资料。</p>}
     <div className="wb-agent-actions">
@@ -109,7 +111,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
       {turn && <div className="wb-agent-live-turn" aria-label="当前执行">
         {turn.streamState === "connecting" && <p role="status">正在连接助手…</p>}
         {turn.streamState === "reconnecting" && <div className="wb-agent-stream-warning" role="status">连接中断，正在按已接收事件恢复当前执行。请勿重复发送。</div>}
-        {turn.resumeUnavailable && <div className="wb-agent-stream-warning" data-code="resume_unavailable" role="alert">已提交，正在确认状态。连接暂时无法恢复，请刷新查看结果；不会自动重复提交。</div>}
+        {turn.resumeUnavailable && state.cancellation?.turnId !== turn.turnId && <div className="wb-agent-stream-warning" data-code="resume_unavailable" role="alert">已提交，正在确认状态。连接暂时无法恢复，请刷新查看结果；不会自动重复提交。</div>}
         {turn.replayIncomplete && <p className="wb-agent-stream-warning" role="status">执行状态已恢复，部分过程无法回放</p>}
         {streaming && turn.thinkingPhase && <ThinkingPhaseCard phase={turn.thinkingPhase} status={turn.thinkingStatus} />}
         {!contentUnavailable && turn.toolCalls.map(call => <div key={call.callId}>
@@ -128,7 +130,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p role="status">{turn.terminalStatus === "completed" ? "回答完成" : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
         {!contentUnavailable && !paragraphAnswer && turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
           turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
-        {turn.failure && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} onRefresh={savedTurn ? undefined : props.onRefresh} />}
+        {turn.failure && state.cancellation?.turnId !== turn.turnId && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} onRefresh={savedTurn ? undefined : props.onRefresh} />}
       </div>}
       {Object.values(state.pendingFailures).map(failure => <AgentFailureCard key={failure.key} failure={failure} onResend={props.onResend}
         onRefresh={() => props.onRefreshFailure(failure)} disabled={props.recoveryBusy}

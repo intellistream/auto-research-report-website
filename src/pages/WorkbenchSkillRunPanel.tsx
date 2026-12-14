@@ -225,7 +225,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
 
   useLayoutEffect(() => () => { guard.advance(); currentRuns.current = {}; loadedArtifacts.current = {}; busy.current.clear(); }, [guard]);
   function erase(notice: SkillRunInvalidation) {
-    guard.advance(); currentRuns.current = {}; artifactIndexes.current = {}; busy.current.clear();
+    guard.advance(); currentRuns.current = {}; loadedArtifacts.current = {}; artifactIndexes.current = {}; busy.current.clear();
     select({}); setRuns({}); setArtifacts(() => ({})); setErrors({}); setPending({}); setBillingBlocked({}); setErased(notice.reason);
     invalidatedCallback.current?.(notice);
   }

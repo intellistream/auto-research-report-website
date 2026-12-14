@@ -1834,9 +1834,9 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush(); expect(signal?.aborted).toBe(true);
     await act(async () => pending.resolve(await new Response("<h1>保留的报告</h1>").blob()));
     openReportPane(); const frame = await screen.findByTitle("当前报告预览"); expect(vi.mocked(api.report).mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(frame.hasAttribute("srcdoc")).toBe(false);
-    const preview = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as Blob;
-    expect(await preview.text()).not.toContain("保留的报告");
+    expect(frame.hasAttribute("src")).toBe(false);
+    expect(frame.getAttribute("srcdoc")).toContain("私密报告正文");
+    expect(frame.getAttribute("srcdoc")).not.toContain("保留的报告");
   });
   it("stores no messages/drafts/references/memories/citations/report JSON after all private interactions", async () => {
     memories = [memory("privacy-memory", "preference")]; show(); await ready();
@@ -3442,6 +3442,68 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(turnPosts()).toHaveLength(0); expect(calls(turn.eventsUrl)).toHaveLength(1);
   });
 
+  it.each(["stream_resume_unavailable", "rate_limited", "stream_disconnected"] as const)(
+    "recovers cancellation after a previous %s without splicing or repeating a stream", async code => {
+      const turn = seed();
+      const path = "/api/agent/turns/durable";
+      const connect = vi.fn((_id: string, _options: Omit<AgentStreamOptions, "turnId"> = {}) => ({
+        abort: vi.fn(), cancelTurn: vi.fn(), getLastEventId: () => null, done: new Promise(() => {}),
+      }));
+      show(undefined, { streamClient: { streamTurn: connect, clear: vi.fn() } as unknown as WorkbenchAgentStreamClient });
+      await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+      act(() => connect.mock.calls[0][1]!.onError!(new AgentApiError("offline", code, code === "rate_limited" ? 429 : 409)));
+      await flush();
+      const stop = within(statusCard()).getByRole("button", { name: "停止" });
+      await waitFor(() => expect((stop as HTMLButtonElement).disabled).toBe(false));
+      let reads = 0;
+      intercept = url => {
+        if (url === path + "/cancel") return json({}, 503);
+        if (url !== path) return;
+        reads++;
+        if (code === "stream_disconnected") return json({}, 503);
+        const response = json(turn);
+        if (reads === 4) {
+          Object.assign(turn, {state:"completed",settlementState:"settled"});
+          savedAnswer(turn.turnId);
+        }
+        return response;
+      };
+      vi.useFakeTimers();
+      fireEvent.click(stop);
+      await flush();
+      expect(screen.queryByText(/已提交，正在确认/)).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+      expect(reads).toBe(4);
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(turnPosts()).toHaveLength(0);
+      expect(screen.queryByText(/已提交，正在确认/)).toBeNull();
+      if (code === "stream_disconnected") {
+        expect(screen.getByText(/暂时无法核实取消结果/)).toBeTruthy();
+      } else {
+        expect(screen.getByText("服务端保存的完整回答")).toBeTruthy();
+        expect(screen.queryByText(/取消尚未确认/)).toBeNull();
+      }
+    });
+
+  it("keeps the saved failed draft on cancellation after the replay window expires", async () => {
+    const turn = seed({replayStartSeq: 14});
+    show();
+    await waitFor(() => expect(channels).toHaveLength(1));
+    intercept = path => {
+      if (path === "/api/agent/turns/durable/cancel") return json({}, 502);
+      if (path === "/api/agent/turns/durable") {
+        Object.assign(turn,{state:"failed",errorCode:"answer_timeout",settlementState:"settled"});
+        savedAnswer(turn.turnId, "未完成草稿（流式中断，不可作为最终结论）\n\n核实后保存的草稿");
+        return json(turn);
+      }
+    };
+    fireEvent.click(within(statusCard()).getByRole("button", {name:"停止"}));
+    await screen.findByText(/核实后保存的草稿/);
+    expect(screen.getByText("恢复原问题")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+    expect(channels).toHaveLength(1);
+  });
+
   it("refreshes a known active turn after a connection failure without creating a request", async () => {
     const turn = seed({ state: "prepared" }); let rejectConnection = true;
     intercept = path => path === turn.eventsUrl && rejectConnection ? json({ detail: { code: "stream_conflict" } }, 409) : undefined;
@@ -3906,12 +3968,11 @@ describe("separate upload and management routes", () => {
     const card = await within(manager).findByRole("article", { name: sample.filename });
     expect(within(card).queryByRole("button", { name: "删除文件" })).toBeNull();
     fireEvent.click(within(card).getByRole("button", { name: /展开/ }));
-    expect(within(card).queryByRole("button", { name: "引用本文件" })).toBeNull();
+    expect(within(card).getByRole("button", { name: "引用本文件" })).toBeTruthy();
     const upload = within(manager).getByRole("button", { name: "上传文献" }); upload.focus(); fireEvent.click(upload);
     let dialog = await screen.findByRole("dialog", { name: "上传文献" });
     expect(dialog.contains(document.activeElement)).toBe(true);
-    expect((within(dialog).getByRole("combobox", { name: "上传目标" }) as HTMLSelectElement).value).toBe("session");
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "上传目标" }), { target: { value: "study" } });
+    expect((within(dialog).getByRole("combobox", { name: "上传目标" }) as HTMLSelectElement).value).toBe("study");
     dialog = await screen.findByRole("dialog", { name: "上传文献" }); await within(dialog).findByText(/TXT 2.0 MiB/);
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: [new File(["sample"], "项目文献.txt")] } });
     await within(dialog).findByText("解析已完成，可以在问答中引用。");
@@ -3929,7 +3990,7 @@ describe("separate upload and management routes", () => {
     openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料页" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "项目资料" })).getByRole("button", { name: "上传文献" }));
     const dialog = await screen.findByRole("dialog", { name: "上传文献" }); await within(dialog).findByText(/TXT 2.0 MiB/);
-    expect(within(dialog).getByText("项目 · Project A")).toBeTruthy();
+    expect(within(dialog).getByText("本项目的对话可用 · Project A")).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: [new File(["project"], "项目资料.txt")] } });
     await within(dialog).findByText("解析已完成，可以在问答中引用。");
     expect(files.upload.mock.calls[0][1]).toEqual({ studyId: "p1" }); expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
@@ -3954,7 +4015,7 @@ describe("separate upload and management routes", () => {
     const manager = await screen.findByRole("dialog", { name: "文件管理" }); expect(manager.contains(document.activeElement)).toBe(true);
   });
 
-  it("waits for delayed conversation details before enabling management upload, then enters on the first click", async () => {
+  it("defaults management uploads to the verified project while session details load", async () => {
     let go!: (path: string) => void;
     function NavigationHarness() { go = useNavigate(); return <Harness />; }
     render(<MemoryRouter initialEntries={["/research?session=solo"]}><NavigationHarness /></MemoryRouter>); await ready();
@@ -3965,14 +4026,11 @@ describe("separate upload and management routes", () => {
     openSources(); fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
     const manager = await screen.findByRole("dialog", { name: "文件管理" });
     const upload = within(manager).getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
-    expect(upload.disabled).toBe(true); fireEvent.click(upload);
-    expect(screen.queryByRole("dialog", { name: "上传文献" })).toBeNull();
-    expect(screen.queryByText(/请先重新读取并确认当前项目的对话/)).toBeNull();
-    await act(async () => detail.resolve(json(details.s3)));
-    await waitFor(() => expect(upload.disabled).toBe(false));
-    fireEvent.click(upload);
+    expect(upload.disabled).toBe(false); fireEvent.click(upload);
     const dialog = await screen.findByRole("dialog", { name: "上传文献" });
-    expect(within(dialog).getByText("对话 · B 对话")).toBeTruthy();
+    expect(within(dialog).getByRole("combobox", { name: "上传目标" })).toHaveProperty("value", "study");
+    await act(async () => detail.resolve(json(details.s3)));
+    expect(within(dialog).getByText("仅此对话 · B 对话")).toBeTruthy();
     expect(screen.queryByText(/请先重新读取并确认当前项目的对话/)).toBeNull();
     expect(calls("/api/agent/sessions/s3", "GET")).toHaveLength(1); expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
   });
@@ -3990,7 +4048,7 @@ describe("separate upload and management routes", () => {
     const upload = within(project).getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
     expect(upload.disabled).toBe(false); fireEvent.click(upload);
     const dialog = await screen.findByRole("dialog", { name: "上传文献" });
-    expect(within(dialog).getByText("项目 · Project B")).toBeTruthy();
+    expect(within(dialog).getByText("本项目的对话可用 · Project B")).toBeTruthy();
     await act(async () => detail.resolve(json(details.s3)));
     expect(screen.getByRole("dialog", { name: "上传文献" })).toBeTruthy();
     expect(screen.queryByText(/请先重新读取并确认当前项目的对话/)).toBeNull();
@@ -4004,9 +4062,13 @@ describe("separate upload and management routes", () => {
     const before = calls("/api/agent/sessions/s1", "GET").length;
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: ["a", "b", "c"].map(name => new File([name], `${name}.txt`)) } });
     await waitFor(() => expect(within(dialog).getAllByText("解析已完成，可以在问答中引用。")).toHaveLength(3));
+    const choices = within(dialog).getAllByRole("checkbox", { name: /列入本次材料/ });
+    await waitFor(() => expect(choices.map(item => (item as HTMLInputElement).checked)).toEqual([true, true, true]));
+    fireEvent.click(choices[1]);
+    expect(document.querySelector('[data-ref-id="local:b.txt"]')).toBeNull();
     expect(files.upload).toHaveBeenCalledTimes(3); expect(files.detail).toHaveBeenCalledTimes(3);
     expect(calls("/api/agent/sessions/s1", "GET")).toHaveLength(before);
-    expect(files.upload.mock.calls.every(call => call[1].sessionId === "s1" && !call[1].studyId)).toBe(true);
+    expect(files.upload.mock.calls.every(call => call[1].studyId === "p1" && !call[1].sessionId)).toBe(true);
   });
 
   async function readyUpload(name: string) {
@@ -4383,6 +4445,453 @@ describe("report origin navigation", () => {
   });
 });
 
+describe("cancel acknowledgement recovery", () => {
+  const turnPath = "/api/agent/turns/t1";
+  const cancelPath = turnPath + "/cancel";
+  const stop = () => fireEvent.click(screen.getAllByRole("button", { name: "取消当前执行" })[0]);
+  it.each([
+    ["prepared", "cancelled", "settled", "已取消"],
+    ["running", "cancelled", "pending", "已取消"],
+    ["running", "completed", "settled", "回答完成"],
+    ["running", "failed", "pending", "失败"],
+  ] as const)("reconciles %s to the server's %s / %s receipt", async (before, terminal, settlement, title) => {
+    const transport = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      const response = await transport(input, init);
+      if (String(input) === "/api/agent/sessions/s1/turns" && init?.method === "POST") {
+        turns.t1.state = before;
+        return json(turns.t1, response.status);
+      }
+      return response;
+    });
+    show();
+    const channel = await send();
+    const reply = deferred<Response>();
+    intercept = path => {
+      if (path === cancelPath) {
+        Object.assign(turns.t1, { state: terminal, settlementState: settlement });
+        return json({}, 502);
+      }
+      if (path === turnPath) return reply.promise;
+    };
+    expect(screen.getByText(before === "prepared" ? /请求已保存，等待连接助手/ : /助手正在回答/)).toBeTruthy();
+    const button = screen.getAllByRole("button", { name: "取消当前执行" })[0];
+    fireEvent.click(button); fireEvent.click(button);
+    await screen.findByText("取消结果尚未确认，正在核实执行状态…");
+    expect(channel.cancel).toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(/避免重复计费|已提交，正在确认|等待连接助手/);
+    await act(async () => reply.resolve(json(turns.t1)));
+    await screen.findByText(title);
+    if (terminal !== "completed") expect(screen.getByText(settlement === "settled" ? "已结算" : "结算确认中")).toBeTruthy();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["running", "unavailable"] as const)("bounds verification when status stays %s", async result => {
+    show(); await send();
+    intercept = path => {
+      if (path === cancelPath) return json({}, 502);
+      if (path === turnPath) return result === "running" ? json({ ...turns.t1, state: "running" }) : json({}, 503);
+    };
+    vi.useFakeTimers();
+    stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls(turnPath, "GET")).toHaveLength(4);
+    expect(screen.getByText(result === "running" ? /最近一次核实显示任务仍在运行/ : /暂时无法核实取消结果/)).toBeTruthy();
+    expect(calls(turnPath + "/events")).toHaveLength(result === "running" ? 2 : 1);
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(turnPosts()).toHaveLength(1);
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+  });
+  it("recovers a timed-out write after a failed read and ignores a mismatched receipt", async () => {
+    show(); await send();
+    const pending = deferred<Response>();
+    let reads = 0;
+    intercept = path => {
+      if (path === cancelPath) return pending.promise;
+      if (path === turnPath) {
+        reads++;
+        if (reads === 1) return json({}, 503);
+        if (reads === 2) return json({ ...turns.t1, turnId: "other", state: "completed" });
+        Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+        return json(turns.t1);
+      }
+    };
+    vi.useFakeTimers(); stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(8600); });
+    expect(reads).toBe(2);
+    expect(screen.queryByText("回答完成")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(screen.getByText("已取消")).toBeTruthy();
+    await act(async () => pending.resolve(json({ ...turns.t1, state: "running" })));
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("keeps the verified terminal state when the session history still reports running", async () => {
+    show(); await send();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath
+      ? json({ ...turns.t1, state: "cancelled", settlementState: "pending" }) : undefined;
+    stop(); await screen.findByText("已取消"); await flush();
+    expect(document.querySelector('[data-turn-id="t1"][data-state="cancelled"]')).toBeTruthy();
+    expect(screen.getByText("结算确认中")).toBeTruthy();
+    expect(screen.queryByText(/助手正在回答/)).toBeNull();
+  });
+  it("resumes the same turn from its last event and receives the eventual answer after cancel did not land", async () => {
+    show(); const original = await send();
+    await emit(original, "message.delta", { messageId: "a1", text: "已有片段" }, 1);
+    intercept = path => path === cancelPath ? json({}, 502) : undefined;
+    vi.useFakeTimers();
+    stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(original.cancel).toHaveBeenCalled();
+    expect(channels).toHaveLength(2);
+    expect(calls(turnPath + "/events")[1][1]?.headers).toMatchObject({ "Last-Event-ID": "t1:1" });
+    const resumed = channels[1];
+    await emit(resumed, "message.delta", { messageId: "a1", text: "后续回答" }, 2);
+    await emit(resumed, "turn.completed", { status: "completed", settlementState: "settled" }, 3);
+    expect(screen.getByText("已有片段后续回答")).toBeTruthy();
+    expect(screen.getByText("回答完成")).toBeTruthy();
+    expect(screen.queryByText(/取消尚未确认/)).toBeNull();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("ignores the old verification even when it arrives after navigating away and back to the same session", async () => {
+    show(); await send();
+    const delayed = deferred<Response>();
+    const obsoleteReceipt = { ...turns.t1, state: "running" };
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? delayed.promise : undefined;
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await screen.findByText("已取消");
+    await act(async () => delayed.resolve(json(obsoleteReceipt))); await flush();
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(screen.queryByText(/正在核实取消结果|助手正在回答/)).toBeNull();
+    expect(calls(turnPath + "/events")).toHaveLength(1);
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each([
+    ["settled", "pending", "已结算"],
+    ["pending", "settled", "已结算"],
+  ] as const)("merges a cancelled receipt with %s settlement and a history snapshot with %s settlement", async (receipt, history, expected) => {
+    show(); await send();
+    intercept = path => {
+      if (path === cancelPath) {
+        Object.assign(turns.t1, { state: "cancelled", settlementState: history });
+        return json({}, 502);
+      }
+      if (path === turnPath) return json({ ...turns.t1, settlementState: receipt });
+    };
+    stop(); await screen.findByText("已取消"); await flush();
+    expect(screen.getByText(expected)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["cancelled", "running"] as const)("recovers after four unavailable reads when the next explicit status check returns %s", async result => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? json({}, 503) : undefined;
+    stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(screen.getByText(/暂时无法核实取消结果/)).toBeTruthy();
+    expect(calls(turnPath, "GET")).toHaveLength(4);
+    // Single-turn read is current; the session snapshot still contains the original running turn.
+    intercept = path => path === turnPath ? json({ ...turns.t1, state: result,
+      settlementState: result === "cancelled" ? "settled" : "pending" }) : undefined;
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "刷新状态" }));
+    await flush();
+    if (result === "cancelled") {
+      expect(screen.getByText("已取消")).toBeTruthy();
+      expect(screen.getByText("已结算")).toBeTruthy();
+      expect(calls(turnPath + "/events")).toHaveLength(1);
+    } else {
+      expect(screen.queryByText(/暂时无法核实取消结果/)).toBeNull();
+      expect(screen.getByText(/仍在运行|助手正在回答/)).toBeTruthy();
+      expect(calls(turnPath + "/events")).toHaveLength(2);
+    }
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["cancel write", "verification read"] as const)("fences a late %s reply after logout", async stage => {
+    showResearch("/research?project=p1&session=s1");
+    await send("私有取消测试消息");
+    const pending = deferred<Response>();
+    intercept = path => {
+      if (path === cancelPath) return stage === "cancel write" ? pending.promise : json({}, 502);
+      if (path === turnPath) return pending.promise;
+    };
+    vi.useFakeTimers(); stop(); await flush();
+    const target = stage === "cancel write" ? cancelPath : turnPath;
+    const signal = calls(target)[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await act(async () => { await sessionState!.logout(false); });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => pending.resolve(json({ ...turns.t1, state: "cancelled", settlementState: "settled" })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.queryByText("私有取消测试消息")).toBeNull();
+    expect(document.querySelector(".wb-agent-workspace")).toBeNull();
+    expect(calls(turnPath, "GET")).toHaveLength(stage === "cancel write" ? 0 : 1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("does not reopen a cancelled turn when both later status reads lag behind its receipt", async () => {
+    show(); await send();
+    intercept = path => path === cancelPath ? json({ ...turns.t1, state: "cancelled", settlementState: "settled" }) : undefined;
+    stop(); await screen.findByText("已取消"); await flush();
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "刷新状态" }));
+    await flush();
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(screen.getByText("已结算")).toBeTruthy();
+    expect(calls(turnPath + "/events")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["full history", "older page"] as const)("keeps newer reference visibility when merging a lagging %s turn", source => {
+    const cancelled = recoveryTurn({ state: "cancelled", settlementState: "settled", references: [sectionRef] });
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...details.s1, turns: [cancelled], turnsNextCursor: "older" } });
+    const stale = { ...cancelled, state: "running" as const, settlementState: "pending" as const, referencesUnavailable: true, references: [] };
+    const detail = { ...details.s1, turns: [stale, recoveryTurn({ turnId: "t2" })] };
+    state = agentWorkspaceReducer(state, source === "older page"
+      ? { type: "SESSION_TURNS_PAGE", cursor: "older", detail } : { type: "SESSION_DETAIL", detail });
+    expect(state.sessionDetail?.turns?.find(turn => turn.turnId === "t1")).toMatchObject({
+      state: "cancelled", settlementState: "settled", referencesUnavailable: true, references: [],
+    });
+    expect(state.sessionDetail?.turns?.find(turn => turn.turnId === "t2")).toMatchObject({ state: "running", settlementState: "pending" });
+  });
+  it("abandons a previous session's delayed read and hydrates its real state on return", async () => {
+    show(); await send();
+    const pending = deferred<Response>();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? pending.promise : undefined;
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+    await act(async () => pending.resolve(json(turns.t1)));
+    expect(screen.queryByText("已取消")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await screen.findByText("已取消");
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each([["cancelled", "已取消"], ["completed", "回答完成"], ["failed", "失败"]] as const)(
+    "accepts a direct %s cancellation receipt without polling or resending", async (state, title) => {
+      show(); await send();
+      intercept = path => {
+        if (path !== cancelPath) return;
+        Object.assign(turns.t1, { state, settlementState: "settled" });
+        return json(turns.t1);
+      };
+      stop(); await screen.findByText(title); await flush();
+      expect(calls(turnPath, "GET")).toHaveLength(0);
+      expect(screen.queryByRole("button", { name: "取消当前执行" })).toBeNull();
+      expect(calls(cancelPath, "POST")).toHaveLength(1);
+      expect(turnPosts()).toHaveLength(1);
+    });
+
+  it.each(["prepared", "running"] as const)("retains the %s cancel acknowledgement when every verification read times out", async state => {
+    const seeded = recoveryTurn({ state });
+    turns.t1 = seeded; details.s1.turns = [seeded];
+    show(); await waitFor(() => expect(channels).toHaveLength(1)); await flush();
+    const never = deferred<Response>();
+    intercept = path => path === cancelPath ? json(turns.t1, 202) : path === turnPath ? never.promise : undefined;
+    vi.useFakeTimers(); stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls(turnPath, "GET")).toHaveLength(4);
+    expect(calls(turnPath, "GET").every(([, init]) => init?.signal?.aborted)).toBe(true);
+    expect(screen.getByText(state === "running" ? /最近一次核实显示任务仍在运行/ : /最近一次核实显示任务仍在等待执行/)).toBeTruthy();
+    expect(channels).toHaveLength(2);
+    await act(async () => never.resolve(json({ ...seeded, state: "cancelled" })));
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it.each(["missing body", "wrong session"] as const)("verifies a %s cancel acknowledgement before accepting a terminal result", async kind => {
+    show(); await send(); const real = deferred<Response>();
+    intercept = path => {
+      if (path === cancelPath) return kind === "missing body" ? new Response(null, { status: 204 })
+        : json({ ...turns.t1, sessionId: "s2", state: "completed" });
+      if (path === turnPath) return real.promise;
+    };
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    expect(screen.queryByText("回答完成")).toBeNull();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+    await act(async () => real.resolve(json(turns.t1))); await screen.findByText("已取消");
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("accepts a fresh explicit cancellation after exhaustion without a stream handle", async () => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath || path === turnPath ? json({}, 503) : undefined;
+    stop(); await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(channels).toHaveLength(1);
+    intercept = undefined;
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "停止" }));
+    await flush(); expect(screen.getByText("已取消")).toBeTruthy();
+    expect(calls(cancelPath, "POST")).toHaveLength(2);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("aborts cancellation checks when the open report reader loses access", async () => {
+    show();
+    const channel = await send("旧取消消息");
+    await emit(channel, "citation.attached", { citationId: "reader", reportId: "j1", title: "待核权报告" });
+    const report = deferred<void>();
+    vi.mocked(api.report).mockImplementationOnce(async () => {
+      await report.promise;
+      throw new WorkbenchError("读取权限已更新", "custom_reader_denial", 403);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "待核权报告" }));
+    await flush();
+    const pending = deferred<Response>();
+    intercept = path => path === cancelPath ? json({}, 503) : path === turnPath ? pending.promise : undefined;
+    stop(); await flush();
+    const signal = calls(turnPath, "GET")[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await act(async () => report.resolve());
+    await screen.findByText("私人工作区已清空，请重新确认登录状态。");
+    expect(signal?.aborted).toBe(true);
+    await act(async () => pending.resolve(json({ ...turns.t1, state: "cancelled", settlementState: "settled" })));
+    expect(document.body.textContent).not.toContain("旧取消消息");
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["account", "reader rejection"] as const)("fences cancel recovery across %s", async change => {
+    showResearch("/research?project=p1&session=s1");
+    await send("旧取消消息");
+    const pending = deferred<Response>();
+    intercept = path => path === cancelPath ? json({},502) : path === turnPath ? pending.promise : undefined;
+    stop(); await flush();
+    const signal = calls(turnPath, "GET")[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    if (change === "account") {
+      // The second account must not be served the first account's fixture.
+      const other = {...details.s1, messages:[], turns:[]};
+      intercept = path => path === "/api/agent/sessions/s1" ? json(other) : undefined;
+      serverSession = login("owner-b");
+      act(() => sessionState!.acceptSession(serverSession!));
+    } else {
+      vi.mocked(WorkbenchApi.prototype.archives).mockRejectedValueOnce(new WorkbenchError("denied", "forbidden", 403));
+      fireEvent.click(screen.getByRole("button", { name: "测试归档" }));
+    }
+    await flush();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => pending.resolve(json({ ...turns.t1, state: "cancelled", settlementState: "settled" })));
+    expect(document.body.textContent).not.toContain("旧取消消息");
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each([false,true])("merges retry eligibility and input together, revoked=%s", revoked => {
+    const retryInput = {message:"原问题",references:[]};
+    const turn = recoveryTurn({state:"cancelled",settlementState:"settled",retryable:true,retryInput});
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), {type:"SELECT_SESSION",sessionId:"s1",projectId:"p1"});
+    state = agentWorkspaceReducer(state,{type:"SESSION_DETAIL",detail:{...details.s1,turns:[turn]}});
+    for (const referencesUnavailable of [revoked,false]) {
+      state = agentWorkspaceReducer(state,{type:"TURN_STATUS",turn: recoveryTurn({referencesUnavailable})});
+      expect(state.sessionDetail?.turns?.[0]).toMatchObject({state:"cancelled",settlementState:"settled",
+        retryable: !revoked, retryInput:revoked ? null : retryInput});
+    }
+  });
+  it.each([["POST",401],["GET",401],["POST",403],["GET",403]] as const)("stops all recovery on an authentication denial during %s (%s)", async (stage,status) => {
+    const notify = vi.fn(); show(undefined, { notifyAuthRejected: notify }); await send("权限边界测试");
+    intercept = path => {
+      if (path === cancelPath && stage === "GET") return json({}, 502);
+      if (path === cancelPath || path === turnPath) return json({ detail: { code: status === 403 ? "forbidden" : "unauthenticated" } }, status);
+    };
+    vi.useFakeTimers(); stop(); await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain("权限边界测试");
+    expect(calls(turnPath, "GET")).toHaveLength(stage === "POST" ? 0 : 1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("ignores old stream callbacks and extra stop clicks while verification is pending", async () => {
+    const client = new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher });
+    const stream = vi.spyOn(client, "streamTurn");
+    show(undefined, { streamClient: client }); await send();
+    const callbacks = stream.mock.calls[0][1]!;
+    const reply = deferred<Response>();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? reply.promise : undefined;
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    const button = within(screen.getByLabelText("请求状态")).getByRole("button", { name: "停止" });
+    fireEvent.click(button);
+    act(() => { callbacks.onEvent!({ id: "t1:1", seq: 1, turnId: "t1", v: 1, at: stamp,
+      event: "turn.completed", payload: { status: "completed", settlementState: "settled" } }); });
+    expect(screen.queryByText("回答完成")).toBeNull();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "pending" });
+    await act(async () => reply.resolve(json(turns.t1))); await screen.findByText("已取消");
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("abandons a scheduled retry when the user switches session during backoff", async () => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath || path === turnPath ? json({}, 502) : undefined;
+    stop(); await flush(); expect(calls(turnPath, "GET")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    expect(screen.queryByText(/取消结果尚未确认/)).toBeNull(); expect(turnPosts()).toHaveLength(1);
+  });
+  it("follows prepared to running to terminal despite one older prepared observation in between", async () => {
+    const seeded = recoveryTurn({ state: "prepared" }); turns.t1 = seeded; details.s1.turns = [seeded];
+    show(); await waitFor(() => expect(channels).toHaveLength(1)); await flush();
+    let reads = 0;
+    intercept = path => {
+      if (path === cancelPath) return json(seeded, 202);
+      if (path !== turnPath) return;
+      reads++;
+      if (reads < 3) return json({ ...seeded, state: reads === 1 ? "running" : "prepared" });
+      Object.assign(seeded, { state: "cancelled", settlementState: "settled" }); return json(seeded);
+    };
+    vi.useFakeTimers(); stop(); await flush();
+    expect(screen.getByText(/任务仍在运行/)).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(screen.getByText(/任务仍在运行/)).toBeTruthy();
+    expect(document.querySelector('[data-turn-id="t1"]')?.getAttribute("data-state")).toBe("running");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(screen.getByText("已取消")).toBeTruthy(); expect(reads).toBe(3);
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps an unknown outcome if the later explicit check also cannot read the turn or session", async () => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath || path === turnPath || path.startsWith("/api/agent/sessions/s1?")
+      || path === "/api/agent/sessions/s1" ? json({}, 503) : undefined;
+    stop(); await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "刷新状态" }));
+    await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByText(/暂时无法核实取消结果/)).toBeTruthy();
+    expect(calls(turnPath, "GET")).toHaveLength(5);
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["receipt", "history", "page"] as const)("checks the execution and settlement matrix at the %s entry", source => {
+    const states = ["prepared", "running", "completed", "failed", "cancelled"] as const;
+    const settlements = ["pending", "settled"] as const;
+    // Independent oracle: observations from the same turn lie on one legal path;
+    // competing terminal outcomes cannot both be true for the same execution.
+    const phase = { prepared: 0, running: 1, completed: 2, failed: 2, cancelled: 2 };
+    let checked = 0;
+    for (const prev of states) for (const next of states) {
+      if (phase[prev] === 2 && phase[next] === 2 && prev !== next) continue;
+      for (const previousSettlement of settlements) for (const nextSettlement of settlements) {
+        const known = recoveryTurn({ state: prev, settlementState: previousSettlement });
+        const receipt = recoveryTurn({ state: next, settlementState: nextSettlement });
+        const initial = { ...createInitialAgentWorkspaceState(), activeSessionId: "s1", activeProjectId: "p1",
+          sessionDetail: { ...details.s1, turns: [known], turnsNextCursor: "next" } };
+        const detail = { ...details.s1, turns: [receipt] };
+        const result = agentWorkspaceReducer(initial, source === "receipt" ? { type: "TURN_STATUS", turn: receipt }
+          : source === "page" ? { type: "SESSION_TURNS_PAGE", detail, cursor: "next" } : { type: "SESSION_DETAIL", detail });
+        expect(result.sessionDetail?.turns?.[0], [prev, previousSettlement, next, nextSettlement].join(" / ")).toMatchObject({
+          state: phase[prev] > phase[next] ? prev : next,
+          settlementState: previousSettlement === "settled" || nextSettlement === "settled" ? "settled" : "pending",
+        });
+        checked++;
+      }
+    }
+    expect(checked).toBe(76);
+  });
+});
 
 describe("paragraph sources in the normal workspace", () => {
   const citation = { citationId: "part-source", url: "https://example.org/paper", title: "Backend source title" };

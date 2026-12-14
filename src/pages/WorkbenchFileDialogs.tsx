@@ -51,14 +51,16 @@ export function WorkbenchFileDialogs({ dialogs, state, localFiles, localFilesApi
     {(filesMode || fileUpload) && <WorkbenchAgentDialog title={fileUpload ? "上传文献" : readingFile ? "本地文献阅读" : filesMode === "manage" ? "文件管理" : filesMode === "study" ? "项目资料" : "本地文献与引用"} compactHeader={readingFile && !fileUpload} onClose={() => { if (fileUpload) returnFromUpload(); else { setFilesMode(null); setFileReader(undefined); } }}>
       {fileUpload ? <WorkbenchLocalFileUploadPanel batchId={fileUpload.batchId} api={localFilesApi} target={fileUpload.target}
         targetLabel={fileUpload.target.studyId ? `项目 · ${state.projects.find(project => project.id === fileUpload.target.studyId)?.name || "当前项目"}` : `对话 · ${state.sessions.find(item => item.sessionId === fileUpload.target.sessionId)?.title || "当前对话"}`}
-        targetOptions={fileUpload.returnMode === "manage" && state.activeProjectId ? [{ scope: "session", label: `对话 · ${state.sessionDetail?.title || "当前新对话"}` }, { scope: "study", label: `项目 · ${state.projects.find(project => project.id === state.activeProjectId)?.name || "当前项目"}` }] : undefined}
+        targetOptions={state.activeProjectId ? [{ scope: "session", label: `仅此对话 · ${state.sessionDetail?.title || "当前新对话"}` }, { scope: "study", label: `本项目的对话可用 · ${state.projects.find(project => project.id === state.activeProjectId)?.name || "当前项目"}` }] : undefined}
         onTargetChange={scope => void openFileUpload(fileUpload.returnMode, scope)} canWrite={canWrite()} transfers={localFiles.transfers.filter(item => item.batchId === fileUpload.batchId)}
         returnLabel={fileUpload.returnMode === "manage" ? "返回文件管理" : fileUpload.returnMode === "study" ? "返回项目资料" : fileUpload.returnMode === "session" ? "返回本地文献" : undefined}
         referenceContext={state.activeSessionId && uploadTargetReady("session") ? { sessionId: state.activeSessionId, studyId: state.activeProjectId } : undefined}
+        onReady={dialogs.uploadReady} onChoose={dialogs.chooseUpload}
+        selectedIds={state.composer.references.flatMap(ref => ref.fileId && !ref.locationId ? [ref.fileId] : [])}
         onReference={referenceUploadedFile}
         onReturn={returnFromUpload} onUpload={uploadFiles} onRetry={item => void localFiles.retryTransfer(item)} onDismiss={localFiles.dismissTransfer} onChanged={uploadsChanged} />
       : <>
-        {fileReader && <div hidden={!readingFile} className="wb-file-reader-view"><WorkbenchLocalFileReader key={fileReader.fileId} api={localFilesApi} notesApi={rawNotesApi} fileId={fileReader.fileId} context={fileReader.context} anchor={fileReader.anchor} backLabel={fileReader.fromAnswer ? "返回回答" : "文件管理"} active={readingFile} canWrite={canWrite()}
+        {fileReader && <div hidden={!readingFile} className="wb-file-reader-view"><WorkbenchLocalFileReader key={fileReader.fileId} api={localFilesApi} notesApi={rawNotesApi} fileId={fileReader.fileId} context={fileReader.context} anchor={fileReader.anchor} backLabel={fileReader.fromAnswer ? "返回回答" : filesMode === "manage" ? "文件管理" : "返回选材"} active={readingFile} canWrite={canWrite()}
           onSelectSegment={floating ? undefined : (segment, filename) => {
             setFilesMode(null); setFileReader(undefined);
             if (!state.activeProjectId) { setComposerNotice("请先在左侧选择或新建所属项目"); return; }
@@ -69,15 +71,15 @@ export function WorkbenchFileDialogs({ dialogs, state, localFiles, localFilesApi
               id: JSON.stringify([fileId, parseVersion, locationId]), kind: "local_file", fileId, parseVersion, locationId, page,
               label: `${filename} · ${page ? `第 ${page} 页 · ` : ""}${locationId}`,
             } });
-            dispatch({ type: "COMPOSER", patch: { selectedSkill: "paper_reading" } });
+            dispatch({ type: "COMPOSER", patch: { selectedSkill: state.composer.selectedSkill ?? "paper_reading" } });
             setComposerNotice("已选入原文段落，请核对问题后发送。"); focusComposer();
           }}
-          onBack={() => { if (fileReader.fromAnswer) { setFilesMode(null); setFileReader(undefined); } else { setFileListOpened(true); setFilesMode("manage"); setFileReader(previous => previous && { ...previous, visible: false }); } }}
+          onBack={() => { if (fileReader.fromAnswer) { setFilesMode(null); setFileReader(undefined); } else { setFileListOpened(true); setFileReader(previous => previous && { ...previous, visible: false }); } }}
           onChanged={onNotesChanged} /></div>}
         <div hidden={readingFile}>{fileListOpened && <>
         <WorkbenchLocalFilesPanel key={filesMode} api={localFilesApi} context={filesMode === "manage" ? { manage: true } : filesMode === "study" && state.activeProjectId ? { studyId: state.activeProjectId } : { sessionId: state.activeSessionId! }}
           projects={state.projects} sessions={state.sessions} canWrite={canWrite()} onChanged={filesChanged} onOpen={openManagedFile} onUpload={() => void openFileUpload(filesMode)} uploadDisabled={!uploadTargetReady(uploadScope(filesMode))}
-          selectedIds={state.composer.references.flatMap(ref => ref.fileId ? [ref.fileId] : [])} onSelect={filesMode === "session" ? selectLocalFileReference : undefined} />
+          selectedIds={state.composer.references.flatMap(ref => ref.fileId ? [ref.fileId] : [])} onSelect={selectLocalFileReference} selectionScope={{ sessionId: state.activeSessionId, studyId: state.activeProjectId }} />
           {filesMode === "manage" && <WorkbenchLocalNotesLibrary key={filesRevision} api={rawNotesApi} onOpen={(anchor, sessionId) => setFileReader({ fileId: anchor.fileId, anchor, context: { sessionId } })} />}
           {filesMode === "session" && state.activeSessionId && <WorkbenchNoteReferencePicker notesApi={rawNotesApi} sessionId={state.activeSessionId} projectId={state.activeProjectId || undefined} onSelect={reference => { dispatch({ type: "ADD_REFERENCE", reference }); setFilesMode(null); focusComposer(); }} />}
         </>}

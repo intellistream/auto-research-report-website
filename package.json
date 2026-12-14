@@ -33,6 +33,7 @@
     "@vitejs/plugin-react": "4.4.1",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
+    "dompurify": "3.5.1",
     "lucide-react": "0.468.0",
     "pdfjs-dist": "5.4.624",
     "react": "19.0.0",

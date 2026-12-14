@@ -9,7 +9,7 @@ import { WorkbenchApi, type Session } from "./workbench-api";
 import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
 import { NATURE_SKILLS } from "./workbench-agent-skills";
 import { readableManifestFixture, researchArtifactsFixture, skillRunPartialFixture, skillRunArtifactFixture, encodeSkillRunEvent, skillRunEventFixture } from "./workbench-skill-runs-fixtures";
-import type { ProjectEvidenceItem, SkillRunView } from "./workbench-research-contracts";
+import type { SkillRunView } from "./workbench-research-contracts";
 
 const stamp = "2026-12-10T00:00:00Z";
 const login: Session = { authenticated: true, csrf_token: "offline-csrf", expires_at: "2099-01-01T00:00:00Z", member: {
@@ -30,6 +30,19 @@ let clearPrivate: (() => void) | undefined;
 const registerClear = (listener: () => void) => { clearPrivate = listener; return () => undefined; };
 let evidence = structuredClone(researchArtifactsFixture.evidence);
 let judgments = structuredClone(researchArtifactsFixture.judgments);
+const selected = { id: "paper-selection", quote: "", reference: { id: "local:private-pdf", kind: "local_file" as const, fileId: "private-pdf", parseVersion: "parse-v1", label: "paper.pdf" } };
+function previewResponse(body: { files: { fileId: string; parseVersion: string; locationId?: string }[]; evidenceIds: string[]; query: string }, id = "m1") {
+  const view = structuredClone(readableManifestFixture);
+  view.id = view.manifest!.id = id;
+  view.manifest!.query = body.query;
+  const original = view.manifest!.materials.at(-1)!;
+  view.manifest!.materials = [...body.files.map(file => ({ ...original, sourceKey: "local_file:" + file.fileId,
+    pinnedRevision: file.parseVersion, locator: { ...original.locator, locationId: file.locationId ?? null, page: null, parseVersion: file.parseVersion } })),
+    ...body.evidenceIds.map(evidenceId => ({ ...original, evidenceId }))];
+  return json({ view, manifestId: id, scopeDigest: view.manifest!.digest, revision: 1, estimatedMaxCalls: 3, expiresAt: 1234567890,
+    files: view.manifest!.materials.map(m => ({ fileId: m.sourceKey.slice(11), filename: "paper.pdf", locationId: m.locator.locationId,
+      totalPages: 19, textPages: 19, parseVersion: m.pinnedRevision, selectedRanges: [[1,19]], visualPendingPages: [3,4], estimatedPages: [1,2], unreadablePages: [] })) }, 201);
+}
 beforeEach(() => {
   vi.stubGlobal("innerWidth", 1280); vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
@@ -60,11 +73,7 @@ beforeEach(() => {
     }
     if (path.includes("/judgments/") && method === "DELETE") { judgments = []; return new Response(null, { status: 204 }); }
     if (path.endsWith("/mechanism-matrix")) return json({ items: path.includes("/p1/") ? researchArtifactsFixture.matrix : [] });
-    if (path.endsWith("/material-manifests")) {
-      const view = structuredClone(readableManifestFixture);
-      view.manifest = { ...view.manifest!, query: body.query, mode: body.mode };
-      return json(view, 201);
-    }
+    if (path.endsWith("/research-materials/preview")) return previewResponse(body);
     if (path.endsWith("/confirm-and-start") && method === "POST") { run = { ...run, skillKey: body.skillKey, manifestId: readableManifestFixture.id }; return json(run, 202); }
     if (path.endsWith("/events")) { const stream = openStream(); streams.push(stream); return stream.response; }
     if (path.includes("/artifacts/")) return json(skillRunArtifactFixture);
@@ -86,7 +95,7 @@ function Harness({ available = true, overrides = {} }: { available?: boolean; ov
 }
 const input = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 async function mount(strict = false, overrides: Partial<WorkbenchAgentWorkspaceProps> = {}, researchReady = true) {
-  const ui = <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={overrides} /></MemoryRouter>;
+  const ui = <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ initialSelection: selected, ...overrides }} /></MemoryRouter>;
   const view = render(strict ? <StrictMode>{ui}</StrictMode> : ui);
   await screen.findByRole("button", { name: "会话 p1" }); await waitFor(() => expect(input().disabled).toBe(false));
   // Existing collection-editing flows start with an explicit visit to their panel.
@@ -111,18 +120,16 @@ async function confirm() {
   await waitFor(() => expect(streams.length).toBeGreaterThan(0));
   await screen.findByText((_, element) => element?.className === "wb-research-markdown" && element.textContent === skillRunArtifactFixture.markdown.replace(/^# /, "").replace("\n", ""));
 }
-it("labels direct runs from the selected evidence and reuses the post-selection refresh", async () => {
+it("previews only the selected file without fetching project collections", async () => {
   await mount(false, {}, false);
   await prepare();
-  expect(within(screen.getByRole("region", { name: "材料确认清单" })).getByText("example/research#42")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "材料确认清单" })).getByText("paper.pdf")).toBeTruthy();
   await confirm();
-  expect(document.querySelector(".wb-receipts summary")?.textContent).toContain("工程 PR");
-  expect(collectionReads()).toHaveLength(1);
-  expect(String(collectionReads()[0][0])).toContain("/evidence");
+  expect(collectionReads()).toHaveLength(0);
   fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
   await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
   fireEvent.click(screen.getByRole("button", { name: "对照矩阵" }));
-  await waitFor(() => expect(collectionReads()).toHaveLength(4));
+  await waitFor(() => expect(collectionReads()).toHaveLength(3));
 });
 it("keeps default reports and ordinary project navigation free of research collection requests", async () => {
   await mount(true, {}, false);
@@ -149,14 +156,14 @@ it.each([false, true])("loads the matrix only when requested (%s) and reuses sco
 it("prepares a Nature Skill directly from the default report tab and updates the evidence count on demand", async () => {
   await mount(false, {}, false); expect(collectionReads()).toHaveLength(0);
   await prepare("精读论文", true);
-  await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
-  expect(posts("/material-manifests")).toHaveLength(1); expect(posts("/confirm-and-start")).toHaveLength(0);
+  expect(collectionReads()).toHaveLength(0);
+  expect(posts("/research-materials/preview")).toHaveLength(1); expect(posts("/confirm-and-start")).toHaveLength(0);
   await confirm(); expect(posts("/confirm-and-start")).toHaveLength(1);
 });
 it.each(Object.entries(NATURE_SKILLS))("wires @%s through a real workspace, manifest, run, SSE and two tabs", async (key, skill) => {
   await mount(); await prepare(skill.label, key === "review_diagnosis");
-  const payload = JSON.parse(String(posts("/material-manifests")[0][1]?.body));
-  expect(payload.mode).toBe("local_skill"); expect(payload.projectId).toBe("p1"); expect(payload.selections).toHaveLength(3);
+  const payload = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
+  expect(payload.projectId).toBe("p1"); expect(payload.files).toHaveLength(1); expect(payload.evidenceIds).toEqual([]);
   expect(within(screen.getByRole("region", { name: "材料确认清单" })).getByText("local_file:private-pdf")).toBeTruthy();
   await confirm();
   const [url, init] = posts("/confirm-and-start")[0];
@@ -203,32 +210,30 @@ it("shows a friendly 503 without writing a chat message or retrying the request"
   expect(document.body.textContent).not.toContain("检查网络"); expect(screen.queryByRole("button", { name: "重建确认卡" })).toBeNull();
   expect(posts("/confirm-and-start")).toHaveLength(1); expect(posts("/turns")).toHaveLength(0);
 });
-it("uses the backend's private/public material contract for a mixture of all five evidence kinds", async () => {
-  const expectedUses = { local_file: "private_context", report_excerpt: "private_context", daily: "public_lookup", topic: "public_lookup", arxiv: "public_lookup" };
-  evidence = (Object.keys(expectedUses) as ProjectEvidenceItem["kind"][]).map(kind => ({ ...evidence[0], id: `mixed-${kind}`, kind }));
-  render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness /></MemoryRouter>);
-  await waitFor(() => expect(input().disabled).toBe(false)); await prepare();
-  const selections = JSON.parse(String(posts("/material-manifests")[0][1]?.body)).selections;
-  expect(selections).toEqual(Object.entries(expectedUses).map(([kind, expectedUse]) => ({ evidenceId: `mixed-${kind}`, pinnedRevision: evidence[0].pinnedRevision, expectedUse })));
-  expect(posts("/confirm-and-start")).toHaveLength(0);
+it("does not send unrelated project pins, including other local files", async () => {
+  await mount(); await prepare();
+  const body = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
+  expect(body.evidenceIds).toEqual([]);
+  expect(body.files).toEqual([{ fileId: "private-pdf", parseVersion: "parse-v1", pages: [] }]);
+  expect(posts("/evidence")).toHaveLength(0);
 });
 it.each([
   { code: "billing_reconciliation_required" }, { code: "unknown_pending" },
   { code: "state_conflict", reason: "billing_reconciliation_required" },
   { code: "manifest_rebuild_required", reason: "billing_reconciliation_required", rebuildRequired: true },
 ])("keeps a single billing notice, the material card and its request key after %j", async detail => {
-  await mount(); await prepare(); const manifestPosts = posts("/material-manifests").length;
+  await mount(); await prepare(); const manifestPosts = posts("/research-materials/preview").length;
   interceptor = (path, init) => path.endsWith("/confirm-and-start") && init.method === "POST" ? json({ detail }, 409) : undefined;
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   const message = "费用待核销，请稍候或联系核销；请勿重复重建确认卡。";
   expect((await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert")).textContent).toBe(message);
   expect(screen.getAllByText(message)).toHaveLength(1); expect(document.body.textContent).not.toContain("此确认卡已失效");
-  expect(screen.queryByRole("button", { name: "重建确认卡" })).toBeNull(); expect(posts("/material-manifests")).toHaveLength(manifestPosts);
+  expect(screen.queryByRole("button", { name: "重建确认卡" })).toBeNull(); expect(posts("/research-materials/preview")).toHaveLength(manifestPosts);
   expect(posts("/confirm-and-start")).toHaveLength(1); expect(posts("/turns")).toHaveLength(0);
   const first = JSON.parse(String(posts("/confirm-and-start")[0][1]?.body));
   // A later explicit retry after reconciliation still addresses the original attempt.
   interceptor = undefined; await confirm();
-  expect(JSON.parse(String(posts("/confirm-and-start")[1][1]?.body))).toEqual(first); expect(posts("/material-manifests")).toHaveLength(manifestPosts);
+  expect(JSON.parse(String(posts("/confirm-and-start")[1][1]?.body))).toEqual(first); expect(posts("/research-materials/preview")).toHaveLength(manifestPosts);
 });
 it("rebuilds an actually stale manifest without retaining a contradictory notice", async () => {
   await mount(); await prepare();
@@ -237,21 +242,23 @@ it("rebuilds an actually stale manifest without retaining a contradictory notice
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   await screen.findByRole("button", { name: "重建确认卡" }); expect(document.body.textContent).not.toContain("检查网络");
   expect(document.body.textContent).not.toContain("费用待核销");
-  interceptor = path => {
-    if (!path.endsWith("/material-manifests")) return;
-    const rebuilt = structuredClone(readableManifestFixture); rebuilt.id = "rebuilt-m2"; rebuilt.manifest!.id = rebuilt.id;
-    return json(rebuilt, 201);
+  interceptor = (path, init) => {
+    if (!path.endsWith("/research-materials/preview")) return;
+    return previewResponse(JSON.parse(String(init.body)), "rebuilt-m2");
   };
   fireEvent.click(screen.getByRole("button", { name: "重建确认卡" }));
-  await screen.findByRole("button", { name: "确认并开始分析" }); expect(posts("/material-manifests")).toHaveLength(2);
+  await screen.findByRole("button", { name: "确认并开始分析" }); expect(posts("/research-materials/preview")).toHaveLength(2);
 });
 it("shows only a connection notice for a real no-response confirmation and preserves its request key", async () => {
   await mount(); await prepare();
   interceptor = (path, init) => path.endsWith("/confirm-and-start") && init.method === "POST" ? Promise.reject(new TypeError("offline")) : undefined;
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
-  expect((await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert")).textContent).toContain("检查网络");
+  expect(await screen.findByText(/请检查网络。重试仅核对/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "重建确认卡" })).toBeNull();
-  const first = JSON.parse(String(posts("/confirm-and-start")[0][1]?.body)); interceptor = undefined; await confirm();
+  const first = JSON.parse(String(posts("/confirm-and-start")[0][1]?.body)); interceptor = undefined;
+  expect(document.body.textContent).not.toContain("paper.pdf");
+  fireEvent.click(screen.getByRole("button", { name: "重试原确认" }));
+  await waitFor(() => expect(streams.length).toBeGreaterThan(0));
   expect(JSON.parse(String(posts("/confirm-and-start")[1][1]?.body))).toEqual(first); expect(posts("/turns")).toHaveLength(0);
 });
 it("erases project A on switching and fences a delayed artifact body", async () => {
@@ -284,7 +291,7 @@ it.each(["source.revoked", "401", "logout"])("immediately clears private report,
 });
 it("keeps ordinary chat on /turns and deep research on the existing confirmation chain", async () => {
   await mount(); fireEvent.change(input(), { target: { value: "普通问答" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-  await waitFor(() => expect(posts("/turns")).toHaveLength(1)); expect(posts("/material-manifests")).toHaveLength(0);
+  await waitFor(() => expect(posts("/turns")).toHaveLength(1)); expect(posts("/research-materials/preview")).toHaveLength(0);
   await waitFor(() => expect(input().disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
   fireEvent.change(input(), { target: { value: "研究高性能计算" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
@@ -304,14 +311,15 @@ it("adds a pinned source through the basket and includes it in the next manifest
   fireEvent.change(screen.getByRole("textbox", { name: "固定版本" }), { target: { value: "parse-new" } });
   fireEvent.click(screen.getByRole("button", { name: "加入证据" }));
   await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("4"));
-  await prepare(); const request = JSON.parse(String(posts("/material-manifests")[0][1]?.body));
-  expect(request.selections).toContainEqual({ evidenceId: "new-evidence", pinnedRevision: "parse-new", expectedUse: "private_context" });
+  fireEvent.click(await screen.findByRole("checkbox", { name: /本次引用 local_file:new-pdf/ }));
+  await prepare(); const request = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
+  expect(request.evidenceIds).toEqual(["new-evidence"]);
 });
 it("pins an explicitly referenced local PDF before preparing the material card", async () => {
   await mount(false, { initialSelection: { id: "pdf-selection", quote: "", reference: { id: "local:new-pdf", kind: "local_file", fileId: "new-pdf", parseVersion: "parse-new", label: "我的 PDF" } } });
-  await prepare(); const added = posts("/evidence"); expect(added).toHaveLength(1);
-  expect(JSON.parse(String(added[0][1]?.body))).toMatchObject({ sourceKey: "local_file:new-pdf", pinnedRevision: "parse-new", locator: { parseVersion: "parse-new", locationId: null, page: null } });
-  const request = JSON.parse(String(posts("/material-manifests")[0][1]?.body)); expect(request.selections).toHaveLength(4);
+  await prepare(); expect(posts("/evidence")).toHaveLength(0);
+  const request = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
+  expect(request.files).toEqual([{ fileId: "new-pdf", parseVersion: "parse-new", pages: [] }]);
 });
 it("saves scientific revisions while showing one current editor and its history", async () => {
   await mount(); fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
@@ -335,10 +343,10 @@ it("privacy-deletes a judgment and clears dependent workspace caches", async () 
 });
 it("drops a delayed manifest after the user switches project", async () => {
   await mount(); let finish!: (response: Response) => void;
-  interceptor = path => path.endsWith("/material-manifests") ? new Promise(resolve => { finish = resolve; }) : undefined;
+  interceptor = path => path.endsWith("/research-materials/preview") ? new Promise(resolve => { finish = resolve; }) : undefined;
   fireEvent.change(input(), { target: { value: "@定义问题 项目 A 的问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await waitFor(() => expect(finish).toBeTruthy()); fireEvent.click(screen.getByRole("button", { name: "项目 p2" }));
-  await act(async () => { finish(json(readableManifestFixture, 201)); });
+  await act(async () => { finish(previewResponse({ query: "项目 A 的问题", files: [selected.reference], evidenceIds: [] })); });
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull(); expect(posts("/confirm-and-start")).toHaveLength(0);
 });
 it("clears the active project's artifacts and draft when the project is deleted", async () => {
@@ -416,8 +424,8 @@ it("pins a different paragraph in the same PDF and revision", async () => {
   await mount(false, { initialSelection: { id: "segment", quote: "", reference: {
     id: "paragraph", kind: "local_file", fileId: "private-pdf", parseVersion: "parse-v1", locationId: "reader-l42", page: 6, label: "原文" } } });
   await prepare();
-  expect(JSON.parse(String(posts("/evidence")[0][1]?.body))).toEqual({ sourceKey: "local_file:private-pdf", pinnedRevision: "parse-v1",
-    locator: { parseVersion: "parse-v1", locationId: "reader-l42", page: 6, section: null } });
+  expect(JSON.parse(String(posts("/research-materials/preview")[0][1]?.body)).files).toEqual([
+    { fileId: "private-pdf", parseVersion: "parse-v1", locationId: "reader-l42", pages: [] }]);
 });
 
 it.each(["project", "revoked", "late-project", "late-revoked", "late-close", "inflight-project", "inflight-revoked"] as const)(

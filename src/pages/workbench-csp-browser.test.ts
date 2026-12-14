@@ -74,8 +74,11 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
           if (pathname.endsWith("/evidence")) return json(response, { items: researchArtifactsFixture.evidence, nextCursor: null });
           if (pathname.endsWith("/judgments")) return json(response, { items: researchArtifactsFixture.judgments, nextCursor: null });
           if (pathname.endsWith("/mechanism-matrix")) return json(response, { items: researchArtifactsFixture.matrix });
-          if (pathname.endsWith("/material-manifests")) return json(response, {
-            ...readableManifestFixture, manifest: { ...readableManifestFixture.manifest!, query: body.query, mode: body.mode },
+          if (pathname.endsWith("/research-materials/preview")) return json(response, {
+            view: { ...readableManifestFixture, manifest: { ...readableManifestFixture.manifest!, query: body.query } },
+            manifestId: readableManifestFixture.id, revision: 1, scopeDigest: readableManifestFixture.manifest!.digest, estimatedMaxCalls: 3, expiresAt: 1234567890,
+            files: [{ fileId: "private-pdf", filename: "paper.pdf", parseVersion: "parse-v1", locationId: "private-location-3",
+              totalPages: 19, textPages: 19, selectedRanges: [[3,3]], estimatedPages: [3], visualPendingPages: [5], unreadablePages: [] }],
           }, 201);
           if (pathname.endsWith("/confirm-and-start") && method === "POST") {
             run = { ...structuredClone(skillRunPartialFixture), skillKey: body.skillKey, manifestId: readableManifestFixture.id }; return json(response, run, 202);
@@ -185,12 +188,15 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       await page.getByRole("button", { name: "会话 p1", exact: true }).waitFor();
       const input = page.getByRole("textbox", { name: "消息", exact: true });
       await input.fill(`@${skill.label} 分析这篇论文的机制与实验`);
+      await page.getByRole("tab", { name: "项目资料", exact: true }).click();
+      for (const item of researchArtifactsFixture.evidence) await page.getByRole("checkbox", { name: "本次引用 " + item.sourceKey, exact: false }).check();
+      await page.getByRole("tab", { name: "当前成果", exact: true }).click();
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page.getByRole("region", { name: "材料确认清单", exact: true }).waitFor();
       expect(calls.filter(call => call.path.endsWith("/confirm-and-start"))).toHaveLength(0);
-      const manifest = calls.find(call => call.path.endsWith("/material-manifests"))!;
-      expect(manifest.body).toMatchObject({ mode: "local_skill", projectId: "p1" });
-      expect(manifest.body.selections).toHaveLength(3);
+      const manifest = calls.find(call => call.path.endsWith("/research-materials/preview"))!;
+      expect(manifest.body).toMatchObject({ files: [], projectId: "p1" });
+      expect(manifest.body.evidenceIds).toHaveLength(3);
       await page.getByRole("button", { name: "确认并开始分析", exact: true }).click();
       await page.getByRole("heading", { name: "合成精读笔记" }).waitFor();
       await page.getByText(skillRunArtifactFixture.markdown.split("\n")[1], { exact: true }).waitFor();
@@ -214,7 +220,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
           expect(await page.getByRole("textbox", { name: "判断内容", exact: true }).inputValue()).toBe(researchArtifactsFixture.judgments[0].claim);
         }
       }
-      for (const suffix of ["/evidence", "/judgments", "/mechanism-matrix", "/material-manifests", "/confirm-and-start", "/events", "/artifacts/reading-A"]) {
+      for (const suffix of ["/evidence", "/judgments", "/mechanism-matrix", "/research-materials/preview", "/confirm-and-start", "/events", "/artifacts/reading-A"]) {
         expect(calls.some(call => call.path.endsWith(suffix)), suffix).toBe(true);
       }
       expect(calls.some(call => call.path.endsWith("/turns"))).toBe(false);
@@ -271,6 +277,9 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       await page.goto(origin + "/#/research?project=p1&session=s1");
       await page.getByRole("button", { name: "会话 p1", exact: true }).waitFor();
       await page.getByRole("textbox", { name: "消息" }).fill("@" + NATURE_SKILLS[key].label + " 分析长上下文推理的调度瓶颈");
+      await page.getByRole("tab", { name: "项目资料", exact: true }).click();
+      for (const item of researchArtifactsFixture.evidence) await page.getByRole("checkbox", { name: "本次引用 " + item.sourceKey, exact: false }).check();
+      await page.getByRole("tab", { name: "当前成果", exact: true }).click();
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page.getByRole("button", { name: "确认并开始分析" }).click();
       const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown");
