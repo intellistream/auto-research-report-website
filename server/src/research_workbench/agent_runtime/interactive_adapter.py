@@ -130,8 +130,11 @@ class InteractiveAdapter:
         began = monotonic()
 
         def ready():
-            if on_ready is not None:
-                on_ready((monotonic() - began) * 1000)
+            try:
+                if on_ready is not None:
+                    on_ready((monotonic() - began) * 1000)
+            except Exception:
+                pass  # Optional observation cannot prevent producer startup.
 
         cfg = self.config
         if cfg.executor == "python":
@@ -219,10 +222,11 @@ class InteractiveAdapter:
                 await process.stdin.drain()
                 if json.loads(await process.stdout.readline()) != {"op": "ready"}:
                     raise ExecutionError("journal provider unavailable")
-                if on_ready is not None:
-                    on_ready()
         except (OSError, ValueError, TimeoutError) as exc:
             raise ExecutionError("journal worker startup failed") from exc
+        # Observation is outside the provider's startup timeout and error classifier.
+        if on_ready is not None:
+            on_ready()
 
         async def feed():
             nonlocal ended

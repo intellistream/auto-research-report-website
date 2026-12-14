@@ -141,6 +141,14 @@ describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / real
       expect(completed.inputs).toEqual(["请你g", "请你ge", "请你gei", "请你给"]);
       // Mouse clicks can intentionally move focus. Test the disabled action after committing IME.
       await page.getByRole("button", { name: "发送", exact: true }).click({ force: true });
+      const reference = page.locator('.wb-agent-reference-chip[data-kind="public_selection"]');
+      for (const name of ["资料", "查看选文原文", "移除引用：日报选文"]) {
+        // The quote toggle remains in the DOM but is hidden when its preview is docked.
+        const action = name === "查看选文原文" ? page.locator(".wb-selection-quote-toggle") : page.getByRole("button", { name, exact: true });
+        expect(await action.isDisabled()).toBe(true); await action.evaluate(element => (element as HTMLButtonElement).click());
+      }
+      expect(await reference.count()).toBe(1);
+      expect(await page.getByRole("dialog", { name: "可用资料", exact: true }).count()).toBe(0);
       expect(calls).toHaveLength(before);
       const requestsDuringCheck = calls.slice(before);
       hold = false; for (const response of checks) json(response, login);

@@ -3241,6 +3241,7 @@ class AgentRuntimeService:
             await asyncio.sleep(self.streams.tick)
 
     async def emit(self, state, event_type, payload, *, source_ids=(), retained_source_ids=None):
+        first_token_ms = None
         await self.wait_connected(state)
         window = getattr(state, "delivery_window", None)
         if window is not None:
@@ -3267,12 +3268,14 @@ class AgentRuntimeService:
             if event_type == "message.delta" and payload.get("text") and not state.first_token_observed:
                 state.first_token_observed = True
                 if state.execution_began is not None:
-                    runtime = getattr(self, "interactive", None)
-                    observe_lifecycle(
-                        "first_token", at=self.clock(), turn_id=state.turn_id,
-                        executor_kind=runtime.adapter.config.executor if runtime else "python",
-                        timings={"first_token_ms": (monotonic() - state.execution_began) * 1000},
-                    )
+                    first_token_ms = (monotonic() - state.execution_began) * 1000
+        if first_token_ms is not None:
+            runtime = getattr(self, "interactive", None)
+            observe_lifecycle(
+                "first_token", at=self.clock(), turn_id=state.turn_id,
+                executor_kind=runtime.adapter.config.executor if runtime else "python",
+                timings={"first_token_ms": first_token_ms},
+            )
 
     def _emit_checked(self, state, event_type, payload, source_ids, retained_source_ids):
         self.check_side_effects(state)
@@ -3329,18 +3332,18 @@ class AgentRuntimeService:
         return meta
 
     async def _execute(self, state):
-        if state.execution_began is None:
-            state.execution_began = monotonic()
-            observe_lifecycle(
-                "executor_ready", at=self.clock(), turn_id=state.turn_id,
-                executor_kind="python",
-                timings={"executor_ready_ms": (monotonic() - state.execution_began) * 1000},
-            )
         pieces, paragraphs, saved_citations = [], [], []
         state.answer_progress = dict(
             pieces=pieces, paragraphs=paragraphs, citations=saved_citations
         )
         try:
+            if state.execution_began is None:
+                state.execution_began = monotonic()
+                observe_lifecycle(
+                    "executor_ready", at=self.clock(), turn_id=state.turn_id,
+                    executor_kind="python",
+                    timings={"executor_ready_ms": (monotonic() - state.execution_began) * 1000},
+                )
             if self.memory_config.enabled and not self.legacy_memory_proposals:
                 from ..agent_storage.memory_records import migrate_proposals
 

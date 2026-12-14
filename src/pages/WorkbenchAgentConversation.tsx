@@ -18,6 +18,7 @@ export interface WorkbenchAgentConversationProps {
   onOpenLocalFile?: (anchor: LocalFileAnchor) => void;
   readerOpen?: boolean; hideReaderToggle?: boolean; sidebarId?: string; readerId?: string; examples: ReactNode;
   knowledgeCount: number; onAvailableSources: () => void; onRenameTitle: (title: string) => Promise<void>;
+  sourcesDisabled?: boolean;
   onToggleDrawer: () => void; onRefresh: () => void; onResend?: () => void;
   onLoadEarlierTurns?: () => void; onRefreshTurn?: (turnId: string) => void;
   onNextFeedback?: (callId: string) => void;
@@ -97,7 +98,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
       <h2><button className="wb-agent-title-edit" aria-label="重命名当前对话" title="重命名对话" disabled={!state.sessionDetail || props.disabled || props.memberRole === "viewer"} onClick={() => setRename(state.sessionDetail?.title || "新对话")}>{state.sessionDetail?.title || "新对话"}</button></h2>
       {props.legacyContext && <p className="wb-agent-meta">{props.legacyContext}</p>}
     </div><div className="wb-agent-actions">
-      <button className="wb-agent-sources-chip" onClick={props.onAvailableSources} title={`可用资料 ${props.knowledgeCount}/4`} aria-haspopup="dialog"><BookOpen size={14} aria-hidden="true" />资料</button>
+      <button className="wb-agent-sources-chip" disabled={props.sourcesDisabled ?? props.disabled} onClick={() => { if (!(props.sourcesDisabled ?? props.disabled)) props.onAvailableSources(); }} title={`可用资料 ${props.knowledgeCount}/4`} aria-haspopup="dialog"><BookOpen size={14} aria-hidden="true" />资料</button>
       {!props.hideReaderToggle && <button className="wb-agent-icon-button" aria-label={props.readerOpen ? "收起报告栏" : "打开报告栏"} title={props.readerOpen ? "收起报告栏" : "打开报告栏"} aria-controls={props.readerId || "wb-agent-reader"} aria-expanded={props.readerOpen} onClick={props.onToggleReader}>{props.readerOpen ? <PanelRightClose size={18} aria-hidden="true" /> : <PanelRightOpen size={18} aria-hidden="true" />}</button>}
     </div></header>
     {rename !== null && <WorkbenchAgentDialog title="重命名对话" onClose={() => setRename(null)}><form onSubmit={event => { event.preventDefault(); if (rename.trim()) void props.onRenameTitle(rename.trim()).then(() => setRename(null)); }}><label>对话名称<input value={rename} maxLength={120} onChange={event => setRename(event.target.value)} /></label><div className="wb-agent-dialog-actions"><button type="button" onClick={() => setRename(null)}>取消</button><button className="wb-agent-primary" disabled={!rename.trim()}>保存名称</button></div></form></WorkbenchAgentDialog>}

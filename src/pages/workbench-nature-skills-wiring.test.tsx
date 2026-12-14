@@ -274,7 +274,9 @@ it("erases project A on switching and fences a delayed artifact body", async () 
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull(); expect(streams.every(stream => stream.closed)).toBe(true);
 });
 it.each(["source.revoked", "401", "403-source", "410-source", "logout"])("immediately clears private report, draft, materials and artifacts on %s", async reason => {
-  await mount(false, { draftEditable: true }); await prepare(); await confirm(); fireEvent.change(input(), { target: { value: "PRIVATE DRAFT" } });
+  await mount(false, { draftEditable: true }); await prepare(); await confirm();
+  const composing = input(); composing.focus(); fireEvent.compositionStart(composing);
+  fireEvent.change(composing, { target: { value: "PRIVATE DRAFT" } });
   if (reason === "logout") act(() => { clearPrivate!(); });
   else if (reason === "401" || reason.endsWith("-source")) {
     const status = reason === "401" ? 401 : reason === "403-source" ? 403 : 410;
@@ -284,9 +286,17 @@ it.each(["source.revoked", "401", "403-source", "410-source", "logout"])("immedi
   } else await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))); });
   await waitFor(() => expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown.split("\n")[1]));
   expect(document.body.textContent).not.toContain("PRIVATE DRAFT"); expect((screen.queryByRole("textbox", { name: "消息" }) as HTMLTextAreaElement | null)?.value ?? "").not.toContain("PRIVATE DRAFT");
-  if (reason === "source.revoked") {
-    fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
+  if (reason === "source.revoked" || reason.endsWith("-source")) {
+    expect(input().disabled).toBe(true); expect(input().value).toBe("");
+    fireEvent.compositionEnd(composing, { data: "LATE PRIVATE" });
+    fireEvent.change(composing, { target: { value: "LATE PRIVATE" } });
+    expect(input().value).toBe(""); expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(posts("/turns")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "项目 p2" }));
     await waitFor(() => expect(input().disabled).toBe(false)); expect(input().value).toBe("");
+    fireEvent.change(input(), { target: { value: "新上下文草稿" } }); expect(input().value).toBe("新上下文草稿");
+  } else {
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
   }
   expect(localStorage.length).toBe(0);
 });

@@ -10,17 +10,19 @@ from uuid import uuid4
 import httpx
 import pytest
 import test_agent_runtime_and_sse as harness
-from fastapi import FastAPI
-from test_agent_runtime_and_sse import ORIGIN, OWNER, PRIVATE, headers, reserve
+from fastapi import FastAPI, HTTPException
+from test_agent_runtime_and_sse import ORIGIN, OWNER, PRIVATE, app_for, headers, reserve
 from test_interactive_sage_wiring import isolated as isolated
 
 from research_workbench.agent_runtime import build_agent_runtime_router
+from research_workbench.agent_runtime import sse as sse_module
 from research_workbench.agent_runtime.interactive import InteractiveRuntime
-from research_workbench.agent_runtime.interactive_adapter import ExecutorConfig
+from research_workbench.agent_runtime.interactive_adapter import ExecutorConfig, InteractiveAdapter
 from research_workbench.agent_runtime.sse import (
     LIFECYCLE_TIMINGS,
     LifecycleFormatter,
     StreamCoordinator,
+    observe_lifecycle,
 )
 from research_workbench.auth.models import AuthConfig
 
@@ -153,3 +155,264 @@ def test_production_formatter_filters_timing_values_and_unknown_metadata():
     data["executor_kind"] = PRIVATE
     record.args = (json.dumps(data),)
     assert "executor_kind" not in LifecycleFormatter().format(record)
+
+
+@pytest.mark.parametrize("point", ["payload", "encoding", "info"])
+def test_observation_failures_cannot_escape(monkeypatch, point):
+    def broken(*args, **kwargs):
+        raise RuntimeError("observation failure")
+
+    target, name = {
+        "payload": (sse_module, "_lifecycle_payload"),
+        "encoding": (sse_module, "json_line"),
+        "info": (sse_module.LIFECYCLE_LOG, "info"),
+    }[point]
+    monkeypatch.setattr(target, name, broken)
+    observe_lifecycle("executor_ready", at=0, timings={"executor_ready_ms": 1})
+    if point != "info":
+        record = logging.LogRecord("test", logging.INFO, "", 0, "agent_lifecycle %s",
+                                   (json.dumps({"event": "executor_ready", "at": "2026-12-14T00:00:00Z"}),), None)
+        assert LifecycleFormatter().format(record) == "agent_lifecycle internal_error"
+
+
+def test_observation_preserves_base_exception_cancellation(monkeypatch):
+    failure = asyncio.CancelledError("cancel-observation")
+
+    def cancelled(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(sse_module.LIFECYCLE_LOG, "info", cancelled)
+    with pytest.raises(asyncio.CancelledError) as caught:
+        observe_lifecycle("executor_ready", at=0)
+    assert caught.value is failure
+
+
+@pytest.mark.parametrize("kind", ["python", "sage"])
+@pytest.mark.parametrize("point", ["info", "callback"])
+@pytest.mark.parametrize("producer_error", [False, True])
+def test_ready_observation_failure_preserves_producer_outcome(
+    request, monkeypatch, kind, point, producer_error
+):
+    if kind == "sage":
+        monkeypatch.delenv("PR3_REAL_PYTHON", raising=False)
+        request.getfixturevalue("isolated")
+    entered, delivered = [], []
+    failure = LookupError("original producer outcome")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("observation failure")
+
+    monkeypatch.setattr(sse_module.LIFECYCLE_LOG, "info", broken)
+
+    def ready(elapsed_ms):
+        if point == "callback":
+            broken()
+        observe_lifecycle("executor_ready", at=0, timings={"executor_ready_ms": elapsed_ms})
+
+    async def native(send):
+        entered.append(True)
+        await send(b": ping\n\n")
+
+    async def frames():
+        entered.append(True)
+        yield b": ping\n\n"
+
+    async def send(frame):
+        delivered.append(frame)
+        if producer_error:
+            raise failure
+
+    async def scenario():
+        adapter = InteractiveAdapter(ExecutorConfig.from_env() if kind == "sage" else ExecutorConfig())
+        task = adapter.run(native if kind == "python" else None, send,
+                           frames=frames() if kind == "sage" else None, on_ready=ready)
+        if producer_error:
+            with pytest.raises(LookupError) as caught:
+                await task
+            assert caught.value is failure
+        else:
+            result = await task
+            if kind == "python":
+                assert result is None
+            else:
+                assert result.frames == 1 and result.build == "stub"
+
+    asyncio.run(scenario())
+    assert entered == [True] and delivered == [b": ping\n\n"]
+
+
+@pytest.mark.parametrize("kind", ["python", "sage"])
+def test_ready_callback_preserves_cancellation(request, monkeypatch, kind):
+    if kind == "sage":
+        monkeypatch.delenv("PR3_REAL_PYTHON", raising=False)
+        request.getfixturevalue("isolated")
+    failure = asyncio.CancelledError("cancel-ready")
+    entered = []
+
+    def ready(_):
+        raise failure
+
+    async def native(send):
+        entered.append(True)
+
+    async def frames():
+        entered.append(True)
+        yield b": ping\n\n"
+
+    async def send(frame):
+        pass
+
+    async def scenario():
+        adapter = InteractiveAdapter(ExecutorConfig.from_env() if kind == "sage" else ExecutorConfig())
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await adapter.run(native if kind == "python" else None, send,
+                              frames=frames() if kind == "sage" else None, on_ready=ready)
+        assert caught.value is failure
+
+    asyncio.run(scenario())
+    assert not entered
+
+
+@pytest.mark.parametrize("kind", ["python", "sage"])
+@pytest.mark.parametrize("failed_event", [None, "stream_handshake_accepted"])
+def test_asgi_logging_failure_cannot_strand_connection(
+    env, request, monkeypatch, kind, failed_event
+):
+    if kind == "sage":
+        monkeypatch.delenv("PR3_REAL_PYTHON", raising=False)
+        request.getfixturevalue("isolated")
+    entered, lock_states = [], []
+
+    async def answer(**_):
+        entered.append(True)
+        yield {"text": "offline-answer", "paragraphIndex": 0}
+        yield {"text": "-tail", "paragraphIndex": 0}
+
+    app, service = app_for(env, answer_generator=answer)
+    row = reserve(env)
+
+    async def scenario():
+        runtime = InteractiveRuntime(service, ExecutorConfig.from_env()) if kind == "sage" else None
+        state = await service.load_state(OWNER, row["turn_id"])
+        original = sse_module.LIFECYCLE_LOG.info
+
+        def info(message, value):
+            event = json.loads(value)["event"]
+            if event in {"executor_ready", "first_token"}:
+                lock_states.append(state.lock.locked())
+            if failed_event is None or event == failed_event:
+                raise RuntimeError("observation failure")
+            return original(message, value)
+
+        monkeypatch.setattr(sse_module.LIFECYCLE_LOG, "info", info)
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
+                                         headers=headers(env)) as client:
+                response = await client.post(f"/api/agent/turns/{row['turn_id']}/events")
+                assert response.status_code == 200
+                assert "offline-answer" in response.text and "event: turn.completed" in response.text
+            assert not state.connected.is_set() and state.connection_id is None
+            assert state.task.done() and state.task.exception() is None
+        finally:
+            if runtime is not None:
+                await runtime.aclose()
+            await service.aclose()
+
+    asyncio.run(scenario())
+    assert entered == [True] and lock_states == [False, False]
+
+
+@pytest.mark.parametrize("kind", ["python", "sage"])
+def test_cancelled_lock_wait_emits_one_complete_handshake_and_recovers(
+    env, request, monkeypatch, caplog, kind
+):
+    if kind == "sage":
+        monkeypatch.delenv("PR3_REAL_PYTHON", raising=False)
+        request.getfixturevalue("isolated")
+    caplog.set_level(logging.INFO, logger=sse_module.LIFECYCLE_LOG.name)
+    app, service = app_for(env, answer_generator=lambda **_: "offline-answer")
+    row = reserve(env)
+
+    async def scenario():
+        runtime = InteractiveRuntime(service, ExecutorConfig.from_env()) if kind == "sage" else None
+        state = await service.load_state(OWNER, row["turn_id"])
+        await state.lock.acquire()
+        connecting = asyncio.Event()
+        connect = service.streams.connect
+
+        async def marked(*args, **kwargs):
+            connecting.set()
+            return await connect(*args, **kwargs)
+
+        monkeypatch.setattr(service.streams, "connect", marked)
+        pending = None
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
+                                         headers=headers(env)) as client:
+                caplog.clear()
+                pending = asyncio.create_task(client.post(f"/api/agent/turns/{row['turn_id']}/events"))
+                await asyncio.wait_for(connecting.wait(), 5)
+                await asyncio.sleep(0.02)
+                pending.cancel("original-request-cancellation")
+                with pytest.raises(asyncio.CancelledError) as caught:
+                    await pending
+                assert caught.value.args == ("original-request-cancellation",)
+                records = [json.loads(r.getMessage().removeprefix("agent_lifecycle "))
+                           for r in caplog.records if r.name == sse_module.LIFECYCLE_LOG.name]
+                assert len(records) == 1 and records[0]["status"] == "cancelled"
+                record = records[0]
+                assert set(LIFECYCLE_TIMINGS) - {"executor_ready_ms", "first_token_ms"} <= record.keys()
+                assert record["lock_wait_ms"] > 0 and record["handshake_total_ms"] > 0
+                assert record["reconcile_ms"] == record["lease_tx_ms"] == 0
+                assert state.lock.locked() and not state.connected.is_set() and state.connection_id is None
+                state.lock.release()
+                response = await client.post(f"/api/agent/turns/{row['turn_id']}/events")
+                assert response.status_code == 200 and "event: turn.completed" in response.text
+                assert not state.connected.is_set() and state.connection_id is None
+        finally:
+            if pending is not None and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            if state.lock.locked():
+                state.lock.release()
+            if runtime is not None:
+                await runtime.aclose()
+            await service.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("before_auth", [True, False])
+def test_prevalidation_and_member_denial_have_distinct_auth_timings(env, caplog, before_auth):
+    calls = []
+
+    async def member():
+        calls.append(True)
+        await asyncio.sleep(0.01)
+        raise HTTPException(401)
+
+    router = build_agent_runtime_router(member_dependency=member, control_store=env.control,
+                                       kb_store=env.kb, research_store=env.research, clock=env.clock)
+    app = FastAPI()
+    app.include_router(router)
+    row = reserve(env)
+    caplog.set_level(logging.INFO, logger=sse_module.LIFECYCLE_LOG.name)
+    caplog.clear()
+
+    async def scenario():
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
+                                         headers=headers(env)) as client:
+                suffix = "?token=private-query-sentinel" if before_auth else ""
+                response = await client.post(f"/api/agent/turns/{row['turn_id']}/events" + suffix)
+                assert response.status_code == (400 if before_auth else 401)
+        finally:
+            await router.service.aclose()
+
+    asyncio.run(scenario())
+    records = [json.loads(r.getMessage().removeprefix("agent_lifecycle "))
+               for r in caplog.records if r.name == sse_module.LIFECYCLE_LOG.name]
+    assert len(records) == 1 and records[0]["status"] == "rejected"
+    assert (records[0]["auth_ms"] == 0) if before_auth else (records[0]["auth_ms"] >= 10)
+    assert calls == ([] if before_auth else [True])
+    assert "private-query-sentinel" not in caplog.text

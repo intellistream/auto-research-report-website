@@ -314,6 +314,39 @@ async function showAssistant() {
 
 describe("floating assistant session revalidation and IME draft isolation", () => {
   const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+  it.each([false, true])("permits only composing text during revalidation (menu already open=%s)", async menuOpen => {
+    await showAssistant();
+    const input = composer(), blur = vi.fn(), ended = vi.fn();
+    input.focus(); input.addEventListener("blur", blur); input.addEventListener("compositionend", ended);
+    fireEvent.change(input, { target: { value: menuOpen ? "请你 @" : "请你" } });
+    if (menuOpen) expect(screen.queryByRole("listbox")).not.toBeNull();
+    const chip = document.querySelector('.wb-agent-reference-chip[data-ref-id]')!;
+    const pending = deferred<Response>(); intercept = path => path === "/api/session" ? pending.promise : undefined;
+    fireEvent.compositionStart(input);
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(sessionState?.validating).toBe(true);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.change(input, { target: { value: "请你 @ge" } });
+    expect(screen.queryByRole("listbox")).toBeNull(); expect(input.getAttribute("aria-expanded")).toBe("false");
+    const count = fetcher.mock.calls.length;
+    for (const name of ["资料", "查看选文原文", "移除引用：日报选文"]) {
+      expect(button(name).disabled).toBe(true); fireEvent.click(button(name));
+    }
+    expect(screen.queryByRole("dialog", { name: "可用资料" })).toBeNull();
+    expect(button("查看选文原文").getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector('.wb-agent-reference-chip[data-ref-id]')).toBe(chip);
+    expect(composer()).toBe(input); expect(input.disabled).toBe(false); expect(document.activeElement).toBe(input);
+    expect(blur).not.toHaveBeenCalled(); expect(ended).not.toHaveBeenCalled(); expect(fetcher.mock.calls).toHaveLength(count);
+    fireEvent.change(input, { target: { value: "请你 @gei" } });
+    fireEvent.compositionEnd(input, { data: "给" }); fireEvent.change(input, { target: { value: "请你 @给" } });
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    for (const name of ["资料", "查看选文原文", "移除引用：日报选文"]) expect(button(name).disabled).toBe(false);
+    fireEvent.change(input, { target: { value: "@" } }); expect(screen.queryByRole("listbox")).not.toBeNull();
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.click(button("查看选文原文")); expect(button("查看选文原文").getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(button("移除引用：日报选文")); expect(document.body.contains(chip)).toBe(false);
+    fireEvent.click(button("资料")); expect(screen.getByRole("dialog", { name: "可用资料" })).toBeTruthy();
+  });
   it.each(["interval", "focus", "pageshow", "visibilitychange"])("keeps the same composing textarea during %s while fencing every action", async trigger => {
     const intervals = vi.spyOn(globalThis, "setInterval");
     await showAssistant();

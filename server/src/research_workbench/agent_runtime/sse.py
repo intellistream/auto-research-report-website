@@ -192,19 +192,23 @@ def observe_lifecycle(
     Callers may supply a turn identity only after verifying its owner. Request
     identities are generated on the server, never copied from HTTP headers.
     """
-    data = _lifecycle_payload(
-        event,
-        at=at,
-        turn_id=turn_id,
-        request_id=request_id,
-        reason=reason,
-        status=status,
-        duration_ms=duration_ms,
-        timings=timings,
-        executor_kind=executor_kind,
-    )
-    if data is not None:
-        LIFECYCLE_LOG.info("agent_lifecycle %s", json_line(data))
+    try:
+        data = _lifecycle_payload(
+            event,
+            at=at,
+            turn_id=turn_id,
+            request_id=request_id,
+            reason=reason,
+            status=status,
+            duration_ms=duration_ms,
+            timings=timings,
+            executor_kind=executor_kind,
+        )
+        if data is not None:
+            LIFECYCLE_LOG.info("agent_lifecycle %s", json_line(data))
+    except Exception:
+        # Observation must never change business results or cancellation semantics.
+        pass
 
 
 class LifecycleFormatter(logging.Formatter):
@@ -233,7 +237,7 @@ class LifecycleFormatter(logging.Formatter):
             )
             if safe is not None:
                 return "agent_lifecycle " + json_line(safe)
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        except Exception:
             pass
         # No message interpolation or traceback formatting on any error path.
         return "agent_lifecycle internal_error"
@@ -1386,9 +1390,12 @@ class StreamCoordinator:
     async def connect(self, state, *, auth_session_hash, last_event_id=None, timings=None):
         service = self.service
         began = monotonic()
-        async with state.lock:
+        try:
+            await state.lock.acquire()
+        finally:
             if timings is not None:
                 timings["lock_wait_ms"] = (monotonic() - began) * 1000
+        try:
             began = monotonic()
             try:
                 await self._reconcile_locked(state)
@@ -1463,6 +1470,8 @@ class StreamCoordinator:
                 auth_session_hash,
                 superseded,
             )
+        finally:
+            state.lock.release()
 
     def _prepare_connection(self, state, auth_session_hash, last_event_id, connection_id):
         service = self.service
