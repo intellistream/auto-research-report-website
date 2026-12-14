@@ -4,6 +4,7 @@ import json
 import re
 import unicodedata
 from decimal import Decimal, localcontext
+from graphlib import CycleError, TopologicalSorter
 
 FIELDS = "model task dataset baseline metric percentile SLO hardware parallelism unit value".split()
 ROW_ROLES = {k.casefold(): k for k in FIELDS[:-2]}
@@ -86,12 +87,18 @@ def _separators(text):
 def _bind(text, roles, c, *, result=False):
     """Match distinct intervals on the original text without deleting tokens."""
     intervals = []
+    alternatives = {}
     for role in roles:
         pattern = r"(?<![\w.])" + re.escape(c[role]) + r"(?!\w)"
         hits = list(re.finditer(pattern, text, re.I if role in ("model", "baseline") else 0))
         if len(hits) != 1:
             return False
         intervals.append(hits[0].span())
+        alternatives[role] = {
+            other
+            for other in roles
+            if other != role and re.fullmatch(_ROLES[other], hits[0].group(), re.I)
+        }
     if result:
         hits = [
             m.span()
@@ -106,7 +113,15 @@ def _bind(text, roles, c, *, result=False):
         if a < end or not _separators(text[end:a]):
             return False
         end = b
-    return _separators(text[end:].removesuffix("."))
+    if not _separators(text[end:].removesuffix(".")):
+        return False
+    # Each token already has a distinct role. A second complete matching
+    # exists exactly when some tokens can rotate roles around a cycle.
+    try:
+        TopologicalSorter(alternatives).prepare()
+    except CycleError:
+        return False
+    return True
 
 
 def _point(c):

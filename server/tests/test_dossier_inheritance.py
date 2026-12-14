@@ -649,6 +649,11 @@ def test_pre_link_index_digest_still_rechecks_live_sentence(
         ("relations", "method_design"),
         ("roles", "method_design"),
         ("table", "method_design"),
+        ("sentence-single", "method_design"),
+        ("sentence-both", "method_design"),
+        ("column-single", "method_design"),
+        ("column-both", "method_design"),
+        ("fixed-model", "method_design"),
     ],
 )
 def test_review3_only_grounded_facts_survive(
@@ -688,6 +693,27 @@ def test_review3_only_grounded_facts_survive(
             propose([n], "12.6×", conditions)
         propose([len(lines)], "12.6×", conditions, valid=True)
         lines.append(target + "12.6×.")
+    elif case.startswith(("sentence-", "column-")) or case == "fixed-model":
+        pair = conditions | dict(model="baseline-7B", baseline="baseline-13B")
+        reverse = pair | dict(model=pair["baseline"], baseline=pair["model"])
+        suffix = "LongBench tightening P99 90% A100 TP4"
+        if case.startswith("sentence-"):
+            quote = f"175B MII was not evaluated, baseline-7B baseline-13B chat {suffix} 12.6×."
+            lines = [quote]
+        elif case.startswith("column-"):
+            lines = [f"task|baseline-7B baseline-13B {suffix}", "chat|12.6×"]
+            quote = "12.6×"
+        else:
+            lines = [f"model|baseline-13B chat {suffix}", "baseline-7B|12.6×"]
+            quote = "12.6×"
+        propose([len(lines) - 1], quote, pair, valid=case == "fixed-model")
+        if not case.endswith("single"):
+            propose([len(lines) - 1], quote, reverse)
+        # One overlapping token alone does not make a second complete assignment.
+        propose(
+            [len(lines)], "1.8×", conditions | dict(model="baseline-7B", value="1.8"), valid=True
+        )
+        lines.append(f"baseline-7B vLLM chat {suffix} 1.8×.")
     else:
         if case == "table":
             lines = ["model|" + target[4:].strip(), "66B|12.6×"]
@@ -754,7 +780,8 @@ def test_review3_only_grounded_facts_survive(
         for rid, raw in db.execute("SELECT rowid,body_json FROM research_dossier").fetchall():
             body = json.loads(raw)
             for c in body["claims"]:
-                assert (c["status"] == "supported") == (case == "legacy" or identity(c) in expected)
+                valid = case == "legacy" or identity(c) in expected
+                assert c["status"] == ("supported" if valid else "unverified")
                 c["status"] = "supported"
             db.execute(
                 "UPDATE research_dossier SET body_json=? WHERE rowid=?", (json.dumps(body), rid)
