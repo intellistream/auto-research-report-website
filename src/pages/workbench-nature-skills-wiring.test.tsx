@@ -404,6 +404,59 @@ it("restores an unknown Nature operation across repeated route unmounts and expl
   expect(posts("/material-manifests")).toHaveLength(1);
   expect(posts("/turns")).toHaveLength(0);
 });
+it.each(["same-mount", "route-return"] as const)("resolves a stale unknown Nature start without replaying it again: %s", async mode => {
+  await mountNatureRoute(); await prepare(); const draft = input().value;
+  interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  const original = posts("/confirm-and-start")[0][1]?.body;
+  if (mode === "route-return") await leaveAndReturn();
+  interceptor = path => path.endsWith("/confirm-and-start")
+    ? json({ detail: { code: "manifest_rebuild_required", reason: "source_revision_changed", rebuildRequired: true } }, 409) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: mode === "same-mount" ? "确认并开始分析" : "核实原科研运行" }));
+  await screen.findByRole("button", { name: "核实并处置原科研运行" });
+  expect(input().disabled).toBe(true);
+  await leaveAndReturn();
+  interceptor = path => path.endsWith("/resolve-start") ? Promise.reject(new TypeError("lost resolution")) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  await screen.findByText("连接中断，请重新读取持久状态。");
+  expect(input().disabled).toBe(true);
+  await leaveAndReturn();
+  interceptor = path => path.endsWith("/resolve-start") ? json({ state: "not_started", run: null }) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe(draft);
+  expect(posts("/confirm-and-start")).toHaveLength(2);
+  expect(posts("/resolve-start").map(([, init]) => init?.body)).toEqual([original, original]);
+  await leaveAndReturn();
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe(draft);
+  interceptor = undefined;
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await screen.findByRole("region", { name: "材料确认清单" });
+  expect(posts("/material-manifests")).toHaveLength(2);
+});
+
+it("recovers an already started Nature run after a stale replay and never starts another", async () => {
+  await mountNatureRoute(); await prepare();
+  interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  await leaveAndReturn();
+  interceptor = path => path.endsWith("/confirm-and-start")
+    ? json({ detail: { code: "manifest_rebuild_required", reason: "source_revision_changed", rebuildRequired: true } }, 409)
+    : path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  await waitFor(() => expect(input().value).toBe(""));
+  expect(posts("/confirm-and-start")).toHaveLength(2);
+  expect(posts("/resolve-start")).toHaveLength(1);
+  await leaveAndReturn();
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe("");
+  expect(screen.queryByRole("button", { name: /核实.*原科研运行/ })).toBeNull();
+});
+
 const untrustedScientificText = '<script>globalThis.injected = true</script><img src="https://assets.invalid/probe.png"> ![](https://assets.invalid/image.png) [原文](https://assets.invalid/paper)';
 it.each(["artifact", "judgment", "report_excerpt"])("keeps untrusted %s content literal without injecting scripts, images or anchors", async surface => {
   if (surface === "judgment") judgments = judgments.map(card => ({ ...card, claim: untrustedScientificText, route: { ...card.route, sourceEvidence: untrustedScientificText } }));

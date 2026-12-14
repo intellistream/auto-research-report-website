@@ -6,6 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
@@ -26,6 +27,11 @@ from .workflow_runner import WorkflowRunner
 class ConfirmAndStart(ConfirmManifest):
     skillKey: Literal["paper_reading", "problem_definition", "method_design", "review_diagnosis"]
     workflowVersion: Literal["v1"]
+
+
+class SkillStartResolution(BaseModel):
+    state: Literal["started", "not_started"]
+    run: SkillRunView | None
 
 
 def build_skill_run_router(
@@ -92,6 +98,29 @@ def build_skill_run_router(
             requestKey=confirmation.requestKey,
         )
         return await start(actor, sessionId, payload, background, confirmation)
+
+    @router.post(
+        "/sessions/{sessionId}/material-manifests/{manifestId}/resolve-start",
+        response_model=SkillStartResolution,
+    )
+    async def resolve_start(
+        sessionId: str,
+        manifestId: str,
+        request: Request,
+        member=Depends(member_dependency),
+    ):
+        actor = await identity(request, member, write=True)
+        confirmation = await body(request, ConfirmAndStart)
+        payload = CreateSkillRun(
+            skillKey=confirmation.skillKey,
+            workflowVersion=confirmation.workflowVersion,
+            manifestId=manifestId,
+            requestKey=confirmation.requestKey,
+        )
+        run = await asyncio.to_thread(
+            store.resolve_start, actor, sessionId, payload, confirmation=confirmation
+        )
+        return SkillStartResolution(state="started" if run else "not_started", run=run)
 
     async def start(actor, sessionId, payload, background, confirmation=None):
         if runner.executor is None and not defer_execution:

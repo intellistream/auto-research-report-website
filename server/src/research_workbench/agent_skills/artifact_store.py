@@ -339,6 +339,115 @@ class ArtifactStore(MaterialManifestStore):
             self._dependencies(db, view.manifest, "run", run_id, 1)
             return self._run_view(db, self.run_row(db, run_id), view.manifest), True
 
+    def resolve_start(self, identity, session, body, *, confirmation):
+        """Resolve a lost start receipt without ever enqueueing or charging.
+
+        If no run exists, retire the exact old manifest under the same writer
+        lock as create_run. A delayed start cannot consume that manifest even
+        if the original source becomes readable again.
+        """
+        with self.writer_transaction(
+            owner=identity.owner,
+            authz_version=identity.epoch,
+            auth_session_hash=identity.session_hash,
+        ) as writer:
+            db, control = writer.db, writer.control
+            row = self._row(db, body.manifestId)
+            self._authorize(
+                control,
+                identity.owner,
+                identity.epoch,
+                identity.session_hash,
+                row["study_id"],
+                write=True,
+            )
+            self._session_project(db, session, row["study_id"])
+            if row["session_id"] != session:
+                raise fail(404, "not_found")
+            if row["authz_version"] != identity.epoch:
+                raise fail(403, "source_revoked")
+            if (confirmation.expectedDigest, confirmation.expectedRevision) != (
+                row["digest"],
+                row["revision"],
+            ):
+                raise fail(409, "request_key_conflict")
+            self._check_confirmation_key(
+                db,
+                body.requestKey,
+                body.manifestId,
+                confirmation=confirmation,
+                epoch=identity.epoch,
+            )
+            prior = db.execute(
+                "SELECT * FROM agent_skill_runs WHERE request_key=?", (body.requestKey,)
+            ).fetchone()
+            if prior is not None:
+                if (
+                    prior["session_id"] != session
+                    or prior["study_id"] != row["study_id"]
+                    or prior["manifest_id"] != body.manifestId
+                    or prior["skill_key"] != body.skillKey
+                    or prior["workflow_version"] != body.workflowVersion
+                ):
+                    raise fail(409, "request_key_conflict")
+                # Revocation intentionally erases the checkpoint digest. The
+                # immutable run identity above and the confirmation binding
+                # still identify the original run without disclosing its text.
+                if prior["state"] == "revoked":
+                    return self._run_view(db, prior, None)
+                normalized = canonical(
+                    body.model_dump(exclude={"requestKey"}) | {"sessionId": session}
+                )
+                digest = hashlib.sha256(normalized.encode()).hexdigest()
+                if json.loads(prior["checkpoint_json"]).get("requestDigest") != digest:
+                    raise fail(409, "request_key_conflict")
+            elif self._request_key_used(db, body.requestKey):
+                raise fail(409, "request_key_conflict")
+
+            if row["state"] == "revoked":
+                if prior is not None:
+                    revoke_manifest_records(
+                        db, [body.manifestId], reason="source_unavailable", now=self.clock()
+                    )
+                    return self._run_view(db, self.run_row(db, prior["run_id"]), None)
+                return None
+
+            manifest = None
+            try:
+                manifest = self._valid(row, db, control, identity.owner, identity.epoch)
+                if prior is not None:
+                    if row["state"] != "confirmed":
+                        raise fail(409, "confirmation_required")
+                    self._verify_dependencies(db, prior, manifest)
+            except HTTPException as error:
+                if error.status_code != 409:
+                    raise
+                revoke_manifest_records(
+                    db, [body.manifestId], reason="source_unavailable", now=self.clock()
+                )
+                if prior is not None:
+                    return self._run_view(db, self.run_row(db, prior["run_id"]), None)
+                return None
+
+            if manifest.mode != "local_skill":
+                raise fail(409, "local_skill_manifest_required")
+            if prior is not None:
+                self._expire_artifacts(db, prior)
+                current = self.run_row(db, prior["run_id"])
+                return self._run_view(
+                    db, current, None if current["state"] == "revoked" else manifest
+                )
+
+            # Do not retire a still-valid manifest used by a different run.
+            if db.execute(
+                "SELECT 1 FROM agent_skill_runs WHERE manifest_id=?", (body.manifestId,)
+            ).fetchone():
+                raise fail(409, "request_key_conflict")
+            revoke_manifest_records(
+                db, [body.manifestId], reason="start_not_committed", now=self.clock()
+            )
+            return None
+
     @staticmethod
     def _dependencies(db, manifest, kind, identity, revision):
         db.executemany(

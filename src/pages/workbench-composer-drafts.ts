@@ -12,6 +12,7 @@ export type PendingNatureOperation = {
   projectId: string; sessionId: string; manifestId: string;
   payload: Parameters<WorkbenchSkillRunsApi["confirmAndStartSkillRun"]>[2];
   snapshot?: AgentWorkspaceState["composer"];
+  resolveOnly?: true;
 };
 
 export type ComposerDraftSnapshot = {

@@ -179,7 +179,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (cleared.current || !alive.current || current.current.activeSessionId !== operation.sessionId || current.current.activeProjectId !== operation.projectId
         || current.current.sessionDetail?.sessionId !== operation.sessionId || current.current.sessionDetail.studyId !== operation.projectId) return false;
       const prior = pendingNatureRef.current.get(operation.sessionId);
-      if (prior) return prior.payload.requestKey === operation.payload.requestKey;
+      if (prior) {
+        if (prior.payload.requestKey !== operation.payload.requestKey) return false;
+        if (operation.resolveOnly && !prior.resolveOnly) {
+          pendingNatureRef.current.set(operation.sessionId, { ...prior, resolveOnly: true });
+          dispatch({ type: "PATCH", patch: {} });
+        }
+        return true;
+      }
       pendingNatureRef.current.set(operation.sessionId, { ...operation, snapshot: natureComposer.current ?? undefined });
       return true;
     },

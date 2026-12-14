@@ -149,6 +149,16 @@ export class WorkbenchSkillRunsApi {
     return this.http(`/api/agent/sessions/${agentPathId(sessionId)}/material-manifests/${agentPathId(manifestId)}/confirm-and-start`,
       "POST", payload, 202, options, value => runView(value, { sessionId, projectId: options.projectId, manifestId }));
   }
+  resolveSkillStart(sessionId: string, manifestId: string, payload: Parameters<WorkbenchSkillRunsApi["confirmAndStartSkillRun"]>[2],
+    options: SkillRunRequestOptions = {}): Promise<SkillRunView | null> {
+    return this.http(`/api/agent/sessions/${agentPathId(sessionId)}/material-manifests/${agentPathId(manifestId)}/resolve-start`,
+      "POST", payload, 200, options, value => {
+        if (!value || typeof value !== "object" || !("state" in value) || !("run" in value)) throw invalidResponse();
+        if (value.state === "not_started" && value.run === null) return null;
+        if (value.state !== "started") throw invalidResponse();
+        return runView(value.run, { sessionId, projectId: options.projectId, manifestId });
+      });
+  }
   createSkillRun(sessionId: string, payload: CreateSkillRun, options: SkillRunRequestOptions = {}): Promise<SkillRunView> {
     if (!validCreate(payload)) return Promise.reject(new AgentApiError("Invalid create payload.", "invalid_request", 422, { dispatched: false }));
     return this.http(`/api/agent/sessions/${agentPathId(sessionId)}/skill-runs`, "POST", payload, 202, options,

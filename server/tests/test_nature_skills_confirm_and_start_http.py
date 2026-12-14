@@ -317,6 +317,66 @@ def test_explicit_cas_and_permissions(site, start):
     empty_ledger(site)
 
 
+def test_resolve_unstarted_manifest_fences_delayed_start(site, pdf):
+    mid, body = draft(site, pdf)
+    url = route(site, mid)
+    payload = body | SKILL
+    resolved = site.client.post(url.replace("/confirm", "/resolve-start"), json=payload)
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json() == {"state": "not_started", "run": None}
+    # A delayed original POST, even with still-readable evidence, must not start.
+    assert site.client.post(url + "-and-start", json=payload).status_code == 409
+    assert read(site, mid)["state"] == "revoked"
+    again = site.client.post(url.replace("/confirm", "/resolve-start"), json=payload)
+    assert again.json() == resolved.json()
+    empty_ledger(site)
+
+
+def test_resolve_started_run_after_material_revocation(runs, env):
+    selection = nature.mm.selection(
+        nature.pins.pin(runs, **nature.pins.report_source(runs, env)), "private_context"
+    )
+    view = nature.mm.draft(runs, items=[selection], mode="local_skill")
+    payload = SKILL | dict(
+        expectedDigest=view["manifest"]["digest"],
+        expectedRevision=1,
+        requestKey="lost-start",
+        confirmExplicit=True,
+    )
+    url = f"{AGENT}/sessions/{runs.session}/material-manifests/{view['id']}"
+    start = nature.pins.call(runs, "POST", url + "/confirm-and-start", json=payload)
+    assert start.status_code == 202, start.text
+    first = nature.pins.call(runs, "POST", url + "/resolve-start", json=payload)
+    assert first.status_code == 200, first.text
+    assert first.json()["run"]["id"] == start.json()["id"]
+    from research_workbench.agent_skills.material_manifest import revoke_manifest_records
+
+    with env.kb.transaction(nature.OWNER) as db:
+        revoke_manifest_records(db, [view["id"]], reason="source_revision_changed")
+    retry = nature.pins.call(runs, "POST", url + "/resolve-start", json=payload)
+    assert retry.status_code == 200, retry.text
+    result = retry.json()
+    assert result["state"] == "started"
+    assert result["run"]["id"] == start.json()["id"]
+    assert result["run"]["state"] == "revoked"
+    assert result["run"]["sourceRedacted"]
+    assert result["run"]["receipts"] == []
+    with env.kb.connection(nature.OWNER) as db:
+        assert db.execute("SELECT COUNT(*) FROM agent_skill_runs").fetchone()[0] == 1
+    assert not nature.calls(runs)
+
+
+def test_resolve_start_checks_scope_and_original_confirmation(site):
+    mid, body = draft(site)
+    url = route(site, mid).replace("/confirm", "/resolve-start")
+    payload = body | SKILL
+    assert site.client.post(url.replace(site.path, site.session()), json=payload).status_code == 404
+    assert site.client.post(url, json=payload, headers=site.headers(OTHER)).status_code == 404
+    assert site.client.post(url, json=payload | dict(expectedRevision=2)).status_code == 409
+    assert read(site, mid)["state"] == "draft"
+    empty_ledger(site)
+
+
 def test_quota_rollback(site, pdf):
     mid, body = draft(site, pdf)
     with site.store.control.transaction() as db:

@@ -243,9 +243,16 @@ export function useWorkbenchNatureSkills(options: Options) {
     const token = guard.capture(), capturedScope = currentScope.current;
     busy.current = true; setPreparing(true); setError("");
     try {
-      const run = await clients.runs.confirmAndStartSkillRun(operation.sessionId, operation.manifestId, operation.payload,
-        { projectId: operation.projectId, epoch: token, onInvalidated: invalidate });
+      const requestOptions = { projectId: operation.projectId, epoch: token, onInvalidated: invalidate };
+      const run = operation.resolveOnly
+        ? await clients.runs.resolveSkillStart(operation.sessionId, operation.manifestId, operation.payload, requestOptions)
+        : await clients.runs.confirmAndStartSkillRun(operation.sessionId, operation.manifestId, operation.payload, requestOptions);
       if (!token.isCurrent() || capturedScope !== currentScope.current) throw aborted();
+      if (run === null) {
+        setPending(undefined); latest.current.onSettled(operation, false);
+        setError("原科研运行未启动，旧材料清单已停用。请重新发送以重建确认卡。");
+        return;
+      }
       if (run.skillKey !== operation.payload.skillKey || run.workflowVersion !== operation.payload.workflowVersion)
         throw new AgentApiError("Invalid skill run response.", "invalid_response", 200);
       const project = knownRuns.current[operation.projectId] ??= {};
@@ -257,8 +264,12 @@ export function useWorkbenchNatureSkills(options: Options) {
         if (!recovering && failure instanceof AgentApiError
           && (failure.status === 422 || (failure.status === 503 && failure.code === "stage_executor_unavailable") || isManifestRebuildError(failure))) {
           latest.current.onSettled(operation, false);
-        } else if (recovering && isManifestRebuildError(failure)) {
-          setPending(undefined); setError(skillRunErrorMessage(failure));
+        } else if (recovering && isManifestRebuildError(failure) && !operation.resolveOnly) {
+          // A stale manifest cannot decide whether the first start committed.
+          // Persist the resolution-only state across route/session changes.
+          latest.current.onSubmitting({ ...operation, resolveOnly: true });
+          setPending(undefined);
+          setError("原材料已变化，请核实原运行；若未启动，将停用旧清单并保留草稿。");
         }
       }
       throw failure;
@@ -281,12 +292,15 @@ export function useWorkbenchNatureSkills(options: Options) {
   </div>;
   const recoveryCard = outstanding && (!currentCard || currentCard.requestKey !== outstanding.payload.requestKey) &&
     <div className="wb-nature-confirmation" role="status">
-      <p>科研运行的启动回执尚未确认。可沿用原请求核实或继续启动，不会创建新的请求标识。</p>
+      <p>{outstanding.resolveOnly
+        ? "原材料已变化。核实原运行不会启动或扣费；若未启动，将停用旧材料清单并保留草稿。"
+        : "科研运行的启动回执尚未确认。可沿用原请求核实或继续启动，不会创建新的请求标识。"}</p>
       <button type="button" disabled={preparing || !options.canWrite || !available} onClick={() => {
         void submitOperation(outstanding, true).catch(failure => {
-          if (!isAgentAbortError(failure)) setError(skillRunErrorMessage(failure));
+          if (!isAgentAbortError(failure) && (outstanding.resolveOnly || !isManifestRebuildError(failure)))
+            setError(skillRunErrorMessage(failure));
         });
-      }}>核实原科研运行</button>
+      }}>{outstanding.resolveOnly ? "核实并处置原科研运行" : "核实原科研运行"}</button>
     </div>;
   const showReport = useCallback(() => { focusReport(true); setTab("当前成果"); }, []);
   return { prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{manifestCard}{recoveryCard}</>, preparing, uncertain: !!outstanding,
