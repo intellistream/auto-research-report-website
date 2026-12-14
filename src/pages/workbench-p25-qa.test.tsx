@@ -7,6 +7,7 @@ import WorkbenchReportOutline from "./WorkbenchReportOutline";
 import { type AgentSessionDetail, type AgentSSEEvent, type AgentTurn, type RetrievalTraceHit } from "./workbench-agent-contracts";
 import { agentWorkspaceReducer, createInitialAgentWorkspaceState, type AgentWorkspaceState } from "./workbench-agent-state";
 import { parseStructuredReport } from "./workbench-report-model";
+import * as markdown from "../shell/ResearchAssistantMarkdown";
 
 afterEach(cleanup);
 const at = "2026-12-01T08:00:00Z";
@@ -271,4 +272,112 @@ describe("main draft protection with paragraph sources", () => {
     expect(state.activeTurn?.toolCalls[0].hits).toHaveLength(1);const open = vi.fn();render(conversation(state, { onOpenLocalFile: open }));
     expect(screen.getByText("已检索 1 条资料")).toBeTruthy();fireEvent.click(screen.getByRole("button", { name: "查看文件原文" }));expect(open).toHaveBeenCalledWith(expect.objectContaining({ fileId: "file", parseVersion: "v1", locationId: "p2" }));
   });
+});
+describe("Markdown deltas and recovery (#277)", () => {
+  it("reuses historical Markdown through typing, resizing and citation-only updates", () => {
+    const parse = vi.spyOn(markdown, "default");
+    try {
+      const live = emit(start(), "message.delta", { messageId: "a", text: "**已知事实**", paragraphIndex: 0 });
+      const done = emit(live, "turn.completed", { status: "completed", settlementState: "settled" });
+      const view = render(conversation(done));
+      expect(parse).toHaveBeenCalledTimes(1);
+      const typing = agentWorkspaceReducer(done, { type: "COMPOSER", patch: { text: "下一条问题" } });
+      view.rerender(conversation(typing));
+      view.container.style.width = "375px";
+      fireEvent(window, new Event("resize"));
+      const updated = done.sessionDetail!.messages.map(m => ({ ...m, paragraphs: [
+        { text: "**已知事实**", citations: [{ reportId: "report", sectionId: "sec" }] },
+      ] }));
+      const open = vi.fn();
+      view.rerender(conversation(sync(typing, { state: "completed" }, updated), { onOpenReport: open }));
+      fireEvent.click(screen.getByText("来源 1"));
+      expect(open).toHaveBeenCalledWith("report", "sec");
+      expect(parse).toHaveBeenCalledTimes(1);
+      view.rerender(conversation(sync(typing, { state: "completed" }, updated.map(m => ({ ...m, sourceRedacted: true })))));
+      expect(screen.queryByText("已知事实")).toBeNull();
+      expect(screen.queryByText("来源 1")).toBeNull();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("stops following new Markdown after scrolling back to read history", () => {
+    const state = agentWorkspaceReducer(start(), { type: "SESSION_DETAIL", detail });
+    const view = render(conversation(state));
+    const history = view.container.querySelector<HTMLElement>(".wb-message-history")!;
+    vi.spyOn(history, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 375, 300));
+    const sent = agentWorkspaceReducer(state, { type: "TURN_START", turn: { ...receipt, turnId: "new" },
+      userMessage: { messageId: "u", sessionId: "s", turnId: "new", role: "user", body: "问题", sourceRefs: [], createdAt: at } });
+    view.rerender(conversation(sent));
+    const delta = (s: AgentWorkspaceState, seq: number) => agentWorkspaceReducer(s, { type: "SSE_EVENT",
+      event: { v: 1, event: "message.delta", id: "new:" + seq, turnId: "new", seq, at,
+        payload: { messageId: "new-a", text: "**段落**\n\n" } } as AgentSSEEvent });
+    const first = delta(sent, 1);
+    view.rerender(conversation(first));
+    const target = view.container.querySelector<HTMLElement>(".wb-agent-live-turn")!.lastElementChild!;
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 375, 600));
+    const second = delta(first, 2);
+    view.rerender(conversation(second));
+    expect(history.scrollTop).toBe(300);
+    history.scrollTop = 50;
+    fireEvent.scroll(history);
+    view.rerender(conversation(delta(second, 3)));
+    expect(history.scrollTop).toBe(50);
+    expect(view.container.querySelectorAll("strong")).toHaveLength(3);
+  });
+
+  const table = "| 维度 | 内容 |\n|---|---|\n| 管理 | 释放 |";
+  it.each(["结论 | 优先做 X | 不要执行 Y", "| a | b | c |\n|---|---|---|\n| x | y | 不要执行 Y |"])
+    ("keeps paragraph 1 after a table through interrupted and completed reads: %s", text => {
+      const delta = (state: AgentWorkspaceState, paragraphIndex: number, chunk: string) =>
+        emit(state,"message.delta",{messageId:"a",text:chunk,paragraphIndex});
+      const first = delta(start(),0,table);
+      const live = delta(first,1,text.slice(0, -3));
+      const view = render(conversation(live));
+      const failed = emit(emit(live,"error",{code:"answer_stream_interrupted",message:"interrupted",retryable:false}),
+        "turn.completed",{status:"failed",settlementState:"settled"});
+      view.rerender(conversation(failed));
+      expect(screen.getByRole("note").textContent).toContain("不可作为最终结论");
+      expect(view.container.textContent).toContain("不要");
+      const resumed = delta(live,1,text.slice(-3));
+      const done = emit(resumed,"turn.completed",{status:"completed",settlementState:"settled"});
+      for (const state of [resumed,done,sync(start(),{state:"completed"},done.sessionDetail!.messages)]) {
+        view.rerender(conversation(state));
+        expect(view.container.textContent).toContain("不要执行 Y");
+        expect(screen.getAllByRole("table")).toHaveLength(text.startsWith("|") ? 2 : 1);
+      }
+    });
+  for (const indexed of [false,true]) {
+    it.each([
+      [table.slice(0,table.indexOf("---")+2),table,"维度","table td"],
+      [table.slice(0,table.lastIndexOf("\n")),table,"内容","table td"],
+      ["**重点","**重点**","重点","strong"],
+      ["```js\nif (ok) {\n\n  run", "```js\nif (ok) {\n\n  run();\n}\n```","run","pre code"],
+    ])("retains partial %s then completes, indexed="+indexed, (partial, full, visible, selector) => {
+      const delta = (state: AgentWorkspaceState, text: string) =>
+        emit(state,"message.delta",{messageId:"a",text,...(indexed ? {paragraphIndex:0} : {})});
+      const live=delta(start(),partial);
+      const view=render(conversation(live));
+      const body=()=>view.container.querySelector(".wb-agent-message-body")!;
+      expect(body().textContent).toContain(visible);
+      const failed=emit(emit(live,"error",{code:"answer_stream_interrupted",message:"interrupted",retryable:false}),
+        "turn.completed",{status:"failed",settlementState:"settled"});
+      view.rerender(conversation(failed));
+      expect(screen.getByRole("note").textContent).toContain("不可作为最终结论");
+      expect(body().textContent).toContain(visible);
+      const resumed=delta(live,full.slice(partial.length));
+      view.rerender(conversation(resumed));
+      expect(body().querySelector(selector)).toBeTruthy();
+      const formatted=body().innerHTML;
+      const completed=emit(resumed,"turn.completed",{status:"completed",settlementState:"settled"});
+      view.rerender(conversation(completed));
+      expect(body().innerHTML).toBe(formatted);
+      const messages=completed.sessionDetail!.messages;
+      expect(messages.at(-1)?.body).toBe(full);
+      view.rerender(conversation(sync(start(),{state:"completed"},messages)));
+      expect(body().innerHTML).toBe(formatted);
+      view.rerender(conversation(delta(start(),full)));
+      expect(body().innerHTML).toBe(formatted);
+    });
+  }
 });

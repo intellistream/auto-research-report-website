@@ -39,12 +39,7 @@ export function invalidFilters(bundle:Bundle,query:URLSearchParams) {
  const definitions:[string,Record<string,unknown>][]=[["stage",{...inferenceStageNames,...legacyStageLabels}],["kind",kindLabels],["relationStatus",relationStateLabels]];
  return definitions.filter(([key,values])=>query.has(key)&&!Object.hasOwn(values,query.get(key)!)).map(([key])=>key);
 }
-export function groupHref(componentId:string|null,query:URLSearchParams,changes:Record<string,string|null>={}) {
- const next=new URLSearchParams(query);
- for(const [key,value] of Object.entries(changes)){if(value===null)next.delete(key);else next.set(key,value);}
- const suffix=next.toString();
- return "/group-mods"+(componentId?"/"+encodeURIComponent(componentId):"")+(suffix?"?"+suffix:"");
-}
+export { groupHref } from "./links";
 export function resetModFilters(query:URLSearchParams) {
  const next=new URLSearchParams();
  if(query.has("snapshot"))next.set("snapshot",query.get("snapshot")!);

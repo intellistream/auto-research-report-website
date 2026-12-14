@@ -3592,8 +3592,10 @@ class AgentRuntimeService:
                     answer = await answer
             proposals, citations = [], []
             attached_identities = set()
+            answer_kind = None
 
             async def consume(value):
+                nonlocal answer_kind
                 if isinstance(value, str):
                     value = {"text": value}
                 if type(value) is not dict or set(value) - {
@@ -3601,12 +3603,20 @@ class AgentRuntimeService:
                     "citations",
                     "memory_proposals",
                     "paragraphIndex",
+                    "answerKind",
                 }:
                     raise fail("invalid_request")
                 text = value.get("text", "")
                 new_proposals = value.get("memory_proposals", [])
                 new_citations = value.get("citations", [])
                 index = value.get("paragraphIndex")
+                if "answerKind" in value:
+                    kind = value["answerKind"]
+                    if kind not in ("synthesized", "retrieval_only") or (
+                        answer_kind is not None and kind != answer_kind
+                    ):
+                        raise fail("invalid_request")
+                    answer_kind = kind
                 if (
                     not isinstance(text, str)
                     or type(new_proposals) is not list
@@ -3629,6 +3639,8 @@ class AgentRuntimeService:
                 extra = {"sourceArchived": False} if refs else {}
                 if index is not None:
                     extra["paragraphIndex"] = index
+                if "answerKind" in value:
+                    extra["answerKind"] = answer_kind
                 for payload in split_message_delta_chunks(
                     wire_text,
                     turn_id=state.turn_id,
@@ -3740,6 +3752,7 @@ class AgentRuntimeService:
                         paragraphs,
                         saved_citations,
                         proposals,
+                        answer_kind=answer_kind,
                         complete=answer_error is None,
                         draft_error=answer_error.code if answer_error is not None else None,
                     )
@@ -3837,6 +3850,7 @@ class AgentRuntimeService:
         saved_citations,
         proposals=(),
         *,
+        answer_kind=None,
         complete=True,
         disconnected=False,
         draft_error=None,
@@ -3926,6 +3940,7 @@ class AgentRuntimeService:
                     answerPersisted=complete,
                     answerPartialPersisted=not complete,
                     answerCitations=saved_citations,
+                    **({"answerKind": answer_kind} if complete and answer_kind else {}),
                     **({"answerParagraphs": paragraph_ranges(paragraphs)} if paragraphs else {}),
                     **(
                         {"answerDraft": dict(state="incomplete", errorCode=draft_error)}
@@ -4542,16 +4557,16 @@ class AgentRuntimeService:
                 messages = [
                     record["row"] for record in records if record["table"] == "agent_messages"
                 ]
-                skills = {
-                    record["row"]["turn_id"]: requested_skill(
-                        json.loads(record["row"]["output_json"] or "{}").get("request")
-                    )
+                metadata = {
+                    record["row"]["turn_id"]: json.loads(record["row"]["output_json"] or "{}")
                     for record in records
                     if record["table"] == "agent_tool_calls"
                     and record["row"]["call_id"] == record["row"]["turn_id"] + ":runtime"
                 }
                 for message in messages:
-                    message["requested_skill"] = skills.get(message["turn_id"])
+                    meta = metadata.get(message["turn_id"], {})
+                    message["requested_skill"] = requested_skill(meta.get("request"))
+                    message["answer_kind"] = meta.get("answerKind")
                 message_count = len(messages)
                 turns, next_cursor = self.sessions.turn_page(
                     owner,
@@ -4574,7 +4589,8 @@ class AgentRuntimeService:
                 messages = [
                     dict(row)
                     for row in db.execute(
-                        "SELECT m.*, json_extract(t.output_json, '$.request.tool') AS requested_skill, "
+                        "SELECT m.*, json_extract(t.output_json, '$.answerKind') AS answer_kind, "
+                        "json_extract(t.output_json, '$.request.tool') AS requested_skill, "
                         "json_type(t.output_json, '$.request.arguments.automatic') = 'true' AS automatic_skill "
                         "FROM agent_messages m LEFT JOIN agent_tool_calls t ON t.call_id=m.turn_id||':runtime' "
                         "WHERE m.session_id=? ORDER BY m.created_at,m.message_id",
@@ -4624,6 +4640,13 @@ class AgentRuntimeService:
                 sessionId=session_id,
                 role=message["role"] if message["role"] != "tool" else "system",
                 body=message["body"],
+                **(
+                    {"answerKind": message["answer_kind"]}
+                    if message["role"] == "assistant"
+                    and message.get("answer_kind") in ("synthesized", "retrieval_only")
+                    and not message.get("source_redacted")
+                    else {}
+                ),
                 sourceRefs=json.loads(message["source_refs_json"]),
                 citations=message.get("citations", []),
                 citationNotice=message.get("citation_notice"),
@@ -4700,6 +4723,7 @@ class AgentRuntimeService:
                         ):
                             raise fail("stream_resume_unavailable")
                     if message["sourceRedacted"]:
+                        message.pop("answerKind", None)
                         message.pop("paragraphs", None)
                         message.update(citations=[], references=[])
                     elif archived and initial_cold_links is not None:
@@ -4709,6 +4733,7 @@ class AgentRuntimeService:
                             restore_links(self, owner, session, source, cold_index=cold_index)
                         )
                 except AgentRuntimeError:
+                    message.pop("answerKind", None)
                     message.pop("paragraphs", None)
                     message.update(
                         body="",
