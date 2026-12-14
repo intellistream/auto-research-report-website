@@ -71,6 +71,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const current = useRef(state), propsRef = useRef(props); current.current = state; propsRef.current = props;
   const alive = useRef(true), cleared = useRef(false), generation = useRef(0), contextEpoch = useRef(0);
   const sourceRevoked = useRef(false);
+  const [revocationEditorEpoch, setRevocationEditorEpoch] = useState(0);
   const readerEpoch = useRef(0), originEpoch = useRef(0);
   const originFlight = useRef<number | null>(null);
   const appliedSelection = useRef<string | null>(null);
@@ -182,7 +183,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const uncertain = notice.reason === "not_found";
       const recheckSession = uncertain && current.current.activeSessionId;
       const question = uncertain ? { text: current.current.composer.text, selectedSkill: current.current.composer.selectedSkill } : null;
-      if (notice.reason === "source_revoked") sourceRevoked.current = true;
+      if (notice.reason === "source_revoked") {
+        sourceRevoked.current = true;
+        setRevocationEditorEpoch(epoch => epoch + 1);
+      }
       contextChange(); natureComposer.current = null;
       pendingTurnOpRef.current.clear(); unresolvedBySessionRef.current.clear();
       supersededCards.current.clear(); setConfirmedSupersedes({}); setLegacyContext("");
@@ -526,6 +530,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }
   function selectProject(projectId: string | null) {
     if (!propsRef.current.available || cleared.current) return;
+    const selected = current.current;
+    if (sourceRevoked.current && selected.activeProjectId === projectId
+      && !selected.activeSessionId && selected.composerPage === "project") return;
     sourceRevoked.current = false;
     contextChange(); dispatch({ type: "SELECT_PROJECT", projectId }); navigateContext(projectId);
   }
@@ -1566,6 +1573,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           <ComposerFiles {...fileProps} />
           {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer composer={state.composer} memberRole={session.member.role} disabled={!props.available || sourceRevoked.current || busy || nature.preparing || state.sessionLoading || uncertain || !sessionReady}
           textDisabled={!(props.available || props.draftEditable) || sourceRevoked.current || cleared.current || busy || nature.preparing || state.sessionLoading || uncertain || !sessionReady}
+          revocationEditorEpoch={revocationEditorEpoch}
           settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, parseVersion: file.parseVersion || undefined, label: file.filename }))}
           streaming={isTurnStreaming(state.activeTurn) || hasActiveServerTurn()} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}
           onChange={patch => { if (sourceRevoked.current || !contextCurrent()) return; setComposerNotice(""); dispatch({ type: "COMPOSER", patch }); }} onSelectSkill={skill => {

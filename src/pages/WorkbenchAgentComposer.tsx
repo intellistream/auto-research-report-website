@@ -11,6 +11,8 @@ export interface WorkbenchAgentComposerProps {
   composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; streaming: boolean;
   /** Only the local text draft; actions continue to obey disabled. */
   textDisabled?: boolean;
+  /** Changes only when source revocation retires the previous input node. */
+  revocationEditorEpoch?: number;
   textareaRef: RefObject<HTMLTextAreaElement | null>; localReferences?: StructuredReferenceChip[]; onUpload?: () => void;
   reports: ReportReferenceOption[]; sections: StructuredReferenceChip[];
   onChange: (patch: Partial<AgentWorkspaceState["composer"]>) => void;
@@ -66,7 +68,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
     if (!element) return;
     element.style.height = "auto";
     element.style.height = `${Math.min(200, Math.max(40, element.scrollHeight))}px`;
-  }, [composer.text, composer.selectedSkill, composer.references, textareaRef]);
+  }, [composer.text, composer.selectedSkill, composer.references, textareaRef, props.revocationEditorEpoch]);
   // Closing the picker only closes it: the draft belongs to the user, including
   // literal @handles that never matched an option.
   function dismissMention(focus = false) {
@@ -144,7 +146,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
         <p>留空关键词可查询全部；输入问题后点击发送。修改问题会从第一页重新查询。</p>
       </fieldset>}
       <label className="wb-sr-only" htmlFor={`${listId}-text`}>消息</label>
-      <textarea id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.autoRetrieval ? "直接提问，自动检索；@ 指定范围" : "提出问题，或输入 @ 选择技能与资料引用"} disabled={readonly || (props.textDisabled ?? props.disabled)}
+      <textarea key={props.revocationEditorEpoch} id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.autoRetrieval ? "直接提问，自动检索；@ 指定范围" : "提出问题，或输入 @ 选择技能与资料引用"} disabled={readonly || (props.textDisabled ?? props.disabled)}
         aria-autocomplete="list" aria-expanded={mentionOpen} aria-controls={mentionOpen ? listId : undefined}
         aria-activedescendant={mentionOpen && browsing && options.length ? `${listId}-${active}` : undefined}
         onChange={event => { props.onChange({ text: event.target.value }); detect(event.target.value, event.target.selectionStart); }}
