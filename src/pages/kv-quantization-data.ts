@@ -1,4 +1,8 @@
-import type { AclGraphEvidenceRef, AclGraphProblem } from "./aclgraph-analysis";
+import type { AclGraphProblem } from "./aclgraph-analysis";
+import { budgetProblem } from "./kv-budget-research";
+import { a3Transfer } from "./kv-a3";
+import { evidence } from "./kv-evidence";
+import { fp8Calibration, includeZero, offloadScales, refillScales, tokenHeadScales } from "./kv-engineering";
 
 export const kvTopicPath = "/topics/kv-quantization";
 
@@ -65,10 +69,6 @@ export const kvQueryFusionBenchmark = {
   medianTtft: "30.26 → 31.82 ms",
 } as const;
 
-function evidence(refId: string, section: string, sourceUrl: string, summary: string, ...metrics: string[]): AclGraphEvidenceRef {
-  return { refId, section, sourceUrl, quoteExcerpt: `摘要｜${summary}`, metrics };
-}
-
 export const kvQuantizationProblems: readonly AclGraphProblem[] = [
   {
     id: "quantization-granularity", index: 1, slug: "quantization-granularity",
@@ -76,7 +76,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     gap: {
       keyTakeaway: "KIVI 让同一通道的 K 共享刻度，让同一位置的 V 共享刻度。分组方式决定一个异常值会影响哪些数。",
       background: "对象是长上下文注意力层保存的历史 K/V。给定模型、历史激活、缓存预算和任务质量门槛，需为 K、V 各选位宽和共享缩放系数的范围，产出可被后端消费且满足质量门槛的缓存表示。共享范围过大时，异常值会拉大步长，使普通值的量化误差增大。",
-      existingLimitations: "KIVI 分别给 K、V 选择量化轴。KVQuant 在位置旋转前量化 K，还调整了刻度和异常值的保存方式。同一模型的 3 位实验中，几种方法估算容量相同，困惑度却相差很大。工程上，vLLM 用按头校准的 FP8 展示了如何让写入和计算识别更细的缩放范围。",
+      existingLimitations: "KIVI 分别给 K、V 选择量化轴。KVQuant 在位置旋转前量化 K，还调整了刻度和异常值的保存方式。同一模型的 3 位实验中，几种方法估算容量相同，困惑度却相差很大。工程上，vLLM 的按头 FP8 可以提前校准。Triton 另有写入时按 token、按头计算系数的路径，读取时还要找到同一位置的系数。",
       researchOpportunity: "固定模型、后端与有效字节预算，比较按张量、按头及后端支持的更细粒度，同时记录长上下文逐样本质量、缩放元数据与写入代价。结果可用于判断更细粒度在哪些层值得启用。",
     },
     papers: [
@@ -160,8 +160,10 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         },
         evidenceRefs: [
           evidence("vLLM-30141", "PR · Summary / Tests", perHeadPr, "按头系数需贯通 Q 量化、缓存写入和 FA3 的调用。", "NHD、HND · GSM8K 回归"),
+          evidence("vLLM-30141-calibration", "vLLM 文档 · Calibration Using a Dataset", fp8Calibration, "校准样本用来估计各头的范围。具体支持条件随实现和版本变化。"),
         ],
       },
+      tokenHeadScales,
     ],
   },
   {
@@ -170,7 +172,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     gap: {
       keyTakeaway: "平均位宽相同，分配给不同层的精度可以不同。既要看长文里能否找对信息，也要核对原本答对的题。",
       background: "给一批文档和带参考答案的问题，服务希望在限定的缓存预算内读完全文。固定模型、提示词、解码参数和截断规则，以浮点缓存为基线，选择各层 K、V 的位宽与分组方式，使每档长度的任务得分都满足事先约定的容许降幅。只看整批平均分可能漏掉长文中找错段落的请求。",
-      existingLimitations: "KVTuner 在离线样本上比较各层对舍入误差的敏感程度，再分配位宽。Qwen2.5-7B-Instruct 的一组实验中，平均位宽同为 4 位，逐层分配比全层统一 4 位更接近浮点基线。这个平均分不能保证每个长度、每道题都保留原有表现。",
+      existingLimitations: "KVTuner 在离线样本上比较各层对舍入误差的敏感程度，再分配位宽。Qwen2.5-7B-Instruct 的一组实验中，平均位宽同为 4 位，逐层分配比全层统一 4 位更接近浮点基线。平均分无法保证单题表现。反过来，vLLM 修正了 INT4 全正或全负行的截断后，部分行读得更准，GSM8K 仍落后于 BF16。",
       researchOpportunity: "在独立样本上固定总字节预算，分别让敏感层、异常值集中的通道或最近的一段历史保留较高精度。按文档长度和答案所在位置统计答对变答错的比例，并单列截断。若换一批文档后优势消失，就要复查校准样本的代表性。",
     },
     papers: [
@@ -206,7 +208,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         ],
       },
     ],
-    prs: [],
+    prs: [includeZero],
   },
   {
     id: "paged-layout", index: 3, slug: "paged-layout",
@@ -214,7 +216,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     gap: {
       keyTakeaway: "引擎按页回收缓存。页交给下一个请求时，读取方还要找到与新数据匹配的缩放系数。",
       background: "给定引擎的块表、缓存格式和读取内核，物理页要存放 K/V 数据及其对应的 scale 或索引。页重新分给另一请求时，内核仍需按正确地址读取数据及元信息。布局不匹配会增加重排成本，页生命周期处理有误会导致错误恢复。",
-      existingLimitations: "Kitty 将混合位宽 Key 页拆成规则的 2 位张量。vLLM Ascend 的 A3 稀疏 C8 布局 PR 展示合并缓存的容量变化，MXFP8 v2 worker PR 展示页视图重建与静态 V scale 的维护。三者对应不同格式，分别说明布局与页生命周期怎样影响代价和正确性。",
+      existingLimitations: "Kitty 将混合位宽 Key 页拆成规则的 2 位张量。vLLM Ascend 的 A3 稀疏 C8 布局 PR 展示合并缓存的容量变化，MXFP8 v2 worker PR 展示页视图重建与静态 V scale 的维护。逐层卸载时，vLLM 把原先遗漏的系数计入传输量。回收时，Ascend 插件将静态 V 系数的恢复合并为批量写入。不同格式对系数的保存位置和更新时机有各自的要求。",
       researchOpportunity: "在同一后端、同一格式及页大小下，按每有效 token 的总字节核算数据、元信息、填充和页内空槽，并量化追加、复用和回收时的转换成本。",
     },
     papers: [
@@ -288,6 +290,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           evidence("Ascend-18485-diff", "Files changed · worker/v2 和单元测试", `${mxfp8WorkerPr}/files`, "缓存形状、scale 和页清理均有对应变更。"),
         ],
       },
+      offloadScales, refillScales,
     ],
   },
   {
@@ -433,6 +436,8 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           evidence("HUST-693-integration", "基准仓库 PR #791 · 集成记录", `${benchmarkRepo}/pull/791`, "该集成 PR 将 #693 的材料归入基准仓库主分支。"),
         ],
       },
+      a3Transfer,
     ],
   },
+  budgetProblem,
 ];

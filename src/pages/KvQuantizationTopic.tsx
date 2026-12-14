@@ -4,9 +4,13 @@ import { ArrowDown } from "lucide-react";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import KvShareLink from "./KvShareLink";
 import KvQualityEvidence from "./KvQualityEvidence";
+import KvA3Evidence from "./KvA3Evidence";
+import KvPageBudget, { PageBoundaryTable } from "./KvPageBudget";
 import KvAttentionError from "./KvAttentionError";
-import { findExperiments, guideLink, guideParams, readGuideSelection, type ChangeSelection, type GuideSelection } from "./kv-experiments";
-import KvQuantizationExample from "./KvQuantizationExample";
+import KvBudgetTradeoff from "./KvBudgetTradeoff";
+import { kvMatcher } from "./kv-search";
+import { findExperiments, inputSizes, guideLink, guideParams, readGuideSelection, type ChangeSelection, type GuideSelection } from "./kv-experiments";
+import KvQuantizationExample, { KvCalibration } from "./KvQuantizationExample";
 import { resolveAclGraphSearch } from "./AclGraphTopic";
 import TopicDetailLayout from "./TopicDetailLayout";
 import type { Topic } from "./TopicPages";
@@ -15,6 +19,7 @@ import { KvMethodComparison, KvPlatformComparison } from "./KvQuantizationCompar
 import { analysisLink, kvTopicPath as path, kiviWindowSources, kvAscendBenchmark, kvFp8Benchmark, kvQuantizationProblems, kvQueryFusionBenchmark } from "./kv-quantization-data";
 import "./kv-quantization.css";
 import "./kv-reading.css";
+import "./kv-lab.css";
 
 const cacheReadingId = "kv-cache-reading";
 const guideSteps = [
@@ -25,8 +30,8 @@ const guideSteps = [
   { id: "kv-methods", label: "量化方法对比" },
   { id: "kv-platforms", label: "硬件与负载" },
 ] as const;
-const minInputTokens = 1_000;
-const maxInputTokens = 120_000;
+const { min: minInputTokens, max: maxInputTokens } = inputSizes;
+type GuideProps = { selection: GuideSelection; change: ChangeSelection };
 const inputExamples = [
   { label: "较短文档", tokens: 4_000 },
   { label: "较长文档", tokens: 64_000 },
@@ -39,15 +44,19 @@ const sections = [
 export const kvQuantizationStats = getAclGraphAnalysisStats(kvQuantizationProblems);
 
 const progressCards: Record<string, readonly (readonly [string, string])[]> = {
-  "quantization-granularity": [["paper-kivi", "KIVI 的分组实验"], ["paper-kvquant", "KVQuant 的质量对照"]],
-  "model-quality": [["paper-kvtuner", "KVTuner 的逐层位宽实验"]],
+  "quantization-granularity": [["paper-kivi", "KIVI 的分组实验"], ["paper-kvquant", "KVQuant 的质量对照"], ["pr-vllm-30141", "按头预先校准"], ["pr-vllm-38378", "逐位置写入系数"]],
+  "model-quality": [["paper-kvtuner", "KVTuner 的逐层位宽实验"], ["pr-vllm-70427", "INT4 截断与整模型质量"]],
   "paged-layout": [["paper-kitty", "Kitty 的页布局"], ["pr-ascend-11228", "Ascend C8 容量对照"]],
   "attention-consumption": [["paper-bitdecoding", "BitDecoding 的算术路径"], ["pr-vllm-24914", "Q 量化融合 PR"]],
-  "serving-benefit": [["pr-hust-693", "双卡 910B2 的动态 INT8 实测"], ["pr-vllm-33695", "滑窗层的 BF16／FP8 对照"], ["paper-rethinking", "输出长度与服务吞吐"]],
+  "budget-tradeoff": [["paper-more-tokens", "位置数和位宽对照"], ["paper-hqekv", "HqeKV 的分块分配"], ["paper-kv-pareto", "KV Pareto 的总内存估算"]],
+  "serving-benefit": [["pr-hust-693", "双卡 910B2 的动态 INT8 实测"], ["pr-ascend-25441", "A3 分离部署对照"], ["pr-vllm-33695", "滑窗层的 BF16／FP8 对照"], ["paper-rethinking", "输出长度与服务吞吐"]],
 };
 
 function ProgressLinks(problem: AclGraphProblem) {
   return <ul className="kv-progress-links" aria-label={`${problem.shortTitle}证据`}>
+    {(problem.id === "quantization-granularity" || problem.id === "model-quality") && <li>
+      <Link to={path + "#kv-calibration"}>动手对比固定刻度与写入时重算</Link>
+    </li>}
     {problem.id === "quantization-granularity" && <li>
       <Link to={analysisLink("model-quality")}>怎样验证分组后的质量？</Link>
     </li>}
@@ -71,6 +80,12 @@ function ProgressLinks(problem: AclGraphProblem) {
     </li>}
     {problem.id === "serving-benefit" && <li>
       <a href={kvFp8Benchmark.url} target="_blank" rel="noreferrer">vLLM 的单 H100 对照（图 2、表 3）</a>
+    </li>}
+    {problem.id === "model-quality" && <li>
+      <Link to={analysisLink("budget-tradeoff") + "#kv-budget-16"}>修订日期没存下来，还是读错了？</Link>
+    </li>}
+    {problem.id === "budget-tradeoff" && <li>
+      <Link to={analysisLink(problem.id) + "#kv-budget-table"}>比较检索与代码补全</Link>
     </li>}
     {progressCards[problem.id]?.map(([card, label]) => <li key={card}>
       <Link replace to={analysisLink(problem.id, card)}>{label}</Link>
@@ -155,6 +170,7 @@ function KvPageLifecycleFigure() {
     <div className="kv-problem-example">
       <p><strong>昇腾 MXFP8 的做法。</strong>v2 worker 清零旧 K/V 时保留静态 V 缩放系数，重新分配页时恢复该系数。<Link replace to={analysisLink("paged-layout", "pr-ascend-18485")}>看 PR #18485 的实现和验证</Link></p>
     </div>
+    <PageBoundaryTable />
     <p><a href="https://arxiv.org/pdf/2309.06180#page=6" target="_blank" rel="noreferrer">块表原理见 PagedAttention 图 6</a></p>
   </figure>;
 }
@@ -206,6 +222,7 @@ function KvServingEvidence() {
     </div>
     <p>两项实验的模型、缓存格式和请求都不同，无法从中分离硬件的影响。要定位差异，先在同一服务固定输入、输出长度和并发，核实实际算子与回退路径。再允许自然结束，按题复核输出量、质量和耗时。</p>
     <KvShareLink to={analysisLink("serving-benefit") + "#kv-benefit-cases"} label="复制收益案例链接" />
+    <KvA3Evidence />
     <h4 id="kv-ascend-results" tabIndex={-1}>同一批题换成 INT8，双卡昇腾 910B2 上发生了什么？</h4>
     <p>{kvAscendBenchmark.conditions}</p>
     <table className="kv-serving-table kv-result-table">
@@ -223,6 +240,7 @@ function KvServingEvidence() {
 }
 
 function RelatedEvidence(problem: AclGraphProblem) {
+  if (problem.id === "budget-tradeoff") return <KvBudgetTradeoff />;
   if (problem.id === "model-quality") return <KvQualityEvidence />;
   if (problem.id === "quantization-granularity") return <KvGroupingFigure />;
   if (problem.id === "attention-consumption") return <p className="kv-guide-links">
@@ -305,14 +323,14 @@ function DecodeLatencyFigure({ inputTokens }: { inputTokens: number }) {
   </figure>;
 }
 
-function QuantizationComparison() {
-  const [inputTokens, setInputTokens] = useState<number>(inputExamples[1].tokens);
+function QuantizationComparison({ selection: { tokens: inputTokens }, change }: GuideProps) {
+  const setInputTokens = (tokens: number) => change({ tokens }, "kv-size-latency");
   const length = inputTokens.toLocaleString("zh-CN");
   return <>
     <div className="kv-size-picker">
       <label className="kv-size-control">
         <span>摘要输入长度 <strong>{length} tokens</strong></span>
-        <input type="range" min={minInputTokens} max={maxInputTokens} step={1000} value={inputTokens}
+        <input type="range" min={minInputTokens} max={maxInputTokens} step={inputSizes.step} value={inputTokens}
           aria-label="摘要输入长度" aria-valuetext={`${length} 个输入 token`}
           onChange={event => setInputTokens(Number(event.target.value))} />
       </label>
@@ -330,33 +348,32 @@ function QuantizationComparison() {
 
 const attentionPaths = [
   {
-    label: "整段还原",
+    id: "restore", label: "整段还原",
     prepare: "把三页都转换成 BF16，写进显存临时区。",
     multiply: "再从临时区读出这些值，用 BF16 做乘法。",
     cost: "三页缓存压缩存放，但计算前又写了一份完整的浮点数据，随后还要读回来。",
   },
   {
-    label: "分块还原",
+    id: "tile", label: "分块还原",
     prepare: "算子每次只把当前小块转换成 BF16。",
     multiply: "用 BF16 算完这一块，再取下一块。",
     cost: "可以省去存放全部三页的浮点临时区。每次读入一块，仍要花时间转换。",
   },
   {
-    label: "低精度乘法",
+    id: "multiply", label: "低精度乘法",
     prepare: "读入算子支持的低精度数据，准备与它相乘的另一组数。",
     multiply: "用低精度的 K 或 V 做乘法，按后端要求累加。",
     cost: "这一步可以直接用低精度数据做乘法。硬件和算子都要支持选定的格式，还要计入准备其他输入的开销。",
   },
 ] as const;
 
-function AttentionPathsFigure() {
-  const [pathIndex, setPathIndex] = useState(0);
-  const selected = attentionPaths[pathIndex];
+function AttentionPathsFigure({ selection, change }: GuideProps) {
+  const selected = attentionPaths.find(route => route.id === selection.path)!;
   return <figure className="kv-quant-figure kv-attention-figure">
     <figcaption>同一份历史 KV，三种用法</figcaption>
     <div className="kv-size-presets" role="group" aria-label="选择注意力计算路径">
-      {attentionPaths.map((route, index) => <button type="button" key={route.label}
-        aria-pressed={index === pathIndex} onClick={() => setPathIndex(index)}>{route.label}</button>)}
+      {attentionPaths.map(route => <button type="button" key={route.label}
+        aria-pressed={route.id === selected.id} onClick={() => change({ path: route.id }, cacheReadingId)}>{route.label}</button>)}
     </div>
     <ol className="kv-quant-flow kv-reading-flow" aria-label="从读缓存到乘法" role="list">
       <li>
@@ -377,6 +394,7 @@ const scenarios = [
   ["首字等得久", "查排队与读入耗时", analysisLink("serving-benefit") + "#kv-serving-metrics-title"],
   ["越写越慢", "看每步如何读缓存", path + "#kv-cache-reading"],
   ["吞吐提高，整批却更慢", "核对实际输出量", analysisLink("serving-benefit") + "#kv-benefit-cases"],
+  ["压缩后仍放不下全文", "比较保留数量和位宽", analysisLink("budget-tradeoff") + "#kv-budget-16"],
   ["长文里找错了信息", "检查不同长度的质量", analysisLink("model-quality")],
   ["换到昇腾没有提速", "核对配置与负载", analysisLink("serving-benefit", "pr-hust-693")],
 ];
@@ -384,13 +402,15 @@ const scenarios = [
 const relatedTopics = [
   ["sparse-kv", "稀疏 KV", "量化让每个数占得更少。能否再减少每一步需要读取的位置？"],
   ["kv-eviction", "KV 缓存驱逐", "容量增加后仍放不下新请求时，哪些页能腾出来？"],
+  ["kv-reuse", "KV 复用", "下一个请求前缀相同，能否复用压缩过的历史和系数？"],
   ["pd-disaggregation", "PD 分离", "缓存跨设备交接时，少传的数据能否抵消转换和等待？"],
   ["aclgraph", "图重放", "缓存的地址或缩放系数变化后，捕获的计算还能复用吗？"],
   ["speculative-decoding", "推测解码", "一次验证多个候选时，读取历史与转换数据的代价怎样变？"],
   ["slo-inference-execution", "面向 SLO 的推理执行优化", "能同时服务更多人时，有多少人仍能按时收到答复？"],
 ];
 
-function KvQuantizationGuide({ selection, change }: { selection: GuideSelection; change: ChangeSelection }) {
+function KvQuantizationGuide({ selection, change }: GuideProps) {
+  const { hash } = useLocation();
   return <article className="kv-quant-guide" aria-label="KV Cache 量化导引">
     <div className="kv-start">
       <details className="kv-scenarios">
@@ -401,7 +421,10 @@ function KvQuantizationGuide({ selection, change }: { selection: GuideSelection;
           </Link>)}
         </nav>
       </details>
-      <Link className="kv-search-link" to={path + "?view=analysis&panel=materials"}>查论文、PR 与实验</Link>
+      <div className="kv-guide-actions">
+        <Link className="kv-search-link" to={path + "?view=analysis&panel=materials"}>查论文、PR 与实验</Link>
+        <KvShareLink to={guideLink(selection, hash.slice(1))} label="复制当前演示" />
+      </div>
     </div>
     <nav className="kv-guide-nav" aria-label="导引章节">
       {guideSteps.map(step => <Link key={step.id} to={guideLink(selection, step.id)}>
@@ -424,26 +447,28 @@ function KvQuantizationGuide({ selection, change }: { selection: GuideSelection;
     <section aria-labelledby="kv-quantize-value">
       <h2 id="kv-quantize-value" tabIndex={-1}>一个小数怎样放进 4 位缓存？</h2>
       <p>假设要把 0.2、0.3、0.5 和 8.0 存进缓存。我们给它们选一把共用的尺子，把每个数舍入到最近的刻度。每个数只存 4 位的刻度编号，整组再存一份刻度间距。读回来时，用编号乘以间距，就能得到原值的近似值。</p>
-      <KvQuantizationExample />
+      <KvQuantizationExample selection={selection} change={change} />
       <p>共用一把尺子的数叫作一组，刻度间距叫作缩放系数。组越小，通常越容易照顾到小数值，也需要存下更多系数。<Link to={analysisLink("quantization-granularity")}>看 K 和 V 分别怎样分组</Link></p>
+      <KvCalibration selection={selection} change={change} />
       <KvAttentionError mode={selection.mode} change={change} />
     </section>
     <section aria-labelledby="kv-size-latency">
       <h2 id="kv-size-latency" tabIndex={-1}>同一份文档，缓存减半后生成会更快吗？</h2>
       <p>下面看另一种格式。把摘要请求的 K/V 从 16 位浮点数（BF16）改成 8 位浮点数（FP8），每个元素占用的空间减半。拖动输入长度，容量图计算文档占用的缓存，延迟图用公开的同模型实验对照相邻两个输出 token 之间的时间（ITL）。</p>
-      <QuantizationComparison />
+      <QuantizationComparison selection={selection} change={change} />
       <p>短文就能少占缓存空间。随着输入变长，每轮生成要读更多历史 K/V，图中 ITL 增长较慢的 FP8 开始占优。要判断用户是否更快拿到完整摘要，还要看首 token 延迟（TTFT）和实际输出长度。</p>
       <div className="kv-guide-links">
         <Link to={analysisLink("serving-benefit")}>进入「服务收益」</Link>
         <Link to={analysisLink("serving-benefit", "pr-hust-693")}>看双卡昇腾的答题与时延对照</Link>
         <a href={kvFp8Benchmark.url} target="_blank" rel="noreferrer">查看 vLLM 原图与实验条件</a>
       </div>
+      <KvPageBudget selection={selection} change={change} />
     </section>
     <section aria-labelledby={cacheReadingId}>
       <h2 id={cacheReadingId} tabIndex={-1}>缓存变小以后，模型怎么算出下一个 token？</h2>
       <p>写摘要时，推理引擎把历史 K 和 V 分成许多小块存放，每块叫一页。假设这一步要读三页，读出来的低比特数值能直接拿去做乘法吗？</p>
       <p>缓存用低比特保存，读出来以后有些实现会把数值转换成 BF16 近似值，再做乘法。这个转换叫<strong>反量化</strong>。如果硬件和注意力实现支持对应的低精度乘法，K 或 V 也可以用低精度参与计算。</p>
-      <AttentionPathsFigure />
+      <AttentionPathsFigure selection={selection} change={change} />
       <p>整段还原会额外读写浮点临时区。分块还原省掉了这份临时区，仍要逐块转换。低精度乘法还取决于后端支持。判断能否加速时，需要知道模型实际走了哪条路径。</p>
       <details className="kv-attention-details">
         <summary>进阶：QK 和 PV 分别算什么？</summary>
@@ -553,7 +578,7 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
       current: section === id ? "page" : undefined,
     }))}
   >
-    {section === "guide" ? <KvQuantizationGuide selection={selection} change={change} /> : <AclGraphAnalysis problems={kvQuantizationProblems} paginateProblems browseAllMaterials searchExperiments={findExperiments} copy={{
+    {section === "guide" ? <KvQuantizationGuide selection={selection} change={change} /> : <AclGraphAnalysis problems={kvQuantizationProblems} paginateProblems browseAllMaterials searchExperiments={findExperiments} materialMatcher={kvMatcher} copy={{
       title: "从量化误差到服务表现",
       background: "背景与场景",
       progress: "现有工作与进展",

@@ -60,7 +60,7 @@ function QualityComparison({ selection: { bits }, change }: ComparisonProps) {
 export function KvMethodComparison(props: ComparisonProps) {
   return <section aria-labelledby="kv-methods">
     <h2 id="kv-methods" tabIndex={-1}>同一篇长文，哪种量化方法值得先试？</h2>
-    <p>先决定哪些层要压缩、哪些数共享刻度，再检查读取时要做什么。下表列出五种具体做法，点方法名可查看对应论文或工程改动。</p>
+    <p>前面的长度曲线来自 vLLM 的 H100、Llama-3.1-8B 实验。下面的位宽表来自 KVQuant 的 LLaMA-7B 实验。再往下的硬件案例各自标明模型与负载。切换一处不会改写另一处的结果。点方法名可查看论文或工程改动。</p>
     <table className="kv-methods" aria-label="五种 KV 量化方案的表示、适用条件和代价">
       <thead><tr><th scope="col">方法</th><th scope="col">K 和 V 怎么存</th><th scope="col">什么时候试</th><th scope="col">要付出什么代价</th></tr></thead>
       <tbody>{quantizationMethods.map(row => <tr key={row.name}>
@@ -117,6 +117,7 @@ export function KvPlatformComparison({ selection, change }: ComparisonProps) {
           <p><strong>怎样判断</strong> {item.advice}</p>
           <div className="kv-guide-links">
             <a href={item.url} target="_blank" rel="noreferrer">{item.source} <ArrowUpRight size={15} aria-hidden="true" /></a>
+            {item.platform === "昇腾 A3" && <Link to={analysisLink("serving-benefit") + "#kv-a3-output"}>并排看 A3 吞吐与首字等待</Link>}
             <KvShareLink to={guideLink({ platform, load, opened: [item.id] }, "kv-platforms")} label="复制这组实验链接" />
           </div>
         </div>
@@ -124,6 +125,7 @@ export function KvPlatformComparison({ selection, change }: ComparisonProps) {
     </div>
     <p>每行只比较该实验内的配置。要判断自己的服务能否受益，固定模型、后端、输入和输出长度，只调整并发数。再让模型自然结束，复核实际输出长度、质量和完成时间。</p>
     <div className="kv-guide-links">
+      <KvShareLink to={guideLink(selection, "kv-platforms")} label="复制整套演示和筛选" />
       <Link to={analysisLink("serving-benefit")}>看服务指标与答题质量</Link>
       <Link to={analysisLink("serving-benefit", "pr-hust-693")}>核对昇腾配置与实测边界</Link>
     </div>

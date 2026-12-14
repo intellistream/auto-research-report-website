@@ -39,9 +39,10 @@ function searchText(value: unknown): string {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
 }
 
-export function filterAclGraphProblems(problems: readonly AclGraphProblem[], kindFilter: AclGraphCardFilter, keyword: string, materialsOnly = false, generalTopic = false) {
+export function filterAclGraphProblems(problems: readonly AclGraphProblem[], kindFilter: AclGraphCardFilter, keyword: string, materialsOnly = false, generalTopic = false, matchText?: (text: string) => boolean) {
   const prNumber = materialsOnly && /^#?\d+$/.test(keyword.trim()) ? Number(keyword.trim().replace(/^#/, "")) : undefined;
   const terms = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const contains = matchText ?? ((text: string) => terms.every(term => text.includes(term)));
   return problems.map(problem => {
     const context = materialsOnly ? "" : searchText({ id: problem.id, slug: problem.slug, title: problem.title, shortTitle: problem.shortTitle, priorityBadge: problem.priorityBadge, gap: problem.gap, definition: problem.definition, assessment: problem.assessment });
     const matches = (card: AclGraphCard) => {
@@ -49,14 +50,14 @@ export function filterAclGraphProblems(problems: readonly AclGraphProblem[], kin
       if (card.kind === "paper") {
         const metadata = `${getVenueBadge(card.venueTier, card.venueName)?.label ?? ""} ${READ_DEPTH_BADGES[card.readDepth].label}`;
         const haystack = `${context} ${metadata} ${searchText(card)}`.toLowerCase();
-        return terms.every(term => haystack.includes(term));
+        return contains(haystack);
       }
       const { vllmStatus, ascendApplicability, ...details } = card;
       const status = generalTopic ? formatPrStateBadge(card.state, card.mergedAt).label
         : `${VLLM_STATUS_BADGES[vllmStatus].label} ${ASCEND_APPLICABILITY_BADGES[ascendApplicability].label}`;
       const metadata = `${formatRepositoryLabel(card.repository)} #${card.number} PR ${card.number} ${status}`;
       const haystack = `${context} ${metadata} ${searchText(generalTopic ? details : card)}`.toLowerCase();
-      return terms.every(term => haystack.includes(term));
+      return contains(haystack);
     };
     const papers = kindFilter === "pr" ? [] : problem.papers.filter(matches);
     const prs = kindFilter === "paper" ? [] : problem.prs.filter(matches);
@@ -116,6 +117,7 @@ export default function AclGraphAnalysis({
   paginateProblems = false,
   browseAllMaterials = false,
   searchExperiments,
+  materialMatcher,
 }: {
   problems?: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string;
   topic?: AnalysisTopic;
@@ -136,6 +138,7 @@ export default function AclGraphAnalysis({
   renderProblemReading?: (problem: AclGraphProblem, openCard: (card: AclGraphCard, context?: EvidenceContext) => void) => ReactNode;
   paginateProblems?: boolean;
   browseAllMaterials?: boolean;
+  materialMatcher?: (keyword: string) => (text: string) => boolean;
   searchExperiments?: (keyword: string) => readonly { title: string; detail: string; to: string }[];
 }) {
   const problems = useMemo(() => problemGroups ? problemGroups.flatMap(group => group.problems) : ungroupedProblems, [problemGroups, ungroupedProblems]);
@@ -190,7 +193,7 @@ export default function AclGraphAnalysis({
   const exactNumber = exactPrSearch && /^#\d+$/.test(keyword.trim());
   const filteredProblems = kindFilter === "experiment" ? [] : selectedProblem
     ? [{ problem: selectedProblem, papers: selectedProblem.papers, prs: selectedProblem.prs, totalVisible: selectedProblem.papers.length + selectedProblem.prs.length }]
-    : !paginateProblems || showMaterialResults ? filterAclGraphProblems(problems, kindFilter, keyword, isMaterialSearch || exactNumber, generalTopic) : [];
+    : !paginateProblems || showMaterialResults ? filterAclGraphProblems(problems, kindFilter, keyword, isMaterialSearch || exactNumber, generalTopic, materialMatcher?.(keyword)) : [];
   const paperCount = filteredProblems.reduce((n, row) => n + row.papers.length, 0);
   const prCount = filteredProblems.reduce((n, row) => n + row.prs.length, 0);
   const resultLabel = searchExperiments

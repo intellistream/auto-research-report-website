@@ -8,6 +8,14 @@
   background: var(--brand-soft);
   border-radius: var(--radius-md);
 }
+.kv-guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem 1.15rem;
+  min-width: 0;
+}
+.kv-guide-actions .kv-share input { max-width: min(21rem, 60vw); }
 .kv-scenarios summary, .acl-experiment-results summary {
   color: var(--ink-primary);
   font-weight: 650;
