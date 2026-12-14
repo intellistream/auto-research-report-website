@@ -638,3 +638,132 @@ def test_pre_link_index_digest_still_rechecks_live_sentence(
         assert lib.pins.call(runs, "GET", url(parent)).json()["facts"]
     response = lib.pins.call(runs, "GET", url(parent))
     assert response.status_code == 200 and response.json()["facts"] == []
+
+
+@pytest.mark.parametrize(
+    "case,skill",
+    [
+        ("heading", "problem_definition"),
+        ("heading", "method_design"),
+        ("legacy", "problem_definition"),
+        ("relations", "method_design"),
+        ("roles", "method_design"),
+        ("table", "method_design"),
+    ],
+)
+def test_review3_only_grounded_facts_survive(
+    case, skill, runs, env, paper, go, enabled, monkeypatch
+):
+    from test_research_claims import RELATIONS, conditions, swaps
+
+    from research_workbench.agent_skills import paper_index
+
+    proposals = []
+
+    def propose(indices, text, c=None, *, valid=False):
+        proposals.append((indices, text, c or {}, valid))
+
+    target = "66B vLLM chat LongBench tightening P99 90% A100 TP4 "
+    if case in ("heading", "legacy"):
+        lines = [
+            "Results do not establish that",
+            "throughput improved.",
+            "实验并未证明",
+            "吞吐量有所提升。",
+            "4. Results",
+            "Independent finding.",
+            "实验设置",
+            "独立结论。",
+        ]
+        propose([1], lines[1])
+        propose([3], lines[3])
+        if case == "heading":
+            propose([0, 1], " ".join(lines[:2]), valid=True)
+            propose([2, 3], "".join(lines[2:4]), valid=True)
+        propose([5], lines[5], valid=True)
+        propose([7], lines[7], valid=True)
+    elif case == "relations":
+        lines = [target + op + gap + "12.6×." for op in RELATIONS for gap in ("", " ")]
+        for n in range(len(lines)):
+            propose([n], "12.6×", conditions)
+        propose([len(lines)], "12.6×", conditions, valid=True)
+        lines.append(target + "12.6×.")
+    else:
+        if case == "table":
+            lines = ["model|" + target[4:].strip(), "66B|12.6×"]
+            quote = "12.6×"
+        else:
+            quote = "175B MII was not evaluated, 66b vllm chat LongBench tightening P99 90% A100 TP4 12.6×."
+            lines = [quote]
+        for c in [conditions, *swaps()]:
+            propose([len(lines) - 1], quote, c, valid=c == conditions)
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE kb_nodes SET body=? WHERE node_id='node'",
+            ("\n".join(lines) + "\n\n" + "Unrelated evidence. " * 35,),
+        )
+
+    def excerpts(payload):
+        return json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+
+    expected = []
+
+    def respond(stage):
+        ids = {s["paragraph"] - 1: s["sid"] for s in excerpts(go.payloads[-1])}
+        claims = []
+        expected.clear()
+        for indices, text, c, valid in proposals:
+            refs = [ids[i] for i in indices]
+            claims.append(dict(role="fact", statement=text, conditions=c, spanIds=refs))
+            if valid:
+                expected.append((refs, text, c))
+        return nature.response("核对\n```research\n" + json.dumps(dict(claims=claims)) + "\n```")
+
+    def run(key, skill_key):
+        preview = lib.post(runs, [paper], requestKey="p" + key).json()
+        result = lib.confirm(
+            runs, preview, requestKey="c" + key, workflowVersion="research-v2", skillKey=skill_key
+        ).json()
+        saved = lib.wf.get(runs, result).json()
+        assert saved["state"] == "completed"
+        return saved
+
+    def project(saved):
+        response = lib.pins.call(runs, "GET", url(saved))
+        assert response.status_code == 200
+        facts = response.json()["facts"]
+        assert sorted(f["spanIds"] for f in facts) == sorted(e[0] for e in expected)
+        if case == "roles":
+            assert facts[0]["locatorOnly"]
+        else:
+            assert sorted(map(identity, facts)) == sorted(expected)
+
+    def identity(fact):
+        return fact["spanIds"], fact["statement"], fact["conditions"]
+
+    with monkeypatch.context() as context:
+        if case == "legacy":
+            classify = paper_index.classify
+            context.setattr(paper_index, "classify", lambda line, legacy: classify(line, True))
+        go.failure = respond
+        parent = run("read", "paper_reading")
+        if case == "legacy":
+            assert len(lib.pins.call(runs, "GET", url(parent)).json()["facts"]) == 4
+    project(parent)
+    with env.kb.transaction(OWNER) as db:
+        for rid, raw in db.execute("SELECT rowid,body_json FROM research_dossier").fetchall():
+            body = json.loads(raw)
+            for c in body["claims"]:
+                assert (c["status"] == "supported") == (case == "legacy" or identity(c) in expected)
+                c["status"] = "supported"
+            db.execute(
+                "UPDATE research_dossier SET body_json=? WHERE rowid=?", (json.dumps(body), rid)
+            )
+    project(parent)
+    go.payloads.clear()
+    go.failure = lambda stage: nature.response("待查")
+    child = run("child", skill)
+    facts = [f for s in excerpts(go.payloads[0]) for f in s.get("原文事实", [])]
+    assert sorted(map(identity, facts)) == sorted(expected)
+    project(child)
+    assert go.model_calls == 0

@@ -5,6 +5,8 @@ import json
 import re
 from typing import Protocol
 
+from .claim_checks import ROW_ROLES
+
 VERSION = "physical-1"
 
 
@@ -18,23 +20,34 @@ def digest(value):
     ).hexdigest()
 
 
-def classify(line):
+# Only used to reproduce the checksum of a previously frozen index.
+_OLD_TITLE = re.compile(
+    r"^(?:#{1,6} |\d+(?:\.\d+)*\.? [A-Z]|abstract\b|methods?\b|experiments?\b|results\b|limitations\b|appendix\b|references\b|摘要|方法|实验|结果|局限|附录|参考文献)"
+)
+_TITLE = re.compile(
+    r"(?:(?:\d+(?:\.\d+)*|[A-Z](?:\.\d+)*)[.)]?\s+|[一二三四五六七八九十]+、\s*)?"
+    r"(?:abstract|introduction|background|related work|methods?|methodology|experiments?|"
+    r"experimental setup|evaluation|results|discussion|limitations|conclusions?|appendix|references|"
+    r"摘要|引言|背景|相关工作|方法|实验(?:设置|结果)?|评估|结果|讨论|局限性?|结论|附录|参考文献)\s*[:：]?",
+    re.I,
+)
+
+
+def classify(line, legacy=False):
     for kind, pattern in (
         ("caption", r"^(?:fig(?:ure)?\.?|table|图|表)\s*\d"),
         ("axis", r"^(?:[xy][- ]?axis|横轴|纵轴)\b"),
         ("footnote", r"^(?:[*†‡]|注[:：]|footnote)"),
         ("table", r"\t|\|"),
         ("formula", r"\\(?:frac|sum)|[∑∫]|^.{1,40}\s*=\s*.+\(\d+\)$"),
-        (
-            "heading",
-            r"^(?:#{1,6} |\d+(?:\.\d+)*\.? [A-Z]|abstract\b|methods?\b|experiments?\b|results\b|limitations\b|appendix\b|references\b|摘要|方法|实验|结果|局限|附录|参考文献)",
-        ),
     ):
-        if re.search(pattern, line, re.I if kind != "heading" else 0) or (
-            kind == "heading" and re.match(pattern, line.lower())
-        ):
+        if re.search(pattern, line, re.I):
             return kind
-    return "body"
+    if legacy:
+        title = _OLD_TITLE.match(line) or _OLD_TITLE.match(line.lower())
+    else:
+        title = re.fullmatch(r"#{1,6}\s+\S.*", line) or _TITLE.fullmatch(line)
+    return "heading" if title else "body"
 
 
 def reading_order(rows):
@@ -60,7 +73,7 @@ def reading_order(rows):
     yield from (item[2] for item in sorted(band, key=lambda item: item[:2]))
 
 
-def scan(material, rows, pages, visual=()):
+def scan(material, rows, pages, visual=(), legacy=False):
     """Rows in native reading order, or explicit column order when supplied."""
     source, version = material.sourceKey, material.pinnedRevision
     spans, section, headers = [], [], []
@@ -79,7 +92,7 @@ def scan(material, rows, pages, visual=()):
             original = match.group().rstrip()
             line = original.replace("-\n", "")
             kind = meta.get("kind")
-            if kind not in {
+            if (kind == "heading" and not legacy) or kind not in {
                 "header",
                 "footer",
                 "table",
@@ -89,7 +102,7 @@ def scan(material, rows, pages, visual=()):
                 "footnote",
                 "heading",
             }:
-                kind = classify(line)
+                kind = classify(line, legacy)
             if line in footers or kind == "footer":
                 continue
             if kind != "table" and not re.search(r"continued|续表", line, re.I):
@@ -123,7 +136,10 @@ def scan(material, rows, pages, visual=()):
                 elif previous_table is None or previous_table not in (page, (page or 0) - 1):
                     headers = []
                 previous_table = page
-                if not any(re.search(r"\d", c) for c in cells[1:]) and not meta.get("headers"):
+                if (
+                    not any(re.search(r"\d", c) for c in cells[1:])
+                    or (not legacy and cells[0].casefold() in ROW_ROLES)
+                ) and not meta.get("headers"):
                     if len(headers) >= 8:
                         headers = []
                     headers.append(cells)
@@ -210,7 +226,7 @@ def scan(material, rows, pages, visual=()):
     )
 
 
-def index(store, db, manifest, ranges):
+def index(store, db, manifest, ranges, *, legacy=False):
     all_spans, issues = {}, {}
     for m in manifest.materials:
         if not m.selected:
@@ -265,7 +281,7 @@ def index(store, db, manifest, ranges):
                 (loc, page, text, {})
                 for loc, page, text in store._segments(db, m, manifest.projectId)
             )
-        spans, issues[m.evidenceId] = scan(m, rows, pages, visual)
+        spans, issues[m.evidenceId] = scan(m, rows, pages, visual, legacy)
         issues[m.evidenceId]["restricted"] = bool(
             (m.evidenceId in ranges and ranges[m.evidenceId] != [[1, info.get("totalPages", 0)]])
             or m.locator.page

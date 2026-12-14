@@ -263,3 +263,125 @@ def test_only_locally_bound_group(link):
     assert (
         check(claim | dict(statement=source, conditions=wrong), data, 1)["status"] == "unverified"
     )
+
+
+RELATIONS = "≠ ∼ ≃ ≲ ≳ ≡ ≢ ∝ ≪ ≫ ≅ != ≤ ± ≈ ~ = ! ≥ ∓ < > <= >= +/-".split()
+
+
+@pytest.mark.parametrize(
+    "modifier",
+    RELATIONS
+    + [
+        "not",
+        "under",
+        "below",
+        "above",
+        "over",
+        "at most",
+        "at least",
+        "up to",
+        "around",
+        "about",
+        "approximately",
+        "小于",
+        "大于",
+        "不超过",
+        "约",
+        "不等于",
+    ],
+)
+def test_only_safe_separators_can_surround_a_point(modifier):
+    for gap in ("", " ", "\u2009"):
+        modified = sentence.replace("12.6×", modifier + gap + "12.6×")
+        for proposed in (modified, "12.6×"):
+            assert (
+                check(claim | dict(statement=proposed), {"a": dict(kind="body", text=modified)}, 1)[
+                    "status"
+                ]
+                == "unverified"
+            )
+
+
+def test_every_unicode_math_symbol_is_a_boundary_except_an_exact_signed_point():
+    import unicodedata
+
+    from research_workbench.agent_skills.claim_checks import _separators
+
+    assert all(
+        not _separators(" " + chr(i) + " ")
+        for i in range(0x110000)
+        if unicodedata.category(chr(i)) == "Sm"
+    )
+    for left, right in [
+        ("(", ")"),
+        ("[", "]"),
+        ("【", "】"),
+        ("：", ""),
+        (",", ""),
+        ("，", ""),
+        ('"', '"'),
+    ]:
+        text = sentence.replace("12.6×", left + "12.6×" + right)
+        assert (
+            check(claim | dict(statement="12.6×"), {"a": dict(kind="body", text=text)}, 1)["status"]
+            == "supported"
+        )
+
+
+def swaps():
+    for a, b in [("model", "baseline"), ("baseline", "task"), ("percentile", "SLO")]:
+        yield conditions | {a: conditions[b], b: conditions[a]}
+
+
+@pytest.mark.parametrize("kind", ["body", "table"])
+def test_condition_roles_cannot_be_permuted(kind):
+    column = "vLLM chat LongBench tightening P99 90% A100 TP4"
+    text = "175B MII was not evaluated, 66b vllm chat LongBench tightening P99 90% A100 TP4 12.6×."
+    row = dict(kind=kind, text=text, row="66B", headers=[["model", column]], cells=["12.6×"])
+    proposed = claim | dict(statement=text if kind == "body" else "12.6×")
+    assert check(proposed, {"a": row}, 1)["status"] == "supported"
+    from itertools import combinations
+
+    for a, b in combinations(conditions, 2):
+        swapped = conditions | {a: conditions[b], b: conditions[a]}
+        assert check(proposed | dict(conditions=swapped), {"a": row}, 1)["status"] == "unverified"
+
+
+def test_row_labels_and_columns_are_not_a_bag_of_tokens():
+    row = dict(
+        kind="table",
+        text="raw",
+        row="66B",
+        headers=[["model", sentence[4:-6], "other"]],
+        cells=["12.6×", "1.8×"],
+    )
+    assert check(claim | dict(statement="12.6×"), {"a": row}, 1)["status"] == "supported"
+    for patch in (
+        dict(headers=[["baseline", sentence[4:-6], "other"]]),
+        dict(cells=["1.8×", "12.6×"]),
+        dict(cells=["≠ 12.6×", "1.8×"]),
+    ):
+        assert (
+            check(claim | dict(statement="12.6×"), {"a": row | patch}, 1)["status"] == "unverified"
+        )
+
+
+@pytest.mark.parametrize("model", ["Yi-34B", "Llama-3-70B", "OPT-66B", "Qwen2-72B", "175B"])
+def test_recognizable_roles_and_nonoverlap(model):
+    text = sentence.replace("66B", model).replace("P99", "P99.9").replace("90%", "<= 100ms")
+    c = conditions | dict(model=model, percentile="P99.9", SLO="<= 100ms")
+    assert (
+        check(claim | dict(statement=text, conditions=c), {"a": dict(kind="body", text=text)}, 1)[
+            "status"
+        ]
+        == "supported"
+    )
+    overlap = sentence.replace("90% ", "")
+    assert (
+        check(
+            claim | dict(statement=overlap, conditions=conditions | dict(SLO="tightening")),
+            {"a": dict(kind="body", text=overlap)},
+            1,
+        )["status"]
+        == "unverified"
+    )

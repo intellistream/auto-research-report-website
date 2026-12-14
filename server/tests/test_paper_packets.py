@@ -199,3 +199,40 @@ def test_sentence_links_require_every_physical_line():
     assert not supports("not measure speedup.", 1, 2)
     assert not supports("We did not measure speedup.", 2, 1, 0)
     assert supports("Independent", 3) and supports("- List item", 4) and supports("New.", 6)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "4. Results",
+        "1. Introduction",
+        "4.2 Results",
+        "A.1 Appendix",
+        "三、实验设置",
+        "实验设置",
+        "实验结果：",
+        "Abstract:",
+        "Evaluation",
+        "# New section",
+    ],
+)
+def test_only_independent_titles_end_a_sentence(title):
+    lines, _ = scan(m, [("loc", 1, title + "\nEvidence follows.", {})], {1})
+    assert [s["kind"] for s in lines] == ["heading", "body"]
+    assert lines[1]["sectionPath"] == [title] and "continuesFrom" not in lines[1]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Results do not establish that",
+        "Evaluation shows that",
+        "实验并未证明",
+        "4. Results do not establish that",
+        "方法并不能说明",
+    ],
+)
+def test_prose_is_not_a_section_boundary(prefix):
+    lines, _ = scan(m, [("loc", 1, prefix + "\nthroughput improved.", {"kind": "heading"})], {1})
+    assert [s["kind"] for s in lines] == ["body", "body"]
+    assert lines[1]["continuesFrom"] == lines[0]["sid"]

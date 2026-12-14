@@ -243,15 +243,16 @@ def read(store, identity, project, aid, revision):
             raise fail(404, "not_found")
         plan = json.loads(run["checkpoint_json"])["paper"]
         spans, issues = index(store, db, manifest, plan["ranges"])
-        # Pre-link snapshots hashed the same physical lines without sentence edges.
-        # Verify that exact legacy representation, but check claims on the live links.
+        # Reproduce legacy hashes only for authorization. Never use legacy
+        # headings, table roles or sentence boundaries to approve a fact.
         if digest([spans, issues]) != plan["index"]:
-            old = {sid: s.copy() for sid, s in spans.items()}
-            for line in old.values():
-                line.pop("continuesFrom", None)
-                line.pop("continuesTo", None)
-            if digest([old, issues]) != plan["index"]:
-                raise fail(404, "not_found")
+            old, old_issues = index(store, db, manifest, plan["ranges"], legacy=True)
+            if digest([old, old_issues]) != plan["index"]:
+                for line in old.values():
+                    line.pop("continuesFrom", None)
+                    line.pop("continuesTo", None)
+                if digest([old, old_issues]) != plan["index"]:
+                    raise fail(404, "not_found")
         body = json.loads(row[1])
         facts = list(public_facts(body, spans))
         for stat in body["coverage"].values():

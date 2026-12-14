@@ -2,9 +2,11 @@
 
 import json
 import re
+import unicodedata
 from decimal import Decimal, localcontext
 
 FIELDS = "model task dataset baseline metric percentile SLO hardware parallelism unit value".split()
+ROW_ROLES = {k.casefold(): k for k in FIELDS[:-2]}
 
 
 def amount(value):
@@ -54,43 +56,99 @@ _MISSING = re.compile(
     r"|未评估|未测|缺失|缺席|没有|未能|不支持",
     re.I,
 )
-_MODIFIER = r"(?:\+\s*/\s*-|<=|>=|[±∓≤≥<>≈~])"
+# An unlabeled extract is evidence only for roles with recognizable syntax.
+# Unknown vocabularies stay locators until the schema can distinguish them.
+_NUMBER = r"\d+(?:\.\d+)?"
+_ROLES = {
+    "model": rf"(?:[a-z][\w.-]*-)?{_NUMBER}[bmk]|(?:llama|qwen|opt|yi|mistral|gemma|gpt|bert)(?:[-. ]?{_NUMBER})?",
+    "task": r"chat|summari[sz]ation|translation|generation|completion|qa|question answering|classification|reasoning|coding|对话|摘要|翻译|问答",
+    "dataset": r"[\w.-]+(?:bench|dataset|corpus)|sharegpt|wikitext(?:-\d+)?|gsm8k|mmlu|squad|cnn/dailymail|c4",
+    "baseline": r"vllm|mii|orca|tgi|sglang|deepspeed(?:-mii)?|(?:trt|tensorrt)-llm|(?:huggingface|hf|pytorch|transformers)|baseline(?:[- ]?\w+)?",
+    "metric": r"tightening|throughput|goodput|latency|ttft|tpot|itl|accuracy|speedup|attainment|slo attainment|吞吐量|时延|加速比",
+    "percentile": r"p(?:100|[1-9]\d?(?:\.\d+)?)|median|mean|avg|tail",
+    "SLO": rf"(?:slo\s*[:=]?\s*)?(?:tightening|{_NUMBER}%|(?:<=|>=|[<>≤≥])?\s*{_NUMBER}\s*(?:ms|µs|s))",
+    "hardware": r"(?:nvidia\s+)?(?:[ahbl]\d{2,3}[a-z]?|v100|rtx\s?\d{4}|mi\d{3}[a-z]?)(?:[- ]\d+gb)?",
+    "parallelism": r"(?:tp|pp|dp|ep)[1-9]\d*",
+    "unit": r"×|x|%|ms|µs|us|s|(?:tokens?|requests?|req)/s|qps|rps|gpu·h",
+    "value": rf"[+−–-]?{_NUMBER}",
+}
+_SEPARATORS = frozenset(",;:()[]{}\"'，；：（）【】“”‘’")
 
 
-def _bound_value(sentence, statement, c, cell):
-    # The schema has no comparator/error field. Never turn a bound into a point.
-    unit = re.escape(c["unit"])
-    atom = rf"(?<![\w.+−–-])((?:{_MODIFIER}\s*)?[+−–-]?\d+(?:\.\d+)?)\s*{unit}(?![\w/])"
-    if not re.fullmatch(r"[+−–-]?\d+(?:\.\d+)?", c["value"]):
-        return False
-    if re.search(rf"(?:{_MODIFIER}\s*|[+−–-]\s+)[+−–-]?\d", sentence):
-        return False
-    if cell != sentence and [v.strip() for v in re.findall(atom, cell)] != [c["value"]]:
-        return False
+def _separators(text):
+    # A relation, qualifier or unknown punctuation cannot be discarded even
+    # when separated from the measurement by whitespace or brackets.
+    return all(
+        ch.isspace() or (unicodedata.category(ch) != "Sm" and ch in _SEPARATORS) for ch in text
+    )
 
+
+def _bind(text, roles, c, *, result=False):
+    """Match distinct intervals on the original text without deleting tokens."""
+    intervals = []
+    for role in roles:
+        pattern = r"(?<![\w.])" + re.escape(c[role]) + r"(?!\w)"
+        hits = list(re.finditer(pattern, text, re.I if role in ("model", "baseline") else 0))
+        if len(hits) != 1:
+            return False
+        intervals.append(hits[0].span())
+    if result:
+        hits = [
+            m.span()
+            for m in re.finditer(_point(c), text)
+            if not any(a <= m.start() and m.end() <= b for a, b in intervals)
+        ]
+        if len(hits) != 1:
+            return False
+        intervals.extend(hits)
+    end = 0
+    for a, b in sorted(intervals):
+        if a < end or not _separators(text[end:a]):
+            return False
+        end = b
+    return _separators(text[end:].removesuffix("."))
+
+
+def _point(c):
+    return r"(?<![\w.])" + re.escape(c["value"]) + r"\s*" + re.escape(c["unit"]) + r"(?![\w/])"
+
+
+def _bound_value(sentence, statement, c):
     # A preceding explicitly unmeasured group can be excluded. Parallel
     # groups sharing a single result have no unique denominator.
-    clauses = _CLAUSE.split(sentence)
+    # A comma immediately introducing the exact point is a tuple delimiter.
+    clauses = _CLAUSE.split(re.sub(r"[,，](?=\s*" + _point(c) + ")", " ", sentence))
     target = clauses[-1].strip()
     if any(not _MISSING.search(x) for x in clauses[:-1]) or _MISSING.search(target):
         return False
-    rest = target
-    for k in sorted(FIELDS[:-2], key=lambda k: -len(c[k])):
-        term = r"(?<![A-Za-z0-9.])" + re.escape(c[k]) + r"(?![A-Za-z0-9])"
-        rest, n = re.subn(term, " ", rest, flags=re.I if k in ("model", "baseline") else 0)
-        if n != 1:
-            return False
-    # Require a closed tuple even for a verbatim quote. Unknown residual names
-    # (including lowercase systems and scales) cannot be safely classified.
-    # A condition can share the result unit (e.g. SLO 90% and change 1.8%).
-    if [v.strip() for v in re.findall(atom, rest)] != [c["value"]]:
+    if not _bind(target, FIELDS[:-2], c, result=True):
         return False
-    if re.search(r"\w", re.sub(atom, " ", rest)):
+    return statement in (sentence, sentence.rstrip(".。;；")) or (
+        len(clauses) == 1 and re.fullmatch(_point(c), statement) is not None
+    )
+
+
+def _table_match(span, statement, c):
+    headers = span["headers"]
+    row = span["row"]
+    if any(len(h) != len(span["cells"]) + 1 for h in headers):
         return False
-    if statement in (sentence, sentence.rstrip(".。;；")):
-        return True
-    point = re.fullmatch(atom, statement)
-    return len(clauses) == 1 and point is not None and point[1] == c["value"]
+    labels = {h[0].strip().casefold() for h in headers if h[0].strip()}
+    if len(labels) != 1 or (role := ROW_ROLES.get(next(iter(labels)))) is None:
+        return False
+    if row.casefold() != c[role].casefold():
+        return False
+    matches = 0
+    for i, cell in enumerate(span["cells"], 1):
+        column = " ".join(h[i] for h in headers)
+        if not _bind(column, set(ROW_ROLES.values()) - {role}, c) or not _bind(
+            cell, (), c, result=True
+        ):
+            continue
+        # Rendering is used only to compare the quote after structural binding.
+        if statement == f"{row} {column} {cell}" or re.fullmatch(_point(c), statement):
+            matches += 1
+    return matches == 1
 
 
 def _sentences(lines):
@@ -140,27 +198,22 @@ def _supported(ids, spans, statement, c):
     if not statement or re.search(r"单调|monoton", statement, re.I):
         return False
     numeric = bool(re.search(r"\d", statement) or c.get("value"))
-    if numeric and (
-        set(c) != set(FIELDS)
-        or any(v.strip().lower() in ("", "unknown", "n/a", "未知", "-") for v in c.values())
-    ):
+    if any(k not in _ROLES or not re.fullmatch(_ROLES[k], v, re.I) for k, v in c.items()):
+        return False
+    if numeric and set(c) != set(FIELDS):
         return False
     span = lines[0]
     if span["kind"] == "table":
         if not span.get("headers") or not span.get("cells"):
             return False
-        candidates = (
-            (" ".join([span["row"], *(h[i] for h in span["headers"]), cell]), cell)
-            for i, cell in enumerate(span["cells"], 1)
-        )
-    else:
-        candidates = ((x, x) for x in _sentences(lines))
+        return numeric and _table_match(span, statement, c)
+    candidates = _sentences(lines)
     if numeric:
-        return sum(_bound_value(x, statement, c, cell) for x, cell in candidates) == 1
+        return sum(_bound_value(x, statement, c) for x in candidates) == 1
     return (
         sum(
             statement in (x, x.rstrip(".。;；")) and all(v.strip() and v in x for v in c.values())
-            for x, _ in candidates
+            for x in candidates
         )
         == 1
     )
