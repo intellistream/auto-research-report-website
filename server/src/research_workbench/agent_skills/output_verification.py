@@ -20,13 +20,19 @@ KEY = re.compile(r"[\w.-]{1,128}", re.ASCII)
 # Match against the whole (size-limited) line, never a sliced partial token.
 # Possessive spaces avoid backtracking over arbitrarily long padding.
 ATOM = re.compile(
-    r" *+(pp?\. *+)?([0-9]{1,8}+)(?: *+[-–—] *+(?:pp?\. *+)?([0-9]{1,8}+))?"
-    r"(?: *+,? *+(Fig(?:ure)?\.?|Tab(?:le)?\.?|图|表) *+([0-9]{1,4}+)(?: ++caption)?)?",
+    r" *+(pp?\. *+)?([0-9]++)(?: *+[-–—] *+(?:pp?\. *+)?([0-9]++))?"
+    r"(?: *+,? *+(Fig(?:ure)?\.?|Tab(?:le)?\.?|图|表) *+([0-9]++)(?: ++caption)?)?",
     re.I,
 )
 SEP = re.compile(r" *+(?:vs\.?|[,，、;；]) *+", re.I)
 OTHER_SOURCE = re.compile(r"[\w.-]{1,128} +(?=pp?\.)", re.ASCII | re.I)
-REFERENCE = re.compile(r"^ {0,3}\[([^\[\]\r\n]{1,256})\]:[ \t]*([^\r\n]{1,2048})$")
+REFERENCE = re.compile(r"^ {0,3}\[([^\[\]\r\n]{1,256})\]:[ \t]*+")
+RATIO = re.compile(
+    r"(?:[\w.µμ%+-]+/(?:[munµμ]?s|sec|mins?|hours?|h|day|tok(?:ens?)?|req(?:uests?)?|"
+    r"[kmgt]?i?b|gpu|w|joules?|ops?|cycles?|samples?|images?|batches|step|epoch|node|core)"
+    r"|(?:ttft|tpot|tps|qps|rps|latency|throughput|speedup|flops|cost|tokens?)/[\w.%-]+)",
+    re.I,
+)
 SUFFIX = re.compile(r"\[([^\[\]\r\n]{0,256})\]")
 ORDINARY_REF = re.compile(r"\[([^\[\]\r\n]{1,256})\](?:\[([^\[\]\r\n]{0,256})\])?")
 TARGET = re.compile(
@@ -45,7 +51,9 @@ def is_destination(value):
         return False
     path = target[1]
     if path.startswith("<"):
-        path = path[1:-1]
+        return True
+    if RATIO.fullmatch(path) or re.fullmatch(r"[A-Z][A-Z0-9_-]*/[A-Z][A-Z0-9_-]*", path):
+        return False
     return bool(DESTINATION.match(path))
 
 
@@ -60,23 +68,54 @@ def label(value):
     return " ".join(value.casefold().split())
 
 
-def link_end(line, start, pos, definitions, used):
-    """Remove real destinations only. Prose in parentheses is not a URL."""
-    ref = SUFFIX.match(line, pos)
+def reference_lines(lines):
+    """A definition occupies at most a label, destination and title line."""
+    definitions = {}
+    for block, line in enumerate(lines, 1):
+        match = REFERENCE.match(line)
+        if not match or block in definitions or len(line) > 2048:
+            continue
+        value = line[match.end() :].strip(" \t\r\n")
+        last = block
+        size = len(line)
+        if not value and last < len(lines) and size + len(lines[last]) <= 2048:
+            size += len(lines[last])
+            value = lines[last].strip(" \t\r\n")
+            last += 1
+        if not value or not is_destination(value):
+            continue
+        if last < len(lines) and len(lines[last]) + size <= 2048:
+            title = lines[last].strip(" \t\r\n")
+            if title and is_destination(value + " " + title):
+                last += 1
+        for number in range(block, last + 1):
+            definitions[number] = (label(match[1]), number == last)
+    return definitions
+
+
+def link_end(text, start, pos, definitions, used):
+    """Bounded scan across soft breaks only at target/title boundaries."""
+    ref = SUFFIX.match(text, pos)
     if ref:
-        key = label(ref[1] or line[start + 1 : pos - 1])
+        key = label(ref[1] or text[start + 1 : pos - 1])
         if key in definitions:
             used.add(key)
             return ref.end()
-    if not line.startswith("(", pos):
+    if not text.startswith("(", pos):
         return pos
     depth = 1
     escaped = False
     quote = None
-    for index in range(pos + 1, min(pos + 2049, len(line))):
-        char = line[index]
-        if char in "\r\n\0":
+    breaks = 0
+    for index in range(pos + 1, min(pos + 2049, len(text))):
+        char = text[index]
+        if char == "\0":
             break
+        if char == "\n":
+            breaks += 1
+            if breaks > 3 or quote or depth != 1:
+                break
+            continue
         if escaped:
             escaped = False
         elif char == "\\":
@@ -84,7 +123,7 @@ def link_end(line, start, pos, definitions, used):
         elif quote:
             if char == quote:
                 quote = None
-        elif char in ("'", '"') and line[index - 1] in " \t":
+        elif char in ("'", '"') and text[index - 1].isspace():
             quote = char
         elif char == "(":
             depth += 1
@@ -93,10 +132,22 @@ def link_end(line, start, pos, definitions, used):
         elif char == ")":
             depth -= 1
             if not depth:
-                if is_destination(line[pos + 1 : index]):
+                target = text[pos + 1 : index]
+                if re.search(r"\n[ \t]*\r?\n", target):
+                    break
+                if is_destination(re.sub(r"\r?\n[ \t]*", " ", target)):
                     return index + 1
                 break
     return pos
+
+
+def needs_gap(text, pos):
+    if not text.startswith("(", pos):
+        return False
+    # A bare metric is also a valid CommonMark destination. Separate it
+    # from the label, keeping ordinary multi-word qualifications intact.
+    note = text[pos + 1 : pos + 2049].partition(")")[0].strip()
+    return not re.search(r"\s", note) or bool(re.match(r"""\S+[ \t]*(?:\r?\n[ \t]*)?["'(]""", note))
 
 
 def text_nodes(markdown):
@@ -136,9 +187,10 @@ def parse(text, match):
     alias = key[0] if key else ""
     atoms = []
     overflow = mixed = False
+    first = True
     while True:
         pos = end
-        if atoms:
+        if not first:
             sep = SEP.match(text, end)
             if not sep:
                 break
@@ -148,14 +200,22 @@ def parse(text, match):
                 pos = source.end()
                 mixed = True
         atom = ATOM.match(text, pos)
-        if not atom or (not atoms and not atom[1]):
+        if not atom or (first and not atom[1]):
             break
+        first = False
         end = atom.end()
         # Beyond the budget, keep scanning complete tokens for the delimiter
         # without retaining or expanding any additional locators.
-        if len(atoms) >= 32 or end - match.start() >= 256:
+        if (
+            len(atoms) >= 32
+            or end - match.start() >= 256
+            or any(
+                atom.end(group) - atom.start(group) > digits
+                for group, digits in ((2, 8), (3, 8), (5, 4))
+            )
+        ):
             overflow = True
-        if not overflow or not atoms:
+        if not overflow:
             atoms.append(atom.groups())
     # Scan only whitespace beyond the token budget, never adjacent prose.
     close = end
@@ -224,28 +284,48 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
 
     masked = text_nodes(markdown)
     lines = masked.splitlines(True)
-    definitions = {}
+    definitions = reference_lines(lines)
+    labels = {key for key, _ in definitions.values()}
     definition_parts = []
+    material_parts = []
     used = set()
     ordinary = set()
+
+    def marker(value):
+        if labels:
+            keys = {label(ref[1]) for ref in SUFFIX.finditer(value)} & labels
+            if keys:
+                used.update(keys)
+                material_parts.append(len(pieces))
+        append(value)
+
+    offset = skip_until = 0
     for block, line in enumerate(lines, 1):
-        definition = REFERENCE.fullmatch(line.rstrip("\r\n"))
-        if definition and is_destination(definition[2]):
-            definitions[block] = label(definition[1])
-    labels = set(definitions.values())
-    offset = 0
-    for block, line in enumerate(lines, 1):
-        raw = markdown[offset : offset + len(line)]
+        start = offset
         offset += len(line)
-        if block in definitions:
-            # Defer removal until forward and backward references are resolved.
-            definition_parts.append((definitions[block], len(pieces)))
+        raw = markdown[start:offset]
+        cursor = max(0, skip_until - start)
+        if cursor >= len(line):
+            continue
+        if block in definitions and not cursor:
+            key, last = definitions[block]
+            definition_parts.append((key, len(pieces), last))
             append(raw)
             continue
         locators = line.replace("\t", " ").replace("　", " ")
-        cursor = 0
+        # A second label in [guide][材料:...] belongs to the guide.
+        shared = set()
+        if labels:
+            for ref in ORDINARY_REF.finditer(line):
+                if (
+                    ref[2]
+                    and label(ref[2]) in labels
+                    and not OPEN.match(line, ref.start())
+                    and ref[1] != "待核对页码"
+                ):
+                    shared.add(ref.start(2) - 1)
         for match in OPEN.finditer(locators):
-            if match.start() < cursor:
+            if match.start() < cursor or match.start() in shared:
                 continue
             if labels:
                 ordinary.update(ordinary_labels(line[cursor : match.start()]))
@@ -253,7 +333,10 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
             groups += 1
             cursor, key, items, error = parse(locators, match)
             if match[1] == "[" and raw[cursor - 1 : cursor] == "]":
-                cursor = link_end(line, match.start(), cursor, labels, used)
+                if labels:
+                    used.add(label(line[match.start() + 1 : cursor - 1]))
+                skip_until = link_end(masked, start + match.start(), start + cursor, labels, used)
+                cursor = skip_until - start
             for atom in items or [None]:
                 atoms += 1
                 code, value = (
@@ -261,21 +344,33 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
                 )
                 if code:
                     issue(code, block)
-                    append(PENDING)
+                    marker(PENDING)
                 else:
                     located += 1
-                    append(value)
+                    marker(value)
+            if needs_gap(masked, start + cursor) and pieces[-1].endswith("]"):
+                append(" ")
         if labels:
             ordinary.update(ordinary_labels(line[cursor:]))
         append(raw[cursor:])
-    for key, index in definition_parts:
-        if key in used and key not in ordinary:
-            body = pieces[index].rstrip("\r\n")
-            pieces[index] = pieces[index][len(body) :]
-            stored -= len(body)
     if finish == "stop" and not atoms and sources:
-        issue("missing_citation", len(masked.splitlines()))
-        append("\n" + PENDING)
+        issue("missing_citation", len(lines))
+        append("\n")
+        marker(PENDING)
+    for key, index, last in definition_parts:
+        if key in used and key not in ordinary:
+            original = pieces[index]
+            pieces[index] = original[len(original.rstrip("\r\n")) :] if last else ""
+            stored -= len(original) - len(pieces[index])
+    # Shared shortcut definitions must continue to work for ordinary links.
+    # Full-width brackets are visible in both plain text and CommonMark.
+    shared_labels = ordinary & labels
+
+    def unbind(match):
+        return "［" + match[1] + "］" if label(match[1]) in shared_labels else match[0]
+
+    for index in material_parts:
+        pieces[index] = SUFFIX.sub(unbind, pieces[index])
     sections = list(_H2.finditer(masked))
     required = STAGE_PROMPTS[stage.stage.stageKey].headings
     seen = []

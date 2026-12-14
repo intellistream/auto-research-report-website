@@ -1,7 +1,13 @@
 import asyncio
+import html
+import json
+import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -45,7 +51,7 @@ def test_distserve_review_9():
     text, diag = verify(stage, raw, materials)
     assert text == (
         "前[待核对页码]后[材料:id p.3][材料:id p.11]甲[材料:id p.13]（Tab.2）"
-        "乙[材料:id p.2]（Fig.1）丙[待核对页码]丁[待核对页码](bad)戊[待核对页码]后文\n"
+        "乙[材料:id p.2]（Fig.1）丙[待核对页码]丁[待核对页码] (bad)戊[待核对页码]后文\n"
         + raw.split("\n", 1)[1]
     )
     assert (diag["groups"], diag["atoms"], diag["located"]) == (7, 8, 4)
@@ -240,7 +246,7 @@ def test_private_draft_erased_with_source(runs, env, go):
         ("前[材料:M1 p.3正常后文）尾", "前[待核对页码]正常后文）尾"),
         ("前（材料:M1 p.3正常后文]尾", "前[待核对页码]正常后文]尾"),
         ("前[材料:M1 p.3](仅限单机 测量值)尾", "前[材料:id p.3](仅限单机 测量值)尾"),
-        ("前[材料:M1 p.3](实测)（仅限单机）尾", "前[材料:id p.3](实测)（仅限单机）尾"),
+        ("前[材料:M1 p.3](实测)（仅限单机）尾", "前[材料:id p.3] (实测)（仅限单机）尾"),
         ("前[材料:M1 p.3]" + "(single machine)尾", "前[材料:id p.3](single machine)尾"),
         ("前[材料:M1 p.3" + " " * 260 + "]尾", "前[待核对页码]尾"),
         ("前[材料:M1 p.3" + ", p.1" * 80 + "]尾", "前[待核对页码]尾"),
@@ -392,11 +398,129 @@ def test_folded_reference_labels():
     ],
 )
 def test_material_link_with_title(target):
-    assert verified_text("[材料:M1 p.1](" + target + ")(p99)尾") == "[材料:id p.1](p99)尾"
+    assert verified_text("[材料:M1 p.1](" + target + ")(p99)尾") == "[材料:id p.1] (p99)尾"
 
 
 @pytest.mark.parametrize(
     "note", ["p99", "TTFT", "batch=8", "A100", "单机（实测）", "single machine", "仅限单机 测量值"]
 )
 def test_plain_metric_parentheses(note):
-    assert verified_text("[材料:M1 p.1](" + note + ")尾") == "[材料:id p.1](" + note + ")尾"
+    gap = "" if " " in note else " "
+    assert (
+        verified_text("[材料:M1 p.1](" + note + ")尾") == "[材料:id p.1]" + gap + "(" + note + ")尾"
+    )
+
+
+@pytest.mark.parametrize(
+    ("locator", "suffix"),
+    [
+        ("p.1, p.123456789, p.3", "]尾"),
+        ("p.1 Fig.12345", "]尾"),
+        ("p.1–123456789", "]尾"),
+        ("p.123456789–p.3", "]尾"),
+        ("p.1 Tab.12345, p.2", "]尾"),
+        ("p." + "9" * 10000, "]尾"),
+        ("p.123456789", "正常后文）尾"),
+        ("p.1 Fig.12345", "正常后文）尾"),
+    ],
+)
+def test_oversized_locator_digits(locator, suffix):
+    assert verified_text("前[材料:M1 " + locator + suffix) == "前" + PENDING + suffix.removeprefix(
+        "]"
+    )
+
+
+def markdown_cases():
+    for metric in (
+        "tokens/s",
+        "GB/s",
+        "TB/s",
+        "MB/s",
+        "ms/tok",
+        "req/s",
+        "TTFT/TPOT",
+        "p99",
+        "TTFT",
+        "batch=8",
+        "A100",
+    ):
+        for alias, marker in (("M1", "[材料:id p.1]"), ("M2", PENDING)):
+            yield f"前[材料:{alias} p.1]({metric})尾", f"前{marker} ({metric})尾", False
+    for raw, definition, marker in [
+        ("id", "材料:id p.1", "材料:id p.1"),
+        ("M1", "材料:ID   p.1", "材料:id p.1"),
+        ("M1", "材料:M1 p.1", "材料:id p.1"),
+        ("M2", "待核对页码", "待核对页码"),
+    ]:
+        source = f"前[材料:{raw} p.1]尾"
+        url = f"[{definition}]: https://example.org"
+        yield source + "\n\n" + url, f"前[{marker}]尾\n\n", False
+        guide = f"[指南][{definition}]。"
+        safe = f"[{marker}]" if definition == "材料:M1 p.1" else f"［{marker}］"
+        yield guide + source + "\n\n" + url, guide + f"前{safe}尾\n\n" + url, True
+    for newline in ("\n", "\r\n"):
+        for target in (
+            "https://example.org/page" + newline + '  "注释"',
+            newline + "  <https://example.org/page>" + newline + "  '注释'",
+            "https://example.org/a(b)" + newline + "  (注释)",
+        ):
+            yield "前[材料:M1 p.1](" + target + ")尾", "前[材料:id p.1]尾", False
+        for title in ("", newline + '  "注释"'):
+            definition = "[ref]:" + newline + "  https://example.org" + title
+            yield "前[材料:M1 p.1][ref]尾\n\n" + definition, "前[材料:id p.1]尾\n\n", False
+            yield (
+                definition + "\n\n[指南][ref]。前[材料:M1 p.1][ref]尾",
+                definition + "\n\n[指南][ref]。前[材料:id p.1]尾",
+                True,
+            )
+    yield "前[材料:M1 p.1](p99 (ms))尾", "前[材料:id p.1] (p99 (ms))尾", False
+    yield "前[材料:M1 p.1](仅限单机 测量值)尾", "前[材料:id p.1](仅限单机 测量值)尾", False
+
+
+@pytest.mark.parametrize(("raw", "expected", "shared"), list(markdown_cases()))
+def test_material_markdown_boundaries(raw, expected, shared):
+    assert verified_text(raw) == expected
+
+
+def test_material_micromark_rendering():
+    root = Path(__file__).resolve().parents[2]
+    if not shutil.which("node") or not (root / "node_modules/micromark").exists():
+        pytest.skip("requires repository frontend dependencies")
+    cases = list(markdown_cases())
+    outputs = [verified_text(raw) for raw, _, _ in cases]
+    script = """
+        import { micromark } from 'micromark';
+        import { readFileSync } from 'node:fs';
+        const inputs=JSON.parse(readFileSync(0,'utf8'));
+        process.stdout.write(JSON.stringify(inputs.map(text=>micromark(text))));
+    """
+    rendered = json.loads(
+        subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            input=json.dumps(outputs),
+            encoding="utf-8",
+            cwd=root,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        ).stdout
+    )
+    for (raw, expected, shared), body in zip(cases, rendered, strict=True):
+        assert re.findall(r"<a\b[^>]*>(.*?)</a>", body) == (["指南"] if shared else []), raw
+        visible = html.unescape(re.sub(r"<[^>]+>", "", body)).strip()
+        assert (
+            visible
+            == ("指南。" if shared else "")
+            + "前"
+            + expected.split("前", 1)[1].split("尾", 1)[0]
+            + "尾"
+        ), raw
+
+
+@pytest.mark.parametrize("boundary", ["\n\n", "\r\n \t\r\n", "\n~~~\n正文\n~~~\n", "\n正文\n"])
+def test_link_scan_stops_at_paragraph_or_prose(boundary):
+    for suffix in (
+        "(https://example.org/page" + boundary + '  "注释")尾',
+        "[ref]尾\n\n[ref]:" + boundary + "  https://example.org",
+    ):
+        assert verified_text("前[材料:M1 p.1]" + suffix) == "前[材料:id p.1]" + suffix
