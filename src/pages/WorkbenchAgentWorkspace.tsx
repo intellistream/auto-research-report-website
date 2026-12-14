@@ -79,7 +79,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const streamGeneration = useRef(0);
   const verification = useRef<AbortController | null>(null);
   const indexReady = useRef(false);
-  const indexFlight = useRef<{ version: number; promise: Promise<void>; additions: Map<string, AgentSession> } | null>(null);
+  const indexFlight = useRef<{ version: number; promise: Promise<void>; controller: AbortController; additions: Map<string, AgentSession> } | null>(null);
   const authLostRef = useRef<(error: AgentApiError | WorkbenchError) => void>(() => undefined);
   const authNotified = useRef(false), routeConversation = useRef<string | undefined>(undefined);
   const writeLock = useRef(false), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0);
@@ -183,6 +183,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     onInvalidated: notice => {
       if (notice.reason === "authorization_expired") { authLostRef.current(new AgentApiError("登录授权已过期。", "unauthenticated", 401)); return; }
       const id = current.current.activeProjectId;
+      // A revoked source may be shared across projects. Drop every cached
+      // summary before allowing another index response to publish.
+      invalidateIndex(true);
       const uncertain = notice.reason === "not_found";
       const recheckSession = uncertain && current.current.activeSessionId;
       const question = uncertain ? { text: current.current.composer.text, selectedSkill: current.current.composer.selectedSkill } : null;
@@ -341,7 +344,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (cleared.current) return;
     if (indexFlight.current?.version === readVersions.current.index) return indexFlight.current.promise;
     const version = ++readVersions.current.index, epoch = generation.current;
-    const additions = new Map<string, AgentSession>();
+    const additions = new Map<string, AgentSession>(), controller = new AbortController();
     indexReady.current = false;
     let failed = false;
     const publish = (action: AgentWorkspaceAction) => { if (epoch === generation.current && version === readVersions.current.index) dispatch(action); };
@@ -355,7 +358,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (rows.size >= page.total) return [...rows.values()];
         if (offset >= page.total || before === rows.size) throw new WorkbenchError("项目报告列表不完整，请重新加载。", "invalid_response");
       }
-      }, undefined, false).then(projects => publish({ type: "PATCH", patch: { projects, projectsLoading: false } }))
+      }, controller.signal, false).then(projects => publish({ type: "PATCH", patch: { projects, projectsLoading: false } }))
         .catch(error => { failed = true; if (epoch === generation.current && version === readVersions.current.index) showReadError(error, message => ({ type: "PATCH", patch: { projectsError: message, projectsLoading: false } })); }),
       request(async signal => {
         const rows = new Map<string, AgentSession>(); let offset = 0;
@@ -363,7 +366,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           page.sessions.forEach(item => rows.set(item.sessionId, item)); offset += page.sessions.length;
           if (signal.aborted) throw abortError();
           if (!page.sessions.length || rows.size === before || page.hasMore === false || (page.total !== undefined ? offset >= page.total : !page.hasMore)) return [...rows.values()]; }
-      }, undefined, false).then(sessions => {
+      }, controller.signal, false).then(sessions => {
         sessions = [...additions.values(), ...sessions.filter(item => !additions.has(item.sessionId))];
         const detail = current.current.sessionDetail, summary = sessions.find(item => item.sessionId === detail?.sessionId);
         publish({ type: "PATCH", patch: { sessions, sessionsLoading: false,
@@ -376,7 +379,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         indexFlight.current = null;
       }
     });
-    indexFlight.current = { version, promise, additions };
+    indexFlight.current = { version, promise, controller, additions };
     return promise;
   }, [api, agentApi, request, dispatch, showReadError]);
   const readCards = useCallback(async (id: string, signal?: AbortSignal) => {
@@ -1488,10 +1491,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const uncertain = turnUncertain() || state.activeTurn?.failure?.category === "status_unknown" || reconciling;
   const projectSettings = state.activeProjectId ? state.projectSettingsById[state.activeProjectId] ?? DEFAULT_PROJECT_SETTINGS : DEFAULT_PROJECT_SETTINGS;
   const exampleProject = state.projects.find(project => project.id === state.activeProjectId);
-  function invalidateIndex() {
+  function invalidateIndex(clearSummaries = false) {
     readVersions.current.index++;
+    const stale = indexFlight.current;
+    indexFlight.current = null;
     indexReady.current = false;
-    void loadIndex();
+    stale?.controller.abort();
+    if (clearSummaries) dispatch({ type: "PATCH", patch: { sessions: [], sessionsLoading: false, projectsLoading: false } });
+    if (propsRef.current.available) void loadIndex();
   }
   const renameSession = (id: string, title: string) => perform(async signal => { const item = await request(next => agentApi.renameSession(id, title, next), signal); const detail = current.current.sessionDetail;
     dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === id ? item : old), ...(detail?.sessionId === id ? { sessionDetail: { ...detail, ...item } } : {}) } }); invalidateIndex(); });

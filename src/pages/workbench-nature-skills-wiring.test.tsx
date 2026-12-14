@@ -301,6 +301,34 @@ it.each(["source.revoked", "401", "403-source", "410-source", "logout"])("immedi
   }
   expect(localStorage.length).toBe(0);
 });
+it.each([true, false])("discards a late session index after source revocation (reload succeeds: %s)", async success => {
+  let finish!: (value: Response) => void, reads = 0;
+  const page = (title: string) => json({ sessions: [{ ...sessions[0], title }], total: 1, hasMore: false });
+  interceptor = path => {
+    if (path !== "/api/agent/sessions") return;
+    if (++reads === 1) return new Promise<Response>(resolve => { finish = resolve; });
+    if (reads === 2 && !success) return json({ detail: { code: "unavailable" } }, 503);
+    return page("已核对会话");
+  };
+  const ui = (available: boolean) => <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
+    <Harness available={available} overrides={{ initialSelection: selected }} />
+  </MemoryRouter>;
+  const view = render(ui(true));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  await prepare(); await confirm();
+  expect(reads).toBe(1);
+  await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))); });
+  await waitFor(() => expect(reads).toBe(2));
+  if (success) await screen.findByRole("button", { name: "已核对会话" });
+  await act(async () => finish(page("失权前旧标题")));
+  expect(document.body.textContent).not.toContain("失权前旧标题");
+  view.rerender(ui(false));
+  view.rerender(ui(true));
+  await screen.findByRole("button", { name: "已核对会话" });
+  expect(reads).toBe(success ? 2 : 3);
+  expect(document.body.textContent).not.toContain("失权前旧标题");
+});
+
 type SourceRevocation = "source.revoked" | "403" | "410";
 async function revokeComposingDraft(reason: SourceRevocation) {
   await mount(false, { draftEditable: true }); await prepare(); await confirm();

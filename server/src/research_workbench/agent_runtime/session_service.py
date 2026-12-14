@@ -217,6 +217,18 @@ class SessionService:
                     ids,
                 )
             }
+            sources = {sid: {} for sid in ids}
+            for ref in db.execute(
+                f"""SELECT r.target_id,r.source_id,s.source_version,s.state,s.updated_at,
+                    s.study_id,s.readable_until,s.source_type,s.source_id,
+                    EXISTS(SELECT 1 FROM kb_tombstones t WHERE t.permanently_blocked=1
+                        AND (t.source_id=r.source_id OR
+                            (t.source_type=s.source_type AND t.source_id=s.source_id)))
+                    FROM agent_source_refs r LEFT JOIN kb_sources s ON s.source_key=r.source_id
+                    WHERE r.target_type='session' AND r.target_id IN ({marks})""",
+                ids,
+            ):
+                sources[ref[0]][ref[1]] = tuple(ref)[2:]
         if len(rows) != len(ids):
             raise fail("not_found")
         policies = {}
@@ -236,17 +248,19 @@ class SessionService:
                 if len(found) != len(projects):
                     raise fail("not_found")
                 policies = {row[0]: tuple(row)[1:] for row in found}
-        return rows, policies
+        return rows, policies, sources
 
-    def _summaries(self, owner, ids):
+    def _summaries(self, owner, ids, *, retry=True, hidden=frozenset()):
         from ..agent_storage.session_titles import summarize_title
 
         if not ids:
             return []
         marks = ",".join("?" for _ in ids)
-        rows, policies = self._checked_page(owner, ids, marks)
+        rows, policies, refs = self._checked_page(owner, ids, marks)
+        # Keep raw rows separate from derived and redacted titles.
+        titles = {sid: row["title"] for sid, row in rows.items()}
+        hidden = set(hidden)
         runtime = self.runtime
-        refs = {sid: [] for sid in ids}
         with runtime.kb_store.connection(owner) as db:
             counts = dict(
                 db.execute(
@@ -270,13 +284,7 @@ class SessionService:
                     pending,
                 ):
                     if body:
-                        rows[sid]["title"] = summarize_title(body)
-            for sid, key in db.execute(
-                f"""SELECT target_id,source_id FROM agent_source_refs
-                    WHERE target_type='session' AND target_id IN ({marks})""",
-                ids,
-            ):
-                refs[sid].append(key)
+                        titles[sid] = summarize_title(body)
         for sid, row in rows.items():
             if row["archived_at"] is not None:
                 with iter_cold_session(
@@ -297,17 +305,29 @@ class SessionService:
                                 owner, keys, session_id=sid, db=db, control=control
                             )
                         except AgentRuntimeError:
-                            rows[sid]["title"] = ""
-        final, current_policies = self._checked_page(owner, ids, marks)
+                            hidden.add(sid)
+        final, current_policies, current_refs = self._checked_page(owner, ids, marks)
         if any(final[sid]["study_id"] != rows[sid]["study_id"] for sid in ids):
             raise fail("not_found")
         for sid, row in rows.items():
             study = row["study_id"]
-            if refs[sid] and policies.get(study) != current_policies.get(study):
-                # Scope changed during verification. Do not publish a title
-                # checked with a superseded source policy.
-                row["title"] = ""
-        return [session_payload(rows[sid], counts.get(sid, 0)) for sid in ids]
+            if (refs[sid] or current_refs[sid]) and policies.get(study) != current_policies.get(
+                study
+            ):
+                hidden.add(sid)
+            if refs[sid].keys() - current_refs[sid].keys():
+                # A removed link can no longer prove the original title safe.
+                hidden.add(sid)
+        if rows != final or refs != current_refs:
+            if not retry:
+                raise fail("state_conflict")
+            return self._summaries(owner, ids, retry=False, hidden=hidden)
+        return [
+            session_payload(
+                dict(rows[sid], title="" if sid in hidden else titles[sid]), counts.get(sid, 0)
+            )
+            for sid in ids
+        ]
 
     def summary(self, owner, session_id):
         return self.runtime.session_detail(owner, session_id, include_messages=False)

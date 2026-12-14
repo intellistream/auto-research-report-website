@@ -18,7 +18,9 @@ from test_agent_runtime_and_sse import OTHER, OWNER, service
 from test_interactive_sage_wiring import isolated as isolated
 
 from research_workbench.agent_runtime import AgentRuntimeError
+from research_workbench.agent_runtime.context_work import context_work
 from research_workbench.agent_runtime.session_service import SessionService
+from research_workbench.agent_runtime.sse import TurnRuntimeState
 from research_workbench.agent_storage.cold_retention import archive_inactive_sessions
 from research_workbench.logging import MetadataOnlyFormatter
 
@@ -302,3 +304,118 @@ def test_timing_logger_failure_does_not_replace_cancellation(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(request_timing.observe("events", cancelled, {}, None, None))
     assert len(samples) == 1 and samples[0]["first_header_ms"] is None
+
+
+@pytest.mark.parametrize("index", [True, False])
+def test_repeated_cancel_holds_slot_through_pool_close(env, index):
+    runtime = service(env)
+    entered = [threading.Event() for _ in range(3)]
+    release = [threading.Event() for _ in range(2)]
+    closing, allow_close, closed = threading.Event(), threading.Event(), threading.Event()
+
+    def work(worker, state, i):
+        if i == 0:
+            pool = worker.kb_store.pool
+            close = pool.close_all
+
+            def gated_close():
+                closing.set()
+                try:
+                    assert allow_close.wait(10)
+                finally:
+                    close()
+                closed.set()
+
+            pool.close_all = gated_close
+        with worker.kb_store.connection(OWNER):
+            entered[i].set()
+            if i == 2:
+                assert closed.is_set()
+            else:
+                assert release[i].wait(10)
+                if i == 0 and index:
+                    raise RuntimeError("cancelled worker failed")
+
+    async def run():
+        tasks = []
+
+        def start(i):
+            state = TurnRuntimeState(str(i), OWNER, "", 1)
+            tasks.append(asyncio.create_task(context_work(runtime, state, work, i, index=index)))
+
+        try:
+            for i in range(2):
+                start(i)
+                assert await asyncio.to_thread(entered[i].wait, 5)
+            slots = runtime._slots.index if index else runtime._context_slots
+            start(2)
+            for reason in ("first", "second"):
+                tasks[0].cancel(reason)
+                await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert not tasks[0].done() and slots._value == 0
+            release[0].set()
+            assert await asyncio.to_thread(closing.wait, 5)
+            assert not entered[2].is_set() and slots._value == 0
+            allow_close.set()
+            with pytest.raises(asyncio.CancelledError, match="first"):
+                await tasks[0]
+            await asyncio.wait_for(tasks[2], 5)
+            assert entered[2].is_set()
+        finally:
+            allow_close.set()
+            for event in release:
+                event.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        assert slots._value == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["rename", "archive", "source", "policy", "unstable"])
+def test_page_recomputes_changed_snapshot_once(env, monkeypatch, change):
+    runtime = service(env)
+    study = env.studies[OWNER]
+    old = env.clock() - 366 * 86400
+    sid = env.kb.create_session(OWNER, study_id=study, title="old", now=old)
+    if change == "archive":
+        env.kb.append_message(OWNER, sid, "old", role="user", now=old)
+    if change in ("source", "policy"):
+        env.kb.upsert_kb_source(OWNER, "daily-parent", source_type="public_daily")
+        with env.kb.transaction(OWNER) as db:
+            db.execute("INSERT INTO agent_source_refs VALUES('daily-parent','session',?)", (sid,))
+    checked = runtime.sessions._checked_page
+    calls = 0
+
+    def race(*args):
+        nonlocal calls
+        calls += 1
+        if change == "source" and calls == 2:
+            with env.kb.transaction(OWNER) as db:
+                db.execute("UPDATE kb_sources SET state='blocked' WHERE source_key='daily-parent'")
+        result = checked(*args)
+        if calls == 1 or (calls == 3 and change == "unstable"):
+            if change == "archive":
+                archive_inactive_sessions(env.kb, OWNER, now=env.clock())
+            elif change != "source":
+                with env.kb.transaction(OWNER) as db:
+                    db.execute(
+                        "UPDATE agent_sessions SET title=? WHERE session_id=?",
+                        ("new" if calls == 1 else "again", sid),
+                    )
+                if change == "policy":
+                    env.control.upsert_project_settings(OWNER, study, use_public_daily=False)
+        return result
+
+    monkeypatch.setattr(runtime.sessions, "_checked_page", race)
+    if change == "unstable":
+        with pytest.raises(AgentRuntimeError) as caught:
+            runtime.sessions.list(OWNER, QueryParams())
+        assert caught.value.code == "state_conflict"
+    else:
+        item = runtime.sessions.list(OWNER, QueryParams())["sessions"][0]
+        if change == "archive":
+            assert item["archivedAt"] and item["messageCount"] == 1
+        else:
+            assert item["title"] == ("new" if change == "rename" else "")
+    assert calls == 4

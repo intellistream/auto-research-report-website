@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import threading
+from contextlib import suppress
 from time import monotonic
 
 from ..agent_storage.user_kb_store import UserKBStore
@@ -111,10 +112,13 @@ async def context_work(
         except asyncio.CancelledError:
             snapshot.thread_cancel_event.set()
             # Keep the slot until the bounded operation actually releases handles.
-            try:
-                await task
-            except (Exception, asyncio.CancelledError):
-                pass
+            # Repeated cancellation must not cancel the to_thread wrapper:
+            # its completion is our only signal that close_all has returned.
+            while not task.done():
+                with suppress(Exception, asyncio.CancelledError):
+                    await asyncio.shield(task)
+            with suppress(asyncio.CancelledError):
+                task.exception()
             raise
         if cancellable:
             check_cancelled(state)
