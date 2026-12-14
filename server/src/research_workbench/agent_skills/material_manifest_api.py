@@ -13,6 +13,7 @@ from ..research_contracts import (
     MaterialManifestView,
     ResumeSkillRun,
 )
+from .library_preview import PreviewRequest, preview_library
 from .material_manifest import MaterialManifestStore
 
 
@@ -40,6 +41,14 @@ def build_material_manifest_router(
     service = MaterialManifestStore(runtime_router, research_store, resolver, clock=clock)
     router = APIRouter(prefix="/api/agent", route_class=EvidenceRoute)
     router.service = service
+
+    @router.post("/sessions/{sessionId}/research-materials/preview", status_code=201)
+    async def preview(sessionId: str, request: Request, member=Depends(member_dependency)):
+        actor = await run_in_threadpool(service.authenticate, request, member, write=True)
+        parameters(request, set())
+        fields = set(PreviewRequest.model_fields)
+        body = PreviewRequest.model_validate(await strict_body(request, fields, fields))
+        return await run_in_threadpool(preview_library, service, actor, sessionId, body)
 
     @router.post(
         "/sessions/{sessionId}/material-manifests",

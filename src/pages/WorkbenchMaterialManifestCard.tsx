@@ -1,3 +1,4 @@
+import type { LibraryPreview } from "./workbench-library-preview";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import type { ProjectEvidenceItem } from "./workbench-research-contracts";
 import { useRef, useState } from "react";
@@ -8,6 +9,7 @@ import "./workbench-material-manifest.css";
 
 export interface WorkbenchMaterialManifestCardProps {
   skill?: string;
+  preview?: LibraryPreview;
   evidence?: readonly ProjectEvidenceItem[];
   view: MaterialManifestView;
   feeSummary: string;
@@ -26,7 +28,7 @@ const statuses: Record<MaterialReceipt["status"], string> = {
   not_sent: "未发送", received: "已接收，尚未确认消费", consumed: "已消费", excluded: "已排除", failed: "处理失败",
 };
 
-function Card({ skill, evidence, view, feeSummary, onConfirm, onRebuild, disabled }: WorkbenchMaterialManifestCardProps) {
+function Card({ skill, preview, evidence, view, feeSummary, onConfirm, onRebuild, disabled }: WorkbenchMaterialManifestCardProps) {
   const [pending, setPending] = useState(false), [conflict, setConflict] = useState(false);
   const [error, setError] = useState("");
   const busy = useRef(false);
@@ -43,6 +45,7 @@ function Card({ skill, evidence, view, feeSummary, onConfirm, onRebuild, disable
     const kind = evidence?.find(source => source.id === item.evidenceId)?.kind ?? item.sourceKey.split(":")[0];
     if (kind === "report_excerpt") return "可读报告摘录";
     if (kind === "local_file") {
+      if (preview) return item.locator.locationId ? "可读段落" : "可读正文（按预算抽样）";
       if (item.locator.locationId) return "可读段落";
       if (item.locator.parseVersion) return "可读正文（自动选段）";
     }
@@ -57,7 +60,17 @@ function Card({ skill, evidence, view, feeSummary, onConfirm, onRebuild, disable
   function list(items: MaterialSelection[]) {
     return items.length ? <ul>{items.map(item => {
       const receipt = receipts.get(item.evidenceId);
+      const file = preview?.files.find(f => item.sourceKey === `local_file:${f.fileId}` && item.locator.locationId === f.locationId);
       return <li key={item.evidenceId}>
+        {file && <>
+          <strong>{file.filename}</strong>
+          <p>{file.totalPages ? `共 ${file.totalPages} 页 · 可用文字 ${file.textPages} 页` : "无物理页码"} · 解析版本 {file.parseVersion}</p>
+          <p>授权范围 {file.selectedRanges.map(([from, to]) => from === to ? `第 ${from} 页` : `第 ${from}–${to} 页`).join("、") || (file.locationId ? "指定段落" : "整篇")}
+            {file.locationId && ` · 仅定位 ${file.locationId}`}</p>
+          <p>预计读取 {file.estimatedPages.length ? `第 ${file.estimatedPages.join("、")} 页的摘录` : "以摘录清单为准"}，尚未发送</p>
+          {!!file.visualPendingPages.length && <p className="wb-material-warning">{file.visualPendingPages.length} 页视觉图表待复核（第 {file.visualPendingPages.join("、")} 页）</p>}
+          {!!file.unreadablePages.length && <p>无可用文字页 {file.unreadablePages.join("、")}</p>}
+        </>}
         <details><summary><ResearchSource source={item.sourceKey} item={evidence?.find(source => source.id === item.evidenceId)} />
           {local ? <small className="wb-material-badge">{readability(item)}
             {item.locator.page && ` · 第 ${item.locator.page} 页`}{item.locator.locationId && ` · ${item.locator.locationId}`}</small>
@@ -95,8 +108,10 @@ function Card({ skill, evidence, view, feeSummary, onConfirm, onRebuild, disable
     <h2>{skill && <span>@{skill}</span>} 确认本次研究材料</h2>
     {invalid ? <div role="alert" className="wb-material-warning">
       <p>材料或权限已更新，此确认卡已失效，请重建后重新确认。</p>
+      {preview && <p>原范围 {preview.files.map(file => file.selectedRanges.map(range => range.join("–")).join("、")).join("，")}。新范围以重新预检为准。</p>}
       <button disabled={disabled || pending} onClick={() => void rebuild()}>重建确认卡</button>
     </div> : manifest && <>
+      {preview && <p>预计最多调用 {preview.estimatedMaxCalls} 次</p>}
       <p className="wb-question">{manifest.query}</p>
       {local && <>
         <p>可读正文 {readable} 条 · 仅作线索 {clues} 条 · 略过 {labels.length - readable - clues} 条</p>

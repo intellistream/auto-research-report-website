@@ -146,7 +146,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const { viewportWidth, defaultReaderOpen, setDefaultReaderOpen, readerRef, splitRef, textareaRef,
     sidebarRef, memoryDrawerRef, memoryBackdropRef, memoryReturnFocusRef } = layout;
   const canWrite = () => propsRef.current.available && propsRef.current.session.member.role !== "viewer" && !cleared.current;
-  const authzEpoch = `${session.member.authz_version ?? 0}:${renderedGeneration}:${renderedContext}`;
+  const authzEpoch = `${session.member.user_id}:${session.member.authz_version ?? 0}:${renderedGeneration}:${renderedContext}`;
   const localFiles = useScopedLocalFiles(localFilesApi, state.activeProjectId, state.activeSessionId,
     authzEpoch, props.available && !cleared.current, canWrite, contextCurrent);
   const dialogs = useWorkbenchFileDialogs({ current, cleared, writeLock, available: props.available, localFilesApi,
@@ -157,6 +157,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     available: props.available && !cleared.current && !props.floating,
     canWrite: session.member.role !== "viewer" && !cleared.current,
     ensureSession, request,
+    onChooseFiles: () => void dialogs.openFiles("session"),
+    onRemoveFile: id => dispatch({ type: "COMPOSER", patch: { references: current.current.composer.references.filter(ref => ref.fileId !== id) } }),
     onStarted: () => {
       dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
       if (current.current.composer === natureComposer.current) dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
@@ -165,15 +167,28 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     onInvalidated: notice => {
       if (notice.reason === "authorization_expired") { authLostRef.current(new AgentApiError("登录授权已过期。", "unauthenticated", 401)); return; }
       const id = current.current.activeProjectId;
+      const uncertain = notice.reason === "not_found";
+      const recheckSession = uncertain && current.current.activeSessionId;
+      const question = uncertain ? { text: current.current.composer.text, selectedSkill: current.current.composer.selectedSkill } : null;
       contextChange(); natureComposer.current = null;
       pendingTurnOpRef.current.clear(); unresolvedBySessionRef.current.clear();
+      supersededCards.current.clear(); setConfirmedSupersedes({}); setLegacyContext("");
       clearClient(rawNotesApi); clearClient(rawMemoryApi); localFilesApi.clear();
       // Clear before selecting: selectContext would otherwise park the revoked draft again.
       dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
-      if (id) dispatch({ type: "FORGET_DRAFTS", projectId: id });
-      dispatch({ type: "SELECT_PROJECT", projectId: id });
+      if (id && uncertain) {
+        dispatch({ type: "PATCH", patch: { parkedDrafts: current.current.parkedDrafts.map(draft =>
+          draft.projectId !== id ? draft : { ...draft, composer: {
+            text: draft.composer.text, selectedSkill: draft.composer.selectedSkill, references: [],
+          } }) } });
+      } else if (id) dispatch({ type: "FORGET_DRAFTS", projectId: id });
+      if (recheckSession) {
+        dispatch({ type: "SELECT_SESSION", projectId: id, sessionId: recheckSession });
+        localFiles.refresh(); void refreshSessionMessages(recheckSession);
+      } else dispatch({ type: "SELECT_PROJECT", projectId: id });
       dispatch({ type: "READER", patch: createInitialAgentWorkspaceState().reader });
-      navigateContext(id); setComposerNotice("来源或访问已撤销，已清除项目正文、运行态和草稿。");
+      if (question) dispatch({ type: "COMPOSER", patch: question });
+      navigateContext(id, recheckSession || undefined); setComposerNotice(uncertain ? "暂时无法核对材料权限，已隐藏相关内容。请重新选择材料。" : "来源或访问已撤销，已清除项目正文、运行态和草稿。");
     },
   });
   const resetNature = nature.reset;
@@ -867,7 +882,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
     const natureRequest = !retryInput && !props.floating ? natureSkillRequest(draft, selected.composer.selectedSkill) : null;
     if (!retryInput && localFiles.uploading) { setComposerNotice("文件仍在传输中，请等待上传完成。"); return; }
-    if (!retryInput && localFiles.files.some(file => file.state === "processing" && !file.parseVersion && !selected.composer.excludedFileIds?.includes(file.fileId))) {
+    if (!retryInput && localFiles.files.some(file => (!natureRequest || selected.composer.references.some(ref => ref.fileId === file.fileId)) && file.state === "processing" && !file.parseVersion && !selected.composer.excludedFileIds?.includes(file.fileId))) {
       setComposerNotice("有文件正在处理，请选择“本轮略过”后发送，或等待入库。"); return;
     }
     if (natureRequest) {

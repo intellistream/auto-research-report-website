@@ -3906,12 +3906,11 @@ describe("separate upload and management routes", () => {
     const card = await within(manager).findByRole("article", { name: sample.filename });
     expect(within(card).queryByRole("button", { name: "删除文件" })).toBeNull();
     fireEvent.click(within(card).getByRole("button", { name: /展开/ }));
-    expect(within(card).queryByRole("button", { name: "引用本文件" })).toBeNull();
+    expect(within(card).getByRole("button", { name: "引用本文件" })).toBeTruthy();
     const upload = within(manager).getByRole("button", { name: "上传文献" }); upload.focus(); fireEvent.click(upload);
     let dialog = await screen.findByRole("dialog", { name: "上传文献" });
     expect(dialog.contains(document.activeElement)).toBe(true);
-    expect((within(dialog).getByRole("combobox", { name: "上传目标" }) as HTMLSelectElement).value).toBe("session");
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "上传目标" }), { target: { value: "study" } });
+    expect((within(dialog).getByRole("combobox", { name: "上传目标" }) as HTMLSelectElement).value).toBe("study");
     dialog = await screen.findByRole("dialog", { name: "上传文献" }); await within(dialog).findByText(/TXT 2.0 MiB/);
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: [new File(["sample"], "项目文献.txt")] } });
     await within(dialog).findByText("解析已完成，可以在问答中引用。");
@@ -3929,7 +3928,7 @@ describe("separate upload and management routes", () => {
     openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料页" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "项目资料" })).getByRole("button", { name: "上传文献" }));
     const dialog = await screen.findByRole("dialog", { name: "上传文献" }); await within(dialog).findByText(/TXT 2.0 MiB/);
-    expect(within(dialog).getByText("项目 · Project A")).toBeTruthy();
+    expect(within(dialog).getByText("本项目的对话可用 · Project A")).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: [new File(["project"], "项目资料.txt")] } });
     await within(dialog).findByText("解析已完成，可以在问答中引用。");
     expect(files.upload.mock.calls[0][1]).toEqual({ studyId: "p1" }); expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
@@ -3954,7 +3953,7 @@ describe("separate upload and management routes", () => {
     const manager = await screen.findByRole("dialog", { name: "文件管理" }); expect(manager.contains(document.activeElement)).toBe(true);
   });
 
-  it("waits for delayed conversation details before enabling management upload, then enters on the first click", async () => {
+  it("defaults management uploads to the verified project while session details load", async () => {
     let go!: (path: string) => void;
     function NavigationHarness() { go = useNavigate(); return <Harness />; }
     render(<MemoryRouter initialEntries={["/research?session=solo"]}><NavigationHarness /></MemoryRouter>); await ready();
@@ -3965,14 +3964,11 @@ describe("separate upload and management routes", () => {
     openSources(); fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
     const manager = await screen.findByRole("dialog", { name: "文件管理" });
     const upload = within(manager).getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
-    expect(upload.disabled).toBe(true); fireEvent.click(upload);
-    expect(screen.queryByRole("dialog", { name: "上传文献" })).toBeNull();
-    expect(screen.queryByText(/请先重新读取并确认当前项目的对话/)).toBeNull();
-    await act(async () => detail.resolve(json(details.s3)));
-    await waitFor(() => expect(upload.disabled).toBe(false));
-    fireEvent.click(upload);
+    expect(upload.disabled).toBe(false); fireEvent.click(upload);
     const dialog = await screen.findByRole("dialog", { name: "上传文献" });
-    expect(within(dialog).getByText("对话 · B 对话")).toBeTruthy();
+    expect(within(dialog).getByRole("combobox", { name: "上传目标" })).toHaveProperty("value", "study");
+    await act(async () => detail.resolve(json(details.s3)));
+    expect(within(dialog).getByText("仅此对话 · B 对话")).toBeTruthy();
     expect(screen.queryByText(/请先重新读取并确认当前项目的对话/)).toBeNull();
     expect(calls("/api/agent/sessions/s3", "GET")).toHaveLength(1); expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
   });
@@ -3990,7 +3986,7 @@ describe("separate upload and management routes", () => {
     const upload = within(project).getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
     expect(upload.disabled).toBe(false); fireEvent.click(upload);
     const dialog = await screen.findByRole("dialog", { name: "上传文献" });
-    expect(within(dialog).getByText("项目 · Project B")).toBeTruthy();
+    expect(within(dialog).getByText("本项目的对话可用 · Project B")).toBeTruthy();
     await act(async () => detail.resolve(json(details.s3)));
     expect(screen.getByRole("dialog", { name: "上传文献" })).toBeTruthy();
     expect(screen.queryByText(/请先重新读取并确认当前项目的对话/)).toBeNull();
@@ -4004,9 +4000,13 @@ describe("separate upload and management routes", () => {
     const before = calls("/api/agent/sessions/s1", "GET").length;
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: ["a", "b", "c"].map(name => new File([name], `${name}.txt`)) } });
     await waitFor(() => expect(within(dialog).getAllByText("解析已完成，可以在问答中引用。")).toHaveLength(3));
+    const choices = within(dialog).getAllByRole("checkbox", { name: /列入本次材料/ });
+    await waitFor(() => expect(choices.map(item => (item as HTMLInputElement).checked)).toEqual([true, true, true]));
+    fireEvent.click(choices[1]);
+    expect(document.querySelector('[data-ref-id="local:b.txt"]')).toBeNull();
     expect(files.upload).toHaveBeenCalledTimes(3); expect(files.detail).toHaveBeenCalledTimes(3);
     expect(calls("/api/agent/sessions/s1", "GET")).toHaveLength(before);
-    expect(files.upload.mock.calls.every(call => call[1].sessionId === "s1" && !call[1].studyId)).toBe(true);
+    expect(files.upload.mock.calls.every(call => call[1].studyId === "p1" && !call[1].sessionId)).toBe(true);
   });
 
   async function readyUpload(name: string) {
