@@ -152,7 +152,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const dialogs = useWorkbenchFileDialogs({ current, cleared, writeLock, available: props.available, localFilesApi,
     localFiles, dispatch, perform, ensureSession, refreshSessionMessages, canWrite, contextCurrent, focusComposer });
   const { resetDialogs, setSourcesOpen, openLocalFile, openFileUpload } = dialogs;
-  const nature = useWorkbenchNatureSkills({ draft: state.composer, auth, projectId: state.activeProjectId, sessionId: state.activeSessionId,
+  const nature = useWorkbenchNatureSkills({ catalog: localFiles.files, draft: state.composer, auth, projectId: state.activeProjectId, sessionId: state.activeSessionId,
     authzEpoch,
     available: props.available && !cleared.current && !props.floating,
     canWrite: session.member.role !== "viewer" && !cleared.current,

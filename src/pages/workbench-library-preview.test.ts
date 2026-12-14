@@ -6,11 +6,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import WorkbenchAgentWorkspace from "./WorkbenchAgentWorkspace";
 import { WorkbenchApi, type Session } from "./workbench-api";
 import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
-import { readableManifestFixture } from "./workbench-skill-runs-fixtures";
+import { readableManifestFixture, skillRunPartialFixture } from "./workbench-skill-runs-fixtures";
 import { selectedFiles } from "./workbench-library-preview";
 
 vi.mock("./WorkbenchLocalFileReader", () => ({
-  default: ({ onBack }: { onBack: () => void }) => h("button", { onClick: onBack }, "返回测试列表"),
+  default: ({ onBack, onSelectSegment }: { onBack: () => void; onSelectSegment: (segment: object, filename: string) => void }) =>
+    h("div", null, h("button", { onClick: onBack }, "返回测试列表"),
+      h("button", { onClick: () => onSelectSegment({ fileId: paper.fileId, parseVersion: "parse-v2",
+        locationId: "segment-6", location: { kind: "pdf", page: 6 } }, paper.filename) }, "选此段精读")),
 }));
 
 const login = { authenticated: true, csrf_token: "test", expires_at: "2099-01-01T00:00:00Z",
@@ -20,14 +23,18 @@ const paper = { fileId: "private-pdf", filename: "实验数据.pdf", format: "pd
   coverage: { totalPages: 19, usablePages: [1], missing: [], issues: [] } };
 const question = "分析吞吐量";
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
-const success = () => {
+const success = (segment = false) => {
   const view = structuredClone(readableManifestFixture);
   const material = view.manifest!.materials.at(-1)!;
   material.locator = { ...material.locator, locationId: null, page: null };
+  if (segment) {
+    material.pinnedRevision = "parse-v2";
+    material.locator = { ...material.locator, parseVersion: "parse-v2", locationId: "segment-6", page: 6 };
+  }
   view.manifest!.materials = [material]; view.manifest!.query = question;
   return json({ view, manifestId: view.id, revision: view.revision, scopeDigest: view.manifest!.digest, expiresAt: 3000000000, estimatedMaxCalls: 3,
-    files: [{ fileId: paper.fileId, filename: paper.filename, parseVersion: paper.parseVersion, totalPages: 19, textPages: 18,
-      visualPendingPages: [3, 7, 9], selectedRanges: [[1, 19]], unreadablePages: [6], locationId: null, estimatedPages: [2, 4] }] }, 201);
+    files: [{ fileId: paper.fileId, filename: paper.filename, parseVersion: material.pinnedRevision, totalPages: segment ? 21 : 19, textPages: 18,
+      visualPendingPages: [3, 7, 9], selectedRanges: segment ? [[6, 6]] : [[1, 19]], unreadablePages: [5], locationId: material.locator.locationId, estimatedPages: [2, 4] }] }, 201);
 };
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const input = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
@@ -39,7 +46,7 @@ const open = async () => {
 };
 const select = async () => fireEvent.click((await open()).getByRole("button", { name: "引用本文件" }));
 
-async function mount(preview: () => Response | Promise<Response> = success) {
+async function mount(preview: () => Response | Promise<Response> = success, confirm = () => json({})) {
   const api = new WorkbenchApi(); api.adoptSession(login);
   const stamp = "2026-12-10T00:00:00Z";
   const projects = ["p1", "p2"].map(id => ({ id, name: id, description: "", createdAt: stamp, updatedAt: stamp, reportCount: 0, activeJobCount: 0 }));
@@ -58,6 +65,7 @@ async function mount(preview: () => Response | Promise<Response> = success) {
     if (path.endsWith("/local-files")) return json({ files: [paper, { ...paper, fileId: "other", filename: "其他.pdf" }], total: 2 });
     if (path.endsWith("/research-cards")) return json({ sessionId: "s1", cards: [] });
     if (path.endsWith("/bindings")) return json({ file: paper });
+    if (path.endsWith("/confirm-and-start")) return confirm();
     if (path.endsWith("/preview")) return preview();
     return json({});
   });
@@ -144,4 +152,64 @@ it.each([403, 404, 500, 0])("quarantines unknown access without treating it as r
   expect(document.body.textContent).not.toContain(paper.filename);
   expect(screen.queryByText(/已撤销/)).toBeNull();
   expect(posted).toHaveLength(1);
+});
+
+async function chooseSegment() {
+  const list = await open();
+  fireEvent.click(list.getByRole("button", { name: /展开/ }));
+  fireEvent.click(list.getByRole("button", { name: "阅读原文与笔记" }));
+  click("选此段精读");
+}
+
+const conflict = () => json({ detail: { code: "version_conflict" } }, 409);
+it.each(["preview", "confirm"])("compares the original and reselected scope after %s conflict and clears both", async phase => {
+  let fresh = false;
+  const posted = await mount(() => fresh ? success(true) : phase === "preview" ? conflict() : success(),
+    () => fresh ? json({ detail: { code: "source_revoked" } }, 409) : conflict());
+  skill(); await select(); send();
+  if (phase === "confirm") fireEvent.click(await screen.findByRole("button", { name: "确认并开始分析" }));
+  await screen.findByText("新范围：待重新预检");
+  const old = screen.getByRole("region", { name: "新旧范围对照" });
+  for (const text of ["旧范围", "parse-v1", "共 19 页", "第 1–19 页"]) expect(old.textContent).toContain(text);
+  expect(screen.queryByRole("button", { name: "确认并开始分析" })).toBeNull();
+  fresh = true;
+  click(`移除引用：${paper.filename}`);
+  await chooseSegment(); click("发送");
+  await screen.findByRole("button", { name: "确认并开始分析" });
+  const comparison = within(screen.getByRole("region", { name: "材料确认清单" })).getByRole("region", { name: "新旧范围对照" });
+  for (const text of ["旧范围", "parse-v1", "共 19 页", "第 1–19 页", "新范围", "parse-v2", "共 21 页", "第 6 页", "定位 segment-6"])
+    expect(comparison.textContent).toContain(text);
+  expect(posted.filter(x => x.path.endsWith("confirm-and-start"))).toHaveLength(phase === "confirm" ? 1 : 0);
+  if (phase === "confirm") click("确认并开始分析");
+  else click("p2");
+  await waitFor(() => expect(screen.queryByRole("region", { name: "新旧范围对照" })).toBeNull());
+  for (const text of [paper.filename, "parse-v1", "parse-v2", "segment-6"]) expect(document.body.textContent).not.toContain(text);
+});
+
+it("keeps the question on duplicate_evidence and preserves different locators of the same file", async () => {
+  const posted = await mount(() => json({ detail: { code: "duplicate_evidence" } }, 422));
+  skill(); await select(); send();
+  await screen.findByText("同一材料已从两处重复选入，请取消其中一项后重试");
+  expect(input().value).toBe(question);
+  expect(document.body.textContent).not.toContain("没有可读取的材料");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(posted).toHaveLength(1);
+  const locations = ["paragraph-1", "paragraph-2"];
+  expect(selectedFiles(locations.map(locationId => ({ kind: "local_file", id: locationId, label: paper.filename,
+    fileId: paper.fileId, parseVersion: paper.parseVersion, locationId })), []).map(f => f.locationId)).toEqual(locations);
+});
+
+it("requires fresh consent after a direct rebuild and forgets the comparison on success", async () => {
+  let attempt = 0;
+  const posted = await mount(success, () => ++attempt === 1 ? conflict() : json(skillRunPartialFixture, 202));
+  skill(); await select(); send();
+  fireEvent.click(await screen.findByRole("button", { name: "确认并开始分析" }));
+  fireEvent.click(await screen.findByRole("button", { name: "重建确认卡" }));
+  await screen.findByText("新范围");
+  expect(attempt).toBe(1);
+  click("确认并开始分析");
+  await waitFor(() => expect(screen.queryByRole("region", { name: "新旧范围对照" })).toBeNull());
+  expect(posted.filter(x => x.path.endsWith("/preview"))).toHaveLength(2);
+  expect(attempt).toBe(2);
+  expect(input().value).toBe("");
 });

@@ -1,4 +1,4 @@
-import type { LibraryPreview } from "./workbench-library-preview";
+import { previewScope, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import type { ProjectEvidenceItem } from "./workbench-research-contracts";
 import { useRef, useState } from "react";
@@ -10,6 +10,7 @@ import "./workbench-material-manifest.css";
 export interface WorkbenchMaterialManifestCardProps {
   skill?: string;
   preview?: LibraryPreview;
+  previous?: ScopeLine[];
   evidence?: readonly ProjectEvidenceItem[];
   view: MaterialManifestView;
   feeSummary: string;
@@ -28,7 +29,18 @@ const statuses: Record<MaterialReceipt["status"], string> = {
   not_sent: "未发送", received: "已接收，尚未确认消费", consumed: "已消费", excluded: "已排除", failed: "处理失败",
 };
 
-function Card({ skill, preview, evidence, view, feeSummary, onConfirm, onRebuild, disabled }: WorkbenchMaterialManifestCardProps) {
+export function ScopeComparison({ previous, current }: { previous: ScopeLine[]; current?: ScopeLine[] }) {
+  const column = (title: string, lines: ScopeLine[]) => <div><strong>{title}</strong>
+    {lines.map((line, index) => <p key={index}>{line.label} · 版本 {line.revision} · {line.total === undefined ? "页数未知" :
+      line.total ? `共 ${line.total} 页` : "无物理页码"} · {line.range}{line.location && ` · 定位 ${line.location}`}</p>)}</div>;
+  return <section aria-label="新旧范围对照" className="wb-material-warning">
+    <div className="wb-scope-comparison">{column("旧范围", previous)}
+      {current ? column("新范围", current) : <strong>新范围：待重新预检</strong>}</div>
+    {current && <p>请核对变化，重新确认后才会开始分析。</p>}
+  </section>;
+}
+
+function Card({ skill, preview, previous, evidence, view, feeSummary, onConfirm, onRebuild, disabled }: WorkbenchMaterialManifestCardProps) {
   const [pending, setPending] = useState(false), [conflict, setConflict] = useState(false);
   const [error, setError] = useState("");
   const busy = useRef(false);
@@ -108,9 +120,10 @@ function Card({ skill, preview, evidence, view, feeSummary, onConfirm, onRebuild
     <h2>{skill && <span>@{skill}</span>} 确认本次研究材料</h2>
     {invalid ? <div role="alert" className="wb-material-warning">
       <p>材料或权限已更新，此确认卡已失效，请重建后重新确认。</p>
-      {preview && <p>原范围 {preview.files.map(file => file.selectedRanges.map(range => range.join("–")).join("、")).join("，")}。新范围以重新预检为准。</p>}
+      {preview && view.state !== "revoked" && <ScopeComparison previous={previewScope(preview)} />}
       <button disabled={disabled || pending} onClick={() => void rebuild()}>重建确认卡</button>
     </div> : manifest && <>
+      {previous && preview && <ScopeComparison previous={previous} current={previewScope(preview)} />}
       {preview && <p>预计最多调用 {preview.estimatedMaxCalls} 次</p>}
       <p className="wb-question">{manifest.query}</p>
       {local && <>

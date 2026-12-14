@@ -3,8 +3,8 @@ import { localFileError, type WorkbenchLocalFilesApi } from "./workbench-local-f
 import type { LocalFileContext, LocalFileQuota, LocalFileRecord, NewFileBinding } from "./workbench-local-files-types";
 import { fileBytes, fileHasPublishedContent } from "./workbench-local-files-types";
 import WorkbenchLocalFileStatus from "./WorkbenchLocalFileStatus";
-import type { StructuredReferenceChip } from "./workbench-agent-contracts";
-export function fileReference(file: LocalFileRecord): StructuredReferenceChip { return { id: `local:${file.fileId}`, kind: "local_file", label: file.filename, fileId: file.fileId, ...(file.parseVersion ? { parseVersion: file.parseVersion } : {}) }; }
+import { selectionPageCount, type StructuredReferenceChip } from "./workbench-agent-contracts";
+export function fileReference(file: LocalFileRecord): StructuredReferenceChip { return { id: `local:${file.fileId}`, kind: "local_file", label: file.filename, fileId: file.fileId, [selectionPageCount]: file.coverage?.totalPages, ...(file.parseVersion ? { parseVersion: file.parseVersion } : {}) }; }
 export default function WorkbenchLocalFilesPanel({ api, context, projects, sessions, canWrite, onChanged, onOpen, onSelect, selectionScope, onUpload, uploadDisabled = false, selectedIds = [] }: {
   api: WorkbenchLocalFilesApi; context: LocalFileContext; projects: { id: string; name: string }[]; sessions: { sessionId: string; title: string }[];
   canWrite: boolean; onChanged: () => void; onOpen: (file: LocalFileRecord, context: LocalFileContext) => void;

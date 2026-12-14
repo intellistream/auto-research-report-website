@@ -1,6 +1,7 @@
 import { AgentHttpClient, agentObject, agentPathId } from "./workbench-agent-api";
-import { AgentApiError, type StructuredReferenceChip } from "./workbench-agent-contracts";
-import type { MaterialManifestView } from "./workbench-research-contracts";
+import { selectionPageCount, AgentApiError, type StructuredReferenceChip } from "./workbench-agent-contracts";
+import type { LocalFileRecord } from "./workbench-local-files-types";
+import type { MaterialManifestView, ProjectEvidenceItem } from "./workbench-research-contracts";
 import { researchValidator } from "./workbench-research-validator";
 
 export type PreviewFile = {
@@ -12,6 +13,35 @@ export type LibraryPreview = {
   view: MaterialManifestView; files: PreviewFile[]; manifestId: string; revision: number;
   scopeDigest: string; estimatedMaxCalls: number; expiresAt: number;
 };
+
+// Keep only display metadata, never a second copy of the draft or excerpts.
+export type ScopeLine = { label: string; revision: string; total?: number; range: string; location?: string | null };
+
+export function selectionScope(refs: StructuredReferenceChip[], excluded: string[], pins: ProjectEvidenceItem[], catalog: LocalFileRecord[]): ScopeLine[] {
+  const items = refs.filter(r => r.kind === "local_file" && r.fileId && !excluded.includes(r.fileId)).map(r => ({
+    label: r.label, revision: r.parseVersion, fileId: r.fileId, page: r.page, location: r.locationId, count: r[selectionPageCount],
+  }));
+  for (const pin of pins) items.push({
+    label: pin.sourceKey, revision: pin.pinnedRevision, fileId: pin.kind === "local_file" ? pin.sourceKey.slice(11) : undefined,
+    page: pin.locator.page ?? undefined, location: pin.locator.locationId ?? pin.locator.section ?? undefined, count: undefined,
+  });
+  return items.map(({ label, revision, fileId, page, location, count }) => {
+    const total = count ?? catalog.find(file => file.fileId === fileId && file.parseVersion === revision)?.coverage?.totalPages;
+    const range = page ? `第 ${page} 页` : location ? "指定段落" : total ? `第 1–${total} 页` : fileId ? "整篇" : "来源信息";
+    return { label, revision: revision ?? "未知", total, range, location };
+  });
+}
+
+export function previewScope(preview: LibraryPreview): ScopeLine[] {
+  return preview.view.manifest!.materials.map(item => {
+    const { page, locationId, section } = item.locator;
+    const file = preview.files.find(f => item.sourceKey === `local_file:${f.fileId}` && f.locationId === locationId
+      && f.parseVersion === item.pinnedRevision);
+    const ranges = file?.selectedRanges.map(([a, b]) => a === b ? `第 ${a} 页` : `第 ${a}–${b} 页`).join("、");
+    return { label: file?.filename ?? item.sourceKey, revision: item.pinnedRevision, total: file?.totalPages,
+      range: ranges || (page ? `第 ${page} 页` : locationId ? "指定段落" : file ? "整篇" : "来源信息"), location: locationId ?? section };
+  });
+}
 
 export function selectedFiles(references: StructuredReferenceChip[], excluded: string[]) {
   return references.filter(ref => ref.kind === "local_file" && ref.fileId && !excluded.includes(ref.fileId)).map(ref => {

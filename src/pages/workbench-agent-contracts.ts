@@ -120,7 +120,10 @@ export function agentTurnErrorMessage(code: string | null): string {
 }
 export type AgentSkillName = "auto_retrieval" | "kb_decision_search" | "report_section_reader" | "note_lookup" | "feedback_lookup" | "public_daily_search" | "research_query" | "decompose_report" | "compare_reports";
 export type StructuredReferenceKind = "report" | "section" | "note" | "daily_report" | "public_selection" | "local_file";
+// Selection-time UI metadata. Symbol keys survive composer copies but never enter JSON requests.
+export const selectionPageCount = Symbol("selectionPageCount");
 export interface StructuredReferenceChip {
+  [selectionPageCount]?: number;
   id: string; kind: StructuredReferenceKind; label: string; reportId?: string; reportVersion?: string;
   jsonPointer?: string; sectionId?: string; sectionTitle?: string; nodeId?: string; noteId?: string;
   dailyReportId?: string; studyId?: string; anchor?: string; fileId?: string; parseVersion?: string; locationId?: string; page?: number;

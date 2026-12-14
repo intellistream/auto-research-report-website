@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider, type StructuredReferenceChip } from "./workbench-agent-contracts";
 import { NATURE_SKILLS, type NatureSkillKey } from "./workbench-agent-skills";
-import { accessLoss, LibraryPreviewApi, selectedFiles, type LibraryPreview } from "./workbench-library-preview";
+import { accessLoss, LibraryPreviewApi, previewScope, selectionScope, selectedFiles, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
 import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
-import { WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
+import type { LocalFileRecord } from "./workbench-local-files-types";
+import { ScopeComparison, WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
 import { WorkbenchProjectEvidenceApi, type AddProjectEvidence } from "./workbench-project-evidence-api";
 import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
 import { createProjectEpochGuard, skillRunErrorMessage, WorkbenchSkillRunsApi, type SkillRunInvalidation } from "./workbench-skill-runs-api";
@@ -11,6 +12,7 @@ import type { ResearchArtifactsData, ResearchArtifactsTab, WorkbenchResearchArti
 import type { ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
 
 type Options = {
+  catalog: LocalFileRecord[];
   draft: object; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean;
   ensureSession: (signal: AbortSignal) => Promise<string>;
@@ -37,6 +39,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   const [repair, setRepair] = useState<Attempt & { fileId: string }>();
   const [evidenceIds, setEvidenceIds] = useState<string[]>([]);
   const [retry, setRetry] = useState<Start>();
+  const [comparison, setComparison] = useState<{ scope: string; session: string; lines: ScopeLine[] }>();
   const [pending, setPending] = useState<Pending>();
   const [loading, setLoading] = useState(false), [preparing, setPreparing] = useState(false);
   const [error, setError] = useState(""), [activeTab, setTab] = useState<ResearchArtifactsTab>("当前成果");
@@ -56,7 +59,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     matrixRequested.current = false; focusReport(false);
     guard.advance(); loadVersion.current++; busy.current = false; loadingScope.current = null;
     for (const client of Object.values(clients)) client.clear();
-    setRetry(undefined); setRepair(undefined); setEvidenceIds([]); setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setTab("当前成果");
+    setComparison(undefined); setRetry(undefined); setRepair(undefined); setEvidenceIds([]); setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setTab("当前成果");
     setRevocationEpoch(value => value + 1);
     if (all) { knownRuns.current = {}; setCounts({}); }
   }, [clients, guard]);
@@ -125,6 +128,8 @@ export function useWorkbenchNatureSkills(options: Options) {
     setRepair(undefined); setEvidenceIds([]); setData(undefined);
     return () => { guard.advance(); for (const client of Object.values(clients)) client.clear(); };
   }, [scope, available, clients, guard]);
+  useLayoutEffect(() => { setComparison(undefined); }, [scope, sessionId, available]);
+  const previous = available && comparison?.scope === scope && comparison.session === sessionId ? comparison.lines : undefined;
   // Opening a report or changing project does not imply access to research collections.
   useEffect(() => { setPending(undefined); setTab("当前成果"); setError(""); busy.current = false; setPreparing(false); loadingScope.current = null; }, [scope, available]);
 
@@ -173,8 +178,14 @@ export function useWorkbenchNatureSkills(options: Options) {
           && references.some(ref => ref.fileId === id && !excludedFileIds.includes(id))) {
           setRepair({ ...attempt, fileId: id }); return;
         }
-        if (failure.code === "version_conflict") {
+        if (failure.status === 409 && failure.code === "version_conflict") {
+          if (latest.current.draft !== attempt.draft || targetSession !== latest.current.sessionId) return;
+          if (targetSession && !previous) setComparison({ scope, session: targetSession,
+            lines: selectionScope(references, excludedFileIds, visible.evidence.filter(item => evidenceIds.includes(item.id)), options.catalog) });
           setError("原选定范围或版本已变化，请移除旧引用，重新选择并核对新范围。"); return;
+        }
+        if (failure.status === 422 && failure.code === "duplicate_evidence") {
+          setError("同一材料已从两处重复选入，请取消其中一项后重试"); return;
         }
         if (failure.status === 422) {
           setError("没有可读取的材料，请选择已解析的正文或段落。"); options.onChooseFiles(); return;
@@ -258,13 +269,17 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (!token.isCurrent() || scope !== currentScope.current) throw aborted();
       const project = knownRuns.current[input.projectId] ??= {};
       project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
-      focusReport(false); setEvidenceIds([]); setRetry(undefined); setPending(undefined); setTab("当前成果"); latest.current.onStarted();
+      setComparison(undefined); focusReport(false); setEvidenceIds([]); setRetry(undefined); setPending(undefined); setTab("当前成果"); latest.current.onStarted();
     } catch (error) {
       if (!token.isCurrent() || scope !== currentScope.current || isAgentAbortError(error)) return;
       if (error instanceof AgentApiError && (error.status === 0 || error.status >= 500 && error.code !== "stage_executor_unavailable")) {
         // Keep only the original CAS and idempotency tuple. The server gates
         // the explicit retry again, even for a previously accepted request.
         invalidate({ reason: "not_found" }); setRetry(input); return;
+      }
+      if (error instanceof AgentApiError && error.status === 409 && error.code === "version_conflict"
+        && pending && pending.session === latest.current.sessionId && pending.draft === latest.current.draft) {
+        setComparison({ scope, session: input.sessionId, lines: previewScope(pending.preview) });
       }
       if (retry) {
         setError(skillRunErrorMessage(error));
@@ -281,18 +296,18 @@ export function useWorkbenchNatureSkills(options: Options) {
     <button type="button" disabled={preparing || !options.canWrite} onClick={() => void prepare(repair.skill, repair.query, repair.references, repair.excludedFileIds, repair.fileId)}>加入本项目并重新检查</button>
     <button type="button" onClick={() => { setRepair(undefined); options.onRemoveFile(repair.fileId); }}>移除此文件</button>
   </section> : pending && pending.scope === scope && pending.session === sessionId && pending.preview.view.projectId === projectId && <div className="wb-nature-confirmation">
-    <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={visible.evidence} preview={pending.preview} view={pending.preview.view} disabled={!options.canWrite || !available}
+    <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={visible.evidence} previous={previous} preview={pending.preview} view={pending.preview.view} disabled={!options.canWrite || !available}
       feeSummary="按阶段实际用量扣减账号配额，继续时只执行未完成阶段。"
       onRebuild={() => prepare(pending.skill, pending.query, pending.references, pending.excludedFileIds)} onConfirm={async manifest => {
         await start({ sessionId: manifest.sessionId, projectId: manifest.projectId, manifestId: manifest.id,
           payload: { skillKey: pending.skill, workflowVersion: "v1", expectedDigest: pending.preview.scopeDigest,
             expectedRevision: pending.preview.revision, confirmExplicit: true, requestKey: pending.requestKey } });
       }} />
-    <button type="button" disabled={preparing} onClick={() => { setPending(undefined); setError(""); }}>取消材料确认</button>
+    <button type="button" disabled={preparing} onClick={() => { setComparison(undefined); setPending(undefined); setError(""); }}>取消材料确认</button>
     <small>仅取消本次分析，已存入项目的资料保留</small>
   </div>;
   const showReport = useCallback(() => { focusReport(true); setTab("当前成果"); }, []);
-  return { prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard, preparing,
+  return { prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: manifestCard || (previous && <ScopeComparison previous={previous} />), preparing,
     notice: error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }
 
