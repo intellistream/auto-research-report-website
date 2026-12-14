@@ -137,6 +137,27 @@ def build_skill_run_router(
             store.get_artifact, await identity(request, member), runId, artifactId
         )
 
+    @router.get("/skill-runs/{runId}/verification")
+    @router.get("/skill-runs/{runId}/stage-content")
+    async def verification(
+        runId: str,
+        request: Request,
+        artifactId: str | None = None,
+        attempt: int | None = None,
+        stage: str | None = None,
+        member=Depends(member_dependency),
+    ):
+        parameters(request, {"artifactId", "attempt", "stage"})
+        return await asyncio.to_thread(
+            store.get_verification,
+            await identity(request, member),
+            runId,
+            artifactId,
+            attempt,
+            stage,
+            request.url.path.endswith("/stage-content"),
+        )
+
     @router.get("/skill-runs/{runId}/events")
     async def events(runId: str, request: Request, member=Depends(member_dependency)):
         parameters(request, set())

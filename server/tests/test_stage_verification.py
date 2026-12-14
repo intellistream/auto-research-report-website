@@ -1,0 +1,229 @@
+import asyncio
+import sqlite3
+import sys
+from contextlib import closing
+from types import SimpleNamespace
+
+import pytest
+import test_nature_skill_executor as n
+import test_research_schema_v2 as old
+
+from research_workbench.agent_skills.output_verification import PENDING, verify
+from research_workbench.agent_storage.recovery import _verify_private
+from research_workbench.agent_storage.research_schema import ensure_research_schema
+
+env, evidence, manifests, runs, no_network, go = (
+    n.env,
+    n.evidence,
+    n.manifests,
+    n.runs,
+    n.no_network,
+    n.go,
+)
+
+
+@pytest.fixture(autouse=True)
+def enable(runs, go):
+    runs.runner.executor.verification = True
+
+
+def test_distserve_review_9():
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0], attempt=1, skillKey="review_diagnosis"
+    )
+    materials = [
+        dict(evidenceId="id", text={2: "Figure 1", 13: "Table 2"}.get(p, "text"), page=p)
+        for p in range(1, 20)
+        if p not in {15, 16, 17}
+    ]
+    raw = (
+        "前[材料:M1 p.1–p.19]后［材料：M1 p.3 vs p.11］"
+        "甲[材料:M1 p.13, Tab.2]乙[材料:M1 p.2 Fig.1 caption]"
+        "丙[材料:M1 p.2 Fig.2]丁[材料:M2 p.1](bad)戊[材料:M1 p.2后文\n"
+        "\x60[材料:M2]\x60\n~~~\n[材料:M1 p.16]\n~~~"
+    )
+    text, diag = verify(stage, raw, materials)
+    assert text == (
+        "前[待核对页码]后[材料:id p.3][材料:id p.11]甲[材料:id p.13]（Tab.2）"
+        "乙[材料:id p.2]（Fig.1）丙[待核对页码]丁[待核对页码]戊[待核对页码]后文\n"
+        + raw.split("\n", 1)[1]
+    )
+    assert (diag["groups"], diag["atoms"], diag["located"]) == (7, 8, 4)
+    assert {c["code"] for c in diag["codes"]} == {
+        "unknown_alias",
+        "ambiguous_locator",
+        "citation_syntax",
+        "page_outside_packet",
+        "heading_missing",
+    }
+    assert verify(stage, "[材料:M1 pp.3—1]", materials)[0] == PENDING
+    assert (
+        verify(stage, "[材料:M1 p.1]", materials + [materials[0] | {"revision": 2}])[0] == PENDING
+    )
+    assert verify(stage, "无引用", materials)[1]["atoms"] == 0
+
+
+def test_private_restart_and_compatible_rollback(tmp_path):
+    path = tmp_path / "private.db"
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        old.seed(db)
+        ensure_research_schema(db, stage_records=False)
+        _verify_private(db, old.v1.OWNER)
+        before = list(db.iterdump())
+    for enabled in (True, True, False, True):
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            ensure_research_schema(db, stage_records=enabled)
+            _verify_private(db, old.v1.OWNER)
+            assert [line for line in db.iterdump() if "research_stage_record" not in line] == before
+
+
+@pytest.mark.parametrize(
+    "reason,raw,finish",
+    [
+        ("length", "残稿", "output_length"),
+        ("stop", " ", "empty_output"),
+        ("stop", "x" * 200020, "stop"),
+        ("stop", "x" * 400020, "transport_limit"),
+    ],
+    ids=["length", "empty", "split", "limit"],
+)
+def test_paid_body(runs, go, reason, raw, finish):
+    runs.runner.executor.config = n.replace(runs.runner.executor.config, max_chunk_bytes=512 * 1024)
+    go.failure = lambda key: n.response(raw, reason=reason, single=True)
+    run, _ = n.wf.create(runs)
+    final = n.wf.get(runs, run).json()
+    root = f"/api/agent/skill-runs/{run['id']}/"
+    complete = finish == "stop"
+    assert (final["state"] == "completed") == complete
+    query = "?artifactId=" + final["artifacts"][0]["id"] if complete else "?attempt=1"
+    diag = n.pins.call(runs, "GET", root + "verification" + query).json()
+    assert diag["finish"] == finish and diag["charsInBody"] == len(raw)
+    tail = n.pins.call(runs, "GET", root + "stage-content" + query).json()["markdown"]
+    if complete:
+        assert tail == "x" * 20 + "\n" + PENDING
+    else:
+        assert len(go.calls) == 1 and tail == raw.strip()[:400000]
+
+
+def test_verified_save_and_revocation(runs, env, go, monkeypatch):
+    view, item, _ = n.local_manifest(runs, env)
+    counts = [0, 0, 0]
+
+    def probe(i):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        counts[i] += 1
+
+    class Traced(sqlite3.Connection):
+        def execute(self, *args, **kwargs):
+            probe(1)
+            return super().execute(*args, **kwargs)
+
+        def close(self):
+            probe(2)
+            return super().close()
+
+    original = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        probe(0)
+        kwargs.setdefault("factory", Traced)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    go.transform = lambda k, t: "前[材料:M99 p.1]后" + "文" * 21000
+    run, _ = n.wf.create(runs, view=view)
+    final = n.wf.get(runs, run).json()
+    root = f"/api/agent/skill-runs/{run['id']}/"
+    aid = final["artifacts"][0]["id"]
+    url = root + "verification?artifactId=" + aid
+    assert n.pins.call(runs, "GET", url, owner=n.wf.OTHER).status_code in {403, 404}
+    diag = n.pins.call(runs, "GET", url).json()
+    assert (diag["atoms"], diag["located"]) == (2, 1)
+    assert (
+        n.pins.call(runs, "GET", root + "artifacts/" + aid)
+        .json()["markdown"]
+        .startswith("前" + PENDING + "后" + "文" * 21000)
+    )
+    assert n.pins.call(
+        runs, "DELETE", n.pins.endpoint(env) + "/" + item["id"], headers={"If-Match": "1"}
+    ).is_success
+    assert n.pins.call(runs, "GET", url).status_code == 409
+    with env.kb.connection(n.OWNER) as db:
+        assert not db.execute("SELECT * FROM research_stage_record").fetchall()
+    assert counts == [0, 0, 0] and "isage" not in sys.modules
+
+
+def test_retry_storage_only(runs, go, monkeypatch):
+    finish = runs.runs.finish_stage
+    attempts = []
+
+    def transient(*args):
+        attempts.append(args[3])
+        if len(attempts) == 1:
+            raise sqlite3.OperationalError("local")
+        return finish(*args)
+
+    monkeypatch.setattr(runs.runs, "finish_stage", transient)
+    run, _ = n.wf.create(runs)
+    assert n.wf.get(runs, run).json()["state"] == "completed"
+    assert len(go.calls) == 3 and len(attempts) == 4
+
+
+def test_populated_v2_upgrade_keeps_files_bindings_versions_and_body(runs, go, env, tmp_path):
+    view, _, _ = n.local_manifest(runs, env)
+    runs.runner.executor.verification = False
+    run, _ = n.wf.create(runs, view=view)
+    assert n.wf.get(runs, run).json()["state"] == "completed"
+    path = tmp_path / "redacted-v2.db"
+
+    def snapshot(db):
+        return {
+            table: n.hashlib.sha256(
+                repr(db.execute("SELECT * FROM " + table + " ORDER BY rowid").fetchall()).encode()
+            ).hexdigest()
+            for table in (
+                "local_files",
+                "local_file_bindings",
+                "local_file_versions",
+                "local_file_pages",
+                "kb_nodes",
+                "agent_skill_artifacts",
+                "agent_material_manifests",
+            )
+        }
+
+    with (
+        env.kb.connection(n.OWNER) as src,
+        closing(sqlite3.connect(path, isolation_level=None)) as db,
+    ):
+        src.backup(db)
+        db.execute("DROP TABLE research_stage_record")
+        before = snapshot(db)
+        _verify_private(db, n.OWNER)
+    for enabled in (True, True, False, True):
+        with closing(sqlite3.connect(path, isolation_level=None)) as db:
+            ensure_research_schema(db, stage_records=enabled)
+            _verify_private(db, n.OWNER)
+            assert snapshot(db) == before and not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_private_draft_erased_with_source(runs, env, go):
+    view, item, _ = n.local_manifest(runs, env)
+    go.failure = lambda key: n.response("sensitive-draft", reason="length")
+    run, _ = n.wf.create(runs, view=view)
+    root = f"/api/agent/skill-runs/{run['id']}/"
+    assert (
+        n.pins.call(runs, "GET", root + "stage-content?attempt=1").json()["markdown"]
+        == "sensitive-draft"
+    )
+    assert "sensitive-draft" not in n.pins.call(runs, "GET", root + "verification?attempt=1").text
+    assert n.pins.call(
+        runs, "DELETE", n.pins.endpoint(env) + "/" + item["id"], headers={"If-Match": "1"}
+    ).is_success
+    for endpoint in ("stage-content", "verification"):
+        assert n.pins.call(runs, "GET", root + endpoint + "?attempt=1").status_code == 409
+    with env.kb.connection(n.OWNER) as db:
+        assert not db.execute("SELECT * FROM research_stage_record").fetchall()

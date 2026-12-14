@@ -12,6 +12,7 @@ import json
 import logging
 import socket
 import sqlite3
+import ssl
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -73,7 +74,18 @@ class AnswerLLMError(ValueError):
         delivery_state="sent_unknown",
         error_kind=None,
         usage=None,
+        transport_kind=None,
+        provably_unsent=False,
     ):
+        self.transportKind = (
+            transport_kind
+            if transport_kind in {"ConnectError", "ConnectTimeout", "ReadTimeout", "PoolTimeout"}
+            else None
+        )
+        self.provably_unsent = provably_unsent and self.transportKind in {
+            "ConnectError",
+            "ConnectTimeout",
+        }
         self.code = code if code in ERROR_CODES else "provider_unavailable"
         self.error_kind = error_kind if error_kind in ERROR_KINDS else self.code
         # Only validated scalar receipt fields, never raw HTTP/parser exceptions.
@@ -305,6 +317,8 @@ class OpenAICompatibleAnswerLLMClient:
                 trust_env=False,
                 retries=0,
             )
+            self._mock = isinstance(adapter, httpx.MockTransport)
+            self._single_send = self._mock or (transport is None and not self.config.proxy)
             self._http = httpx.AsyncClient(
                 transport=adapter,
                 cookies=no_cookie_jar(),
@@ -377,11 +391,23 @@ class OpenAICompatibleAnswerLLMClient:
         receipt = {}
         start = time.monotonic()
 
+        written = False
+        connects = 0
+
+        async def trace(name, info):
+            nonlocal written, connects
+            if name.endswith("connect_tcp.started"):
+                connects += 1
+            if "send_request" in name:
+                written = True
+
         async def produce():
             failure = None
             try:
                 async with asyncio.timeout(self.config.timeout_seconds):
-                    await self._produce(payload, queue, receipt, before_send=before_send)
+                    await self._produce(
+                        payload, queue, receipt, before_send=before_send, trace=trace
+                    )
             except AnswerLLMError as exc:
                 # A fresh exception drops parser/HTTP exception context and its
                 # raw request/response references before crossing the boundary.
@@ -392,13 +418,30 @@ class OpenAICompatibleAnswerLLMClient:
                     error_kind=exc.error_kind,
                 )
             except Exception as exc:
-                unsent = isinstance(
-                    exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+                cause = exc
+                certificate = False
+                for _ in range(8):
+                    if not cause:
+                        break
+                    certificate |= isinstance(cause, (ssl.SSLError, PermissionError)) or any(
+                        token in str(cause).lower()
+                        for token in ("certificate", "ssl", "tls", "denied", "blocked", "policy")
+                    )
+                    cause = cause.__cause__ or cause.__context__
+                unsent = (
+                    self._single_send
+                    and (connects == 1 or (self._mock and not connects))
+                    and not written
+                    and "http_status" not in receipt
+                    and not certificate
+                    and type(exc) in {httpx.ConnectError, httpx.ConnectTimeout}
                 )
                 timeout = isinstance(exc, (TimeoutError, httpx.TimeoutException))
                 failure = AnswerLLMError(
                     "timeout" if timeout else "provider_unavailable",
                     retryable=True,
+                    transport_kind=type(exc).__name__,
+                    provably_unsent=unsent,
                     delivery_state="not_sent" if unsent else "sent_unknown",
                     error_kind="timeout"
                     if timeout
@@ -449,7 +492,7 @@ class OpenAICompatibleAnswerLLMClient:
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _produce(self, payload, queue, receipt, *, before_send=None):
+    async def _produce(self, payload, queue, receipt, *, before_send=None, trace=None):
         start = time.monotonic()
 
         def check_deadline():
@@ -475,7 +518,11 @@ class OpenAICompatibleAnswerLLMClient:
                 # This callback runs in the actual producer, before transport entry.
                 raise AnswerLLMError("provider_unavailable", delivery_state="not_sent") from None
         async with self._http.stream(
-            "POST", self.config.base_url + "/chat/completions", json=payload, headers=headers
+            "POST",
+            self.config.base_url + "/chat/completions",
+            json=payload,
+            headers=headers,
+            extensions={"trace": trace},
         ) as response:
             check_deadline()
             status = response.status_code
