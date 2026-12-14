@@ -55,6 +55,7 @@ MESSAGE_FIELDS = {
     "requestedSkill",
     "citations",
     "references",
+    "citationNotice",
 }
 SECRET = "qzglueoldprivatebodyb590d25"
 NEW = "xzgluenewprivatebodyf1402a6"

@@ -229,12 +229,16 @@ test("real publisher preserves pixels-only archives, accepts live content, and r
     return JSON.parse(await readFile(join(dir, "public/feedback-pages/index.json"), "utf8"))[route];
   }
   try {
-    for (const path of ["src", "schemas", "public", "topics", "workloads", "data/group-research/inference-stage-mapping.v1.json", "index.html", "vite.config.ts", "package-lock.json", "package.json"])
+    for (const path of [
+      "src", "schemas", "public", "topics", "workloads", "index.html", "vite.config.ts", "package-lock.json", "package.json",
+      "data/group-research/inference-stage-mapping.v1.json", "data/group-research/research-atlas.v1.json",
+      "data/group-research/research-audit.v3.json", "data/group-research/research-comparisons.v1.json",
+    ])
       await cp(join(root, path), join(dir, path), { recursive: true,
         filter: path => !path.endsWith("feedback-pages") });
     await symlink(join(root, "node_modules"), join(dir, "node_modules"), "junction");
     await mkdir(join(dir, "scripts"));
-    for (const file of ["freeze-public-pages.mjs", "check-public-pages.mjs", "public-feedback-release.mjs"])
+    for (const file of ["freeze-public-pages.mjs", "check-public-pages.mjs", "check-public-reader-notes.mjs", "public-feedback-release.mjs", "local-file-upload-proxy.ts"])
       await cp(join(root, "scripts", file), join(dir, "scripts", file));
     await write("src/main.tsx", shell);
     await write("src/publication-history-fixture.json", JSON.stringify(historyFixture()));

@@ -56,6 +56,8 @@ class CurrentMember:
     role: str = "researcher"
     authz_version: int = 1
     _authz_fields: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    local_file_bytes_limit: int = field(default=200 * 1048576, kw_only=True)
+    local_file_count_limit: int = field(default=100, kw_only=True)
 
     def __post_init__(self):
         # Preserve positional legacy construction, including is_admin=True.
@@ -66,8 +68,11 @@ class CurrentMember:
     def auth_kind(self) -> str:
         return self.auth_provider
 
-    def public(self):
+    def public(self, *, include_local_file_limits=False):
         result = asdict(self)
+        if not include_local_file_limits:
+            result.pop("local_file_bytes_limit")
+            result.pop("local_file_count_limit")
         if not result.pop("_authz_fields"):
             # Legacy session/member responses have an exact, established key set.
             result.pop("role")

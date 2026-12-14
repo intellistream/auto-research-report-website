@@ -899,4 +899,7 @@ def test_member_list_pagination_has_no_private_columns(setup):
         "created_at",
         "last_login_at",
     }
+    allowed |= {"local_file_bytes_limit", "local_file_count_limit"}
     assert set(first["members"][0]) == allowed
+    assert first["members"][0]["local_file_bytes_limit"] == 200 * 1048576
+    assert first["members"][0]["local_file_count_limit"] == 100

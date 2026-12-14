@@ -81,10 +81,21 @@ def restore_links(service, owner, session, message, *, cold_index=None):
                         )
                     # Public targets are only issued by the verified publication
                     # adapter; their fixed source identity is checked above.
+                    if payload.get("fileId"):
+                        # File citations are restored below from their durable receipt;
+                        # a fresh empty turn has no original file selection policy.
+                        continue
                     if "url" in payload:
                         public_url(payload["url"])
                     elif "publicTarget" not in payload:
-                        service.validate_citation(state, {"resourceId": payload["resourceId"]})
+                        node = db.execute(
+                            "SELECT * FROM kb_nodes WHERE node_id=?", (payload["resourceId"],)
+                        ).fetchone()
+                        if node is None:
+                            continue
+                        # Historical reads use current source permissions, without
+                        # inventing an active paid-turn authorization version.
+                        service.skills.authorize_node(context, db, node)
                     result["citations"].append(
                         {
                             key: payload[key]
@@ -95,10 +106,47 @@ def restore_links(service, owner, session, message, *, cold_index=None):
                                 "url",
                                 "title",
                                 "publicTarget",
+                                "paragraphIndex",
                             )
                             if key in payload
                         }
                     )
                 except (AgentRuntimeError, ValueError, TypeError, KeyError):
                     continue
+            saved = meta.get("answerCitations")
+            if not isinstance(saved, list):
+                saved = []
+                for event in events:
+                    try:
+                        saved.append(json.loads(event["payload_json"]))
+                    except (ValueError, TypeError, KeyError):
+                        continue
+            from ..local_files.policy import allowed
+            from .message_citations import FIELDS
+
+            for citation in saved:
+                if (
+                    not isinstance(citation, dict)
+                    or citation.get("messageId") != message["message_id"]
+                    or not citation.get("fileId")
+                ):
+                    continue
+                row = db.execute(
+                    "SELECT node_id FROM local_file_locations WHERE file_id=? AND parse_version=? AND location_id=?",
+                    (citation["fileId"], citation.get("parseVersion"), citation.get("locationId")),
+                ).fetchone()
+                with service.control_store.connection() as control:
+                    permitted = allowed(
+                        db, citation["fileId"], session_id, control=control, owner=owner
+                    )
+                if row is not None and row[0] == citation.get("resourceId") and permitted:
+                    result["citations"].append(
+                        {key: citation[key] for key in FIELDS if key in citation}
+                    )
+    if message["role"] == "assistant":
+        from .answer_paragraphs import restore_paragraphs
+
+        paragraphs = restore_paragraphs(meta, message.get("body", ""), result["citations"])
+        if paragraphs is not None:
+            result["paragraphs"] = paragraphs
     return result

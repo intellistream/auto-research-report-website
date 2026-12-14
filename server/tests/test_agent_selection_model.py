@@ -65,8 +65,19 @@ def test_selected_content_and_retrieval_reach_answer_model(worlds, publication, 
             assert chosen[0]["target"]["dailyReportId"] == chip["dailyReportId"]
             assert evidence["results"]
             assert all(row["target"]["anchor"] for row in evidence["results"])
+        assert chosen[0].get("citationSourceId") or chosen[0].get("citationSourceIds")
+        output = json.dumps(
+            dict(
+                paragraphs=[
+                    dict(
+                        text="SYNTHETIC_SELECTED_SOURCE_ANSWER",
+                        sources=[row["sourceId"] for row in data["sourceCatalog"]],
+                    )
+                ]
+            )
+        )
         chunks = [
-            {"choices": [{"delta": {"content": "SYNTHETIC_SELECTED_SOURCE_ANSWER"}}]},
+            {"choices": [{"delta": {"content": output}}]},
             {"choices": [{"delta": {}, "finish_reason": "stop"}]},
             {
                 "choices": [],
@@ -100,5 +111,57 @@ def test_selected_content_and_retrieval_reach_answer_model(worlds, publication, 
         if kind != "private":
             citations = [e["payload"] for e in events if "citationId" in e["payload"]]
             assert citations and all(c["publicTarget"]["anchor"] for c in citations)
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+@pytest.mark.parametrize("tool", ["decompose_report", "compare_reports"])
+def test_report_operations_use_model_selected_paragraph_sources_and_history(worlds, tool):
+    world = worlds()
+    identities = []
+    for index in range(2):
+        document = matrix.report_data(
+            sections=[dict(title="Method", body=f"Report evidence {index}.")]
+        )
+        identity = world.publish(report=document).job["id"]
+        assert world.outbox.run_once()["acked"] == 1
+        identities.append(identity)
+    arguments = (
+        dict(reportIds=identities) if tool == "compare_reports" else dict(reportId=identities[0])
+    )
+    requests = []
+
+    def supplier(request):
+        data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+        requests.append(data)
+        rows = data["evidence"]["comparisons" if tool == "compare_reports" else "sections"]
+        assert all(row["citationSourceId"] for row in rows if row["excerpt"])
+        chosen = rows[-1]["citationSourceId"]
+        output = json.dumps(dict(paragraphs=[dict(text="Report explanation.", sources=[chosen])]))
+        from test_fulltext_paragraph_answers import response
+
+        return response(output)
+
+    client = OpenAICompatibleAnswerLLMClient(
+        AnswerLLMConfig(api_key="synthetic-report-paragraph-key"),
+        transport=httpx.MockTransport(supplier),
+    )
+    world.runtime.answer_generator = build_answer_generator(client)
+    try:
+        turn, events = world.run_turn("Explain these reports", tool=tool, arguments=arguments)
+        history = world.request("GET", "/api/agent/sessions/" + world.session).json()
+        answer = next(
+            m
+            for m in history["messages"]
+            if m["turnId"] == turn["turnId"] and m["role"] == "assistant"
+        )
+        assert len(requests) == 1
+        assert len(answer["paragraphs"][0]["citations"]) == 1
+        assert (
+            answer["paragraphs"][0]["citations"][0]["resourceId"]
+            == requests[0]["evidence"]["comparisons" if tool == "compare_reports" else "sections"][
+                -1
+            ]["nodeId"]
+        )
     finally:
         world.client.portal.call(client.aclose)

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// @ts-expect-error Node Web Crypto supplies jsdom's missing browser primitive; the app has no Node typings.
+// Node Web Crypto supplies jsdom's missing browser primitive.
 import { webcrypto } from "node:crypto";
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -33,7 +33,14 @@ const latestVersion = catalog.days[latestDay].versions.find(row => row.sha256 ==
 const dailyReport = JSON.parse(publicText(`word-reports/${latestVersion.path}`)) as Report;
 const groupIndex = JSON.parse(publicText("group-research/index.json")) as GroupIndex;
 const figures = ["online-diagnosis.svg", "timing-boundaries.svg", "workload-baseline.svg", "workload-optimization.svg"];
-const topicIds = ["inference-diagnosis", "aclgraph", "speculative-decoding", "distributed-inference-control-plane"];
+const topicHeadings = {
+  "inference-diagnosis": "推理优化定位",
+  aclgraph: "ACL Graph",
+  "speculative-decoding": "Speculative Decoding",
+  "distributed-inference-control-plane": "分布式推理控制面",
+  "operator-optimization": "算子优化",
+};
+const topicIds = Object.keys(topicHeadings);
 const diagnosis = "/topics/inference-diagnosis";
 const research = "/research?project=p1&session=s1&job=j1";
 const stamp = "2026-12-02T00:00:00Z";
@@ -166,6 +173,8 @@ beforeEach(async () => {
     if (/^\/(word-reports|group-research|topic-assets|data|evidence)\//.test(path)) {
       return new Response(publicText(path.slice(1)), { headers: { "Content-Type": path.endsWith(".json") ? "application/json" : "text/plain" } });
     }
+    if (path === "/api/agent/local-files") return json({ files: [], total: 0, limit: 100, offset: 0 });
+    if (path === "/api/agent/local-files/limits") return json({ limits: { singleFileBytes: { pdf: 20971520, txt: 2097152, md: 2097152, html: 2097152 }, accountBytes: 209715200, accountFiles: 100 }, usage: { bytes: 0, files: 0 }, remaining: { bytes: 209715200, files: 100 } });
     if (path === "/api/session") return session ? json(session) : denied("authentication_required");
     if (path === "/api/session/logout") { session = undefined; return json({ ok: true }); }
     if (path === "/auth/local/login") { session = login(); return json(session); }
@@ -221,6 +230,7 @@ beforeEach(async () => {
       }
       return json(notes.find(row => row.externalNoteId === externalNoteId));
     }
+    if (path === "/api/admin/local-files/limits") return json({ limits: { accountBytes: 209715200, accountFiles: 100, singleFileBytes: { pdf: 20971520, txt: 10485760, md: 10485760, html: 10485760 } } });
     if (path === "/api/admin/members") return json({ members: [session!.member], next_offset: null });
     unexpected.push(`${method} ${path}`); throw new Error(`Unhandled Phase 2D HTTP request: ${method} ${path}`);
   });
@@ -242,7 +252,7 @@ afterEach(async () => {
 });
 
 describe("Phase 2D repo-local TraceLoom parity", () => {
-  it("keeps all four published topics and valid nonempty SVG figures", () => {
+  it("keeps the published topics and valid nonempty SVG figures", () => {
     expect(topics.topics.map(row => row.id)).toEqual(expect.arrayContaining(topicIds));
     for (const name of figures) {
       const svg = publicText(`topic-assets/inference-diagnosis/${name}`);
@@ -260,25 +270,38 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
   });
   it("shares all private API proxies between dev and preview", () => {
     const prefixes = JSON.parse(viteConfig.match(/Object\.fromEntries\((\[[^\]]+\])/s)![1]);
-    expect(prefixes).toEqual(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/auth", "/api/session"]);
-    expect(viteConfig).toMatch(/\.map\(prefix => \[prefix, \{ target: env\.RESEARCH_API_PROXY, changeOrigin: true \}\]\)/);
+    expect(prefixes).toEqual(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]);
+    expect(viteConfig).toMatch(/\.map\(prefix => \[prefix, \{ target: env\.RESEARCH_API_PROXY, changeOrigin: false \}\]\)/);
     for (const server of ["server", "preview"]) expect(viteConfig).toMatch(new RegExp(`${server}: \\{[^}]*proxy: researchProxy`));
   });
 });
 
 describe("Phase 2D real DocxPreview public deep links", () => {
-  it("opens the topic directory and all four topic destinations", async () => {
+  it("returns from questions and sources to the current MOD directory", async () => {
+    mount("/group-mods?view=community&team=other");
+    await screen.findByRole("heading", {name: "MOD 与社区对照", level: 1});
+    for (const name of ["后续研究问题", "来源与口径"]) {
+      fireEvent.click(await screen.findByRole("link", {name}));
+      await screen.findByRole("heading", {name, level: 1});
+      fireEvent.click(screen.getByRole("link", {name: "返回 MOD 目录与筛选"}));
+      await screen.findByRole("heading", {name: "MOD 与社区对照", level: 1});
+      expect(screen.getByTestId("phase2d-location").textContent).toContain("view=research-community");
+      expect(screen.getByTestId("phase2d-location").textContent).toContain("team=other");
+    }
+  });
+  it("opens the topic directory and waits for each destination to render", async () => {
     const app = mount("/topics");
     await screen.findByRole("heading", { name: "推理优化定位" }, { timeout: 5000 });
     for (const id of topicIds) {
       expect(document.querySelector(`.topic-directory a[href='/topics/${id}']`)).toBeTruthy();
     }
-    for (const id of topicIds.filter(id => id !== "inference-diagnosis")) {
+    for (const [id, title] of Object.entries(topicHeadings)) {
       await app.go(`/topics/${id}`);
-      await waitFor(() => expect(document.querySelector(".topic-page h1")?.textContent).toBeTruthy());
+      // Suspense can keep the previous page's heading mounted while the detail bundle loads.
+      await waitFor(() => expect(document.querySelector(".topic-page h1")?.textContent?.trim()).toBe(title), { timeout: 5000 });
       expect(document.body.textContent).not.toMatch(/没有找到该专题|格式不受支持/);
     }
-  });
+  }, 15000);
   it("renders guide, optimization demo, explorer and all four figures across guide and analysis", async () => {
     mount(diagnosis);
     await screen.findByRole("heading", { name: "推理优化定位", level: 1 });
@@ -308,7 +331,7 @@ describe("Phase 2D real DocxPreview public deep links", () => {
       fireEvent.click(await screen.findByRole("link", { name: /TraceLoom 推理时间线分析/ }));
     }
     await screen.findByRole("heading", { name: "TraceLoom 推理时间线分析", level: 1 });
-    expect(screen.getByTestId("phase2d-location").textContent).toContain("/group-mods/traceloom");
+    expect(screen.getByTestId("phase2d-location").textContent).toContain("/group-mods?researchMod=traceloom");
     expect(screen.queryByRole("alert")).toBeNull();
   });
   it.each(["/reports", "/reports/latest", `/reports/${latestDay}`])("opens daily archive/reader at %s", async path => {

@@ -3,6 +3,7 @@ import type { ResearchReport } from "./topic-report";
 import { codePointLength, encodeReportSelectionAnchor, sliceByCodePoints } from "./WorkbenchReportSelection";
 
 import { paragraphAt, paragraphOffset, paragraphRange, paragraphText } from "./public-selection-dom";
+import { publicDailyIntro } from "./public-reader-notes";
 
 export const PUBLIC_PROJECTION = "public-text-v1";
 const HASH = /^[a-f0-9]{64}$/;
@@ -38,7 +39,7 @@ export function parsePublicEntryParagraph(parts: Part[]): ParsedPublicRow {
 }
 export function projectDaily(report: Report): PublicProjection {
   const blocks = new Map<string, string>();
-  report.intro.forEach((parts, i) => blocks.set(`/intro/${i}`, parts.map(p => p.text).join("")));
+  publicDailyIntro(report).forEach(({ parts, index }) => blocks.set(`/intro/${index}`, parts.map(p => p.text).join("")));
   report.sections.forEach((section, s) => section.blocks.forEach((block, b) => {
     const ptr = `/sections/${s}/blocks/${b}`;
     if (block.kind === "paragraph") blocks.set(`${ptr}/parts`, block.parts.map(p => p.text).join(""));

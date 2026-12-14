@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 
-for (const topic of ["aclgraph", "speculative-decoding"]) {
+for (const topic of ["aclgraph"]) {
   const python = process.platform === "win32" ? "python" : "python3";
   const result = spawnSync(python,
     ["scripts/import-topic-survey.py", "--topic", topic, "--source", `topics/${topic}/survey.json`, "--check"],

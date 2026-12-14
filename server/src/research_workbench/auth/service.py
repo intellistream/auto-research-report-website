@@ -47,6 +47,8 @@ class _Membership(_Input):
     status: Literal["active", "disabled"] | None = None
     daily_generation_limit: int | None = Field(default=None, ge=0, le=100000)
     active_job_limit: int | None = Field(default=None, ge=1, le=100)
+    local_file_bytes_limit: int | None = Field(default=None, ge=1, lt=2**63)
+    local_file_count_limit: int | None = Field(default=None, ge=1, lt=2**63)
 
     @field_validator("*")
     @classmethod
@@ -536,18 +538,27 @@ class AuthService:
                 return response
             return await self._local_response(token)
 
+        async def revoke_session(request, member, **options):
+            async def revoke():
+                return await asyncio.to_thread(
+                    self.store.revoke, cookie(request, self._name("session")), **options
+                )
+
+            runtime = getattr(self.store, "interactive", None)
+            if runtime is not None:
+                return await runtime.mutate(member.user_id, "logout", revoke)
+            return await revoke()
+
         @router.post("/api/session/logout", status_code=204)
         async def logout(request: Request, member: CurrentMember = Depends(require_member)):
-            await asyncio.to_thread(self.store.revoke, cookie(request, self._name("session")))
+            await revoke_session(request, member)
             response = Response(status_code=204)
             self._clear_cookie(response, "session")
             return response
 
         @router.post("/api/session/logout-all", status_code=204)
         async def logout_all(request: Request, member: CurrentMember = Depends(require_member)):
-            await asyncio.to_thread(
-                self.store.revoke, cookie(request, self._name("session")), all_sessions=True
-            )
+            await revoke_session(request, member, all_sessions=True)
             response = Response(status_code=204)
             self._clear_cookie(response, "session")
             return response
@@ -641,7 +652,7 @@ class AuthService:
                         changes,
                         actor_authz_version=member.authz_version,
                     )
-                ).public()
+                ).public(include_local_file_limits=True)
             }
 
         return router

@@ -191,7 +191,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     await readyAgent(LIVE_UI_TIMEOUT); await screen.findByRole("article", { name: "结构化报告" });
     const section = document.querySelector<HTMLElement>(`[data-report-section-anchor="${NESTED_SECTION}"]`)!;
     fireEvent.click(within(section).getByRole("button", { name: "就这节提问" }));
-    await click("选择技能与引用"); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
+    fireEvent.change(composer(), { target: { value: "@检索笔记" } }); fireEvent.click(screen.getByRole("option", { name: "@检索笔记" }));
     fireEvent.change(composer(), { target: { value: "请核对这个章节的证据" } });
     const reference = () => document.querySelector(".wb-agent-composer [data-ref-id]")?.getAttribute("data-ref-id");
     const id = reference();
@@ -336,7 +336,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     const session = await agent.createSession({ studyId: v4.studyId, title: "Feedback query session" });
     mountWorkbench(`/research?project=${v4.studyId}&session=${session.sessionId}`);
     await readyAgent(LIVE_UI_TIMEOUT);
-    await click("选择技能与引用");
+    fireEvent.change(composer(), { target: { value: "@查询我的反馈" } });
     fireEvent.click(await screen.findByRole("option", { name: "@查询我的反馈" }));
     fireEvent.change(screen.getByLabelText("原文或说明关键词"), { target: { value: "反馈联调唯一词" } });
     fireEvent.change(screen.getByLabelText("评价", { selector: "select" }), { target: { value: "problem" } });

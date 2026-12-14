@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 
 import { verifyReaderRelease } from "./public-feedback-release.mjs";
+import { checkPublicReaderNotes } from "./check-public-reader-notes.mjs";
 
 const root = new URL("../public/feedback-pages/", import.meta.url);
 const indexBytes = await readFile(new URL("index.json", root));
@@ -53,3 +54,4 @@ for (const version of new Set(Object.values(index))) {
 console.log(
   Object.keys(index).length + " public views and " + checkedMedia.size + " archived graphics verified",
 );
+console.log("Public reader text verified:", await checkPublicReaderNotes());
