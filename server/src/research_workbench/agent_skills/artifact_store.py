@@ -213,6 +213,8 @@ class ArtifactStore(MaterialManifestStore):
 
     def get_artifact(self, identity, run_id, artifact_id, *, with_length=False):
         with self.access(identity, run_id) as (db, _, row, _):
+            if row["workflow_version"] == "research-v2" and row["state"] == "revoked":
+                raise fail(409, "source_revoked")
             self._expire_artifacts(db, row)
             artifact = db.execute(
                 "SELECT * FROM agent_skill_artifacts WHERE run_id=? AND artifact_id=?",

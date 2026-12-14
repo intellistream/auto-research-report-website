@@ -47,33 +47,15 @@ def revoke_runs(db, identities, *, reason, source_key="authorization", now=None)
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_stage_record'"
         ).fetchone():
             db.execute("DELETE FROM research_stage_record WHERE run_id=?", (identity,))
-        for artifact in db.execute(
-            "SELECT * FROM agent_skill_artifacts WHERE run_id=?", (identity,)
-        ).fetchall():
-            clean = dict(
-                id=artifact["artifact_id"],
-                runId=identity,
-                revision=artifact["revision"],
-                schemaVersion=1,
-                kind=artifact["kind"],
-                retentionClass=artifact["retention_class"],
-                readableUntil=datetime.fromtimestamp(
-                    artifact["readable_until"], timezone.utc
-                ).isoformat()
-                if artifact["readable_until"] is not None
-                else None,
-            )
-            clean.update(
-                markdown="",
-                evidenceIds=[],
-                judgmentIds=[],
-                state="revoked",
-                readLimitations=[reason],
-            )
+        if row["workflow_version"] == "research-v2":
+            # Parent edges and stage fragments must be removed before their artifacts.
             db.execute(
-                "UPDATE agent_skill_artifacts SET state='revoked',body_json=? WHERE artifact_id=?",
-                (json.dumps(clean), artifact["artifact_id"]),
+                "DELETE FROM agent_research_dependencies WHERE target_kind='artifact' AND target_id IN (SELECT artifact_id FROM agent_skill_artifacts WHERE run_id=?)",
+                (identity,),
             )
+            db.execute("DELETE FROM agent_skill_artifacts WHERE run_id=?", (identity,))
+        else:
+            _redact_legacy_artifacts(db, identity, reason)
         if v2:
             if (
                 changed
@@ -91,6 +73,36 @@ def revoke_runs(db, identities, *, reason, source_key="authorization", now=None)
                 "WHERE run_id=? AND state='running'",
                 (now, identity),
             )
+
+
+def _redact_legacy_artifacts(db, identity, reason):
+    for artifact in db.execute(
+        "SELECT * FROM agent_skill_artifacts WHERE run_id=?", (identity,)
+    ).fetchall():
+        clean = dict(
+            id=artifact["artifact_id"],
+            runId=identity,
+            revision=artifact["revision"],
+            schemaVersion=1,
+            kind=artifact["kind"],
+            retentionClass=artifact["retention_class"],
+            readableUntil=datetime.fromtimestamp(
+                artifact["readable_until"], timezone.utc
+            ).isoformat()
+            if artifact["readable_until"] is not None
+            else None,
+        )
+        clean.update(
+            markdown="",
+            evidenceIds=[],
+            judgmentIds=[],
+            state="revoked",
+            readLimitations=[reason],
+        )
+        db.execute(
+            "UPDATE agent_skill_artifacts SET state='revoked',body_json=? WHERE artifact_id=?",
+            (json.dumps(clean), artifact["artifact_id"]),
+        )
 
 
 def revoke_scope(db, *, reason, session=None, project=None, epoch=None, now=None):

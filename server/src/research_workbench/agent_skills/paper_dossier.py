@@ -6,7 +6,8 @@ import os
 from fastapi import HTTPException
 
 from ..project_evidence.resolver import fail
-from .evidence_packet import coverage
+from .claim_checks import verified_fact
+from .evidence_packet import coverage, fully_read
 from .paper_index import VERSION, digest, index
 
 
@@ -84,7 +85,7 @@ def parents(store, db, control, identity, manifest, spans):
     ):
         body = json.loads(row["body_json"])
         if not set(body["directory"]) <= spans.keys() or not any(
-            c["status"] == "supported" for c in body["claims"]
+            verified_fact(c, spans) for c in body["claims"]
         ):
             continue
         try:
@@ -125,7 +126,7 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
             ).fetchone()[0]
         )
         for c in parent["claims"]:
-            if c["status"] == "supported" and set(c["spanIds"]) <= sent:
+            if verified_fact(c, spans) and set(c["spanIds"]) <= sent:
                 inherited[c["id"]] = c
     cited = {i for c in merged for i in c["spanIds"] + c["counterSpanIds"]}
     cited.update(packet["cited"])
@@ -149,9 +150,7 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
         for eid, issue in issues.items()
     }
     for stat in stats.values():
-        stat["full"] = stat["full"] and not any(
-            stat[k] for k in ("unparsed", "untrusted", "locatorOnly", "restricted")
-        )
+        stat["full"] = fully_read(stat)
     body = dict(
         key=key,
         revision=artifact.revision,
@@ -189,6 +188,45 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
     return stats
 
 
+def public_facts(body, spans):
+    """No partial quotes: truncation could remove a qualifier or reverse polarity."""
+    remaining = {}
+    for span in spans.values():
+        key = (span["sourceKey"], span["page"])
+        remaining[key] = remaining.get(key, 0) + len(span["text"])
+    # Shared across inherited and direct facts, including echoed condition strings.
+    remaining = {k: min(192, max(0, (n - 1) // 4)) for k, n in remaining.items()}
+    seen = set()
+    quoted = set()
+    for claim in (*body["claims"], *body["inherited"]):
+        if not verified_fact(claim, spans):
+            continue
+        sid = claim["spanIds"][0]
+        span = spans[sid]
+        key = (span["sourceKey"], span["page"])
+        statement = claim["statement"]
+        identity = (key, statement, tuple(sorted(claim["conditions"].items())))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        fact = {
+            field: claim[field] for field in ("id", "role", "status", "originRevision", "spanIds")
+        }
+        cost = len(statement) + sum(len(v) for v in claim["conditions"].values())
+        quote = (key, statement.strip().rstrip(".。;；"))
+        if quote not in quoted and cost <= min(96, remaining[key]):
+            quoted.add(quote)
+            remaining[key] -= cost
+            yield dict(fact, statement=statement, conditions=claim["conditions"])
+        else:
+            yield dict(
+                fact,
+                statement="仅提供定位，请回原页核对完整原句。",
+                conditions={},
+                locatorOnly=True,
+            )
+
+
 def read(store, identity, project, aid, revision):
     args = (project, aid, revision)
     where = " FROM research_dossier WHERE project_id=? AND id=? AND revision=?"
@@ -208,9 +246,9 @@ def read(store, identity, project, aid, revision):
         if digest([spans, issues]) != plan["index"]:
             raise fail(404, "not_found")
         body = json.loads(row[1])
-        facts = [c for c in body["claims"] if c["status"] == "supported"]
-        # Keep contradictory values alongside each other; no last-writer wins.
-        facts.extend(body["inherited"])
+        facts = list(public_facts(body, spans))
+        for stat in body["coverage"].values():
+            stat["full"] = fully_read(stat)
         return dict(
             revision=revision,
             coverage=body["coverage"],

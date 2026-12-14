@@ -248,6 +248,17 @@ class LocalFileWorker:
                 (file_id, version),
             ).fetchone():
                 return False
+            old_source = db.execute(
+                "SELECT source_version FROM kb_sources WHERE source_key=?", (source,)
+            ).fetchone()
+            if any(
+                v is not None and v != version
+                for v in (file["parse_version"], old_source[0] if old_source else None)
+            ):
+                # The old version is still authoritative until this writer commits.
+                from ..agent_skills.material_manifest import revoke_manifests
+
+                revoke_manifests(db, [source])
             db.execute(
                 "INSERT INTO kb_sources(source_key,source_id,source_type,source_version,title,state,created_at,updated_at) VALUES(?,?,'local_file',?,?,'ready',?,?) ON CONFLICT(source_key) DO UPDATE SET source_version=excluded.source_version,updated_at=excluded.updated_at",
                 (source, file_id, version, file["filename"], now, now),

@@ -118,3 +118,16 @@ it("exports a short legacy report with no length header and null verification", 
   expect(getStageContent).not.toHaveBeenCalled();
   expect(resumeSkillRun).not.toHaveBeenCalled();
 });
+
+it.each(["1", "无"])("rechecks historical coverage in both receipt views, pending %s", async pending => {
+  const reason = "程序扫描 1 页 · 实际已读 1 页（1/1 块） · 全文已读 · 视觉待核页 " + pending;
+  const run = { ...skillRunPartialFixture, workflowVersion: "research-v2", artifacts: [],
+    receipts: [{ ...skillRunPartialFixture.receipts[0], reason }] };
+  const api = { getSkillRun: async () => run, getVerification: async () => null } as unknown as WorkbenchSkillRunsApi;
+  render(createElement(WorkbenchSkillRunPanel, {
+    api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true,
+  }));
+  await screen.findAllByText(/视觉待核页/);
+  expect(screen.queryAllByText(/全文已读/)).toHaveLength(pending === "无" ? 2 : 0);
+  expect(screen.queryAllByText(/仅核对文字层/)).toHaveLength(pending === "无" ? 0 : 2);
+});

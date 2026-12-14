@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { coverageReason } from "./workbench-library-preview";
 import { agentAbortable } from "./workbench-agent-api";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import {
@@ -586,7 +587,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
             </section>;
           })}
           {run.workflowVersion === "research-v2" && !run.sourceRedacted && run.receipts.map((r, i) =>
-            r.reason?.startsWith("程序扫描") && <p key={r.evidenceId}>材料 {i + 1} · {r.reason}</p>)}
+            r.reason?.startsWith("程序扫描") && <p key={r.evidenceId}>材料 {i + 1} · {coverageReason(r.reason)}</p>)}
           <details className="wb-receipts"><summary>
             {run.receipts.map((receipt, i) => {
               const item = evidence.find(source => source.id === receipt.evidenceId);
@@ -606,7 +607,7 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
           </dl>
           <ul>{run.receipts.map(receipt => <li key={receipt.evidenceId}>
             <strong>{receipt.evidenceId}</strong>：{receiptLabels[receipt.status]}
-            {receipt.reason && <p>{receipt.reason === "engine_materials_unsupported" ? "私有 PDF 未发送到远端，未传输、未消费。" : `原因：${receipt.reason}`}</p>}
+            {receipt.reason && <p>{receipt.reason === "engine_materials_unsupported" ? "私有 PDF 未发送到远端，未传输、未消费。" : `原因：${coverageReason(receipt.reason)}`}</p>}
             {receipt.consumedDigest && <p>消费摘要：{receipt.consumedDigest}</p>}
             {receipt.consumerStage && <p>消费阶段：{receipt.consumerStage}</p>}
           </li>)}</ul>{!run.receipts.length && <p>暂无消费回执；选中材料不表示已读。</p>}</details>

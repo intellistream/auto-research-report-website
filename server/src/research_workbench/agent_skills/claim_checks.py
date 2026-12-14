@@ -61,41 +61,70 @@ def matches(span, statement, c):
             for i, cell in enumerate(span["cells"], 1)
         ]
     else:
-        candidates = re.split(r"(?<=[。；;])|(?<=\.)\s+", text)
-    if not statement or re.search(r"单调|monoton|从未|未做|never|no evidence", statement, re.I):
-        return False
-    if any(not v.strip() or v not in text for v in c.values()) and span["kind"] != "table":
+        candidates = re.split(r"(?<=[。！？；;])|(?<=[.!?])\s+", text)
+    if not statement.strip() or re.search(r"单调|monoton", statement, re.I):
         return False
     numeric = bool(re.search(r"\d", statement) or c.get("value"))
     if numeric and (
         set(c) != set(FIELDS)
-        or any(
-            not isinstance(v, str) or not v.strip() or v.lower() in ("unknown", "n/a", "未知", "-")
-            for v in c.values()
-        )
+        or any(v.strip().lower() in ("", "unknown", "n/a", "未知", "-") for v in c.values())
     ):
         return False
 
-    def hit(sentence):
-        if statement not in sentence:
-            return False
+    def hit(sentence, cell):
+        sentence = sentence.strip()
+        # A punctuation-free transcription is fine; no words may be omitted.
+        complete = statement.strip() in (sentence, sentence.rstrip(".。;；"))
         if not numeric:
-            return sentence.count(statement) == 1 and all(v in sentence for v in c.values())
-        if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", c["value"]):
+            return complete and all(v.strip() and v in sentence for v in c.values())
+        # Never combine two candidate groups into a single condition tuple.
+        if re.search(
+            r"\b(?:vs|versus|compared (?:to|with)|against|whereas|respectively|absent|missing|unavailable|or)\b|相比|对比|分别|缺席|未测",
+            sentence,
+            re.I,
+        ):
             return False
-        pair = re.escape(c["value"]) + r"\s*" + re.escape(c["unit"]) + r"(?![A-Za-z0-9])"
-        return (
-            all(
-                re.search(r"(?<![A-Za-z0-9.])" + re.escape(c[k]) + r"(?![A-Za-z0-9])", sentence)
-                for k in FIELDS[:-2]
-            )
-            and len(re.findall(r"(?<![\d.])" + pair, sentence)) == 1
-            and re.search(pair, statement)
-            and not re.search(r"absent|missing|unavailable|缺席|未测", sentence, re.I)
-            and len(re.findall(r"\d+(?:\.\d+)?\s*" + re.escape(c["unit"]), sentence)) == 1
+        unit = re.escape(c["unit"])
+        atom = rf"(?<![\w.+−–-])([+−–-]?\d+(?:\.\d+)?)\s*{unit}(?![\w/])"
+        # Never detach a sign separated by layout whitespace. A header alone
+        # cannot supply a result when its table cell is blank or carries another value.
+        if re.search(r"[+−–-]\s+\d", sentence):
+            return False
+        values = re.findall(atom, sentence)
+        if (
+            values != [c["value"]]
+            or re.findall(atom, statement) != values
+            or re.findall(atom, cell) != values
+        ):
+            return False
+        # A bare value is safe only in a unique cell or an explicit tuple,
+        # never as a fragment of qualified or negative prose.
+        rest = sentence
+        for k in sorted(FIELDS[:-2], key=lambda k: -len(c[k])):
+            term = r"(?<![A-Za-z0-9.])" + re.escape(c[k]) + r"(?![A-Za-z0-9])"
+            rest, n = re.subn(term, " ", rest)
+            if n != 1:
+                return False
+        residual = re.sub(atom, " ", rest)
+        if re.search(r"\d+\s*[BMK]\b|\b[A-Z][A-Z0-9]{1,}\b|\b\w*[a-z][A-Z]\w*\b", residual):
+            return False
+        return complete or (
+            re.fullmatch(atom, statement) is not None and not re.search(r"\w", residual)
         )
 
-    return sum(bool(hit(x)) for x in candidates) == 1
+    cells = span["cells"] if span["kind"] == "table" else candidates
+    return sum(hit(x, cell) for x, cell in zip(candidates, cells, strict=True)) == 1
+
+
+def verified_fact(claim, spans):
+    """Revalidate historical support before either projection or reuse."""
+    ids = claim["spanIds"]
+    return (
+        claim["status"] == "supported"
+        and len(ids) == 1
+        and ids[0] in spans
+        and matches(spans[ids[0]], claim["statement"], claim["conditions"])
+    )
 
 
 def check(proposal, spans, revision):

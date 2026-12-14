@@ -8,6 +8,7 @@ from itertools import zip_longest
 from types import SimpleNamespace
 
 from ..project_evidence.resolver import fail
+from .claim_checks import verified_fact
 from .nature_skill_prompts import build_prompt, span_input
 from .paper_index import VERSION, digest, index
 
@@ -103,8 +104,21 @@ def coverage(spans, sent, cited=(), verified=()):
     )
 
 
+def fully_read(s):
+    """Also downgrade persisted snapshots produced before the visual gate."""
+    return bool(
+        s["full"]
+        and s["readableBlocks"]
+        and s["sentBlocks"] == s["readableBlocks"]
+        and not any(
+            s[k]
+            for k in ("unparsed", "untrusted", "locatorOnly", "restricted", "visualPendingPages")
+        )
+    )
+
+
 def summary(s):
-    label = "全文已读" if s["full"] else "仅核对文字层"
+    label = "全文已读" if fully_read(s) else "仅核对文字层"
     return (
         f"程序扫描 {len(s['scanned'])} 页 · 实际已读 {len(s['sent'])} 页（{s['sentBlocks']}/{s['readableBlocks']} 块）"
         f" · 模型引用 {len(s['cited'])} 页 · 人工复核 {len(s['verified'])} 页 · {label}"
@@ -154,7 +168,7 @@ def build(store, db, manifest, row, spec):
         (row["run_id"], row["run_id"]),
     ):
         for claim in json.loads(r[0])["claims"]:
-            if claim["status"] in ("supported", "inference") and claim["spanIds"]:
+            if claim["spanIds"] and (claim["status"] == "inference" or verified_fact(claim, spans)):
                 history.setdefault(claim["spanIds"][0], {})[
                     digest([claim["statement"], claim["conditions"], claim["status"]])
                 ] = claim

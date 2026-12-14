@@ -120,3 +120,78 @@ def test_budget_diagnostic_and_missing_column():
     assert (
         check(claim, {"a": dict(kind="locator_only", text=sentence)}, 1)["status"] == "unverified"
     )
+
+
+@pytest.mark.parametrize("sign", ["-", "+", "−", "–"])
+def test_signed_atom(sign):
+    source = sentence.replace("12.6", sign + "12.6")
+    data = {"a": dict(kind="body", text=source)}
+    for proposed in ["", "-" if sign == "+" else "+"]:
+        wrong = claim | dict(
+            statement=proposed + "12.6×", conditions=conditions | dict(value=proposed + "12.6")
+        )
+        assert check(wrong, data, 1)["status"] == "unverified"
+    exact = claim | dict(
+        statement=sign + "12.6×", conditions=conditions | dict(value=sign + "12.6")
+    )
+    assert check(exact, data, 1)["status"] == "supported"
+    assert check(exact | dict(statement="12.6×"), data, 1)["status"] == "unverified"
+    assert check(exact | dict(statement=source), data, 1)["status"] == "supported"
+
+
+@pytest.mark.parametrize("link", ["vs", "compared to", "versus", ",", "and", "/"])
+def test_parallel_groups_not_bound_by_cooccurrence(link):
+    text = f"175B MII {link} 66B vLLM chat LongBench tightening P99 90% A100 TP4 12.6×"
+    for group in [conditions, conditions | dict(model="175B", baseline="MII")]:
+        for statement in ("12.6×", text):
+            assert (
+                check(
+                    claim | dict(statement=statement, conditions=group),
+                    {"a": dict(kind="body", text=text)},
+                    1,
+                )["status"]
+                == "unverified"
+            )
+    assert (
+        check(
+            claim | dict(statement="12.6×"),
+            {"a": dict(kind="body", text="175B MII; " + sentence)},
+            1,
+        )["status"]
+        == "supported"
+    )
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "No ",
+        "not ",
+        "never ",
+        "neither ",
+        "without ",
+        "fail to ",
+        "cannot ",
+        "lack ",
+        "Only with identical workloads, ",
+        "未",
+        "无",
+        "不",
+    ],
+)
+def test_qualifiers_are_part_of_evidence(prefix):
+    tail = "观察到显著加速。" if len(prefix) == 1 else "improvement was observed."
+    text = prefix + tail
+    data = {"a": dict(kind="body", text=text)}
+    assert check(claim | dict(statement=tail, conditions={}), data, 1)["status"] == "unverified"
+    assert check(claim | dict(statement=text, conditions={}), data, 1)["status"] == "supported"
+
+
+def test_number_in_header_or_detached_sign_is_not_a_result():
+    header = dict(
+        kind="table", text="raw", row="66B", headers=[["model", sentence[4:]]], cells=["missing"]
+    )
+    assert check(claim | dict(statement="12.6×"), {"a": header}, 1)["status"] == "unverified"
+    for value in ["− 12.6×", "- 12.6×", "+ 12.6×"]:
+        span = dict(kind="body", text=sentence.replace("12.6×", value))
+        assert check(claim | dict(statement="12.6×"), {"a": span}, 1)["status"] == "unverified"

@@ -95,3 +95,9 @@ export class LibraryPreviewApi extends AgentHttpClient {
     });
   }
 }
+
+// Old receipt strings may predate the visual coverage gate.
+export function coverageReason(reason: string, pending: readonly number[] = []): string {
+  return pending.length || /视觉待核页\s*[:：]?\s*\d/.test(reason)
+    ? reason.replaceAll("全文已读", "仅核对文字层") : reason;
+}

@@ -33,7 +33,7 @@ def enabled(monkeypatch):
 def start(runs, paper, key="0", skill="paper_reading"):
     with runs.env.kb.transaction(OWNER) as db:
         db.execute(
-            "UPDATE kb_nodes SET body='We evaluate throughput under identical workloads.' WHERE node_id='node'"
+            "UPDATE kb_nodes SET body='We evaluate throughput. We keep all other runtime conditions fixed and repeat the comparison under identical workloads.' WHERE node_id='node'"
         )
     preview = lib.post(runs, [paper], requestKey="p" + key)
     assert preview.status_code == 201, preview.text
@@ -207,7 +207,8 @@ def test_opposing_facts_are_preserved_in_second_skill(runs, paper, go, enabled, 
     second = "Latency fell in the long run"
     with env.kb.transaction(OWNER) as db:
         db.execute(
-            "UPDATE kb_nodes SET body=? WHERE node_id='node'", (first + ". " + second + ".",)
+            "UPDATE kb_nodes SET body=? WHERE node_id='node'",
+            (first + ". " + second + ". " + "Unrelated methods detail. " * 10,),
         )
 
     def respond(key):
@@ -237,3 +238,262 @@ def test_opposing_facts_are_preserved_in_second_skill(runs, paper, go, enabled, 
     data = lib.pins.call(runs, "GET", url(result)).json()
     assert {c["statement"] for c in data["facts"]} == {first, second}
     assert not any(row["cited"] for row in data["coverage"].values())
+
+
+files = lib.files
+DERIVED = ("research_dossier", "research_parent", "research_stage_record", "agent_skill_artifacts")
+
+
+def snapshot(env):
+    with env.kb.connection(OWNER) as db:
+        return [list(map(tuple, db.execute(f"SELECT * FROM {t} ORDER BY rowid"))) for t in DERIVED]
+
+
+def job_for(env, paper, version):
+    job = dict(job_id="retry", file_id=paper["fileId"], parse_version=version, claim_token="owner")
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "INSERT INTO local_file_jobs(job_id,file_id,parse_version,state,claim_token,created_at,updated_at) VALUES(:job_id,:file_id,:parse_version,'running',:claim_token,1,1)",
+            job,
+        )
+    return job
+
+
+PUBLISHED = dict(
+    ok=True,
+    result=dict(
+        coverage=dict(totalPages=1, usablePages=[1]),
+        segments=[
+            dict(
+                location=dict(kind="pdf", page=1),
+                text="The new version is available.",
+                title="New",
+                representation="native",
+                aiReviewed=False,
+            )
+        ],
+    ),
+)
+
+
+@pytest.mark.parametrize("action", ["reparse", "unbind", "delete", "pin", "cold"])
+def test_synchronous_erasure_before_get(runs, paper, enabled, go, env, files, monkeypatch, action):
+    from research_workbench.agent_storage import apply_report_cold_archive
+
+    mock(go)
+    chain = [start(runs, paper, str(i), skill) for i, skill in enumerate(nature.WORKFLOWS)]
+    with env.kb.transaction(OWNER) as db:
+        binding = db.execute(
+            "SELECT binding_id FROM local_file_bindings WHERE file_id=?", (paper["fileId"],)
+        ).fetchone()[0]
+        for part, kind in [
+            (-1, "call_cursor"),
+            (-3, "call_cursor"),
+            (1, "partial_draft"),
+            (2, "content_part"),
+        ]:
+            db.execute(
+                "INSERT INTO research_stage_record VALUES(?,'extra',1,?,NULL,?,'{}',?)",
+                (chain[-1]["id"], part, kind, env.clock() + 600),
+            )
+    assert list(map(len, snapshot(env))) == [10, 6, 24, 10]
+    monkeypatch.delenv("WORKBENCH_RESEARCH_V2")
+    fid = paper["fileId"]
+    if action == "reparse":
+        assert files[2].publish(OWNER, job_for(env, paper, "v-next"), PUBLISHED)
+    elif action == "unbind":
+        files[1].unbind(OWNER, fid, binding)
+    elif action == "delete":
+        files[1].delete(OWNER, fid)
+    elif action == "pin":
+        eid = chain[0]["receipts"][0]["evidenceId"]
+        assert (
+            lib.pins.call(
+                runs, "DELETE", lib.pins.endpoint(env) + "/" + eid, headers={"If-Match": "1"}
+            ).status_code
+            == 204
+        )
+    else:
+        report = lib.pins.report_source(runs, env)["sourceKey"]
+        with env.kb.transaction(OWNER) as db:
+            db.execute("UPDATE kb_sources SET readable_until=1 WHERE source_key=?", (report,))
+            db.execute(
+                "INSERT INTO agent_source_refs VALUES(?,'source',?)", (report, "local_file:" + fid)
+            )
+        assert apply_report_cold_archive(env.kb, OWNER, report, now=env.clock())
+    # No GET before these assertions: reads can otherwise hide a missed publication hook.
+    assert list(map(len, snapshot(env))) == [0, 0, 0, 0]
+    with env.kb.connection(OWNER) as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM agent_skill_runs WHERE state='revoked' AND checkpoint_json='{}'"
+            ).fetchone()[0]
+            == 4
+        )
+        assert not db.execute(
+            "SELECT 1 FROM agent_research_dependencies WHERE target_kind='artifact'"
+        ).fetchone()
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    for run in chain:
+        for artifact in run["artifacts"]:
+            response = lib.pins.call(
+                runs, "GET", f"/api/agent/skill-runs/{run['id']}/artifacts/{artifact['id']}"
+            )
+            assert response.status_code == 409 and "source_revoked" in response.text
+        assert lib.pins.call(runs, "GET", url(run)).status_code == 404
+
+
+@pytest.mark.parametrize("case", ["same", "failed", "rollback", "stale"])
+def test_no_erasure_without_version_commit(runs, paper, enabled, go, env, files, case):
+    mock(go)
+    start(runs, paper)
+    start(runs, paper, "child", "problem_definition")
+    before = snapshot(env)
+    job = job_for(env, paper, paper["parseVersion"] if case == "same" else "v-next")
+    publish = files[2].publish
+    if case == "rollback":
+        with env.kb.transaction(OWNER) as db:
+            db.execute(
+                "CREATE TRIGGER stop_publish BEFORE UPDATE OF parse_version ON local_files BEGIN SELECT raise(ABORT,'rollback'); END"
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="rollback"):
+            publish(OWNER, job, PUBLISHED)
+    elif case == "failed":
+        assert publish(OWNER, job, dict(ok=False, error=dict(code="parse_failed")))
+    else:
+        if case == "stale":
+            job["claim_token"] = "stale"
+        assert not publish(OWNER, job, PUBLISHED)
+    assert snapshot(env) == before
+    with env.kb.connection(OWNER) as db:
+        assert (
+            db.execute("SELECT parse_version FROM local_files").fetchone()[0]
+            == paper["parseVersion"]
+        )
+        assert (
+            db.execute(
+                "SELECT source_version FROM kb_sources WHERE source_type='local_file'"
+            ).fetchone()[0]
+            == paper["parseVersion"]
+        )
+
+
+@pytest.mark.parametrize("skill", list(nature.WORKFLOWS))
+def test_visual_gap_overrides_historical_full(runs, env, enabled, go, paper, skill):
+    mock(go)
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE local_file_versions SET coverage_json=json_set(coverage_json,'$.totalPages',1)"
+        )
+    run = start(runs, paper, skill=skill)
+    for stale in (False, True):
+        if stale:
+            with env.kb.transaction(OWNER) as db:
+                for table, column in (
+                    ("agent_skill_runs", "checkpoint_json"),
+                    ("research_dossier", "body_json"),
+                ):
+                    for rid, raw in db.execute(f"SELECT rowid,{column} FROM {table}").fetchall():
+                        body = json.loads(raw)
+                        for stat in body["coverage"].values():
+                            stat["full"] = True
+                        db.execute(
+                            f"UPDATE {table} SET {column}=? WHERE rowid=?", (json.dumps(body), rid)
+                        )
+        response = lib.pins.call(runs, "GET", url(run))
+        stat = next(iter(response.json()["coverage"].values()))
+        assert stat["visualPendingPages"] == [1] and not stat["full"]
+        receipt = lib.wf.get(runs, run).json()["receipts"][0]["reason"]
+        assert "全文已读" not in receipt and "仅核对文字层" in receipt
+
+
+def run_claims(runs, paper, go, statements, key):
+    def respond(stage):
+        span = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"][0]
+        claims = [dict(role="fact", statement=t, spanIds=[span["sid"]]) for t in statements]
+        return nature.response("核对\n```research\n" + json.dumps(dict(claims=claims)) + "\n```")
+
+    go.failure = respond
+    preview = lib.post(runs, [paper], requestKey="p" + key).json()
+    result = lib.confirm(runs, preview, requestKey="c" + key, workflowVersion="research-v2").json()
+    run = lib.wf.get(runs, result).json()
+    assert run["state"] == "completed", run
+    return run
+
+
+@pytest.mark.parametrize(
+    "original,cut",
+    [
+        ("No improvement was observed.", "improvement was observed."),
+        ("We did not measure speedup", "measure speedup"),
+        ("未观察到显著加速", "观察到显著加速"),
+    ],
+)
+def test_whole_sentence_only_in_projection_and_reuse(runs, env, paper, go, enabled, original, cut):
+    text = (
+        original
+        + ("" if original.endswith(".") else ".")
+        + " "
+        + "Additional evidence in unrelated settings. " * 5
+    )
+    with env.kb.transaction(OWNER) as db:
+        db.execute("UPDATE kb_nodes SET body=? WHERE node_id='node'", (text,))
+    parent = run_claims(runs, paper, go, [original, cut], "parent")
+    # Simulate an old snapshot from before the matching fix.
+    with env.kb.transaction(OWNER) as db:
+        for rid, raw in db.execute("SELECT rowid,body_json FROM research_dossier").fetchall():
+            body = json.loads(raw)
+            assert {c["statement"] for c in body["claims"] if c["status"] == "supported"} == {
+                original
+            }
+            for c in body["claims"]:
+                c["status"] = "supported"
+            db.execute(
+                "UPDATE research_dossier SET body_json=? WHERE rowid=?", (json.dumps(body), rid)
+            )
+    go.payloads.clear()
+    child = run_claims(runs, paper, go, [], "child")
+    injected = json.loads(go.payloads[0]["messages"][1]["content"])["authorizedExcerpts"][0]
+    assert {c["statement"] for c in injected["原文事实"]} == {original}
+    for run in [parent, child]:
+        response = lib.pins.call(runs, "GET", url(run))
+        assert [c["statement"] for c in response.json()["facts"]] == [original]
+
+
+@pytest.mark.parametrize("many", [False, True])
+def test_shared_public_page_budget(runs, env, paper, go, enabled, many):
+    statements = (
+        [("Evidence " + chr(65 + i) + " describes the observed effect.") for i in range(20)]
+        if many
+        else ["Z" * 857 + "."]
+    )
+    text = " ".join(statements)
+    with env.kb.transaction(OWNER) as db:
+        db.execute("UPDATE kb_nodes SET body=? WHERE node_id='node'", (text,))
+    parent = run_claims(runs, paper, go, statements[::2], "parent")
+    child = run_claims(runs, paper, go, statements[1:] + [statements[0]], "child")
+    for run in (parent, child):
+        response = lib.pins.call(runs, "GET", url(run))
+        assert response.status_code == 200 and text not in response.text
+        data = response.json()
+        assert data["locations"] and any(f.get("locatorOnly") for f in data["facts"])
+        quotes = [c["statement"] for c in data["facts"] if not c.get("locatorOnly")]
+        assert len(quotes) == len(set(quotes))
+        assert sum(map(len, quotes)) <= min(192, (len(text) - 1) // 4)
+        assert all(len(q) <= 96 for q in quotes)
+        assert bool(quotes) == many
+        for f in data["facts"]:
+            assert data["locations"][f["spanIds"][0]]["page"] == 1
+
+
+def test_only_complete_clean_page_can_be_labeled_full(runs, env, enabled, go, paper):
+    mock(go)
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE local_file_versions SET coverage_json=?",
+            (json.dumps(dict(totalPages=1, usablePages=[1])),),
+        )
+    run = start(runs, paper)
+    assert "全文已读" in run["receipts"][0]["reason"]
+    response = lib.pins.call(runs, "GET", url(run))
+    assert next(iter(response.json()["coverage"].values()))["full"] is True

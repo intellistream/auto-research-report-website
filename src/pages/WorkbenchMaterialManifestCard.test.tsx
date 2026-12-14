@@ -23,13 +23,14 @@ describe("material confirmation card", () => {
       }] };
     const receipt = input.view.receipts.find(r => r.evidenceId === m.evidenceId)!;
     receipt.status = "consumed";
-    receipt.reason = "程序扫描 5 页 · 实际已读 2 页（3/8 块） · 模型引用 1 页 · 人工复核 0 页";
+    receipt.reason = "程序扫描 5 页 · 实际已读 2 页（3/8 块） · 模型引用 1 页 · 人工复核 0 页 · 全文已读";
     render(<WorkbenchMaterialManifestCard {...input} />);
     expect(screen.getByText(/已授权 6 页/)).toBeTruthy();
     expect(screen.getByText(/预计读取 第 3、5/)).toBeTruthy();
     expect(screen.getByText(/图表待复核.*6、8/)).toBeTruthy();
     expect(screen.getByText(/^程序扫描 5 页.*模型引用 1 页.*人工复核 0 页/)).toBeTruthy();
-    expect(screen.queryByText(/全文已读/)).toBeNull();
+    expect(screen.queryAllByText(/全文已读/)).toHaveLength(0);
+    expect(screen.getAllByText(/仅核对文字层/).length).toBeGreaterThan(1);
   });
   it("separates public and private fixed materials and states Phase 1 honestly", () => {
     const input = props(); render(<WorkbenchMaterialManifestCard {...input} />);
