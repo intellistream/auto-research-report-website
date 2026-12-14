@@ -39,6 +39,45 @@
 
 若上次发布中断导致索引与回执不配对，先从同一已审核提交恢复 `index.json` 和 `release.json`（保留全部归档文件），再重新运行发布工具；不要手工重签不完整的清单。
 
+### 没有本机 Linux 环境时生成正式补丁
+
+macOS / Windows 开发者不必在本机重现 Linux 字体和浏览器环境。将内容改动先推到原分支后，请具备本仓库写权限的维护者在 Actions 的 **Prepare feedback snapshots** 中手动运行工作流。它只在 `ubuntu-latest` 的 x86-64 Linux 上运行正式的 `npm run prepare:feedback:linux`，不推送分支、不改 PR，也不部署网站；仓库令牌只有 `contents: read`，同仓 PR 和 fork PR 都通过本仓库的 `refs/pull/<编号>/head` 获取提交。
+
+从可信的 `main` 工作流发起，`pr_number` 和 `ref` 必须且只能填写一项。PR 填纯数字；`ref` 填同仓分支短名（例如 `snapshot-staging/pr-308`）或完整 SHA。建议始终填写从目标 PR / 分支核对的 `expected_head_sha`（40 位小写 SHA），目标在运行前更新时任务会直接失败。维护者应先检查目标代码：安装依赖及构建会执行该提交中的脚本，工作流不会自动批准代码。
+
+使用 GitHub CLI 时，把示例中的编号和 SHA 换成已核对的值；这里的 `--ref main` 选择工作流版本，输入 `ref` 才选择待生成快照的分支：
+
+```bash
+gh workflow run 'prepare-feedback-snapshots.yml' \
+  --repo 'intellistream/auto-research-report-website' --ref 'main' \
+  -f 'pr_number=293' -f 'expected_head_sha=<已核对的40位小写SHA>'
+# 若按同仓分支运行，使用 -f 'ref=snapshot-staging/pr-308' 替换 pr_number 参数。
+```
+
+在 Actions 页面确认本次手动运行成功，从摘要取运行 ID、制品名和基准 SHA。不同目标可以同时生成，不能直接下载“最新一次”运行的制品。工作流会校验发布清单、运行公开反馈回归、TypeScript 检查及网站构建，并保护目标提交的既有历史归档；当 `main` 是目标祖先时，也保护 `main` 中的历史文件。出现非快照文件改动会报错，只有指定的公开快照和剖析版本文件会进入补丁。有变化时，还会在基准提交的独立工作区实际应用补丁，再运行发布校验。
+
+在原分支的干净仓库根目录操作。Windows 可用 Git Bash 执行以下命令，无需 WSL；macOS 将校验行的 `sha256sum -c` 换成 `shasum -a 256 -c`。运行 ID、制品名和基准 SHA 均替换为本次摘要中的值：
+
+```bash
+artifact_dir="$(mktemp -d)"
+gh run download '<运行ID>' --repo 'intellistream/auto-research-report-website' \
+  --name '<摘要中的feedback-snapshots制品名>' --dir "$artifact_dir"
+(cd "$artifact_dir" && sha256sum -c SHA256SUMS.txt)
+cat "$artifact_dir/manifest.json"
+test -z "$(git status --porcelain)"
+test "$(git rev-parse HEAD)" = '<manifest中的base_head_sha>'
+# 先确认上述命令均成功，且 manifest 的 has_changes 为 true，再应用：
+git apply --check "$artifact_dir/feedback-snapshots.patch"
+git apply "$artifact_dir/feedback-snapshots.patch"
+node scripts/check-public-pages.mjs
+git diff --stat
+git add -- public/feedback-pages public/analysis-text src/pages/analysis-text-versions.ts
+git commit -m '更新公开阅读快照'
+git push
+```
+
+制品保留 7 天，包含二进制 `feedback-snapshots.patch`、`manifest.json` 和 `SHA256SUMS.txt`。清单记录目标、目标与 `main` 的精确 SHA、补丁和发布输入/索引摘要、文件与路由变化数及运行链接。`has_changes: false` 时补丁为空，无需应用或提交。目标分支在生成后移动了，就重新生成并填写新的预期 SHA；不要强行套用旧补丁，也不要改写旧归档或回执绕过校验。
+
 ## 新专题与改稿的回归验收
 
 `npm run test:feedback-publication` 在临时目录中使用实际专题组件和发布工具，先发布空目录，再加入一个通用专题，最后在原地址修改正文。两次漏生成快照时检查都应失败。用例还在一个新静态目录中加入图像，检查发布校验能发现这项变化。重新发布后，浏览器分别选取并核对两个版本的引文，最后打开首版定位链接，检查浏览器恢复的选区是否仍是旧句。该测试也在网站构建工作流中运行。
