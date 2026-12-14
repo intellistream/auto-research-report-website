@@ -77,9 +77,11 @@ function Card({ skill, preview, previous, evidence, view, feeSummary, onConfirm,
         {file && <>
           <strong>{file.filename}</strong>
           <p>{file.totalPages ? `共 ${file.totalPages} 页 · 可用文字 ${file.textPages} 页` : "无物理页码"} · 解析版本 {file.parseVersion}</p>
+          {preview?.workflowVersion === "research-v2" && <p>已授权 {file.selectedRanges.reduce((n, [a, b]) => n + b - a + 1, 0)} 页 · 仅核对文字层</p>}
           <p>授权范围 {file.selectedRanges.map(([from, to]) => from === to ? `第 ${from} 页` : `第 ${from}–${to} 页`).join("、") || (file.locationId ? "指定段落" : "整篇")}
             {file.locationId && ` · 仅定位 ${file.locationId}`}</p>
-          <p>预计读取 {file.estimatedPages.length ? `第 ${file.estimatedPages.join("、")} 页的摘录` : "以摘录清单为准"}，尚未发送</p>
+          <p>预计读取 {file.estimatedPages.length ? `第 ${file.estimatedPages.join("、")} 页的摘录` : "以摘录清单为准"}{receipt?.status !== "consumed" && "，尚未发送"}</p>
+          {preview?.workflowVersion === "research-v2" && <p>{receipt?.reason?.startsWith("程序扫描") ? receipt.reason : "实际已读覆盖待回执 · 模型引用待统计 · 人工复核 0 页"}</p>}
           {!!file.visualPendingPages.length && <p className="wb-material-warning">{file.visualPendingPages.length} 页视觉图表待复核（第 {file.visualPendingPages.join("、")} 页）</p>}
           {!!file.unreadablePages.length && <p>无可用文字页 {file.unreadablePages.join("、")}</p>}
         </>}

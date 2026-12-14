@@ -18,6 +18,7 @@ from ..research_contracts import (
     SkillArtifact,
     SkillRunView,
 )
+from . import paper_dossier
 from .artifact_store import ArtifactStore
 from .material_manifest_api import ConfirmManifest
 from .workflow_runner import WorkflowRunner
@@ -25,7 +26,7 @@ from .workflow_runner import WorkflowRunner
 
 class ConfirmAndStart(ConfirmManifest):
     skillKey: Literal["paper_reading", "problem_definition", "method_design", "review_diagnosis"]
-    workflowVersion: Literal["v1"]
+    workflowVersion: Literal["v1", "research-v2"]
 
 
 def build_skill_run_router(
@@ -47,6 +48,7 @@ def build_skill_run_router(
         clock=clock,
     )
     store = ArtifactStore(runtime_router, research_store, resolver, clock=clock)
+    store.paper_window = getattr(getattr(executor, "config", None), "context_window_tokens", 128000)
     runner = WorkflowRunner(store, executor, timeouts=timeouts)
     router = APIRouter(prefix="/api/agent", route_class=EvidenceRoute)
     router.service, router.runner = store, runner
@@ -102,6 +104,21 @@ def build_skill_run_router(
         if created and runner.executor is not None:
             background.add_task(runner.execute, actor, result.id)
         return result
+
+    @router.get("/projects/{project}/paper-dossiers/{aid}")
+    async def dossier(
+        project: str,
+        aid: str,
+        revision: int,
+        request: Request,
+        response: Response,
+        member=Depends(member_dependency),
+    ):
+        parameters(request, {"revision"})
+        response.headers["Cache-Control"] = "no-store"
+        return await asyncio.to_thread(
+            paper_dossier.read, store, await identity(request, member), project, aid, revision
+        )
 
     @router.get("/skill-runs/{runId}", response_model=SkillRunView)
     async def get(runId: str, request: Request, member=Depends(member_dependency)):

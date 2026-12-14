@@ -1,0 +1,122 @@
+import pytest
+
+from research_workbench.agent_skills.claim_checks import budget, check, extract
+
+conditions = dict(
+    model="66B",
+    task="chat",
+    dataset="LongBench",
+    baseline="vLLM",
+    metric="tightening",
+    percentile="P99",
+    SLO="90%",
+    hardware="A100",
+    parallelism="TP4",
+    unit="×",
+    value="12.6",
+)
+sentence = "66B chat LongBench vLLM tightening P99 90% A100 TP4 12.6×"
+claim = dict(role="fact", statement=sentence, spanIds=["a"], conditions=conditions)
+spans = {"a": dict(text=sentence, kind="body"), "b": dict(text="175B MII absent", kind="body")}
+
+
+@pytest.mark.parametrize(
+    "field,wrong",
+    [
+        ("model", "175B"),
+        ("baseline", "MII"),
+        ("unit", "%"),
+        ("value", "2.6"),
+        ("task", "QA"),
+        ("percentile", "P50"),
+        ("dataset", "test"),
+        ("hardware", "H100"),
+        ("SLO", "99%"),
+        ("parallelism", "TP1"),
+        ("metric", "throughput"),
+    ],
+)
+def test_conditions(field, wrong):
+    assert check(claim, spans, 1)["status"] == "supported"
+    assert (
+        check(claim | dict(conditions=conditions | {field: wrong}), spans, 1)["status"]
+        == "unverified"
+    )
+
+
+def test_counter_and_trend():
+    for patch in (
+        dict(statement="高负载单调增长"),
+        dict(spanIds=["a", "b"]),
+        dict(statement="175B MII 12.6×"),
+        dict(conditions={}),
+    ):
+        assert check(claim | patch, spans, 1)["status"] == "unverified"
+    assert check(claim | dict(ci=["-0.01", "0.04"]), spans, 1)["status"] == "insufficient"
+    for text in ("没有消融", "没有长提示实验"):
+        assert (
+            check(claim | dict(statement=text, role="attack", counterSpanIds=["b"]), spans, 1)[
+                "status"
+            ]
+            == "disputed"
+        )
+    assert "Major" not in extract("Major", spans, "review_diagnosis", 1, True)[0]
+    assert "未做外部查新" in extract("draft", spans, "problem_definition", 1, True)[0]
+
+
+def test_decimal():
+    row = dict(cards=32, warmup=2, measurement=8, repeats=3, configs=1, cap=4)
+    plan = dict(total=14, once=0, rows=[row])
+    result = budget(plan)
+    assert result["gpuHours"] == "16" and result["status"] == "budget_exceeded"
+    assert result["reduceRows"] == [1] and not result["executable"]
+    for key in row:
+        assert budget(plan | dict(rows=[row | {key: None}]))["status"] == "unknown"
+    small = row | dict(cards=1, cap=9)
+    assert budget(plan | dict(rows=[small, small]))["status"] == "budget_exceeded"
+    assert budget(plan | dict(once="0.1", rows=[small]))["gpuHours"] == "0.6"
+    assert "可执行" not in extract("可执行", {}, "method_design", 1, True)[0]
+
+
+def test_ambiguous_or_misaligned_cell_is_not_a_fact():
+    row = dict(
+        kind="table",
+        text="raw",
+        row="66B",
+        headers=[["model", "chat LongBench vLLM tightening P99 90% A100 TP4"]],
+        cells=["12.6×"],
+    )
+    assert check(claim, {"a": row}, 1)["status"] == "supported"
+    assert check(claim, {"a": row | dict(headers=[])}, 1)["status"] == "unverified"
+    wrong = row | dict(headers=[["model", "chat LongBench MII tightening P99 90% A100 TP4"]])
+    assert check(claim, {"a": wrong}, 1)["status"] == "unverified"
+    assert (
+        check(claim, {"a": dict(kind="body", text=sentence + "; " + sentence)}, 1)["status"]
+        == "unverified"
+    )
+
+
+def test_counter_requires_same_conditions():
+    attack = claim | dict(role="attack", counterSpanIds=["b"])
+    assert not check(attack, spans, 1)["pairedCounterSpanIds"]
+    same = spans | {"b": dict(kind="body", text=sentence.replace("12.6", "1.2"))}
+    assert check(attack, same, 1)["pairedCounterSpanIds"] == ["b"]
+
+
+def test_budget_diagnostic_and_missing_column():
+    warnings = []
+    body, _ = extract(
+        "可执行\n```research\n"
+        + '{"budget":{"total":14,"once":0,"rows":[{"cards":32,"warmup":0,"measurement":10,"repeats":3,"configs":1,"cap":4}]}}'
+        + "\n```",
+        {},
+        "method_design",
+        1,
+        True,
+        warnings,
+    )
+    assert warnings == ["budget_exceeded"] and "可执行" not in body
+    assert "16" in body
+    assert (
+        check(claim, {"a": dict(kind="locator_only", text=sentence)}, 1)["status"] == "unverified"
+    )

@@ -14,7 +14,25 @@ from .run_events import append_event, installed
 def revoke_runs(db, identities, *, reason, source_key="authorization", now=None):
     now = time() if now is None else now
     v2 = installed(db)
-    for identity in set(identities):
+    pending, seen = list(identities), set()
+    extended = db.execute("SELECT 1 FROM sqlite_master WHERE name='research_parent'").fetchone()
+    while pending:
+        identity = pending.pop()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if extended:
+            pending.extend(
+                r[0]
+                for r in db.execute(
+                    "SELECT child_run FROM research_parent WHERE parent_run=?", (identity,)
+                )
+            )
+            db.execute(
+                "DELETE FROM research_parent WHERE child_run=? OR parent_run=?",
+                (identity, identity),
+            )
+            db.execute("DELETE FROM research_dossier WHERE run_id=?", (identity,))
         row = db.execute("SELECT * FROM agent_skill_runs WHERE run_id=?", (identity,)).fetchone()
         if row is None:
             continue

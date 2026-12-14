@@ -1,0 +1,219 @@
+"""Private, immutable artifact revisions. Only extractive facts cross runs."""
+
+import json
+import os
+
+from fastapi import HTTPException
+
+from ..project_evidence.resolver import fail
+from .evidence_packet import coverage
+from .paper_index import VERSION, digest, index
+
+
+def reject():
+    raise fail(409, "source_unavailable")
+
+
+def validate(store, db, control, identity, row, manifest):
+    pending = [(row, manifest, set())]
+    seen = set()
+    while pending:
+        current, scope, path = pending.pop()
+        rid = current["run_id"]
+        if rid in path:
+            reject()
+        if rid in seen:
+            continue
+        seen.add(rid)
+        cp = json.loads(current["checkpoint_json"])
+        if (
+            not cp.get("paper")
+            or cp["paper"]["scope"] != scope.digest
+            or cp["paper"]["extractor"] != VERSION
+        ):
+            reject()
+        if db.execute(
+            "SELECT 1 FROM research_dossier WHERE run_id=? AND readable_until<=?",
+            (rid, store.clock()),
+        ).fetchone():
+            reject()
+        edges = list(
+            db.execute(
+                "SELECT parent_run,parent_artifact,parent_revision FROM research_parent WHERE child_run=?",
+                (rid,),
+            )
+        )
+        if sorted(map(list, edges)) != sorted(cp.get("parents", [])):
+            reject()
+        for parent, aid, rev in edges:
+            if not db.execute(
+                "SELECT 1 FROM research_dossier d JOIN agent_skill_artifacts a ON a.artifact_id=d.id AND a.run_id=d.run_id AND a.revision=d.revision WHERE d.run_id=? AND d.id=? AND d.revision=? AND d.project_id=? AND d.readable_until>? AND a.state!='revoked'",
+                (parent, aid, rev, scope.projectId, store.clock()),
+            ).fetchone():
+                reject()
+            p, m = authorized(store, db, control, identity, parent, scope)
+            pending.append((p, m, path | {rid}))
+
+
+def authorized(store, db, control, identity, parent, scope):
+    p = store.run_row(db, parent)
+    if p["study_id"] != scope.projectId or p["state"] != "completed":
+        reject()
+    store._session_project(db, p["session_id"], p["study_id"])
+    raw = store._row(db, p["manifest_id"])
+    if raw["state"] != "confirmed":
+        reject()
+    m = store._valid(raw, db, control, identity.owner, identity.epoch)
+    store._verify_dependencies(db, p, m)
+
+    def sources(s):
+        return {(x.sourceKey, x.pinnedRevision) for x in s.materials if x.selected}
+
+    if not sources(m) <= sources(scope):
+        reject()
+    return p, m
+
+
+def parents(store, db, control, identity, manifest, spans):
+    if os.getenv("WORKBENCH_RESEARCH_REUSE", "1") != "1":
+        return []
+    edges = []
+    for row in db.execute(
+        "SELECT d.* FROM research_dossier d JOIN agent_skill_runs r ON r.run_id=d.run_id WHERE d.project_id=? AND d.readable_until>? AND r.state='completed' ORDER BY r.created_at DESC,d.rowid DESC",
+        (manifest.projectId, store.clock()),
+    ):
+        body = json.loads(row["body_json"])
+        if not set(body["directory"]) <= spans.keys() or not any(
+            c["status"] == "supported" for c in body["claims"]
+        ):
+            continue
+        try:
+            p, m = authorized(store, db, control, identity, row["run_id"], manifest)
+            validate(store, db, control, identity, p, m)
+        except HTTPException:
+            continue
+        if not any(e[0] == row["run_id"] for e in edges):
+            edges.append([row["run_id"], row["id"], row["revision"]])
+        if len(edges) == 4:
+            break
+    return edges
+
+
+def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, until):
+    run = row["run_id"]
+    db.execute(
+        "INSERT INTO research_stage_record VALUES(?,?,?,-2,?,'call_cursor',?,?)",
+        (run, packet["stage"], attempt, artifact.id, json.dumps(packet), until),
+    )
+    cp = json.loads(row["checkpoint_json"])
+    previous = db.execute(
+        "SELECT body_json FROM research_dossier WHERE run_id=? ORDER BY rowid DESC LIMIT 1", (run,)
+    ).fetchone()
+    prior = json.loads(previous[0]) if previous else {}
+    merged = prior.get("claims", []) + [
+        dict(c, id=f"{artifact.id}-{n}", originRevision=artifact.revision)
+        for n, c in enumerate(claims, 1)
+    ]
+    sent = set(prior.get("sent", [])) | set(packet["spanIds"])
+    # Preserve independently grounded parent facts only if their actual source
+    # spans were re-injected. They are not new model citations.
+    inherited = {c["id"]: c for c in prior.get("inherited", [])}
+    for _, aid, rev in cp["parents"]:
+        parent = json.loads(
+            db.execute(
+                "SELECT body_json FROM research_dossier WHERE id=? AND revision=?", (aid, rev)
+            ).fetchone()[0]
+        )
+        for c in parent["claims"]:
+            if c["status"] == "supported" and set(c["spanIds"]) <= sent:
+                inherited[c["id"]] = c
+    cited = {i for c in merged for i in c["spanIds"] + c["counterSpanIds"]}
+    cited.update(packet["cited"])
+    cited.update(prior.get("cited", []))
+    located = cited | {i for c in inherited.values() for i in c["spanIds"]}
+    key = [
+        [
+            manifest.ownerId,
+            manifest.projectId,
+            m.sourceKey,
+            m.pinnedRevision,
+            manifest.digest,
+            VERSION,
+        ]
+        for m in manifest.materials
+        if m.selected
+    ]
+    stats = {
+        eid: coverage({i: s for i, s in spans.items() if s["evidenceId"] == eid}, sent, cited)
+        | issue
+        for eid, issue in issues.items()
+    }
+    for stat in stats.values():
+        stat["full"] = stat["full"] and not any(
+            stat[k] for k in ("unparsed", "untrusted", "locatorOnly", "restricted")
+        )
+    body = dict(
+        key=key,
+        revision=artifact.revision,
+        coverage=stats,
+        claims=merged,
+        inherited=list(inherited.values()),
+        parents=cp["parents"],
+        directory=list(spans),
+        sent=sorted(sent),
+        cited=sorted(cited),
+        mechanisms=[c["id"] for c in merged if c["role"] == "mechanism"],
+        limitations=[c["id"] for c in merged if c["role"] == "limitation"],
+        openQuestions=[c["id"] for c in merged if c["status"] != "supported"],
+        locations={
+            i: {
+                k: v
+                for k, v in spans[i].items()
+                if k in ("page", "locationId", "start", "end", "bbox", "sourceKey", "parseVersion")
+            }
+            for i in located
+        },
+    )
+    db.execute(
+        "INSERT INTO research_dossier VALUES(?,?,?,?,?,?,?)",
+        (
+            artifact.id,
+            artifact.revision,
+            manifest.projectId,
+            run,
+            digest(key),
+            json.dumps(body, ensure_ascii=False),
+            until,
+        ),
+    )
+    return stats
+
+
+def read(store, identity, project, aid, revision):
+    args = (project, aid, revision)
+    where = " FROM research_dossier WHERE project_id=? AND id=? AND revision=?"
+    with store.kb.connection(identity.owner) as db:
+        row = db.execute("SELECT run_id" + where, args).fetchone()
+    if not row:
+        raise fail(404, "not_found")
+    with store.access(identity, row[0]) as (db, _, run, manifest):
+        row = db.execute(
+            "SELECT run_id,body_json" + where + " AND readable_until>? AND run_id=?",
+            (*args, store.clock(), run["run_id"]),
+        ).fetchone()
+        if not row or not manifest or run["state"] == "revoked" or run["study_id"] != project:
+            raise fail(404, "not_found")
+        plan = json.loads(run["checkpoint_json"])["paper"]
+        spans, issues = index(store, db, manifest, plan["ranges"])
+        if digest([spans, issues]) != plan["index"]:
+            raise fail(404, "not_found")
+        body = json.loads(row[1])
+        facts = [c for c in body["claims"] if c["status"] == "supported"]
+        # Keep contradictory values alongside each other; no last-writer wins.
+        facts.extend(body["inherited"])
+        return dict(
+            revision=revision,
+            coverage=body["coverage"],
+            facts=facts,
+            locations={i: body["locations"][i] for c in facts for i in c["spanIds"]},
+        )

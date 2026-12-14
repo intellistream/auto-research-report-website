@@ -24,6 +24,13 @@ def cutoff(db, manifest, now, run=None):
                 (run,),
             )
         )
+        dates.extend(
+            r[0]
+            for r in db.execute(
+                "SELECT d.readable_until FROM research_parent p JOIN research_dossier d ON d.run_id=p.parent_run WHERE p.child_run=?",
+                (run,),
+            )
+        )
     return min(dates)
 
 
@@ -83,9 +90,16 @@ def remember(db, run, spec, attempt, prior, until):
     )
 
 
+def drop_intent(db, run, stage, attempt):
+    db.execute(
+        "DELETE FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=? AND part=-3",
+        (run, stage, attempt),
+    )
+
+
 def forget(db, run, stage, attempt):
     db.execute(
-        "DELETE FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=? AND record_kind='call_cursor'",
+        "DELETE FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=? AND record_kind='call_cursor' AND part=-1",
         (run, stage, attempt),
     )
 
@@ -188,7 +202,7 @@ def reconcile(store, db, control, row, owner):
         return
     repaired = False
     for stage, attempt, prior, until in db.execute(
-        "SELECT stage,attempt,body_json,readable_until FROM research_stage_record WHERE run_id=? AND record_kind='call_cursor' AND readable_until>?",
+        "SELECT stage,attempt,body_json,readable_until FROM research_stage_record WHERE run_id=? AND record_kind='call_cursor' AND part=-1 AND readable_until>?",
         (run, store.clock()),
     ).fetchall():
         result = settlement(store, control, row, owner, stage, attempt)
@@ -208,6 +222,8 @@ def reconcile(store, db, control, row, owner):
             "UPDATE agent_skill_stage_attempts SET billing_state=?,cost_units=? WHERE run_id=? AND stage=? AND attempt=?",
             (*result, run, stage, attempt),
         )
+        if result[0] == "none":
+            drop_intent(db, run, stage, attempt)
         if result[0] == "none" and current:
             db.execute(
                 "UPDATE agent_material_manifests SET body_json=json_set(body_json,'$.receipts',json(?)) WHERE manifest_id=? AND state='confirmed'",

@@ -115,7 +115,7 @@ def _current(conn: sqlite3.Connection) -> int:
 
 
 def ensure_research_schema(
-    conn: sqlite3.Connection, *, version=RESEARCH_SCHEMA_VERSION, stage_records=True
+    conn: sqlite3.Connection, *, version=RESEARCH_SCHEMA_VERSION, stage_records=True, dossiers=True
 ) -> None:
     """Install all eight tables and the marker atomically; reopening stays read-only.
 
@@ -134,8 +134,9 @@ def ensure_research_schema(
     if _current(conn) == version and (
         not extend
         or conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_stage_record'"
-        ).fetchone()
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('research_stage_record','research_parent','research_dossier')"
+        ).fetchone()[0]
+        == (3 if dossiers else 1)
     ):
         return
     conn.execute("BEGIN IMMEDIATE")
@@ -162,6 +163,21 @@ def ensure_research_schema(
                   ('verification','partial_draft','content_part','call_cursor')),
                 body_json TEXT NOT NULL, readable_until REAL NOT NULL,
                 PRIMARY KEY(run_id,stage,attempt,part))""")
+        if version == 2 and dossiers:
+            conn.execute("""CREATE TABLE IF NOT EXISTS research_dossier (
+                id TEXT NOT NULL, revision INTEGER NOT NULL, project_id TEXT NOT NULL,
+                run_id TEXT NOT NULL REFERENCES agent_skill_runs(run_id) ON DELETE CASCADE,
+                key_digest TEXT NOT NULL, body_json TEXT NOT NULL, readable_until REAL NOT NULL,
+                PRIMARY KEY(id,revision))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS research_parent (
+                child_run TEXT NOT NULL REFERENCES agent_skill_runs(run_id) ON DELETE CASCADE,
+                parent_run TEXT NOT NULL REFERENCES agent_skill_runs(run_id),
+                parent_artifact TEXT NOT NULL REFERENCES agent_skill_artifacts(artifact_id),
+                parent_revision INTEGER NOT NULL, CHECK(child_run<>parent_run),
+                PRIMARY KEY(child_run,parent_run,parent_artifact,parent_revision))""")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS research_parent_reverse ON research_parent(parent_run)"
+            )
         conn.commit()
     except BaseException:
         conn.rollback()

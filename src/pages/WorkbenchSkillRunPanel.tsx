@@ -585,6 +585,8 @@ function SkillRunPanel({ evidence = [], projectId, runIds, api, canWrite = false
                   selected={focused === run.id && artifact.id === selectedId} authorize={authorizeTransfer} />}
             </section>;
           })}
+          {run.workflowVersion === "research-v2" && !run.sourceRedacted && run.receipts.map((r, i) =>
+            r.reason?.startsWith("程序扫描") && <p key={r.evidenceId}>材料 {i + 1} · {r.reason}</p>)}
           <details className="wb-receipts"><summary>
             {run.receipts.map((receipt, i) => {
               const item = evidence.find(source => source.id === receipt.evidenceId);

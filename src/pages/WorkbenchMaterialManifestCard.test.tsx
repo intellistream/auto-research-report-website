@@ -12,6 +12,25 @@ function props(): WorkbenchMaterialManifestCardProps {
 }
 
 describe("material confirmation card", () => {
+  it("separates scoped pages, planned reads, actual coverage and visual gaps", () => {
+    const input = props(), manifest = input.view.manifest!;
+    const m = manifest.materials.find(item => item.sourceKey === "local_file:private-pdf")!;
+    manifest.mode = "local_skill";
+    input.preview = { workflowVersion: "research-v2", view: input.view, manifestId: input.view.id,
+      revision: 1, scopeDigest: manifest.digest, estimatedMaxCalls: 5, expiresAt: 1, files: [{
+        fileId: "private-pdf", filename: "paper.pdf", parseVersion: m.pinnedRevision, totalPages: 19, textPages: 18,
+        selectedRanges: [[3, 8]], locationId: m.locator.locationId, estimatedPages: [3, 5], visualPendingPages: [6, 8], unreadablePages: [8]
+      }] };
+    const receipt = input.view.receipts.find(r => r.evidenceId === m.evidenceId)!;
+    receipt.status = "consumed";
+    receipt.reason = "程序扫描 5 页 · 实际已读 2 页（3/8 块） · 模型引用 1 页 · 人工复核 0 页";
+    render(<WorkbenchMaterialManifestCard {...input} />);
+    expect(screen.getByText(/已授权 6 页/)).toBeTruthy();
+    expect(screen.getByText(/预计读取 第 3、5/)).toBeTruthy();
+    expect(screen.getByText(/图表待复核.*6、8/)).toBeTruthy();
+    expect(screen.getByText(/^程序扫描 5 页.*模型引用 1 页.*人工复核 0 页/)).toBeTruthy();
+    expect(screen.queryByText(/全文已读/)).toBeNull();
+  });
   it("separates public and private fixed materials and states Phase 1 honestly", () => {
     const input = props(); render(<WorkbenchMaterialManifestCard {...input} />);
     const publicGroup = screen.getByRole("region", { name: "公开资料" });

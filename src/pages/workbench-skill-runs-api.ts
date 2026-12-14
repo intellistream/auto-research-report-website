@@ -181,7 +181,7 @@ export class WorkbenchSkillRunsApi {
     });
   }
   confirmAndStartSkillRun(sessionId: string, manifestId: string, payload: {
-    skillKey: NatureSkillKey; workflowVersion: "v1"; expectedDigest: string; expectedRevision: number;
+    skillKey: NatureSkillKey; workflowVersion: "v1" | "research-v2"; expectedDigest: string; expectedRevision: number;
     requestKey: string; confirmExplicit: true;
   }, options: SkillRunRequestOptions = {}): Promise<SkillRunView> {
     return this.http(`/api/agent/sessions/${agentPathId(sessionId)}/material-manifests/${agentPathId(manifestId)}/confirm-and-start`,

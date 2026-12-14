@@ -300,7 +300,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       feeSummary="按阶段实际用量扣减账号配额，继续时只执行未完成阶段。"
       onRebuild={() => prepare(pending.skill, pending.query, pending.references, pending.excludedFileIds)} onConfirm={async manifest => {
         await start({ sessionId: manifest.sessionId, projectId: manifest.projectId, manifestId: manifest.id,
-          payload: { skillKey: pending.skill, workflowVersion: "v1", expectedDigest: pending.preview.scopeDigest,
+          payload: { skillKey: pending.skill, workflowVersion: pending.preview.workflowVersion ?? "v1", expectedDigest: pending.preview.scopeDigest,
             expectedRevision: pending.preview.revision, confirmExplicit: true, requestKey: pending.requestKey } });
       }} />
     <button type="button" disabled={preparing} onClick={() => { setComparison(undefined); setPending(undefined); setError(""); }}>取消材料确认</button>

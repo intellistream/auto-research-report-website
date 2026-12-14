@@ -56,7 +56,7 @@ def request_budget_seconds():
 
 
 def workflow(skill, version, *, timeouts=None, request_budget=None, persist_margin=5.0):
-    if version != WORKFLOW_VERSION or skill not in WORKFLOWS:
+    if version not in (WORKFLOW_VERSION, "research-v2") or skill not in WORKFLOWS:
         raise ValueError("unsupported_workflow")
     if request_budget is None:
         request_budget = request_budget_seconds()

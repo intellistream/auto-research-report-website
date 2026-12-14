@@ -384,7 +384,7 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     for index in material_parts:
         pieces[index] = SUFFIX.sub(unbind, pieces[index])
     sections = list(_H2.finditer(masked))
-    required = STAGE_PROMPTS[stage.stage.stageKey].headings
+    required = STAGE_PROMPTS[stage.stage.stageKey.split("_read_")[0]].headings
     seen = []
     bodies = set()
     for i, heading in enumerate(sections):
