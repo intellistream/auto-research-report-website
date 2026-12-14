@@ -1434,6 +1434,9 @@ class ControlPlaneStore:
 
     @contextmanager
     def connection(self):
+        from ..request_timing import record
+
+        record("control_entries", 1)
         with _open_control(self.database_path) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")

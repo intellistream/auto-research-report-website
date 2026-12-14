@@ -11,6 +11,7 @@ from time import time
 from uuid import uuid4
 
 from ..interactive_writes import fenced
+from ..request_timing import measure
 from .models import AuthError, AuthNotice, CurrentMember, safe_diagnostic_id
 from .security import fingerprint
 
@@ -694,7 +695,7 @@ class AuthStore:
                 raise AuthError(401, "session_expired", "登录已过期，请重新登录。")
             return member, session
 
-        with self.connection() as connection:
+        with measure("auth_db_ms"), self.connection() as connection:
             # A read snapshot keeps member and session checks consistent without a writer lock.
             connection.execute("BEGIN")
             now = self.clock()
@@ -702,7 +703,7 @@ class AuthStore:
             if not touch or (effective_interval > 0 and now - session[1] < effective_interval):
                 return member, min(session[2], session[1] + idle_seconds)
 
-        with self.transaction() as connection:
+        with measure("touch_last_seen_ms"), self.transaction() as connection:
             # Recheck after acquiring the lock: revocation/expiry can race the initial read.
             now = self.clock()
             member, session = read_session(connection, now)

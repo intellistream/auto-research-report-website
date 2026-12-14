@@ -7,6 +7,7 @@ import threading
 from time import monotonic
 
 from ..agent_storage.user_kb_store import UserKBStore
+from ..request_timing import record
 
 
 def check_cancelled(state):
@@ -31,11 +32,14 @@ class _Cancellation:
         return self.is_set()
 
 
-async def context_work(service, state, function, *args, publish=(), content=True, cancellable=True):
+async def context_work(
+    service, state, function, *args, publish=(), content=True, cancellable=True, index=False
+):
     # One operation per turn; no mutable turn container is shared with the worker.
-    if not hasattr(service, "_context_slots"):
-        service._context_slots = asyncio.Semaphore(2)
-    async with service._context_slots:
+    slots = service._context_slots
+    waiting = monotonic()
+    async with service._slots.index if index else slots:
+        record("slot_wait_ms", (monotonic() - waiting) * 1000)
         if cancellable:
             check_cancelled(state)
         snapshot = copy.copy(state)
@@ -63,6 +67,7 @@ async def context_work(service, state, function, *args, publish=(), content=True
         )
 
         def run():
+            record("dep_queue_ms", (monotonic() - queued) * 1000)
             check_cancelled(snapshot)
             worker = copy.copy(service)
             worker.states = {snapshot.turn_id: snapshot} if hasattr(snapshot, "turn_id") else {}
@@ -72,6 +77,8 @@ async def context_work(service, state, function, *args, publish=(), content=True
                 clock=service.clock,
                 revocation_dir=service.kb_store.revocation_dir,
             )
+            worker.sessions = copy.copy(service.sessions)
+            worker.sessions.runtime = worker
             for name in ("journal", "ledger", "skills", "references", "streams"):
                 component = copy.copy(getattr(service, name))
                 if hasattr(component, "service"):
@@ -91,11 +98,13 @@ async def context_work(service, state, function, *args, publish=(), content=True
                 finally:
                     # Copies point back to this short-lived service. Break those
                     # cycles now instead of retaining full documents until GC.
+                    worker.sessions.runtime = None
                     for name in ("journal", "ledger", "skills", "references", "streams"):
                         component = getattr(worker, name)
                         if getattr(component, "service", None) is worker:
                             component.service = None
 
+        queued = monotonic()
         task = asyncio.create_task(asyncio.to_thread(run))
         try:
             result = await asyncio.shield(task)

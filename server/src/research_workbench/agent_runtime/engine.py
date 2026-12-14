@@ -2310,6 +2310,16 @@ class SkillRuntime:
 class AgentRuntimeService:
     max_terminal_states = 128
 
+    @property
+    def _context_slots(self):
+        # An ASGI app can be hosted by independent event loops in tests.
+        loop = asyncio.get_running_loop()
+        if getattr(self._slots, "loop", None) is not loop:
+            self._slots.loop = loop
+            self._slots.context = asyncio.Semaphore(2)
+            self._slots.index = asyncio.Semaphore(2)
+        return self._slots.context
+
     def __init__(
         self,
         *,
@@ -2331,6 +2341,9 @@ class AgentRuntimeService:
         public_daily_provider=None,
         revocation_recorder=None,
     ):
+        from threading import local
+
+        self._slots = local()
         self.control_store, self.kb_store, self.research_store = (
             control_store,
             kb_store,

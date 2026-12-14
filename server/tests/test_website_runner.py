@@ -148,3 +148,52 @@ def test_runner_check_still_rejects_unknown_keys(private_configuration, monkeypa
     with pytest.raises(SystemExit) as caught:
         runner.main(["--config", str(path), "--check"])
     assert caught.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["default", "python", "sage", "bad", "relative", "missing", "directory", "nonexec", "conflict"],
+)
+def test_executor_environment_matches_check_and_start(private_configuration, monkeypatch, mode):
+    path, _ = private_configuration
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    for key in ("WB_CHAT_EXECUTOR", "WB_SAGE_EXECUTION_PYTHON"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("WB_FOO", "private")
+    fake = path.with_name("fake-python")
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o600 if mode == "nonexec" else 0o700)
+    if mode != "default":
+        monkeypatch.setenv(
+            "WB_CHAT_EXECUTOR",
+            mode if mode in ("python", "bad") else "python" if mode == "conflict" else "sage",
+        )
+    if mode in ("relative", "directory", "sage", "nonexec", "conflict"):
+        monkeypatch.setenv(
+            "WB_SAGE_EXECUTION_PYTHON",
+            {"relative": "python", "directory": str(path.parent)}.get(mode, str(fake)),
+        )
+    argv = ["--config", str(path)]
+    if mode not in ("default", "python", "sage"):
+        for flags in (["--check"], []):
+            with pytest.raises(SystemExit) as error:
+                runner.main(argv + flags)
+            assert error.value.code == 2
+        return
+    expected = runtime_environment(load_configuration(path))
+    assert "WB_FOO" not in expected
+    assert expected["WB_CHAT_EXECUTOR"] == ("sage" if mode == "sage" else "python")
+    assert expected.get("WB_SAGE_EXECUTION_PYTHON") == (str(fake) if mode == "sage" else None)
+    runner.main(argv + ["--check"])
+    assert os.environ == expected
+
+    class BeforeListener(Exception):
+        pass
+
+    def check_start(*args, **kwargs):
+        assert os.environ == expected
+        raise BeforeListener
+
+    monkeypatch.setattr("research_workbench.archive_contract.require_archive_schema", check_start)
+    with pytest.raises(BeforeListener):
+        runner.main(argv)

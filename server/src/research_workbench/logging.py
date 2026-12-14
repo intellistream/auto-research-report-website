@@ -38,6 +38,7 @@ class MetadataOnlyFormatter(logging.Formatter):
     # Unrecognized third-party messages become a generic event. In particular,
     # httpx request URLs, Uvicorn tracebacks and OAuth callback queries are dropped.
     EVENTS = {
+        "agent_timing": "agent_timing",
         "Agent outbox failed (%s)": "agent_outbox_failed",
         "agent_worker_failed": "agent_worker_failed",
         "cold_retention_failed": "cold_retention_failed",
@@ -118,6 +119,17 @@ class MetadataOnlyFormatter(logging.Formatter):
             else "runtime_event"
         )
         stamp = datetime.fromtimestamp(record.created, timezone.utc).isoformat()
+        if event == "agent_timing":
+            from .request_timing import FIELDS
+
+            metadata = {}
+            for key in FIELDS:
+                value = getattr(record, key, None)
+                if type(value) in (int, float) and 0 <= value < 2**63:
+                    metadata[key] = value
+            if getattr(record, "kind", None) in ("sessions", "events"):
+                metadata["kind"] = record.kind
+            return f"{stamp} {record.levelname} {event} {json.dumps(metadata, sort_keys=True)}"
         if event == "github_unavailable":
             # This event has its own narrow schema. Never format exception text,
             # record.args, arbitrary extras, URLs or upstream payloads.
