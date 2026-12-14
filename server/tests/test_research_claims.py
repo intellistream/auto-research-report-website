@@ -403,3 +403,33 @@ def test_result_and_slo_require_unique_roles(metric, limit, actual, unit):
         assert check(proposed, {"a": row}, 1)["status"] == (
             "supported" if value == actual else "unverified"
         )
+
+
+HORIZONTAL_SPACE = [c for c in map(chr, range(0x110000)) if c.isspace() and c.splitlines() == [c]]
+
+
+@pytest.mark.parametrize("gap", HORIZONTAL_SPACE)
+@pytest.mark.parametrize(
+    "metric,limit,actual,unit", [("latency", "100", "75", "ms"), ("attainment", "90", "95", "%")]
+)
+@pytest.mark.parametrize("position", ["neither", "left", "right", "both"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_slo_result_spacing_cannot_decide_roles(
+    gap, metric, limit, actual, unit, position, reverse
+):
+    left = limit + (gap if position in ("left", "both") else "") + unit
+    right = actual + (gap if position in ("right", "both") else "") + unit
+    source = f"66B vLLM chat LongBench {metric} P99 {left} A100 TP4 {right}."
+    slo, value = (right, limit) if reverse else (left, actual)
+    c = conditions | dict(metric=metric, SLO=slo, value=value, unit=unit)
+    for text in (value + unit, source):
+        proposal = claim | dict(statement=text, conditions=c)
+        assert check(proposal, {"a": dict(kind="body", text=source)}, 1)["status"] == "unverified"
+
+
+@pytest.mark.parametrize("slo", ["SLO 90%", "SLO 90 %"])
+def test_explicit_percentage_target_is_unambiguous(slo):
+    source = f"66B vLLM chat LongBench attainment P99 {slo} A100 TP4 1.8%."
+    c = conditions | dict(metric="attainment", SLO=slo, value="1.8", unit="%")
+    proposal = claim | dict(statement="1.8%", conditions=c)
+    assert check(proposal, {"a": dict(kind="body", text=source)}, 1)["status"] == "supported"

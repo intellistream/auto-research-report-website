@@ -659,6 +659,11 @@ def test_pre_link_index_digest_still_rechecks_live_sentence(
             for metric in ("latency", "attainment")
             for mode in ("forward", "reverse", "both", "cell")
         ),
+        *(
+            (f"attainment-{mode}-{space}", "method_design")
+            for space in ("left", "right")
+            for mode in ("forward", "reverse", "both")
+        ),
     ],
 )
 def test_review3_only_grounded_facts_survive(
@@ -699,17 +704,17 @@ def test_review3_only_grounded_facts_survive(
         propose([len(lines)], "12.6×", conditions, valid=True)
         lines.append(target + "12.6×.")
     elif case.startswith(("latency-", "attainment-")):
-        metric, mode = case.split("-")
+        metric, mode, *space = case.split("-")
         limit, actual, unit = ("100", "75", "ms") if metric == "latency" else ("90", "95", "%")
-        header = f"vLLM chat LongBench {metric} P99 {limit}{unit} A100 TP4"
+        left = limit + (" " if "left" in space else "") + unit
+        right = actual + (" " if "right" in space else "") + unit
+        header = f"vLLM chat LongBench {metric} P99 {left} A100 TP4"
         lines = (
-            [f"model|{header}", f"66B|{actual}{unit}"]
-            if mode == "cell"
-            else [f"66B {header} {actual}{unit}."]
+            [f"model|{header}", f"66B|{right}"] if mode == "cell" else [f"66B {header} {right}."]
         )
-        for direction, slo, value in [("forward", limit, actual), ("reverse", actual, limit)]:
+        for direction, slo, value in [("forward", left, actual), ("reverse", right, limit)]:
             if mode in (direction, "both", "cell"):
-                c = conditions | dict(metric=metric, SLO=slo + unit, value=value, unit=unit)
+                c = conditions | dict(metric=metric, SLO=slo, value=value, unit=unit)
                 quote = value + unit if mode == "cell" else lines[0]
                 propose([len(lines) - 1], quote, c, valid=mode == "cell" and direction == "forward")
         propose([len(lines)], "1.8×", conditions | dict(value="1.8"), valid=True)

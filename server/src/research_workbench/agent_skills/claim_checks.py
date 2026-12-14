@@ -67,7 +67,7 @@ _ROLES = {
     "baseline": r"vllm|mii|orca|tgi|sglang|deepspeed(?:-mii)?|(?:trt|tensorrt)-llm|(?:huggingface|hf|pytorch|transformers)|baseline(?:[- ]?\w+)?",
     "metric": r"tightening|throughput|goodput|latency|ttft|tpot|itl|accuracy|speedup|attainment|slo attainment|吞吐量|时延|加速比",
     "percentile": r"p(?:100|[1-9]\d?(?:\.\d+)?)|median|mean|avg|tail",
-    "SLO": rf"(?:slo\s*[:=]?\s*)?(?:tightening|{_NUMBER}%|(?:<=|>=|[<>≤≥])?\s*{_NUMBER}\s*(?:ms|µs|s))",
+    "SLO": rf"(?:slo\s*[:=]?\s*)?(?:tightening|{_NUMBER}\s*%|(?:<=|>=|[<>≤≥])?\s*{_NUMBER}\s*(?:ms|µs|s))",
     "hardware": r"(?:nvidia\s+)?(?:[ahbl]\d{2,3}[a-z]?|v100|rtx\s?\d{4}|mi\d{3}[a-z]?)(?:[- ]\d+gb)?",
     "parallelism": r"(?:tp|pp|dp|ep)[1-9]\d*",
     "unit": r"×|x|%|ms|µs|us|s|(?:tokens?|requests?|req)/s|qps|rps|gpu·h",
