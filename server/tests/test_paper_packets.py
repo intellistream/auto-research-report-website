@@ -176,3 +176,26 @@ def test_unsent_packet_has_no_completed_cursor(paper, runs, env, monkeypatch, go
     with env.kb.connection(lib.OWNER) as db:
         assert not db.execute("SELECT 1 FROM research_stage_record WHERE part<0").fetchone()
         assert not db.execute("SELECT 1 FROM research_dossier").fetchone()
+
+
+def test_sentence_links_require_every_physical_line():
+    from research_workbench.agent_skills.claim_checks import check
+
+    raw = "Closed. We did\nnot\nmeasure speedup. Done.\n\nIndependent\n- List item\n# Heading\nNew."
+    lines, _ = scan(m, [("loc", 1, raw, {})], {1})
+    spans = {s["sid"]: s for s in lines}
+    for s in lines:
+        assert raw[s["start"] : s["end"]] == s["text"]
+
+    def supports(text, *indices):
+        proposal = dict(role="fact", statement=text, spanIds=[lines[i]["sid"] for i in indices])
+        return check(proposal, spans, 1)["status"] == "supported"
+
+    assert supports("Closed.", 0) and supports("Done.", 2)
+    assert supports("We did not measure speedup.", 0, 1, 2)
+    assert not supports("We did measure speedup.", 0, 2)
+    assert not supports("measure speedup.", 2)
+    assert not supports("We did", 0)
+    assert not supports("not measure speedup.", 1, 2)
+    assert not supports("We did not measure speedup.", 2, 1, 0)
+    assert supports("Independent", 3) and supports("- List item", 4) and supports("New.", 6)

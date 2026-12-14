@@ -195,3 +195,71 @@ def test_number_in_header_or_detached_sign_is_not_a_result():
     for value in ["− 12.6×", "- 12.6×", "+ 12.6×"]:
         span = dict(kind="body", text=sentence.replace("12.6×", value))
         assert check(claim | dict(statement="12.6×"), {"a": span}, 1)["status"] == "unverified"
+
+
+@pytest.mark.parametrize("modifier", ["±", "∓", "≤", "≥", "<", ">", "≈", "~", "<=", ">=", "+/-"])
+@pytest.mark.parametrize("gap", ["", " "])
+def test_bound_never_becomes_point(modifier, gap):
+    for value, unit in [("12.6", "×"), ("1.8", "%")]:
+        point = value + unit
+        exact = sentence.replace("12.6×", point)
+        proposal = claim | dict(
+            statement=point, conditions=conditions | dict(value=value, unit=unit)
+        )
+        assert check(proposal, {"a": dict(kind="body", text=exact)}, 1)["status"] == "supported"
+        modified = exact.replace(point, modifier + gap + point)
+        for statement in (point, modified):
+            assert (
+                check(
+                    proposal | dict(statement=statement), {"a": dict(kind="body", text=modified)}, 1
+                )["status"]
+                == "unverified"
+            )
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "was not evaluated",
+        "not tested",
+        "not measured",
+        "omitted",
+        "excluded",
+        "absent",
+        "failed",
+        "OOM",
+        "N/A",
+        "未评估",
+        "未测试",
+        "缺失",
+    ],
+)
+def test_local_absence_cannot_be_transcribed_into_measurement(missing):
+    text = sentence.replace("vLLM", "vLLM " + missing)
+    assert (
+        check(claim | dict(statement=text), {"a": dict(kind="body", text=text)}, 1)["status"]
+        == "unverified"
+    )
+
+
+@pytest.mark.parametrize(
+    "rival", ["7b", "13b", "70b", "175b", "orcA", "tgi", "sglang", "trt-llm", "mii", "66b vllm"]
+)
+def test_no_unbound_candidate_even_for_complete_quote(rival):
+    text = sentence.replace("vLLM", "vLLM " + rival)
+    assert (
+        check(claim | dict(statement=text), {"a": dict(kind="body", text=text)}, 1)["status"]
+        == "unverified"
+    )
+
+
+@pytest.mark.parametrize("link", [", ", " and ", " while ", " whereas ", " vs ", " compared to "])
+def test_only_locally_bound_group(link):
+    target = "66b vllm chat LongBench tightening P99 90% A100 TP4 12.6×"
+    source = "175B MII was not evaluated" + link + target
+    data = {"a": dict(kind="body", text=source)}
+    assert check(claim | dict(statement=source), data, 1)["status"] == "supported"
+    wrong = conditions | dict(model="175B", baseline="MII")
+    assert (
+        check(claim | dict(statement=source, conditions=wrong), data, 1)["status"] == "unverified"
+    )

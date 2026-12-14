@@ -118,7 +118,7 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
     sent = set(prior.get("sent", [])) | set(packet["spanIds"])
     # Preserve independently grounded parent facts only if their actual source
     # spans were re-injected. They are not new model citations.
-    inherited = {c["id"]: c for c in prior.get("inherited", [])}
+    inherited = {c["id"]: c for c in prior.get("inherited", []) if verified_fact(c, spans)}
     for _, aid, rev in cp["parents"]:
         parent = json.loads(
             db.execute(
@@ -243,8 +243,15 @@ def read(store, identity, project, aid, revision):
             raise fail(404, "not_found")
         plan = json.loads(run["checkpoint_json"])["paper"]
         spans, issues = index(store, db, manifest, plan["ranges"])
+        # Pre-link snapshots hashed the same physical lines without sentence edges.
+        # Verify that exact legacy representation, but check claims on the live links.
         if digest([spans, issues]) != plan["index"]:
-            raise fail(404, "not_found")
+            old = {sid: s.copy() for sid, s in spans.items()}
+            for line in old.values():
+                line.pop("continuesFrom", None)
+                line.pop("continuesTo", None)
+            if digest([old, issues]) != plan["index"]:
+                raise fail(404, "not_found")
         body = json.loads(row[1])
         facts = list(public_facts(body, spans))
         for stat in body["coverage"].values():

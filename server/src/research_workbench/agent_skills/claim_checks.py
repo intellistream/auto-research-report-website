@@ -47,22 +47,97 @@ def budget(plan):
         return unknown
 
 
-def matches(span, statement, c):
-    if span["kind"] == "table" and (not span.get("headers") or not span.get("cells")):
+_BOUNDARY = re.compile(r"(?<=[。！？；;])|(?<=[.!?])\s+")
+_CLAUSE = re.compile(r"[,，]|\b(?:and|while|whereas|vs\.?|versus|compared\s+(?:to|with))\b", re.I)
+_MISSING = re.compile(
+    r"\b(?:no|not|never|without|omitted|excluded|absent|missing|unavailable|failed|oom|n/a)\b"
+    r"|未评估|未测|缺失|缺席|没有|未能|不支持",
+    re.I,
+)
+_MODIFIER = r"(?:\+\s*/\s*-|<=|>=|[±∓≤≥<>≈~])"
+
+
+def _bound_value(sentence, statement, c, cell):
+    # The schema has no comparator/error field. Never turn a bound into a point.
+    unit = re.escape(c["unit"])
+    atom = rf"(?<![\w.+−–-])((?:{_MODIFIER}\s*)?[+−–-]?\d+(?:\.\d+)?)\s*{unit}(?![\w/])"
+    if not re.fullmatch(r"[+−–-]?\d+(?:\.\d+)?", c["value"]):
         return False
-    if span["kind"] in {"axis", "locator_only", "caption", "table_header", "heading"} or span.get(
-        "needsCheck"
+    if re.search(rf"(?:{_MODIFIER}\s*|[+−–-]\s+)[+−–-]?\d", sentence):
+        return False
+    if cell != sentence and [v.strip() for v in re.findall(atom, cell)] != [c["value"]]:
+        return False
+
+    # A preceding explicitly unmeasured group can be excluded. Parallel
+    # groups sharing a single result have no unique denominator.
+    clauses = _CLAUSE.split(sentence)
+    target = clauses[-1].strip()
+    if any(not _MISSING.search(x) for x in clauses[:-1]) or _MISSING.search(target):
+        return False
+    rest = target
+    for k in sorted(FIELDS[:-2], key=lambda k: -len(c[k])):
+        term = r"(?<![A-Za-z0-9.])" + re.escape(c[k]) + r"(?![A-Za-z0-9])"
+        rest, n = re.subn(term, " ", rest, flags=re.I if k in ("model", "baseline") else 0)
+        if n != 1:
+            return False
+    # Require a closed tuple even for a verbatim quote. Unknown residual names
+    # (including lowercase systems and scales) cannot be safely classified.
+    # A condition can share the result unit (e.g. SLO 90% and change 1.8%).
+    if [v.strip() for v in re.findall(atom, rest)] != [c["value"]]:
+        return False
+    if re.search(r"\w", re.sub(atom, " ", rest)):
+        return False
+    if statement in (sentence, sentence.rstrip(".。;；")):
+        return True
+    point = re.fullmatch(atom, statement)
+    return len(clauses) == 1 and point is not None and point[1] == c["value"]
+
+
+def _sentences(lines):
+    """Only yield sentences whose exact set of physical lines was cited."""
+    parts = [[x.strip() for x in _BOUNDARY.split(s["text"]) if x.strip()] for s in lines]
+    if any(not p for p in parts):
+        return
+    if len(lines) == 1:
+        start = int("continuesFrom" in lines[0])
+        end = len(parts[0]) - int("continuesTo" in lines[0])
+        yield from parts[0][start:end]
+        return
+    if (
+        len(parts[0]) == 1
+        and "continuesFrom" in lines[0]
+        or len(parts[-1]) == 1
+        and "continuesTo" in lines[-1]
+        or any(len(p) != 1 for p in parts[1:-1])
+    ):
+        return
+    yield _join_lines([parts[0][-1], *(p[0] for p in parts[1:])])
+
+
+def _join_lines(lines):
+    text = "\n".join(lines)
+    return re.sub(r"(?<=[\u3400-\u9fff])\n(?=[\u3400-\u9fff])", "", text).replace("\n", " ")
+
+
+def _supported(ids, spans, statement, c):
+    if not ids or not all(i in spans for i in ids):
+        return False
+    lines = [spans[i] for i in ids]
+    if any(
+        s.get("needsCheck")
+        or s["kind"] in {"axis", "locator_only", "caption", "table_header", "heading"}
+        for s in lines
     ):
         return False
-    text = span["text"]
-    if span["kind"] == "table":
-        candidates = [
-            " ".join([span["row"], *(h[i] for h in span["headers"]), cell])
-            for i, cell in enumerate(span["cells"], 1)
-        ]
-    else:
-        candidates = re.split(r"(?<=[。！？；;])|(?<=[.!?])\s+", text)
-    if not statement.strip() or re.search(r"单调|monoton", statement, re.I):
+    if any(
+        lines[i].get("continuesTo") != ids[i + 1] or lines[i + 1].get("continuesFrom") != ids[i]
+        for i in range(len(ids) - 1)
+    ):
+        return False
+    statement = statement.strip()
+    if len(lines) > 1:
+        statement = _join_lines([line.strip() for line in statement.splitlines()])
+    if not statement or re.search(r"单调|monoton", statement, re.I):
         return False
     numeric = bool(re.search(r"\d", statement) or c.get("value"))
     if numeric and (
@@ -70,60 +145,32 @@ def matches(span, statement, c):
         or any(v.strip().lower() in ("", "unknown", "n/a", "未知", "-") for v in c.values())
     ):
         return False
-
-    def hit(sentence, cell):
-        sentence = sentence.strip()
-        # A punctuation-free transcription is fine; no words may be omitted.
-        complete = statement.strip() in (sentence, sentence.rstrip(".。;；"))
-        if not numeric:
-            return complete and all(v.strip() and v in sentence for v in c.values())
-        # Never combine two candidate groups into a single condition tuple.
-        if re.search(
-            r"\b(?:vs|versus|compared (?:to|with)|against|whereas|respectively|absent|missing|unavailable|or)\b|相比|对比|分别|缺席|未测",
-            sentence,
-            re.I,
-        ):
+    span = lines[0]
+    if span["kind"] == "table":
+        if not span.get("headers") or not span.get("cells"):
             return False
-        unit = re.escape(c["unit"])
-        atom = rf"(?<![\w.+−–-])([+−–-]?\d+(?:\.\d+)?)\s*{unit}(?![\w/])"
-        # Never detach a sign separated by layout whitespace. A header alone
-        # cannot supply a result when its table cell is blank or carries another value.
-        if re.search(r"[+−–-]\s+\d", sentence):
-            return False
-        values = re.findall(atom, sentence)
-        if (
-            values != [c["value"]]
-            or re.findall(atom, statement) != values
-            or re.findall(atom, cell) != values
-        ):
-            return False
-        # A bare value is safe only in a unique cell or an explicit tuple,
-        # never as a fragment of qualified or negative prose.
-        rest = sentence
-        for k in sorted(FIELDS[:-2], key=lambda k: -len(c[k])):
-            term = r"(?<![A-Za-z0-9.])" + re.escape(c[k]) + r"(?![A-Za-z0-9])"
-            rest, n = re.subn(term, " ", rest)
-            if n != 1:
-                return False
-        residual = re.sub(atom, " ", rest)
-        if re.search(r"\d+\s*[BMK]\b|\b[A-Z][A-Z0-9]{1,}\b|\b\w*[a-z][A-Z]\w*\b", residual):
-            return False
-        return complete or (
-            re.fullmatch(atom, statement) is not None and not re.search(r"\w", residual)
+        candidates = (
+            (" ".join([span["row"], *(h[i] for h in span["headers"]), cell]), cell)
+            for i, cell in enumerate(span["cells"], 1)
         )
-
-    cells = span["cells"] if span["kind"] == "table" else candidates
-    return sum(hit(x, cell) for x, cell in zip(candidates, cells, strict=True)) == 1
+    else:
+        candidates = ((x, x) for x in _sentences(lines))
+    if numeric:
+        return sum(_bound_value(x, statement, c, cell) for x, cell in candidates) == 1
+    return (
+        sum(
+            statement in (x, x.rstrip(".。;；")) and all(v.strip() and v in x for v in c.values())
+            for x, _ in candidates
+        )
+        == 1
+    )
 
 
 def verified_fact(claim, spans):
     """Revalidate historical support before either projection or reuse."""
     ids = claim["spanIds"]
-    return (
-        claim["status"] == "supported"
-        and len(ids) == 1
-        and ids[0] in spans
-        and matches(spans[ids[0]], claim["statement"], claim["conditions"])
+    return claim["status"] == "supported" and _supported(
+        ids, spans, claim["statement"], claim["conditions"]
     )
 
 
@@ -149,7 +196,7 @@ def check(proposal, spans, revision):
     role = proposal.get("role")
     if role not in ("fact", "hypothesis", "attack", "mechanism", "limitation"):
         return None
-    supported = len(ids) == 1 and matches(spans[ids[0]], statement, c)
+    supported = _supported(ids, spans, statement, c)
     status = "supported" if supported and not counter else "unverified"
     if role == "hypothesis":
         status = "inference"

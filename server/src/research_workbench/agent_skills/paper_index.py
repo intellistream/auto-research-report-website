@@ -74,6 +74,7 @@ def scan(material, rows, pages, visual=()):
     for loc, page, raw, meta in reading_order(rows):
         if pages and page not in pages:
             continue
+        previous = None
         for match in re.finditer(r"\S(?:[^\n]*?-\n[a-z])?[^\n]*", raw):
             original = match.group().rstrip()
             line = original.replace("-\n", "")
@@ -175,6 +176,19 @@ def scan(material, rows, pages, visual=()):
                     truncated=False,
                 )
             )
+            current = spans[-1]
+            # Keep original line offsets and sids. Link only within the same node,
+            # never across a blank line, heading, list boundary or layout change.
+            if (
+                previous
+                and previous["kind"] == kind == "body"
+                and raw[previous["end"] : current["start"]].count("\n") == 1
+                and not previous["text"].endswith((".", "!", "?", "。", "！", "？"))
+                and not re.match(r"(?:[-+•▪]|\d+[.)])\s", line)
+            ):
+                previous["continuesTo"] = current["sid"]
+                current["continuesFrom"] = previous["sid"]
+            previous = current
     for i, s in enumerate(spans):
         if s["kind"] == "formula":
             if i + 1 < len(spans) and re.match(r"(?i)where|其中|式中", spans[i + 1]["text"]):

@@ -202,11 +202,12 @@ def build(store, db, manifest, row, spec):
         s = spans[i].copy()
         if i in history:
             for claim in history[i].values():
-                if set(claim["spanIds"]) == {i}:
+                if claim["status"] == "supported" or set(claim["spanIds"]) == {i}:
                     s.setdefault(
                         "前次推断" if claim["status"] == "inference" else "原文事实", []
                     ).append(
                         dict(
+                            spanIds=claim["spanIds"],
                             statement=claim["statement"],
                             conditions=claim["conditions"],
                             id=claim["id"],
@@ -226,6 +227,13 @@ def build(store, db, manifest, row, spec):
             items.append(s)
     if minimum:
         return [], None, spans, issues
+    # A multi-line fact may only travel with all its physical evidence.
+    selected = {s["sid"] for s in items}
+    for s in items:
+        if "原文事实" in s:
+            facts = [c for c in s.pop("原文事实") if set(c["spanIds"]) <= selected]
+            if facts:
+                s["原文事实"] = facts
     return (
         items,
         packet(row["run_id"], spec.stageKey, len(previous), digest(plan), items),

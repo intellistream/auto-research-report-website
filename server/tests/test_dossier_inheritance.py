@@ -497,3 +497,144 @@ def test_only_complete_clean_page_can_be_labeled_full(runs, env, enabled, go, pa
     assert "全文已读" in run["receipts"][0]["reason"]
     response = lib.pins.call(runs, "GET", url(run))
     assert next(iter(response.json()["coverage"].values()))["full"] is True
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "No \nimprovement was observed.",
+        "We did not \nmeasure speedup.",
+        "未\n观察到显著加速。",
+        "≤",
+        "±",
+        " was not evaluated, 66b vllm",
+        " and 66b vllm",
+        " and 66B vLlM",
+    ],
+)
+def test_recheck_all_fact_channels(case, runs, env, paper, go, enabled):
+    from test_research_claims import conditions
+
+    wrapped = "\n" in case
+    if wrapped:
+        original = case
+        valid = case.replace("\n", "")
+        invalid = case.split("\n")[1]
+        wrong = right = {}
+    else:
+        result = " chat LongBench tightening P99 90% A100 TP4 "
+        right = conditions
+        if case in ("≤", "±"):
+            original = "66B vLLM" + result + case + "12.6×."
+            invalid = "12.6×"
+            wrong = conditions
+        else:
+            original = "175B MII" + case + result + "12.6×."
+            invalid = original
+            wrong = conditions | dict(model="175B", baseline="MII")
+        valid = "12.6×"
+        original += "\n66b vllm" + result + valid + "."
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE kb_nodes SET body=? WHERE node_id='node'",
+            (original + " Additional unrelated evidence. " * 30,),
+        )
+
+    def excerpts(payload):
+        return json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+
+    def respond(stage):
+        lines = sorted(excerpts(go.payloads[-1]), key=lambda s: s["paragraph"])
+        ids = [s["sid"] for s in lines]
+        claims = [
+            dict(
+                role="fact",
+                statement=invalid,
+                spanIds=ids[-1:] if wrapped else ids[:1],
+                conditions=wrong,
+            ),
+            dict(
+                role="fact", statement=valid, spanIds=ids if wrapped else ids[-1:], conditions=right
+            ),
+        ]
+        if wrapped:
+            claims.extend([claims[0] | dict(spanIds=ids), claims[1] | dict(spanIds=ids[-1:])])
+        return nature.response("核对\n```research\n" + json.dumps(dict(claims=claims)) + "\n```")
+
+    def run(key, skill):
+        preview = lib.post(runs, [paper], requestKey="p" + key).json()
+        result = lib.confirm(
+            runs, preview, requestKey="c" + key, workflowVersion="research-v2", skillKey=skill
+        ).json()
+        saved = lib.wf.get(runs, result).json()
+        assert saved["state"] == "completed"
+        return saved
+
+    def verify(saved):
+        response = lib.pins.call(runs, "GET", url(saved))
+        assert response.status_code == 200
+        (fact,) = response.json()["facts"]
+        assert (fact["statement"], fact["conditions"]) == (valid, right)
+        assert len(fact["spanIds"]) == (2 if wrapped else 1)
+
+    go.failure = respond
+    parent = run("read", "paper_reading")
+    verify(parent)
+    with env.kb.transaction(OWNER) as db:
+        for rid, raw in db.execute("SELECT rowid,body_json FROM research_dossier").fetchall():
+            body = json.loads(raw)
+            for c in body["claims"]:
+                assert (c["status"] == "supported") == (
+                    c["statement"] == valid
+                    and len(c["spanIds"]) == (2 if wrapped else 1)
+                    and (wrapped or c["spanIds"] == body["directory"][-1:])
+                )
+                c["status"] = "supported"
+            db.execute(
+                "UPDATE research_dossier SET body_json=? WHERE rowid=?", (json.dumps(body), rid)
+            )
+    verify(parent)
+    go.payloads.clear()
+    go.failure = lambda stage: nature.response("待查")
+    child = run("next", "problem_definition" if wrapped else "method_design")
+    facts = [f for s in excerpts(go.payloads[0]) for f in s.get("原文事实", [])]
+    assert [(f["statement"], f["conditions"]) for f in facts] == [(valid, right)]
+    verify(child)
+    assert go.model_calls == 0
+
+
+def test_pre_link_index_digest_still_rechecks_live_sentence(
+    runs, env, paper, go, enabled, monkeypatch
+):
+    from research_workbench.agent_skills import paper_index
+
+    current = paper_index.scan
+
+    def legacy(*args):
+        lines, issues = current(*args)
+        for line in lines:
+            line.pop("continuesFrom", None)
+            line.pop("continuesTo", None)
+        return lines, issues
+
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE kb_nodes SET body=? WHERE node_id='node'",
+            ("No \nimprovement was observed. " + "Unrelated evidence. " * 20,),
+        )
+
+    def respond(stage):
+        items = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+        tail = next(s for s in items if s["paragraph"] == 2)
+        claim = dict(role="fact", statement="improvement was observed.", spanIds=[tail["sid"]])
+        return nature.response("核对\n```research\n" + json.dumps(dict(claims=[claim])) + "\n```")
+
+    with monkeypatch.context() as context:
+        context.setattr(paper_index, "scan", legacy)
+        go.failure = respond
+        preview = lib.post(runs, [paper]).json()
+        result = lib.confirm(runs, preview, workflowVersion="research-v2").json()
+        parent = lib.wf.get(runs, result).json()
+        assert lib.pins.call(runs, "GET", url(parent)).json()["facts"]
+    response = lib.pins.call(runs, "GET", url(parent))
+    assert response.status_code == 200 and response.json()["facts"] == []
