@@ -19,7 +19,7 @@ export function mergeResearchSearch(atlas: typeof import("./research-atlas").res
   };
  });
 }
-export function useFullModSearchIndex(enabled: boolean) {
+export function useFullModSearchIndex(enabled: boolean, attempt = 0) {
  const legacy = useModSearchIndex(enabled);
  const [research, setResearch] = useState<{
   atlas: typeof import("./research-atlas").researchAtlas;
@@ -28,6 +28,7 @@ export function useFullModSearchIndex(enabled: boolean) {
  const [error, setError] = useState<string>();
  useEffect(() => {
   if (!enabled) return;
+  setError(undefined);
   let active = true;
   Promise.all([import("./research-atlas"), import("./research-search")])
    .then(([atlas, search]) => {
@@ -35,7 +36,7 @@ export function useFullModSearchIndex(enabled: boolean) {
    })
    .catch(reason => { if (active) setError(String(reason.message)); });
   return () => { active = false; };
- }, [enabled]);
+ }, [enabled, attempt]);
  return {
   data: research ? { modSearchIndex: mergeResearchSearch(research.atlas, legacy.data?.modSearchIndex ?? [], research.comparisonText) } : undefined,
   error,

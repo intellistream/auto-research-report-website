@@ -91,17 +91,17 @@ async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
   return response.json();
 }
 
-export function useJson<T>(path: string | undefined) {
-  const [state, setState] = useState<{ path: string; data?: T; error?: string }>();
+export function useJson<T>(path: string | undefined, attempt = 0) {
+  const [state, setState] = useState<{ path: string; attempt: number; data?: T; error?: string }>();
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
     readJson<T>(path, controller.signal)
-      .then((data) => setState({ path, data }))
+      .then((data) => { if (!controller.signal.aborted) setState({ path, attempt, data }); })
       .catch((error: Error) => {
-        if (!controller.signal.aborted) setState({ path, error: error.message });
+        if (!controller.signal.aborted) setState({ path, attempt, error: error.message });
       });
     return () => controller.abort();
-  }, [path]);
-  return state?.path === path ? state : undefined;
+  }, [path, attempt]);
+  return state?.path === path && state?.attempt === attempt ? state : undefined;
 }

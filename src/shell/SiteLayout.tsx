@@ -337,7 +337,7 @@ export default function SiteLayout({
           <span>北京时间 (Asia/Shanghai){latestDay ? ` · 最新收录至 ${latestDay}` : ""}</span>
           <button className="research-assistant-visibility" type="button"
             aria-pressed={!assistantHidden} onClick={() => setAssistantHidden(value => !value)}>
-            {assistantHidden ? "显示浮动提问入口" : "隐藏浮动提问入口"}
+            {assistantHidden ? "显示" : "隐藏"}{import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat ? " AI 检索入口" : "浮动提问入口"}
           </button>
         </div>
       </footer>

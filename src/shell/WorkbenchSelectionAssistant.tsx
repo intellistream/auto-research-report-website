@@ -21,7 +21,9 @@ const resizeKeys: Partial<Record<string, Point>> = {
 };
 
 /** Only a floating host for the existing Agent workspace; no second chat transport. */
-export default function WorkbenchSelectionAssistant({ children, hidden = false, hideLauncher = false }: { children: ReactNode; hidden?: boolean; hideLauncher?: boolean }) {
+export default function WorkbenchSelectionAssistant({ children, hidden = false, hideLauncher = false }: {
+  children: ReactNode; hidden?: boolean; hideLauncher?: boolean;
+}) {
   const state = useWorkbenchSession(), location = useLocation(), navigate = useNavigate();
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const identity = state?.session ? `${state.session.member.user_id}:${state.session.member.authz_version}` : "anonymous";
@@ -79,10 +81,12 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     setPanel({ scope, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote } });
   }
   const bridge = enabled ? { openSelection } : null;
+  const launcher = <button ref={trigger} hidden={hideLauncher} type="button" className="wb-selection-assistant-trigger"
+    aria-label="打开小马 AI 检索" title="小马 AI 检索" aria-expanded={open}
+    onClick={() => open ? close() : setPanel({ scope })}><img src={mascot} alt="" /></button>;
   return <AgentSelectionProvider value={bridge}>{children}
     {enabled && !hidden && <div className="wb-selection-assistant" data-selection-ignore="true" data-quote-docked={quoteDocked} data-quote-expanded={quoteExpanded}>
-      <button ref={trigger} hidden={hideLauncher} type="button" className="wb-selection-assistant-trigger" aria-label="打开小马 AI 检索" aria-expanded={open}
-        onClick={() => open ? close() : setPanel({ scope })}><img src={mascot} alt="" />AI 检索</button>
+      {launcher}
       {open && <section ref={panelElement} style={panelSize} className="workbench wb-selection-assistant-panel" role="dialog" aria-label="小马 AI 检索" onKeyDown={event => {
         // Escape belongs to the IME or an inner menu/drawer before the host.
         if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }

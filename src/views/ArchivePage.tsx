@@ -145,7 +145,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
             <CalendarDays size={14} aria-hidden /> REPORT ARCHIVE
           </span>
           <h1>日报档案</h1>
-          <p>按北京时间自然日归档每一期社区推理性能研报，支持跨期检索工程 PR 与推理环节。</p>
+          <p>按北京时间自然日归档，支持跨期检索工程 PR 与推理环节。工程条目按期累计，同一 PR 跨期可重复计入。</p>
         </div>
 
         <a className="docx-secondary archive-zip-btn" href={historyArchive}>

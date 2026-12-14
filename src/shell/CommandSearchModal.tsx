@@ -336,10 +336,11 @@ export interface CommandSearchModalProps {
 }
 
 export default function CommandSearchModal({ open, onClose, days, catalog, initialQuery = "" }: CommandSearchModalProps) {
-  const fallbackCatalog = useJson<Catalog>(open && !catalog ? "catalog.json" : undefined);
+  const [attempts, setAttempts] = useState({ report: 0, mod: 0, pr: 0, topic: 0 });
+  const fallbackCatalog = useJson<Catalog>(open && !catalog ? "catalog.json" : undefined, attempts.report);
   const resolvedCatalog = catalog || fallbackCatalog?.data;
   const resolvedDays = days.length ? days : Object.keys(resolvedCatalog?.days || {}).sort().reverse();
-  const modIndex = useFullModSearchIndex(open);
+  const modIndex = useFullModSearchIndex(open, attempts.mod);
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState<SearchCategory>("all");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -347,8 +348,8 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
 
-  const flowResult = useJson<FlowIndex>(open ? "flow-index.json" : undefined);
-  const topicResult = useJson<TopicIndex>(open ? "topics.json" : undefined);
+  const flowResult = useJson<FlowIndex>(open ? "flow-index.json" : undefined, attempts.pr);
+  const topicResult = useJson<TopicIndex>(open ? "topics.json" : undefined, attempts.topic);
 
   useEffect(() => {
     if (!open) return;
@@ -412,6 +413,23 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   }
 
   if (!open) return null;
+  const incomplete = ([
+    { key: "pr", label: "日报 PR", ready: flowResult?.data, error: flowResult?.error },
+    { key: "report", label: "日报期次", ready: resolvedCatalog || days.length, error: fallbackCatalog?.error },
+    { key: "topic", label: "技术专题", ready: topicResult?.data, error: topicResult?.error },
+    { key: "mod", label: "组内 MOD", ready: modIndex.data, error: modIndex.error },
+  ] as const).filter(item => (category === "all" || category === item.key) && !item.ready);
+  const loading = incomplete.filter(item => !item.error);
+  const failed = incomplete.filter(item => item.error);
+  const partialHint = category === "pr" ? "专题 PR 仍可检索。" : "已加载的结果可直接打开。";
+  function retry() {
+    setAttempts(current => {
+      const next = { ...current };
+      for (const item of failed) next[item.key]++;
+      return next;
+    });
+    inputRef.current?.focus();
+  }
 
   return (
     <div className="cmd-backdrop" role="presentation" onClick={onClose}>
@@ -467,12 +485,16 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
           ))}
         </div>
 
-        {category === "mod" && modIndex.error && <p className="cmd-empty" role="alert">{modIndex.error}；其他检索仍可使用。</p>}
-        {category === "pr" && !flowResult?.data && <p className="cmd-empty" role={flowResult?.error ? "alert" : "status"}>
-          {flowResult?.error ? "日报 PR 索引暂不可用；仍可检索已加载的专题 PR。" : "正在载入日报 PR 索引；专题 PR 可正常检索。"}
+        {loading.length > 0 && <p className="cmd-index-note" role="status">
+          正在载入{loading.map(item => item.label).join("、")}索引… {partialHint}
         </p>}
+        {failed.length > 0 && <p className="cmd-index-note" role="alert">
+          {failed.map(item => item.label).join("、")}索引暂不可用。{!loading.length && partialHint}
+          <button type="button" onClick={retry}>重试</button>
+        </p>}
+        {!incomplete.length && category === "pr" && <p className="cmd-index-note">日报与专题合并统计，按仓库和 PR 编号去重。</p>}
         <div className="cmd-results" ref={listRef} role="listbox" aria-label="搜索结果">
-          {results.length === 0 ? (
+          {results.length === 0 && !incomplete.length ? (
             <div className="cmd-empty">
               <p>未找到与 “{query}” 匹配的条目</p>
               <small>可尝试搜索 PR 编号（如 66324）、算子名称（如 FlashAttn / MoE / KV）或日期。</small>

@@ -17,11 +17,12 @@ import InferenceMap from "../pages/InferenceMap";
 import ReportTrends, { uniquePRs } from "../pages/ReportTrends";
 import { selectChapterIntros, type FlowIndex } from "../pages/chapter-intros";
 import { localReports, type Catalog } from "../pages/report-preview-data";
-import aclStats from "virtual:aclgraph-summary";
+import spotlight from "virtual:topic-spotlight";
 import OverviewFilters from "./OverviewFilters";
 import "./overview.css";
 import inferenceStages from "../inference-stages.json";
 const stageNames: Record<string,string> = inferenceStages;
+const { acl: aclStats } = spotlight;
 
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 function formatWeekday(day: string) {
@@ -234,7 +235,7 @@ export default function OverviewPage({
           <dl className="overview-kpi-grid" aria-label="当前筛选范围关键指标">
             <div className="kpi-card">
               <dt>
-                <GitPullRequest size={15} aria-hidden /> 累计工程 PR（去重）
+                <GitPullRequest size={15} aria-hidden /> 日报累计工程 PR（去重）
               </dt>
               <dd>
                 <strong>{entries.length}</strong>
@@ -415,13 +416,16 @@ export default function OverviewPage({
                   </div>
                   <ArrowRight size={15} aria-hidden />
                 </Link>
-                <Link to="/topics/speculative-decoding" className="spotlight-topic-item">
+                <div className="spotlight-topic-item">
                   <div>
-                    <strong>推测解码：草稿生成与并行验证</strong>
-                    <small>EAGLE-3 / MTP / DFlash · 图回放（105 PR）</small>
+                    <Link to="/topics/speculative-decoding"><strong>推测解码：草稿生成与并行验证</strong></Link>
+                    <small className="spotlight-evidence">
+                      <Link to="/topics/speculative-decoding?view=analysis">剖析引用 {spotlight.citations} 条 PR</Link>
+                      {spotlight.leads !== undefined && <Link to="/topics/speculative-decoding?view=evidence">社区线索 {spotlight.leads} 条</Link>}
+                    </small>
                   </div>
                   <ArrowRight size={15} aria-hidden />
-                </Link>
+                </div>
                 <Link to="/topics/distributed-inference-control-plane" className="spotlight-topic-item">
                   <div>
                     <strong>分布式推理控制面：调度、KV 与实例池</strong>

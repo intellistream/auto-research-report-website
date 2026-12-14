@@ -79,6 +79,7 @@ describe("floating overview scope controls", () => {
     show();
     expect(trigger().getAttribute("data-rail")).toBe(rail);
     expect(trigger().getAttribute("data-docked")).toBe(rail);
+    expect(trigger().getAttribute("data-inline")).toBe(String(rail === "false"));
   });
 
   it("applies source and 7/14 published-report windows while preserving other URL context", () => {

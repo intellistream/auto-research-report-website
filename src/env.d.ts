@@ -6,8 +6,8 @@ declare module "virtual:group-research-validator" {
   export default validate;
 }
 
-declare module "virtual:aclgraph-summary" {
-  const summary: { problems: number; papers: number; prs: number };
+declare module "virtual:topic-spotlight" {
+  const summary: { acl: { problems: number; papers: number; prs: number }; citations: number; leads?: number };
   export default summary;
 }
 

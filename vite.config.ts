@@ -8,7 +8,6 @@ import { localFileUploadProxy } from "./scripts/local-file-upload-proxy";
 import Ajv from "ajv";
 import standaloneCode from "ajv/dist/standalone/index.js";
 import groupSchema from "./schemas/GroupResearch.schema.json";
-import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
 
 const validatorId = "virtual:group-research-validator";
 // Compile on the build/dev server; browsers execute only the generated validator.
@@ -25,17 +24,7 @@ const groupValidator = {
   },
 };
 
-const aclGraphSummaryId = "virtual:aclgraph-summary";
-const aclGraphSummary = {
-  name: "aclgraph-summary",
-  resolveId(id: string) { if (id === aclGraphSummaryId) return "\0" + id; },
-  load(id: string) {
-    if (id !== "\0" + aclGraphSummaryId) return;
-    const { problems, papers, prs } = getAclGraphAnalysisStats();
-    return `export default ${JSON.stringify({ problems, papers, prs })};`;
-  },
-};
-
+const spotlightId = "virtual:topic-spotlight";
 const topicDirectoryStatsId = "virtual:topic-directory-stats";
 const topicDirectoryIndexId = "virtual:topic-directory-index";
 function topicDirectoryData(build: boolean): Plugin {
@@ -44,15 +33,21 @@ function topicDirectoryData(build: boolean): Plugin {
     name: "topic-directory-data",
     configResolved(config) { root = config.root; },
     resolveId(id) {
-      if (id === topicDirectoryStatsId || id === topicDirectoryIndexId) return "\0" + id;
+      if (id === topicDirectoryStatsId || id === topicDirectoryIndexId || id === spotlightId) return "\0" + id;
     },
     load(id) {
       if (id === "\0" + topicDirectoryStatsId) return `export default ${JSON.stringify(getTopicDirectoryStats())};`;
-      if (id !== "\0" + topicDirectoryIndexId) return;
-      if (!build) return "export default undefined;";
+      const spotlight = id === "\0" + spotlightId;
+      if (!spotlight && id !== "\0" + topicDirectoryIndexId) return;
+      if (!build && !spotlight) return "export default undefined;";
       const path = resolve(root, "public/word-reports/topics.json");
       this.addWatchFile(path);
       const index = projectTopicDirectoryIndex(JSON.parse(readFileSync(path, "utf8")));
+      if (spotlight) {
+        const { acl, specDec } = getTopicDirectoryStats();
+        const leads = index.topics.find(topic => topic.id === "speculative-decoding")?.entryCount;
+        return `export default ${JSON.stringify({ acl, citations: specDec.prs, leads })};`;
+      }
       return `export default ${JSON.stringify(index)};`;
     },
   };
@@ -73,7 +68,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), groupValidator, aclGraphSummary, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
+    plugins: [react(), groupValidator, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { rollupOptions: { input: { workbench: "index.html", workloads: "workloads/index.html" } } },
     server: { port: 5173, strictPort: true, proxy: researchProxy },
     preview: { port: 5173, strictPort: true, proxy: researchProxy },

@@ -37,6 +37,11 @@ describe("refactored website views", () => {
     expect(html).not.toContain("展开完整推理生命周期连线全图");
     expect(html).toContain("ACL Graph：昇腾推理图执行");
     expect(html).toContain("核心推理技术专题");
+    const leads = topics.topics.find(t => t.id === "speculative-decoding")!.entries.length;
+    expect(html).toContain(`社区线索 ${leads} 条`);
+    expect(html).toContain('href="/topics/speculative-decoding?view=analysis"');
+    expect(html).toContain('href="/topics/speculative-decoding?view=evidence"');
+    expect(html).not.toContain("图回放（105 PR）");
     expect(html).toContain("分布式推理控制面：调度、KV 与实例池");
     expect(html).toContain('href="/topics/distributed-inference-control-plane"');
     expect(html).toContain("导引 · 专题剖析");

@@ -43,6 +43,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+@media (max-width: 360px) {
+  .topic-dir-summary > div {
+    min-width: 0;
+    padding-inline: 10px;
+  }
+}
+
 .topic-dir-summary strong {
   display: block;
   font-size: 24px;

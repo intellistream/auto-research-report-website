@@ -2,17 +2,19 @@
 .public-notes-tab {
   position: fixed;
   right: 0;
-  --reader-tab-top: min(42dvh, calc(100dvh - 176px));
+  /* Keep both reader tabs above the floating assistant on short screens. */
+  --reader-tab-height: clamp(48px, calc((100dvh - var(--reader-tab-reserve, 0px) - 96px) / 2), 80px);
+  --reader-tab-top: min(42dvh, calc(100dvh - var(--reader-tab-reserve, 0px) - 2 * var(--reader-tab-height) - 16px));
   top: var(--reader-tab-top);
   box-sizing: border-box;
   width: 36px;
-  height: 80px;
+  height: var(--reader-tab-height);
   justify-content: center;
   z-index: 120;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 10px 6px;
+  padding: 4px 6px;
   border: 1px solid var(--border-subtle, #d8d5cc);
   border-right: 0;
   border-radius: 8px 0 0 8px;

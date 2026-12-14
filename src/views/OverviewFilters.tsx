@@ -217,7 +217,7 @@ export default function OverviewFilters({ contentRef, days, reportCount, prCount
         aria-label="总览筛选" aria-describedby={id + "-scope"}
         title={`${sourceLabel} · ${dateLabel}\n点击筛选，拖动换位`}
         data-filtered={Boolean(source || from || to)} data-opens-below={opensBelow}
-        data-rail={rail} data-docked={docked} style={triggerStyle}
+        data-rail={rail} data-docked={docked} data-inline={!rail && !anchor} style={triggerStyle}
         {...drag}
       >
         <span className="overview-filter-trigger-icon"><SlidersHorizontal size={19} aria-hidden /></span>

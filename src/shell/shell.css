@@ -553,6 +553,24 @@
   padding: 8px;
 }
 
+.cmd-index-note {
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--ink-secondary);
+  background: var(--bg-subtle);
+  font-size: 13px;
+}
+
+.cmd-index-note button {
+  margin-left: 8px;
+  padding: 4px 10px;
+  color: var(--brand-primary);
+  border: 1px solid var(--border-accent);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  cursor: pointer;
+}
+
 .cmd-empty {
   padding: 36px 20px;
   text-align: center;

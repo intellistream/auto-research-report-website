@@ -104,6 +104,20 @@ describe("research assistant minimize and restore", () => {
     expect(screen.getByText("隐藏时继续生成")).toBeTruthy();
   });
 
+  it("floats the workbench launcher outside the header and lets the footer hide and restore it", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    vi.stubEnv("VITE_CHAT_API_URL", "");
+    render(<MemoryRouter><SiteLayout days={[]}><p>报告正文</p></SiteLayout></MemoryRouter>);
+    const launcher = () => screen.queryByRole("button", { name: "打开小马 AI 检索" });
+    expect(launcher()?.closest(".wb-selection-assistant")).toBeTruthy();
+    expect(launcher()?.closest("header")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "隐藏 AI 检索入口" }));
+    expect(launcher()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "显示 AI 检索入口" }));
+    fireEvent.click(launcher()!);
+    expect(screen.getByRole("dialog", { name: "小马 AI 检索" })).toBeTruthy();
+  });
+
   it("keeps the PR #88 private /research guard and the footer visibility toggle", async () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
     vi.stubEnv("VITE_CHAT_API_URL", "/api/chat");
