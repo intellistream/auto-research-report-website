@@ -4854,8 +4854,15 @@ def test_b2_lifecycle_logs_success_disconnect_and_timeout_are_content_free(env, 
             "status",
             "reason",
             "duration_ms",
-            "auth_ms", "state_read_ms", "lock_wait_ms", "reconcile_ms", "lease_tx_ms",
-            "handshake_total_ms", "executor_ready_ms", "first_token_ms", "executor_kind",
+            "auth_ms",
+            "state_read_ms",
+            "lock_wait_ms",
+            "reconcile_ms",
+            "lease_tx_ms",
+            "handshake_total_ms",
+            "executor_ready_ms",
+            "first_token_ms",
+            "executor_kind",
         }
         assert record["at"].endswith("Z")
     for value in (

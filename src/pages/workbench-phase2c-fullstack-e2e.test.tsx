@@ -439,7 +439,10 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(jar.requests(/\/turns$/, "POST")).toHaveLength(0);
     expect(composer().value).toBe(prompt); await click("发送");
     const created = () => jar.requests(/\/turns$/, "POST")[0];
-    await waitFor(() => expect(created()?.status).toBe(201), { timeout: LIVE_UI_TIMEOUT });
+    // The record exists at dispatch; status is set only after real HTTP headers arrive.
+    await waitFor(() => expect(created()?.status, created()
+      ? "POST /turns was dispatched; waiting for its HTTP 201 response"
+      : "POST /turns was not dispatched").toBe(201), { timeout: LIVE_UI_TIMEOUT });
     expect(JSON.parse(created().body!)).toMatchObject({
       tool: example === "summary" ? "decompose_report" : "compare_reports", arguments: {},
       references: selected.map(reportId => ({ reportId, reportVersion: v4.reportVersions[reportId], studyId: v4.studyId })),

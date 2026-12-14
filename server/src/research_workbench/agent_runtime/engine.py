@@ -3265,14 +3265,20 @@ class AgentRuntimeService:
             if window is not None:
                 window.published = sequence
             state.changed.set()
-            if event_type == "message.delta" and payload.get("text") and not state.first_token_observed:
+            if (
+                event_type == "message.delta"
+                and payload.get("text")
+                and not state.first_token_observed
+            ):
                 state.first_token_observed = True
                 if state.execution_began is not None:
                     first_token_ms = (monotonic() - state.execution_began) * 1000
         if first_token_ms is not None:
             runtime = getattr(self, "interactive", None)
             observe_lifecycle(
-                "first_token", at=self.clock(), turn_id=state.turn_id,
+                "first_token",
+                at=self.clock(),
+                turn_id=state.turn_id,
                 executor_kind=runtime.adapter.config.executor if runtime else "python",
                 timings={"first_token_ms": first_token_ms},
             )
@@ -3340,7 +3346,9 @@ class AgentRuntimeService:
             if state.execution_began is None:
                 state.execution_began = monotonic()
                 observe_lifecycle(
-                    "executor_ready", at=self.clock(), turn_id=state.turn_id,
+                    "executor_ready",
+                    at=self.clock(),
+                    turn_id=state.turn_id,
                     executor_kind="python",
                     timings={"executor_ready_ms": (monotonic() - state.execution_began) * 1000},
                 )

@@ -45,9 +45,14 @@ def test_handshake_and_startup_timings_are_anonymous(env, request, monkeypatch, 
         yield {"text": "private-answer-tail", "paragraphIndex": 0}
 
     router = build_agent_runtime_router(
-        member_dependency=member, control_store=env.control, kb_store=env.kb,
-        research_store=env.research, clock=env.clock, auth_config=AuthConfig(ORIGIN),
-        answer_generator=answer, heartbeat_seconds=0.03,
+        member_dependency=member,
+        control_store=env.control,
+        kb_store=env.kb,
+        research_store=env.research,
+        clock=env.clock,
+        auth_config=AuthConfig(ORIGIN),
+        answer_generator=answer,
+        heartbeat_seconds=0.03,
     )
     app = FastAPI()
     app.include_router(router)
@@ -92,7 +97,8 @@ def test_handshake_and_startup_timings_are_anonymous(env, request, monkeypatch, 
         unlock = asyncio.create_task(release())
         try:
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
+                transport=httpx.ASGITransport(app=app),
+                base_url=ORIGIN,
                 headers=headers(env) | {"X-Request-ID": PRIVATE},
             ) as client:
                 response = await client.post(f"/api/agent/turns/{row['turn_id']}/events")
@@ -108,7 +114,8 @@ def test_handshake_and_startup_timings_are_anonymous(env, request, monkeypatch, 
     asyncio.run(scenario())
     records = [
         json.loads(record.getMessage().removeprefix("agent_lifecycle "))
-        for record in caplog.records if record.name.endswith(".lifecycle")
+        for record in caplog.records
+        if record.name.endswith(".lifecycle")
     ]
     handshake = next(r for r in records if r["event"] == "stream_handshake_accepted")
     fields = set(LIFECYCLE_TIMINGS) - {"executor_ready_ms", "first_token_ms"}
@@ -117,7 +124,10 @@ def test_handshake_and_startup_timings_are_anonymous(env, request, monkeypatch, 
     assert handshake["state_read_ms"] >= 10
     assert handshake["lock_wait_ms"] >= 10
     assert handshake["lease_tx_ms"] >= 10
-    assert sum(handshake[key] for key in fields - {"handshake_total_ms"}) <= handshake["handshake_total_ms"] + 0.01
+    assert (
+        sum(handshake[key] for key in fields - {"handshake_total_ms"})
+        <= handshake["handshake_total_ms"] + 0.01
+    )
     ready = [r for r in records if r["event"] == "executor_ready"]
     first = [r for r in records if r["event"] == "first_token"]
     assert len(ready) == len(first) == 1
@@ -130,26 +140,49 @@ def test_handshake_and_startup_timings_are_anonymous(env, request, monkeypatch, 
                 assert type(record[key]) in (int, float)
                 assert math.isfinite(record[key]) and record[key] >= 0
     for secret in (
-        PRIVATE, OWNER, env.tokens[OWNER], headers(env)["X-CSRF-Token"],
-        "private-answer-sentinel", "private-answer-tail", "Cookie", "Traceback",
+        PRIVATE,
+        OWNER,
+        env.tokens[OWNER],
+        headers(env)["X-CSRF-Token"],
+        "private-answer-sentinel",
+        "private-answer-tail",
+        "Cookie",
+        "Traceback",
     ):
         assert secret not in caplog.text
 
 
 def test_production_formatter_filters_timing_values_and_unknown_metadata():
     data = dict(
-        event="executor_ready", at="2026-12-14T00:00:00Z", request_id=str(uuid4()),
-        executor_kind="sage", auth_ms=1.23456, state_read_ms=True,
-        lock_wait_ms=-1, reconcile_ms=float("inf"), lease_tx_ms=float("nan"),
-        handshake_total_ms="secret-token", executor_ready_ms=0, first_token_ms=7,
-        username=PRIVATE, filename=PRIVATE, exception=PRIVATE,
+        event="executor_ready",
+        at="2026-12-14T00:00:00Z",
+        request_id=str(uuid4()),
+        executor_kind="sage",
+        auth_ms=1.23456,
+        state_read_ms=True,
+        lock_wait_ms=-1,
+        reconcile_ms=float("inf"),
+        lease_tx_ms=float("nan"),
+        handshake_total_ms="secret-token",
+        executor_ready_ms=0,
+        first_token_ms=7,
+        username=PRIVATE,
+        filename=PRIVATE,
+        exception=PRIVATE,
     )
-    record = logging.LogRecord("test", logging.INFO, "", 0, "agent_lifecycle %s", (json.dumps(data),), None)
+    record = logging.LogRecord(
+        "test", logging.INFO, "", 0, "agent_lifecycle %s", (json.dumps(data),), None
+    )
     result = LifecycleFormatter().format(record)
     safe = json.loads(result.removeprefix("agent_lifecycle "))
     assert safe == {
-        "event": "executor_ready", "at": data["at"], "request_id": data["request_id"],
-        "executor_kind": "sage", "auth_ms": 1.235, "executor_ready_ms": 0, "first_token_ms": 7,
+        "event": "executor_ready",
+        "at": data["at"],
+        "request_id": data["request_id"],
+        "executor_kind": "sage",
+        "auth_ms": 1.235,
+        "executor_ready_ms": 0,
+        "first_token_ms": 7,
     }
     assert PRIVATE not in result and "secret-token" not in result
     data["executor_kind"] = PRIVATE
@@ -170,8 +203,15 @@ def test_observation_failures_cannot_escape(monkeypatch, point):
     monkeypatch.setattr(target, name, broken)
     observe_lifecycle("executor_ready", at=0, timings={"executor_ready_ms": 1})
     if point != "info":
-        record = logging.LogRecord("test", logging.INFO, "", 0, "agent_lifecycle %s",
-                                   (json.dumps({"event": "executor_ready", "at": "2026-12-14T00:00:00Z"}),), None)
+        record = logging.LogRecord(
+            "test",
+            logging.INFO,
+            "",
+            0,
+            "agent_lifecycle %s",
+            (json.dumps({"event": "executor_ready", "at": "2026-12-14T00:00:00Z"}),),
+            None,
+        )
         assert LifecycleFormatter().format(record) == "agent_lifecycle internal_error"
 
 
@@ -223,9 +263,15 @@ def test_ready_observation_failure_preserves_producer_outcome(
             raise failure
 
     async def scenario():
-        adapter = InteractiveAdapter(ExecutorConfig.from_env() if kind == "sage" else ExecutorConfig())
-        task = adapter.run(native if kind == "python" else None, send,
-                           frames=frames() if kind == "sage" else None, on_ready=ready)
+        adapter = InteractiveAdapter(
+            ExecutorConfig.from_env() if kind == "sage" else ExecutorConfig()
+        )
+        task = adapter.run(
+            native if kind == "python" else None,
+            send,
+            frames=frames() if kind == "sage" else None,
+            on_ready=ready,
+        )
         if producer_error:
             with pytest.raises(LookupError) as caught:
                 await task
@@ -263,10 +309,16 @@ def test_ready_callback_preserves_cancellation(request, monkeypatch, kind):
         pass
 
     async def scenario():
-        adapter = InteractiveAdapter(ExecutorConfig.from_env() if kind == "sage" else ExecutorConfig())
+        adapter = InteractiveAdapter(
+            ExecutorConfig.from_env() if kind == "sage" else ExecutorConfig()
+        )
         with pytest.raises(asyncio.CancelledError) as caught:
-            await adapter.run(native if kind == "python" else None, send,
-                              frames=frames() if kind == "sage" else None, on_ready=ready)
+            await adapter.run(
+                native if kind == "python" else None,
+                send,
+                frames=frames() if kind == "sage" else None,
+                on_ready=ready,
+            )
         assert caught.value is failure
 
     asyncio.run(scenario())
@@ -306,11 +358,14 @@ def test_asgi_logging_failure_cannot_strand_connection(
 
         monkeypatch.setattr(sse_module.LIFECYCLE_LOG, "info", info)
         try:
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
-                                         headers=headers(env)) as client:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client:
                 response = await client.post(f"/api/agent/turns/{row['turn_id']}/events")
                 assert response.status_code == 200
-                assert "offline-answer" in response.text and "event: turn.completed" in response.text
+                assert (
+                    "offline-answer" in response.text and "event: turn.completed" in response.text
+                )
             assert not state.connected.is_set() and state.connection_id is None
             assert state.task.done() and state.task.exception() is None
         finally:
@@ -347,24 +402,37 @@ def test_cancelled_lock_wait_emits_one_complete_handshake_and_recovers(
         monkeypatch.setattr(service.streams, "connect", marked)
         pending = None
         try:
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
-                                         headers=headers(env)) as client:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client:
                 caplog.clear()
-                pending = asyncio.create_task(client.post(f"/api/agent/turns/{row['turn_id']}/events"))
+                pending = asyncio.create_task(
+                    client.post(f"/api/agent/turns/{row['turn_id']}/events")
+                )
                 await asyncio.wait_for(connecting.wait(), 5)
                 await asyncio.sleep(0.02)
                 pending.cancel("original-request-cancellation")
                 with pytest.raises(asyncio.CancelledError) as caught:
                     await pending
                 assert caught.value.args == ("original-request-cancellation",)
-                records = [json.loads(r.getMessage().removeprefix("agent_lifecycle "))
-                           for r in caplog.records if r.name == sse_module.LIFECYCLE_LOG.name]
+                records = [
+                    json.loads(r.getMessage().removeprefix("agent_lifecycle "))
+                    for r in caplog.records
+                    if r.name == sse_module.LIFECYCLE_LOG.name
+                ]
                 assert len(records) == 1 and records[0]["status"] == "cancelled"
                 record = records[0]
-                assert set(LIFECYCLE_TIMINGS) - {"executor_ready_ms", "first_token_ms"} <= record.keys()
+                assert (
+                    set(LIFECYCLE_TIMINGS) - {"executor_ready_ms", "first_token_ms"}
+                    <= record.keys()
+                )
                 assert record["lock_wait_ms"] > 0 and record["handshake_total_ms"] > 0
                 assert record["reconcile_ms"] == record["lease_tx_ms"] == 0
-                assert state.lock.locked() and not state.connected.is_set() and state.connection_id is None
+                assert (
+                    state.lock.locked()
+                    and not state.connected.is_set()
+                    and state.connection_id is None
+                )
                 state.lock.release()
                 response = await client.post(f"/api/agent/turns/{row['turn_id']}/events")
                 assert response.status_code == 200 and "event: turn.completed" in response.text
@@ -391,8 +459,13 @@ def test_prevalidation_and_member_denial_have_distinct_auth_timings(env, caplog,
         await asyncio.sleep(0.01)
         raise HTTPException(401)
 
-    router = build_agent_runtime_router(member_dependency=member, control_store=env.control,
-                                       kb_store=env.kb, research_store=env.research, clock=env.clock)
+    router = build_agent_runtime_router(
+        member_dependency=member,
+        control_store=env.control,
+        kb_store=env.kb,
+        research_store=env.research,
+        clock=env.clock,
+    )
     app = FastAPI()
     app.include_router(router)
     row = reserve(env)
@@ -401,8 +474,9 @@ def test_prevalidation_and_member_denial_have_distinct_auth_timings(env, caplog,
 
     async def scenario():
         try:
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
-                                         headers=headers(env)) as client:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+            ) as client:
                 suffix = "?token=private-query-sentinel" if before_auth else ""
                 response = await client.post(f"/api/agent/turns/{row['turn_id']}/events" + suffix)
                 assert response.status_code == (400 if before_auth else 401)
@@ -410,8 +484,11 @@ def test_prevalidation_and_member_denial_have_distinct_auth_timings(env, caplog,
             await router.service.aclose()
 
     asyncio.run(scenario())
-    records = [json.loads(r.getMessage().removeprefix("agent_lifecycle "))
-               for r in caplog.records if r.name == sse_module.LIFECYCLE_LOG.name]
+    records = [
+        json.loads(r.getMessage().removeprefix("agent_lifecycle "))
+        for r in caplog.records
+        if r.name == sse_module.LIFECYCLE_LOG.name
+    ]
     assert len(records) == 1 and records[0]["status"] == "rejected"
     assert (records[0]["auth_ms"] == 0) if before_auth else (records[0]["auth_ms"] >= 10)
     assert calls == ([] if before_auth else [True])

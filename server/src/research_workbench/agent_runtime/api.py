@@ -137,19 +137,28 @@ class AgentRoute(APIRoute):
                         elapsed_ms = (monotonic() - began) * 1000
                         timings = request.state.agent_handshake_timings
                         auth_began = getattr(request.state, "agent_auth_began", None)
-                        if auth_began is not None and not getattr(request.state, "agent_auth_finished", False):
+                        if auth_began is not None and not getattr(
+                            request.state, "agent_auth_finished", False
+                        ):
                             timings["auth_ms"] = (monotonic() - auth_began) * 1000
                         timings["handshake_total_ms"] = elapsed_ms
                         rejected = response is None or response.status_code >= 400
                         observe_lifecycle(
-                            "stream_handshake_rejected" if rejected else "stream_handshake_accepted",
+                            "stream_handshake_rejected"
+                            if rejected
+                            else "stream_handshake_accepted",
                             at=time(),
                             request_id=request.state.agent_observation_id,
                             # Set only after load_state verifies ownership.
                             turn_id=getattr(request.state, "agent_observed_turn", None),
                             reason=(getattr(request.state, "agent_handshake_reason", None) or code)
-                            if rejected and not cancelled else None,
-                            status="cancelled" if cancelled else "rejected" if rejected else "accepted",
+                            if rejected and not cancelled
+                            else None,
+                            status="cancelled"
+                            if cancelled
+                            else "rejected"
+                            if rejected
+                            else "accepted",
                             duration_ms=elapsed_ms,
                             timings=timings,
                         )
@@ -682,7 +691,9 @@ def build_agent_runtime_router(
         if len(headers) > 1:
             raise fail("stream_resume_unavailable")
         handle = await service.streams.connect(
-            state, auth_session_hash=session_hash, last_event_id=headers[0] if headers else None,
+            state,
+            auth_session_hash=session_hash,
+            last_event_id=headers[0] if headers else None,
             timings=timings,
         )
         return CancellableSSEResponse(service.streams, state, handle)

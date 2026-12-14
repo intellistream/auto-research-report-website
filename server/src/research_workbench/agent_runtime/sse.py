@@ -138,14 +138,28 @@ LIFECYCLE_EVENTS = frozenset(
 )
 LIFECYCLE_REASONS = frozenset(SAFE_ERROR_MESSAGES) | {"csrf_rejected", "origin_mismatch"}
 LIFECYCLE_TIMINGS = (
-    "auth_ms", "state_read_ms", "lock_wait_ms", "reconcile_ms", "lease_tx_ms",
-    "handshake_total_ms", "executor_ready_ms", "first_token_ms",
+    "auth_ms",
+    "state_read_ms",
+    "lock_wait_ms",
+    "reconcile_ms",
+    "lease_tx_ms",
+    "handshake_total_ms",
+    "executor_ready_ms",
+    "first_token_ms",
 )
 
 
 def _lifecycle_payload(
-    event, *, at, turn_id=None, request_id=None, reason=None, status=None, duration_ms=None,
-    timings=None, executor_kind=None,
+    event,
+    *,
+    at,
+    turn_id=None,
+    request_id=None,
+    reason=None,
+    status=None,
+    duration_ms=None,
+    timings=None,
+    executor_kind=None,
 ):
     if not isinstance(event, str) or event not in LIFECYCLE_EVENTS:
         return
@@ -184,8 +198,16 @@ def _lifecycle_payload(
 
 
 def observe_lifecycle(
-    event, *, at, turn_id=None, request_id=None, reason=None, status=None, duration_ms=None,
-    timings=None, executor_kind=None,
+    event,
+    *,
+    at,
+    turn_id=None,
+    request_id=None,
+    reason=None,
+    status=None,
+    duration_ms=None,
+    timings=None,
+    executor_kind=None,
 ):
     """Closed schema: never accept request objects, arbitrary fields or exception text.
 
@@ -1122,7 +1144,9 @@ class CancellableSSEResponse(Response):
 
                 def ready(elapsed_ms):
                     observe_lifecycle(
-                        "executor_ready", at=service.clock(), turn_id=state.turn_id,
+                        "executor_ready",
+                        at=service.clock(),
+                        turn_id=state.turn_id,
                         executor_kind=runtime.adapter.config.executor,
                         timings={"executor_ready_ms": elapsed_ms},
                     )
