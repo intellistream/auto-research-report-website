@@ -40,6 +40,12 @@ export function publicPageRoute(hash: string) {
     const value = input.get(name);
     if (value && (name !== "problem" || input.has("card") || ["/topics/pipeline-reordering", "/topics/aclgraph"].includes(path))) query.set(name, value);
   }
+  const researchMod = input.get("researchMod") ?? "";
+  if (path === "/group-mods" && !query.has("snapshot") && /^[a-z0-9-]+$/.test(researchMod)) {
+    if (input.get("view") === "research-community" || input.get("view") === "research") query.delete("view");
+    query.set("researchMod", researchMod);
+    if (input.get("section") === "compare") query.set("section", "compare");
+  }
   if (path === "/topics/aclgraph" && input.get("panel") === "materials") {
     for (const name of ["panel", "q", "kind"]) {
       const value = input.get(name);

@@ -1,3 +1,4 @@
+import LocalFileContentSelection, { type LocalContentSelectionProps } from "./LocalFileContentSelection";
 import { ChevronUp } from "lucide-react";
 import PublicNotesMarks from "./PublicNotesMarks";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -36,7 +37,7 @@ export interface PublicContentSelectionProps {
   onOpenNotes?: (ids: string[]) => void;
 }
 
-export default function PublicContentSelection({ source, blocks, children, onSelectionChange, external, onAddNote, onOpenNotes }: PublicContentSelectionProps) {
+function PublicSourceSelection({ source, blocks, children, onSelectionChange, external, onAddNote, onOpenNotes }: PublicContentSelectionProps) {
   const identity = sourceIdentity(source);
   const [query] = useSearchParams();
   const anchor = query.get("selection");
@@ -248,4 +249,8 @@ export default function PublicContentSelection({ source, blocks, children, onSel
       </aside>
     </div>}
   </div>;
+}
+
+export default function PublicContentSelection(props: PublicContentSelectionProps | LocalContentSelectionProps) {
+  return "local" in props ? <LocalFileContentSelection {...props} /> : <PublicSourceSelection {...props} />;
 }

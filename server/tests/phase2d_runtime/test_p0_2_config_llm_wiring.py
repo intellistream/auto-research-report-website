@@ -547,7 +547,11 @@ def test_answer_generator_metering_and_fallback(env, mode):
             text = "".join(
                 item["payload"].get("text", "") for item in data if "text" in item["payload"]
             )
-            assert ("hello world" if mode != "transient" else "No matching evidence") in text
+            if mode == "transient":
+                # An unavailable model must not turn raw tool data into an answer.
+                assert text == "暂时无法生成回答。"
+            else:
+                assert "hello world" in text
             with env.control.connection() as db:
                 call = dict(
                     db.execute(
@@ -659,7 +663,7 @@ def test_answer_exception_does_not_retain_raw_parser_context():
     asyncio.run(scenario())
 
 
-def test_transient_fallback_preserves_mention_selected_tool_output(env):
+def test_transient_fallback_keeps_mention_selected_tool_output_private(env):
     async def scenario():
         service = runtime_tests.service(env)
         context, _ = runtime_tests.context_for(env, service)
@@ -675,7 +679,8 @@ def test_transient_fallback_preserves_mention_selected_tool_output(env):
                 item
                 async for item in generate(context=context, query="@拆解报告", evidence=evidence)
             ]
-            assert json.loads(pieces[0]["text"]) == evidence.data
+            assert "".join(piece.get("text", "") for piece in pieces) == "暂时无法生成回答。"
+            assert not any(piece.get("citations") for piece in pieces)
         await service.aclose()
 
     asyncio.run(scenario())
@@ -763,7 +768,8 @@ def test_systemone_api_allowlist_remains_exact(endpoint):
     [
         ("normal", "completed", "synthesized", 1),
         ("unconfigured", "completed", "retrieval_only", 0),
-        ("before_text", "completed", "retrieval_only", 1),
+        ("before_text", "completed", None, 1),
+        ("no_matches", "completed", None, 0),
         ("after_text", "failed", None, 1),
     ],
 )
@@ -791,8 +797,19 @@ def test_answer_kind_survives_history_without_reissuing_call(
         async with OpenAICompatibleAnswerLLMClient(
             AnswerLLMConfig(api_key=SECRET), transport=httpx.MockTransport(respond)
         ) as client:
-            generator = None if mode == "unconfigured" else build_answer_generator(client)
-            service = runtime_tests.service(env, answer_generator=generator)
+
+            async def lookup(context, query):
+                return runtime_tests.SkillOutput({"hits": [{"text": "retrieved passage"}]})
+
+            options = {}
+            if mode == "unconfigured":
+                options["skill_registry"] = runtime_tests.SkillRegistry(
+                    [runtime_tests.SkillSpec("kb_decision_search", lookup, frozenset({"query"}))]
+                )
+            generator = (
+                None if mode in {"unconfigured", "no_matches"} else build_answer_generator(client)
+            )
+            service = runtime_tests.service(env, answer_generator=generator, **options)
             owner = runtime_tests.OWNER
             try:
                 row = runtime_tests.reserve(env)
@@ -825,12 +842,18 @@ def test_answer_kind_survives_history_without_reissuing_call(
                     assert len(history["turns"]) == 1
                     assert history["turns"][0]["state"] == expected_state
                     assistants = [m for m in history["messages"] if m["role"] == "assistant"]
-                    if kind:
-                        assert len(assistants) == 1
+                    assert len(assistants) == 1
+                    if mode == "before_text":
+                        assert text == "暂时无法生成回答。"
+                    if mode == "unconfigured":
+                        assert text == "retrieved passage"
+                    if expected_state == "completed":
                         assert assistants[0]["body"] == text
-                        assert assistants[0]["answerKind"] == kind
+                        if kind:
+                            assert assistants[0]["answerKind"] == kind
+                        else:
+                            assert "answerKind" not in assistants[0]
                     else:
-                        assert len(assistants) == 1
                         assert (
                             assistants[0]["body"]
                             == "未完成草稿（流式中断，不可作为最终结论）\n\n" + text

@@ -430,10 +430,17 @@ test("wrapped problem analysis keeps its own topic links and explicit PR pointer
 
 test("real current site corpus retains the known PR sources and prerequisite without asserting frozen totals", async () => {
   const built = await buildCommunityCorpus({ root, generatedAt: clock });
+  const atlasPath = "data/group-research/research-atlas.v1.json";
+  assert.ok(built.diagnostics.runtimeImportGraph.staticJson.includes(atlasPath));
+  const atlasSource = built.diagnostics.sources.find(source => source.path === atlasPath);
+  assert.equal(atlasSource?.adapter, "navigation_only");
+  assert.equal(atlasSource?.observations, 0);
   for (const range of ["1-2", "3-4", "5-6"]) assert.ok(built.diagnostics.runtimeImportGraph.staticJson.includes("src/pages/aclgraph-data/problems-" + range + ".json"));
   assert.ok(!built.diagnostics.runtimeImportGraph.staticJson.includes("src/pages/aclgraph-dynamic-report.json"));
+  assert.ok(!built.diagnostics.runtimeImportGraph.globs.some(glob => glob.module === "src/pages/specdec-weekly.ts"));
+  assert.ok(!built.manifest.inputs.some(input => input.path.startsWith("topics/speculative-decoding/weekly/") || input.path.startsWith("public/word-reports/topic-reports/speculative-decoding/")));
   for (const work of built.works.works) for (const row of work.observations)
-    assert.ok(!/legacy=1|\/topics\/aclgraph\?view=(report|paper)/.test(row.href), row.href);
+    assert.ok(!/legacy=1|\/topics\/(?:aclgraph|speculative-decoding)\?view=(report|paper)/.test(row.href), row.href);
   const { counts } = built.manifest;
   assert.equal(built.manifest.flowCheck.status, "matched");
   assert.equal(counts.dailyMainOccurrences, counts.flowCurrentOccurrences);

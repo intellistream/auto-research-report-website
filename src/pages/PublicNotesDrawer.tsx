@@ -1,3 +1,5 @@
+import OriginalNotesDrawer from "./OriginalNotesDrawer";
+import WorkbenchLocalFileNotes, { type LocalFileNotesProps } from "./WorkbenchLocalFileNotes";
 import { loadPublicNotes } from "./public-notes-load";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import WorkbenchNoteEditor, { type NoteEditorDraft } from "./WorkbenchNoteEditor";
@@ -66,7 +68,7 @@ function freshKey(externalNoteId: string, version: number): string {
   return `pub-note-${externalNoteId}-${version}-${Date.now()}`;
 }
 
-export default function PublicNotesDrawer({ source, selection, onSelectionHandled, requestedNotes, onRequestedNotesHandled }: PublicNotesDrawerProps) {
+function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, requestedNotes, onRequestedNotesHandled }: PublicNotesDrawerProps) {
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const identity = useMemo(() => {
     try {
@@ -97,24 +99,6 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
   const listAbort = useRef<AbortController | null>(null);
   const saveAbort = useRef<AbortController | null>(null);
   const saveToken = useRef(0);
-  const closeButton = useRef<HTMLButtonElement | null>(null);
-  const panel = useRef<HTMLElement | null>(null);
-  const tab = useRef<HTMLButtonElement | null>(null);
-  const restoreFocus = useRef(true);
-  const [width, setWidth] = useState(380);
-  const [viewport, setViewport] = useState(() => typeof window === "undefined" ? 1024 : window.innerWidth);
-  const resize = useRef<{id: number; x: number; width: number} | null>(null);
-  const widthLimit = Math.min(960, viewport);
-  const minimumWidth = Math.min(320, widthLimit);
-  const displayedWidth = Math.max(minimumWidth, Math.min(width, widthLimit));
-  const changeWidth = (next: number) => setWidth(Math.max(minimumWidth, Math.min(widthLimit, next)));
-  useEffect(() => {
-    const measure = () => setViewport(panel.current?.closest('dialog[open]')?.clientWidth || window.innerWidth);
-    measure(); window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
-  const lastFocus = useRef<HTMLElement | null>(null);
-
   const groups = useMemo(() => groupPublicNotes(items, identity ?? ""), [items, identity]);
   const visibleNotes = useMemo(() => {
     if (!focusGroup) return groups.current;
@@ -219,44 +203,6 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     setConflict(null);
     if (selection) onSelectionHandled();
   }, [selection, onSelectionHandled]);
-
-  // Feedback and notes share the right reading edge, but keep independent drafts.
-  useEffect(() => {
-    const feedbackOpened = () => { restoreFocus.current = false; setOpen(false); };
-    document.addEventListener("public-feedback-open", feedbackOpened);
-    return () => document.removeEventListener("public-feedback-open", feedbackOpened);
-  }, []);
-
-  // Outside clicks collapse the panel, preserving the editor and its unsaved draft.
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element) || panel.current?.contains(target) || tab.current?.contains(target)
-          || target.closest('.public-notes-mark,.public-selection-rail')) return;
-      restoreFocus.current=false;
-      setOpen(false);
-    };
-    document.addEventListener("pointerdown",outside,true);
-    return () => document.removeEventListener("pointerdown",outside,true);
-  },[open]);
-
-  useEffect(() => {
-    if (!open) return;
-    restoreFocus.current=true;
-    lastFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeButton.current?.focus();
-    return () => { if (restoreFocus.current) lastFocus.current?.focus?.(); };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.stopPropagation(); close(); }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => { window.removeEventListener("keydown", onKeyDown); };
-  }, [open, editor, close]);
 
   const recoverConflict = useCallback(async (externalNoteId: string, token: number) => {
     try {
@@ -443,37 +389,8 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
     );
   };
 
-  return (
-    <>
-      <button ref={tab} type="button" className="public-notes-tab" data-selection-ignore="true" aria-expanded={open} aria-controls="public-notes-drawer"
-        onClick={() => { if (open) close(); else { setOpen(true); } }}>
-        笔记{groups.current.length > 0 ? <span className="public-notes-count">{groups.current.length}</span> : null}
-      </button>
-      <aside ref={panel} id="public-notes-drawer" className="public-notes-drawer" data-open={open} style={{width: displayedWidth}}
-        role="dialog" aria-labelledby="public-notes-title" aria-hidden={!open} inert={!open} data-selection-ignore="true">
-        <div className="public-notes-resizer" role="separator" tabIndex={0} aria-label="调整笔记面板宽度"
-          aria-orientation="vertical" aria-valuemin={minimumWidth} aria-valuemax={widthLimit} aria-valuenow={displayedWidth}
-          onPointerDown={event => {
-            if (event.button !== 0) return;
-            event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
-            resize.current={id:event.pointerId,x:event.clientX,width:displayedWidth};
-          }}
-          onPointerMove={event => { const drag=resize.current; if(drag?.id===event.pointerId) changeWidth(drag.width+drag.x-event.clientX); }}
-          onPointerUp={event => { if(resize.current?.id===event.pointerId) { resize.current=null; event.currentTarget.releasePointerCapture(event.pointerId); } }}
-          onPointerCancel={() => {resize.current=null;}}
-          onLostPointerCapture={() => {resize.current=null;}}
-          onKeyDown={event => {
-            if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
-            event.preventDefault();
-            changeWidth(event.key==="Home" ? 380 : event.key==="End" ? widthLimit : displayedWidth+(event.key==="ArrowLeft" ? 32 : -32));
-          }} />
-        <header className="public-notes-head">
-          <div>
-            <strong id="public-notes-title">原文笔记</strong>
-            <small>{source.kind === "daily" ? "日报" : "专题"} · {source.id}</small>
-          </div>
-          <button ref={closeButton} type="button" className="public-notes-close" onClick={close} aria-label="关闭笔记面板">×</button>
-        </header>
+  return <OriginalNotesDrawer open={open} onOpen={() => setOpen(true)} onClose={close} onCollapse={() => setOpen(false)}
+    count={groups.current.length} subtitle={`${source.kind === "daily" ? "日报" : "专题"} · ${source.id}`} id="public-notes-drawer">
         {session && quota && <p className="public-notes-empty" role="status">本人笔记 {quota.used} / {quota.limit} 条{quota.remaining === 0 ? " · 已达上限，可编辑或删除已有笔记，删除后可新增。" : ""}</p>}
         {!session ? (
           <div className="public-notes-empty">
@@ -522,7 +439,9 @@ export default function PublicNotesDrawer({ source, selection, onSelectionHandle
             ) : null}
           </div>
         )}
-      </aside>
-    </>
-  );
+  </OriginalNotesDrawer>;
+}
+
+export default function PublicNotesDrawer(props: PublicNotesDrawerProps | { local: LocalFileNotesProps }) {
+  return "local" in props ? <WorkbenchLocalFileNotes {...props.local} /> : <PublicSourceNotesDrawer {...props} />;
 }

@@ -16,5 +16,8 @@ export default function PublicTopicVersion({ topic, version }: { topic: Topic; v
   }, [key, topic.id, version]);
   if (result?.key !== key) return <p role="status">正在加载原文对应版本…</p>;
   if (!result.report) return <p role="alert">{result.error}</p>;
-  return <TopicResearchReport key={key} topic={topic} report={result.report} />;
+  const historicalTopic = topic.archivedSurvey?.reportVersion === version
+    ? { ...topic, report: result.report, survey: topic.archivedSurvey }
+    : topic;
+  return <TopicResearchReport key={key} topic={historicalTopic} report={result.report} />;
 }

@@ -23,6 +23,12 @@ FIELDS = (
     "url",
     "reportUrl",
     "day",
+    "fileId",
+    "parseVersion",
+    "locationId",
+    "location",
+    "representation",
+    "aiReviewed",
 )
 
 
@@ -52,6 +58,7 @@ def turn_sources(service, owner, turn_id):
     session_id = turn["sessionId"]
     session = service._recovery_session(owner, session_id)
     accepted, unavailable = [], 0
+    selected_contexts = []
     if session["archived_at"] is not None:
         return dict(
             turnId=turn_id, sessionId=session_id, status="unavailable", hits=[], unavailableCount=1
@@ -104,6 +111,49 @@ def turn_sources(service, owner, turn_id):
             except (AgentRuntimeError, ValueError, TypeError, KeyError):
                 # Do not return even titles/snippets when the old lineage is no longer readable.
                 unavailable += 1
+        # Full explicit input is reconstructed from immutable positions, not copied
+        # into the tool journal. This bounded view does not bound the model input.
+        meta = service.journal.metadata(db, turn_id)
+        for selection in meta.get("selectedFileVersions", []):
+            try:
+                from ..local_files.policy import citation_fields
+
+                source = "local_file:" + selection["fileId"]
+                refs, _ = service.journal.verify_sources(
+                    owner, (source,), session_id=session_id, db=db
+                )
+                records = db.execute(
+                    "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal,location_id LIMIT 51",
+                    (selection["fileId"], selection["parseVersion"]),
+                ).fetchall()
+                if not records:
+                    raise ValueError("unavailable file context")
+                group = [
+                    dict(
+                        resourceId=row["node_id"],
+                        text=row["text"],
+                        sourceId=source,
+                        sourceType="local_file",
+                        sourceArchived=False,
+                        sourcePath=row["title"],
+                        title=row["title"],
+                        level=3,
+                        score=None,
+                        scoreKind="explicit_full_context",
+                        modelId=None,
+                        **citation_fields(db, row["node_id"]),
+                    )
+                    for row in records
+                ]
+                accepted.append((group, (source,), (), refs))
+                selected_contexts.append(
+                    dict(
+                        selection,
+                        contextStatus="sent" if meta.get("answerContextSent") else "prepared",
+                    )
+                )
+            except (AgentRuntimeError, ValueError, TypeError, KeyError):
+                unavailable += 1
         # Recheck only accepted groups, preserving other legal tool results if
         # a different receipt has expired or is revoked at the final boundary.
         hits = []
@@ -126,10 +176,11 @@ def turn_sources(service, owner, turn_id):
             status="unavailable"
             if unavailable and not hits
             else "ready"
-            if rows
+            if rows or selected_contexts
             else "not_recorded",
             unavailableCount=unavailable,
             callsTruncated=len(rows) > 20,
+            selectedFileContexts=selected_contexts,
         )
     service._recovery_session(owner, session_id)
     return result

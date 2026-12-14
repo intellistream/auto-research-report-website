@@ -15,6 +15,7 @@ from time import time
 from uuid import uuid4
 
 from ..archive_contract import ARCHIVE_SCHEMA_VERSION, require_archive_schema
+from ..interactive_writes import fenced
 from .catalog import CatalogStoreMixin
 from .common import _day, _field, _hash, _iso, _json, _reset
 from .config import ResearchConfig
@@ -321,6 +322,16 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
                 (fact["objectId"], fact["ownerUserId"]),
             )
         elif fact["kind"] == "study":
+            from ..agent_skills.run_revocation import revoke_private_scope
+
+            revoke_private_scope(
+                self.path.parent,
+                fact["ownerUserId"],
+                revocation_dir=getattr(self, "revocation_dir", None),
+                reason="project_deleted",
+                project=fact["objectId"],
+                now=fact["at"],
+            )
             conn.execute(
                 "DELETE FROM wb_research_studies WHERE id=? AND owner_user_id=?",
                 (fact["objectId"], fact["ownerUserId"]),
@@ -679,6 +690,11 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             self._audit(conn, owner, "study.update", study_id)
             return self._study_payload(conn, self._study(conn, owner, study_id))
 
+    @fenced(
+        lambda store, user, *args, **kwargs: _field(user, "user_id")
+        if not isinstance(user, str)
+        else user
+    )
     def delete_study(self, user, study_id):
         with self._connection(write=True) as conn:
             owner = _field(self._member(conn, user), "user_id")
@@ -933,6 +949,11 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             )
         return tuple(result)
 
+    @fenced(
+        lambda store, user, *args, **kwargs: _field(user, "user_id")
+        if not isinstance(user, str)
+        else user
+    )
     def delete_job(self, user, study_id, job_id):
         with self._connection(write=True) as conn:
             owner = _field(self._member(conn, user), "user_id")

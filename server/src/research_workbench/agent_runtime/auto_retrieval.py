@@ -164,6 +164,8 @@ def compact_result(data, budget=5500):
     # Echoed filters are not needed to synthesize an answer; cards retain pagination.
     result.pop("lookup", None)
     result.pop("nextOffset", None)
+    # Page diagnostics have a full copy on the tool card. Reserve answer space for evidence first.
+    coverage = result.pop("fileCoverage", None)
     for original in source[:3]:
         item = dict(original)
         for field in (
@@ -216,6 +218,31 @@ def compact_result(data, budget=5500):
         if count in result:
             result[count] = len(result[key])
     result["returnedForAnswer"] = len(result[key])
+    if coverage is not None:
+        result["fileCoverage"] = coverage
+        if size(result) > budget:
+            result["fileCoverageTruncated"] = True
+            summaries = []
+            result["fileCoverage"] = summaries
+            for entry in coverage:
+                summary = {
+                    field: entry[field]
+                    for field in ("fileId", "parseVersion", "totalPages")
+                    if field in entry
+                }
+                missing = entry.get("missing", [])
+                summary.update(
+                    usablePageCount=len(entry.get("usablePages", [])),
+                    hasReportedGaps=bool(missing or entry.get("missingTruncated")),
+                    hasReportedIssues=bool(entry.get("issues")),
+                    pagesWithReportedGaps=sorted(
+                        {gap["page"] for gap in missing if isinstance(gap.get("page"), int)}
+                    ),
+                )
+                summaries.append(summary)
+                if size(result) > budget:
+                    summaries.pop()
+                    break
     if size(result) > budget:
         return {key: [], "truncated": True, "returnedForAnswer": 0}
     return result

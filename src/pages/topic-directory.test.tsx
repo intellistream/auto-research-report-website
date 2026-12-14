@@ -3,6 +3,8 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import actualIndex from "../../public/word-reports/topics.json";
 import TopicPages, { type Topic, type TopicIndex } from "./TopicPages";
+import TopicDirectory from "./TopicDirectory";
+import { projectTopicDirectoryIndex } from "./topic-directory-model";
 
 const index = actualIndex as unknown as TopicIndex;
 const acl = index.topics.find(topic => topic.id === "aclgraph")!;
@@ -17,11 +19,50 @@ function renderDirectory(topics: Topic[], schemaVersion: TopicIndex["schemaVersi
 }
 
 describe("technical topic directory", () => {
-  it("keeps the published topic order and appends RSI and sparse KV", () => {
+  it("never displays partial cards or incorrect totals while the index loads or fails", () => {
+    const render = (index?: TopicIndex, error?: string) => renderToStaticMarkup(
+      <MemoryRouter><TopicDirectory index={index} error={error} /></MemoryRouter>,
+    );
+    for (const html of [render(), render(undefined, "offline"), render({ schemaVersion: 99, topics: [] } as unknown as TopicIndex)]) {
+      expect(html).not.toContain("topic-directory-card");
+      expect(html).not.toContain("核心专题");
+      expect(html).not.toContain("专题工程证据");
+    }
+    expect(render()).toContain('role="status"');
+    expect(render(undefined, "offline")).toContain('role="alert"');
+  });
+
+  it("renders the same complete directory from the compact build snapshot in the same order", () => {
+    const snapshot = projectTopicDirectoryIndex(index);
+    const render = (value: TopicIndex | typeof snapshot) => renderToStaticMarkup(
+      <MemoryRouter><TopicDirectory index={value} /></MemoryRouter>,
+    );
+    expect(render(snapshot)).toBe(render(index));
+    expect(snapshot.topics.map(topic => topic.id)).toEqual(index.topics.map(topic => topic.id));
+    expect(snapshot.topics.every(topic => !("entries" in topic) && !("archivedSurvey" in topic))).toBe(true);
+    expect(JSON.stringify(snapshot).length).toBeLessThan(JSON.stringify(index).length / 4);
+  });
+
+  it("retains metadata for generic published reports and papers", () => {
+    const generic = { ...acl, id: "generic-review" };
+    const full: TopicIndex = { schemaVersion: 2, topics: [generic] };
+    const projected = projectTopicDirectoryIndex(full);
+    expect(projected.topics[0].report).toEqual(generic.report);
+    expect(projected.topics[0].academicPaper).toEqual(generic.academicPaper);
+  });
+
+  it("appends new topics without reordering existing published topics", () => {
     const cards = renderDirectory(index.topics);
     const ids = index.topics.map(topic => topic.id);
-    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "slo-inference-execution", "kv-quantization", "distributed-parallel-optimization", "pd-disaggregation", "rsi", "sparse-kv"]);
-    ids.forEach((id, position) => expect(cards[position]).toContain(`href="/topics/${id}"`));
+    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "slo-inference-execution", "kv-quantization", "distributed-parallel-optimization", "pd-disaggregation", "rsi", "sparse-kv", "kv-eviction", "operator-optimization"]);
+    const order = [...ids.slice(0, -1), "pipeline-reordering", "operator-optimization"];
+    order.forEach((id, position) => expect(cards[position]).toContain(`href="/topics/${id}"`));
+    const operatorCard = cards.at(-1);
+    expect(operatorCard).toContain("5 个问题");
+    expect(operatorCard).toContain("4 篇论文");
+    expect(operatorCard).toContain("4 条工程 PR");
+    expect(operatorCard).toContain("vLLM <strong>2</strong>");
+    expect(operatorCard).toContain("vLLM Ascend <strong>2</strong>");
     const parallelCard = cards.find(card => card.includes('href="/topics/distributed-parallel-optimization"'));
     expect(parallelCard).toContain("SGLang <strong>1</strong>");
     expect(parallelCard).toContain("vLLM <strong>1</strong>");
@@ -43,7 +84,9 @@ describe("technical topic directory", () => {
       "/topics/pd-disaggregation?view=analysis",
       "/topics/rsi?view=analysis",
       "/topics/sparse-kv?view=analysis",
+      "/topics/kv-eviction?view=analysis",
       "/topics/pipeline-reordering?view=analysis",
+      "/topics/operator-optimization?view=analysis",
     ];
     expect(cards).toHaveLength(index.topics.length + 1);
     expect(cards.join("")).not.toContain("/topics/kv-cache");
