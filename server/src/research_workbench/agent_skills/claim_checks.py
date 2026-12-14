@@ -73,6 +73,7 @@ _ROLES = {
     "unit": r"×|x|%|ms|µs|us|s|(?:tokens?|requests?|req)/s|qps|rps|gpu·h",
     "value": rf"[+−–-]?{_NUMBER}",
 }
+_RESULT = rf"{_ROLES['value']}\s*(?:{_ROLES['unit']})"
 _SEPARATORS = frozenset(",;:()[]{}\"'，；：（）【】“”‘’")
 
 
@@ -99,6 +100,8 @@ def _bind(text, roles, c, *, result=False):
             for other in roles
             if other != role and re.fullmatch(_ROLES[other], hits[0].group(), re.I)
         }
+        if result and re.fullmatch(_RESULT, hits[0].group(), re.I):
+            alternatives[role].add("result")
     if result:
         hits = [
             m.span()
@@ -108,6 +111,12 @@ def _bind(text, roles, c, *, result=False):
         if len(hits) != 1:
             return False
         intervals.extend(hits)
+        # Prose shares one assignment graph. A table cell is bound separately
+        # with no condition roles, so its measurement cannot swap with a header.
+        start, stop = hits[0]
+        alternatives["result"] = {
+            role for role in roles if re.fullmatch(_ROLES[role], text[start:stop], re.I)
+        }
     end = 0
     for a, b in sorted(intervals):
         if a < end or not _separators(text[end:a]):

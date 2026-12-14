@@ -654,6 +654,11 @@ def test_pre_link_index_digest_still_rechecks_live_sentence(
         ("column-single", "method_design"),
         ("column-both", "method_design"),
         ("fixed-model", "method_design"),
+        *(
+            (f"{metric}-{mode}", "method_design")
+            for metric in ("latency", "attainment")
+            for mode in ("forward", "reverse", "both", "cell")
+        ),
     ],
 )
 def test_review3_only_grounded_facts_survive(
@@ -693,6 +698,22 @@ def test_review3_only_grounded_facts_survive(
             propose([n], "12.6×", conditions)
         propose([len(lines)], "12.6×", conditions, valid=True)
         lines.append(target + "12.6×.")
+    elif case.startswith(("latency-", "attainment-")):
+        metric, mode = case.split("-")
+        limit, actual, unit = ("100", "75", "ms") if metric == "latency" else ("90", "95", "%")
+        header = f"vLLM chat LongBench {metric} P99 {limit}{unit} A100 TP4"
+        lines = (
+            [f"model|{header}", f"66B|{actual}{unit}"]
+            if mode == "cell"
+            else [f"66B {header} {actual}{unit}."]
+        )
+        for direction, slo, value in [("forward", limit, actual), ("reverse", actual, limit)]:
+            if mode in (direction, "both", "cell"):
+                c = conditions | dict(metric=metric, SLO=slo + unit, value=value, unit=unit)
+                quote = value + unit if mode == "cell" else lines[0]
+                propose([len(lines) - 1], quote, c, valid=mode == "cell" and direction == "forward")
+        propose([len(lines)], "1.8×", conditions | dict(value="1.8"), valid=True)
+        lines.append(target + "1.8×.")
     elif case.startswith(("sentence-", "column-")) or case == "fixed-model":
         pair = conditions | dict(model="baseline-7B", baseline="baseline-13B")
         reverse = pair | dict(model=pair["baseline"], baseline=pair["model"])

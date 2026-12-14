@@ -202,9 +202,11 @@ def test_number_in_header_or_detached_sign_is_not_a_result():
 def test_bound_never_becomes_point(modifier, gap):
     for value, unit in [("12.6", "×"), ("1.8", "%")]:
         point = value + unit
-        exact = sentence.replace("12.6×", point)
+        # Label the target so the percentage control has only one possible result.
+        slo = "SLO 90%" if unit == "%" else "90%"
+        exact = sentence.replace("12.6×", point).replace("90%", slo)
         proposal = claim | dict(
-            statement=point, conditions=conditions | dict(value=value, unit=unit)
+            statement=point, conditions=conditions | dict(value=value, unit=unit, SLO=slo)
         )
         assert check(proposal, {"a": dict(kind="body", text=exact)}, 1)["status"] == "supported"
         modified = exact.replace(point, modifier + gap + point)
@@ -385,3 +387,19 @@ def test_recognizable_roles_and_nonoverlap(model):
         )["status"]
         == "unverified"
     )
+
+
+@pytest.mark.parametrize(
+    "metric,limit,actual,unit", [("latency", "100", "75", "ms"), ("attainment", "90", "95", "%")]
+)
+def test_result_and_slo_require_unique_roles(metric, limit, actual, unit):
+    header = f"vLLM chat LongBench {metric} P99 {limit}{unit} A100 TP4"
+    source = f"66B {header} {actual}{unit}."
+    row = dict(kind="table", row="66B", headers=[["model", header]], cells=[actual + unit])
+    for slo, value in [(limit, actual), (actual, limit)]:
+        c = conditions | dict(metric=metric, SLO=slo + unit, value=value, unit=unit)
+        proposed = claim | dict(statement=value + unit, conditions=c)
+        assert check(proposed, {"a": dict(kind="body", text=source)}, 1)["status"] == "unverified"
+        assert check(proposed, {"a": row}, 1)["status"] == (
+            "supported" if value == actual else "unverified"
+        )
