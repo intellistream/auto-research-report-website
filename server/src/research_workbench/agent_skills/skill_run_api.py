@@ -14,11 +14,13 @@ from ..project_evidence.resolver import EvidenceResolver, fail
 from ..research_contracts import (
     CancelSkillRun,
     CreateSkillRun,
+    ResearchTurnInput,
     ResumeSkillRun,
     SkillArtifact,
     SkillRunView,
 )
-from . import paper_dossier
+from . import paper_dossier, slide_export
+from . import research_turns as turns
 from .artifact_store import ArtifactStore
 from .material_manifest_api import ConfirmManifest
 from .workflow_runner import WorkflowRunner
@@ -104,6 +106,95 @@ def build_skill_run_router(
         if created and runner.executor is not None:
             background.add_task(runner.execute, actor, result.id)
         return result
+
+    @router.get("/sessions/{sid}/research-turns")
+    async def history(
+        sid: str, request: Request, cursor: str = "", member=Depends(member_dependency)
+    ):
+        parameters(request, {"cursor"})
+        return await asyncio.to_thread(
+            turns.history, store, await identity(request, member), sid, cursor
+        )
+
+    @router.post("/sessions/{sid}/research-turns", status_code=202)
+    async def follow(
+        sid: str, request: Request, background: BackgroundTasks, member=Depends(member_dependency)
+    ):
+        actor = await identity(request, member, write=True)
+        if runner.executor is None and not defer_execution:
+            raise fail(503, "stage_executor_unavailable")
+        rid, created = await asyncio.to_thread(
+            turns.create, store, actor, sid, await body(request, ResearchTurnInput)
+        )
+        result = await asyncio.to_thread(store.get_run, actor, rid)
+        if result.state == "revoked":
+            raise fail(409, "source_revoked")
+        if created and runner.executor is not None:
+            background.add_task(runner.execute, actor, rid)
+        return result
+
+    @router.post("/research-turns/{rid}/accept")
+    async def accept(rid: str, request: Request, member=Depends(member_dependency)):
+        return await asyncio.to_thread(
+            turns.accept,
+            store,
+            await identity(request, member, write=True),
+            rid,
+            await body(request, ResumeSkillRun),
+        )
+
+    @router.get("/skill-runs/{rid}/artifacts/{aid}/export")
+    async def export(
+        rid: str,
+        aid: str,
+        revision: int,
+        format: Literal["md", "pptx"],
+        request: Request,
+        member=Depends(member_dependency),
+    ):
+        parameters(request, {"format", "revision"})
+        actor = await identity(request, member)
+
+        def check():
+            with store.access(actor, rid) as (db, _, row, _):
+                cp = turns.guard(row)
+                _, text = turns.document(db, row, aid, revision, store.clock())
+                return ("全稿数字、引文及幻灯片待重新核验\n\n" if cp.get("recheck") else "") + text
+
+        source = await asyncio.to_thread(check)
+        try:
+            data = (
+                source.encode()
+                if format == "md"
+                else await asyncio.to_thread(slide_export.generate, source)
+            )
+        except (ValueError, OSError, RuntimeError):
+            raise fail(422, "export_failed") from None
+
+        def verify():
+            if check() != source:
+                raise fail(409, "revision_conflict")
+
+        await asyncio.to_thread(verify)
+
+        async def chunks():
+            for offset in range(0, len(data), 65536):
+                try:
+                    await asyncio.to_thread(verify)
+                except HTTPException:
+                    return
+                yield data[offset : offset + 65536]
+
+        return StreamingResponse(
+            chunks(),
+            headers={
+                "Content-Type": "text/markdown; charset=utf-8"
+                if format == "md"
+                else "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "Content-Disposition": f'attachment; filename="research-v{revision}.{format}"',
+                "Content-Length": str(len(data)),
+            },
+        )
 
     @router.get("/projects/{project}/paper-dossiers/{aid}")
     async def dossier(

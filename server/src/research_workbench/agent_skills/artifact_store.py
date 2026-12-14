@@ -433,6 +433,8 @@ class ArtifactStore(MaterialManifestStore):
             if row["state"] == "revoked":
                 raise fail(409, "source_revoked")
             checkpoint = json.loads(row["checkpoint_json"])
+            if row["workflow_version"] == "research-v2" and not packets.enabled():
+                raise fail(409, "research_disabled")
             binding = checkpoint.get("resumeKeys", {}).get(body.requestKey)
             if binding is not None:
                 if binding != body.expectedRevision:
@@ -593,7 +595,7 @@ class ArtifactStore(MaterialManifestStore):
                 (spec.stageKey, lease.run_id, lease.epoch, lease.token),
             )
             append_event(db, lease.run_id, "run.phase", dict(phase=spec.stageKey), self.clock())
-            return attempt, manifest.query
+            return attempt, packets.question(db, lease.run_id, checkpoint, manifest.query)
 
     def mark_sent_unknown(self, identity, lease, spec, attempt):
         with self.fenced(identity, lease) as values:
@@ -634,6 +636,14 @@ class ArtifactStore(MaterialManifestStore):
             if not values:
                 raise fail(409, "source_revoked")
             cp = json.loads(values[2]["checkpoint_json"])
+            if "turn" in cp:
+                from dataclasses import replace
+
+                return [
+                    replace(
+                        stages[-1], turn=cp["turn"]["intent"], requiredOutputKind=cp["turn"]["kind"]
+                    )
+                ]
             return packets.schedule(stages, cp["paper"]["extra"])
 
     def defer_stage(self, identity, lease):
