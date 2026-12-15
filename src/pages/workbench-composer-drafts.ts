@@ -3,7 +3,7 @@ import type { CreateAgentTurnInput } from "./workbench-agent-contracts";
 import type { WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 
 export interface PendingTurnOperation {
-  idempotencyKey: string; sessionId: string; baselineTurnIds: ReadonlySet<string>; requestFingerprint: string;
+  idempotencyKey: string; sessionId: string; projectId: string | null; baselineTurnIds: ReadonlySet<string>; requestFingerprint: string;
   input: CreateAgentTurnInput; checkedTerminalTurnIds: Set<string>;
   failure: AgentFailureRecord;
 }
@@ -30,6 +30,13 @@ export function createComposerDraftStore() {
   return {
     epoch: () => epoch,
     read: (lease: number) => lease === epoch ? snapshot : undefined,
+    // The mounted workspace becomes the sole owner of private drafts. Advancing
+    // the lease also prevents a previous mount from writing back an old copy.
+    claim: () => {
+      const saved = snapshot;
+      snapshot = undefined;
+      return { lease: ++epoch, snapshot: saved };
+    },
     save: (lease: number, next: ComposerDraftSnapshot) => {
       if (lease === epoch) snapshot = next;
     },

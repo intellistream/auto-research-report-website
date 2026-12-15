@@ -111,6 +111,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         ...selected.sessions.filter(item => item.studyId === action.projectId).map(item => item.sessionId),
         ...selected.parkedDrafts.filter(draft => draft.projectId === action.projectId && draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
         ...[...pendingNatureRef.current.values()].filter(operation => operation.projectId === action.projectId).map(operation => operation.sessionId),
+        ...[...pendingTurnOpRef.current.values()].filter(operation => operation.projectId === action.projectId).map(operation => operation.sessionId),
+        ...[...unresolvedBySessionRef.current].filter(([, failures]) => Object.values(failures).some(failure => failure.projectId === action.projectId)).map(([sessionId]) => sessionId),
+        ...Object.values(selected.researchComposerSources).filter(source => source.projectId === action.projectId).map(source => source.sessionId),
         ...(selected.activeProjectId === action.projectId && selected.activeSessionId ? [selected.activeSessionId] : []),
       ];
       for (const id of removed) {
@@ -125,7 +128,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }
     if (next.activeSessionId) {
       const unresolved = Object.fromEntries(Object.entries(next.pendingFailures)
-        .filter(([, failure]) => failure.category === "status_unknown" || failure.operationKind === "research_supersede"));
+        .filter(([, failure]) => failure.category === "status_unknown" || failure.operationKind === "research_supersede")
+        .map(([key, failure]) => [key, failure.projectId === undefined ? { ...failure, projectId: next.activeProjectId } : failure]));
       if (Object.keys(unresolved).length) unresolvedBySessionRef.current.set(next.activeSessionId, unresolved);
       else unresolvedBySessionRef.current.delete(next.activeSessionId);
     }
@@ -213,7 +217,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (notice.reason === "authorization_expired") { authLostRef.current(new AgentApiError("登录授权已过期。", "unauthenticated", 401)); return; }
       const id = current.current.activeProjectId;
       contextChange(); natureComposer.current = null;
-      pendingTurnOpRef.current.clear(); unresolvedBySessionRef.current.clear();
+      // Project revocation must not discard unrelated requests. FORGET_DRAFTS
+      // below removes only the affected project's content and operations.
       clearClient(rawNotesApi); clearClient(rawMemoryApi); localFilesApi.clear();
       // Clear before selecting: selectContext would otherwise park the revoked draft again.
       dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
@@ -325,8 +330,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     appliedSelection.current = null;
     dispatch({ type: "RESET_ALL" });
     const store = props.floating ? undefined : props.composerDraftStore;
-    const lease = store?.epoch();
-    const saved = lease === undefined ? undefined : store?.read(lease);
+    const claimed = store?.claim();
+    const lease = claimed?.lease, saved = claimed?.snapshot;
     if (saved) {
       pendingTurnOpRef.current = new Map(saved.pendingTurns);
       unresolvedBySessionRef.current = new Map(saved.unresolved);
@@ -406,7 +411,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (propsRef.current.composerDraftStore) {
           const selected = current.current;
           const owned = new Set(projects.map(project => project.id));
-          const draftProjects = new Set([selected.activeProjectId, ...selected.parkedDrafts.map(draft => draft.projectId), ...[...pendingNatureRef.current.values()].map(operation => operation.projectId)]);
+          const draftProjects = new Set([selected.activeProjectId, ...selected.parkedDrafts.map(draft => draft.projectId),
+            ...[...pendingNatureRef.current.values()].map(operation => operation.projectId),
+            ...[...pendingTurnOpRef.current.values()].map(operation => operation.projectId),
+            ...Object.values(selected.researchComposerSources).map(source => source.projectId),
+            ...[...unresolvedBySessionRef.current.values()].flatMap(failures => Object.values(failures).map(failure => failure.projectId))]);
           for (const id of draftProjects) if (id && !owned.has(id)) dispatch({ type: "FORGET_DRAFTS", projectId: id });
         }
         publish({ type: "PATCH", patch: { projects, projectsLoading: false } });
@@ -1001,10 +1010,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     await perform(async signal => {
       readVersions.current.detail++;
       const sessionId = await ensureSession(signal);
-      const operation = { idempotencyKey: crypto.randomUUID(), sessionId, input, baselineTurnIds: new Set(current.current.sessionDetail?.messages.map(message => message.turnId) || []), checkedTerminalTurnIds: new Set<string>(),
+      const operation = { idempotencyKey: crypto.randomUUID(), sessionId, projectId: current.current.activeProjectId, input, baselineTurnIds: new Set(current.current.sessionDetail?.messages.map(message => message.turnId) || []), checkedTerminalTurnIds: new Set<string>(),
         requestFingerprint: JSON.stringify(input) };
       const failure: AgentFailureRecord = { ...agentFailure(new AgentApiError("发送结果尚未确认，请刷新会话状态。", "network_error", 0, { write: true })),
-        key: `turn:${sessionId}`, operationKind: "turn", requestedSkill: input.tool ?? null, ...operation };
+        key: `turn:${sessionId}`, operationKind: "turn", requestedSkill: input.tool ?? null, sessionId,
+        projectId: operation.projectId, idempotencyKey: operation.idempotencyKey };
       pendingTurnOpRef.current.set(sessionId, { ...operation, failure });
       const turn = await request(next => agentApi.createTurn(sessionId, input, { idempotencyKey: operation.idempotencyKey, signal: next }), signal);
       pendingTurnOpRef.current.delete(sessionId);
@@ -1019,7 +1029,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }, error => {
       const sessionId = current.current.activeSessionId, operation = sessionId ? pendingTurnOpRef.current.get(sessionId) : undefined;
       const failure: AgentFailureRecord = { ...agentFailure(error), key: `turn:${sessionId || "new"}`, operationKind: "turn", requestedSkill: input.tool ?? null, sessionId: sessionId || undefined, ...(operation ? {
-        sessionId: operation.sessionId, idempotencyKey: operation.idempotencyKey,
+        sessionId: operation.sessionId, projectId: operation.projectId, idempotencyKey: operation.idempotencyKey,
       } : {}) };
       if (operation) {
         if (failure.category === "status_unknown") operation.failure = failure;
@@ -1046,7 +1056,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       activeHandle.current?.abort(); connectTurn(turn);
       if (["completed", "failed", "cancelled"].includes(turn.state)) await refreshSessionMessages(sessionId);
     }, error => {
-      const failure: AgentFailureRecord = { ...agentFailure(error), key: `turn:${sessionId}`, operationKind: "turn", requestedSkill: operation.input.tool ?? null, sessionId, idempotencyKey: operation.idempotencyKey };
+      const failure: AgentFailureRecord = { ...agentFailure(error), key: `turn:${sessionId}`, operationKind: "turn", requestedSkill: operation.input.tool ?? null, sessionId, projectId: operation.projectId, idempotencyKey: operation.idempotencyKey };
       if (error instanceof AgentApiError && [400, 403, 404, 410, 413, 422, 429].includes(error.status)
         && error.code !== "idempotency_conflict" && error.code !== "stream_conflict" && failure.category !== "status_unknown")
         pendingTurnOpRef.current.delete(operation.sessionId);
@@ -1093,7 +1103,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }
   function researchFailure(error: unknown, operationKind: AgentFailureRecord["operationKind"], callId?: string) {
     dispatch({ type: "SET_FAILURE", failure: { ...agentFailure(error), key: `${operationKind}:${callId}`, canResendDraft: false,
-      operationKind, requestedSkill: "research_query", callId, sessionId: current.current.activeSessionId || undefined } });
+      operationKind, requestedSkill: "research_query", callId, sessionId: current.current.activeSessionId || undefined, projectId: current.current.activeProjectId } });
   }
   async function cancelTurn(turnId?: string) {
     const turn = turnId ? current.current.sessionDetail?.turns?.find(item => item.turnId === turnId) : current.current.activeTurn;
@@ -1183,7 +1193,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     await perform(async signal => {
       readVersions.current.cards++;
       pendingResearchConfirm.current = { ...agentFailure(new AgentApiError("研究确认结果尚未核实，请刷新状态。", "network_error", 0, { write: true, failureCategory: "status_unknown" })),
-        key: `research_confirm:${card.callId}`, operationKind: "research_confirm", callId: card.callId, sessionId: card.sessionId, requestedSkill: "research_query", canResendDraft: false };
+        key: `research_confirm:${card.callId}`, operationKind: "research_confirm", callId: card.callId, sessionId: card.sessionId, projectId: card.projectId, requestedSkill: "research_query", canResendDraft: false };
       const receipt = await request(next => agentApi.confirmResearchToolCall(card.callId, { ...draft, confirmationHash: card.confirmationHash, argumentsDigest: card.argumentsDigest }, next), signal);
       pendingResearchConfirm.current = null;
       readVersions.current.cards++;
@@ -1443,7 +1453,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const renameSession = (id: string, title: string) => perform(async signal => { const item = await request(next => agentApi.renameSession(id, title, next), signal); const detail = current.current.sessionDetail;
     dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === id ? item : old), ...(detail?.sessionId === id ? { sessionDetail: { ...detail, ...item } } : {}) } }); void loadIndex(); });
   async function moveSession(target: AgentSession, projectId: string | null, newProjectName?: string) {
-    if (!canWrite() || writeLock.current || turnUncertain() || pendingNatureRef.current.has(target.sessionId)) throw new Error("请等待当前操作完成后再移动对话。");
+    if (!canWrite() || writeLock.current || turnUncertain() || pendingNatureRef.current.has(target.sessionId)
+      || pendingTurnOpRef.current.has(target.sessionId) || unresolvedBySessionRef.current.has(target.sessionId))
+      throw new Error("请等待当前操作完成后再移动对话。");
     const epoch = generation.current, context = contextEpoch.current;
     writeLock.current = true; setBusy(true);
     try {

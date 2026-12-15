@@ -34,7 +34,7 @@ export interface AgentFailureRecord {
   category: AgentFailureCategory; code: string; message: string; retryable: boolean;
   traceId?: string; retryAfterSeconds?: number; canResendDraft: boolean;
   operationKind?: "turn" | "research_confirm" | "research_reject" | "research_draft" | "research_supersede";
-  callId?: string; sessionId?: string; idempotencyKey?: string;
+  callId?: string; sessionId?: string; projectId?: string | null; idempotencyKey?: string;
   requestedSkill?: AgentSkillName | null;
 }
 export function classifyAgentFailure(status: number, code: string, options: { dispatched?: boolean; write?: boolean } = {}): AgentFailureCategory {
@@ -120,7 +120,7 @@ export interface AgentWorkspaceState {
   composerPage: string;
   parkedDrafts: { projectId: string | null; page: string; composer: AgentWorkspaceState["composer"] }[];
   localDraftComposer?: AgentWorkspaceState["composer"];
-  researchComposerSources: Record<string, { sessionId: string; snapshot: AgentWorkspaceState["composer"] }>;
+  researchComposerSources: Record<string, { sessionId: string; projectId: string | null; snapshot: AgentWorkspaceState["composer"] }>;
   reader: { open: boolean; fullscreen: boolean; mobilePane: "chat" | "reader"; jobId?: string; tab: ReportPanelTab;
     sectionId?: string; job?: Job; error?: string | ContentFailure; loading: boolean; projectJobsStatus?: "loading" | "ready" | "error"; projectJobs: Job[]; knownSections: StructuredReferenceChip[] };
   memoryDrawerOpen: boolean; drawerOpen: boolean; authClearedNotice?: string;
@@ -369,7 +369,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "COMPOSER": return { ...state, composer: { ...state.composer, noteLookup: undefined,
       feedbackLookup: state.composer.selectedSkill === "feedback_lookup" && (action.patch.selectedSkill === undefined || action.patch.selectedSkill === "feedback_lookup") && state.composer.feedbackLookup ? { ...state.composer.feedbackLookup, offset: 0 } : undefined, ...action.patch } };
     case "BIND_RESEARCH_COMPOSER": return action.sessionId !== state.activeSessionId ? state : { ...state,
-      researchComposerSources: { ...state.researchComposerSources, [action.callId]: { sessionId: action.sessionId, snapshot: action.snapshot } } };
+      researchComposerSources: { ...state.researchComposerSources, [action.callId]: { sessionId: action.sessionId, projectId: state.activeProjectId, snapshot: action.snapshot } } };
     case "RELEASE_RESEARCH_COMPOSER_SOURCE": return releaseResearchComposerSource(state, action.callId);
     case "CLEAR_SUBMITTED_COMPOSER": {
       const source = state.researchComposerSources[action.callId];
@@ -384,11 +384,13 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "START_NEW_SESSION": return selectContext(state, action.projectId, null, "new");
     case "MOVE_SESSION_DRAFT": {
       const page = `session:${action.sessionId}`;
+      const researchComposerSources = Object.fromEntries(Object.entries(state.researchComposerSources).map(([callId, source]) =>
+        [callId, source.sessionId === action.sessionId ? { ...source, projectId: action.projectId } : source]));
       if (state.activeSessionId === action.sessionId) {
         const next = selectContext(state, action.projectId, action.sessionId);
-        return { ...next, composer: state.composer, parkedDrafts: next.parkedDrafts.filter(draft => draft.page !== page) };
+        return { ...next, composer: state.composer, researchComposerSources, parkedDrafts: next.parkedDrafts.filter(draft => draft.page !== page) };
       }
-      return { ...state, parkedDrafts: state.parkedDrafts.map(draft =>
+      return { ...state, researchComposerSources, parkedDrafts: state.parkedDrafts.map(draft =>
         draft.page === page ? { ...draft, projectId: action.projectId } : draft) };
     }
     case "FORGET_DRAFTS": {
@@ -400,7 +402,8 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       ]);
       return { ...state, ...(active ? { composer: { text: "", selectedSkill: null, references: [] },
         localDraftComposer: undefined, localDraftResearchCard: null, pendingFailures: {} } : {}),
-        researchComposerSources: Object.fromEntries(Object.entries(state.researchComposerSources).filter(([, source]) => !removedSessions.has(source.sessionId))),
+        researchComposerSources: Object.fromEntries(Object.entries(state.researchComposerSources).filter(([, source]) =>
+          !removedSessions.has(source.sessionId) && !("projectId" in action && source.projectId === action.projectId))),
         parkedDrafts: state.parkedDrafts.filter(draft => "sessionId" in action
           ? draft.page !== `session:${action.sessionId}` : draft.projectId !== action.projectId) };
     }

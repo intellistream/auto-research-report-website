@@ -363,9 +363,10 @@ async function mountNatureRoute(store = createComposerDraftStore()) {
   await screen.findByRole("button", { name: "会话 p1" });
   await waitFor(() => expect(input().disabled).toBe(false));
 }
-async function leaveAndReturn() {
+async function leaveAndReturn(offRoute?: () => void) {
   fireEvent.click(screen.getByRole("button", { name: "离开工作台" }));
   expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
+  offRoute?.();
   fireEvent.click(screen.getByRole("button", { name: "返回工作台" }));
   await screen.findByRole("textbox", { name: "消息" });
 }
@@ -505,8 +506,9 @@ it.each(["same-mount", "route-return"] as const)("resolves quota rejection of an
   expect(posts("/confirm-and-start")).toHaveLength(2);
 });
 
-it("resolves a revoked original run after a request-key conflict without fetching revoked bodies", async () => {
-  await mountNatureRoute(); await prepare();
+it.each(["failed-get", "hanging-get", "immediate-navigation"] as const)("consumes a revoked receipt without another GET: %s", async mode => {
+  const store = createComposerDraftStore();
+  await mountNatureRoute(store); await prepare();
   interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost receipt")) : undefined;
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
@@ -516,15 +518,25 @@ it("resolves a revoked original run after a request-key conflict without fetchin
     nextStage: null, artifacts: [], receipts: [] };
   interceptor = path => path.endsWith("/confirm-and-start")
     ? json({ detail: { code: "request_key_conflict" } }, 409)
-    : path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
+    : path.endsWith("/resolve-start") ? json({ state: "started", run })
+    : path.includes("/skill-runs/") ? mode === "hanging-get" ? new Promise<Response>(() => undefined)
+      : Promise.reject(new TypeError("detail GET failed")) : undefined;
   fireEvent.click(await screen.findByRole("button", { name: "沿用原确认继续启动" }));
   await screen.findByRole("button", { name: "核实并处置原科研运行" });
   expect(input().disabled).toBe(true);
   await leaveAndReturn();
+  // Load old project content before the receipt. It must be erased even when
+  // the subsequent detail transport is unavailable.
+  fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+  await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
   fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
-  // Existing project revocation fencing clears private content and returns to the project.
   await screen.findByText("来源或访问已撤销，已清除项目正文、运行态和草稿。");
-  fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
+  expect(store.read(store.epoch())).toBeUndefined();
+  expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/skill-runs/"))).toHaveLength(0);
+  expect(document.body.textContent).not.toContain("arxiv:2610.35868v2");
+  expect(screen.queryByText(judgments[0].claim)).toBeNull();
+  if (mode === "immediate-navigation") await leaveAndReturn();
+  fireEvent.click(await screen.findByRole("button", { name: "会话 p1" }));
   await waitFor(() => expect(input().disabled).toBe(false));
   expect(input().value).toBe("");
   expect(posts("/confirm-and-start").map(([, init]) => init?.body)).toEqual([original, original]);
@@ -613,6 +625,74 @@ it("purges revoked content without forgetting a different unresolved request in 
   expect(posts("/resolve-start")).toHaveLength(2);
   expect(JSON.parse(String(posts("/resolve-start")[1][1]?.body))).toEqual(payload);
   expect(String(posts("/resolve-start")[1][0])).toContain("/sessions/s2/material-manifests/m2/");
+});
+
+it("keeps an unrelated project's ordinary turn key and lock through Nature revocation and navigation", async () => {
+  const store = createComposerDraftStore();
+  await mountNatureRoute(store);
+  fireEvent.click(screen.getByRole("button", { name: "会话 p2" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  fireEvent.change(input(), { target: { value: "B 项目的未确认消息" } });
+  interceptor = path => path.endsWith("/sessions/s2/turns") ? Promise.reject(new TypeError("lost turn receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await screen.findByRole("button", { name: "核实原请求" });
+  const original = posts("/turns")[0][1]!;
+  const key = new Headers(original.headers).get("Idempotency-Key");
+  expect(key).toBeTruthy();
+  expect(input().disabled).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  await prepare();
+  interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost Nature receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  await leaveAndReturn();
+  run = { ...run, state: "revoked", sourceRedacted: true, errorCode: "source_revoked", completedStages: [],
+    nextStage: null, artifacts: [], receipts: [] };
+  interceptor = path => path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  await screen.findByText("来源或访问已撤销，已清除项目正文、运行态和草稿。");
+  expect(store.read(store.epoch())).toBeUndefined();
+  await leaveAndReturn(() => {
+    const saved = store.read(store.epoch())!;
+    expect(saved.parkedDrafts.every(draft => draft.projectId !== "p1")).toBe(true);
+    expect(saved.pendingNature.has("s1")).toBe(false);
+    expect(saved.pendingTurns.get("s2")?.idempotencyKey).toBe(key);
+    expect(saved.unresolved.get("s2")?.["turn:s2"]?.idempotencyKey).toBe(key);
+  });
+
+  fireEvent.click(await screen.findByRole("button", { name: "会话 p2" }));
+  const retry = await screen.findByRole("button", { name: "核实原请求" });
+  expect(input().value).toBe("B 项目的未确认消息");
+  expect(input().disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(posts("/turns")).toHaveLength(1);
+  interceptor = path => path.endsWith("/sessions/s2/turns") ? Promise.reject(new TypeError("still offline")) : undefined;
+  await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(retry);
+  await waitFor(() => expect(posts("/turns")).toHaveLength(2));
+  const replay = posts("/turns")[1][1]!;
+  expect(new Headers(replay.headers).get("Idempotency-Key")).toBe(key);
+  expect(replay.body).toBe(original.body);
+});
+
+it("transfers draft ownership once and rejects writes from a previous mount or login", () => {
+  const store = createComposerDraftStore(), initial = store.epoch();
+  const snapshot = { parkedDrafts: [{ projectId: "p1", page: "session:s1", composer: { text: "private", selectedSkill: null, references: [] } }],
+    pendingTurns: new Map(), unresolved: new Map(), researchSources: {}, pendingNature: new Map() };
+  store.save(initial, snapshot);
+  const claimed = store.claim();
+  expect(claimed.snapshot).toBe(snapshot);
+  expect(store.read(claimed.lease)).toBeUndefined();
+  store.save(initial, snapshot);
+  expect(store.read(claimed.lease)).toBeUndefined();
+  store.save(claimed.lease, snapshot);
+  const next = store.claim();
+  expect(next.snapshot).toBe(snapshot);
+  store.clear();
+  store.save(next.lease, snapshot);
+  expect(store.read(store.epoch())).toBeUndefined();
 });
 
 const untrustedScientificText = '<script>globalThis.injected = true</script><img src="https://assets.invalid/probe.png"> ![](https://assets.invalid/image.png) [原文](https://assets.invalid/paper)';

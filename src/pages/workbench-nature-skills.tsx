@@ -260,6 +260,13 @@ export function useWorkbenchNatureSkills(options: Options) {
       }
       if (run.skillKey !== operation.payload.skillKey || run.workflowVersion !== operation.payload.workflowVersion)
         throw new AgentApiError("Invalid skill run response.", "invalid_response", 200);
+      // The receipt is authoritative; do not rely on a subsequent GET to
+      // discover the same revocation. Settle this key before purging content.
+      if (run.state === "revoked" || run.sourceRedacted) {
+        latest.current.onSettled(operation, true);
+        invalidate({ reason: "source_revoked", runId: run.id });
+        return;
+      }
       const project = knownRuns.current[operation.projectId] ??= {};
       project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
       focusReport(false); setPending(undefined); setTab("当前成果"); latest.current.onSettled(operation, true);
