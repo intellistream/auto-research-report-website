@@ -10,6 +10,8 @@ import {
 } from "./workbench-agent-api";
 
 export const MAX_SSE_FRAME_BYTES = 65_536;
+// Together with the transport's frame byte limit, bounds retained unapproved data.
+export const MAX_REVALIDATION_EVENTS = 256;
 const RECONNECT_DELAYS = [250, 500, 1000, 2000, 3000] as const;
 export type AgentStreamState = "reconnecting" | "connected" | "completed" | "cancelled" | "failed";
 export interface AgentTurnStreamResult {
