@@ -9,11 +9,23 @@ LABELS = {
     "note_lookup": "本人笔记",
     "feedback_lookup": "本人反馈",
 }
+
+
+def _zh(*names):
+    """Allow horizontal spacing only inside a known source name."""
+    return "(?:" + "|".join(r"[ \t]*".join(name) for name in names) + ")"
+
+
+_OWNER = _zh("我的", "本人的", "本人")
 ALIASES = {
-    "public_daily_search": r"公开资料|网站资料|日报|专题|论文|public|papers?",
-    "note_lookup": r"笔记|评论|批注|(?:我的|本人(?:的)?)[^\S\r\n]*(?:划线(?:摘录)?|高亮(?:标注)?)|notes?|comments?",
-    "feedback_lookup": r"反馈|评价|feedback",
-    "kb_decision_search": r"我的报告|本人报告|研究报告|知识库|my reports?|knowledge base",
+    "public_daily_search": _zh("公开资料", "网站资料", "日报", "专题", "论文") + r"|public|papers?",
+    "note_lookup": _zh("笔记", "评论", "批注")
+    + rf"|{_OWNER}[ \t]*"
+    + _zh("划线摘录", "划线", "高亮标注", "高亮")
+    + r"|notes?|comments?",
+    "feedback_lookup": _zh("反馈", "评价") + r"|feedback",
+    "kb_decision_search": _zh("我的报告", "本人报告", "研究报告", "知识库")
+    + r"|my reports?|knowledge base",
 }
 
 
@@ -73,25 +85,40 @@ def keywords(query):
 
 
 # Match a list of source names, not arbitrary text after a negative verb.
-# A comma continues the list only when another source immediately follows it.
-_SPACE = r"[^\S\r\n]*"
+_SPACE = r"[ \t]*"
 _VERB = r"查看|查找|查询|看|查|搜索|参考|使用|结合|翻阅|翻|阅读|读|检索|引用|用"
-_STANDALONE_BIE = r"(?:(?<!\w)|(?<=[请你先但就也都暂])|(?<=麻烦)|(?<=帮我)|(?<=而且)|(?<=并且)|(?<=然后)|(?<=暂时))别"
+# Exclude lexical compounds on either side, independently of preceding adverbs.
+_STANDALONE_BIE = r"(?<![分特个区识鉴判辨告离辞久临类级性国派组系科门宗职种型差有无相话道惜送赠阔永诀])别(?![致样人处的])"
 _NEGATIVE = re.compile(
-    rf"(?:不要|无需|不用|排除|{_STANDALONE_BIE}|不){_SPACE}(?:{_VERB})?{_SPACE}"
-    r"|(?:exclude|without|do not search)[^\S\r\n]+",
+    rf"(?:不要|无需|不用|排除|{_STANDALONE_BIE}|不){_SPACE}(?:再{_SPACE})?(?:{_VERB})?{_SPACE}"
+    r"|(?:exclude|without|do not search)[ \t]+",
     re.I,
 )
 _SOURCE = re.compile(
-    rf"(?:(?:我的|本人(?:的)?|my\b){_SPACE})?"
+    rf"(?:(?:{_OWNER}|my\b){_SPACE})?"
     + "(?:"
     + "|".join(f"(?P<{tool}>{pattern})" for tool, pattern in ALIASES.items())
     + ")",
     re.I,
 )
-_JOIN = re.compile(
-    rf"{_SPACE}(?:[、，,]|以及|或者|和|与|及|或|and\b|or\b){_SPACE}|[^\S\r\n]+", re.I
+_JOIN = re.compile(rf"{_SPACE}(?:[、，,]|以及|或者|和|与|及|或|and\b|or\b){_SPACE}|[ \t]+", re.I)
+_LIST_END = re.compile(
+    rf"{_SPACE}(?:$|[，,。；;！!\r\n]|但要|只要|仅查|只看|改查|而看|讲|回答|解释)"
 )
+
+
+def _next_exclusion(intent, cursor):
+    join = _JOIN.match(intent, cursor)
+    if not join:
+        return None
+    source = _SOURCE.match(intent, join.end())
+    # After a comma, a source followed by a predicate starts a new clause.
+    # Accept only a bare list item or an item followed by another source.
+    if source and join.group().strip() in (",", "，") and not _LIST_END.match(intent, source.end()):
+        following = _JOIN.match(intent, source.end())
+        if not following or not _SOURCE.match(intent, following.end()):
+            return None
+    return source
 
 
 def _source_intent(query):
@@ -107,8 +134,7 @@ def _source_intent(query):
         while source:
             excluded.add(source.lastgroup)
             cursor = source.end()
-            join = _JOIN.match(intent, cursor)
-            source = join and _SOURCE.match(intent, join.end())
+            source = _next_exclusion(intent, cursor)
     remaining.append(intent[cursor:])
     return " ".join(remaining), [tool for tool in ALIASES if tool in excluded]
 

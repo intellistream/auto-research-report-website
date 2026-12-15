@@ -298,6 +298,15 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
     if (denial?.[message.role] || (denial?.receipt && (message.role !== "user" || !byId.has(message.turnId))))
       return deniedMessage(message);
     if (message.role !== "user") return message;
+    // A missing receipt can leave a local placeholder. Only the same page's
+    // matching receipt and visible question may supply its editable text.
+    if (page && denial?.receipt && message.sourceRedacted) {
+      const matches = incoming.turns?.some(turn => turn.referencesUnavailable && turn.sessionId === incoming.sessionId
+        && turn.turnId === message.turnId && turn.userMessageId === message.messageId);
+      const question = matches && incoming.messages.find(item => item.role === "user" && !item.sourceRedacted
+        && item.sessionId === incoming.sessionId && item.turnId === message.turnId && item.messageId === message.messageId);
+      if (question) return { ...deniedMessage(message), body: question.body, sourceRedacted: false, references: [] };
+    }
     const receipt = turns.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
     return receipt ? { ...message, requestedSkill: receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill, references: receipt.references } : message;
   });

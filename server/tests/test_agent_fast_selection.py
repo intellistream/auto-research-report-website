@@ -399,6 +399,17 @@ KB = "kb_decision_search"
         ("分别检索我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
         ("分别看我的划线摘录和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
         ("特别参考我的高亮标注讲 GPU", set(), {NOTES}),
+        ("这次别看我的笔记，讲 GPU", {NOTES}, {KB, PUBLIC}),
+        ("千万别查公开资料和我的笔记，讲 GPU", {NOTES, PUBLIC}, {KB}),
+        ("本次别查我的划线摘录", {NOTES}, set()),
+        ("请别再看我的笔记", {NOTES}, set()),
+        ("别再查我的笔记讲 GPU", {NOTES}, {KB, PUBLIC}),
+        ("区别我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
+        ("别看公开资料，我的笔记里有哪些 GPU 记录？", {PUBLIC}, {NOTES}),
+        ("别看公开资料，我的笔记要查一下 GPU", {PUBLIC}, {NOTES}),
+        ("不要看公开 资料讲 GPU", {PUBLIC}, {KB}),
+        ("不要查我的 划线 摘录讲 GPU", {NOTES}, {KB, PUBLIC}),
+        ("不要查我\t的 划\t线 摘录，公\t开 资料，讲 GPU", {NOTES, PUBLIC}, {KB}),
         ("别看我的笔记", {NOTES}, set()),
         ("请别检索我的划线摘录", {NOTES}, set()),
         ("别查公开资料和我的笔记", {NOTES, PUBLIC}, set()),
@@ -406,7 +417,10 @@ KB = "kb_decision_search"
     ],
 )
 def test_coordinated_source_scope(query, blocked, allowed, count):
-    assert set(plan_retrieval(query)["excluded"]) == blocked
+    plan = plan_retrieval(query)
+    assert set(plan["excluded"]) == blocked
+    if NOTES in allowed:
+        assert plan["explicit_notes"]
     calls = asyncio.run(_source_calls(query, count))
     assert blocked.isdisjoint(calls)
     assert allowed.issubset(calls)
@@ -421,7 +435,41 @@ def test_excluded_lists_end_at_positive_actions(join):
     assert [source["tool"] for source in plan["sources"]] == [KB]
 
 
-@pytest.mark.parametrize("prefix", ["个", "区", "识", "辨", "类", "性", "国", "特", "分"])
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "里",
+        "中",
+        "内",
+        "上",
+        "下",
+        "有",
+        "是",
+        "要",
+        "能",
+        "会",
+        "怎么",
+        "哪些",
+        "什么",
+        "吗",
+        "？",
+        "?",
+    ],
+)
+def test_comma_before_a_new_subject(suffix):
+    plan = plan_retrieval(f"别看公开资料, 我的笔记 {suffix} GPU")
+    assert plan["excluded"] == [PUBLIC] and plan["explicit_notes"]
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "。", "；", "，"])
+def test_source_alias_cannot_cross_clauses(separator):
+    assert PUBLIC not in plan_retrieval(f"不要看公开{separator}资料讲 GPU")["excluded"]
+    assert NOTES not in plan_retrieval(f"不要查我的{separator}划线摘录讲 GPU")["excluded"]
+
+
+@pytest.mark.parametrize(
+    "prefix", list("分特个区识鉴判辨告离辞久临类级性国派组系科门宗职种型差有无相话道惜送赠阔永诀")
+)
 def test_compound_bie_preserves_positive_scope(prefix):
     assert plan_retrieval(prefix + "别检索我的笔记讲 GPU")["explicit_notes"]
 
