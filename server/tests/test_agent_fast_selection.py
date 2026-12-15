@@ -451,6 +451,26 @@ def test_clause_source_polarity(query, blocked, expected, count):
     assert sorted(asyncio.run(_source_calls(query, count))) == sorted(expected)
 
 
+@pytest.mark.parametrize("count", [0, 3])
+@pytest.mark.parametrize("separator", ["", " ", "，"])
+@pytest.mark.parametrize(
+    "first,second,blocked,expected",
+    [
+        ("只看公开资料", "别查我的笔记", {NOTES}, [PUBLIC]),
+        ("请查我的笔记", "不要查公开资料", {PUBLIC}, [NOTES]),
+        ("查公开资料和知识库", "不要查我的笔记", {NOTES}, [PUBLIC, KB]),
+        ("别查我的笔记", "查看公开资料", {NOTES}, [PUBLIC]),
+        ("别查公开资料", "不要查我的笔记", {PUBLIC, NOTES}, [KB]),
+        ("我的笔记也别查", "不要看公开资料", {NOTES, PUBLIC}, [KB]),
+    ],
+)
+def test_adjacent_source_commands(first, second, blocked, expected, separator, count):
+    query = f"{first}{separator}{second}，讲 GPU"
+    calls = asyncio.run(_source_calls(query, count))
+    assert sorted(calls) == sorted(expected)
+    assert set(plan_retrieval(query)["excluded"]) == blocked
+
+
 @pytest.mark.parametrize("boundary", list("\n。；;！!？?"))
 def test_bare_source_inheritance_stops_at_sentence_boundary(boundary):
     plan = plan_retrieval(f"别看公开资料{boundary}我的笔记，讲 GPU")

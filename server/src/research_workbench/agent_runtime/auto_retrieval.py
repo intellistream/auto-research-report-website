@@ -128,6 +128,24 @@ def _source_groups(clause):
         yield start, end, group
 
 
+def _source_commands(clause):
+    """Bind negatives to their objects before interpreting subject predicates."""
+    groups = list(_source_groups(clause))
+    prefixes = []
+    previous = 0
+    for start, end, _ in groups:
+        prefixes.append(_BEFORE_SOURCE.search(clause, previous, start))
+        previous = end
+
+    for i, (start, end, tools) in enumerate(groups):
+        # In “公开资料别查笔记”, 别查 belongs to 笔记. A separate earlier
+        # predicate (“公开资料也别查 不要看笔记”) still negates its subject.
+        following = prefixes[i + 1] if i + 1 < len(groups) else None
+        suffix = _AFTER_SOURCE.match(clause, end)
+        postposed = suffix is not None and (following is None or suffix.end() <= following.start())
+        yield tools, start == 0 and end == len(clause), prefixes[i] is not None or postposed
+
+
 def _source_intent(intent):
     requested, excluded = set(), set()
     for sentence in _SENTENCE.split(intent):
@@ -136,16 +154,9 @@ def _source_intent(intent):
         for part in _CLAUSE.split(sentence.rstrip("\r\n。；;！!")):
             clause = part.strip(" \t")
             negative = False
-            previous = 0
-            for start, end, tools in _source_groups(clause):
-                bare = start == 0 and end == len(clause)
-                negative = (
-                    (bare and inherit)
-                    or _BEFORE_SOURCE.search(clause, previous, start) is not None
-                    or _AFTER_SOURCE.match(clause, end) is not None
-                )
+            for tools, bare, denied in _source_commands(clause):
+                negative = denied or (bare and inherit)
                 (excluded if negative else requested).update(tools)
-                previous = end
             inherit = negative
     # Exclusions win over repeated mentions and zero-hit fallback.
     return (
