@@ -3,6 +3,7 @@
 import re
 from collections import Counter, defaultdict
 
+from .claim_checks import research_block
 from .nature_skill_prompts import (
     _H2,
     STAGE_PROMPTS,
@@ -41,6 +42,12 @@ TARGET = re.compile(
 )
 DESTINATION = re.compile(
     r"(?:(?:https?|ftps?)://|mailto:|[/?#]|\.\.?/|[\w~.%+-]+/|[\w~.%+-]+\.[a-z][a-z0-9]{0,15}(?=[?#]|$))",
+    re.I,
+)
+ABSENCE = re.compile(
+    r"(?:缺少?|没有|未(?:做|测|提供|评估)|未给|缺失|无(?!法|关|需)).{0,64}(?:消融|负载|实验|ablation|workload)"
+    r"|(?:no|missing|lack(?:s|ing)?|without|not (?:evaluated|tested)).{0,64}\b(?:ablation|workload|experiment)"
+    r"|\b(?:ablation|workload|experiment).{0,64}\b(?:missing|absent|not (?:evaluated|tested))",
     re.I,
 )
 
@@ -265,6 +272,14 @@ def locate(identity, atom, sources):
 
 
 def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
+    research = getattr(stage, "workflowVersion", "") == "research-v2"
+    recovery, appendix_codes = None, []
+    if research:
+        if chars is None:
+            chars = len(markdown)
+        markdown, _, appendix_codes, recovery = research_block(markdown)
+        if recovery and recovery["retryRequired"] and finish == "stop":
+            finish = "stage_output_invalid"
     sources = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     aliases = _material_ids(materials)
     for item in materials:
@@ -289,6 +304,31 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         pieces.append(value)
         stored += len(value)
 
+    for code in appendix_codes:
+        issue(code)
+    masked = text_nodes(markdown)
+    # Replace visible placeholders explicitly; a legal-looking page elsewhere
+    # cannot turn these unresolved citations into grounded evidence.
+    placeholder = re.compile(r"\[sid\]", re.I)
+    pieces_before, cursor = [], 0
+    for match in placeholder.finditer(masked):
+        issue("literal_sid", masked.count("\n", 0, match.start()) + 1)
+        pieces_before.extend((markdown[cursor : match.start()], PENDING))
+        cursor = match.end()
+    pieces_before.append(markdown[cursor:])
+    markdown = "".join(pieces_before)
+    if stage.skillKey in {"review_diagnosis", "problem_definition"}:
+        visible = text_nodes(markdown)
+        guarded = []
+        offset = 0
+        for block, raw_line in enumerate(markdown.splitlines(keepends=True), 1):
+            text_line = visible[offset : offset + len(raw_line)]
+            offset += len(raw_line)
+            if ABSENCE.search(text_line) and not re.search(r"未核实|需回查原文", text_line):
+                issue("unverified_absence", block)
+                raw_line = "【未核实/需回查原文】" + raw_line
+            guarded.append(raw_line)
+        markdown = "".join(guarded)
     masked = text_nodes(markdown)
     lines = masked.splitlines(True)
     definitions = reference_lines(lines)
@@ -400,13 +440,18 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         ):
             issue("thin_section", i + 1)
         bodies.add(body)
-    if tuple(seen) != required and markdown and not getattr(stage.stage, "turn", ""):
+    if (
+        tuple(seen) != required
+        and markdown
+        and not getattr(stage.stage, "turn", "")
+        and "_read_" not in stage.stage.stageKey
+    ):
         issue("heading_missing")
     if stage.skillKey == "paper_reading" and markdown:
         issue("visual_unverified")
     if finish != "stop":
         issue(finish)
-    return "".join(pieces), dict(
+    diagnostic = dict(
         attempt=stage.attempt,
         stage=stage.stage.stageKey,
         finish=finish,
@@ -428,3 +473,6 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         if counts
         else "continue",
     )
+    if recovery:
+        diagnostic["recovery"] = recovery
+    return "".join(pieces), diagnostic

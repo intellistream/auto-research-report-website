@@ -22,7 +22,8 @@ from ..agent_runtime.answer_llm import (
     OpenAICompatibleAnswerLLMClient,
 )
 from ..agent_runtime.sse import AgentRuntimeError
-from .claim_checks import extract
+from .claim_checks import extract, research_block
+from .evidence_packet import frozen_spec
 from .nature_skill_prompts import build_prompt, normalize_output
 from .output_verification import LIMIT, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
@@ -161,6 +162,16 @@ class NatureSkillExecutor:
         previous_receipts = ()
         if self.config.base_url not in ZDR_BASE_URLS or self.config.model not in ZDR_MODELS:
             raise StageExecutionError("stage_admission_denied", cost_units=0)
+        if stage.workflowVersion == "research-v2":
+
+            def frozen():
+                with self.store.fenced(stage.identity, stage.lease) as values:
+                    if not values:
+                        raise StageExecutionError("source_revoked", cost_units=0)
+                    plan = json.loads(values[2]["checkpoint_json"])["paper"]
+                    return replace(stage, stage=frozen_spec(stage.stage, plan))
+
+            stage = await asyncio.to_thread(frozen)
         context = build_prompt(stage)
         remaining = (stage.deadline - monotonic()) if stage.deadline else stage.stage.timeoutSeconds
         if remaining <= 0:
@@ -400,8 +411,10 @@ class NatureSkillExecutor:
             claims = []
             cited = set()
             warnings = []
+            recovery = None
             if stage.workflowVersion == "research-v2" and finish == "stop":
                 spans = {s["sid"]: s for s in context.materials}
+                _, _, _, recovery = research_block(raw)
                 raw, claims = extract(
                     raw,
                     spans,
@@ -410,6 +423,8 @@ class NatureSkillExecutor:
                     len({s["sourceKey"] for s in spans.values()}) == 1,
                     warnings,
                 )
+                if recovery and recovery["retryRequired"]:
+                    finish = "stage_output_invalid"
                 if not raw.strip():
                     finish = "empty_output"
 
@@ -433,7 +448,10 @@ class NatureSkillExecutor:
             for code in warnings:
                 diag["codes"].append(dict(code=code, count=1))
                 diag["flagged"] += 1
-                diag["nextAction"] = "review"
+                if diag["finish"] == "stop":
+                    diag["nextAction"] = "review"
+            if recovery:
+                diag["recovery"] = recovery
             if diag["finish"] != "stop":
                 raise StageExecutionError(
                     diag["finish"],

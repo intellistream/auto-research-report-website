@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from ..project_evidence.resolver import fail
 from .claim_checks import verified_fact
 from .nature_skill_prompts import build_prompt, span_input
-from .paper_index import VERSION, digest, index
+from .paper_index import VERSION, digest, evidence_groups, index
 
 
 def enabled():
@@ -41,28 +41,40 @@ def order(spans, query):
             groups.setdefault(s["sourceKey"], []).append(sid)
 
     def rank(ids):
-        core, targets, other = {}, [], []
+        core, anchors, targets, other = {}, [], [], []
         refs = set()
         for i in ids:
             s = spans[i]
             path = " ".join(s["sectionPath"]).lower()
             text = s["text"].lower()
             if s["kind"] != "heading" and re.search(
-                r"abstract|method|experiment|result|limitation|appendix|摘要|方法|实验|结果|局限|附录",
+                r"abstract|method|experiment|evaluation|result|limitation|appendix|摘要|方法|实验|评估|结果|局限|附录",
                 path,
             ):
                 core.setdefault(path, i)
-            if (
-                s["kind"] in ("caption", "table")
-                or any(t in text or t in path for t in terms)
-                or re.search(r"however|contrary|except|ablation|反例|相反|消融", text)
+            if s["kind"] in ("caption", "table", "table_header"):
+                anchors.append(i)
+                refs.update(re.findall(r"(?:fig(?:ure)?\.?|table|图|表)\s*\d+", text))
+            elif any(t in text or t in path for t in terms) or re.search(
+                r"however|contrary|except|ablation|反例|相反|消融", text
             ):
                 targets.append(i)
                 refs.update(re.findall(r"(?:fig(?:ure)?\.?|table|图|表)\s*\d+", text))
             else:
                 other.append(i)
         links = [i for i in other if any(r in spans[i]["text"].lower() for r in refs)]
-        return list(dict.fromkeys([*core.values(), *targets, *links, *other]))
+        # Measurements and ablations get a turn before background diagrams;
+        # otherwise early mechanism captions can exhaust a long paper's window.
+        anchors.sort(
+            key=lambda i: not bool(
+                re.search(
+                    r"evaluation|experiment|result|ablation|评估|实验|结果|消融",
+                    " ".join(spans[i]["sectionPath"]),
+                    re.I,
+                )
+            )
+        )
+        return list(dict.fromkeys([*core.values(), *anchors, *targets, *links, *other]))
 
     return [i for row in zip_longest(*(rank(ids) for ids in groups.values())) for i in row if i]
 
@@ -147,14 +159,20 @@ def question(db, run, cp, default):
     return record[0]
 
 
+def frozen_spec(spec, plan):
+    """The recorded output budget remains authoritative after default upgrades."""
+    tokens = plan["output"].get(spec.stageKey.split("_read_")[0])
+    if type(tokens) is not int or not 64 <= tokens <= 16384:
+        raise fail(409, "invalid_packet_plan")
+    return replace(spec, max_output_tokens=tokens)
+
+
 def build(store, db, manifest, row, spec):
     cp = json.loads(row["checkpoint_json"])
     plan = cp["paper"]
+    spec = frozen_spec(spec, plan)
     spans, issues = index(store, db, manifest, plan["ranges"])
-    if (
-        digest([spans, issues]) != plan["index"]
-        or spec.max_output_tokens != plan["output"][spec.stageKey.split("_read_")[0]]
-    ):
+    if digest([spans, issues]) != plan["index"]:
         raise fail(409, "source_unavailable")
     previous = [
         json.loads(r[0])
@@ -190,6 +208,8 @@ def build(store, db, manifest, row, spec):
                     digest([claim["statement"], claim["conditions"], claim["status"]])
                 ] = claim
     ids = order(spans, manifest.query)
+    units, directory = evidence_groups(spans)
+    by_id = {sid: unit for unit in units for sid in unit}
     fresh = [i for i in ids if i not in sent]
     # Guarantee each source a turn before repeating earlier evidence.
     first = {}
@@ -213,13 +233,18 @@ def build(store, db, manifest, row, spec):
     minimum = {}
     # Prefer fresh sections before reading earlier evidence again.
     replay = ids if not fresh else []
+    seen = set()
     for i in dict.fromkeys([*first.values(), *overlap, *fresh, *history, *replay]):
         if i not in spans:
             raise fail(409, "source_unavailable")
-        s = spans[i].copy()
-        if i in history:
-            for claim in history[i].values():
-                if claim["status"] == "supported" or set(claim["spanIds"]) == {i}:
+        if i in seen:
+            continue
+        members = []
+        for sid in by_id[i]:
+            seen.add(sid)
+            s = spans[sid].copy()
+            for claim in history.get(sid, {}).values():
+                if claim["status"] == "supported" or set(claim["spanIds"]) == {sid}:
                     s.setdefault(
                         "前次推断" if claim["status"] == "inference" else "原文事实", []
                     ).append(
@@ -230,22 +255,43 @@ def build(store, db, manifest, row, spec):
                             id=claim["id"],
                         )
                     )
-        cost = size(json.dumps(span_input(s), ensure_ascii=False, separators=(",", ":"))) + 2
-        source = s["sourceKey"]
+            members.append(s)
+        cost = sum(
+            size(json.dumps(span_input(s), ensure_ascii=False, separators=(",", ":"))) + 2
+            for s in members
+        )
+        source = spans[i]["sourceKey"]
         minimum[source] = min(minimum.get(source, cost), cost)
-        candidates.append((s, cost))
+        candidates.append((members, cost))
     items = []
+    # Reserve the exact directory overhead before selection; no late clipping.
+    directory_info = dict(
+        scannedPagesBySource={
+            key: sorted({s["page"] for s in spans.values() if s["sourceKey"] == key and s["page"]})
+            for key in first
+        },
+        figuresAndTables=[
+            {k: v for k, v in entry.items() if k != "spanIds"} | dict(complete=False)
+            for entry in directory
+        ],
+        rule="未完整注入的图表不得用于断言作者没做实验；未核实/需回查原文。",
+    )
+    available -= size(json.dumps(directory_info, ensure_ascii=False, separators=(",", ":"))) + 128
     reserved = sum(minimum.values())
-    for s, cost in candidates:
-        source = s["sourceKey"]
+    for members, cost in candidates:
+        source = members[0]["sourceKey"]
         if cost <= available - reserved + minimum.get(source, 0):
             available -= cost
             reserved -= minimum.pop(source, 0)
-            items.append(s)
+            items.extend(members)
     if minimum:
         return [], None, spans, issues
     # A multi-line fact may only travel with all its physical evidence.
     selected = {s["sid"] for s in items}
+    for entry, public in zip(directory, directory_info["figuresAndTables"], strict=True):
+        public["complete"] = set(entry["spanIds"]) <= selected
+    if items:
+        items[0]["evidenceCoverage"] = directory_info
     for s in items:
         if "原文事实" in s:
             facts = [c for c in s.pop("原文事实") if set(c["spanIds"]) <= selected]

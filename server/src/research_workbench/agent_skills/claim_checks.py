@@ -306,21 +306,89 @@ def check(proposal, spans, revision):
     )
 
 
-def extract(raw, spans, skill, revision, single, warnings=None):
-    """Only proposals in the final fenced block can enter the dossier."""
-    body, sep, tail = raw.rpartition("\n```research\n")
-    data = {}
-    if sep and tail.rstrip().endswith("```"):
-        try:
-            data = json.loads(tail.rstrip()[:-3], parse_float=str)
-        except (ValueError, RecursionError):
-            body = raw
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate research key")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(value):
+    raise ValueError("non-JSON constant")
+
+
+def research_block(raw):
+    """Quarantine every research fence, including unfinished provider drafts.
+
+    Decode exactly one closed object. The only repair allowed is one redundant
+    closing brace after a completely decoded object; no keys/values are invented.
+    Ordinary prose after the closing fence is preserved. Offsets refer to raw.
+    """
+    fence = None
+    start = content = offset = 0
+    blocks, pieces = [], []
+    cursor = 0
+    for line in raw.splitlines(keepends=True):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n)?$", line)
+        if fence:
+            if (
+                marker
+                and marker[1][0] == fence[0]
+                and len(marker[1]) >= fence[1]
+                and not marker[2].strip()
+            ):
+                if fence[2]:
+                    blocks.append((start, offset + len(line), raw[content:offset], True))
+                    pieces.append(raw[cursor:start])
+                    cursor = offset + len(line)
+                fence = None
+        elif marker and (marker[1][0] != "`" or "`" not in marker[2]):
+            fence = (marker[1][0], len(marker[1]), marker[2].strip().casefold() == "research")
+            start, content = offset, offset + len(line)
+        offset += len(line)
+    if fence and fence[2]:
+        blocks.append((start, len(raw), raw[content:], False))
+        pieces.append(raw[cursor:start])
+        cursor = len(raw)
+    pieces.append(raw[cursor:])
+    if not blocks:
+        return raw, {}, [], None
+    body = "".join(pieces).rstrip()
+    recovery = dict(
+        appendixStart=blocks[0][0], quarantinedChars=sum(b - a for a, b, _, _ in blocks)
+    )
+    codes, data = [], {}
+    if len(blocks) != 1:
+        codes.append("research_json_ambiguous")
+    elif not blocks[0][3]:
+        codes.append("research_json_incomplete")
     else:
-        body = raw
+        try:
+            text = blocks[0][2].strip()
+            decoder = json.JSONDecoder(
+                parse_float=str, parse_constant=_invalid_constant, object_pairs_hook=_unique_object
+            )
+            data, end = decoder.raw_decode(text)
+            remainder = text[end:].strip()
+            if not isinstance(data, dict) or remainder not in ("", "}"):
+                raise ValueError("invalid research object")
+            if remainder:
+                codes.append("research_json_repaired")
+        except (ValueError, RecursionError):
+            data = {}
+            codes.append("research_json_invalid")
+    recovery["retryRequired"] = any(c != "research_json_repaired" for c in codes)
+    return body, data, codes, recovery
+
+
+def extract(raw, spans, skill, revision, single, warnings=None):
+    """Only strictly decoded, individually rechecked proposals enter the dossier."""
+    body, data, codes, _ = research_block(raw)
     if warnings is None:
         warnings = []
-    if not isinstance(data, dict):
-        data = {}
+    warnings.extend(codes)
     claims = []
     items = data.get("claims")
     for p in items[:100] if isinstance(items, list) else []:
@@ -341,7 +409,16 @@ def extract(raw, spans, skill, revision, single, warnings=None):
                 "budget_exceeded" if result["status"] == "budget_exceeded" else "budget_unknown"
             )
             body = re.sub(r"可执行|executable", "待复核", body, flags=re.I)
-        body += "\n\n预算核对 " + json.dumps(result, ensure_ascii=False)
+        label = {
+            "unknown": "信息不足，待复核",
+            "budget_exceeded": "超出预算，待缩减",
+            "within_budget": "在预算内",
+        }[result["status"]]
+        body += "\n\n预算核对：" + label
+        if "gpuHours" in result:
+            body += f"；合计 {result['gpuHours']} GPU·h"
+        if result.get("reduceRows"):
+            body += "；需缩减第 " + "、".join(map(str, result["reduceRows"])) + " 行"
     if skill == "problem_definition" and single:
         body += "\n\n仅与文中工作比较，未做外部查新"
     if skill == "review_diagnosis":

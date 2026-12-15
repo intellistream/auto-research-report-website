@@ -25,7 +25,7 @@ class StageSpec:
 
 def _stages(*pairs):
     return tuple(
-        StageSpec(key, index, 145.0, 20_000, kind, 1, True, 8192)
+        StageSpec(key, index, 220.0, 20_000, kind, 1, True, 12288)
         for index, (key, kind) in enumerate(pairs, start=1)
     )
 
@@ -53,7 +53,9 @@ WORKFLOWS = {
 
 
 def request_budget_seconds():
-    return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "465"))
+    # Three 220s stages plus 30s for admission, storage and lease transitions.
+    # Supplementary reads use the runner's existing bounded continuation path.
+    return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "690"))
 
 
 def workflow(skill, version, *, timeouts=None, request_budget=None, persist_margin=5.0):

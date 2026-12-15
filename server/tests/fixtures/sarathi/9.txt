@@ -1,0 +1,62 @@
+(a) Mistral-7B on one A100s with token budget of 256.
+(b) LLaMA2-70B on four A100s with token budget of 512.
+Figure 9: The incremental cost of coalescing prefills with decode batches. We consider two batching schemes – (i) Decode +
+Full Prefill represents the hybrid batching of Orca wherein the entire prefill is executed in a single iteration along with ongoing
+decodes. (ii) Decode + Chunked Prefill represents Sarathi-Serve wherein prefills are chunked before being coalesced with
+ongoing decodes with a fixed token budget. Sarathi-Serve processes prefill tokens with much lower impact on the latency of
+decodes. Further, the relative impact of Sarathi-Serve on latency reduces with higher decode batch size and context lengths.
+on average e.g., Table 2 shows that the median prompt size
+in openchat_sharegpt4 and arxiv_summarization datasets is
+1730 and 7059 respectively. Combining these long prefills
+with decode iterations would lead to high TBT latency.
+To tackle this challenge, we present a technique called
+chunked-prefills which allows computing large prefills in
+small chunks across several iterations. Chunked-prefills is a
+prefill splitting mechanism hinged on two key insights. First,
+as discussed in §3.1, a prefill request with modest sequence
+length can effectively saturate GPU compute. For example,
+in Figure 4, prefill throughput starts saturating around se-
+quence length of 512 tokens. Second, in many practical scenar-
+ios, input prompts contain several thousand tokens on average
+(Table 2). This provides an opportunity to break large prefill
+requests into smaller units of compute which are still large
+enough to saturate GPU compute. In Sarathi-Serve, we lever-
+age this mechanism to form batches with appropriate number
+of tokens such that we can utilize the compute potential in
+decode batches without violating the TBT SLO.
+4.2
+Stall-free batching
+The Sarathi-Serve scheduler is an iteration-level scheduler
+that leverages chunked-prefills and coalescing of prefills and
+decodes to improve throughput while minimizing latency.
+Unlike Orca and vLLM which stall existing decodes to ex-
+ecute prefills, Sarathi-Serve leverages the arithmetic intensity
+slack in decode iterations to execute prefills without delay-
+ing the execution of decode requests in the system. We call
+this approach stall-free batching (Algorithm 3). Sarathi-Serve
+first calculates the budget of maximum number of tokens that
+can be executed in a batch based on user specified SLO. We
+describe the considerations involved in determining this to-
+ken budget in depth in §4.3. In every scheduling iteration,
+we first pack all the running decodes in the next batch (lines
+6-8 in Algorithm 3). After that, we include any partially com-
+pleted prefill (lines 9-12). Only after all the running requests
+have been accommodated, we admit new requests (lines 13-
+20). When adding prefill requests to the batch, we compute
+the maximum chunk size that can be accommodated within
+the leftover token budget for that batch (lines 11, 15). By re-
+stricting the computational load in every iteration, stall-free
+batching ensures that decodes never experience a generation
+stall due to a co-running prefill chunk. We compare the la-
+tency for hybrid batches with and without chunked prefills in
+Figure 9. Naive hybrid batching leads to dramatic increase
+of up to 28.3× in the TBT latency compared to a decode-
+only batch. In contrast, Sarathi-Serve provides a much tighter
+bound on latency with chunking.
+Figure 7 shows the scheduling policy of Sarathi-Serve in
+action, for the same example used in §3.2. The first iteration is
+decode-only as there are no prefills to be computed. However,
+after a new request C enters the system, Sarathi-Serve first
+splits the prefill of C into two chunks and schedules them in
+124    18th USENIX Symposium on Operating Systems Design and Implementation
+USENIX Association

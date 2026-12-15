@@ -1,0 +1,107 @@
+eration while admitting new requests in a running batch. This
+not only bounds the latency of each iteration, but also makes it
+nearly independent of the total length of input prompts. This
+way, Sarathi-Serve minimizes the effect of computing new
+prefills on the TBT of ongoing decodes enabling both high
+throughput and low TBT latency.
+In addition, hybrid batches (consisting of prefill and decode
+tokens) constructed by Sarathi-Serve have a near-uniform
+compute requirement. With pipeline-parallelism, this allows
+us to create balanced micro-batching based schedules that
+significantly reduce pipeline bubbles and improve GPU uti-
+lization, thus allowing efficient and scalable deployments.
+We evaluate Sarathi-Serve across different models and hard-
+ware — Mistral-7B on a single A100, Yi-34B on 2 A100
+GPUs with 2-way tensor parallelism, LLaMA2-70B on 8
+A40 GPUs, and Falcon-180B with 2-way pipeline and 4-way
+tensor parallelism across 8 A100 GPUs connected over com-
+modity ethernet. For Yi-34B, Sarathi-Serve improves system
+serving capacity by up to 3.7× under different SLO targets.
+Similarly for Mistral-7B, we achieve up to 2.6× higher serv-
+ing capacity. Sarathi-Serve also reduces pipeline bubbles,
+resulting in up to 5.6× gains in end-to-end serving capacity
+for Falcon-180B deployed with pipeline parallelism.
+The main contributions of our paper include:
+1. We identify a number of pitfalls in the current LLM
+serving systems, particularly in the context of navigating
+the throughput-latency tradeoff.
+2. We introduce two simple-yet-effective techniques,
+chunked-prefills and stall-free batching, to improve the
+performance of an LLM serving system.
+3. We show generality through extensive evaluation over
+multiple models, hardware, and parallelism strategies
+demonstrating that Sarathi-Serve improves model serv-
+ing capacity by up to an order of magnitude.
+2
+Background
+In this section, we describe the typical LLM model architec-
+ture along with their auto-regressive inference process. We
+also provide an overview of the scheduling policies and im-
+portant performance metrics.
+2.1
+The Transformer Architecture
+Popular large language models, like, GPT-3 [18], LLaMA
+[66], Yi [24] etc. are decoder-only transformer models trained
+on next token prediction tasks. These models consist of a
+stack of layers identical in structure. Each layer contains two
+modules – self-attention and feed-forward network (FFN).
+Self-attention module: The self-attention module is central
+to the transformer architecture [67], enabling each part of
+a sequence to consider all previous parts for generating a
+contextual representation. During the computation of self-
+attention, first the Query (Q), Key (K) and Value (V) vectors
+corresponding to each input token are obtained via a linear
+transformation. Next, the attention operator computes a se-
+mantic relationship among all tokens of a sequence. This
+involves computing a dot-product of each Q vector with K
+vectors of all preceding tokens of the sequence, followed by
+a softmax operation to obtain a weight vector, which is then
+used to compute a weighted average of the V vectors. This at-
+tention computation can be performed across multiple heads,
+whose outputs are combined using a linear transformation.
+Feed-forward network (FFN): FFN typically consists of two
+linear transformations with a non-linear activation in between.
+The first linear layer transforms an input token embedding of
+dimension h to a higher dimension h2. This is followed by an
+activation function, typically ReLU or GELU [27,46]. Finally,
+the second linear layer, transforms the token embedding back
+to the original dimension h.
+2.2
+LLM Inference Process
+Autoregressive decoding: LLM inference consists of two dis-
+tinct phases – a prefill phase followed by a decode phase. The
+prefill phase processes the user’s input prompt and produces
+the first output token. Subsequently, the decode phase gener-
+ates output tokens one at a time wherein the token generated
+in the previous step is passed through the model to generate
+the next token until a special end-of-sequence token is gen-
+erated. Note that the decode phase requires access to all the
+keys and values associated with all the previously processed
+tokens to perform the attention operation. To avoid repeated
+recomputation, contemporary LLM inference systems store
+activations in KV-cache [7,64,75].
+A typical LLM prompt contains 100s-1000s of input tokens
+Table 2, [76]. During the prefill phase all these prompt tokens
+are processed in parallel in a single iteration. The parallel
+processing allows efficient utilization of GPU compute. On
+the contrary, the decode phase involves a full forward pass of
+the model over a single token generated in the previous itera-
+tion. This leads to low compute utilization making decodes
+memory-bound.
+Batched LLM inference in multi-tenant environment: A
+production serving system must deal with concurrent requests
+from multiple users. Naively processing requests in a sequen-
+tial manner leads to a severe under-utilization of GPU com-
+pute. In order to achieve higher GPU utilization, LLM serving
+systems leverage batching to process multiple requests con-
+currently. This is particularly effective for the decode phase
+processing which has lower computational intensity at low
+batch sizes. Higher batch sizes allows the cost of fetching
+model parameters to be amortized across multiple requests.
+Recently, several complementary techniques have been pro-
+posed to optimize throughput by enabling support for larger
+batch sizes. Kwon et al. propose PagedAttention [53], which
+allows more requests to concurrently execute, eliminating
+fragmentation in KV-cache. The use of Multi Query Attention
+USENIX Association
+18th USENIX Symposium on Operating Systems Design and Implementation    119

@@ -1,0 +1,101 @@
+Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve
+Amey Agrawal*2, Nitin Kedia1, Ashish Panwar1, Jayashree Mohan1, Nipun Kwatra1,
+Bhargav S. Gulavani1, Alexey Tumanov2, and Ramachandran Ramjee1
+1Microsoft Research India
+2Georgia Institute of Technology
+Abstract
+Each LLM serving request goes through two phases. The
+first is prefill which processes the entire input prompt and pro-
+duces the first output token and the second is decode which
+generates the rest of output tokens, one-at-a-time. Prefill it-
+erations have high latency but saturate GPU compute due to
+parallel processing of the input prompt. In contrast, decode
+iterations have low latency but also low compute utilization
+because a decode iteration processes only a single token per
+request. This makes batching highly effective for decodes
+and consequently for overall throughput. However, batching
+multiple requests leads to an interleaving of prefill and decode
+iterations which makes it challenging to achieve both high
+throughput and low latency.
+We introduce an efficient LLM inference scheduler, Sarathi-
+Serve, to address this throughput-latency tradeoff. Sarathi-
+Serve introduces chunked-prefills which splits a prefill request
+into near equal sized chunks and creates stall-free schedules
+that adds new requests in a batch without pausing ongoing
+decodes. Stall-free scheduling unlocks the opportunity to im-
+prove throughput with large batch sizes while minimizing the
+effect of batching on latency. Furthermore, uniform batches
+in Sarathi-Serve ameliorate the imbalance between iterations,
+resulting in minimal pipeline bubbles.
+Our techniques yield significant improvements in inference
+performance across models and hardware under tail latency
+constraints. For Mistral-7B on single A100 GPUs, we achieve
+2.6× higher serving capacity and up to 3.7× higher serving ca-
+pacity for the Yi-34B model on two A100 GPUs as compared
+to vLLM. When used with pipeline parallelism on Falcon-
+180B, Sarathi-Serve provides up to 5.6× gain in the end-to-
+end serving capacity. The source code for Sarathi-Serve is
+available at https://github.com/microsoft/sarathi-serve.
+*Part of this work was done during an internship at MSR India.
+0
+100
+200
+300
+Time (s)
+0K
+10K
+20K
+30K
+Tokens Generated
+200
+210
+220
+Generation stall
+Sarathi-Serve
+vLLM
+(a) Generation stall.
+0.55
+0.7
+1.0
+Queries per Second
+0.00
+0.25
+0.50
+0.75
+1.00
+1.25
+Time-between-tokens
+(P99, seconds)
+vLLM
+Sarathi-Serve
+(b) High tail latency.
+Figure 1: Yi-34B running on two A100 GPUs serving 128
+requests from arxiv-summarisation trace. 1a highlights one
+of the many generation stalls lasting over several seconds in
+vLLM [53]. 1b shows the impact of increasing load on tail
+latency. Sarathi-Serve improves throughput while eliminating
+generation stalls.
+1
+Introduction
+Large language models (LLMs) [34,35,52,57,71] have shown
+impressive abilities in a wide variety of tasks spanning nat-
+ural language processing, question answering, code gener-
+ation, etc. This has led to tremendous increase in their us-
+age across many applications such as chatbots [2, 5, 6, 57],
+search [4, 9, 11, 19, 25], code assistants [1, 8, 20], etc. The
+significant GPU compute required for running inference on
+large models, coupled with significant increase in their usage,
+has made LLM inference a dominant GPU workload today.
+Thus, optimizing LLM inference has been a key focus for
+many recent systems [29,53,58,59,63,75,77].
+Optimizing throughput and latency are both important ob-
+jectives in LLM inference since the former helps keep serving
+costs tractable while the latter is necessary to meet applica-
+tion requirements. In this paper, we show that current LLM
+serving systems have to face a tradeoff between throughput
+and latency. In particular, LLM inference throughput can be
+increased significantly with batching. However, the way exist-
+ing systems batch multiple requests leads to a compromise on
+either throughput or latency. For example, Figure 1b shows
+USENIX Association
+18th USENIX Symposium on Operating Systems Design and Implementation    117

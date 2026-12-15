@@ -165,6 +165,83 @@ def test_verified_save_and_revocation(runs, env, go, monkeypatch):
     assert counts == [0, 0, 0] and "isage" not in sys.modules
 
 
+def test_literal_sid_in_real_sarathi_draft_is_explicitly_flagged():
+    raw = (Path(__file__).parent / "fixtures/sarathi/draft2.md").read_text(encoding="utf-8")
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["problem_definition"][0],
+        attempt=1,
+        skillKey="problem_definition",
+        workflowVersion="research-v2",
+    )
+    body, diag = verify(stage, raw, ())
+    count = raw.count("[sid]")
+    assert count == 24 and "[sid]" not in body
+    assert next(c["count"] for c in diag["codes"] if c["code"] == "literal_sid") == count
+    assert body.count(PENDING) == count + raw.count(PENDING)
+    assert diag["located"] == 0 and diag["nextAction"] == "review"
+
+
+@pytest.mark.parametrize("finish", ["stop", "output_length", "provider_error", "billing_unknown"])
+def test_quarantined_json_has_recovery_offset_and_no_visible_payload(finish):
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["paper_reading"][0],
+        attempt=1,
+        skillKey="paper_reading",
+        workflowVersion="research-v2",
+    )
+    raw = 'Readable body.\n```research\n{"claims":[{"statement":"secret draft'
+    body, diag = verify(stage, raw, (), finish=finish)
+    assert body == "Readable body." and "secret" not in body
+    assert diag["finish"] == ("stage_output_invalid" if finish == "stop" else finish)
+    assert diag["recovery"] == dict(
+        appendixStart=len("Readable body.\n"),
+        quarantinedChars=len(raw) - len("Readable body.\n"),
+        retryRequired=True,
+    )
+    assert "research_json_incomplete" in {c["code"] for c in diag["codes"]}
+    assert diag["nextAction"] == ("reconcile" if finish == "billing_unknown" else "retry")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "缺少两机制拆开测试的消融。",
+        '缺"无 chunked"与"无 stall-free"消融。',
+        "No ablation experiments were provided.",
+        "The workload experiment is missing.",
+    ],
+)
+def test_absence_accusations_require_explicit_recheck(statement):
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0], attempt=1, skillKey="review_diagnosis"
+    )
+    body, diag = verify(stage, statement, ())
+    assert body.startswith("【未核实/需回查原文】")
+    assert "unverified_absence" in {c["code"] for c in diag["codes"]}
+
+
+def test_supplementary_prompt_is_incremental_and_budget_is_relevant():
+    from research_workbench.agent_skills.evidence_packet import schedule
+    from research_workbench.agent_skills.nature_skill_prompts import build_prompt
+
+    for skill, stages in n.WORKFLOWS.items():
+        read = schedule(stages, 1)[-2]
+        stage = SimpleNamespace(
+            stage=read, skillKey=skill, workflowVersion="research-v2", query="check", materials=()
+        )
+        system = build_prompt(stage).messages[0]["content"]
+        assert "增量补充" in system and "禁止重写整篇前稿" in system
+        assert "[a1b2c3d4e5f60718]" in system and "[sid]" not in system
+        assert "非空" in system and "禁止硬填空字段" in system
+        assert ("附 budget" in system) == (skill == "method_design")
+        markdown, diag = verify(
+            SimpleNamespace(stage=read, attempt=1, skillKey=skill),
+            "### 新增证据\n这次补读发现额外证据，仍须结合原文核验。",
+            (),
+        )
+        assert "heading_missing" not in {c["code"] for c in diag["codes"]}
+
+
 def test_retry_storage_only(runs, go, monkeypatch):
     finish = runs.runs.finish_stage
     attempts = []

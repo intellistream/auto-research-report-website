@@ -1,0 +1,121 @@
+2K
+4K
+8K
+Prefill Length
+0.00
+0.25
+0.50
+0.75
+1.00
+1.25
+1.50
+Overhead
+512
+1024
+2048
+Figure 14: Overhead of chunked-prefills in prefill computation
+for Yi-34B (TP-2) normalized to the cost of no-chunking,
+shown for various prompt lengths using chunk lengths of 512,
+1024 and 2048.
+Scheduler
+openchat_sharegpt4 arxiv_summarization
+P50 TTFT P99 TBT P50 TTFT P99 TBT
+hybrid-batching-only
+0.53
+0.68
+3.78
+1.38
+chunked-prefills-only
+1.04
+0.17
+5.38
+0.20
+Sarathi-Serve (combined)
+0.76
+0.14
+3.90
+0.17
+Table 4: TTFT and TBT latency measured in seconds for
+hybrid-batching and chunked-prefills used in isolation as well
+as when they are used in tandem, evaluated over 128 requests
+for Yi-34B running on two A100s with a token budget of
+1024. By using both hybrid-batching and chunked-prefills,
+Sarathi-Serve is able to lower both TTFT and TBT.
+chunking on prefill throughput, and 2) analyzing the impact of
+hybrid-batching and chunking on latency. While we provide
+results only for a few experiments in this section, all the trends
+discussed below are consistent across various model-hardware
+combinations.
+5.4.1
+Overhead of chunked-prefills
+Figure 14 shows how much overhead chunking adds in Yi-
+34B – on overall prefill runtime. As expected, smaller chunks
+introduce higher overhead as shown by the gradually decreas-
+ing bar heights in Figure 14. However, even with the smallest
+chunk size of 512, we observe a moderate overhead of at
+most ∼25%. Whereas with the larger token budget of 2048,
+chunked prefills have almost negligible overhead.
+5.4.2
+Impact of individual techniques
+Finally, Table 4 shows the TTFT and TBT latency with
+each component of Sarathi-Serve evaluated in isolation i.e.,
+chunked-prefills-only, hybrid-batching-only (mixed batches
+with both prefill and decode requests) and when they are used
+in tandem. These results show that the two techniques work
+best together: chunked-prefills-only increases TTFT as prefill
+chunks are slightly inefficient whereas hybrid-batching-only
+increases TBT because long prefills can still create generation
+stalls. When used together, Sarathi-Serve improves perfor-
+mance along both dimensions.
+6
+Related Work
+Model serving systems: Systems such as Clipper [37],
+TensorFlow-Serving [56], Clockwork [45] and Batch-
+Maker [44] study various placement, caching and batching
+strategies for model serving. However, these systems fail to
+address the challenges of auto-regressive transformer infer-
+ence. More recently, systems such as Orca [75], vLLM [53],
+FlexGen [63], FasterTransformers [7], LightSeq [70], and
+TurboTransformers [42] propose domain-specific optimiza-
+tions for transformer inference. FlexGen [63] optimizes LLM
+inference for throughput in resource-constrained offline sce-
+narios i.e., it is not suitable for online serving. FastServe [72]
+proposed a preemptive scheduling framework for LLM in-
+ference to minimize the job completion times. We present a
+detailed comparison with Orca and vLLM as they represent
+the state-of-the-art in LLM inference.
+Another approach that has emerged recently is to disag-
+gregate the prefill and decode phases on different replicas as
+proposed in SplitWise, DistServe and TetriInfer [47,58,77].
+These solutions can entirely eliminate the interference be-
+tween prefills and decodes. However, disaggregation requires
+migrating the KV cache of each request upon the comple-
+tion of its prefill phase which could be challenging in the
+absence of high-bandwidth interconnects between different
+replicas. In addition, this approach also under-utilizes the
+GPU memory capacity of the prefill replicas i.e., only the de-
+code replicas are responsible for storing the KV cache. On the
+positive side, disaggregated approaches can execute prefills
+with maximum efficiency (and therefore yield better TTFT)
+unlike chunked prefills that are somewhat slower than full
+prefills. We leave a quantitative comparison between Sarathi-
+Serve and disaggregation-based solutions for future work.
+Recently, Sheng et al. [62] proposed modification to
+iteration-level batching algorithm to ensure fairness among
+clients in a multi-tenant environment. FastServe [72] uses a
+preemption based scheduling mechanism to mitigate head-of-
+the-line blocking. Such algorithmic optimizations are compli-
+mentary to our approach and can benefit from lower prefill-
+decode interference enabled by Sarathi-Serve. Another recent
+system, APIServe [26] adopted chunked prefills from Sarathi
+to utilize wasted compute in decode batches for ahead-of-time
+prefill recomputation for multi-turn API serving.
+Improving GPU utilization for transformers: Recent works
+have proposed various optimizations to improve the hardware
+utilization for transformers. FasterTransformer uses model-
+specific GPU kernel implementations. CocoNet [50] and [69]
+aim to overlap compute with communication to improve GPU
+utilization: these techniques are specially useful while us-
+ing a high degree of tensor-parallel for distributed models
+USENIX Association
+18th USENIX Symposium on Operating Systems Design and Implementation    129
