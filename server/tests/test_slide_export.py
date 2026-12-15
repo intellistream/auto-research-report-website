@@ -222,6 +222,11 @@ def test_data_overview_prefers_measurements_to_generic_performance_prose():
         "约束 1 <= batch <= 8 且吞吐 >= 10，收益 2*3=6。",
         "约束 1<batch<8，吞吐>10，乘积 a*b*c 与 2**3**4 保持不变。",
         "收益 2 *3 + 4* 5 = 26，乘积 2 **3** 4 保持不变。",
+        "输入 1<batch 且 throughput>10",
+        "条件 x<y && z>0",
+        "条件 x<y 且 z>0",
+        "条件 x<i && z>0",
+        "条件 x<var 且 z>0",
         "> 10",
         ">= 10",
         "< 8",
@@ -242,6 +247,78 @@ def test_actual_html_emphasis_and_code_are_cleaned_without_changing_math():
     ((body, _, notes),) = exported_pages(source)
     assert body == [expected]
     assert notes[0] == expected
+
+
+@pytest.mark.parametrize(
+    "marked",
+    [
+        "<b>完整条件</b><br/>",
+        '<SPAN class="condition" data-label="中文">完整条件</SPAN>',
+        "<span title='固定 > 0'>完整条件</span>",
+        "<span hidden data-count=3>完整条件</span>",
+    ],
+)
+def test_known_html_tags_with_legal_attributes_are_cleaned(marked):
+    expected = "完整条件"
+    ((body, _, notes),) = exported_pages(marked)
+    assert body == [expected] and notes[0] == expected
+
+
+@pytest.mark.parametrize(
+    "source,heading,expected",
+    [
+        (
+            "## 条件A\n固定模型与实验条件\n## 条件B\n提高1%\n## 条件C\n下降2%",
+            "条件A",
+            ["固定模型与实验条件", "条件B：提高1%", "条件C：下降2%"],
+        ),
+        (
+            "## 条件B\n提高1%\n## 条件C\n下降2%\n## 条件A\n固定模型与实验条件",
+            "条件A",
+            ["条件B：提高1%", "条件C：下降2%", "固定模型与实验条件"],
+        ),
+    ],
+)
+def test_merged_short_sections_keep_each_conditions_result(source, heading, expected):
+    (page,) = slides.plan(source)
+    assert page.title == heading
+    ((body, _, notes),) = exported_pages(source)
+    assert body == expected
+    assert notes[: len(expected)] == expected
+    assert f"章节：{heading}" in notes
+
+
+@pytest.mark.parametrize("wide_table", [False, True])
+def test_single_chapter_long_documents_skip_agenda_even_when_body_is_split(wide_table):
+    source = "# 试验\n" + "中" * 4000
+    if wide_table:
+        source += "\n" + "\n".join(
+            [
+                "|" + "|".join(f"条件{n}" for n in range(12)) + "|",
+                "|" + "---|" * 12,
+                "|" + "固定模型与 SLO|" * 12,
+                "保持实验负载相同，吞吐提高20%。",
+            ]
+        )
+    pages = slides.plan(source)
+    assert 4 <= len(pages) <= 16
+    assert not any(p.title == "议程与核心发现" for p in pages)
+    assert pages[0].title == "试验" and pages[1].claim.startswith("中" * 20)
+    exported = list(exported_pages(source))
+    assert len(exported) == len(pages)
+    assert all(body != ["试验"] for body, _, _ in exported)
+    assert any("中" * 4000 in notes for _, _, notes in exported)
+
+
+def test_agenda_requires_distinct_chapters_and_ignores_synthetic_subdivisions():
+    source = "\n".join("## 相同章节\n保持模型、负载与实验条件一致。" for _ in range(8))
+    assert not any(p.title == "议程与核心发现" for p in slides.plan(source))
+    agenda = next(
+        p
+        for p in slides.plan(source + "\n## 不同章节\n核对另一项实验结果。")
+        if p.title == "议程与核心发现"
+    )
+    assert [agenda.claim, *agenda.bullets] == ["相同章节", "不同章节"]
 
 
 @pytest.mark.parametrize(
@@ -334,7 +411,7 @@ def test_mixed_content_never_splits_a_label_or_url_into_a_shell_page():
             for value in body
         )
     notes = [v for _, _, notes in pages for v in notes]
-    assert url in notes and "中" * 4000 in notes
+    assert "单独网址：" + url in notes and "中" * 4000 in notes
     assert all(any(f"条件{n}" in v for v in notes) for n in range(12))
     assert "原页 · 材料1 p.123" in notes
 

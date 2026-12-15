@@ -46,6 +46,15 @@ PAGE_CELL_WIDTH = 32
 REFERENCE = re.compile(
     r"\[材料[:：]([^\]\n]+?)\s+p\.(\d+(?:[-–]\d+)?)\]|p\.\s*\d+(?:[-–]\d+)?|第\s*\d+\s*页"
 )
+HTML_NAMES = (
+    "a|abbr|b|br|code|del|div|em|font|h[1-6]|hr|i|img|ins|kbd|li|mark|ol|p|pre|q|s|small|"
+    "span|strong|sub|sup|table|tbody|td|th|thead|tr|u|ul|var"
+)
+HTML_TAG = re.compile(
+    rf"</(?:{HTML_NAMES})\s*>|<(?:{HTML_NAMES})"
+    r"""(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*/?>""",
+    re.I | re.ASCII,
+)
 
 
 @dataclass(frozen=True)
@@ -79,8 +88,8 @@ def clean(text):
         if part.startswith("`") and part.endswith("`"):
             parts.append(part[1:-1])
             continue
-        # A comparison such as 1 < batch < 8 is not an HTML tag.
-        part = re.sub(r"</?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?/?>", "", part)
+        # Only known tags with valid attributes can be removed as HTML.
+        part = HTML_TAG.sub("", part)
         part = re.sub(
             r"(?<![a-zA-Z0-9_])(\*\*|__)(?P<value>\S(?:.*?\S)?)\1(?![a-zA-Z0-9_])", unmark, part
         )
@@ -244,13 +253,25 @@ def plan(text):
     packed = []
     for label, entries in sections:
         if packed and not any(useful(value) for value, _ in entries):
-            packed[-1][1].extend(entries)
+            packed[-1][1].append((label, entries))
         else:
-            packed.append((label, entries))
-    if len(packed) > 1 and not any(useful(value) for value, _ in packed[0][1]):
-        _, entries = packed.pop(0)
-        packed[0][1][:0] = entries
-    sections = packed
+            packed.append((label, [(label, entries)]))
+    if len(packed) > 1 and not any(
+        useful(value) for _, entries in packed[0][1] for value, _ in entries
+    ):
+        _, group = packed.pop(0)
+        packed[0][1][:0] = group
+    sections = [
+        (
+            primary,
+            [
+                (f"{label}：{value}" if label != primary else value, refs)
+                for label, entries in group
+                for value, refs in entries
+            ],
+        )
+        for primary, group in packed
+    ]
 
     def score(entry):
         value = entry[0]
@@ -278,7 +299,7 @@ def plan(text):
             excerpt(conditions, 86),
             points[1:],
             refs,
-            "\n".join(v for v, _ in entries) + "\n" + PENDING,
+            "\n".join(v for v, _ in entries) + "\n" + PENDING + f"\n章节：{label}",
         )
 
     all_entries = [entry for _, entries in sections for entry in entries]
@@ -322,7 +343,7 @@ def plan(text):
         )
         for group in groups
     ]
-    agenda = [(label, []) for label, _ in sections]
+    agenda = [(label, []) for label in dict.fromkeys(label for label, _ in sections)]
     data = [
         entry
         for label, entries in sections
@@ -346,7 +367,7 @@ def plan(text):
     ]
     return [
         page(title, all_entries[:1] + [("章节提炼 · 完整细节与原页依据见演讲者备注", [])]),
-        page("议程与核心发现", agenda),
+        *([page("议程与核心发现", agenda)] if len(agenda) >= 2 else []),
         *core,
         page("关键数据与实验对照", quantitative or data or all_entries[:4]),
         page("总结与局限", limits or all_entries[-4:]),
@@ -354,7 +375,7 @@ def plan(text):
 
 
 def paragraph(value, size, color="173152"):
-    return f'<a:p><a:pPr><a:spcAft><a:spcPts val="650"/></a:spcAft></a:pPr><a:r><a:rPr lang="zh-CN" sz="{size}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:latin typeface="{FONT}"/><a:ea typeface="{FONT}"/></a:rPr><a:t>{escape(value)}</a:t></a:r></a:p>'
+    return f'<a:p><a:pPr hangingPunct="0"><a:spcAft><a:spcPts val="650"/></a:spcAft></a:pPr><a:r><a:rPr lang="zh-CN" sz="{size}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:latin typeface="{FONT}"/><a:ea typeface="{FONT}"/></a:rPr><a:t>{escape(value)}</a:t></a:r></a:p>'
 
 
 def box(i, x, y, w, h, lines, size, color="173152", notes=False):
