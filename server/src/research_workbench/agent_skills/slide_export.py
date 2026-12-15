@@ -62,15 +62,48 @@ class Citation:
 def clean(text):
     """Plain presentation text, never active Markdown/HTML or executable content."""
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"<[^>]*>", "", text)
-    text = re.sub(r"\[(?:sid|[a-f0-9]{16}|待核对页码)\]", "", text, flags=re.I)
-    text = re.sub(r"(?:\*|__|`|^#{1,6}\s*|^\s*>\s*)", "", text)
+    text = re.sub(
+        r"\[[^\S\r\n\v\f\x85\u2028\u2029]*(?:sid|[a-f0-9]{16}|待核对页码)[^\S\r\n\v\f\x85\u2028\u2029]*\]",
+        "",
+        text,
+        flags=re.I,
+    )
+
+    def unmark(match):
+        before = match.string[: match.start()].rstrip()[-1:]
+        after = match.string[match.end() :].lstrip()[:1]
+        return match[0] if before.isdigit() and after.isdigit() else match["value"]
+
+    parts = []
+    for part in re.split(r"(`[^`\n]+`)", text):
+        if part.startswith("`") and part.endswith("`"):
+            parts.append(part[1:-1])
+            continue
+        # A comparison such as 1 < batch < 8 is not an HTML tag.
+        part = re.sub(r"</?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?/?>", "", part)
+        part = re.sub(
+            r"(?<![a-zA-Z0-9_])(\*\*|__)(?P<value>\S(?:.*?\S)?)\1(?![a-zA-Z0-9_])", unmark, part
+        )
+        part = re.sub(
+            r"(?<![a-zA-Z0-9_*])\*(?P<value>\S(?:[^*]*?\S)?)\*(?![a-zA-Z0-9_*])", unmark, part
+        )
+        parts.append(part)
+    text = re.sub(r"^#{1,6}\s+|(?<!\S)(?:\*\*|__)$", "", "".join(parts))
     text = re.sub(r"^\s*(?:[-*+]\s+|\d+[.)、]\s+)", "", text)
     return re.sub(r"\s+", " ", text).strip(" |，；、")
 
 
 def width(text):
     return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+def useful(text):
+    """Labels and standalone links may accompany content, but do not merit a page."""
+    if re.fullmatch(r"https?://\S+", text, re.I):
+        return False
+    return len(re.findall(r"[^\W_]", text)) >= 4 or bool(
+        re.search(r"\S\s*(?:<=|>=|[<>=*])\s*\S", text)
+    )
 
 
 def excerpt(text, limit=176):
@@ -86,6 +119,11 @@ def excerpt(text, limit=176):
         result = ""
         for word in re.findall(r"[A-Za-z0-9_./×%+−–-]+|.", text):
             if width(result + word) > limit - 2:
+                if width(result) < limit // 3:
+                    for char in word:
+                        if width(result + char) > limit - 2:
+                            break
+                        result += char
                 break
             result += word
     return result.rstrip(" ，,；;") + "…"
@@ -132,9 +170,9 @@ def plan(text):
     sections = []
     current = []
     heading, title = "研究概览", "研究简报"
-    heading_refs = []
+    pending_refs = []
     header = None
-    fenced = False
+    fenced = ""
 
     def content(line):
         refs = []
@@ -155,18 +193,23 @@ def plan(text):
     lines = text.splitlines()
     for i, line in enumerate(lines):
         line = line.strip()
-        if line.startswith("```") or line.startswith("~~~"):
-            # A broken research/JSON appendix is never presentation content.
-            if not fenced and re.match(r"^(?:```|~~~)\s*(?:research|json)\b", line):
-                break
-            fenced = not fenced
+        if fenced:
+            if re.fullmatch(re.escape(fenced[0]) + "{" + str(len(fenced)) + r",}\s*", line):
+                fenced = ""
             continue
-        if fenced or not line or re.fullmatch(r"[-*_\s]{3,}", line):
+        fence = re.match(r"^(`{3,}|~{3,})", line)
+        if fence:
+            # Ordinary examples resume at their closing fence. An unfinished
+            # machine research appendix remains opaque through end of input.
+            fenced = fence[1]
+            continue
+        if not line or re.fullmatch(r"[-*_\s]{3,}", line):
             continue
         match = re.match(r"^(#{1,6})\s+(.+)", line)
         if match:
             flush()
-            heading, heading_refs = content(match[2])
+            heading, refs = content(match[2])
+            pending_refs.extend(refs)
             heading = heading or "原文依据"
             if len(match[1]) == 1 and title == "研究简报":
                 title = heading
@@ -185,13 +228,29 @@ def plan(text):
             header = None
         plain, refs = content(line)
         if re.search(r"[\w\u3400-\u9fff]", plain) and not re.fullmatch(r"\d+", plain):
-            current.append((plain, heading_refs + refs))
-            heading_refs = []
-        elif refs and current:
-            current[-1][1].extend(refs)
+            current.append((plain, pending_refs + refs))
+            pending_refs = []
+        elif refs:
+            if current:
+                current[-1][1].extend(refs)
+            else:
+                pending_refs.extend(refs)
     flush()
     if not sections:
         raise ValueError("empty_slides")
+    if pending_refs:
+        sections[-1][1][-1][1].extend(pending_refs)
+
+    packed = []
+    for label, entries in sections:
+        if packed and not any(useful(value) for value, _ in entries):
+            packed[-1][1].extend(entries)
+        else:
+            packed.append((label, entries))
+    if len(packed) > 1 and not any(useful(value) for value, _ in packed[0][1]):
+        _, entries = packed.pop(0)
+        packed[0][1][:0] = entries
+    sections = packed
 
     def score(entry):
         value = entry[0]
@@ -201,7 +260,12 @@ def plan(text):
 
     def page(label, entries):
         # Full evidence and omitted detail remain editable in speaker notes.
-        selected = sorted(sorted(range(len(entries)), key=lambda n: (-score(entries[n]), n))[:4])
+        selected = sorted(
+            sorted(
+                range(len(entries)),
+                key=lambda n: (not useful(entries[n][0]), -score(entries[n]), n),
+            )[:4]
+        )
         points = [excerpt(entries[n][0]) for n in selected]
         refs = tuple(dict.fromkeys(ref for _, citations in entries for ref in citations))
         conditions = next(
@@ -231,10 +295,23 @@ def plan(text):
         )
         groups[n : n + 2] = [groups[n] + groups[n + 1]]
     while len(groups) < 9:
-        n = max(range(len(groups)), key=lambda n: sum(len(s[1]) for s in groups[n]))
-        group = groups[n]
-        if len(group) != 1 or len(group[0][1]) < 2:
+        candidates = [
+            n
+            for n, group in enumerate(groups)
+            if len(group) == 1
+            and len(group[0][1]) >= 2
+            and all(
+                any(useful(v) for v, _ in half)
+                for half in (
+                    group[0][1][: len(group[0][1]) // 2],
+                    group[0][1][len(group[0][1]) // 2 :],
+                )
+            )
+        ]
+        if not candidates:
             break
+        n = max(candidates, key=lambda n: len(groups[n][0][1]))
+        group = groups[n]
         label, entries = group[0]
         middle = len(entries) // 2
         groups[n : n + 1] = [[(label, entries[:middle])], [(label + " · 深入", entries[middle:])]]
