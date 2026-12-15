@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import OverviewPage from "./OverviewPage";
@@ -84,7 +84,7 @@ const show = (params: Record<string, string> = {}) => {
   );
   const map = view.container.querySelector<HTMLElement>(".panorama")!;
   // jsdom does not implement the native dialog methods.
-  const dialog = map.querySelector("dialog")!;
+  const dialog = map.querySelector<HTMLDialogElement>(".mx-dialog")!;
   dialog.showModal = () => {
     dialog.open = true;
   };
@@ -127,7 +127,9 @@ describe("integrated inference overview", () => {
     expect(map.querySelectorAll(".mx-cell")).toHaveLength(8 * 14);
     expect(map.querySelector(".mx-value strong")?.textContent).toBe("17");
     expect(map.querySelector(".mx-ring text")?.textContent).toBe("82.4%");
-    expect(map.querySelector(".mx-covered")?.textContent).toBe("3/8");
+    expect(map.querySelector(".mx-covered,.mx-action-note,.mx-inspector,.flow-demo")).toBeNull();
+    expect(compactNode(map, "scheduling").textContent).toBe("请求调度");
+    expect(compactNode(map, "decode").textContent).toBe("循环生成");
     expect(map.querySelector(".map-v2-evidence[open]")).toBeNull();
     const dates = () => Array.from(map.querySelectorAll("time[datetime]"), (e) => e.getAttribute("datetime"));
     expect(dates().slice(0, 14)).toEqual(days.slice(0, 14).reverse());
@@ -136,39 +138,96 @@ describe("integrated inference overview", () => {
     fireEvent.click(button("最新日期"));
     expect(dates()[0]).toBe(days[13]);
   });
-  it("opens the busiest explanation without filtering PRs, and keeps the steps in sync with playback", () => {
+  it("reads only the selected guide in place, keeping the chart and page position intact", () => {
     const { map } = show();
-    expect(map.querySelector(".stage-guide .flow-demo")?.getAttribute("data-stage")).toBe("decode");
-    expect(map.querySelector(".stage-guide")?.closest("details")).toBeNull();
-    expect(query().has("stage")).toBe(false);
-    expect(map.querySelector(".mx-evidence b")?.textContent).toBe("17");
+    const scroll = vi.fn();
+    vi.stubGlobal("scrollTo", scroll);
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      const row = compactNode(map, "scheduling");
+      fireEvent.click(row);
+      const reader = map.querySelector<HTMLDialogElement>(".mx-inspector")!;
+      expect(reader.open).toBe(true);
+      expect(map.querySelector(".mx-layout.with-reader .mx-main .mx-table")).toBeTruthy();
+      expect(map.querySelectorAll(".mx-row")).toHaveLength(8);
+      expect(screen.getByRole("region", { name: "环节原理" })).toBeTruthy();
+      expect(reader.querySelector(".flow-demo")?.getAttribute("data-stage")).toBe("scheduling");
+      fireEvent.click(compactNode(map, "prefill"));
+      expect(map.querySelector(".mx-inspector")).toBe(reader);
+      expect(query().get("stage")).toBe("prefill");
+      fireEvent.click(compactNode(map, "prefill"));
+      expect(map.querySelector(".mx-inspector")).toBeNull();
+      expect(query().has("stage")).toBe(false);
+      expect(document.activeElement).toBe(compactNode(map, "prefill"));
+      expect(scroll).not.toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
+  });
+  it("opens the busiest explanation from the footer and keeps the steps in sync with playback", () => {
+    const { map } = show();
     fireEvent.click(button("流程详解"));
-    expect(document.activeElement).toBe(map.querySelector(".stage-guide"));
+    expect(query().get("stage")).toBe("decode");
     fireEvent.click(button("下一步"));
     expect(map.querySelector('.flow-demo-steps [aria-current="step"]')?.textContent).toContain(
       "用「春」得到「风」",
     );
     fireEvent.change(screen.getByRole("combobox", { name: "选择讲解环节" }), { target: { value: "speculative" } });
     expect(query().get("stage")).toBe("speculative");
-    expect(map.querySelector(".guide-purpose")?.textContent).toContain("提出多个候选");
+    expect(map.querySelector(".mx-guide-content .mx-purpose")?.textContent).toContain("提出多个候选");
     expect(map.querySelectorAll(".guide-step")).toHaveLength(3);
-    fireEvent.click(button("查看 PR"));
-    expect(document.activeElement).toBe(map.querySelector(".guide-evidence"));
+    fireEvent.click(screen.getByRole("button", { name: /PR 明细/ }));
+    expect(query().get("detail")).toBe("pr");
+    expect(screen.getByRole("region", { name: "查看 0 条实际 PR" })).toBeTruthy();
+    fireEvent.click(map.querySelector(".mx-guide")!);
+    expect(query().get("stage")).toBe("speculative");
+    expect(query().has("detail")).toBe(false);
+  });
+  it("reopens a day with the same filter when switching between related PRs and a step", () => {
+    const { map } = show({ stage: "decode", chartDay: days[1] });
+    const reader = within(map.querySelector<HTMLElement>(".mx-inspector")!);
+    const search = reader.getByRole("searchbox") as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "#30" } });
+    fireEvent.click(reader.getByRole("button", { name: "流程详解" }));
+    expect(query().get("detail")).toBe("guide");
+    expect(query().get("chartDay")).toBe(days[1]);
+    fireEvent.click(reader.getByRole("button", { name: /PR 明细/ }));
+    expect(reader.getByRole("searchbox")).toBe(search);
+    expect(search.value).toBe("#30");
+    expect(query().get("chartDay")).toBe(days[1]);
+  });
+  it("opens all, then daily PRs, with no unrelated stage. Escape clears the reader only", () => {
+    const { map } = show({ heat: "share", from: days[13] });
+    fireEvent.click(map.querySelector(".mx-all")!);
+    expect(screen.getByRole("region", { name: "查看 16 条实际 PR" })).toBeTruthy();
+    const volume = button(days[1] + " 合计 3 PR");
+    fireEvent.click(volume);
+    expect(screen.getByRole("region", { name: "查看 3 条实际 PR" })).toBeTruthy();
+    expect(map.querySelector(".mx-inspector .flow-demo")).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.activeElement).toBe(volume);
+    expect(Object.fromEntries(query())).toEqual({ heat: "share", from: days[13] });
   });
   it("preserves one mounted search, pagination and selection through the complete diagram", () => {
-    const scope = { source: upstream, from: days[6], to: days[0], stage: "decode" };
+    const scope = { detail: "pr", source: upstream, from: days[6], to: days[0], stage: "decode" };
     const { map, toggle } = show(scope);
     const search = screen.getByRole("searchbox", { name: "搜索所选环节 PR" });
     fireEvent.change(search, { target: { value: "保留" } });
+    const scroll = map.querySelector<HTMLElement>(".mx-reader-scroll")!;
+    scroll.scrollTop = 234;
     fireEvent.click(button("下一页 PR"));
+    expect(scroll.scrollTop).toBe(0);
     expect(screen.getByText("共 12 个 · 第 2 / 2 页")).toBeTruthy();
     fireEvent.click(toggle);
     const diagram = within(map).getByRole("region", { name: "完整推理生命周期连线" });
     expect(diagram.querySelectorAll(".complete-flow-card")).toHaveLength(8);
     expect(fullNode(diagram, "decode").getAttribute("aria-pressed")).toBe("true");
     expect(fullNode(diagram, "decode").getAttribute("aria-label")).toContain("12 个 PR");
-    fireEvent.click(within(map.querySelector("dialog")!).getByRole("button", { name: "关闭" }));
-    expect(map.querySelector("dialog")?.open).toBe(false);
+    fireEvent.click(
+      within(map.querySelector<HTMLDialogElement>(".mx-dialog")!).getByRole("button", { name: "关闭" }),
+    );
+    expect(map.querySelector<HTMLDialogElement>(".mx-dialog")?.open).toBe(false);
     expect(screen.getByRole("searchbox")).toBe(search);
     expect((search as HTMLInputElement).value).toBe("保留");
     expect(screen.getByText("共 12 个 · 第 2 / 2 页")).toBeTruthy();
@@ -187,7 +246,7 @@ describe("integrated inference overview", () => {
     expect(query().get("stage")).toBe("scheduling");
     expect(fullNode(diagram, "scheduling").getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector(".flow-demo")?.getAttribute("data-stage")).toBe("scheduling");
-    const workbench = within(container.querySelector<HTMLElement>(".map-v2-workbench")!);
+    const workbench = within(container.querySelector<HTMLElement>(".mx-inspector")!);
     expect(workbench.getByRole("heading", { level: 3 }).textContent).toContain("请求调度");
     expect(workbench.getByText("查看本轮预算")).toBeTruthy();
     expect(workbench.getByText(/A、B、C 等待处理/)).toBeTruthy();
@@ -197,22 +256,16 @@ describe("integrated inference overview", () => {
     expect(screen.getByRole("link", { name: "查看本环节的组内 MOD 与社区对照" }).getAttribute("href")).toBe(
       "/group-mods?stage=prefill",
     );
-    expect(workbench.getByText("查看 1 条实际 PR")).toBeTruthy();
-    fireEvent.click(workbench.getByRole("button", { name: "返回所选环节" }));
+    fireEvent.click(workbench.getByRole("button", { name: /PR 明细/ }));
+    expect(workbench.getByRole("region", { name: "查看 1 条实际 PR" })).toBeTruthy();
     expect(diagram.closest("dialog")?.open).toBe(false);
     expect(compactNode(container, "prefill").getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(workbench.getByRole("button", { name: "返回所选环节" }));
-    expect(document.activeElement).toBe(compactNode(container, "prefill"));
-    expect(Object.fromEntries(query())).toEqual({
-      source: upstream,
-      from: days[6],
-      to: days[0],
-      stage: "prefill",
-    });
+    fireEvent.click(workbench.getByRole("button", { name: "关闭详情" }));
+    expect(document.activeElement).toBe(toggle);
+    expect(Object.fromEntries(query())).toEqual({ source: upstream, from: days[6], to: days[0] });
   });
-
   it("updates the diagram, rows and evidence on source and period changes", () => {
-    const { map, toggle } = show({ stage: "prefill" });
+    const { map, toggle } = show({ stage: "prefill", detail: "pr" });
     fireEvent.click(button("vLLM Ascend"));
     expect(screen.getByText("当前日期与来源范围内没有匹配的 PR。")).toBeTruthy();
     expect(fullNode(map, "decode").getAttribute("aria-label")).toContain("2 个 PR");
@@ -223,10 +276,12 @@ describe("integrated inference overview", () => {
     expect(fullNode(map, "startup").getAttribute("aria-label")).toContain("0 个 PR");
     expect(query().get("from")).toBe(days[6]);
     expect(query().get("to")).toBe(days[0]);
-    fireEvent.click(within(map.querySelector("dialog")!).getByRole("button", { name: "关闭" }));
+    fireEvent.click(
+      within(map.querySelector<HTMLDialogElement>(".mx-dialog")!).getByRole("button", { name: "关闭" }),
+    );
     fireEvent.click(button("重置"));
     expect(fullNode(map, "decode").getAttribute("aria-label")).toContain("14 个 PR");
-    expect(query().toString()).toBe("stage=prefill");
+    expect(Object.fromEntries(query())).toEqual({ stage: "prefill", detail: "pr" });
   });
   it("counts conflicts outside the eight stages and returns focus to the conflict button", () => {
     const { map } = show();
@@ -234,8 +289,8 @@ describe("integrated inference overview", () => {
     fireEvent.click(chip);
     expect(query().get("stage")).toBe("classification_conflict");
     expect(map.querySelector(".flow-demo")).toBeNull();
-    expect(screen.getByText("查看 1 条实际 PR")).toBeTruthy();
-    fireEvent.click(button("返回所选环节"));
+    expect(screen.getByRole("region", { name: "查看 1 条实际 PR" })).toBeTruthy();
+    fireEvent.click(button("关闭详情"));
     expect(document.activeElement).toBe(chip);
   });
   it("links cumulative bars and rings, retaining the same search through comparison and share modes", () => {
@@ -253,31 +308,66 @@ describe("integrated inference overview", () => {
     expect(map.querySelector(".mx-cell.zero")?.textContent).toBe("·");
     fireEvent.click(map.querySelector('.mx-dist[aria-label^="输入处理"]')!);
     expect(query().get("stage")).toBe("prefill");
-    expect(screen.getByText("查看 1 条实际 PR")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "查看 1 条实际 PR" })).toBeTruthy();
   });
   it("distinguishes the daily heatmap selection from cumulative counts and clears stale days", () => {
     const { container } = show();
     const chooseCell = (day: string) =>
       fireEvent.click(screen.getByRole("button", { name: new RegExp(day + " 循环生成") }));
     chooseCell(days[1]);
-    expect(screen.getByText("查看 2 条实际 PR")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "查看 2 条实际 PR" })).toBeTruthy();
     expect(compactNode(container, "decode").getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByText("查看 2 条实际 PR")).toBeTruthy();
+    expect(query().get("chartDay")).toBe(days[1]);
     fireEvent.click(screen.getByRole("button", { name: "取消单日筛选" }));
-    expect(screen.getByText("查看 14 条实际 PR")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "查看 14 条实际 PR" })).toBeTruthy();
     chooseCell(days[13]);
     fireEvent.click(screen.getByRole("button", { name: "近 7 期" }));
     expect(query().has("chartDay")).toBe(false);
     expect(query().get("stage")).toBe("decode");
+    expect(query().get("detail")).toBe("pr");
     fireEvent.click(screen.getByRole("button", { name: "vLLM Ascend" }));
     expect(container.querySelector(".mx-value strong")?.textContent).toBe("2");
-    expect(screen.getByText("查看 1 条实际 PR")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "查看 1 条实际 PR" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "社区对比" }));
     expect(query().has("source")).toBe(false);
     expect(query().get("from")).toBe(days[6]);
     expect(container.querySelectorAll(".mx-ring")).toHaveLength(2);
   });
 
+  it("keeps older cells visible after resizing, then restores the previous dates unless the reader paged", () => {
+    let resize!: (width: number) => void;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        callback: (changes: { target: HTMLElement; contentRect: { width: number } }[]) => void;
+        constructor(callback: (changes: { target: HTMLElement; contentRect: { width: number } }[]) => void) {
+          this.callback = callback;
+        }
+        observe(el: HTMLElement) {
+          if (el.matches(".mx-axis .mx-days"))
+            resize = (width) => this.callback([{ target: el, contentRect: { width } }]);
+        }
+        disconnect() {}
+      },
+    );
+    const { map } = show();
+    const dates = () =>
+      Array.from(map.querySelectorAll<HTMLTimeElement>(".mx-axis time"), (time) => time.dateTime);
+    for (const userPaged of [false, true]) {
+      act(() => resize(580));
+      const recent = dates();
+      expect(recent).toHaveLength(14);
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(days[13] + " 循环生成") }));
+      act(() => resize(265));
+      expect(dates()).toHaveLength(7);
+      expect(dates()).toContain(days[13]);
+      if (userPaged) fireEvent.click(button("更早日期"));
+      fireEvent.click(button("关闭详情"));
+      act(() => resize(580));
+      expect(dates()).toEqual(userPaged ? days.slice(2).reverse() : recent);
+      if (userPaged) fireEvent.click(button("最新日期"));
+    }
+  });
   it("opens old links on the right day and supports keyboard navigation on both axes", () => {
     const { map } = show({ chartStage: "decode", chartDay: days[14], distribution: "compare" });
     expect(map.querySelectorAll(".mx-ring")).toHaveLength(2);

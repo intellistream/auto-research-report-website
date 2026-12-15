@@ -1,10 +1,6 @@
 import "./report-controls.css";
 import { useMemo } from "react";
-import {
-  ArrowRight,
-  ArrowUpRight,
-  BookOpen,
-} from "lucide-react";
+import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import InferencePanorama from "./InferencePanorama";
 import { uniquePRs } from "../pages/ReportTrends";
@@ -41,12 +37,7 @@ export default function OverviewPage({
     [days, from, to],
   );
 
-  const {
-    observations,
-    entries,
-    intros,
-    papers,
-  } = useMemo(() => {
+  const { observations, entries, intros, papers } = useMemo(() => {
     const activeDays = new Set(scopedDays);
     const indexedEntries = Array.isArray(data?.entries) ? data.entries : [];
     const observations = indexedEntries.filter(
@@ -83,129 +74,106 @@ export default function OverviewPage({
           PR 索引版本或格式不受支持。
         </div>
       ) : (
-        <>
-          <InferencePanorama
-            days={days} scopedDays={scopedDays} entries={entries}
-            observations={observations} intros={intros} papers={papers}
-          />
-
-          {/* Bottom Discovery: Recent Reports Grid + Flagship Topic Spotlight */}
-          <div className="overview-discovery-grid">
-            <section className="overview-recent-panel" aria-labelledby="recent-reports-title">
-              <header className="panel-section-head">
-                <div>
-                  <h2 id="recent-reports-title">近期日报速览</h2>
-                  <p>当前日期范围内的最新交付期次，点击直达分章正文</p>
-                </div>
-                <Link className="panel-more-link" to="/reports">
-                  全部 {days.length} 期档案 <ArrowUpRight size={15} aria-hidden />
+        <InferencePanorama
+          days={days}
+          scopedDays={scopedDays}
+          entries={entries}
+          observations={observations}
+          intros={intros}
+          papers={papers}
+        >
+          <div className="research-index">
+            <section aria-labelledby="recent-reports-title">
+              <header>
+                <h2 id="recent-reports-title">近期日报速览</h2>
+                <Link to="/reports">
+                  全部 {days.length} 期 <ArrowUpRight size={14} aria-hidden />
                 </Link>
               </header>
-
               {scopedDays.length ? (
-                <ul className="recent-issues-grid">
+                <div className="research-days">
+                  <div className="research-day labels">
+                    <span>日报日期</span>
+                    <span>
+                      <i className="vllm" />
+                      vLLM
+                    </span>
+                    <span>
+                      <i className="ascend" />
+                      Ascend
+                    </span>
+                    <span>论文</span>
+                  </div>
                   {scopedDays.slice(0, 6).map((day) => {
-                    const rec = catalog.days[day];
-                    const ver = rec.versions.find((v) => v.sha256 === rec.current);
-                    const c = ver?.counts;
-                    const sum = c ? c.upstream + c.ascend + c.papers : 0;
+                    const record = catalog.days[day];
+                    const counts = record.versions.find((v) => v.sha256 === record.current)?.counts;
                     return (
-                      <li key={day}>
-                        <Link className="recent-issue-card" to={`/reports/${day}`}>
-                          <div className="recent-issue-top">
-                            <time dateTime={day}>{day}</time>
-                            <span className="recent-weekday">{formatWeekday(day)}</span>
-                            <ArrowUpRight size={15} className="recent-arrow" aria-hidden />
-                          </div>
-                          {c && (
-                            <>
-                              <div className="recent-issue-counts">
-                                <span>
-                                  <i className="dot-vllm" /> vLLM <b>{c.upstream}</b>
-                                </span>
-                                <span>
-                                  <i className="dot-ascend" /> Ascend <b>{c.ascend}</b>
-                                </span>
-                                {c.papers > 0 && (
-                                  <span>
-                                    <i className="dot-paper" /> 论文 <b>{c.papers}</b>
-                                  </span>
-                                )}
-                              </div>
-                              <div className="recent-mini-track" aria-hidden="true">
-                                {c.upstream > 0 && (
-                                  <span
-                                    className="bar-vllm"
-                                    style={{ width: `${(100 * c.upstream) / Math.max(1, sum)}%` }}
-                                  />
-                                )}
-                                {c.ascend > 0 && (
-                                  <span
-                                    className="bar-ascend"
-                                    style={{ width: `${(100 * c.ascend) / Math.max(1, sum)}%` }}
-                                  />
-                                )}
-                                {c.papers > 0 && (
-                                  <span
-                                    className="bar-paper"
-                                    style={{ width: `${(100 * c.papers) / Math.max(1, sum)}%` }}
-                                  />
-                                )}
-                              </div>
-                            </>
-                          )}
-                        </Link>
-                      </li>
+                      <Link key={day} className="research-day" to={"/reports/" + day}>
+                        <span>
+                          <time dateTime={day}>{day}</time>
+                          <small>{formatWeekday(day)}</small>
+                        </span>
+                        <span>{counts?.upstream ?? "—"}</span>
+                        <span>{counts?.ascend ?? "—"}</span>
+                        <span>{counts?.papers || "—"}</span>
+                        <ArrowUpRight size={14} aria-hidden />
+                      </Link>
                     );
                   })}
-                </ul>
+                </div>
               ) : (
-                <p className="overview-empty-note">所选日期范围内没有日报。</p>
+                <p>所选日期范围内没有日报。</p>
               )}
             </section>
 
-            <aside className="overview-topic-spotlight" aria-labelledby="spotlight-topic-title">
-              <div className="spotlight-badge">
-                <BookOpen size={14} aria-hidden /> 深度技术专题矩阵
-              </div>
-              <h2 id="spotlight-topic-title">核心推理技术专题</h2>
-              <p>
-                结合交互式原理导引、技术路线图与多期 PR 证据，深入拆解推理引擎关键子系统。
-              </p>
-              <div className="spotlight-topic-list">
-                <Link to="/topics/aclgraph" className="spotlight-topic-item">
-                  <div>
-                    <strong>ACL Graph：昇腾推理图执行</strong>
-                    <small>{aclStats.problems > 0
-                      ? `导引 · 专题剖析（${aclStats.problems} 大问题 · ${aclStats.papers} 论文 · ${aclStats.prs} PR）`
-                      : "导引 · 专题剖析（核心问题与 Research Gap）"}</small>
-                  </div>
-                  <ArrowRight size={15} aria-hidden />
+            <section aria-labelledby="spotlight-topic-title">
+              <header>
+                <h2 id="spotlight-topic-title">核心推理技术专题</h2>
+                <Link to="/topics">
+                  全部专题 <ArrowUpRight size={14} aria-hidden />
                 </Link>
-                <div className="spotlight-topic-item">
-                  <div>
-                    <Link to="/topics/speculative-decoding"><strong>推测解码：草稿生成与并行验证</strong></Link>
-                    <small className="spotlight-evidence">
-                      <Link to="/topics/speculative-decoding?view=analysis">剖析引用 {spotlight.citations} 条 PR</Link>
-                      {spotlight.leads !== undefined && <Link to="/topics/speculative-decoding?view=evidence">社区线索 {spotlight.leads} 条</Link>}
-                    </small>
-                  </div>
-                  <ArrowRight size={15} aria-hidden />
-                </div>
-                <Link to="/topics/distributed-inference-control-plane" className="spotlight-topic-item">
-                  <div>
-                    <strong>分布式推理控制面：调度、KV 与实例池</strong>
-                    <small>请求限流 · KV 驻留 · 弹性扩缩与真机回执</small>
-                  </div>
-                  <ArrowRight size={15} aria-hidden />
-                </Link>
-              </div>
-              <Link to="/topics" className="spotlight-all-topics">
-                进入技术专题总目录 <ArrowUpRight size={14} aria-hidden />
-              </Link>
-            </aside>
+              </header>
+              <ol className="research-topics">
+                <li>
+                  <Link to="/topics/aclgraph">
+                    ACL Graph：昇腾推理图执行
+                    <ArrowRight size={16} aria-hidden />
+                  </Link>
+                  <small>
+                    {aclStats.problems > 0
+                      ? `${aclStats.problems} 个问题 · ${aclStats.papers} 篇论文 · ${aclStats.prs} 条 PR`
+                      : "导引 · 专题剖析"}
+                  </small>
+                </li>
+                <li>
+                  <Link to="/topics/speculative-decoding">
+                    推测解码：草稿生成与并行验证
+                    <ArrowRight size={16} aria-hidden />
+                  </Link>
+                  <small>
+                    <Link to="/topics/speculative-decoding?view=analysis">
+                      剖析引用 {spotlight.citations} 条 PR
+                    </Link>
+                    {spotlight.leads !== undefined && (
+                      <>
+                        {" "}
+                        ·{" "}
+                        <Link to="/topics/speculative-decoding?view=evidence">社区线索 {spotlight.leads} 条</Link>
+                      </>
+                    )}
+                  </small>
+                </li>
+                <li>
+                  <Link to="/topics/distributed-inference-control-plane">
+                    分布式推理控制面：调度、KV 与实例池
+                    <ArrowRight size={16} aria-hidden />
+                  </Link>
+                  <small>请求限流 · KV 驻留 · 弹性扩缩与真机回执</small>
+                </li>
+              </ol>
+            </section>
           </div>
-        </>
+        </InferencePanorama>
       )}
     </div>
   );

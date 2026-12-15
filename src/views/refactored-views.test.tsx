@@ -51,7 +51,7 @@ describe("refactored website views", () => {
     expect(html).not.toContain("图回放（105 PR）");
     expect(html).toContain("分布式推理控制面：调度、KV 与实例池");
     expect(html).toContain('href="/topics/distributed-inference-control-plane"');
-    expect(html).toContain("导引 · 专题剖析");
+    expect(html).toContain('href="/topics/aclgraph"');
     // The daily matrix can legitimately have a cell with 11 PRs.
     const spotlight = html.slice(html.indexOf("核心推理技术专题"));
     expect(spotlight).not.toContain("11 PR");

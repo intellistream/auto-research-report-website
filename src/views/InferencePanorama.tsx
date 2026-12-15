@@ -1,9 +1,13 @@
-import { useId, useMemo, useRef, useState, useLayoutEffect, type CSSProperties } from "react";
+import { useId, useMemo, useRef, useState, useLayoutEffect, type ReactNode, type CSSProperties } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Box,
+  ListOrdered,
+  TextCursorInput,
   Cable,
+  Repeat2,
   Sparkles,
+  Send,
   Recycle,
   GitBranch,
   ChevronRight,
@@ -11,47 +15,36 @@ import {
   ChevronsRight,
   X,
   CalendarDays,
-  MoveUpRight,
+  ArrowUpRight,
   Info,
   List,
-  ChevronDown,
-  ArrowUp,
-  ArrowUpRight,
   BookOpen,
-  ArrowDown,
+  GitCompare,
+  type LucideIcon,
 } from "lucide-react";
 import OverviewFilters from "./OverviewFilters";
-import ChapterIntro from "../pages/ChapterIntro";
-import InferenceStageDemo from "../pages/InferenceStageDemo";
-import { inferenceDemos, type DemoStage } from "../pages/inference-demo-data";
+
+import type { DemoStage } from "../pages/inference-demo-data";
+import { InferenceDetails, type DetailView } from "./InferenceDetails";
+export { InferenceDetails } from "./InferenceDetails";
 import "./panorama.css";
 import CompleteInferenceFlow from "../pages/CompleteInferenceFlow";
-import { PRList, labels, type Stage, type IndexedPR } from "../pages/InferenceMap";
+import { labels, type Stage, type IndexedPR } from "../pages/InferenceMap";
 import type { ChapterIntros } from "../pages/chapter-intros";
 import { uniquePRs } from "../pages/ReportTrends";
 import { prDirection } from "../pages/direction-distribution";
 import { donutArc } from "../donut";
 
-const steps = [
-  { id: "startup", name: "模型准备", icon: Box, note: "加载权重，准备运行环境" },
-  { id: "scheduling", name: "请求调度", num: "01", note: "接收请求，组成执行批次" },
-  { id: "prefill", name: "输入处理", num: "02", term: "Prefill", note: "处理输入，建立 KV 缓存" },
-  { id: "pd_transfer", name: "P/D 缓存交接", icon: Cable, branch: true, note: "分离部署下，向生成端传递 KV 缓存" },
-  { id: "decode", name: "循环生成", num: "03", term: "Decode", note: "逐个生成 token，复用已有 KV 缓存" },
-  { id: "speculative", name: "推测解码", icon: Sparkles, branch: true, note: "先生成草稿，再由主模型验证" },
-  { id: "output_return", name: "输出返回", num: "04", note: "向客户端返回新生成的内容" },
-  { id: "resource_reclaim", name: "资源回收", icon: Recycle, note: "释放引用，按策略保留缓存" },
-] as const;
-const actions: Record<DemoStage, string> = {
-  startup: "加载权重并预热",
-  scheduling: "按预算分配计算和缓存",
-  prefill: "写入 KV，生成首个 token",
-  pd_transfer: "跨实例传输 KV 缓存",
-  decode: "复用 KV，逐个生成 token",
-  speculative: "生成草稿，再批量验证",
-  output_return: "边生成边返回文本",
-  resource_reclaim: "释放占用，保留可复用缓存",
-};
+const steps: { id: DemoStage; name: string; icon: LucideIcon; branch?: boolean }[] = [
+  { id: "startup", name: "模型准备", icon: Box },
+  { id: "scheduling", name: "请求调度", icon: ListOrdered },
+  { id: "prefill", name: "输入处理", icon: TextCursorInput },
+  { id: "pd_transfer", name: "P/D 交接", icon: Cable, branch: true },
+  { id: "decode", name: "循环生成", icon: Repeat2 },
+  { id: "speculative", name: "推测解码", icon: Sparkles, branch: true },
+  { id: "output_return", name: "输出返回", icon: Send },
+  { id: "resource_reclaim", name: "资源回收", icon: Recycle },
+];
 const ids: Stage[] = [...steps.map((s) => s.id), "classification_conflict", "unclassified"];
 const pct = (x: number, y: number) => (y ? ((100 * x) / y).toFixed(1) + "%" : "—");
 const share = (x: number, y: number) => (y ? x / y : 0);
@@ -129,6 +122,7 @@ export default function InferencePanorama({
   observations,
   intros,
   papers,
+  children,
 }: {
   days: string[];
   scopedDays: string[];
@@ -136,6 +130,7 @@ export default function InferencePanorama({
   observations: IndexedPR[];
   intros: ChapterIntros;
   papers: number;
+  children?: ReactNode;
 }) {
   const [q, setQ] = useSearchParams(),
     panel = useId();
@@ -145,11 +140,10 @@ export default function InferencePanorama({
     [back, setBack] = useState(0);
   const [hover, setHover] = useState<Stage | null>(null),
     [hoverDay, setHoverDay] = useState("");
-  const [reveal, setReveal] = useState<{
-    section: "guide" | "evidence";
-    stage: Stage | null;
-    day?: string;
-  } | null>(null);
+  const dateAxis = useRef<HTMLDivElement>(null);
+  // When opening the reader narrows the calendar, restore the original dates on close.
+  const initialWindow = useRef<number | null>(null);
+  const lastTrigger = useRef<HTMLElement | null>(null);
   const source = q.get("source") || "",
     selected = (q.get("stage") || q.get("chartStage")) as Stage,
     stage = ids.includes(selected) ? selected : null;
@@ -157,6 +151,15 @@ export default function InferencePanorama({
     ratio = q.get("heat") === "share",
     compare = q.get("distribution") === "compare" && !source;
   const scope = JSON.stringify([source, q.get("from"), q.get("to"), stage, day]);
+  // The selected stage/day is shareable. Opening the reader never changes the page scroll position.
+  const open = !!(stage || day || q.get("detail") === "pr");
+  const view: DetailView =
+    stage &&
+    stage !== "unclassified" &&
+    stage !== "classification_conflict" &&
+    (q.get("detail") === "guide" || (!day && q.get("detail") !== "pr"))
+      ? "guide"
+      : "pr";
   const focus = hover || (hoverDay ? null : stage);
   const width = Math.min(scopedDays.length, columns),
     max = Math.max(0, scopedDays.length - width),
@@ -197,34 +200,27 @@ export default function InferencePanorama({
     return stage ? base.filter((e) => prDirection(e) === stage) : base;
   }, [stage, day, stats, entries]);
   useLayoutEffect(() => {
-    const el = root.current;
+    const el = dateAxis.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const obs = new ResizeObserver(([e]) => {
-      const w = e.contentRect.width;
-      setColumns(
-        w >= 1080
-          ? 14
-          : w >= 945
-            ? 12
-            : w >= 830
-              ? 10
-              : w >= 725
-                ? 8
-                : w >= 630
-                  ? 7
-                  : w >= 505
-                    ? 6
-                    : w >= 410
-                      ? 5
-                      : w >= 322
-                        ? 4
-                        : 3,
-      );
+    // Size by the actual date axis. A narrower chart still shows complete days, including the selected one.
+    const chart = el.closest<HTMLElement>(".mx-main");
+    const layout = chart?.parentElement;
+    const resize = (w: number) => {
+      if (w > 0) setColumns(Math.max(2, Math.min(14, Math.floor((w + 4) / (w >= 470 ? 34 : 38)))));
+    };
+    resize(el.getBoundingClientRect().width);
+    const obs = new ResizeObserver((changes) => {
+      for (const entry of changes) {
+        if (entry.target === el) resize(entry.contentRect.width);
+        else layout?.style.setProperty("--reader-height", entry.contentRect.height + "px");
+      }
     });
+    if (chart) obs.observe(chart);
     obs.observe(el);
     return () => obs.disconnect();
-  }, []);
+  }, [scopedDays.length > 0]);
   useLayoutEffect(() => {
+    initialWindow.current = null;
     setBack(0);
   }, [scopedDays]);
   useLayoutEffect(() => {
@@ -233,62 +229,62 @@ export default function InferencePanorama({
     const index = scopedDays.indexOf(day);
     setBack((prev) => (index >= prev && index < prev + columns ? prev : Math.floor(index / columns) * columns));
   }, [scopedDays, columns, day]);
+  const wasOpen = useRef(false);
   useLayoutEffect(() => {
-    // The router may commit the search parameters after this component updates.
-    // Wait for the new panel before measuring the scroll destination.
-    if (!reveal || reveal.stage !== stage || reveal.day !== day) return;
-    const list = root.current?.querySelector<HTMLDetailsElement>(".map-v2-evidence");
-    const guide = root.current?.querySelector<HTMLElement>(".stage-guide");
-    const showGuide = reveal.section === "guide" && guide;
-    if (!showGuide && list) list.open = true;
-    const target = showGuide || root.current?.querySelector<HTMLElement>(".guide-evidence") || list;
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView?.({
-      block: "start",
-      behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-    });
-    setReveal(null);
-  }, [reveal, stage, day]);
+    if (!open && wasOpen.current) {
+      const origin = lastTrigger.current;
+      const fallback = root.current?.querySelector<HTMLElement>(".mx-guide");
+      (origin?.isConnected ? origin : fallback)?.focus({ preventScroll: true });
+      lastTrigger.current = null;
+    }
+    wasOpen.current = open;
+  }, [open]);
   function edit(changes: Record<string, string>) {
     const next = new URLSearchParams(q);
     for (const [k, v] of Object.entries(changes)) v ? next.set(k, v) : next.delete(k);
     next.delete("panorama");
     setQ(next, { replace: true, preventScrollReset: true });
   }
-  function pick(s: Stage | null, date = "", explain = false) {
-    // Scrolling to evidence should not activate another row under a stationary pointer.
+  function show(s: Stage | null, date = "", next: DetailView = "pr") {
     setHover(null);
     setHoverDay("");
-    edit({ stage: s || "", chartDay: date, chartStage: "" });
-    setReveal(s || date ? { section: explain ? "guide" : "evidence", stage: s, day: date || undefined } : null);
+    if (!open) initialWindow.current = skip;
+    // Keep the PR view if changing the period removes a selected day.
+    const detail = next === "pr" ? "pr" : date ? "guide" : "";
+    edit({ stage: s || "", chartDay: date, chartStage: "", detail });
   }
-  function jump() {
-    const target =
-      root.current?.querySelector<HTMLElement>(
-        '.mx-cell[aria-pressed="true"],.mx-volume button[aria-pressed="true"]',
-      ) ??
-      root.current?.querySelector<HTMLElement>(
-        '.mx-node[aria-pressed="true"],.mx-exception[aria-pressed="true"]',
-      ) ??
-      root.current;
-    target?.focus({ preventScroll: true });
-    root.current?.scrollIntoView?.({ block: "start" });
+  function close() {
+    if (initialWindow.current !== null) setBack(initialWindow.current);
+    initialWindow.current = null;
+    setHover(null);
+    setHoverDay("");
+    edit({ stage: "", chartDay: "", chartStage: "", detail: "" });
+  }
+  function pick(s: Stage | null, date = "", next: DetailView = "pr") {
+    if (open && stage === s && (day || "") === date && view === next) close();
+    else show(s, date, next);
+  }
+  function rememberTrigger(e: import("react").MouseEvent<HTMLElement>) {
+    const target = (e.target as Element).closest<HTMLElement>(
+      "button[data-stage],.mx-cell,.mx-volume button,.mx-dist,.mx-guide,.mx-all,.mx-link,.mx-ring path",
+    );
+    if (target)
+      lastTrigger.current =
+        target instanceof HTMLButtonElement
+          ? target
+          : (root.current?.querySelector<HTMLElement>('.mx-node[data-stage="' + target.dataset.stage + '"]') ??
+            null);
   }
   function paging(n: number) {
+    initialWindow.current = null;
     setBack(Math.max(0, Math.min(max, n)));
     setHoverDay("");
   }
-  const read = stats.daily.find((d) => d.date === hoverDay);
-  const active = focus && total.n(focus);
   const accent = source.endsWith("-ascend") ? "var(--color-ascend)" : "var(--color-vllm)";
   const spot = focus || (!compare && coverage ? stats.leader : null);
   const spotName = spot ? steps.find((s) => s.id === spot)?.name || labels[spot] : "暂无数据";
-  const example = coverage ? stats.leader : "scheduling";
-  const explain = (id: DemoStage) => pick(id, "", true);
-  function openGuide() {
-    if (root.current?.querySelector(".stage-guide")) setReveal({ section: "guide", stage, day });
-    else explain(example);
-  }
+  const example = steps.find(({ id }) => id === stage)?.id ?? (coverage ? stats.leader : "scheduling");
+  const explain = (id: DemoStage) => pick(id, "", "guide");
   const ringProps = { focus: spot, onPick: pick, onFocus: setHover };
   const trendPeak = Math.max(1, ...visible.map((d) => d.total));
   const pin = hoverDay || (!hover ? day : null);
@@ -319,7 +315,7 @@ export default function InferencePanorama({
     }
     event.preventDefault();
     const target = rows[row]?.querySelectorAll("button")[col];
-    target?.focus();
+    target?.focus({ preventScroll: true });
   }
   return (
     <section
@@ -332,14 +328,7 @@ export default function InferencePanorama({
     >
       <header className="panorama-head">
         <div className="mx-title">
-          <div className="mx-title-line">
-            <h1 id={panel + "-title"}>推理优化全景</h1>
-            <button type="button" onClick={openGuide} className="guide-shortcut">
-              <BookOpen size={15} aria-hidden />
-              流程详解
-              <ArrowDown size={13} aria-hidden />
-            </button>
-          </div>
+          <h1 id={panel + "-title"}>推理优化全景</h1>
           {scopedDays.length > 0 && (
             <div className="mx-range">
               <CalendarDays size={14} />
@@ -356,351 +345,355 @@ export default function InferencePanorama({
         <OverviewFilters days={days} />
       </header>
       {scopedDays.length === 0 ? (
-        <p>此范围没有日报，请调整起止日期。</p>
-      ) : (
         <>
-          <div className="mx-table" onKeyDown={moveCell}>
-            <div className="mx-grid mx-summary">
-              <section className="mx-stat">
-                <header>
-                  <h3>累计去重 PR</h3>
-                </header>
-                <div className="mx-value">
-                  <strong>{format(total.total)}</strong>
-                  <div className="mx-repos">
-                    <span>
-                      <i className="up" />
-                      vLLM <b>{format(up.total)}</b>
-                    </span>
-                    <span>
-                      <i className="asc" />
-                      Ascend <b>{format(down.total)}</b>
-                    </span>
+          <p>此范围没有日报，请调整起止日期。</p>
+          {children}
+        </>
+      ) : (
+        <div className={"mx-layout" + (open ? " with-reader" : "")}>
+          <div className="mx-main" onClickCapture={rememberTrigger}>
+            <div className="mx-table" onKeyDown={moveCell}>
+              <div className="mx-grid mx-summary">
+                <section className="mx-stat">
+                  <header>
+                    <h2>累计去重 PR</h2>
+                  </header>
+                  <div className="mx-value">
+                    <strong>{format(total.total)}</strong>
+                    <div className="mx-repos">
+                      <span>
+                        <i className="up" />
+                        vLLM <b>{format(up.total)}</b>
+                      </span>
+                      <span>
+                        <i className="asc" />
+                        Ascend <b>{format(down.total)}</b>
+                      </span>
+                    </div>
                   </div>
-                </div>
-              </section>
-              <section className="mx-trend">
-                <header>
-                  <h3>社区 PR 趋势</h3>
-                  <div className="mx-period">
-                    <button
-                      className="mx-prev"
-                      aria-label="更早日期"
-                      disabled={skip === max}
-                      onClick={() => paging(skip + width)}
-                    >
-                      <ChevronLeft size={16} />
-                    </button>
-                    <span>
-                      {when(shown[0])} – {when(shown.at(-1))}
-                    </span>
-                    <button
-                      className="mx-next"
-                      aria-label="更近日期"
-                      disabled={!skip}
-                      onClick={() => paging(skip - width)}
-                    >
-                      <ChevronRight size={16} />
-                    </button>
-                    {skip > 0 && (
-                      <button aria-label="最新日期" title="回到最新日期" onClick={() => paging(0)}>
-                        <ChevronsRight size={15} />
-                      </button>
-                    )}
-                  </div>
-                  <div className="mx-mode" role="group" aria-label="热力图指标">
-                    {["数量", "占比"].map((name, i) => (
+                </section>
+                <section className="mx-trend">
+                  <header>
+                    <h2>社区 PR 趋势</h2>
+                    <div className="mx-period">
                       <button
-                        key={name}
-                        aria-pressed={ratio === !!i}
-                        onClick={() => edit({ heat: i ? "share" : "" })}
+                        className="mx-prev"
+                        aria-label="更早日期"
+                        disabled={skip === max}
+                        onClick={() => paging(skip + width)}
                       >
-                        {name}
+                        <ChevronLeft size={16} />
+                      </button>
+                      <span>
+                        {when(shown[0])} – {when(shown.at(-1))}
+                      </span>
+                      <button
+                        className="mx-next"
+                        aria-label="更近日期"
+                        disabled={!skip}
+                        onClick={() => paging(skip - width)}
+                      >
+                        <ChevronRight size={16} />
+                      </button>
+                      {skip > 0 && (
+                        <button aria-label="最新日期" title="回到最新日期" onClick={() => paging(0)}>
+                          <ChevronsRight size={15} />
+                        </button>
+                      )}
+                    </div>
+                    <div className="mx-mode" role="group" aria-label="热力图指标">
+                      {["数量", "占比"].map((name, i) => (
+                        <button
+                          key={name}
+                          aria-pressed={ratio === !!i}
+                          onClick={() => edit({ heat: i ? "share" : "" })}
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                  </header>
+                  <div className="mx-days mx-volume" onMouseLeave={() => setHoverDay("")}>
+                    {visible.map((d) => (
+                      <button
+                        key={d.date}
+                        aria-controls={panel + "-details"}
+                        tabIndex={keyboardDay === d.date ? 0 : -1}
+                        title={d.date + " · " + d.total + " PR"}
+                        aria-label={d.date + " 合计 " + d.total + " PR"}
+                        onMouseMove={() => setHoverDay(d.date)}
+                        aria-pressed={day === d.date && !stage}
+                        className={pin === d.date ? "mx-pin" : ""}
+                        onClick={() => pick(null, d.date)}
+                      >
+                        <b>{d.total}</b>
+                        <i style={{ height: `calc((100% - 22px) * ${d.total / trendPeak})` }} />
                       </button>
                     ))}
                   </div>
-                </header>
-                <div className="mx-days mx-volume" onMouseLeave={() => setHoverDay("")}>
-                  {visible.map((d) => (
+                </section>
+                <section className="mx-overall">
+                  <header>
+                    <h2>累计方向占比</h2>
                     <button
-                      key={d.date}
-                      aria-controls={panel + "-details"}
-                      tabIndex={keyboardDay === d.date ? 0 : -1}
-                      title={d.date + " · " + d.total + " PR"}
-                      aria-label={d.date + " 合计 " + d.total + " PR"}
-                      onMouseMove={() => setHoverDay(d.date)}
-                      aria-pressed={day === d.date && !stage}
-                      className={pin === d.date ? "mx-pin" : ""}
-                      onClick={() => pick(null, d.date)}
+                      className="mx-compare"
+                      aria-label="社区对比"
+                      title="社区对比 · 按两个社区各自的总数计算占比"
+                      aria-pressed={compare}
+                      onClick={() => edit({ distribution: compare ? "" : "compare", source: "" })}
                     >
-                      <b>{d.total}</b>
-                      <i style={{ height: (100 * d.total) / trendPeak + "%" }} />
+                      <GitCompare size={15} aria-hidden />
+                      <span>社区对比</span>
+                      <i />
                     </button>
+                  </header>
+                  <div className="mx-rings">
+                    {!compare ? (
+                      <>
+                        <Ring {...ringProps} color={accent} summary={total} />
+                        <div className="mx-key">
+                          <small>
+                            {hover ? "当前环节" : stage ? "所选环节" : total.total ? "占比最高" : "当前范围"}
+                          </small>
+                          <strong>{spotName}</strong>
+                          <span>{spot ? format(total.n(spot)) : 0} 条 PR</span>
+                        </div>
+                      </>
+                    ) : (
+                      [up, down].map((g, i) => (
+                        <div className="mx-pair" key={i}>
+                          <Ring
+                            {...ringProps}
+                            color={i ? "var(--color-ascend)" : "var(--color-vllm)"}
+                            summary={g}
+                          />
+                          <span>{i ? "Ascend" : "vLLM"}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </section>
+              </div>
+              <div className="mx-grid mx-axis">
+                <div className="mx-tracktitle">
+                  <h2>推理流程</h2>
+                  <button
+                    className="mx-link"
+                    aria-haspopup="dialog"
+                    aria-controls={panel + "-flow"}
+                    aria-label="完整连线"
+                    title="完整连线"
+                    onClick={() => dialog.current?.showModal()}
+                  >
+                    <GitBranch size={14} />
+                    <span>流程图</span>
+                  </button>
+                </div>
+                <div className="mx-days" ref={dateAxis}>
+                  {visible.map((d) => (
+                    <time key={d.date} dateTime={d.date} className={pin === d.date ? "mx-pin" : ""}>
+                      {when(d.date)}
+                    </time>
                   ))}
                 </div>
-              </section>
-              <section className="mx-overall">
-                <header>
-                  <h3>累计方向占比</h3>
-                  <button
-                    className="mx-compare"
-                    title="按两个社区各自的总数计算占比"
-                    aria-pressed={compare}
-                    onClick={() => edit({ distribution: compare ? "" : "compare", source: "" })}
-                  >
-                    <span>社区对比</span>
-                    <i />
-                  </button>
-                </header>
-                <div className="mx-rings">
+                <div className={"mx-labels" + (compare ? " mx-comp-title" : "")}>
                   {!compare ? (
                     <>
-                      <Ring {...ringProps} color={accent} summary={total} />
-                      <div className="mx-key">
-                        <small>
-                          {hover ? "当前环节" : stage ? "所选环节" : total.total ? "占比最高" : "当前范围"}
-                        </small>
-                        <strong>{spotName}</strong>
-                        <span>{spot ? format(total.n(spot)) : 0} 条 PR</span>
-                      </div>
+                      <span>社区构成</span>
+                      <span>PR 数</span>
+                      <span>占比</span>
                     </>
                   ) : (
-                    [up, down].map((g, i) => (
-                      <div className="mx-pair" key={i}>
-                        <Ring {...ringProps} color={i ? "var(--color-ascend)" : "var(--color-vllm)"} summary={g} />
-                        <span>{i ? "Ascend" : "vLLM"}</span>
-                      </div>
-                    ))
+                    <>
+                      <span>
+                        <i className="up" />
+                        vLLM
+                      </span>
+                      <span>
+                        <i className="asc" />
+                        Ascend
+                      </span>
+                    </>
                   )}
                 </div>
-              </section>
-            </div>
-            <div className="mx-grid mx-axis">
-              <div className="mx-tracktitle">
-                <h3>
-                  推理流程{" "}
-                  <small className="mx-covered" title="当前范围有 PR 的推理环节">
-                    {coverage}/{steps.length}
-                  </small>
-                </h3>
-                <button
-                  className="mx-link"
-                  aria-haspopup="dialog"
-                  aria-controls={panel + "-flow"}
-                  aria-label="完整连线"
-                  title="完整连线"
-                  onClick={() => dialog.current?.showModal()}
-                >
-                  <GitBranch size={14} />
-                  <span>完整连线</span>
-                </button>
               </div>
-              <div className="mx-days">
-                {visible.map((d) => (
-                  <time key={d.date} dateTime={d.date} className={pin === d.date ? "mx-pin" : ""}>
-                    {when(d.date)}
-                  </time>
-                ))}
-              </div>
-              <div className={"mx-labels" + (compare ? " mx-comp-title" : "")}>
-                {!compare ? (
-                  <>
-                    <span>社区构成</span>
-                    <span>PR 数</span>
-                    <span>占比</span>
-                  </>
-                ) : (
-                  <>
-                    <span>
-                      <i className="up" />
-                      vLLM
-                    </span>
-                    <span>
-                      <i className="asc" />
-                      Ascend
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-            <div
-              className="mx-rows"
-              onMouseLeave={() => {
-                setHover(null);
-                setHoverDay("");
-              }}
-            >
-              {steps.map((s) => {
-                const id = s.id,
-                  n = total.n(id),
-                  u = up.n(id),
-                  v = down.n(id),
-                  Icon = "icon" in s ? s.icon : null;
-                return (
-                  <div
-                    className={
-                      "mx-grid mx-row" +
-                      (stage === id ? " chosen" : "") +
-                      (hover === id ? " hovering" : "") +
-                      ("branch" in s ? " branch" : "")
-                    }
-                    key={id}
-                    onMouseMove={() => setHover(id)}
-                  >
-                    <button
-                      className="mx-node"
-                      data-stage={id}
-                      aria-controls={panel + "-details"}
-                      onClick={() => explain(id)}
-                      aria-pressed={stage === id}
-                      title={s.note + " · 查看原理与演示"}
-                    >
-                      <span className="mx-track">
-                        <span>{Icon ? <Icon size={15} /> : "num" in s && s.num}</span>
-                      </span>
-                      <span className="mx-stage-copy">
-                        <span className="mx-stage-line">
-                          <span className="mx-step-text">
-                            {id === "pd_transfer" ? (
-                              <>
-                                P/D <span>缓存交接</span>
-                              </>
-                            ) : (
-                              s.name
-                            )}
-                          </span>
-                          {"term" in s && <small>{s.term}</small>}
-                          {"branch" in s && <small>可选</small>}
-                        </span>
-                        <span className="mx-action-note">{actions[id]}</span>
-                      </span>
-                    </button>
-                    <div className="mx-days" onMouseLeave={() => setHoverDay("")}>
-                      {visible.map((d) => {
-                        const count = d.n(id),
-                          value = ratio ? share(count, d.total) : count,
-                          level = value / stats.maxCell;
-                        return (
-                          <button
-                            key={d.date}
-                            aria-controls={panel + "-details"}
-                            aria-label={
-                              d.date +
-                              " " +
-                              s.name +
-                              " " +
-                              count +
-                              " PR" +
-                              (ratio ? "，占比 " + pct(count, d.total) : "")
-                            }
-                            onMouseMove={() => setHoverDay(d.date)}
-                            tabIndex={keyboardDay === d.date ? 0 : -1}
-                            title={d.date + " · " + s.name + " · " + count + " PR · " + pct(count, d.total)}
-                            className={
-                              "mx-cell" +
-                              (count === 0 ? " zero" : level > 0.73 ? " deep" : "") +
-                              (pin === d.date ? " mx-pin" : "")
-                            }
-                            style={{ "--sh": (count ? 6 + Math.pow(level, 1.18) * 92 : 0) + "%" } as CSSProperties}
-                            aria-pressed={day === d.date && stage === id}
-                            onClick={() => pick(id, d.date)}
-                          >
-                            {!count ? (
-                              "·"
-                            ) : ratio ? (
-                              <>
-                                {(100 * value).toFixed(1)}
-                                <small>%</small>
-                              </>
-                            ) : (
-                              count
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <button
-                      aria-controls={panel + "-details"}
-                      aria-label={
-                        s.name +
-                        "，累计 " +
-                        n +
-                        " PR，占比 " +
-                        pct(n, total.total) +
-                        (compare ? "，vLLM " + pct(u, up.total) + "，Ascend " + pct(v, down.total) : "")
+              <div
+                className="mx-rows"
+                onMouseLeave={() => {
+                  setHover(null);
+                  setHoverDay("");
+                }}
+              >
+                {steps.map((s) => {
+                  const id = s.id,
+                    n = total.n(id),
+                    u = up.n(id),
+                    v = down.n(id),
+                    Icon = s.icon;
+                  return (
+                    <div
+                      className={
+                        "mx-grid mx-row" +
+                        (stage === id ? " chosen" : "") +
+                        (hover === id ? " hovering" : "") +
+                        (s.branch ? " branch" : "")
                       }
-                      className={"mx-dist" + (compare ? " mx-separate" : "")}
-                      onClick={() => pick(id)}
-                      aria-pressed={stage === id}
-                      title={s.name + " · " + n + " PR · " + pct(n, total.total) + "，vLLM " + u + "，Ascend " + v}
+                      key={id}
+                      onMouseMove={() => setHover(id)}
                     >
-                      {!compare ? (
-                        <>
-                          <span className="mx-bar">
-                            <i className="up" style={{ width: (100 * u) / stats.high + "%" }} />
-                            <i className="asc" style={{ width: (100 * v) / stats.high + "%" }} />
-                          </span>
-                          <span className="mx-n">{n}</span>
-                          <b>{pct(n, total.total)}</b>
-                        </>
-                      ) : (
-                        [up, down].map((g, j) => (
-                          <span className="mx-group" key={j}>
+                      <button
+                        className="mx-node"
+                        data-stage={id}
+                        aria-controls={panel + "-details"}
+                        onClick={() => explain(id)}
+                        aria-pressed={stage === id}
+                        title={s.name + " · 流程详解"}
+                      >
+                        <span className="mx-track" aria-hidden>
+                          <Icon size={16} strokeWidth={1.7} />
+                        </span>
+                        <span>{s.name}</span>
+                        <ChevronRight className="mx-arrow" size={14} aria-hidden />
+                      </button>
+                      <div className="mx-days" onMouseLeave={() => setHoverDay("")}>
+                        {visible.map((d) => {
+                          const count = d.n(id),
+                            value = ratio ? share(count, d.total) : count,
+                            level = value / stats.maxCell;
+                          return (
+                            <button
+                              key={d.date}
+                              aria-controls={panel + "-details"}
+                              aria-label={
+                                d.date +
+                                " " +
+                                s.name +
+                                " " +
+                                count +
+                                " PR" +
+                                (ratio ? "，占比 " + pct(count, d.total) : "")
+                              }
+                              onMouseMove={() => setHoverDay(d.date)}
+                              tabIndex={keyboardDay === d.date ? 0 : -1}
+                              title={d.date + " · " + s.name + " · " + count + " PR · " + pct(count, d.total)}
+                              className={
+                                "mx-cell" +
+                                (count === 0 ? " zero" : level > 0.73 ? " deep" : "") +
+                                (ratio && count > 0 && value < 0.1 ? " minor" : "") +
+                                (pin === d.date ? " mx-pin" : "")
+                              }
+                              style={
+                                { "--sh": (count ? 6 + Math.pow(level, 1.18) * 92 : 0) + "%" } as CSSProperties
+                              }
+                              aria-pressed={day === d.date && stage === id}
+                              onClick={() => pick(id, d.date)}
+                            >
+                              {!count ? (
+                                "·"
+                              ) : ratio ? (
+                                <span>
+                                  {(100 * value).toFixed(1)}
+                                  <small>%</small>
+                                </span>
+                              ) : (
+                                count
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        aria-controls={panel + "-details"}
+                        aria-label={
+                          s.name +
+                          "，累计 " +
+                          n +
+                          " PR，占比 " +
+                          pct(n, total.total) +
+                          (compare ? "，vLLM " + pct(u, up.total) + "，Ascend " + pct(v, down.total) : "")
+                        }
+                        className={"mx-dist" + (compare ? " mx-separate" : "")}
+                        onClick={() => pick(id)}
+                        aria-pressed={stage === id && !day && view === "pr"}
+                        title={
+                          s.name + " · " + n + " PR · " + pct(n, total.total) + "，vLLM " + u + "，Ascend " + v
+                        }
+                      >
+                        {!compare ? (
+                          <>
                             <span className="mx-bar">
-                              <i
-                                className={j ? "asc" : "up"}
-                                style={{ width: (100 * share(g.n(id), g.total)) / stats.maxShare + "%" }}
-                              />
+                              <i className="up" style={{ width: (100 * u) / stats.high + "%" }} />
+                              <i className="asc" style={{ width: (100 * v) / stats.high + "%" }} />
                             </span>
-                            <b>{pct(g.n(id), g.total)}</b>
-                          </span>
-                        ))
-                      )}
-                    </button>
-                  </div>
-                );
-              })}
+                            <span className="mx-n">{n}</span>
+                            <b>{pct(n, total.total)}</b>
+                          </>
+                        ) : (
+                          [up, down].map((g, j) => (
+                            <span className="mx-group" key={j}>
+                              <span className="mx-bar">
+                                <i
+                                  className={j ? "asc" : "up"}
+                                  style={{ width: (100 * share(g.n(id), g.total)) / stats.maxShare + "%" }}
+                                />
+                              </span>
+                              <b>{pct(g.n(id), g.total)}</b>
+                            </span>
+                          ))
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-          <div className="mx-foot mx-grid">
-            <div className="mx-issues">
+            <div className="mx-foot">
+              <div className="mx-actions">
+                <button
+                  type="button"
+                  className="mx-guide"
+                  onClick={() => show(example, stage === example ? day : "", "guide")}
+                >
+                  <BookOpen size={15} aria-hidden />
+                  流程详解
+                </button>
+                <button
+                  type="button"
+                  className="mx-all"
+                  aria-pressed={open && !stage && !day}
+                  onClick={() => pick(null)}
+                >
+                  <List size={16} aria-hidden />
+                  全部 PR <b>{format(entries.length)}</b>
+                </button>
+                <Link className="mx-modlink" to="/group-mods">
+                  组内 MOD <ArrowUpRight size={14} aria-hidden />
+                </Link>
+              </div>
               {(["classification_conflict", "unclassified"] as const).map(
                 (s) =>
                   total.n(s) > 0 && (
                     <button
+                      type="button"
                       key={s}
                       data-stage={s}
                       className="mx-exception"
                       aria-pressed={stage === s}
                       onClick={() => pick(s)}
                     >
-                      <Info size={13} />
-                      {labels[s]} <b>{total.n(s)} PR</b>
+                      <Info size={13} aria-hidden />
+                      {labels[s]} {total.n(s)}
                     </button>
                   ),
               )}
+              <span className="mx-legend">
+                低 <i />
+                <i />
+                <i />
+                <i />
+                <i /> 高
+              </span>
             </div>
-            <div className="mx-read">
-              {read ? (
-                <>
-                  {when(read.date)} · {focus ? labels[focus] : "全部环节"}　{focus ? read.n(focus) : read.total} PR
-                  {focus ? " · 当日占比 " + pct(read.n(focus), read.total) : ""}
-                </>
-              ) : focus ? (
-                <>
-                  {labels[focus]}　{active} PR · 累计占比 {pct(active || 0, total.total)}
-                </>
-              ) : (
-                <>点环节看原理与演示，点热力格看当日 PR</>
-              )}
-            </div>
-            <span className="mx-legend">
-              低 <i />
-              <i />
-              <i />
-              <i />
-              <i /> 高
-            </span>
           </div>
           <dialog
             id={panel + "-flow"}
@@ -724,187 +717,29 @@ export default function InferencePanorama({
                 selection={stage}
                 onSelect={(s) => {
                   dialog.current?.close();
-                  pick(s, "", true);
+                  show(s, "", "guide");
                 }}
               />
             </div>
           </dialog>
-        </>
-      )}
-      {stage || day ? (
-        <InferenceDetails
-          panel={panel}
-          entries={evidence}
-          intros={intros}
-          scope={scope}
-          selection={stage}
-          day={day}
-          select={pick}
-          onReturn={jump}
-          explain={explain}
-          onEvidence={() => setReveal({ section: "evidence", stage, day })}
-        />
-      ) : (
-        <>
-          <section id={panel + "-details"} className="mx-evidence" aria-label="关联 PR">
-            <details key={scope} className="map-v2-evidence">
-              <summary>
-                <List size={17} />
-                <span>查看全部 PR</span>
-                <b>{format(entries.length)}</b>
-                <ChevronDown size={15} />
-              </summary>
-              <PRList items={entries} />
-            </details>
-            <Link className="mx-modlink" to="/group-mods">
-              组内 MOD 与社区对照 <MoveUpRight size={14} />
-            </Link>
-          </section>
-          <StageGuide stage={example} onSelect={explain} onReturn={jump} />
-        </>
-      )}
-    </section>
-  );
-}
-
-function StageGuide({
-  stage,
-  onSelect,
-  onReturn,
-  onEvidence,
-}: {
-  stage: DemoStage;
-  onSelect: (id: DemoStage) => void;
-  onReturn: () => void;
-  onEvidence?: () => void;
-}) {
-  const scenario = inferenceDemos[stage];
-  const heading = useId();
-  return (
-    <section className="stage-guide" aria-labelledby={heading} tabIndex={-1}>
-      <header className="guide-heading">
-        <h3 id={heading}>
-          <span>流程详解</span>
-          <span className="guide-picker">
-            {labels[stage]}
-            <ChevronDown size={15} aria-hidden />
-            <select
-              aria-label="选择讲解环节"
-              value={stage}
-              onChange={(e) => onSelect(e.target.value as DemoStage)}
-            >
-              {steps.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {labels[s.id]}
-                </option>
-              ))}
-            </select>
-          </span>
-        </h3>
-        <div className="guide-actions">
-          {onEvidence && (
-            <button type="button" onClick={onEvidence}>
-              查看 PR <ArrowDown size={14} aria-hidden />
-            </button>
+          {open && (
+            <InferenceDetails
+              panel={panel}
+              entries={evidence}
+              intros={intros}
+              scope={scope}
+              selection={stage}
+              day={day}
+              select={(s) => show(s, "", "pr")}
+              onReturn={close}
+              view={view}
+              changeView={(next) => show(stage, day, next)}
+              explain={(id) => show(id, "", "guide")}
+            />
           )}
-          <button type="button" onClick={onReturn}>
-            返回全景 <ArrowUp size={14} aria-hidden />
-          </button>
+          {children}
         </div>
-      </header>
-      <p className="guide-purpose">{scenario.purpose}</p>
-      <InferenceStageDemo key={stage} stage={stage} guided onSelect={onSelect} />
-    </section>
-  );
-}
-
-export function InferenceDetails({
-  entries,
-  intros = {},
-  selection,
-  select,
-  scope,
-  day,
-  panel,
-  onReturn,
-  explain,
-  onEvidence,
-}: {
-  entries: IndexedPR[];
-  intros?: ChapterIntros;
-  selection: Stage | null;
-  select: (stage: Stage | null) => void;
-  scope: string;
-  day?: string;
-  panel: string;
-  onReturn: () => void;
-  explain?: (id: DemoStage) => void;
-  onEvidence?: () => void;
-}) {
-  const stage =
-    selection && selection !== "classification_conflict" && selection !== "unclassified" ? selection : null;
-  const chapter = stage && intros[stage];
-  const focused = Boolean(selection || day);
-  return (
-    <section id={panel + "-details"} className="map-v2-workbench" aria-labelledby={panel + "-heading"}>
-      {stage && (
-        <StageGuide stage={stage} onSelect={explain ?? select} onReturn={onReturn} onEvidence={onEvidence} />
       )}
-      <div className="guide-evidence" tabIndex={-1}>
-        <header className="map-v2-workbench-heading">
-          <div>
-            <h4 id={panel + "-heading"}>{selection ? labels[selection] : "全部环节"} · PR 明细</h4>
-            {selection && (
-              <button className="panorama-action" type="button" onClick={() => select(null)}>
-                <X size={14} aria-hidden />
-                清除选择
-              </button>
-            )}
-            {day && (
-              <button
-                type="button"
-                className="panorama-date"
-                aria-label="取消单日筛选"
-                onClick={() => select(selection)}
-              >
-                {day} <X size={13} aria-hidden />
-              </button>
-            )}
-          </div>
-          <div>
-            {day && (
-              <Link className="panorama-action" to={"/reports/" + day}>
-                阅读当日日报 <ArrowUpRight size={14} aria-hidden />
-              </Link>
-            )}
-            <Link className="panorama-action" to={"/group-mods" + (stage ? "?stage=" + stage : "")}>
-              {stage ? "查看本环节的组内 MOD 与社区对照" : "组内 MOD 与社区对照"}{" "}
-              <ArrowUpRight size={14} aria-hidden />
-            </Link>
-            {focused && (
-              <button type="button" className="map-v2-return" onClick={onReturn}>
-                <ArrowUp size={14} aria-hidden />
-                返回所选环节
-              </button>
-            )}
-          </div>
-        </header>
-        {stage && (!day || chapter?.day === day) && (
-          <div className="map-v2-report-context">
-            <ChapterIntro chapter={chapter || undefined} omitIntroPrefix />
-          </div>
-        )}
-        <details key={scope} className="map-v2-evidence" open={focused}>
-          <summary>
-            <List size={16} aria-hidden />
-            查看 {entries.length} 条实际 PR <ChevronDown size={17} aria-hidden />
-          </summary>
-          <PRList
-            items={entries}
-            emptyMessage={day ? "当日所选范围没有收录 PR。" : "当前日期与来源范围内没有匹配的 PR。"}
-          />
-        </details>
-      </div>
     </section>
   );
 }
