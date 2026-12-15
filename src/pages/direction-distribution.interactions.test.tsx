@@ -19,6 +19,20 @@ const slice = (container: HTMLElement, key: string) => container.querySelector<S
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe("dynamic site ring previews", () => {
+  it("keeps a tap preview after legend blur until the next outside press", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    const { container } = show();
+    const ring = container.querySelector<HTMLElement>(".distribution-ring")!;
+    ring.getBoundingClientRect = () => new DOMRect(0, 0, 160, 160);
+    fireEvent.focus(legend("decode"));
+    fireEvent.pointerUp(ring, { pointerType: "touch" });
+    fireEvent.blur(legend("decode"));
+    fireEvent.click(ring, { clientX: 138, clientY: 80 });
+    expect(slice(container, "prefill").getAttribute("data-raised")).toBe("true");
+    fireEvent.pointerDown(document.body);
+    expect(container.querySelector("[data-raised]")).toBeNull();
+  });
+
   it("compares both communities without replacing the selected evidence", () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
     vi.stubGlobal("PointerEvent", MouseEvent);

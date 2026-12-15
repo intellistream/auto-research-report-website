@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type FocusEvent, type PointerEvent } from "react";
+import { useEffect, useState, type CSSProperties, type FocusEvent, type MouseEvent, type PointerEvent } from "react";
 import "./donut-preview.css";
 
 type Slice<K extends string> = { key: K; offset: number; length: number };
@@ -34,7 +34,7 @@ export function useDonutPreview<K extends string>(scope: string) {
 
   function ring(slices: Slice<K>[], size: number, radius: number, width: number) {
     if (!enabled) return {};
-    function inspect(event: PointerEvent<HTMLDivElement>) {
+    function inspect(event: MouseEvent<HTMLDivElement>) {
       const box = event.currentTarget.getBoundingClientRect();
       if (!box.width || !box.height) return;
       const x = ((event.clientX - box.left) / box.width - 0.5) * size;
@@ -49,9 +49,8 @@ export function useDonutPreview<K extends string>(scope: string) {
       onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
         if (event.pointerType !== "touch") inspect(event);
       },
-      onPointerUp: (event: PointerEvent<HTMLDivElement>) => {
-        if (event.pointerType === "touch") inspect(event);
-      },
+      // A tap dispatches click after the previously focused legend blurs.
+      onClick: inspect,
       onPointerLeave: (event: PointerEvent<HTMLDivElement>) => {
         if (event.pointerType !== "touch") setPreview(null);
       },
