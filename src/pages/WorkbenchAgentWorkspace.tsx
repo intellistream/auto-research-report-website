@@ -939,7 +939,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const valid = () => sameTurn() && propsRef.current.available;
     let pending = false, settled = false;
     const trace = (reason: string, received?: number) => {
-      try { console.debug("agent_stream", { received, applied: current.current.activeTurn?.lastSeq, reason }); }
+      try { console.debug("agent_stream", { received, applied: current.current.activeTurn?.lastAppliedSeq, reason }); }
       catch { /* diagnostics cannot change delivery */ }
     };
     const finish = (reason: string, error?: AgentApiError) => {
@@ -949,7 +949,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       settled = true;
       trace(reason);
       const live = current.current.activeTurn!;
-      const verify = pending || live.replayIncomplete || !live.terminalStatus;
+      const verify = pending || live.bodyIncomplete || live.replayIncomplete || !live.terminalStatus;
       streamGeneration.current++;
       activeHandle.current = null;
       if (!live.terminalStatus) {
@@ -975,13 +975,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           const before = current.current.activeTurn;
           if (!valid() || pending || before?.resumeUnavailable) {
             pending = true;
+            dispatch({ type: "SSE_SKIPPED", turnId: turn.turnId, seq: event.seq });
             trace(!valid() ? "validating" : "pending", event.seq);
             return;
           }
           dispatch({ type: "SSE_EVENT", event });
-          trace(current.current.activeTurn?.lastSeq === event.seq ? "applied" : "ignored", event.seq);
+          trace(current.current.activeTurn?.lastAppliedSeq === event.seq ? "applied" : "ignored", event.seq);
           if (!before || before.terminalStatus || event.turnId !== turn.turnId || event.seq <= before.lastSeq
             || current.current.activeTurn?.lastSeq !== event.seq) return;
+          if (current.current.activeTurn.bodyIncomplete && event.event !== "turn.completed") return;
           if (event.event === "memory.updated" && event.payload.operation === "retracted") {
             deadMemoryIdsRef.current.add(event.payload.memoryId);
             memoryHydrationEpochRef.current.set(event.payload.memoryId, (memoryHydrationEpochRef.current.get(event.payload.memoryId) || 0) + 1);
@@ -1171,6 +1173,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         dispatch({ type: "TURN_STATUS", turn: receipt });
         return current.current.sessionDetail?.turns?.find(item => item.turnId === id);
       };
+      const reloadTerminal = () => {
+        const live = current.current.activeTurn;
+        if (live?.turnId === id && live.bodyIncomplete) verifyDisconnected(id, sessionId, false);
+        else void refreshSessionMessages(sessionId);
+      };
       const isTerminal = (observed: AgentTurn) => observed.state !== "prepared" && observed.state !== "running";
       notice("正在发送取消请求…");
       try {
@@ -1178,7 +1185,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           handle ? handle.cancelTurn(next) : agentApi.cancelTurn(id, next));
         if (signal.aborted) return;
         if (receipt) lastObserved = applyReceipt(receipt);
-        if (lastObserved && isTerminal(lastObserved)) { void refreshSessionMessages(sessionId); return; }
+        if (lastObserved && isTerminal(lastObserved)) { reloadTerminal(); return; }
       } catch (error) {
         if (authLoss(error)) throw error;
         if (signal.aborted) return;
@@ -1194,7 +1201,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           const observed = receipt && applyReceipt(receipt);
           if (!observed) continue;
           lastObserved = observed;
-          if (isTerminal(observed)) { void refreshSessionMessages(sessionId); return; }
+          if (isTerminal(observed)) { reloadTerminal(); return; }
           notice(observed.state === "running" ? "任务仍在运行，正在核实取消结果…" : "任务仍在等待执行，正在核实取消结果…");
         } catch (error) {
           if (authLoss(error)) throw error;
@@ -1207,7 +1214,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (live?.turnId !== id || live.terminalStatus) return;
         // A running receipt does not prove the local event cursor is usable.
         // Only trust saved messages across a gap. Do not restart a throttled stream.
-        if (live.resumeUnavailable || live.replayIncomplete || live.failure?.code === "rate_limited"
+        if (live.bodyIncomplete || live.resumeUnavailable || live.replayIncomplete || live.failure?.code === "rate_limited"
           || liveTurnContentUnavailable(lastObserved)) {
           void refreshSessionMessages(sessionId);
         } else {

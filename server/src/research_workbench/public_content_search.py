@@ -64,6 +64,29 @@ def _tokens(query):
     return tokens
 
 
+def _windows(text, terms, groups):
+    # Each group has its own anchor in original Unicode coordinates. Coalesce
+    # only when a bounded excerpt can still show both groups' hits.
+    windows = []
+    for rank, tokens in enumerate(groups):
+        matched = [token for token in tokens if token in terms]
+        if not matched:
+            continue
+        match = re.search(re.escape(matched[0]), text, re.IGNORECASE)
+        left, right = match.span() if match else (0, 0)
+        start = max(0, left - 100)
+        end = min(len(text), start + 600)
+        for index, (priority, score, a, b, lo, hi) in enumerate(windows):
+            low, high = min(lo, left), max(hi, right)
+            if start < b and end > a and high - low <= 600:
+                merged = max(min(a, start), high - 600)
+                windows[index] = (priority, score, merged, min(len(text), merged + 600), low, high)
+                break
+        else:
+            windows.append((rank, len(matched), start, end, left, right))
+    return windows
+
+
 def search_publications(resolver, query, *, expansions=(), cancelled=None):
     # Tokenize each block once, retaining the literal query's scoring priority.
     groups = [_tokens(q) for q in (query, *expansions[:2])]
@@ -136,36 +159,23 @@ def search_publications(resolver, query, *, expansions=(), cancelled=None):
                 terms = set(build_search_text(text).split())
                 if cancelled is not None and cancelled.is_set():
                     raise TimeoutError
-                for rank, tokens in enumerate(groups):
-                    matched = [token for token in tokens if token in terms]
-                    if matched:
-                        break
-                if not matched:
-                    continue
-                # Preserve original Unicode coordinates; never slice a normalized string.
-                first = next(
-                    (
-                        match.start()
-                        for match in re.finditer(re.escape(matched[0]), text, re.IGNORECASE)
-                    ),
-                    0,
-                )
-                start = max(0, first - 100)
-                end = min(len(text), start + 600)
-                anchor = f"pub-sel:v1?ptr={quote(pointer, safe='')}&s={start}&e={end}"
-                resolved = resolve_document(identity, anchor, document)
-                resource = "public:" + hashlib.sha256((identity + anchor).encode()).hexdigest()
-                item = dict(
-                    resourceId=resource,
-                    title=str(title)[:300],
-                    text=resolved["highlightText"],
-                    target=resolved["target"],
-                    mode="sealed_keyword",
-                )
-                matches += 1
-                heapq.heappush(heap, ((rank == 0, len(matched)), -matches, item))
-                if len(heap) > MAX_RESULTS:
-                    heapq.heappop(heap)
+                for rank, score, start, end, _, _ in _windows(text, terms, groups):
+                    anchor = f"pub-sel:v1?ptr={quote(pointer, safe='')}&s={start}&e={end}"
+                    resolved = resolve_document(identity, anchor, document)
+                    resource = "public:" + hashlib.sha256((identity + anchor).encode()).hexdigest()
+                    if any(row[2]["resourceId"] == resource for row in heap):
+                        continue
+                    item = dict(
+                        resourceId=resource,
+                        title=str(title)[:300],
+                        text=resolved["highlightText"],
+                        target=resolved["target"],
+                        mode="sealed_keyword",
+                    )
+                    matches += 1
+                    heapq.heappush(heap, ((-rank, score), -matches, item))
+                    if len(heap) > MAX_RESULTS:
+                        heapq.heappop(heap)
         return dict(
             results=[row[2] for row in sorted(heap, reverse=True)],
             mode="sealed_keyword",

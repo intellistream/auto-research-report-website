@@ -64,6 +64,7 @@ from .auto_retrieval import (
     direct_selection,
     merge_search_results,
     model_queries,
+    names_selection,
     plan_retrieval,
     search_variants,
 )
@@ -476,6 +477,7 @@ class SnapshotChanged(TreeCacheCapacityError):
 RETRIEVAL_SECONDS = 30
 SOURCE_SECONDS = 10
 _public_expansions = ContextVar("public_expansions", default=())
+_source_timeout = ContextVar("source_timeout", default=None)
 
 
 async def _joined_read(function, *args, **kwargs):
@@ -491,8 +493,17 @@ async def _joined_read(function, *args, **kwargs):
         while not task.done():
             with suppress(Exception, asyncio.CancelledError):
                 await asyncio.shield(task)
-        with suppress(asyncio.CancelledError):
-            task.exception()
+        # Only our source deadline may yield to a late integrity failure.
+        # External cancellation (including one during join) always wins.
+        error = None if task.cancelled() else task.exception()
+        timeout = _source_timeout.get()
+        if (
+            timeout is not None
+            and timeout.expired()
+            and asyncio.current_task().cancelling() == 1
+            and isinstance(error, (SourceResolutionError, AgentRuntimeError))
+        ):
+            raise error
         raise
 
 
@@ -1957,7 +1968,6 @@ class SkillRuntime:
                 plan["warnings"].append("模型规划暂不可用，已回退规则检索，本轮不再次请求模型。")
         sources, refs, excerpts, citations = [], set(), set(), []
         groups = {}
-        from .auto_retrieval import ALIASES
 
         steps = []
         for source in plan["sources"]:
@@ -1977,7 +1987,7 @@ class SkillRuntime:
                 continue
             if (
                 tool == "note_lookup"
-                and not re.search(ALIASES[tool], query, re.I)
+                and not plan["explicit_notes"]
                 and any(
                     page.get("hits") or page.get("results")
                     for group in groups.values()
@@ -2010,11 +2020,14 @@ class SkillRuntime:
                 if loop.time() >= until:
                     raise TimeoutError
                 token = _public_expansions.set(step.get("expansions", ()))
+                deadline_scope = asyncio.timeout_at(until)
+                scope_token = _source_timeout.set(deadline_scope)
                 try:
-                    async with asyncio.timeout_at(until):
+                    async with deadline_scope:
                         await context.checkpoint()
                         output = await self.call(context.state, tool, arguments)
                 finally:
+                    _source_timeout.reset(scope_token)
                     _public_expansions.reset(token)
                 if any(
                     len(output.data.get(k) or []) >= 3
@@ -3638,6 +3651,8 @@ class AgentRuntimeService:
                         service.verify_sources(snapshot, refs, db=db)
 
                 await SkillContext(self.skills, state).run_sync(attach_sources, content=False)
+            from .answer_context import has_prior_turn
+
             file_settings = None
             if tool == "kb_decision_search" and getattr(state, "full_file_context", None):
                 file_settings = await SkillContext(self.skills, state).run_sync(
@@ -3654,6 +3669,12 @@ class AgentRuntimeService:
                 and len(references) == 1
                 and references[0]["kind"] == "public_selection"
                 and direct_selection(query)
+                and (
+                    names_selection(query)
+                    or not await SkillContext(self.skills, state).run_sync(
+                        lambda ctx: has_prior_turn(ctx.runtime.service, ctx.state), content=False
+                    )
+                )
             ):
                 # Resolution above and live registration below share the normal
                 # version, settings, budget and settlement fences.

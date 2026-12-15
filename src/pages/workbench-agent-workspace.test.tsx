@@ -2142,7 +2142,7 @@ describe("issue 222 terminal progress cleanup", () => {
     let state = apply(runningState(), "message.delta", { messageId: "answer", text: "prefix" });
     state = apply(state, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
     state = apply(state, "thinking.delta", { phase: "retrieving", status: "started" }, 4); // Server seq 3 really is missing.
-    expect(state.activeTurn).toMatchObject({ lastSeq: 4, lastEventId: "t1:4", replayIncomplete: true, streamingBody: "", citations: [] });
+    expect(state.activeTurn).toMatchObject({ lastSeq: 4, lastAppliedSeq: 2, lastEventId: "t1:2", replayIncomplete: true, streamingBody: "", citations: [] });
     state = apply(state, "message.delta", { messageId: "answer", text: "incomplete suffix" });
     state = apply(state, "citation.attached", { citationId: "gap", title: "不完整的引用", url: "https://example.org/gap" });
     state = apply(state, "turn.completed", { status: "failed", settlementState: "pending" });
@@ -3467,7 +3467,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
       sessionId: "s1", role: "user", body: "恢复原问题", sourceRefs: [], createdAt: stamp, references: refs }] };
     return turn;
   }
-  it.each(["normal", "24", "25", "31", "24+31", "eof", "retry", "revoked"])("recovers the 31-frame journal once at %s", async mode => {
+  it.each(["normal", "24", "25", "27", "27+stop", "31", "24+31", "eof", "retry", "revoked"])("recovers the 31-frame journal once at %s", async mode => {
     seed();
     vi.useFakeTimers();
     const path = "/api/agent/turns/durable";
@@ -3476,8 +3476,12 @@ describe("F2 durable per-request recovery and safe retries", () => {
     const view = render(tree(true)); await advance(0);
     const channel = channels[0], answer = "答".repeat(127);
     let retry = mode === "retry";
+    let failures = mode.startsWith("27") ? 3 : 0;
+    const cancellation = deferred<Response>();
     intercept = url => {
       if (url === path + "/events") return json({ detail: { code: "stream_resume_unavailable" } }, 409);
+      if (url === path + "/cancel") return cancellation.promise;
+      if (failures && url === "/api/agent/sessions/s1") { failures--; return json({}, 503); }
       if (retry && url === "/api/agent/sessions/s1") { retry = false; return json({}, 503); }
     };
     for (let i = 1; i <= 31; i++) {
@@ -3489,7 +3493,14 @@ describe("F2 durable per-request recovery and safe retries", () => {
         expect(calls(path)).toHaveLength(0);
         return;
       }
-      if (i === 31 && mode === "eof") {
+      if (i === 31 && mode === "27+stop") {
+        fireEvent.click(within(statusCard()).getByRole("button", { name: "停止" }));
+        await advance(0);
+        channel.frame("turn.completed", { status: "completed", settlementState: "settled" });
+        cancellation.resolve(json(turns.durable));
+        await advance(0);
+        expect(calls(path + "/cancel", "POST")).toHaveLength(1);
+      } else if (i === 31 && mode === "eof") {
         const frame = channel.frame("turn.completed", { status: "completed", settlementState: "settled" });
         channel.push(frame.slice(0, -25)); channel.close(); await advance(3000);
       } else if (i === 31) await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
@@ -3497,15 +3508,25 @@ describe("F2 durable per-request recovery and safe retries", () => {
       else await emit(channel, "thinking.delta", { phase: "retrieving", status: "in_progress" });
       if (paused) {
         expect(calls(path)).toHaveLength(0);
-        if (i === 25) expect(screen.queryByText(answer.slice(0, 106))).toBeNull();
+        if (i === 25 || i === 27) expect(screen.queryByText(answer.slice(0, 106))).toBeNull();
         view.rerender(tree(true)); await advance(0);
       }
     }
     await advance(0);
     expect(screen.queryByText("助手正在回答…")).toBeNull();
-    expect(calls(path)).toHaveLength(mode === "normal" ? 0 : 1);
+    expect(calls(path)).toHaveLength(mode === "normal" || mode === "27+stop" ? 0 : 1);
     if (mode !== "eof") expect(channel.cancel).toHaveBeenCalledTimes(1);
     await advance(2500);
+    if (mode.startsWith("27")) {
+      expect(failures).toBe(0);
+      expect(screen.getByText(/读取回答失败/)).toBeTruthy();
+      expect(screen.getByText("执行已结束")).toBeTruthy();
+      expect(screen.queryByText("回答完成")).toBeNull();
+      expect(screen.queryByText(answer.slice(0, 106))).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "重新读取对话" }));
+      await advance(0);
+      expect(screen.getByText("回答完成")).toBeTruthy();
+    }
     expect(screen.getAllByText(answer)).toHaveLength(1);
     expect(turnPosts()).toHaveLength(0);
     expect(retry).toBe(false);
@@ -3661,6 +3682,24 @@ describe("F2 durable per-request recovery and safe retries", () => {
     await emit(channels[1], "turn.completed", { status: "completed", settlementState: "settled" }, 4);
     await screen.findByText("完整前半段与后半段"); expect(screen.getAllByText("完整前半段与后半段")).toHaveLength(1);
     expect(calls("/api/agent/sessions/s1").length).toBeGreaterThanOrEqual(2); expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("freezes the resume cursor on 1, 2, duplicate 2, 4 and verifies once", async () => {
+    seed(); show(); await waitFor(() => expect(channels).toHaveLength(1));
+    const first = channels[0];
+    await emit(first, "turn.started", { sessionId: "s1", messageId: "answer", reservationId: "reservation" }, 1);
+    await emit(first, "message.delta", { messageId: "answer", text: "前缀", paragraphIndex: 0 }, 2);
+    await emit(first, "message.delta", { messageId: "answer", text: "重复", paragraphIndex: 0 }, 2);
+    await emit(first, "message.delta", { messageId: "answer", text: "后缀", paragraphIndex: 1 }, 4);
+    expect(screen.queryByText(/前缀|后缀/)).toBeNull();
+    await act(async () => first.close()); await waitFor(() => expect(channels).toHaveLength(2));
+    const requests = calls("/api/agent/turns/durable/events");
+    expect(new Headers(requests[1][1]?.headers).get("Last-Event-ID")).toBe("durable:2");
+    savedAnswer("durable");
+    await emit(channels[1], "turn.completed", { status: "completed", settlementState: "settled" }, 5);
+    await screen.findByText("服务端保存的完整回答");
+    expect(calls("/api/agent/turns/durable")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(0);
   });
 
   it.each(["window", "gap"] as const)("hides a truncated %s suffix and loads the authoritative answer at completion", async mode => {

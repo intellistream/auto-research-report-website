@@ -3,15 +3,23 @@
 import asyncio
 import json
 import logging
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 import test_agent_public_search as search
 import test_agent_public_selection as selection
+from test_agent_model_retrieval import stream_response
 from test_interactive_sage_wiring import isolated as isolated
 
 from research_workbench.agent_runtime import engine
+from research_workbench.agent_runtime.answer_llm import (
+    AnswerLLMConfig,
+    OpenAICompatibleAnswerLLMClient,
+    build_answer_generator,
+)
 from research_workbench.agent_runtime.auto_retrieval import direct_selection
 from research_workbench.agent_runtime.interactive_adapter import ExecutorConfig, InteractiveAdapter
 from research_workbench.logging import MetadataOnlyFormatter
@@ -200,8 +208,6 @@ def test_one_public_tool_for_three_queries(worlds, publication, monkeypatch):
 
 
 def test_cancelled_scan_joins_reader():
-    import threading
-
     async def check():
         stop = threading.Event()
         entered = threading.Event()
@@ -221,3 +227,141 @@ def test_cancelled_scan_joins_reader():
         assert stop.is_set() and exited.is_set()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("kind", ["python", "sage"])
+def test_late_version_conflict_aborts_answer(worlds, publication, monkeypatch, request, kind):
+    if kind == "sage":
+        request.getfixturevalue("isolated")
+    world = search.configure(worlds, publication, monkeypatch)
+    called = []
+
+    def answer(**kwargs):
+        called.append(True)
+        return "unexpected"
+
+    world.runtime.answer_generator = answer
+    joined = threading.Event()
+
+    def conflict(*args, cancelled, **kwargs):
+        if cancelled.wait(4):
+            joined.set()
+        raise engine.SourceResolutionError("version_mismatch")
+
+    monkeypatch.setattr(engine, "SOURCE_SECONDS", 1.0)
+    monkeypatch.setattr(engine, "search_publications", conflict)
+    query = "请搜索公开资料 GPU"
+    turn = world.reserve(query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
+    response = world.request("GET", turn["eventsUrl"])
+    assert joined.is_set() and not called
+    assert '"status":"failed"' in response.text
+
+
+def test_user_cancel_wins_over_late_conflict():
+    async def run():
+        started = threading.Event()
+
+        def read(*, cancelled):
+            started.set()
+            cancelled.wait(3)
+            raise engine.SourceResolutionError("version_mismatch")
+
+        task = asyncio.create_task(engine._joined_read(read, cancelled=threading.Event()))
+        while not started.is_set():
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+
+
+def test_followup_keeps_previous_messages_until_selection_is_explicit(worlds, sealed, monkeypatch):
+    world, chip = selection.configured(worlds, sealed, monkeypatch)
+    requests = []
+
+    def provider(request):
+        messages = json.loads(request.content)["messages"]
+        requests.append(messages)
+        return stream_response("GPU_UNIQUE_HISTORY" if len(requests) == 1 else "offline next")
+
+    client = OpenAICompatibleAnswerLLMClient(
+        AnswerLLMConfig(api_key="offline"), transport=httpx.MockTransport(provider)
+    )
+    generator = build_answer_generator(client)
+    del generator.plan_query
+    world.runtime.answer_generator = generator
+    try:
+        for query in ("解释这段选文", "请总结上文", "请解释一下上文", "请总结", "解释这段选文"):
+            world.run_turn(
+                query,
+                tool="auto_retrieval",
+                arguments=dict(query=query, automatic=True),
+                references=[chip],
+            )
+            messages = requests[-1]
+            direct = (
+                json.loads(messages[-1]["content"])["evidence"]["routingMode"] == "selected_public"
+            )
+            assert direct == (query == "解释这段选文")
+            assert (
+                any(
+                    m["role"] == "assistant" and "GPU_UNIQUE_HISTORY" in m["content"]
+                    for m in messages[1:-1]
+                )
+                is not direct
+            )
+        assert len(requests) == 5
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+def test_separate_public_windows_keep_variant_priority(publication):
+    text = "literal " + "z " * 400 + "expansion " + "z " * 400 + "third fourth"
+    search.add_topic_page(publication, text=text)
+    resolver = PublicSourceResolver(publication)
+    results = search_publications(resolver, "literal", expansions=("expansion", "third fourth"))[
+        "results"
+    ]
+    assert len(results) == len({r["resourceId"] for r in results}) == 3
+    for row, word in zip(results, ("literal", "expansion", "third fourth"), strict=True):
+        assert (
+            word in row["text"] and resolver.resolve(row["target"])["highlightText"] == row["text"]
+        )
+    merged = search_publications(resolver, "third", expansions=("fourth",))["results"]
+    assert len(merged) == 1 and "third fourth" in merged[0]["text"]
+
+
+@pytest.mark.parametrize(
+    "intent,expected",
+    [
+        ("结合我的划线摘录", True),
+        ("结合我的高亮标注", True),
+        ("我的划线", True),
+        ("结合摘录", False),
+        ("不要查我的划线摘录", False),
+        ("排除我的高亮标注", False),
+        ("不查笔记", False),
+    ],
+)
+def test_explicit_note_scope(intent, expected):
+    async def run():
+        ctx = SimpleNamespace(state=SimpleNamespace(references=[]), checkpoint=AsyncMock())
+        calls = []
+
+        async def lookup(state, tool, args):
+            calls.append(tool)
+            return engine.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(3)]))
+
+        runtime = SimpleNamespace(
+            service=SimpleNamespace(answer_generator=None, public_source_resolver=None),
+            settings=lambda _: dict(
+                use_public_daily=True, use_reports=True, use_global_memory=True, use_notes=True
+            ),
+            call=lookup,
+            reference_arguments=engine.SkillRuntime.reference_arguments,
+        )
+        await engine.SkillRuntime.auto_retrieval(runtime, ctx, intent + "讲 GPU")
+        assert calls.count("note_lookup") == int(expected)
+
+    asyncio.run(run())

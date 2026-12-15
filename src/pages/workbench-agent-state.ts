@@ -110,6 +110,8 @@ export interface AgentTurnMemoryProposal {
 export interface AgentLiveTurn {
   turnId: string; sessionId: string; messageId: string;
   streamState: "connecting" | "connected" | "reconnecting" | "completed" | "cancelled" | "failed";
+  // lastSeq tracks observations. Only a contiguous applied event advances the resume ID.
+  lastAppliedSeq?: number; bodyIncomplete?: boolean;
   lastEventId: string | null; lastSeq: number; thinkingPhase?: AgentThinkingPhase; thinkingStatus?: AgentThinkingStatus;
   streamingBody: string; citations: AgentCitation[]; paragraphs?: AgentLiveParagraph[]; toolCalls: AgentToolCallState[];
   memoryProposals: AgentTurnMemoryProposal[]; usageRecords: AgentSSEPayloads["usage.recorded"][];
@@ -179,6 +181,7 @@ export type AgentWorkspaceAction =
   | { type: "TURN_STATUS"; turn: AgentTurn }
   | { type: "SESSION_DETAIL"; detail: AgentSessionDetail }
   | { type: "SESSION_TURNS_PAGE"; detail: AgentSessionDetail; cursor: string }
+  | { type: "SSE_SKIPPED"; turnId: string; seq: number }
   | { type: "SSE_EVENT"; event: AgentSSEEvent }
   | { type: "STREAM_STATE"; turnId: string; streamState: AgentLiveTurn["streamState"] }
   | { type: "TURN_FAILURE"; turnId?: string; failure: AgentFailureRecord }
@@ -211,10 +214,13 @@ function endLiveProgress(turn: AgentLiveTurn): AgentLiveTurn {
   return { ...turn, thinkingPhase: undefined, thinkingStatus: undefined,
     toolCalls: turn.toolCalls.filter(call => call.status !== "started") };
 }
+function incompleteBody(turn: AgentLiveTurn): AgentLiveTurn {
+  return { ...turn, bodyIncomplete: true, streamingBody: "", paragraphs: undefined, citations: [], answerKind: undefined };
+}
 function finalizeTurn(state: AgentWorkspaceState, turn: AgentLiveTurn, at: string): AgentWorkspaceState {
   turn = endLiveProgress(turn);
   const detail = state.sessionDetail;
-  if (turn.terminalStatus !== "completed" || !detail || detail.sessionId !== turn.sessionId || turn.replayIncomplete || !turn.streamingBody.trim()
+  if (turn.terminalStatus !== "completed" || !detail || detail.sessionId !== turn.sessionId || turn.bodyIncomplete || turn.replayIncomplete || !turn.streamingBody.trim()
     || detail.messages.some(message => message.messageId === turn.messageId || (message.turnId === turn.turnId && message.role === "assistant"))) return { ...state, activeTurn: turn };
   const message: AgentMessage = { messageId: turn.messageId || `${turn.turnId}:assistant`, turnId: turn.turnId,
     sessionId: turn.sessionId, role: "assistant", answerKind: turn.answerKind, body: turn.streamingBody, sourceRefs: [], citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: messageParagraphs(turn.paragraphs) } : {}), createdAt: at };
@@ -259,7 +265,10 @@ function turnStatus(state: AgentWorkspaceState, receipt: AgentTurn): AgentWorksp
     ? { ...message, requestedSkill: message.sourceRedacted ? null : receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill } : message);
   return { ...state, cancellation: terminal && state.cancellation?.turnId === receipt.turnId ? undefined : state.cancellation,
     sessionDetail: { ...detail, messages, turns }, activeTurn: active?.turnId !== receipt.turnId ? active : {
-    ...(terminal ? endLiveProgress(active) : active), settlementState: receipt.settlementState,
+    ...(terminal ? endLiveProgress(active) : active),
+    ...(terminal === "completed" && !active.terminalStatus && (active.streamingBody || active.citations.length)
+      ? { bodyIncomplete: true } : {}),
+    settlementState: receipt.settlementState,
     ...(terminal ? { terminalStatus: terminal, streamState: terminal, resumeUnavailable: false, streamRecoveryPending: false,
       failure: terminal === "completed" ? undefined : { key: `turn:${receipt.turnId}`, category: "execution_failed", code: receipt.errorCode || (terminal === "cancelled" ? "cancelled" : "internal_error"),
         message: agentTurnErrorMessage(receipt.errorCode || (terminal === "cancelled" ? "cancelled" : "internal_error")), retryable: receipt.retryable, canResendDraft: false } } : {}),
@@ -270,9 +279,15 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
   if (!active || active.turnId !== event.turnId || active.sessionId !== state.activeSessionId || active.terminalStatus
     || (event.event === "turn.started" && event.payload.sessionId !== active.sessionId)
     || !Number.isSafeInteger(event.seq) || event.seq <= active.lastSeq) return state;
-  const turn = { ...active, lastSeq: event.seq, lastEventId: event.id };
-  // A journal gap means deltas are a suffix, never a complete answer.
-  if (event.seq > active.lastSeq + 1) { turn.replayIncomplete = true; if (turn.paragraphs === undefined) { turn.streamingBody = ""; turn.citations = []; } }
+  const contiguous = !active.bodyIncomplete && event.seq === (active.lastAppliedSeq ?? active.lastSeq) + 1;
+  const turn = contiguous
+    ? { ...active, lastSeq: event.seq, lastAppliedSeq: event.seq, lastEventId: event.id }
+    : { ...active, lastSeq: event.seq, replayIncomplete: true, bodyIncomplete: true,
+      // Keep a structured draft for recovery, never render or append to it.
+      ...(active.paragraphs === undefined ? { streamingBody: "", citations: [] } : {}) };
+  // After a hole, trust only status signals. The authoritative detail replaces the body.
+  if (!contiguous && event.event !== "turn.completed" && event.event !== "error")
+    return { ...state, activeTurn: turn };
   switch (event.event) {
     case "turn.started":
       { const receipt = state.sessionDetail?.turns?.find(item => item.turnId === turn.turnId);
@@ -359,7 +374,7 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
           references: [...(user.references || receipt?.references || [])], excludedFileIds: [...(receipt?.excludedFileIds || [])] } };
       }
       turn.failure = agentFailure(new AgentApiError(p.code === "local_file_context_too_large" ? agentTurnErrorMessage(p.code) : p.message, p.code, 500, { retryable: p.retryable, traceId: p.traceId }), { write: false });
-      if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; if (turn.paragraphs === undefined) { turn.streamingBody = ""; turn.citations = []; } turn.streamState = "failed"; turn.toolCalls = turn.toolCalls.map(call => ({ ...call, notePage: undefined, feedbackPage: undefined })); }
+      if (p.code === "stream_resume_unavailable") { turn.resumeUnavailable = true; turn.replayIncomplete = true; turn.bodyIncomplete = true; if (turn.paragraphs === undefined) { turn.streamingBody = ""; turn.citations = []; } turn.streamState = "failed"; turn.toolCalls = turn.toolCalls.map(call => ({ ...call, notePage: undefined, feedbackPage: undefined })); }
       // An SSE error pauses activity; the same SDK handle can still reconnect.
       // Transport failures clear this flag and require a fresh connection.
       return { ...state, activeTurn: endLiveProgress({ ...turn, streamState: "failed",
@@ -445,7 +460,10 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
         && !liveTurnContentUnavailable(receipt || { errorCode: next.activeTurn.failure?.code })
         && !messages.some(message => message.turnId === next.activeTurn?.turnId && (message.role === "assistant" || message.sourceRedacted));
       if (next.activeTurn && (next.activeTurn.terminalStatus || receipt?.referencesUnavailable)) next = { ...next, activeTurn: {
-        ...next.activeTurn, streamingBody: keepDraft ? next.activeTurn.streamingBody : "", citations: keepDraft ? next.activeTurn.citations : [],
+        ...next.activeTurn,
+        ...(messages.some(message => message.turnId === next.activeTurn?.turnId && message.role === "assistant" && !message.sourceRedacted)
+          ? { bodyIncomplete: false } : {}),
+        streamingBody: keepDraft ? next.activeTurn.streamingBody : "", citations: keepDraft ? next.activeTurn.citations : [],
         paragraphs: keepDraft ? next.activeTurn.paragraphs : undefined,
         toolCalls: next.activeTurn.terminalStatus === "completed" && !next.activeTurn.replayIncomplete
           && !receipt?.referencesUnavailable && !messages.some(message => message.turnId === next.activeTurn?.turnId && message.sourceRedacted)
@@ -481,7 +499,12 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
           ? { ...detail, messages: [...detail.messages, message] } : detail,
         activeTurn: { turnId: action.turn.turnId, sessionId: action.turn.sessionId, messageId: "", streamState: terminal || "connecting", terminalStatus: terminal,
           replayIncomplete: receipt.replayStartSeq > 1 || receipt.referencesUnavailable,
-          lastEventId: null, lastSeq: 0, streamingBody: "", citations: [], toolCalls: [], memoryProposals: [], usageRecords: [] } }, receipt);
+          lastEventId: null, lastSeq: 0, lastAppliedSeq: 0, streamingBody: "", citations: [], toolCalls: [], memoryProposals: [], usageRecords: [] } }, receipt);
+    }
+    case "SSE_SKIPPED": {
+      const turn = state.activeTurn;
+      if (!turn || turn.turnId !== action.turnId || turn.terminalStatus || action.seq <= turn.lastSeq) return state;
+      return { ...state, activeTurn: incompleteBody({ ...turn, lastSeq: action.seq }) };
     }
     case "SSE_EVENT": return reduceEvent(state, action.event);
     case "STREAM_STATE": {
@@ -498,7 +521,7 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       return action.turnId && state.activeTurn?.turnId === action.turnId && !state.activeTurn.terminalStatus
         ? { ...state, activeTurn: endLiveProgress({ ...state.activeTurn, streamState: "failed", streamRecoveryPending: false, failure: action.failure,
           resumeUnavailable: action.failure.code === "stream_resume_unavailable",
-          ...(action.failure.code === "stream_resume_unavailable" ? { replayIncomplete: true, ...(state.activeTurn.paragraphs === undefined ? { streamingBody: "", citations: [] } : {}) } : {}) }) }
+          ...(action.failure.code === "stream_resume_unavailable" ? { replayIncomplete: true, bodyIncomplete: true, paragraphs: undefined, streamingBody: "", citations: [] } : {}) }) }
         : action.turnId ? state : { ...state, pendingFailures: { ...state.pendingFailures, [action.failure.key]: action.failure } };
     case "SET_FAILURE": return { ...state, pendingFailures: { ...state.pendingFailures, [action.failure.key]: action.failure } };
     case "CLEAR_FAILURE": {

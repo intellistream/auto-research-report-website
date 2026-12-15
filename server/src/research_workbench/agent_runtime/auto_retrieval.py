@@ -11,16 +11,20 @@ LABELS = {
 }
 ALIASES = {
     "public_daily_search": r"公开资料|网站资料|日报|专题|论文|public|papers?",
-    "note_lookup": r"笔记|评论|批注|notes?|comments?",
+    "note_lookup": r"笔记|评论|批注|(?:我的|本人(?:的)?)(?:划线(?:摘录)?|高亮(?:标注)?)|notes?|comments?",
     "feedback_lookup": r"反馈|评价|feedback",
     "kb_decision_search": r"我的报告|本人报告|研究报告|知识库|my reports?|knowledge base",
 }
 
 
+def names_selection(query):
+    return bool(re.search(r"选文|所选|选中|selection", query, re.I))
+
+
 def direct_selection(query):
     # Accept only self-contained transformations. Extra clauses fall back to retrieval.
     text = re.sub(r"\s+", "", query).strip("。！？?!").lower()
-    target = r"(?:这(?:一)?段(?:选文|话|文字|原文|内容|文本)?|这句话|所选(?:内容|文本|段落|文字)|选文|原文|上文)"
+    target = r"(?:这(?:一)?段(?:选文|话|文字|原文|内容|文本)?|这句话|(?:所选|选中(?:的)?)(?:内容|文本|段落|文字)|选文|原文)"
     style = r"(?:(?:请|帮我|用[一二两三四五\d]+句话|用大白话|通俗(?:易懂)?(?:地)?|简单(?:地)?|简要|直接|只|一下)){0,5}"
     action = r"(?:解释|解读|概括|总结|改写|翻译|翻译成(?:中文|英文|英语|汉语)|说明)"
     return bool(
@@ -74,7 +78,7 @@ def plan_retrieval(query, selected_text=""):
     planned, excluded, warnings = [], [], []
     intent = re.sub(r'[“「"]([^”」"]*)[”」"]', " ", query)
     for tool, pattern in ALIASES.items():
-        negative = rf"(?:不要|不查|不看|不检索|排除|不用|exclude\s+|without\s+|do not search\s+)(?:我的|本人|my\s+)?(?:{pattern})"
+        negative = rf"(?:不要(?:查|检索|结合|使用)?|不查|不看|不检索|排除|不用|不结合|不使用|exclude\s+|without\s+|do not search\s+)(?:我的|本人|my\s+)?(?:{pattern})"
         if re.search(negative, intent, re.I):
             excluded.append(tool)
         elif re.search(pattern, intent, re.I):
@@ -103,6 +107,7 @@ def plan_retrieval(query, selected_text=""):
             warnings=[],
             clarification="请说明要继续查询的主题或来源，或把对应结果作为引用加入问题。",
         )
+    explicit_notes = "note_lookup" in planned
     if not planned:
         planned = ["kb_decision_search", "public_daily_search", "note_lookup"]
     planned = [tool for tool in planned if tool not in excluded]
@@ -148,6 +153,7 @@ def plan_retrieval(query, selected_text=""):
     return dict(
         mode="rules_v1",
         sources=sources,
+        explicit_notes=explicit_notes,
         excluded=excluded,
         warnings=warnings,
         clarification=""
