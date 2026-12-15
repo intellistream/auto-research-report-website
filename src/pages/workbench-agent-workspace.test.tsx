@@ -3467,6 +3467,50 @@ describe("F2 durable per-request recovery and safe retries", () => {
       sessionId: "s1", role: "user", body: "恢复原问题", sourceRefs: [], createdAt: stamp, references: refs }] };
     return turn;
   }
+  it.each(["normal", "24", "25", "31", "24+31", "eof", "retry", "revoked"])("recovers the 31-frame journal once at %s", async mode => {
+    seed();
+    vi.useFakeTimers();
+    const path = "/api/agent/turns/durable";
+    const tree = (available: boolean) => <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ available }} /></MemoryRouter>;
+    const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await flush(); };
+    const view = render(tree(true)); await advance(0);
+    const channel = channels[0], answer = "答".repeat(127);
+    let retry = mode === "retry";
+    intercept = url => {
+      if (url === path + "/events") return json({ detail: { code: "stream_resume_unavailable" } }, 409);
+      if (retry && url === "/api/agent/sessions/s1") { retry = false; return json({}, 503); }
+    };
+    for (let i = 1; i <= 31; i++) {
+      const paused = mode.split("+").includes(String(i)) || (i === 31 && ["retry", "revoked"].includes(mode));
+      if (paused) view.rerender(tree(false));
+      if (i === 31 && mode === "revoked") {
+        await emit(channel, "error", { code: "source_revoked", message: "revoked", retryable: false });
+        expect(screen.queryByText(answer)).toBeNull();
+        expect(calls(path)).toHaveLength(0);
+        return;
+      }
+      if (i === 31 && mode === "eof") {
+        const frame = channel.frame("turn.completed", { status: "completed", settlementState: "settled" });
+        channel.push(frame.slice(0, -25)); channel.close(); await advance(3000);
+      } else if (i === 31) await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
+      else if (i === 25 || i === 27) await emit(channel, "message.delta", { messageId: "a1", text: i === 25 ? answer.slice(0, 106) : answer.slice(106) });
+      else await emit(channel, "thinking.delta", { phase: "retrieving", status: "in_progress" });
+      if (paused) {
+        expect(calls(path)).toHaveLength(0);
+        if (i === 25) expect(screen.queryByText(answer.slice(0, 106))).toBeNull();
+        view.rerender(tree(true)); await advance(0);
+      }
+    }
+    await advance(0);
+    expect(screen.queryByText("助手正在回答…")).toBeNull();
+    expect(calls(path)).toHaveLength(mode === "normal" ? 0 : 1);
+    if (mode !== "eof") expect(channel.cancel).toHaveBeenCalledTimes(1);
+    await advance(2500);
+    expect(screen.getAllByText(answer)).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(0);
+    expect(retry).toBe(false);
+  });
+
   it("checks the original turn after a header timeout during login revalidation", async () => {
     const turn = seed();
     const path = "/api/agent/turns/durable";

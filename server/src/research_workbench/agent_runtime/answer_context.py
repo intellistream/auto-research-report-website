@@ -324,12 +324,16 @@ def request_messages(client, context, query, evidence, *, preflight=False):
     validation_started = perf_counter()
     messages, registry, encoded = assemble(data, provisional=False)
     validation_ms = round((perf_counter() - validation_started) * 1000, 3)
-    history = conversation_history(
-        service,
-        state,
-        max_turns=client.config.history_max_turns,
-        max_tokens=client.config.history_max_tokens,
-        max_bytes=max(0, limit - len(encoded)),
+    history = (
+        []
+        if evidence.data.get("routingMode") == "selected_public"
+        else conversation_history(
+            service,
+            state,
+            max_turns=client.config.history_max_turns,
+            max_tokens=client.config.history_max_tokens,
+            max_bytes=max(0, limit - len(encoded)),
+        )
     )
     messages[1:1] = history
     service.verify_sources(state, state.source_ids)

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // Node Web Crypto supplies jsdom's missing browser primitive.
 import { webcrypto } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,11 +21,13 @@ configure({ asyncUtilTimeout: 3000 });
 
 // Public HTTP responses come exclusively from the repository. No deployed files,
 // React components, hooks, SDKs, validators or session providers are mocked.
-const publicFiles = import.meta.glob<string>("../../public/**/*.{json,svg}", { eager: true, query: "?raw", import: "default" });
+// Load requested fixtures on demand. Transforming the entire publication archive
+// into JS strings at startup exhausted memory on small CI workers.
+const publicRoot = resolve("public");
 function publicText(path: string) {
-  const text = publicFiles[`../../public/${path}`];
-  if (text === undefined) throw new Error(`Missing repo-local public fixture: ${path}`);
-  return text;
+  const file = resolve(publicRoot, path);
+  if (!file.startsWith(publicRoot + sep) || !/\.(json|svg)$/.test(file)) throw new Error(`Invalid public fixture: ${path}`);
+  return readFileSync(file, "utf8");
 }
 const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
 const topics = JSON.parse(publicText("word-reports/topics.json")) as TopicIndex;

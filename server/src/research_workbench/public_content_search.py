@@ -55,12 +55,18 @@ def topic_pages(resolver, root, files):
     return [entry for row in zip_longest(*groups.values()) for entry in row if entry], index
 
 
-def search_publications(resolver, query):
+def _tokens(query):
     if not isinstance(query, str) or not query.strip() or len(query) > 4000:
         raise SourceResolutionError("invalid_query")
     # Long technical words and CJK bigrams retain more signal than single symbols.
     tokens = list(dict.fromkeys(build_search_text(query).split()))
     tokens = [token for token in tokens if len(token) > 1][:64] or tokens[:8]
+    return tokens
+
+
+def search_publications(resolver, query, *, expansions=(), cancelled=None):
+    # Tokenize each block once, retaining the literal query's scoring priority.
+    groups = [_tokens(q) for q in (query, *expansions[:2])]
     with ExitStack() as leases:
         root, files = leases.enter_context(resolver.snapshot())
         catalog = resolver.read_document(root, files, "word-reports/catalog.json")
@@ -89,6 +95,8 @@ def search_publications(resolver, query):
         ]
         heap, scanned, size, matches = [], 0, 0, 0
         for is_page, entry in candidates[:MAX_DOCUMENTS]:
+            if cancelled is not None and cancelled.is_set():
+                raise TimeoutError
             if is_page:
                 route, version = entry
                 path = f"feedback-pages/documents/{version}.json"
@@ -126,7 +134,12 @@ def search_publications(resolver, query):
                 if not isinstance(text, str) or not text.strip():
                     continue
                 terms = set(build_search_text(text).split())
-                matched = [token for token in tokens if token in terms]
+                if cancelled is not None and cancelled.is_set():
+                    raise TimeoutError
+                for rank, tokens in enumerate(groups):
+                    matched = [token for token in tokens if token in terms]
+                    if matched:
+                        break
                 if not matched:
                     continue
                 # Preserve original Unicode coordinates; never slice a normalized string.
@@ -150,7 +163,7 @@ def search_publications(resolver, query):
                     mode="sealed_keyword",
                 )
                 matches += 1
-                heapq.heappush(heap, (len(matched), -matches, item))
+                heapq.heappush(heap, ((rank == 0, len(matched)), -matches, item))
                 if len(heap) > MAX_RESULTS:
                     heapq.heappop(heap)
         return dict(

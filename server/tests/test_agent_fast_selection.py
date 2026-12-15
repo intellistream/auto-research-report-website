@@ -1,0 +1,223 @@
+"""Offline selection routing, replay-safe scope and bounded search tests."""
+
+import asyncio
+import json
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+import test_agent_public_search as search
+import test_agent_public_selection as selection
+from test_interactive_sage_wiring import isolated as isolated
+
+from research_workbench.agent_runtime import engine
+from research_workbench.agent_runtime.auto_retrieval import direct_selection
+from research_workbench.agent_runtime.interactive_adapter import ExecutorConfig, InteractiveAdapter
+from research_workbench.logging import MetadataOnlyFormatter
+from research_workbench.public_content_search import search_publications
+from research_workbench.public_content_source import PublicSourceResolver
+from research_workbench.request_timing import stage
+
+templates, worlds, sealed = selection.templates, selection.worlds, selection.sealed
+publication = search.publication
+QUESTION = "请用两句话通俗解释这段选文做了什么优化。"
+
+
+@pytest.mark.parametrize("kind", ["python", "sage"])
+def test_direct_answer(worlds, sealed, monkeypatch, request, kind):
+    if kind == "sage":
+        request.getfixturevalue("isolated")
+    world, chip = selection.configured(worlds, sealed, monkeypatch)
+    answer = Mock(return_value="offline selection answer")
+    answer.plan_query = AsyncMock(side_effect=AssertionError)
+    world.runtime.answer_generator = answer
+    call = AsyncMock(side_effect=AssertionError)
+    monkeypatch.setattr(world.runtime.skills, "call", call)
+    turn, response = world.run_turn(
+        QUESTION,
+        tool="auto_retrieval",
+        references=[chip],
+        arguments=dict(query=QUESTION, automatic=True),
+    )
+    assert "offline selection answer" in response.text
+    assert answer.call_count == 1 and answer.plan_query.await_count == call.await_count == 0
+    evidence = answer.call_args.kwargs["evidence"].data
+    assert evidence["sources"] == []
+    assert evidence["selectedContent"]["items"] == [dict(target=sealed[1], excerpt="😀")]
+    assert (
+        "offline selection answer"
+        in world.request("GET", "/api/agent/sessions/" + turn["sessionId"]).text
+    )
+
+
+@pytest.mark.parametrize(
+    "query", ["解释这段话", "总结一下", "翻译成英文", "帮我改写这段文字", "Explain this passage"]
+)
+def test_clear_intent(query):
+    assert direct_selection(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "怎么样",
+        "结合笔记解释这段",
+        "对比历史日报",
+        "搜索后总结",
+        "查证这段选文",
+        "@skill 翻译",
+        "解释这段并对比论文",
+        "translate and verify",
+    ],
+)
+def test_open_intent(query):
+    assert not direct_selection(query)
+
+
+def test_scan_once(publication, monkeypatch):
+    resolver = PublicSourceResolver(publication)
+    read = Mock(wraps=resolver.read_document)
+    monkeypatch.setattr(resolver, "read_document", read)
+    result = search_publications(resolver, "absent", expansions=("missing", "重复"))
+    assert result["results"] and result["scannedDocuments"] == 2
+    assert read.call_count == 4  # two manifests plus two documents
+
+
+@pytest.mark.parametrize("count,expected", [(0, 3), (3, 1), (None, 1)])
+def test_bounded_sources(monkeypatch, count, expected):
+    async def check():
+        ctx = SimpleNamespace(state=SimpleNamespace(references=[]), checkpoint=AsyncMock())
+        generator = SimpleNamespace(
+            plan_query=AsyncMock(return_value='{"queries":["alpha","beta"]}')
+        )
+        calls = []
+        stopped = asyncio.Event()
+
+        async def lookup(state, tool, args):
+            calls.append(tool)
+            if count is None:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+            return engine.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
+
+        runtime = SimpleNamespace(
+            service=SimpleNamespace(answer_generator=generator, public_source_resolver=None),
+            settings=lambda _: dict(use_public_daily=True),
+            call=lookup,
+            reference_arguments=engine.SkillRuntime.reference_arguments,
+        )
+        monkeypatch.setattr(engine, "SOURCE_SECONDS", 0.05)
+        before = asyncio.all_tasks()
+        result = await engine.SkillRuntime.auto_retrieval(runtime, ctx, "公开资料 GPU")
+        assert calls == ["public_daily_search"] * expected
+        assert before == asyncio.all_tasks()
+        if count is None:
+            assert stopped.is_set() and "超时" in str(result.data["warnings"])
+            assert result.data["sources"][0]["status"] == "unavailable"
+
+    asyncio.run(check())
+
+
+def test_stage_privacy(caplog, monkeypatch):
+    with caplog.at_level(logging.INFO), stage("fts_ms"):
+        pass
+    record = caplog.records[-1]
+    record.query = record.fallback_reason = record.event_write_ms = "secret"
+    line = MetadataOnlyFormatter().format(record)
+    assert "fts_ms" in line and "secret" not in line
+    monkeypatch.setattr(logging.Logger, "info", Mock(side_effect=RuntimeError))
+    with stage("ipc_ms"):
+        pass
+
+
+@pytest.mark.parametrize("kind", ["python", "sage"])
+def test_slow_delivery_preserves_last_frame(kind, request):
+    if kind == "sage":
+        request.getfixturevalue("isolated")
+    received = []
+
+    async def frames():
+        for seq in range(1, 32):
+            event = "turn.completed" if seq == 31 else "thinking.delta"
+            data = json.dumps(dict(turnId="offline", seq=seq))
+            yield f"id: offline:{seq}\nevent: {event}\ndata: {data}\n\n".encode()
+
+    async def deliver(frame):
+        await asyncio.sleep(0.002)
+        received.append(frame)
+
+    async def check():
+        adapter = InteractiveAdapter(ExecutorConfig(executor=kind, max_in_flight=2))
+        stream = frames()
+
+        async def native(send):
+            async for frame in stream:
+                await send(frame)
+
+        await adapter.run(native, deliver, frames=stream)
+        assert received == [frame async for frame in frames()]
+        assert b"turn.completed" in received[-1]
+
+    asyncio.run(check())
+
+
+def test_direct_selection_revoked_before_output(worlds, sealed, monkeypatch):
+    world, chip = selection.configured(worlds, sealed, monkeypatch)
+
+    def answer(**kwargs):
+        sealed[2].write_text("changed", encoding="utf-8")
+        return "stale-offline-answer"
+
+    world.runtime.answer_generator = answer
+    turn = world.reserve(
+        QUESTION,
+        tool="auto_retrieval",
+        references=[chip],
+        arguments=dict(query=QUESTION, automatic=True),
+    )
+    response = world.request("GET", turn["eventsUrl"])
+    assert "stale-offline-answer" not in response.text
+    assert '"status":"failed"' in response.text
+
+
+def test_one_public_tool_for_three_queries(worlds, publication, monkeypatch):
+    world = search.configure(worlds, publication, monkeypatch)
+    answer = Mock(return_value="offline general answer")
+    answer.plan_query = AsyncMock(return_value='{"queries":["absent","重复"]}')
+    world.runtime.answer_generator = answer
+    scan = Mock(wraps=search_publications)
+    monkeypatch.setattr(engine, "search_publications", scan)
+    query = "请搜索公开资料 GPU"
+    world.run_turn(query, tool="auto_retrieval", arguments=dict(query=query, automatic=True))
+    answer.plan_query.assert_awaited_once()
+    scan.assert_called_once()
+    assert scan.call_args.kwargs["expansions"] == ("absent", "重复")
+    source = answer.call_args.kwargs["evidence"].data["sources"][0]
+    assert source["status"] == "completed" and source["data"]["results"]
+
+
+def test_cancelled_scan_joins_reader():
+    import threading
+
+    async def check():
+        stop = threading.Event()
+        entered = threading.Event()
+        exited = threading.Event()
+
+        def read(*, cancelled):
+            entered.set()
+            cancelled.wait(3)
+            exited.set()
+
+        reader = asyncio.create_task(engine._joined_read(read, cancelled=stop))
+        while not entered.is_set():
+            await asyncio.sleep(0)
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+        assert stop.is_set() and exited.is_set()
+
+    asyncio.run(check())

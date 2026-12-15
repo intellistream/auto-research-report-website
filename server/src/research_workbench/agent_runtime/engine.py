@@ -18,7 +18,9 @@ import math
 import re
 import secrets
 import sys
+import threading
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from time import monotonic, time
 from urllib.parse import unquote, urlsplit
@@ -34,6 +36,7 @@ from ..feedback_lookup import (
 from ..feedback_store import FeedbackError
 from ..public_content_search import search_publications
 from ..public_content_source import SourceResolutionError
+from ..request_timing import stage, stage_sample
 from ..retrieval.decision_rag import (
     CircuitBreaker,
     ConversationalNotepad,
@@ -57,7 +60,13 @@ from ..retrieval.tree_builder import (
 from ..retrieval.tree_cache import KBTreeCache, TreeCacheCapacityError, estimate_tree_entry_bytes
 from .answer_llm import deterministic_answer
 from .auto_retrieval import LABELS as AUTO_LABELS
-from .auto_retrieval import merge_search_results, model_queries, plan_retrieval, search_variants
+from .auto_retrieval import (
+    direct_selection,
+    merge_search_results,
+    model_queries,
+    plan_retrieval,
+    search_variants,
+)
 from .conversation_history import message_sources
 from .history_links import index_cold_history_links, restore_links
 from .ledger import AgentLedgerManager, integer
@@ -460,6 +469,33 @@ class MeteredSystemOneClient:
         return result
 
 
+class SnapshotChanged(TreeCacheCapacityError):
+    """A pinned snapshot no longer matches its admission key."""
+
+
+RETRIEVAL_SECONDS = 30
+SOURCE_SECONDS = 10
+_public_expansions = ContextVar("public_expansions", default=())
+
+
+async def _joined_read(function, *args, **kwargs):
+    """Never release a snapshot lease to an unobserved thread on cancellation."""
+    from contextlib import suppress
+
+    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if (stop := kwargs.get("cancelled")) is not None:
+            stop.set()
+        while not task.done():
+            with suppress(Exception, asyncio.CancelledError):
+                await asyncio.shield(task)
+        with suppress(asyncio.CancelledError):
+            task.exception()
+        raise
+
+
 class SkillRuntime:
     def __init__(self, service, registry=None):
         self.service = service
@@ -542,7 +578,8 @@ class SkillRuntime:
                     ),
                 )
 
-        await context.run_sync(start, content=False)
+        with stage("tool_tx_ms"):
+            await context.run_sync(start, content=False)
         if not draft:
             await self.service.emit(
                 state, "tool.called", dict(callId=context.call_id, tool=name, status="started")
@@ -600,7 +637,8 @@ class SkillRuntime:
                     service.journal.update_metadata(owner, state.turn_id, toolProvenance=provenance)
             return refs, archived
 
-        refs, archived = await context.run_sync(finish, content=False)
+        with stage("tool_tx_ms"):
+            refs, archived = await context.run_sync(finish, content=False)
         self.service.track_sources(state, refs, output.retained_source_ids)
         project_required = draft and output.data.get("status") == "project_required"
         if project_required:
@@ -956,6 +994,7 @@ class SkillRuntime:
 
         cache = self.service.tree_cache
         with self.service.kb_store.connection(context.owner_user_id) as db:
+            started = monotonic()
             version = db.execute("PRAGMA data_version").fetchone()[0]
             db.execute("BEGIN DEFERRED")
             try:
@@ -1023,13 +1062,17 @@ class SkillRuntime:
                                         ).encode()
                                     )
                     row = session = None
+                stage_sample("tree_snapshot_ms", started)
+                started = None
                 yield db, generation, digest.hexdigest(), builder_bytes
             finally:
+                if started is not None:
+                    stage_sample("tree_snapshot_ms", started)
                 db.rollback()
             # A concurrent commit cannot expand the pinned snapshot. Use
             # fresh bounded owner FTS if it changed while we built the tree.
             if db.execute("PRAGMA data_version").fetchone()[0] != version:
-                raise TreeCacheCapacityError()
+                raise SnapshotChanged()
 
     @contextmanager
     def _tree_lease(self, context):
@@ -1056,19 +1099,19 @@ class SkillRuntime:
                     context.owner_user_id, context.session_id, None, generation, digest, digest
                 ), size
 
-        key, size = await asyncio.to_thread(identify)
+        key, size = await _joined_read(identify)
 
         def build():
             with self._tree_snapshot(context, reserved=size) as (db, generation, digest, _):
                 if (generation, digest) != (key.generation, key.source_version):
-                    raise TreeCacheCapacityError()
+                    raise SnapshotChanged()
                 return self._tree(context, db=db, reserved_bytes=size)[0]
 
         try:
             async with self.service.interactive.cache.acquire(
                 key, build, builder_bytes=size
             ) as entry:
-                policy = await asyncio.to_thread(self._authorize_tree, context, entry)
+                policy = await _joined_read(self._authorize_tree, context, entry)
                 return await self._search_tree(context, query, entry.tree, policy, entry.index)
         except StaleTreeError:
             raise fail("not_found") from None
@@ -1238,9 +1281,9 @@ class SkillRuntime:
             with self._tree_lease(context) as entry:
                 policy = self._authorize_tree(context, entry)
                 return await self._search_tree(context, query, entry.tree, policy, entry.index)
-        except TreeCacheCapacityError:
-            pass
-        return await self._search_owner_fts(context, query)
+        except TreeCacheCapacityError as exc:
+            reason = "snapshot_changed" if isinstance(exc, SnapshotChanged) else "capacity_or_stale"
+        return await self._search_owner_fts(context, query, fallback_reason=reason)
 
     def _authorize_tree(self, context, entry):
         # Reauthorize actual rows on every query; cache keys are never an ACL.
@@ -1259,7 +1302,7 @@ class SkillRuntime:
             authorized_source_keys=frozenset(authorized), clock=self.service.clock
         )
 
-    async def _search_owner_fts(self, context, query):
+    async def _search_owner_fts(self, context, query, *, fallback_reason=None):
         """Bounded lexical fallback using the owner's already maintained index.
 
         No tree, transient in-memory index, or new SQLite connection is created.
@@ -1267,7 +1310,8 @@ class SkillRuntime:
         the tree path. Existing owner-store connection memory belongs to that
         store's budget, not an uncharged allocation owned by KBTreeCache.
         """
-        result = await context.run_sync(lambda ctx: ctx.runtime._owner_fts(ctx, query))
+        with stage("fts_ms", fallback_reason=fallback_reason):
+            result = await context.run_sync(lambda ctx: ctx.runtime._owner_fts(ctx, query))
         await context.checkpoint()
         await context.run_sync(
             lambda ctx: ctx.runtime.service.verify_sources(ctx.state, result.source_refs)
@@ -1771,6 +1815,13 @@ class SkillRuntime:
         )
 
     async def note_lookup(self, context, query="", noteId=None, offset=0, limit=20):
+        return await context.run_sync(
+            lambda ctx: ctx.runtime._read_notes(ctx, query, noteId, offset, limit), content=False
+        )
+
+    def _read_notes(self, context, query, noteId, offset, limit):
+        from .context_work import check_cancelled
+
         if not self.settings(context)["use_notes"] or not isinstance(query, str):
             raise SkillNotAllowedError()
         self._page_arguments(offset, limit)
@@ -1780,12 +1831,13 @@ class SkillRuntime:
         # rows. Never fetch the entire personal library or call a partial count a total.
         notes, provenance, positions = [], {}, {}
         scanned = 0
-        with self.service.kb_store.connection(context.owner_user_id) as db:
+        with stage("notes_auth_ms"), self.service.kb_store.connection(context.owner_user_id) as db:
             candidates = db.execute(
                 "SELECT note_id FROM highlight_notes WHERE deleted_at IS NULL AND (? IS NULL OR note_id=?) ORDER BY updated_at DESC,note_id LIMIT 101 OFFSET ?",
                 (noteId, noteId, offset),
             ).fetchall()
             for note in candidates[:100]:
+                check_cancelled(context.state)
                 scanned += 1
                 text, highlight, refs, excerpts, archived = "", "", set(), set(), False
                 for row in db.execute(
@@ -1872,6 +1924,8 @@ class SkillRuntime:
         except ValueError:
             raise fail("invalid_request") from None
         settings = self.settings(context)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + RETRIEVAL_SECONDS
         expansion = []
         planning_failed = False
         planner = getattr(self.service.answer_generator, "plan_query", None)
@@ -1887,9 +1941,13 @@ class SkillRuntime:
             and not any(c in query for c in ('"', "“", "「"))
         ):
             try:
-                expansion = model_queries(await planner(context=context, query=query))
+                async with asyncio.timeout_at(min(deadline, loop.time() + SOURCE_SECONDS)):
+                    expansion = model_queries(await planner(context=context, query=query))
                 plan["mode"] = "model_keywords_v1"
                 plan["warnings"].append("使用模型扩展关键词；来源、状态与权限仍由后端限定。")
+            except TimeoutError:
+                planning_failed = True
+                plan["warnings"].append("扩词超时，仅按原词检索，本轮不再请求模型。")
             except ValueError:
                 plan["warnings"].append("模型查询计划无效，已使用原关键词检索。")
             except AgentRuntimeError as exc:
@@ -1899,11 +1957,36 @@ class SkillRuntime:
                 plan["warnings"].append("模型规划暂不可用，已回退规则检索，本轮不再次请求模型。")
         sources, refs, excerpts, citations = [], set(), set(), []
         groups = {}
-        for step in [
-            variant for step in plan["sources"] for variant in search_variants(step, expansion)
-        ]:
-            await context.checkpoint()
+        from .auto_retrieval import ALIASES
+
+        steps = []
+        for source in plan["sources"]:
+            variants = search_variants(source, expansion)
+            if (
+                source["tool"] == "public_daily_search"
+                and self.service.public_source_resolver is not None
+            ):
+                variants[0]["expansions"] = tuple(v["arguments"]["query"] for v in variants[1:])
+                variants = variants[:1]
+            steps.extend(variants)
+        deadlines = {}
+        finished = set()
+        for step in steps:
             tool = step["tool"]
+            if tool in finished:
+                continue
+            if (
+                tool == "note_lookup"
+                and not re.search(ALIASES[tool], query, re.I)
+                and any(
+                    page.get("hits") or page.get("results")
+                    for group in groups.values()
+                    for page in group["pages"]
+                )
+            ):
+                plan["warnings"].append("已有相关来源，未另查笔记。")
+                finished.add(tool)
+                continue
             enabled = (
                 settings["use_notes"]
                 if tool == "note_lookup"
@@ -1922,8 +2005,31 @@ class SkillRuntime:
                 )
                 continue
             arguments = self.reference_arguments(tool, step["arguments"], context.state.references)
+            until = deadlines.setdefault(tool, min(deadline, loop.time() + SOURCE_SECONDS))
             try:
-                output = await self.call(context.state, tool, arguments)
+                if loop.time() >= until:
+                    raise TimeoutError
+                token = _public_expansions.set(step.get("expansions", ()))
+                try:
+                    async with asyncio.timeout_at(until):
+                        await context.checkpoint()
+                        output = await self.call(context.state, tool, arguments)
+                finally:
+                    _public_expansions.reset(token)
+                if any(
+                    len(output.data.get(k) or []) >= 3
+                    for k in ("hits", "results", "notes", "items")
+                ):
+                    finished.add(tool)
+            except TimeoutError:
+                finished.add(tool)
+                group = groups.setdefault(
+                    tool, dict(tool=tool, label=AUTO_LABELS[tool], status="unavailable", pages=[])
+                )
+                group["partialFailure"] = True
+                await context.checkpoint()
+                plan["warnings"].append(AUTO_LABELS[tool] + "检索超时，仅包含截止前完成的结果。")
+                continue
             except AgentRuntimeError as exc:
                 # Authorization, cancellation, source revocation and budget failures are fatal.
                 if exc.code not in {"provider_unavailable", "tool_failed"}:
@@ -1986,7 +2092,10 @@ class SkillRuntime:
             warnings=plan["warnings"],
             clarification=plan["clarification"],
             summary="自动选择（仅本人权限）：" + summary,
-            truncated=any(item.get("data", {}).get("truncated") for item in sources),
+            truncated=any(
+                item.get("partialFailure") or item.get("data", {}).get("truncated")
+                for item in sources
+            ),
         )
         return SkillOutput(
             data,
@@ -2039,10 +2148,17 @@ class SkillRuntime:
         provider = self.service.public_daily_provider
         if not catalog_only and self.service.public_source_resolver is not None:
             try:
-                page = await asyncio.to_thread(
-                    search_publications, self.service.public_source_resolver, query
-                )
-            except SourceResolutionError:
+                with stage("public_scan_ms"):
+                    page = await _joined_read(
+                        search_publications,
+                        self.service.public_source_resolver,
+                        query,
+                        expansions=_public_expansions.get(),
+                        cancelled=threading.Event(),
+                    )
+            except SourceResolutionError as exc:
+                if exc.code in ("version_mismatch", "artifact_mismatch"):
+                    raise fail("not_found") from None
                 raise fail("provider_unavailable") from None
             await context.checkpoint()
             data = self.bounded_items(
@@ -3258,8 +3374,10 @@ class AgentRuntimeService:
         await self.wait_connected(state)
         window = getattr(state, "delivery_window", None)
         if window is not None:
-            await window.wait()
+            with stage("backpressure_wait_ms"):
+                await window.wait()
         async with state.lock:
+            started = monotonic()
             if getattr(state, "local_context_turn", False):
                 from .context_work import context_work
 
@@ -3275,6 +3393,7 @@ class AgentRuntimeService:
                 sequence = self._emit_checked(
                     state, event_type, payload, source_ids, retained_source_ids
                 )
+            stage_sample("event_write_ms", started)
             if window is not None:
                 window.published = sequence
             state.changed.set()
@@ -3527,6 +3646,25 @@ class AgentRuntimeService:
             if file_settings is not None and not any(file_settings.values()):
                 evidence = SkillOutput(
                     dict(mode="selected_files", hits=[]), tuple(state.source_ids)
+                )
+            elif (
+                tool == "auto_retrieval"
+                and arguments.get("automatic") is True
+                and arguments.get("query") == query
+                and len(references) == 1
+                and references[0]["kind"] == "public_selection"
+                and direct_selection(query)
+            ):
+                # Resolution above and live registration below share the normal
+                # version, settings, budget and settlement fences.
+                evidence = SkillOutput(
+                    dict(
+                        mode="auto_retrieval",
+                        routingMode="selected_public",
+                        sources=[],
+                        warnings=[],
+                        summary="仅使用已核验的公开选文。",
+                    )
                 )
             else:
                 evidence = await self.skills.call(state, tool, arguments)

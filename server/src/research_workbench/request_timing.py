@@ -6,6 +6,36 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from time import monotonic
 
+STAGES = (
+    "tree_snapshot_ms",
+    "fts_ms",
+    "public_scan_ms",
+    "notes_auth_ms",
+    "tool_tx_ms",
+    "event_write_ms",
+    "backpressure_wait_ms",
+    "ipc_ms",
+)
+
+
+def stage_sample(key, started, *, fallback_reason=None):
+    with suppress(Exception):
+        if key in STAGES:
+            payload = {key: round((monotonic() - started) * 1000, 3)}
+            if fallback_reason in ("snapshot_changed", "capacity_or_stale"):
+                payload["fallback_reason"] = fallback_reason
+            logging.getLogger(__name__).info("agent_stage", extra=payload)
+
+
+@contextmanager
+def stage(key, *, fallback_reason=None):
+    start = monotonic()
+    try:
+        yield
+    finally:
+        stage_sample(key, start, fallback_reason=fallback_reason)
+
+
 FIELDS = (
     "loop_lag_ms",
     "dep_queue_ms",

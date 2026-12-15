@@ -17,6 +17,21 @@ ALIASES = {
 }
 
 
+def direct_selection(query):
+    # Accept only self-contained transformations. Extra clauses fall back to retrieval.
+    text = re.sub(r"\s+", "", query).strip("。！？?!").lower()
+    target = r"(?:这(?:一)?段(?:选文|话|文字|原文|内容|文本)?|这句话|所选(?:内容|文本|段落|文字)|选文|原文|上文)"
+    style = r"(?:(?:请|帮我|用[一二两三四五\d]+句话|用大白话|通俗(?:易懂)?(?:地)?|简单(?:地)?|简要|直接|只|一下)){0,5}"
+    action = r"(?:解释|解读|概括|总结|改写|翻译|翻译成(?:中文|英文|英语|汉语)|说明)"
+    return bool(
+        re.fullmatch(
+            rf"{style}(?:{action}(?:一下)?(?:{target})?(?:做了什么优化|是什么意思|的意思|的要点|成中文|成英文)?|(?:把|将)?{target}{style}{action}(?:一下)?|{target}是什么意思)"
+            r"|(?:please)?(?:explain|summarize|rewrite|paraphrase|translate)(?:this|the)?(?:selection|passage|paragraph|text|excerpt)?(?:insimpleterms|intoenglish|intochinese)?",
+            text,
+        )
+    )
+
+
 def keywords(query):
     quoted = re.findall(r'[“「"]([^”」"]{1,160})[”」"]', query)
     if quoted:

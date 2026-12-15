@@ -38,6 +38,7 @@ class MetadataOnlyFormatter(logging.Formatter):
     # Unrecognized third-party messages become a generic event. In particular,
     # httpx request URLs, Uvicorn tracebacks and OAuth callback queries are dropped.
     EVENTS = {
+        "agent_stage": "agent_stage",
         "agent_timing": "agent_timing",
         "Agent outbox failed (%s)": "agent_outbox_failed",
         "agent_worker_failed": "agent_worker_failed",
@@ -119,14 +120,19 @@ class MetadataOnlyFormatter(logging.Formatter):
             else "runtime_event"
         )
         stamp = datetime.fromtimestamp(record.created, timezone.utc).isoformat()
-        if event == "agent_timing":
-            from .request_timing import FIELDS
+        if event in ("agent_timing", "agent_stage"):
+            from .request_timing import FIELDS, STAGES
 
             metadata = {}
-            for key in FIELDS:
+            for key in STAGES if event == "agent_stage" else FIELDS:
                 value = getattr(record, key, None)
                 if type(value) in (int, float) and 0 <= value < 2**63:
                     metadata[key] = value
+            if event == "agent_stage" and getattr(record, "fallback_reason", None) in (
+                "snapshot_changed",
+                "capacity_or_stale",
+            ):
+                metadata["fallback_reason"] = record.fallback_reason
             if getattr(record, "kind", None) in ("sessions", "events"):
                 metadata["kind"] = record.kind
             return f"{stamp} {record.levelname} {event} {json.dumps(metadata, sort_keys=True)}"

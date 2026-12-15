@@ -237,7 +237,7 @@ function mergeTurnStatus(known: AgentTurn | undefined, incoming: AgentTurn): Age
 }
 export function turnSourcesUnavailable(receipt?: Partial<AgentTurn> | null): boolean {
   return !!receipt && (!!receipt.referencesUnavailable
-    || ["unauthenticated", "authz_stale", "forbidden", "not_found"].includes(receipt.errorCode || ""));
+    || ["unauthenticated", "authz_stale", "forbidden", "not_found", "source_revoked"].includes(receipt.errorCode || ""));
 }
 // Only the live buffer needs a complete sequence of deltas. Saved messages have their own source checks.
 export function liveTurnContentUnavailable(receipt?: Partial<AgentTurn> | null): boolean {
