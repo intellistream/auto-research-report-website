@@ -113,7 +113,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         ...[...pendingNatureRef.current.values()].filter(operation => operation.projectId === action.projectId).map(operation => operation.sessionId),
         ...(selected.activeProjectId === action.projectId && selected.activeSessionId ? [selected.activeSessionId] : []),
       ];
-      for (const id of removed) { pendingTurnOpRef.current.delete(id); unresolvedBySessionRef.current.delete(id); pendingNatureRef.current.delete(id); }
+      for (const id of removed) {
+        pendingTurnOpRef.current.delete(id); unresolvedBySessionRef.current.delete(id);
+        const operation = pendingNatureRef.current.get(id);
+        // A content invalidation does not settle another paid request. Keep
+        // only its original identifiers/CAS tuple, never its private snapshot.
+        if ("projectId" in action && action.preserveNatureIdentity && operation)
+          pendingNatureRef.current.set(id, { ...operation, snapshot: undefined, resolveOnly: true });
+        else pendingNatureRef.current.delete(id);
+      }
     }
     if (next.activeSessionId) {
       const unresolved = Object.fromEntries(Object.entries(next.pendingFailures)
@@ -180,7 +188,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         || current.current.sessionDetail?.sessionId !== operation.sessionId || current.current.sessionDetail.studyId !== operation.projectId) return false;
       const prior = pendingNatureRef.current.get(operation.sessionId);
       if (prior) {
-        if (prior.payload.requestKey !== operation.payload.requestKey) return false;
+        if (prior.payload.requestKey !== operation.payload.requestKey || (prior.resolveOnly && !operation.resolveOnly)) return false;
         if (operation.resolveOnly && !prior.resolveOnly) {
           pendingNatureRef.current.set(operation.sessionId, { ...prior, resolveOnly: true });
           dispatch({ type: "PATCH", patch: {} });
@@ -209,7 +217,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       clearClient(rawNotesApi); clearClient(rawMemoryApi); localFilesApi.clear();
       // Clear before selecting: selectContext would otherwise park the revoked draft again.
       dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [], excludedFileIds: [] } });
-      if (id) dispatch({ type: "FORGET_DRAFTS", projectId: id });
+      if (id) dispatch({ type: "FORGET_DRAFTS", projectId: id, preserveNatureIdentity: true });
       dispatch({ type: "SELECT_PROJECT", projectId: id });
       dispatch({ type: "READER", patch: createInitialAgentWorkspaceState().reader });
       navigateContext(id); setComposerNotice("来源或访问已撤销，已清除项目正文、运行态和草稿。");

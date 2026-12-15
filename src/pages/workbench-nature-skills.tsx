@@ -31,8 +31,9 @@ type Pending = { draft: object; evidence: ProjectEvidenceItem[]; view: MaterialM
 const aborted = () => new DOMException("Aborted", "AbortError");
 const quotaRejected = (error: unknown) => error instanceof AgentApiError
   && error.status === 409 && error.code === "quota_exceeded";
-const needsStartResolution = (error: unknown) => isManifestRebuildError(error) || quotaRejected(error)
-  || (error instanceof AgentApiError && error.status === 409 && error.code === "request_key_conflict");
+const keyConflict = (error: unknown) => error instanceof AgentApiError && error.status === 409
+  && [error.code, error.details?.reason].includes("request_key_conflict");
+const needsStartResolution = (error: unknown) => isManifestRebuildError(error) || quotaRejected(error) || keyConflict(error);
 
 /** All private bodies stay in React memory and are stamped with their requesting scope. */
 export function useWorkbenchNatureSkills(options: Options) {
@@ -299,17 +300,26 @@ export function useWorkbenchNatureSkills(options: Options) {
     <button type="button" disabled={preparing || !!outstanding} onClick={() => { setPending(undefined); setError(""); }}>取消材料确认</button>
     <small>仅取消本次分析，已存入项目的资料保留</small>
   </div>;
-  const recoveryCard = outstanding && (outstanding.resolveOnly || !currentCard || currentCard.requestKey !== outstanding.payload.requestKey) &&
-    <div className="wb-nature-confirmation" role="status">
-      <p>{outstanding.resolveOnly
-        ? "原请求状态尚未确认。核实原运行不会启动或扣费；若未启动，将停用旧材料清单并保留草稿。"
-        : "科研运行的启动回执尚未确认。可沿用原请求核实或继续启动，不会创建新的请求标识。"}</p>
-      <button type="button" disabled={preparing || !options.canWrite || !available} onClick={() => {
-        void submitOperation(outstanding, true).catch(failure => {
-          if (!isAgentAbortError(failure)) setError(skillRunErrorMessage(failure));
-        });
-      }}>{outstanding.resolveOnly ? "核实并处置原科研运行" : "核实原科研运行"}</button>
-    </div>;
+  // Checking a receipt must never be a disguised paid start. Keep the
+  // existing explicit same-key continuation separate from safe resolution.
+  function recover(operation: PendingNatureOperation) {
+    void submitOperation(operation, true).catch(failure => {
+      if (isAgentAbortError(failure)) return;
+      setError(operation.resolveOnly && keyConflict(failure)
+        ? "运行版本或请求标识冲突，请联系管理员核实原请求；不会自动重新启动。"
+        : skillRunErrorMessage(failure));
+    });
+  }
+  const recoveryCard = outstanding && <div className="wb-nature-confirmation" role="status">
+    <p>科研运行的启动回执尚未确认。核实不会启动或扣费；若未启动，将停用旧材料清单并保留草稿。</p>
+    <button type="button" disabled={preparing || !options.canWrite || !available}
+      onClick={() => recover({ ...outstanding, resolveOnly: true })}>
+      {outstanding.resolveOnly ? "核实并处置原科研运行" : "核实原科研运行"}
+    </button>
+    {!outstanding.resolveOnly && (!currentCard || currentCard.requestKey !== outstanding.payload.requestKey) &&
+      <button type="button" disabled={preparing || !options.canWrite || !available}
+        onClick={() => recover(outstanding)}>沿用原确认继续启动</button>}
+  </div>;
   const showReport = useCallback(() => { focusReport(true); setTab("当前成果"); }, []);
   return { prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{manifestCard}{recoveryCard}</>, preparing, uncertain: !!outstanding,
     notice: error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };

@@ -378,6 +378,19 @@ class ArtifactStore(MaterialManifestStore):
                 confirmation=confirmation,
                 epoch=identity.epoch,
             )
+            # Check the reverse binding too: an unused key must not retire a
+            # manifest already confirmed by a different operation.
+            stored = json.loads(row["body_json"])
+            binding = stored.get("_confirmation")
+            if binding is not None and binding != dict(
+                requestKey=body.requestKey,
+                digest=confirmation.expectedDigest,
+                revision=confirmation.expectedRevision,
+                authzVersion=identity.epoch,
+            ):
+                raise fail(409, "request_key_conflict")
+            if row["state"] != "revoked" and stored.get("mode") != "local_skill":
+                raise fail(409, "local_skill_manifest_required")
             prior = db.execute(
                 "SELECT * FROM agent_skill_runs WHERE request_key=?", (body.requestKey,)
             ).fetchone()
@@ -401,7 +414,11 @@ class ArtifactStore(MaterialManifestStore):
                 digest = hashlib.sha256(normalized.encode()).hexdigest()
                 if json.loads(prior["checkpoint_json"]).get("requestDigest") != digest:
                     raise fail(409, "request_key_conflict")
-            elif self._request_key_used(db, body.requestKey):
+            elif self._request_key_used(db, body.requestKey) or db.execute(
+                "SELECT 1 FROM agent_skill_runs WHERE manifest_id=?", (body.manifestId,)
+            ).fetchone():
+                # Even an invalid manifest must not be retired on behalf of
+                # a different run; verify ownership before any mutation.
                 raise fail(409, "request_key_conflict")
 
             if row["state"] == "revoked":
@@ -438,11 +455,6 @@ class ArtifactStore(MaterialManifestStore):
                     db, current, None if current["state"] == "revoked" else manifest
                 )
 
-            # Do not retire a still-valid manifest used by a different run.
-            if db.execute(
-                "SELECT 1 FROM agent_skill_runs WHERE manifest_id=?", (body.manifestId,)
-            ).fetchone():
-                raise fail(409, "request_key_conflict")
             revoke_manifest_records(
                 db, [body.manifestId], reason="start_not_committed", now=self.clock()
             )

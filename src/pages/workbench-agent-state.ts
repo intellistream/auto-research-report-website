@@ -157,7 +157,7 @@ export type AgentWorkspaceAction =
   | { type: "SELECT_SESSION"; sessionId: string; projectId: string | null }
   | { type: "START_NEW_SESSION"; projectId: string | null }
   | { type: "MOVE_SESSION_DRAFT"; sessionId: string; projectId: string | null }
-  | { type: "FORGET_DRAFTS"; projectId: string }
+  | { type: "FORGET_DRAFTS"; projectId: string; preserveNatureIdentity?: true }
   | { type: "FORGET_DRAFTS"; sessionId: string }
   | { type: "TOGGLE_PROJECT"; projectId: string }
   | { type: "ADD_REFERENCE"; reference: StructuredReferenceChip }

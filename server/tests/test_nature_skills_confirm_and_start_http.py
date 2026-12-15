@@ -385,6 +385,23 @@ def test_resolve_start_checks_scope_and_original_confirmation(site):
     empty_ledger(site)
 
 
+def test_resolve_start_cannot_retire_another_confirmation(site, pdf):
+    mid, body = draft(site, pdf)
+    url = route(site, mid)
+    confirmed = site.client.post(url, json=body)
+    assert confirmed.status_code == 200, confirmed.text
+    resolve = url.replace("/confirm", "/resolve-start")
+    wrong = site.client.post(resolve, json=body | SKILL | {"requestKey": str(uuid4())})
+    assert wrong.status_code == 409, wrong.text
+    assert wrong.json()["detail"]["code"] == "request_key_conflict"
+    assert read(site, mid)["state"] == "confirmed"
+    right = site.client.post(resolve, json=body | SKILL)
+    assert right.status_code == 200, right.text
+    assert right.json() == {"state": "not_started", "run": None}
+    assert read(site, mid)["state"] == "revoked"
+    empty_ledger(site)
+
+
 def test_quota_rollback(site, pdf):
     mid, body = draft(site, pdf)
     with site.store.control.transaction() as db:

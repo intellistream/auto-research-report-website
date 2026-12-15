@@ -393,11 +393,11 @@ it("restores an unknown Nature operation across repeated route unmounts and expl
   expect(input().disabled).toBe(true); expect(posts("/confirm-and-start")).toHaveLength(1);
   interceptor = (path, init) => path.endsWith("/confirm-and-start") && init.method === "POST"
     ? json({ detail: { code: "stage_executor_unavailable" } }, 503) : undefined;
-  fireEvent.click(screen.getByRole("button", { name: "核实原科研运行" }));
+  fireEvent.click(screen.getByRole("button", { name: "沿用原确认继续启动" }));
   await screen.findByText("科研执行器尚未接入，暂时无法启动或恢复。");
   expect(input().disabled).toBe(true); expect(posts("/confirm-and-start")[1][1]?.body).toBe(original);
   interceptor = undefined;
-  fireEvent.click(screen.getByRole("button", { name: "核实原科研运行" }));
+  fireEvent.click(screen.getByRole("button", { name: "沿用原确认继续启动" }));
   await waitFor(() => expect(posts("/confirm-and-start")).toHaveLength(3));
   expect(posts("/confirm-and-start")[2][1]?.body).toBe(original);
   await waitFor(() => expect(input().value).toBe(""));
@@ -413,7 +413,7 @@ it.each(["same-mount", "route-return"] as const)("resolves a stale unknown Natur
   if (mode === "route-return") await leaveAndReturn();
   interceptor = path => path.endsWith("/confirm-and-start")
     ? json({ detail: { code: "manifest_rebuild_required", reason: "source_revision_changed", rebuildRequired: true } }, 409) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: mode === "same-mount" ? "确认并开始分析" : "核实原科研运行" }));
+  fireEvent.click(await screen.findByRole("button", { name: mode === "same-mount" ? "确认并开始分析" : "沿用原确认继续启动" }));
   await screen.findByRole("button", { name: "核实并处置原科研运行" });
   expect(input().disabled).toBe(true);
   await leaveAndReturn();
@@ -446,7 +446,7 @@ it("recovers an already started Nature run after a stale replay and never starts
   interceptor = path => path.endsWith("/confirm-and-start")
     ? json({ detail: { code: "manifest_rebuild_required", reason: "source_revision_changed", rebuildRequired: true } }, 409)
     : path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  fireEvent.click(await screen.findByRole("button", { name: "沿用原确认继续启动" }));
   fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
   await waitFor(() => expect(input().value).toBe(""));
   expect(posts("/confirm-and-start")).toHaveLength(2);
@@ -490,7 +490,7 @@ it.each(["same-mount", "route-return"] as const)("resolves quota rejection of an
   if (mode === "route-return") await leaveAndReturn();
   interceptor = path => path.endsWith("/confirm-and-start")
     ? json({ detail: { code: "quota_exceeded" } }, 409) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: mode === "same-mount" ? "确认并开始分析" : "核实原科研运行" }));
+  fireEvent.click(await screen.findByRole("button", { name: mode === "same-mount" ? "确认并开始分析" : "沿用原确认继续启动" }));
   await screen.findByRole("button", { name: "核实并处置原科研运行" });
   expect(input().disabled).toBe(true);
   await leaveAndReturn();
@@ -518,7 +518,7 @@ it("resolves a revoked original run after a request-key conflict without fetchin
   interceptor = path => path.endsWith("/confirm-and-start")
     ? json({ detail: { code: "request_key_conflict" } }, 409)
     : path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  fireEvent.click(await screen.findByRole("button", { name: "沿用原确认继续启动" }));
   await screen.findByRole("button", { name: "核实并处置原科研运行" });
   expect(input().disabled).toBe(true);
   await leaveAndReturn();
@@ -555,6 +555,28 @@ it("keeps the original identity locked when authoritative resolution rejects a g
   expect(input().disabled).toBe(true);
   expect(posts("/confirm-and-start").map(([, init]) => init?.body)).toEqual([original, original]);
   expect(posts("/resolve-start").map(([, init]) => init?.body)).toEqual([original]);
+});
+
+it.each(["same-mount", "route-return"] as const)("checks an unknown receipt directly without dispatching another start: %s", async mode => {
+  await mountNatureRoute(); await prepare(); const draft = input().value;
+  interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  const original = posts("/confirm-and-start")[0][1]?.body;
+  if (mode === "route-return") await leaveAndReturn();
+  interceptor = path => path.endsWith("/resolve-start") ? Promise.reject(new TypeError("lost resolution")) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  await screen.findByText("连接中断，请重新读取持久状态。");
+  expect(screen.queryByRole("button", { name: "确认并开始分析" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "沿用原确认继续启动" })).toBeNull();
+  expect(input().disabled).toBe(true);
+  await leaveAndReturn();
+  interceptor = path => path.endsWith("/resolve-start") ? json({ state: "not_started", run: null }) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe(draft);
+  expect(posts("/confirm-and-start")).toHaveLength(1);
+  expect(posts("/resolve-start").map(([, init]) => init?.body)).toEqual([original, original]);
 });
 
 const untrustedScientificText = '<script>globalThis.injected = true</script><img src="https://assets.invalid/probe.png"> ![](https://assets.invalid/image.png) [原文](https://assets.invalid/paper)';
