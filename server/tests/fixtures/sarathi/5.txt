@@ -1,0 +1,123 @@
+Algorithm 1 Request-level batching. New requests are admit-
+ted only if there are no decodes left (line 3). This optimizes
+TBT but wastes GPU compute in many decode-only iterations
+(line 10) with potentially small batch sizes.
+1: Initialize current batch B ←/0
+2: while True do
+3:
+if B = /0 then
+4:
+Rnew ←get_next_request()
+5:
+while can_allocate_request(Rnew) do
+6:
+B ←B+Rnew
+7:
+Rnew ←get_next_request()
+8:
+prefill(B)
+9:
+else
+10:
+decode(B)
+11:
+B ←filter_finished_requests(B)
+Algorithm 2 Iteration-level batching (vLLM). Prefills are exe-
+cuted eagerly (lines 8-9), potentially introducing a generation
+stall for ongoing decodes (line 12).
+1: Initialize current batch B ←/0
+2: while True do
+3:
+Bnew ←/0
+4:
+Rnew ←get_next_request()
+5:
+while can_allocate_request(Rnew) do
+6:
+Bnew ←Bnew +Rnew
+7:
+Rnew ←get_next_request()
+8:
+if Bnew̸ = /0 then
+9:
+prefill(Bnew)
+10:
+B ←B+Bnew
+11:
+else
+12:
+decode(B)
+13:
+B ←filter_finished_requests(B)
+(MQA) [61], Group Query Attention (GQA) [30] in leading
+edge LLM models like LLaMA2 [66], Falcon [31] and Yi [24]
+has also significantly helped in alleviating memory bottleneck
+in LLM inference. For instance, LLaMA2-70B model has a
+8× smaller KV-cache footprint compared to LLaMA-65B.
+2.3
+Multi-GPU LLM Inference
+With ever-increasing growth in model sizes, it becomes nec-
+essary to scale LLMs to multi-GPU or even multi-node de-
+ployments [22,59]. Furthermore, LLM inference throughput,
+specifically that of the decode phase is limited by the maxi-
+mum batch size we can fit on a GPU. Inference efficiency can
+therefore benefit from model-parallelism which allows larger
+batch sizes by sharding model weights across multiple GPUs.
+Prior work has employed both tensor-parallelism (TP) [64]
+and pipeline-parallelism (PP) [7,72,75] for this purpose.
+TP shards each layer across the participating GPUs by split-
+ting the model weights and KV-cache equally across GPU
+workers. This way, TP can linearly scale per-GPU batch size.
+However, TP involves a high communication cost due to two
+all-reduce operations per layer – one in attention computation
+and the other in FFN [64]. Moreover, since these commu-
+nication operations are in the critical path, TP is preferred
+only within a single node where GPUs are connected via high
+bandwidth interconnects like NVLink.
+Compared to TP, PP splits a model layer-wise, where each
+GPU is responsible for a subset of layers. To keep all GPUs in
+the ‘pipeline’ busy, micro-batching is employed. These micro-
+batches move along the pipeline from one stage to the next at
+each iteration. PP has much better compute-communication
+ratio compared to TP, as it only needs to send activations once
+for multiple layers of compute. Furthermore, PP requires com-
+munication only via point-to-point communication operations,
+compared to the more expensive allreduces in TP. Thus, PP is
+more efficient than TP when high-bandwidth interconnects
+are unavailable e.g., in cross-node deployments.
+2.4
+Performance Metrics
+There are two primary latency metrics of interest for LLM
+serving: TTFT (time-to-first-token) and TBT (time-between-
+tokens). For a given request, TTFT measures the latency of
+generating the first output token from the moment a request
+arrives in the system. This metric reflects the initial respon-
+siveness of the model. TBT on the other hand measures the
+interval between the generation of consecutive output tokens
+of a request, and affects the overall perceived fluidity of the
+response. When system is under load, low throughput can lead
+to large scheduling delays and consequently higher TTFT.
+In addition, we use a throughput metric, Capacity, defined
+as the maximum request load (queries-per-second) a system
+can sustain while meeting certain latency targets. Higher
+capacity is desirable because it reduces the cost of serving.
+2.5
+Scheduling Policies for LLM Inference
+The scheduler is responsible for admission control and batch-
+ing policy. For the ease of exposition, we investigate existing
+LLM inference schedulers by broadly classifying them under
+two categories – prefill-prioritizing and decode-prioritizing.
+Conventional inference engines like FasterTransformer [7],
+Triton Inference Server [17] use decode-prioritizing sched-
+ules with request-level batching i.e., they pick a batch of
+requests and execute it until all requests in the batch com-
+plete (Algorithm 1). This approach reduces the operational
+complexity of the scheduling framework but at the expense of
+inefficient resource utilization. Different requests in a batch
+typically have a large variation in the number of input and
+output tokens. Request-level schedulers pad shorter requests
+with zeros to match their length with the longest request in
+the batch which results in wasteful compute and longer wait
+times for pending requests [75].
+120    18th USENIX Symposium on Operating Systems Design and Implementation
+USENIX Association

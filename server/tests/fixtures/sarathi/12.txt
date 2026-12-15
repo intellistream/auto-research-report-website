@@ -1,0 +1,131 @@
+SLO-S
+SLO-R
+SLO-S
+SLO-R
+0
+1
+2
+Max Capacity
+2.78x
+2.15x
+4.00x
+2.44x
+Mistral-7B
+Yi-34B
+Orca
+vLLM
+Sarathi-Serve
+(a) Dataset: openchat_sharegpt4.
+SLO-S
+SLO-R
+SLO-S
+SLO-R
+0.0
+0.5
+1.0
+Max Capacity
+1.82x
+1.97x
+1.69x
+1.94x
+Mistral-7B
+Yi-34B
+(b) Dataset: arxiv_summarization.
+Figure 10: Capacity (in queries per second) of Mistral-7B and
+Yi-34B with different schedulers under strict (SLO-S) and
+relaxed (SLO-R) latency SLOs.
+experiments. Sarathi-Serve consistently outperforms Orca
+and vLLM in all cases across models and workloads. Under
+strict SLO, Sarathi-Serve can sustain up to 4.0× higher load
+compared to Orca and 3.7× higher load than vLLM under
+strict SLO (Yi-34B, openchat_sharegpt4). For larger models
+using pipeline parallelism, Sarathi-Serve achieves gains of up
+to 6.3× and 4.3× compared to Orca and vLLM respectively
+(LLaMA2-70B, openchat_sharegpt4) due to few pipeline bub-
+bles.
+We observe that in most scenarios, Orca and vLLM violate
+the P99 TBT latency SLO before they can reach their maxi-
+mum serviceable throughput. Thus, we observe relaxing the
+latency target leads to considerable increase in their model
+serving capacity. In Sarathi-Serve, one can adjust the chunk
+size based on the desired SLO. Therefore, we use a strict
+token budget and split prompts into smaller chunks when
+operating under strict latency SLO. This reduces system effi-
+ciency marginally but allows us to achieve lower tail latency.
+On the other hand, when the latency constraint is relaxed,
+we increase the token budget to allow more efficient prefills.
+We use token budget of 2048 and 512 for all models under
+the relaxed and strict settings, respectively, except for the
+LLaMA2-70B relaxed configuration where we use token bud-
+get of 1536 to reduce the impact of pipeline bubbles. The
+system performance can be further enhanced by dynamically
+varying the token budget based on workload characteristics.
+We leave this exploration for future work.
+SLO-S
+SLO-R
+SLO-S
+SLO-R
+0.0
+0.5
+1.0
+Max Capacity
+5.54x
+6.31x
+4.69x
+5.62x
+LLaMA2-70B
+Falcon-180B
+Orca
+vLLM
+Sarathi-Serve
+(a) Dataset: openchat_sharegpt4.
+SLO-S
+SLO-R
+SLO-S
+SLO-R
+0.0
+0.1
+0.2
+0.3
+Max Capacity
+4.60x
+3.00x
+4.20x
+2.75x
+LLaMA2-70B
+Falcon-180B
+(b) Dataset: arxiv_summarization.
+Figure 11: Capacity of LLaMA2-70B and Falcon-180B (mod-
+els with pipeline parallelism) with different schedulers under
+strict (SLO-S) and relaxed (SLO-R) latency SLOs.
+We further notice that vLLM significantly outperforms
+Orca under relaxed setting. The reason for this is two-fold.
+First, Orca batches prompts for multiple requests together
+(max sequence length * batch size compared to max sequence
+length in vLLM), which can lead to even higher tail latency
+in some cases. Second, vLLM supports a much larger batch
+size compared to Orca. The lower batch size in Orca is due to
+the lack of PagedAttention and the large activation memory
+footprint associated with processing batches with excessively
+large number of tokens.
+Finally, note
+that the
+capacity of each system
+is
+higher for openchat_sharegpt4 dataset compared to the
+arxiv_summarization dataset. This is expected because
+prompts in the arxiv_summarization datasets are much longer
+- 7059 vs 1730 median tokens as shown in Table 2. The larger
+prompts makes Orca and vLLM more susceptible to latency
+violations due to higher processing time of these longer pre-
+fills.
+5.2
+Throughput-Latency Tradeoff
+To fully understand the throughput-latency tradeoff in LLM
+serving systems, we vary the P99 TBT latency SLO and ob-
+serve the impact on system capacity for vLLM and Sarathi-
+Serve. Figure 12 shows the results for Mistral-7B and Yi-
+34B models with five different SLO values for the open-
+chat_sharegpt4 dataset.
+USENIX Association
+18th USENIX Symposium on Operating Systems Design and Implementation    127

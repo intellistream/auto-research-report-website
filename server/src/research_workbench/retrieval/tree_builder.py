@@ -163,17 +163,24 @@ def build_search_text(text: str, tokenizer_version: str = TOKENIZER_VERSION) -> 
     if tokenizer_version != TOKENIZER_VERSION:
         raise ValueError("unsupported tokenizer version")
     normalized = unicodedata.normalize("NFKC", text).casefold()
-    terms: list[str] = []
+    return " ".join(term for term, _, _ in search_terms(normalized))
+
+
+def search_terms(normalized: str):
+    """Yield index terms and their spans in NFKC casefolded text."""
     for match in _SEARCH.finditer(normalized):
         term = match.group()
+        start = match.start()
         if _IS_CJK.fullmatch(term[0]):
-            terms.extend(term[i : i + 2] for i in range(len(term) - 1))
-            terms.extend(term)
+            for width in (2, 1):
+                for i in range(start, match.end() - width + 1):
+                    yield normalized[i : i + width], i, i + width
         else:
-            terms.append(term)
+            yield term, start, match.end()
             if any(c in term for c in "_.-:/"):
-                terms.extend(part for part in re.split(r"[_.:/-]+", term) if part and part != term)
-    return " ".join(terms)
+                for part in re.finditer(r"[^_.:/-]+", term):
+                    if part.group() != term:
+                        yield part.group(), start + part.start(), start + part.end()
 
 
 def _pointer(path: str, key: str | int) -> str:

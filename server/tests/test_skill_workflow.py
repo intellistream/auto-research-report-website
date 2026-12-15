@@ -867,16 +867,24 @@ def test_unconfigured_executor_rejects_work_without_creating_stalled_runs(runs):
 
 
 def test_stage_configuration_timeout_headroom_and_legacy_deep_enum(runs):
+    from research_workbench.agent_skills.workflow_specs import request_budget_seconds
+
     for skill in WORKFLOWS:
+        assert sum(s.timeoutSeconds for s in workflow(skill, "v1")) + 5 < request_budget_seconds()
         for stage in workflow(skill, "v1"):
             assert stage.maxOutputChars > 0 and 0 <= stage.maxBoundedLoops <= 3
-            assert 120 <= stage.timeoutSeconds <= 150
+            assert stage.timeoutSeconds == 220
     assert (
-        workflow("paper_reading", "v1", timeouts={"ingest_evidence": 460})[0].timeoutSeconds == 460
+        workflow("paper_reading", "v1", timeouts={"ingest_evidence": 460}, request_budget=465)[
+            0
+        ].timeoutSeconds
+        == 460
     )
     for timeout in (0, -1, 461, float("inf"), float("nan")):
         with pytest.raises(ValueError):
-            workflow("paper_reading", "v1", timeouts={"ingest_evidence": timeout})
+            workflow(
+                "paper_reading", "v1", timeouts={"ingest_evidence": timeout}, request_budget=465
+            )
     parsed = CreateSkillRun(
         skillKey="deep_research", workflowVersion="v1", manifestId="manifest", requestKey="key"
     )

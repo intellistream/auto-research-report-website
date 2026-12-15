@@ -10,6 +10,8 @@ import {
 } from "./workbench-agent-api";
 
 export const MAX_SSE_FRAME_BYTES = 65_536;
+// Together with the transport's frame byte limit, bounds retained unapproved data.
+export const MAX_REVALIDATION_EVENTS = 256;
 const RECONNECT_DELAYS = [250, 500, 1000, 2000, 3000] as const;
 export type AgentStreamState = "reconnecting" | "connected" | "completed" | "cancelled" | "failed";
 export interface AgentTurnStreamResult {
@@ -26,6 +28,8 @@ export interface AgentTurnStreamHandle {
 export interface AgentStreamOptions extends AgentClientOptions {
   turnId: string; eventsUrl?: string; lastEventId?: string | null; signal?: AbortSignal;
   onEvent?: (event: AgentSSEEvent) => void;
+  // A consumer may suspend rendering during an authorization check.
+  appliedCursor?: () => string | null;
   onStateChange?: (state: AgentStreamState) => void;
   onError?: (error: AgentApiError) => void;
   reconnectWindowMs?: number;
@@ -228,9 +232,6 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
       return;
     }
     if (completion || event.seq <= lastSeq) return;
-    recovered();
-    lastSeq = event.seq;
-    lastEventId = event.id;
     if (event.event === "error" && ["unauthenticated", "authz_stale", "forbidden"].includes(event.payload.code)) {
       throw new AgentApiError(event.payload.message, event.payload.code, event.payload.code === "forbidden" ? 403 : 401, {
         authLost: true, traceId: event.payload.traceId, details: { ...event.payload },
@@ -238,6 +239,12 @@ function startStream(auth: AgentClientAuthProvider, options: AgentStreamOptions,
     }
     if (event.event === "turn.completed") { completion = event; closeReader(); }
     options.onEvent?.(event);
+    const applied = options.appliedCursor ? options.appliedCursor() : event.id;
+    if (applied === event.id) {
+      recovered();
+      lastSeq = event.seq;
+      lastEventId = applied;
+    }
   };
   if (options.signal?.aborted) abort(); else options.signal?.addEventListener("abort", abort, { once: true });
   const done = (async (): Promise<AgentTurnStreamResult> => {

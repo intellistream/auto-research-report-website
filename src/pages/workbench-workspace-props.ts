@@ -8,6 +8,7 @@ import type { WorkbenchAgentStreamClient } from "./workbench-agent-stream";
 import type { MemoryClientLike, NotesClientLike, WorkbenchMemoryPanelProps, WorkbenchMemoryProposalProps, WorkbenchReportPanelAgentProps } from "./workbench-agent-contracts";
 import type { ContentFailure } from "./WorkbenchContentState";
 import type { AgentSelectionDraft } from "./AgentSelectionContext";
+import type { SessionValidationSnapshot } from "./WorkbenchSession";
 
 export interface WorkbenchAgentReportSlotProps {
   api: WorkbenchApi; available: boolean; job?: Job; jobId?: string; jobs: Job[]; error?: string | ContentFailure; context: string;
@@ -20,6 +21,8 @@ export interface WorkbenchAgentWorkspaceProps {
   floating?: boolean; initialSelection?: AgentSelectionDraft;
   /** Existing authenticated draft may stay editable during a silent session check. */
   draftEditable?: boolean;
+  /** Only a previously verified, unexpired login may buffer unapproved stream events. */
+  routineRevalidating?: boolean; sessionValidation?: SessionValidationSnapshot;
   selectionPreviewContainer?: HTMLElement | null;
   api: WorkbenchApi; session: Session; available: boolean; researchSearch: string; onNavigate: (path: string) => void;
   onArchives: () => void; deletedReports: ReadonlySet<string>; onReportDeleted: (id: string) => void;

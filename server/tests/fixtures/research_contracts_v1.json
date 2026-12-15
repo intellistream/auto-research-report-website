@@ -2,6 +2,92 @@
   "schemaVersion": 1,
   "cases": [
     {
+      "name": "ResearchReference valid",
+      "model": "ResearchReference",
+      "valid": true,
+      "value": {
+        "runId": "r1",
+        "artifactId": "a1",
+        "revision": 1,
+        "blockId": "b3"
+      }
+    },
+    {
+      "name": "ResearchReference rejects extra",
+      "model": "ResearchReference",
+      "valid": false,
+      "value": {
+        "runId": "r1",
+        "artifactId": "a1",
+        "revision": 1,
+        "blockId": "b3",
+        "extra": true
+      }
+    },
+    {
+      "name": "ResearchReference rejects weak type",
+      "model": "ResearchReference",
+      "valid": false,
+      "value": {
+        "runId": "r1",
+        "artifactId": "a1",
+        "revision": "1",
+        "blockId": "b3"
+      }
+    },
+    {
+      "name": "ResearchTurnInput valid",
+      "model": "ResearchTurnInput",
+      "valid": true,
+      "value": {
+        "ref": {
+          "runId": "r1",
+          "artifactId": "a1",
+          "revision": 1,
+          "blockId": "b3"
+        },
+        "intent": "ask",
+        "query": "为什么",
+        "requestKey": "turn-one",
+        "expectedRevision": 1
+      }
+    },
+    {
+      "name": "ResearchTurnInput rejects extra",
+      "model": "ResearchTurnInput",
+      "valid": false,
+      "value": {
+        "ref": {
+          "runId": "r1",
+          "artifactId": "a1",
+          "revision": 1,
+          "blockId": "b3"
+        },
+        "intent": "ask",
+        "query": "为什么",
+        "requestKey": "turn-one",
+        "expectedRevision": 1,
+        "extra": true
+      }
+    },
+    {
+      "name": "ResearchTurnInput rejects weak type",
+      "model": "ResearchTurnInput",
+      "valid": false,
+      "value": {
+        "ref": {
+          "runId": "r1",
+          "artifactId": "a1",
+          "revision": 1,
+          "blockId": "b3"
+        },
+        "intent": "ask",
+        "query": "为什么",
+        "requestKey": "turn-one",
+        "expectedRevision": "1"
+      }
+    },
+    {
       "name": "PaperIdentity valid",
       "model": "PaperIdentity",
       "valid": true,

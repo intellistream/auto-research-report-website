@@ -1,0 +1,16 @@
+This paper is included in the Proceedings of the 
+18th USENIX Symposium on Operating Systems 
+Design and Implementation.
+July 10–12, 2024 • Santa Clara, CA, USA
+978-1-939133-40-3
+Open access to the Proceedings of the 
+18th USENIX Symposium on Operating 
+Systems Design and Implementation 
+is sponsored by
+Taming Throughput-Latency Tradeoff 
+in LLM Inference with Sarathi-Serve
+Amey Agrawal, Georgia Institute of Technology; Nitin Kedia, Ashish Panwar, 
+Jayashree Mohan, Nipun Kwatra, and Bhargav Gulavani, Microsoft Research India; 
+Alexey Tumanov, Georgia Institute of Technology; Ramachandran Ramjee, 
+Microsoft Research India
+https://www.usenix.org/conference/osdi24/presentation/agrawal

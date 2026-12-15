@@ -1,0 +1,108 @@
+where communication time can dominate compute. Further,
+the cost of computing self-attention grows quadratically with
+sequence length and hence can become significant for long
+contexts. [38,39,60] have proposed various techniques to min-
+imize the memory bottlenecks of self-attention with careful
+tiling and work partitioning. In addition, various paralleliza-
+tion strategies have been explore to optimize model placement.
+These techniques are orthogonal to Sarathi-Serve.
+Model optimizations: A significant body of work around
+model innovations has attempted to address the shortcomings
+of transformer-based language models or to take the next
+leap forward in model architectures, beyond transformers. For
+example, multi-query attention [61] shares the same keys
+and values across all the attention heads to reduce the size
+of the KV-cache, allowing to fit a larger batch size on the
+GPUs. Several recent works have also shown that the model
+sizes can be compressed significantly using quantization [40,
+41,43,73]. Mixture-of-expert models are aimed primarily at
+reducing the number of model parameters that get activated
+in an iteration [32,48,54]. More recently, retentive networks
+have been proposed as a successor to transformers [65]. In
+contrast, we focus on addressing the performance issues of
+popular transformer models from a GPU’s perspective.
+7
+Conclusion
+Optimizing LLM inference for high throughput and low la-
+tency is desirable but challenging. We presented a broad char-
+acterization of existing LLM inference schedulers by dividing
+them into two categories – prefill-prioritizing and decode-
+prioritizing. In general, we argue that the former category is
+better at optimizing throughput whereas the latter is better
+at optimizing TBT latency. However, none of them is ideal
+when optimizing throughput and latency are both important.
+To address this tradeoff, we introduce Sarathi-Serve—
+a system that instantiates a novel approach comprised of
+chunked-prefills and stall-free batching. Sarathi-Serve chunks
+input prompts into smaller units of work to create stall-free
+schedules. This way, Sarathi-Serve can add new requests in a
+running batch without pausing ongoing decodes. Our evalua-
+tion shows that Sarathi-Serve improves the serving capacity
+of Mistral-7B by up to 2.6× on a single A100 GPU and up to
+5.6× for Falcon-180B on 8 A100 GPUs.
+8
+Acknowledgement
+We would like to thank OSDI reviewers and our shepherd for
+their insightful feedback. This research is partly supported
+by GT Cloud Hub, under the auspices of the Institute for
+Data Engineering and Science (IDEaS), with funding from
+Microsoft, and the Center for Research into Novel Compute
+Hierarchies (CRNCH) at Georgia Tech.
+References
+[1] Amazon codewhisperer.
+https://aws.amazon.com/
+codewhisperer/.
+[2] Anthropic claude. https://claude.ai.
+[3] arxiv.org e-print archive. https://arxiv.org/.
+[4] Bing ai. https://www.bing.com/chat.
+[5] Character ai. https://character.ai.
+[6] Chatgpt. https://chat.openai.com.
+[7] Faster Transformer.
+https://github.com/NVIDIA/
+FasterTransformer.
+[8] Github copilot.
+https://github.com/features/
+copilot.
+[9] Google bard. https://bard.google.com.
+[10] Google duet ai.
+https://workspace.google.com/
+solutions/ai/.
+[11] Komo. https://komo.ai/.
+[12] Lightllm: A light and fast inference service for llm.
+https://github.com/ModelTC/lightllm.
+[13] Matrix
+multiplication
+background
+user’s
+guide.
+https://docs.nvidia.com/deeplearning/
+performance/dl-performance-matrix-
+multiplication/index.html.
+[14] Microsoft copilot. https://www.microsoft.com/en-
+us/microsoft-copilot.
+[15] Nvidia collective communications library (nccl). https:
+//developer.nvidia.com/nccl.
+[16] Nvidia dgx platform. https://www.nvidia.com/en-
+us/data-center/dgx-platform/.
+[17] NVIDIA
+Triton
+Dynamic
+Batch-
+ing.
+https://docs.nvidia.com/
+deeplearning/triton-inference-
+server/user-guide/docs/user_guide/
+model_configuration.html#dynamic-batcher.
+[18] Openai
+gpt-3:
+Understanding
+the
+architecture.
+https://www.theaidream.com/post/openai-gpt-
+3-understanding-the-architecture.
+[19] Perplexity ai. https://www.perplexity.ai/.
+[20] Replit ghostwriter.
+https://replit.com/site/
+ghostwriter.
+130    18th USENIX Symposium on Operating Systems Design and Implementation
+USENIX Association

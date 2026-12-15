@@ -1388,6 +1388,44 @@
       "title": "ProjectEvidenceItem",
       "type": "object"
     },
+    "ResearchReference": {
+      "additionalProperties": false,
+      "properties": {
+        "artifactId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Artifactid",
+          "type": "string"
+        },
+        "blockId": {
+          "pattern": "^b[1-9][0-9]{0,6}$",
+          "title": "Blockid",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "runId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "title": "Runid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "artifactId",
+        "revision",
+        "blockId"
+      ],
+      "title": "ResearchReference",
+      "type": "object"
+    },
     "ResearchRunMaterialManifest": {
       "additionalProperties": false,
       "properties": {
@@ -1502,6 +1540,52 @@
         "receipts"
       ],
       "title": "ResearchRunMaterialManifest",
+      "type": "object"
+    },
+    "ResearchTurnInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "ask",
+            "challenge",
+            "revise",
+            "append_ablation"
+          ],
+          "title": "Intent",
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Query",
+          "type": "string"
+        },
+        "ref": {
+          "$ref": "#/$defs/ResearchReference"
+        },
+        "requestKey": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[!-~]+$",
+          "title": "Requestkey",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "requestKey",
+        "ref",
+        "intent",
+        "query"
+      ],
+      "title": "ResearchTurnInput",
       "type": "object"
     },
     "ResumeSkillRun": {

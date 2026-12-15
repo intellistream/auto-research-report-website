@@ -39,6 +39,9 @@ CONFIG_KEYS = {
     "WORKBENCH_ENGINE_TIMEOUT_SECONDS",
     "WORKBENCH_ENGINE_STREAM_TIMEOUT_SECONDS",
     "WORKBENCH_RESEARCH_STRICT_ARTIFACT_VERIFICATION",
+    "WORKBENCH_RESEARCH_V2",
+    "WORKBENCH_STAGE_VERIFICATION",
+    "WORKBENCH_RESEARCH_REUSE",
     "WORKBENCH_AGENT_ENABLED",
     "WORKBENCH_AGENT_HEARTBEAT_SECONDS",
     "WORKBENCH_AGENT_DISCONNECT_GRACE_SECONDS",
@@ -179,6 +182,13 @@ def load_configuration(path):
         )
     ):
         raise ValueError("unsupported configuration")
+    for key in (
+        "WORKBENCH_RESEARCH_V2",
+        "WORKBENCH_STAGE_VERIFICATION",
+        "WORKBENCH_RESEARCH_REUSE",
+    ):
+        if key in config and config[key] not in {"0", "1"}:
+            raise ValueError(f"{key} must be 0 or 1")
     if not config.get("WORKBENCH_WEB_DIR"):
         raise ValueError("an explicit reviewed workbench web artifact is required")
     return config

@@ -10,7 +10,8 @@ from types import SimpleNamespace
 from ..project_evidence.resolver import fail
 from .claim_checks import verified_fact
 from .nature_skill_prompts import build_prompt, span_input
-from .paper_index import VERSION, digest, index
+from .paper_index import VERSION, digest, evidence_groups, evidence_topics, index, table_parts
+from .workflow_specs import output_cap
 
 
 def enabled():
@@ -41,28 +42,40 @@ def order(spans, query):
             groups.setdefault(s["sourceKey"], []).append(sid)
 
     def rank(ids):
-        core, targets, other = {}, [], []
+        core, anchors, targets, other = {}, [], [], []
         refs = set()
         for i in ids:
             s = spans[i]
             path = " ".join(s["sectionPath"]).lower()
             text = s["text"].lower()
             if s["kind"] != "heading" and re.search(
-                r"abstract|method|experiment|result|limitation|appendix|摘要|方法|实验|结果|局限|附录",
+                r"abstract|method|experiment|evaluation|result|limitation|appendix|摘要|方法|实验|评估|结果|局限|附录",
                 path,
             ):
                 core.setdefault(path, i)
-            if (
-                s["kind"] in ("caption", "table")
-                or any(t in text or t in path for t in terms)
-                or re.search(r"however|contrary|except|ablation|反例|相反|消融", text)
+            if s["kind"] in ("caption", "table", "table_header"):
+                anchors.append(i)
+                refs.update(re.findall(r"(?:fig(?:ure)?\.?|table|图|表)\s*\d+", text))
+            elif any(t in text or t in path for t in terms) or re.search(
+                r"however|contrary|except|ablation|反例|相反|消融", text
             ):
                 targets.append(i)
                 refs.update(re.findall(r"(?:fig(?:ure)?\.?|table|图|表)\s*\d+", text))
             else:
                 other.append(i)
         links = [i for i in other if any(r in spans[i]["text"].lower() for r in refs)]
-        return list(dict.fromkeys([*core.values(), *targets, *links, *other]))
+        # Measurements and ablations get a turn before background diagrams;
+        # otherwise early mechanism captions can exhaust a long paper's window.
+        anchors.sort(
+            key=lambda i: not bool(
+                re.search(
+                    r"evaluation|experiment|result|ablation|评估|实验|结果|消融",
+                    " ".join(spans[i]["sectionPath"]),
+                    re.I,
+                )
+            )
+        )
+        return list(dict.fromkeys([*core.values(), *anchors, *targets, *links, *other]))
 
     return [i for row in zip_longest(*(rank(ids) for ids in groups.values())) for i in row if i]
 
@@ -136,14 +149,260 @@ def schedule(stages, extra):
     ]
 
 
+def question(db, run, cp, default):
+    if "turn" not in cp:
+        return default
+    record = db.execute(
+        "SELECT body_json FROM research_stage_record WHERE run_id=? AND part=-4", (run,)
+    ).fetchone()
+    if not record or digest(record[0]) != cp["turn"]["digest"]:
+        raise fail(409, "source_unavailable")
+    return record[0]
+
+
+def frozen_spec(spec, plan):
+    """Respect the frozen budget and current cap without rewriting the plan."""
+    tokens = plan["output"].get(spec.stageKey.split("_read_")[0])
+    if type(tokens) is not int or not 64 <= tokens <= 16384:
+        raise fail(409, "invalid_packet_plan")
+    return replace(spec, max_output_tokens=min(tokens, output_cap()))
+
+
+def _cost(items):
+    return sum(
+        size(json.dumps(span_input(s), ensure_ascii=False, separators=(",", ":"))) + 2
+        for s in items
+    )
+
+
+def _packet_directory(base, groups, items, fragments, gaps, limit):
+    """Bound scan metadata; selected fragments and complete locators come first."""
+    selected = {s["sid"] for s in items}
+    sources = {s["sourceKey"] for s in items}
+    memberships = groups
+    figures = []
+    for entry in base.get("figuresAndTables", []):
+        key = (entry["sourceKey"], entry["page"], entry["label"])
+        complete = (
+            memberships[key] <= selected if key in memberships else entry.get("complete", False)
+        )
+        figures.append(entry | dict(complete=complete))
+    complete = [e for e in figures if e["complete"]]
+    scopes = base.get("scannedPagesBySource", {})
+    result = dict(
+        scannedPagesBySource={},
+        figuresAndTables=complete,
+        sections=[],
+        sourceGaps=[],
+        tableFragments=fragments,
+        rule=base.get("rule", ""),
+        directoryTruncated=False,
+        omittedFigures=len(figures) - len(complete),
+        omittedSections=len(base.get("sections", [])),
+        omittedGaps=len(gaps),
+        scannedSourceCount=len(scopes),
+    )
+
+    def fits():
+        return size(json.dumps(result, ensure_ascii=False, separators=(",", ":"))) <= limit
+
+    if not fits():
+        return None
+    # Never let thousands of directory pages crowd out actual evidence rows.
+    for source in sorted(scopes, key=lambda s: (s not in sources, s)):
+        result["scannedPagesBySource"][source] = scopes[source]
+        if not fits():
+            del result["scannedPagesBySource"][source]
+    for field, omitted, entries in (
+        ("figuresAndTables", "omittedFigures", [e for e in figures if not e["complete"]]),
+        ("sections", "omittedSections", base.get("sections", [])),
+        ("sourceGaps", "omittedGaps", sorted(gaps, key=lambda g: g["sourceKey"] not in sources)),
+    ):
+        for entry in entries:
+            result[field].append(entry)
+            result[omitted] -= 1
+            if not fits():
+                result[field].pop()
+                result[omitted] += 1
+    result["directoryTruncated"] = bool(
+        result["omittedFigures"]
+        or result["omittedSections"]
+        or result["omittedGaps"]
+        or len(result["scannedPagesBySource"]) < len(scopes)
+    )
+    return result
+
+
+def _select(candidates, directory, available, sent, *, groups=(), source_calls=None):
+    """Read new groups first and rotate sources by unique SIDs already sent.
+
+    Metadata is bounded and charged only for the fragments actually selected.
+    Every accepted proposal is checked against the serialized packet budget.
+    """
+    base = directory.copy()
+    limit = max(0, min(8192, available // 2))
+    memberships = {(g["sourceKey"], g["page"], g["label"]): set(g["spanIds"]) for g in groups}
+    entries, by_source = [], {}
+    for members, cost in candidates:
+        context, rows = table_parts(members)
+        pending = [s for s in rows if s["sid"] not in sent]
+        entry = dict(
+            members=members,
+            cost=cost,
+            source=members[0]["sourceKey"],
+            context={s["sid"] for s in context},
+            rows=pending or rows,
+            total=len(rows),
+            pending=len(pending),
+            large=False,
+            group=digest([s["sid"] for s in members])[:16],
+            fresh=any(s["sid"] not in sent for s in members),
+        )
+        by_source.setdefault(entry["source"], []).append(len(entries))
+        entries.append(entry)
+
+    def assemble(chosen):
+        items, fragments, gaps = [], [], []
+        for n, entry in enumerate(entries):
+            if n in chosen:
+                ids = chosen[n]
+                wanted = entry["context"] | ids if ids is not None else None
+                items.extend(
+                    entry["members"]
+                    if wanted is None
+                    else [s for s in entry["members"] if s["sid"] in wanted]
+                )
+                if ids is not None:
+                    fragments.append(
+                        dict(
+                            sourceKey=entry["source"],
+                            group=entry["group"],
+                            partial=True,
+                            totalRows=entry["total"],
+                            selectedRows=len(ids),
+                            remainingRows=max(0, entry["pending"] - len(ids)),
+                            replay=not bool(entry["pending"]),
+                        )
+                    )
+            if entry["large"]:
+                remaining = max(0, entry["pending"] - len(chosen.get(n) or ()))
+                gaps.append(
+                    dict(
+                        sourceKey=entry["source"],
+                        group=entry["group"],
+                        reason="oversize_table" if entry["total"] else "oversize_group",
+                        remainingRows=remaining,
+                        deferred=bool(remaining) or n not in chosen,
+                    )
+                )
+        meta = _packet_directory(base, memberships, items, fragments, gaps, limit)
+        if (
+            meta is None
+            or _cost(items)
+            + size(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+            + 128
+            > available
+        ):
+            return None
+        return items, meta
+
+    for n, entry in enumerate(entries):
+        entry["large"] = entry["cost"] > available or assemble({n: None}) is None
+    # Overlap/history must not be mistaken for a new complete group.
+    unread_complete = {e["source"] for e in entries if e["fresh"] and not e["large"]}
+    proposals = {}
+    for n, entry in enumerate(entries):
+        if not entry["large"]:
+            proposals[n] = None
+        elif entry["rows"] and entry["source"] not in unread_complete:
+            for row in entry["rows"]:
+                proposal = {row["sid"]}
+                if assemble({n: proposal}) is not None:
+                    proposals[n] = proposal
+                    break
+    counts = {
+        source: len({s["sid"] for n in ns for s in entries[n]["members"]} & sent)
+        for source, ns in by_source.items()
+    }
+    source_calls = source_calls or {}
+
+    def priority(source):
+        ns = by_source[source]
+        fresh = any(entries[n]["fresh"] for n in ns)
+        replay = (
+            not fresh
+            and all(n in proposals and proposals[n] is None for n in ns)
+            and assemble({n: None for n in ns}) is not None
+        )
+        return (
+            0 if fresh else 1 if replay else 2,
+            source_calls.get(source, 0) if replay else counts[source],
+            counts[source],
+            source,
+        )
+
+    order = sorted(by_source, key=priority)
+    chosen = {}
+
+    def accept(additions):
+        proposal = chosen | additions
+        if assemble(proposal) is None:
+            return False
+        chosen.update(additions)
+        return True
+
+    # Reserve a new table row before replay bundles can consume its space.
+    for source in order:
+        fresh_rows = [
+            n
+            for n in by_source[source]
+            if n in proposals and proposals[n] is not None and entries[n]["fresh"]
+        ]
+        if fresh_rows and accept({fresh_rows[0]: proposals[fresh_rows[0]]}):
+            break
+    # Protect an entirely affordable small source (e.g. six rows) as a bundle.
+    for source in order:
+        ns = by_source[source]
+        if all(n in proposals and proposals[n] is None for n in ns):
+            bundle = {n: None for n in ns}
+            if not any(entries[n]["fresh"] for n in ns):
+                fresh = [n for n in proposals if entries[n]["fresh"] and n not in bundle]
+                if fresh and not any(
+                    assemble(chosen | bundle | {n: proposals[n]}) is not None for n in fresh
+                ):
+                    continue
+            accept(bundle)
+    # Give least-read sources their minimum complete group/row before filling.
+    fresh_available = any(entries[n]["fresh"] for n in proposals)
+    for source in order:
+        if any(entries[n]["source"] == source for n in chosen):
+            continue
+        for n in by_source[source]:
+            if n in proposals and (entries[n]["fresh"] or not fresh_available):
+                if accept({n: proposals[n]}):
+                    break
+    for n in list(chosen):
+        if chosen[n] is not None:
+            for row in entries[n]["rows"]:
+                if row["sid"] not in chosen[n]:
+                    accept({n: chosen[n] | {row["sid"]}})
+    for n in proposals:
+        if n not in chosen and (entries[n]["fresh"] or not fresh_available):
+            accept({n: proposals[n]})
+    if not chosen:
+        return []
+    items, meta = assemble(chosen)
+    directory.clear()
+    directory.update(meta)
+    return items
+
+
 def build(store, db, manifest, row, spec):
     cp = json.loads(row["checkpoint_json"])
     plan = cp["paper"]
+    spec = frozen_spec(spec, plan)
     spans, issues = index(store, db, manifest, plan["ranges"])
-    if (
-        digest([spans, issues]) != plan["index"]
-        or spec.max_output_tokens != plan["output"][spec.stageKey.split("_read_")[0]]
-    ):
+    if digest([spans, issues]) != plan["index"]:
         raise fail(409, "source_unavailable")
     previous = [
         json.loads(r[0])
@@ -153,15 +412,31 @@ def build(store, db, manifest, row, spec):
         )
     ]
     sent = {i for p in previous for i in p["spanIds"]}
+    source_ids = {}
+    for i, span in spans.items():
+        if span["text"] and span["kind"] != "axis":
+            source_ids.setdefault(span["sourceKey"], set()).add(i)
+    source_calls = {}
+    for p in previous:
+        selected = set(p["spanIds"])
+        for source, ids in source_ids.items():
+            if ids <= selected:
+                source_calls[source] = source_calls.get(source, 0) + 1
     stage = SimpleNamespace(
         stage=spec,
-        query=manifest.query,
+        query=question(db, row["run_id"], cp, manifest.query),
         skillKey=row["skill_key"],
         workflowVersion="research-v2",
         materials=(),
         completedArtifacts=(),
     )
     available = plan["window"] - spec.max_output_tokens - size(build_prompt(stage).messages) - 2048
+    if "turn" in cp:
+        ids = cp["turn"]["spanIds"]
+        items = [spans[i] for i in ids if i in spans]
+        if not items or len(items) != len(ids) or size([span_input(s) for s in items]) > available:
+            return [], None, spans, issues
+        return items, packet(row["run_id"], spec.stageKey, 0, digest(plan), items), spans, issues
     history = {}
     for r in db.execute(
         "SELECT body_json FROM research_dossier WHERE run_id=? OR (id,revision) IN (SELECT parent_artifact,parent_revision FROM research_parent WHERE child_run=?) ORDER BY revision DESC",
@@ -173,6 +448,8 @@ def build(store, db, manifest, row, spec):
                     digest([claim["statement"], claim["conditions"], claim["status"]])
                 ] = claim
     ids = order(spans, manifest.query)
+    units, directory = evidence_groups(spans)
+    by_id = {sid: unit for unit in units for sid in unit}
     fresh = [i for i in ids if i not in sent]
     # Guarantee each source a turn before repeating earlier evidence.
     first = {}
@@ -192,17 +469,21 @@ def build(store, db, manifest, row, spec):
                 ][-1:]
             )
     candidates = []
-    # Reserve at least the cheapest complete paragraph for each paper.
-    minimum = {}
     # Prefer fresh sections before reading earlier evidence again.
-    replay = ids if not fresh else []
-    for i in dict.fromkeys([*first.values(), *overlap, *fresh, *history, *replay]):
+    seen = set()
+    # Keep a complete small source available for replay, rather than leaving
+    # only its first overlap group. The selector still serves unread work first.
+    for i in dict.fromkeys([*first.values(), *overlap, *fresh, *history, *ids]):
         if i not in spans:
             raise fail(409, "source_unavailable")
-        s = spans[i].copy()
-        if i in history:
-            for claim in history[i].values():
-                if claim["status"] == "supported" or set(claim["spanIds"]) == {i}:
+        if i in seen:
+            continue
+        members = []
+        for sid in by_id[i]:
+            seen.add(sid)
+            s = spans[sid].copy()
+            for claim in history.get(sid, {}).values():
+                if claim["status"] == "supported" or set(claim["spanIds"]) == {sid}:
                     s.setdefault(
                         "前次推断" if claim["status"] == "inference" else "原文事实", []
                     ).append(
@@ -213,22 +494,39 @@ def build(store, db, manifest, row, spec):
                             id=claim["id"],
                         )
                     )
-        cost = size(json.dumps(span_input(s), ensure_ascii=False, separators=(",", ":"))) + 2
-        source = s["sourceKey"]
-        minimum[source] = min(minimum.get(source, cost), cost)
-        candidates.append((s, cost))
-    items = []
-    reserved = sum(minimum.values())
-    for s, cost in candidates:
-        source = s["sourceKey"]
-        if cost <= available - reserved + minimum.get(source, 0):
-            available -= cost
-            reserved -= minimum.pop(source, 0)
-            items.append(s)
-    if minimum:
+            members.append(s)
+        candidates.append((members, _cost(members)))
+    # Reserve the exact directory overhead before selection; no late clipping.
+    directory_info = dict(
+        scannedPagesBySource={
+            key: sorted({s["page"] for s in spans.values() if s["sourceKey"] == key and s["page"]})
+            for key in first
+        },
+        figuresAndTables=[
+            {k: v for k, v in entry.items() if k != "spanIds"} | dict(complete=False)
+            for entry in directory
+        ],
+        sections=[
+            dict(
+                sourceKey=s["sourceKey"],
+                page=s["page"],
+                title=s["text"][:140],
+                topics=evidence_topics(s["text"]),
+            )
+            for s in spans.values()
+            if s["kind"] == "heading"
+        ],
+        rule="未完整注入的图表不得用于断言作者没做实验；未核实/需回查原文。",
+    )
+    items = _select(
+        candidates, directory_info, available, sent, groups=directory, source_calls=source_calls
+    )
+    if not items:
         return [], None, spans, issues
     # A multi-line fact may only travel with all its physical evidence.
     selected = {s["sid"] for s in items}
+    if items:
+        items[0]["evidenceCoverage"] = directory_info
     for s in items:
         if "原文事实" in s:
             facts = [c for c in s.pop("原文事实") if set(c["spanIds"]) <= selected]

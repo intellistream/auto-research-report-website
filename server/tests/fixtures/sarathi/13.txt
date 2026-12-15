@@ -1,0 +1,140 @@
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+0.40
+0.45
+0.50
+P99 TBT SLO (s)
+0.0
+0.5
+1.0
+1.5
+2.0
+2.5
+Max Capacity
+Mistral-7B
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+P99 TBT SLO (s)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+1.2
+1.4
+Max Capacity
+Yi-34B
+vLLM-32
+vLLM-64
+vLLM-128
+SS-512
+SS-2048
+Figure 12: Latency – Throughput tradeoff in vLLM and
+Sarathi-Serve for Mistral-7B and Yi-34B models on open-
+chat_sharegpt4 dataset. We evaluate vLLM with three differ-
+ent max batch sizes of 32, 64 and 128. For Sarathi-Serve, we
+consider token budget of 512 and 2048 with max batch size
+of 128. Sarathi-Serve delivers 3.5× higher capacity under
+stringent SLOs for Yi-34B using Stall-free batching.
+We evaluate vLLM with three different batch sizes in an
+attempt to navigate the latency-throughput trade-off as pre-
+scribed by Yu et al. [75]. The maximum capacity of vLLM
+gets capped due to generation stalls under stringent TBT
+SLOs. Notably, the capacity of vLLM remains largely iden-
+tical for all the three batch size settings. This implies that
+even though PagedAttention enables large batch sizes with
+efficient memory management – in practical situations with
+latency constraints, vLLM cannot leverage the large batch
+size due to the steep latency-throughput tradeoff made by it’s
+prefill-prioritizing scheduler.
+On the other hand, the latency-throughput tradeoff in
+Sarathi-Serve can be precisely controlled by varying the token
+budget. Sarathi-Serve achieves 3.5× higher capacity com-
+pared to vLLM under strict SLO (100ms, Mistral-7B) using a
+small token budget of 512. For scenarios with more relaxed
+SLO constraints, picking a larger token budget of 2048 allows
+Sarathi-Serve to operate more efficiently resulting in 1.65×
+higher capacity compared to vLLM (1s, Yi-34B).
+8
+16
+32
+64
+128
+Batch Size
+0.0
+0.1
+0.2
+0.3
+P50 TBT (s)
+TP8
+TP4:PP2
+(a) TBT (Falcon-180B).
+SLO-S
+SLO-R
+SLO
+0.00
+0.25
+0.50
+0.75
+1.00
+1.25
+Max Capacity
+vLLM TP8
+vLLM TP4:PP2
+Sarathi-Serve TP4:PP2
+(b) Capacity (Falcon-180B).
+Figure 13: TP scales poorly across nodes. (a) Median TBT for
+decode-only batches: cross node TP increases median TBT
+by more than 2× compared to a 4-way TP within node and
+PP across nodes. (b) Capacity under strict (SLO-S) and re-
+laxed (SLO-R) latency SLOs: Sarathi-Serve increases Falcon-
+180B’s serving capacity by 4.3× and 3.6× over vLLM’s TP-
+only and hybrid-parallel configurations under strict SLOs.
+5.3
+Making Pipeline Parallel Viable
+We now show that Sarathi-Serve makes it feasible to effi-
+ciently serve LLM inference across commodity networks
+with efficient pipeline parallelism. For these experiments, we
+run Falcon-180B over two nodes, each with four A100 GPUs,
+connected over 100 Gbps Ethernet. We evaluate model capac-
+ity under three configurations: vLLM with 8-way TP, vLLM
+with our pipeline-parallel implementation and Sarathi-Serve
+with pipeline-parallel. For PP configurations, we do 4-way
+TP within node and 2-way PP across nodes.
+Figure 13a shows the latency for decode-only batches for
+Falcon-180B with purely tensor parallel TP-8 deployment
+compared to a TP-4 PP-2 hybrid parallel configuration. We
+observe that the median latency for tensor parallelism is ∼2×
+higher than pipeline parallelism. This is because TP incurs
+high communication overhead due to cross-node all-reduces.
+Figure 13b shows the capacity for tensor and hybrid par-
+allel configurations for Falcon-180B on openchat_sharegpt4
+dataset. Note that unlike the hybrid parallel configuration, TP
+achieves low capacity even under the relaxed SLO due to
+high latency. Even though vLLM can support a fairly high
+load with hybrid parallelism under relaxed SLO, it’s perfor-
+mance drops sharply under the strict regime due to pipeline
+bubbles. Sarathi-Serve on the other hand, leverages chunked-
+prefills to reduce the variation in the execution time between
+microbatches to avoid pipeline bubbles, resulting in a 1.48×
+increase in capacity under relaxed SLOs and 3.6× increase
+in capacity under strict SLOs.
+5.4
+Ablation Study
+In this subsection, we conduct an ablation study on different
+aspects on Sarathi-Serve. In particular, we are interested in
+answering the following two questions: 1) what is the effect of
+128    18th USENIX Symposium on Operating Systems Design and Implementation
+USENIX Association
