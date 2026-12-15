@@ -414,9 +414,12 @@ class ArtifactStore(MaterialManifestStore):
                 digest = hashlib.sha256(normalized.encode()).hexdigest()
                 if json.loads(prior["checkpoint_json"]).get("requestDigest") != digest:
                     raise fail(409, "request_key_conflict")
-            elif self._request_key_used(db, body.requestKey) or db.execute(
-                "SELECT 1 FROM agent_skill_runs WHERE manifest_id=?", (body.manifestId,)
-            ).fetchone():
+            elif (
+                self._request_key_used(db, body.requestKey)
+                or db.execute(
+                    "SELECT 1 FROM agent_skill_runs WHERE manifest_id=?", (body.manifestId,)
+                ).fetchone()
+            ):
                 # Even an invalid manifest must not be retired on behalf of
                 # a different run; verify ownership before any mutation.
                 raise fail(409, "request_key_conflict")

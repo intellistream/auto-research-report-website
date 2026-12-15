@@ -358,8 +358,7 @@ function NatureRouteHarness({ store }: { store: ReturnType<typeof createComposer
     <button onClick={() => navigate(-1)}>返回工作台</button>
     {location.pathname === "/research" && <Harness overrides={{ composerDraftStore: store }} />}</>;
 }
-async function mountNatureRoute() {
-  const store = createComposerDraftStore();
+async function mountNatureRoute(store = createComposerDraftStore()) {
   render(<StrictMode><MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><NatureRouteHarness store={store} /></MemoryRouter></StrictMode>);
   await screen.findByRole("button", { name: "会话 p1" });
   await waitFor(() => expect(input().disabled).toBe(false));
@@ -577,6 +576,43 @@ it.each(["same-mount", "route-return"] as const)("checks an unknown receipt dire
   expect(input().value).toBe(draft);
   expect(posts("/confirm-and-start")).toHaveLength(1);
   expect(posts("/resolve-start").map(([, init]) => init?.body)).toEqual([original, original]);
+});
+
+it("purges revoked content without forgetting a different unresolved request in the same project", async () => {
+  const store = createComposerDraftStore();
+  const snapshot = { text: "OTHER PRIVATE DRAFT", selectedSkill: null, references: [] };
+  const payload = { skillKey: "paper_reading", workflowVersion: "v1", expectedDigest: readableManifestFixture.manifest!.digest,
+    expectedRevision: 1, requestKey: "other-pending-start", confirmExplicit: true } as const;
+  store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s2", composer: snapshot }],
+    pendingTurns: new Map(), unresolved: new Map(), researchSources: {},
+    pendingNature: new Map([["s2", { projectId: "p1", sessionId: "s2", manifestId: "m2", payload, snapshot }]]) });
+  const otherSession = { ...sessions[1], studyId: "p1", title: "同项目第二对话" };
+  const sameProject = (path: string) => path === "/api/agent/sessions"
+    ? json({ sessions: [sessions[0], otherSession], hasMore: false, total: 2 })
+    : path.endsWith("/sessions/s2") ? json({ ...otherSession, messages: [], turns: [] }) : undefined;
+  interceptor = sameProject;
+  await mountNatureRoute(store); await prepare();
+  interceptor = path => sameProject(path) ?? (path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost receipt")) : undefined);
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  run = { ...run, state: "revoked", sourceRedacted: true, errorCode: "source_revoked", completedStages: [],
+    nextStage: null, artifacts: [], receipts: [] };
+  interceptor = path => sameProject(path) ?? (path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined);
+  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  await screen.findByText("来源或访问已撤销，已清除项目正文、运行态和草稿。");
+  await leaveAndReturn();
+  fireEvent.click(await screen.findByRole("button", { name: "同项目第二对话" }));
+  await screen.findByRole("button", { name: "核实并处置原科研运行" });
+  expect(input().disabled).toBe(true);
+  expect(input().value).toBe("");
+  expect(document.body.textContent).not.toContain("OTHER PRIVATE DRAFT");
+  interceptor = path => sameProject(path) ?? (path.endsWith("/resolve-start") ? json({ state: "not_started", run: null }) : undefined);
+  fireEvent.click(screen.getByRole("button", { name: "核实并处置原科研运行" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(posts("/confirm-and-start")).toHaveLength(1);
+  expect(posts("/resolve-start")).toHaveLength(2);
+  expect(JSON.parse(String(posts("/resolve-start")[1][1]?.body))).toEqual(payload);
+  expect(String(posts("/resolve-start")[1][0])).toContain("/sessions/s2/material-manifests/m2/");
 });
 
 const untrustedScientificText = '<script>globalThis.injected = true</script><img src="https://assets.invalid/probe.png"> ![](https://assets.invalid/image.png) [原文](https://assets.invalid/paper)';

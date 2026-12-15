@@ -264,23 +264,22 @@ export function useWorkbenchNatureSkills(options: Options) {
       project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
       focusReport(false); setPending(undefined); setTab("当前成果"); latest.current.onSettled(operation, true);
     } catch (failure) {
-      if (token.isCurrent() && capturedScope === currentScope.current) {
-        // Rejection of a retry cannot prove that a previous lost receipt never started.
-        if (!recovering && failure instanceof AgentApiError
-          && (failure.status === 422 || (failure.status === 503 && failure.code === "stage_executor_unavailable")
-            || isManifestRebuildError(failure) || quotaRejected(failure))) {
-          latest.current.onSettled(operation, false);
-        } else if (recovering && !operation.resolveOnly && needsStartResolution(failure)) {
-          // A rejection of the replay (including quota or a revoked run's
-          // erased checkpoint digest) does not settle the original request.
-          // Only the server's non-starting resolution may release this lock.
-          latest.current.onSubmitting({ ...operation, resolveOnly: true });
-          setPending(undefined);
-          setError(quotaRejected(failure)
-            ? "当前科研配额不足，请先核实原运行；核实不会启动新任务。"
-            : "原请求状态需要核实；若未启动，将停用旧清单并保留草稿。");
-          return;
-        }
+      if (!token.isCurrent() || capturedScope !== currentScope.current) throw aborted();
+      // Rejection of a retry cannot prove that a previous lost receipt never started.
+      if (!recovering && failure instanceof AgentApiError
+        && (failure.status === 422 || (failure.status === 503 && failure.code === "stage_executor_unavailable")
+          || isManifestRebuildError(failure) || quotaRejected(failure))) {
+        latest.current.onSettled(operation, false);
+      } else if (recovering && !operation.resolveOnly && needsStartResolution(failure)) {
+        // A rejection of the replay (including quota or a revoked run's
+        // erased checkpoint digest) does not settle the original request.
+        // Only the server's non-starting resolution may release this lock.
+        latest.current.onSubmitting({ ...operation, resolveOnly: true });
+        setPending(undefined);
+        setError(quotaRejected(failure)
+          ? "当前科研配额不足，请先核实原运行；核实不会启动新任务。"
+          : "原请求状态需要核实；若未启动，将停用旧清单并保留草稿。");
+        return;
       }
       throw failure;
     } finally {
