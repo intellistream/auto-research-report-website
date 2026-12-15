@@ -342,70 +342,6 @@
 
 /* Status Cards */
 
-/* Executive KPI Grid */
-.overview-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  margin: 0;
-}
-
-.kpi-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 18px 20px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-xs);
-}
-
-.kpi-card dt {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 650;
-  color: var(--ink-secondary);
-}
-
-.kpi-card dt svg {
-  color: var(--brand-primary);
-}
-
-.kpi-card dd {
-  margin: 2px 0 0;
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.kpi-card dd strong {
-  font-size: clamp(26px, 2.5vw, 32px);
-  font-weight: 800;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-  color: var(--ink-primary);
-}
-
-.kpi-card dd small {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink-tertiary);
-}
-
-.kpi-sub {
-  margin-top: auto;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--ink-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
 /* Lifecycle Section */
 .overview-lifecycle-anchor {
   scroll-margin-top: calc(var(--header-height) + 16px);
@@ -670,16 +606,8 @@
   .overview-discovery-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .overview-kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
-@media (max-width: 560px) {
-  .overview-kpi-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 
 .issue-highlights { display:grid; gap:14px; padding-block:12px }
 .issue-highlights a { display:block; text-decoration:none; line-height:1.55 }
@@ -688,11 +616,6 @@
 .issue-highlights p { margin:4px 0 0; font-size:14px; color:var(--ink-secondary); line-height:1.7; overflow-wrap:anywhere }
 .overview-v3 .overview-hero-copy h1 { font-size:clamp(26px,3vw,36px); margin-block:12px 0 }
 .overview-v3 .overview-latest-card { align-self:center }
-.overview-v3 .overview-kpi-grid { display:flex; flex-wrap:wrap; gap:10px 20px; padding:12px 0; border-block:1px solid var(--border-default) }
-.overview-kpi-grid .kpi-card { display:flex; flex-direction:row; align-items:center; flex-wrap:wrap; gap:6px; padding:0; background:none; box-shadow:none; border:0 }
-.overview-kpi-grid .kpi-card dd { margin:0; gap:3px }
-.overview-kpi-grid .kpi-card dd strong { font-size:18px }
-.overview-kpi-grid .kpi-sub,.overview-kpi-grid .kpi-mini-bar { display:none }
 
 @media(max-width:720px) {
   .overview-v3 .overview-hero { padding:16px; gap:16px }

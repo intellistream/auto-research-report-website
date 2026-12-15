@@ -121,3 +121,20 @@ it("opens the supported full workspace route and retains the active session", as
   fireEvent.click(screen.getByRole("link",{name:"完整工作台"}));
   expect(screen.queryByRole("dialog",{name:"小马 AI 检索"})).toBeNull();
 });
+
+it("moves the overview launcher into the header and keeps one assistant with focus return", () => {
+  const slot = document.createElement("span");
+  document.body.appendChild(slot);
+  try {
+    render(<MemoryRouter><WorkbenchSelectionAssistant launcherSlot={slot}><Reader /></WorkbenchSelectionAssistant></MemoryRouter>);
+    const trigger = screen.getByRole("button", { name: "打开小马 AI 检索" });
+    expect(slot.contains(trigger)).toBe(true);
+    expect(document.querySelector(".wb-selection-assistant-trigger")).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "小马 AI 检索" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "关闭 AI 检索" }));
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    slot.remove();
+  }
+});

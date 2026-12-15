@@ -188,61 +188,8 @@
 [data-edition] .docx-main:focus:not(:focus-visible) { outline: none; }
 [data-edition] .docx-main:focus-visible { outline: none; box-shadow: inset 0 2px var(--border-accent); }
 
-/* Overview Vertical Rhythm & KPI Strip */
+/* Overview spacing */
 [data-edition] .overview-v3 { gap: 26px; }
-[data-edition] .overview-v3 .overview-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0;
-  padding: 16px 0;
-  margin: 0;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-xs);
-}
-[data-edition] .overview-kpi-grid .kpi-card {
-  display: grid;
-  gap: 6px;
-  padding-inline: clamp(16px, 2.2vw, 28px);
-  justify-content: start;
-}
-[data-edition] .overview-kpi-grid .kpi-card + .kpi-card {
-  border-left: 1px solid var(--border-subtle);
-  border-radius: 0;
-}
-[data-edition] .overview-kpi-grid dt {
-  color: var(--ink-tertiary);
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-[data-edition] .overview-kpi-grid dt svg { color: var(--ink-tertiary); opacity: 0.85; }
-[data-edition] .overview-kpi-grid .kpi-card dd strong {
-  font: 700 28px/1.15 var(--font-sans);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.025em;
-  color: var(--ink-primary);
-}
-[data-edition] .overview-kpi-grid dd small {
-  color: var(--ink-tertiary);
-  font-size: 12.5px;
-  margin-left: 4px;
-}
-@media (max-width: 900px) {
-  [data-edition] .overview-v3 .overview-kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    row-gap: 18px;
-  }
-  [data-edition] .overview-kpi-grid .kpi-card:nth-child(3) { border-left: 0; }
-  [data-edition] .overview-kpi-grid .kpi-card dt { font-size: 12px; }
-  [data-edition] .overview-kpi-grid .kpi-card dd strong { font-size: 24px; }
-}
-@media (max-width: 430px) {
-  [data-edition] .overview-kpi-grid dt svg { display: none; }
-  [data-edition] .overview-kpi-grid .kpi-card { padding-inline: 12px; }
-}
-
 /* Unified Section Containers (De-boxified, crisp hairlines, NO clunky blue vertical bars) */
 [data-edition] :is(.inference-map-v2, .report-trends, .direction-distribution, .gm-stage-section, .overview-recent-panel, .overview-topic-spotlight) {
   border: 1px solid var(--border-default);

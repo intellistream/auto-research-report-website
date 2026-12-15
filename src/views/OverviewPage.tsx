@@ -6,10 +6,6 @@ import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
-  CalendarDays,
-  FileText,
-  GitPullRequest,
-  Layers,
   Sparkles,
 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -19,8 +15,6 @@ import { selectChapterIntros, type FlowIndex } from "../pages/chapter-intros";
 import { localReports, useJson, type Report, type Catalog } from "../pages/report-preview-data";
 import spotlight from "virtual:topic-spotlight";
 import "./overview.css";
-import inferenceStages from "../inference-stages.json";
-const stageNames: Record<string,string> = inferenceStages;
 const { acl: aclStats } = spotlight;
 
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
@@ -76,10 +70,6 @@ export default function OverviewPage({
     entries,
     intros,
     papers,
-    coveredStages,
-    upstreamCount,
-    ascendCount,
-    topStage,
   } = useMemo(() => {
     const activeDays = new Set(scopedDays);
     const indexedEntries = Array.isArray(data?.entries) ? data.entries : [];
@@ -99,31 +89,7 @@ export default function OverviewPage({
       return sum + (record.versions.find(({ sha256 }) => sha256 === record.current)?.counts.papers ?? 0);
     }, 0);
 
-    let ascendCount = 0;
-    const stageCounts = new Map<string, number>();
-    for (const item of entries) {
-      if (item.workId.includes("vllm-ascend")) ascendCount++;
-      if (item.stage !== "classification_conflict") {
-        stageCounts.set(item.stage, (stageCounts.get(item.stage) ?? 0) + 1);
-      }
-    }
-    const upstreamCount = entries.length - ascendCount;
-    const coveredStages = stageCounts.size;
-    let topStage: { key: string; count: number } | undefined;
-    for (const [key, count] of stageCounts) {
-      if (!topStage || count > topStage.count) topStage = { key, count };
-    }
-
-    return {
-      observations,
-      entries,
-      intros,
-      papers,
-      coveredStages,
-      upstreamCount,
-      ascendCount,
-      topStage,
-    };
+    return { observations, entries, intros, papers };
   }, [catalog, data, days, scopedDays, source, chartDay]);
 
   const latestTotal = latestCounts
@@ -244,84 +210,9 @@ export default function OverviewPage({
         </div>
       ) : (
         <>
-          {/* Executive KPI Cards */}
-          <dl className="overview-kpi-grid" aria-label="当前筛选范围关键指标">
-            <div className="kpi-card">
-              <dt>
-                <GitPullRequest size={15} aria-hidden /> 日报累计工程 PR（去重）
-              </dt>
-              <dd>
-                <strong>{entries.length}</strong>
-                <small>项</small>
-              </dd>
-              <div className="kpi-sub">
-                <span>vLLM {upstreamCount}</span>
-                <span>·</span>
-                <span>Ascend {ascendCount}</span>
-              </div>
-              {entries.length > 0 && (
-                <div className="kpi-mini-bar" aria-hidden="true">
-                  <span style={{ width: `${(100 * upstreamCount) / entries.length}%` }} className="bar-vllm" />
-                  <span style={{ width: `${(100 * ascendCount) / entries.length}%` }} className="bar-ascend" />
-                </div>
-              )}
-            </div>
-
-            <div className="kpi-card">
-              <dt>
-                <Layers size={15} aria-hidden /> 覆盖推理环节
-              </dt>
-              <dd>
-                <strong>{coveredStages}</strong>
-                <small>/ 8 环节</small>
-              </dd>
-              <div className="kpi-sub">
-                {topStage ? (
-                  <span>
-                    最密集：{stageNames[topStage.key] ?? topStage.key}（{topStage.count}）
-                  </span>
-                ) : (
-                  <span>暂无定位条目</span>
-                )}
-              </div>
-            </div>
-
-            <div className="kpi-card">
-              <dt>
-                <CalendarDays size={15} aria-hidden /> 已读取日报期数
-              </dt>
-              <dd>
-                <strong>{scopedDays.length}</strong>
-                <small>期</small>
-              </dd>
-              <div className="kpi-sub">
-                {scopedDays.length > 0 ? (
-                  <span>
-                    {scopedDays.at(-1)} 至 {scopedDays[0]}
-                  </span>
-                ) : (
-                  <span>当前日期窗口无日报</span>
-                )}
-              </div>
-            </div>
-
-            <div className="kpi-card">
-              <dt>
-                <FileText size={15} aria-hidden /> 同期研究论文
-              </dt>
-              <dd>
-                <strong>{papers}</strong>
-                <small>篇</small>
-              </dd>
-              <div className="kpi-sub">
-                <span>独立收录于日报论文专章 · 不限 PR 社区</span>
-              </div>
-            </div>
-          </dl>
-
           <InferencePanorama
             days={days} scopedDays={scopedDays} entries={entries}
-            observations={observations} intros={intros}
+            observations={observations} intros={intros} papers={papers}
           />
 
           {/* Bottom Discovery: Recent Reports Grid + Flagship Topic Spotlight */}

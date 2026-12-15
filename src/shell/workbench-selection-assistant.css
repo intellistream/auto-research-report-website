@@ -184,3 +184,38 @@
   background: var(--brand-primary);
   color: var(--ink-inverse);
 }
+
+/* The overview needs the full reading width for the shared date axis. */
+.home-assistant-slot { display: inline-flex; }
+.site-header-actions .home-ai-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: auto;
+  padding-inline: 9px;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+.home-ai-trigger[aria-expanded="true"] { color: var(--brand-primary); background: var(--brand-soft); }
+.site-shell-root:has(.home-assistant-slot) + .wb-selection-assistant > .wb-selection-assistant-panel {
+  bottom: 0;
+}
+.site-shell-root:has(.home-assistant-slot) + .wb-selection-assistant > .wb-selection-assistant-panel:has(.wb-selection-assistant-notice) {
+  position: fixed;
+  top: calc(var(--header-height, 64px) + 8px);
+  bottom: auto;
+  right: max(12px, calc((100vw - var(--site-width)) / 2 + var(--site-gutter)));
+}
+@media (max-width: 1250px) {
+  .site-header-actions .home-ai-trigger { width: 34px; padding: 0; }
+  .home-ai-trigger span { display: none; }
+}
+@media (max-width: 430px) {
+  .site-header-actions:has(.home-assistant-slot) { gap: 2px; }
+  .site-header-actions:has(.home-assistant-slot) :is(.site-search-trigger,.site-icon-btn) { width: 32px; min-width: 32px; padding: 0; }
+}
+@media (max-width: 375px) {
+  .site-header-inner:has(.home-assistant-slot) .site-brand-text { display: none; }
+}

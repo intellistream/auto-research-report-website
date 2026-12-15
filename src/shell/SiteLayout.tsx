@@ -90,6 +90,8 @@ export default function SiteLayout({
   useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
 
   const legacyWorkbenchChat = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && import.meta.env.VITE_CHAT_API_URL?.trim() === "/api/chat";
+  const homeAssistant = pathname === "/" && import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat;
+  const [assistantSlot, setAssistantSlot] = useState<HTMLSpanElement | null>(null);
   const privateResearch = /^\/research(?:\/|$)/.test(pathname) && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const reading = pathname.startsWith("/reports/");
   const latestDay = days[0];
@@ -139,7 +141,7 @@ export default function SiteLayout({
   }
 
   return (
-    <WorkbenchSelectionAssistant hideLauncher={privateResearch} hidden={assistantHidden || pathname === "/login" || pathname === "/register"}>
+    <WorkbenchSelectionAssistant launcherSlot={homeAssistant ? assistantSlot : null} hideLauncher={privateResearch} hidden={(!homeAssistant && assistantHidden) || pathname === "/login" || pathname === "/register"}>
     <div className="docx-preview site-shell-root">
       <a
         className="docx-skip"
@@ -214,6 +216,7 @@ export default function SiteLayout({
               <span className="site-search-placeholder">检索 PR / 日报 / 专题 / MOD…</span>
               <kbd aria-hidden="true">Ctrl K</kbd>
             </button>
+            {homeAssistant && <span ref={setAssistantSlot} className="home-assistant-slot" />}
 
             <button
               type="button"
@@ -361,10 +364,10 @@ export default function SiteLayout({
         <div className="site-footer-bottom">
           <span>每一条工程进展均保留原始 PR 链接与版本校验 · 只读研究门户</span>
           <span>北京时间 (Asia/Shanghai){latestDay ? ` · 最新收录至 ${latestDay}` : ""}</span>
-          <button className="research-assistant-visibility" type="button"
+          {!homeAssistant && <button className="research-assistant-visibility" type="button"
             aria-pressed={!assistantHidden} onClick={() => setAssistantHidden(value => !value)}>
             {assistantHidden ? "显示" : "隐藏"}{import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat ? " AI 检索入口" : "浮动提问入口"}
-          </button>
+          </button>}
         </div>
       </footer>
 

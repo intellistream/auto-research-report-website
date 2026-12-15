@@ -20,7 +20,7 @@ const report = sampleReport as unknown as Report;
 const days = Object.keys(catalog.days).sort().reverse();
 
 describe("refactored website views", () => {
-  it("renders the redesigned overview hero, executive KPI cards, lifecycle explorer, and spotlight", () => {
+  it("renders the redesigned overview hero, unified inference overview, and spotlight", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/"]}>
         <SiteLayout catalog={catalog} days={days} wide>
@@ -31,9 +31,12 @@ describe("refactored website views", () => {
 
     expect(html).toContain("推理性能研报");
     expect(html).toContain(days[0]);
-    expect(html).toContain("累计工程 PR（去重）");
-    expect(html).toContain("沿着推理流程，查看社区改动");
-    expect(html).toContain("显示完整连线");
+    expect(html).toContain("累计去重 PR");
+    expect(html).toContain("推理流程");
+    expect(html).toContain("完整连线");
+    expect(html).toContain("社区 PR 趋势");
+    expect(html).toContain("累计方向占比");
+    expect(html).not.toContain("overview-kpi-grid");
     expect(html).not.toContain("展开完整推理生命周期连线全图");
     expect(html).toContain("ACL Graph：昇腾推理图执行");
     expect(html).toContain("核心推理技术专题");
@@ -45,7 +48,10 @@ describe("refactored website views", () => {
     expect(html).toContain("分布式推理控制面：调度、KV 与实例池");
     expect(html).toContain('href="/topics/distributed-inference-control-plane"');
     expect(html).toContain("导引 · 专题剖析");
-    for (const stale of ["学术综述", "动态报告", "11 PR"]) expect(html).not.toContain(stale);
+    // The daily matrix can legitimately have a cell with 11 PRs.
+    const spotlight = html.slice(html.indexOf("核心推理技术专题"));
+    expect(spotlight).not.toContain("11 PR");
+    for (const stale of ["学术综述", "动态报告"]) expect(html).not.toContain(stale);
     expect(html).toContain("近期日报速览");
   });
 
