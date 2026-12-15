@@ -44,12 +44,83 @@ DESTINATION = re.compile(
     r"(?:(?:https?|ftps?)://|mailto:|[/?#]|\.\.?/|[\w~.%+-]+/|[\w~.%+-]+\.[a-z][a-z0-9]{0,15}(?=[?#]|$))",
     re.I,
 )
-ABSENCE = re.compile(
-    r"(?:缺少?|没有|未(?:做|测|提供|评估)|未给|缺失|无(?!法|关|需)).{0,64}(?:消融|负载|实验|ablation|workload)"
-    r"|(?:no|missing|lack(?:s|ing)?|without|not (?:evaluated|tested)).{0,64}\b(?:ablation|workload|experiment)"
-    r"|\b(?:ablation|workload|experiment).{0,64}\b(?:missing|absent|not (?:evaluated|tested))",
+_NEGATIVE = (
+    r"(?:缺少?|缺乏|缺失|没有|未(?:开展|进行|做|测|提供|评估|给出|展示)|未给|尚无|不存在|无(?!法|关|需)"
+    r"|\b(?:no|missing|absent|lack(?:s|ing)?|without|never|not\s+(?:evaluated|tested|conducted|provided|performed))\b)"
+)
+_SUBJECT = r"(?:消融|负载|数据集|实验|\b(?:ablation|workload|dataset|experiment)s?\b)"
+ABSENCE = re.compile(rf"{_NEGATIVE}.{{0,64}}{_SUBJECT}|{_SUBJECT}.{{0,64}}{_NEGATIVE}", re.I)
+PLACEHOLDER = re.compile(
+    r"\[[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]*sid[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]*\]",
     re.I,
 )
+
+
+def absence_locations(text, materials):
+    """Use only the authorized scan directory, never invent a table number."""
+    topics = set()
+    if re.search(r"ablation|消融", text, re.I):
+        topics.add("ablation")
+    if re.search(r"workload|dataset|负载|数据集", text, re.I):
+        topics.add("workload")
+    locations, fallback = [], []
+    seen = set()
+    sources = list(
+        dict.fromkeys(
+            source
+            for item in materials
+            for source in item.get("evidenceCoverage", {}).get("scannedPagesBySource", {})
+        )
+    )
+    for item in materials:
+        coverage = item.get("evidenceCoverage", {})
+        entries = [*coverage.get("figuresAndTables", []), *coverage.get("sections", [])]
+        if not entries:
+            caption = re.match(
+                r"^(?:figure|fig\.?|table|tab\.?|图|表)\s*\d+", item.get("text", ""), re.I
+            )
+            if caption or item.get("kind") == "heading":
+                entries = [
+                    dict(
+                        sourceKey=item.get("sourceKey", item["evidenceId"]),
+                        page=item.get("page"),
+                        label=caption[0] if caption else item["text"][:140],
+                        title=item["text"],
+                    )
+                ]
+        for entry in entries:
+            key = (
+                entry["sourceKey"],
+                entry.get("page"),
+                entry.get("label", entry.get("title", "")),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            if key[0] not in sources:
+                sources.append(key[0])
+            loc = dict(
+                sourceKey=key[0],
+                source=sources.index(key[0]) + 1,
+                page=key[1],
+                label=key[2],
+                complete=entry.get("complete", False),
+            )
+            fallback.append(loc)
+            entry_topics = set(entry.get("topics", []))
+            if topics & entry_topics or (
+                topics
+                and any(
+                    re.search(
+                        r"ablation|消融" if t == "ablation" else r"workload|dataset|负载|数据集",
+                        entry.get("title", ""),
+                        re.I,
+                    )
+                    for t in topics
+                )
+            ):
+                locations.append(loc)
+    return (locations or fallback)[:4]
 
 
 def is_destination(value):
@@ -290,10 +361,13 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     groups = atoms = located = stored = 0
     pieces = []
 
-    def issue(code, block=0):
+    def issue(code, block=0, locations=None):
         counts[code] += 1
         if len(issues) < 512:
-            issues.append(dict(blockId=f"b{block}", ordinal=atoms, code=code, validSpanIds=[]))
+            entry = dict(blockId=f"b{block}", ordinal=atoms, code=code, validSpanIds=[])
+            if locations:
+                entry["recheckLocations"] = locations
+            issues.append(entry)
 
     def append(value):
         nonlocal stored, finish
@@ -309,15 +383,19 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     masked = text_nodes(markdown)
     # Replace visible placeholders explicitly; a legal-looking page elsewhere
     # cannot turn these unresolved citations into grounded evidence.
-    placeholder = re.compile(r"\[sid\]", re.I)
     pieces_before, cursor = [], 0
-    for match in placeholder.finditer(masked):
+    for match in PLACEHOLDER.finditer(masked):
         issue("literal_sid", masked.count("\n", 0, match.start()) + 1)
         pieces_before.extend((markdown[cursor : match.start()], PENDING))
         cursor = match.end()
     pieces_before.append(markdown[cursor:])
     markdown = "".join(pieces_before)
-    if stage.skillKey in {"review_diagnosis", "problem_definition"}:
+    if stage.skillKey in {
+        "review_diagnosis",
+        "problem_definition",
+        "method_design",
+        "paper_reading",
+    }:
         visible = text_nodes(markdown)
         guarded = []
         offset = 0
@@ -325,8 +403,18 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
             text_line = visible[offset : offset + len(raw_line)]
             offset += len(raw_line)
             if ABSENCE.search(text_line) and not re.search(r"未核实|需回查原文", text_line):
-                issue("unverified_absence", block)
-                raw_line = "【未核实/需回查原文】" + raw_line
+                locations = absence_locations(text_line, materials)
+                issue("unverified_absence", block, locations)
+                hint = "；".join(
+                    f"来源 {loc['source']} p.{loc['page']} {loc['label'].title()}（{'本包已注入' if loc['complete'] else '未完整注入'}）"
+                    for loc in locations
+                )
+                notice = "【未核实/需回查原文" + ("：" + hint if hint else "") + "】"
+                prefix = re.match(
+                    r"[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+|[-+*][ \t]+|\d+[.)][ \t]+|\|[ \t]*)?",
+                    raw_line,
+                ).end()
+                raw_line = raw_line[:prefix] + notice + raw_line[prefix:]
             guarded.append(raw_line)
         markdown = "".join(guarded)
     masked = text_nodes(markdown)

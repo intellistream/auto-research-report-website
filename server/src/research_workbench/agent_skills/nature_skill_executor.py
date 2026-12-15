@@ -425,7 +425,7 @@ class NatureSkillExecutor:
                 )
                 if recovery and recovery["retryRequired"]:
                     finish = "stage_output_invalid"
-                if not raw.strip():
+                if not raw.strip() and finish == "stop":
                     finish = "empty_output"
 
                 def citation(match):

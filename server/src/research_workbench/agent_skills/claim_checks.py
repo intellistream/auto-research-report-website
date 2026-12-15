@@ -328,8 +328,9 @@ def research_block(raw):
     """
     fence = None
     start = content = offset = 0
-    blocks, pieces = [], []
-    cursor = 0
+    blocks = []
+    pollution = None
+    abnormal = False
     for line in raw.splitlines(keepends=True):
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n)?$", line)
         if fence:
@@ -341,27 +342,44 @@ def research_block(raw):
             ):
                 if fence[2]:
                     blocks.append((start, offset + len(line), raw[content:offset], True))
-                    pieces.append(raw[cursor:start])
-                    cursor = offset + len(line)
                 fence = None
         elif marker and (marker[1][0] != "`" or "`" not in marker[2]):
-            fence = (marker[1][0], len(marker[1]), marker[2].strip().casefold() == "research")
+            info = marker[2].strip().casefold()
+            research = bool(re.match(r"research\b", info))
+            if research and blocks:
+                pollution = offset
+                break
+            abnormal |= research and info != "research"
+            fence = (marker[1][0], len(marker[1]), research)
             start, content = offset, offset + len(line)
+        elif blocks and re.match(
+            r' {0,3}\{\s*"(?:claims|budget|spanIds|counterSpanIds|statement|conditions)"\s*:',
+            raw[offset:],
+        ):
+            # A second raw research object is not ordinary trailing prose.
+            # Strip the contaminated suffix in full; never salvage its facts.
+            pollution = offset
+            break
         offset += len(line)
-    if fence and fence[2]:
+    if pollution is None and fence and fence[2]:
         blocks.append((start, len(raw), raw[content:], False))
-        pieces.append(raw[cursor:start])
-        cursor = len(raw)
-    pieces.append(raw[cursor:])
     if not blocks:
         return raw, {}, [], None
+    ranges = [(a, b) for a, b, _, _ in blocks]
+    if pollution is not None:
+        ranges.append((pollution, len(raw)))
+    pieces, cursor = [], 0
+    for a, b in ranges:
+        pieces.append(raw[cursor:a])
+        cursor = b
+    pieces.append(raw[cursor:])
     body = "".join(pieces).rstrip()
-    recovery = dict(
-        appendixStart=blocks[0][0], quarantinedChars=sum(b - a for a, b, _, _ in blocks)
-    )
+    recovery = dict(appendixStart=blocks[0][0], quarantinedChars=sum(b - a for a, b in ranges))
     codes, data = [], {}
-    if len(blocks) != 1:
+    if pollution is not None:
         codes.append("research_json_ambiguous")
+    elif abnormal:
+        codes.append("research_json_invalid")
     elif not blocks[0][3]:
         codes.append("research_json_incomplete")
     else:

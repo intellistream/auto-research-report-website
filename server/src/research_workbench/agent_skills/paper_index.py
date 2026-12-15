@@ -295,6 +295,31 @@ def index(store, db, manifest, ranges, *, legacy=False):
 _CAPTION = re.compile(r"^(fig(?:ure)?\.?|table|图|表)\s*(\d+)\b", re.I)
 
 
+def evidence_topics(text):
+    topics = []
+    for topic, pattern in (
+        (
+            "ablation",
+            r"ablation|in isolation|individual (?:techniques|components)|消融|单独|独立评估",
+        ),
+        ("workload", r"workload|dataset|负载|数据集"),
+    ):
+        if re.search(pattern, text, re.I):
+            topics.append(topic)
+    return topics
+
+
+def table_parts(members):
+    """Split only explicit, complete parser rows; keep every context location.
+
+    Flattened cells without row boundaries cannot be safely sliced. They stay
+    an unavailable group rather than being promoted to invented table rows.
+    """
+    rows = [s for s in members if s["kind"] == "table" and s.get("headers") and s.get("cells")]
+    row_ids = {s["sid"] for s in rows}
+    return [s for s in members if s["sid"] not in row_ids], rows
+
+
 def evidence_groups(spans):
     """Packet dependencies only; never change physical SIDs or frozen indexes.
 
@@ -408,7 +433,14 @@ def evidence_groups(spans):
         groups.setdefault(root(sid), []).append(sid)
     units = list(groups.values())
     directory = [
-        dict(sourceKey=k[0], page=k[1], label=f"{k[2]} {k[3]}", spanIds=groups[root(v[0])])
+        dict(
+            sourceKey=k[0],
+            page=k[1],
+            label=f"{k[2]} {k[3]}",
+            title=spans[v[0]]["text"][:140],
+            topics=evidence_topics(" ".join(spans[i]["text"] for i in groups[root(v[0])])),
+            spanIds=groups[root(v[0])],
+        )
         for k, v in labels.items()
     ]
     return units, directory

@@ -210,6 +210,7 @@ def build_prompt(stage):
         if "_read_" in stage.stage.stageKey:
             system = system.split("当前阶段：")[0] + (
                 f"当前阶段：{stage.stage.stageKey}\n"
+                f"本次输出上限 {stage.stage.max_output_tokens} tokens。"
                 "这是补读，仅针对本包新增证据与尚未解决的缺口做增量补充，禁止重写整篇前稿、复述已完成章节。"
                 "正文最多约 1200 tokens，按需使用 ### 新增证据、### 缺口更新、### 仍需回查；没有新增发现时直接说明。"
             )

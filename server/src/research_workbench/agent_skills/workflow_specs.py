@@ -58,14 +58,19 @@ def request_budget_seconds():
     return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "690"))
 
 
+def output_cap():
+    cap = int(os.getenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16384"))
+    if not 64 <= cap <= 16384:
+        raise ValueError("invalid Nature token cap")
+    return cap
+
+
 def workflow(skill, version, *, timeouts=None, request_budget=None, persist_margin=5.0):
     if version not in (WORKFLOW_VERSION, "research-v2") or skill not in WORKFLOWS:
         raise ValueError("unsupported_workflow")
     if request_budget is None:
         request_budget = request_budget_seconds()
-    cap = int(os.getenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16384"))
-    if not 64 <= cap <= 16384:
-        raise ValueError("invalid Nature token cap")
+    cap = output_cap()
     if not 1 <= persist_margin < request_budget <= 3600:
         raise ValueError("invalid workflow request budget")
     stages = []
