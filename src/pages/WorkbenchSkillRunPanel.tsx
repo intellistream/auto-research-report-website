@@ -545,8 +545,16 @@ function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, ru
     return cleanup;
   }, [artifacts, guard]);
 
+  function billingPending(run: SkillRunView) {
+    const item = liveFeed.current?.items.find(item => item.runId === run.id && item.projectId === run.projectId
+      && item.sessionId === run.sessionId && item.revision === run.revision);
+    return billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode)
+      || ["sent_unknown", "pending"].includes(run.errorCode ?? "")
+      || checks[run.id + "/" + run.revision]?.nextAction === "reconcile"
+      || item?.verification?.nextAction === "reconcile";
+  }
   async function act(run: SkillRunView, action: "resume" | "cancel") {
-    if (!canWrite || busy.current.has(run.id) || (action === "resume" && (billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode)))) return;
+    if (!canWrite || busy.current.has(run.id) || (action === "resume" && billingPending(run))) return;
     const token = guard.capture();
     busy.current.add(run.id); setPending(previous => ({ ...previous, [run.id]: true }));
     setErrors(previous => ({ ...previous, [run.id]: "" }));
@@ -584,9 +592,7 @@ function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, ru
       {Object.entries(errors).filter(([id]) => !runs[id]).map(([id, message]) => <p key={id} role="alert">{message}</p>)}
       {Object.values(runs).map(run => {
         const failedKey = run.id + "/" + run.revision;
-        const blocked = billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode)
-          || ["sent_unknown", "pending"].includes(run.errorCode ?? "")
-          || checks[failedKey]?.nextAction === "reconcile";
+        const blocked = billingPending(run);
         const draft = drafts[failedKey];
         const item = feed?.items.find(i => i.runId === run.id);
         const v2 = run.workflowVersion === "research-v2";
@@ -616,7 +622,6 @@ function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, ru
           {run.state === "failed" && <p role="alert" className="wb-stage-failure" title={run.errorCode?.includes("timeout") || checks[failedKey]?.finish === "timeout" ? "执行已停止（超时）" : verificationMessages.get(run.errorCode ?? "")}>{run.errorCode?.includes("timeout") || checks[failedKey]?.finish === "timeout"
             ? "已停止（超时）" : run.errorCode === "output_length" ? "输出过长" : run.errorCode === "transport_limit" ? "正文超限" : verificationMessages.get(run.errorCode ?? "") ?? "本阶段未完成"}</p>}
           {run.state !== "failed" && run.errorCode && !blocked && <p role="alert" className="wb-stage-failure">{verificationMessages.get(run.errorCode) ?? "本阶段未完成"}</p>}
-          {blocked && <p role="alert" className="wb-stage-failure" title="费用待核销，已禁止自动重跑。系统不会自动重发，实际费用暂未知。">费用待核销（系统不会自动重发）</p>}
           <div className="wb-research-actions">
             {resumable && <button type="button" aria-label={retry ? "重试本阶段" : "继续下一阶段"} title={retry ? "重试本阶段" : "继续下一阶段"} disabled={!canWrite || pending[run.id] || blocked} onClick={() => {
               if (item?.nextAction !== "confirm_cost" || window.confirm("此前请求可能已计费，重试会再次消耗额度。确认重试？")) void act(run, "resume");
@@ -627,6 +632,7 @@ function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, ru
           {errors[run.id] && <p role="alert">{errors[run.id]}</p>}
           <div className="wb-output-switch" role="group" aria-label="研究产物">
             {main.map(item => switchButton(item))}
+            {blocked && <div className="wb-run-toolbar"><span role="alert" className="wb-stage-failure" title="费用待核销，已禁止自动重跑。系统不会自动重发，实际费用暂未知。">费用待核销，已禁止自动重跑</span></div>}
             {!!history.length && <details><summary>阶段记录{historicalSelection && " · v" + historicalSelection.revision}</summary>
               {history.map(item => switchButton(item, true))}
             </details>}

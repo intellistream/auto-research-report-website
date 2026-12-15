@@ -310,7 +310,8 @@ describe("synthetic owner A / project A golden flow", () => {
   });
   it.each(["unknown_pending", "billing_reconciliation_required", "sent_unknown", "pending"])("disables explicit resume for %s without any automatic write", async errorCode => {
     const mock = server({ run: { ...partial, errorCode } }); render(standalone(mock.api));
-    await screen.findByText(/费用待核销（系统不会自动重发）/);
+    const warning = await screen.findByText("费用待核销，已禁止自动重跑");
+    expect(warning.title).toContain("系统不会自动重发，实际费用暂未知");
     const resume = screen.getByRole("button", { name: /继续下一阶段/ }) as HTMLButtonElement;
     expect(resume.disabled).toBe(true); fireEvent.click(resume);
     expect(mock.fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);

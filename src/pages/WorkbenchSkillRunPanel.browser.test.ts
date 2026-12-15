@@ -117,7 +117,9 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("Skill panel / actual
         expect(await page.getByText(/仅完整成稿支持逐段定点修订/).count()).toBeGreaterThan(0);
       }
       if (state === "billing") {
-        expect(await page.getByText(/费用待核销.*系统不会自动重发/).count()).toBeGreaterThan(0);
+        const warning = page.getByText("费用待核销，已禁止自动重跑", {exact:true});
+        expect(await warning.count()).toBe(1);
+        expect(await warning.getAttribute("title")).toContain("系统不会自动重发，实际费用暂未知");
         expect(await page.getByText("执行已停止（超时）",{exact:true}).count()).toBeGreaterThan(0);
       }
       await page.screenshot({path:path.join(evidenceDir,`panel-${width}-${state}.png`)});
