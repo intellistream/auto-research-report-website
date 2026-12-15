@@ -1,0 +1,157 @@
+/* A single surface for the filter, active visualisation and its evidence. */
+.overview-v3 .panorama {
+  display: block;
+  min-width: 0;
+  padding: clamp(16px, 2.4vw, 28px);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+.panorama-head, .panorama-filter-line, .panorama-switch, .panorama-tabs,
+.panorama-tabs button, .panorama-action, .panorama-date, .panorama-demo summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.panorama-head, .panorama-filter-line, .panorama-switch {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.panorama-head { align-items: flex-start; gap: 14px; }
+.panorama-head h2 { margin: 0; font-size: clamp(20px, 2.2vw, 24px); line-height: 42px; letter-spacing: -.02em; }
+.panorama-filter-line { gap: 12px; justify-content: flex-end; }
+.panorama-filter-line .pill-btn { min-height: 32px; }
+.panorama-filter-line .filter-reset-btn { border: 0; }
+.panorama-calendar { max-width: 440px; margin: 12px 0 0 auto; }
+.panorama-calendar .overview-date-picker { margin-top: 8px; }
+.panorama-switch { border-bottom: 1px solid var(--border-default); margin: 12px 0 18px; }
+.panorama-tabs { gap: clamp(20px, 3vw, 38px); }
+.panorama-tabs button {
+  cursor: pointer;
+  border: none;
+  border-bottom: 3px solid transparent;
+  margin-bottom: -1px;
+  padding: 14px 1px;
+  color: var(--ink-secondary);
+  font: 600 15px/1.4 var(--font-sans);
+  background: transparent;
+}
+.panorama-tabs button[aria-selected=true] { color: var(--brand-primary); border-color: currentColor; }
+.panorama-tabs button:hover, .panorama-action:hover, .panorama-demo summary:hover { color: var(--brand-primary); }
+.panorama-scope { font-size: 12.5px; color: var(--ink-tertiary); }
+.panorama .panorama-view :is(.inference-map-v2,.report-trends,.direction-distribution),
+.panorama .map-v2-workbench {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+.panorama .panorama-view h2 {
+  margin: 0;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.panorama .map-v2-heading { align-items: center; margin-bottom: 14px; }
+.panorama .map-v2-heading > div:first-child { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.panorama .map-v2-title-row { margin: 0; }
+.panorama .map-v2-communities { padding: 0; background: transparent; border: 0; }
+.panorama .map-v2-flow-toggle { border-radius: var(--radius-sm); }
+.panorama .map-v2-unplaced { margin-top: 10px; }
+.panorama .map-v2-unplaced .map-v2-node { min-height: 32px; padding: 4px 10px; }
+.panorama .map-v2-workbench {
+  border-top: 1px solid var(--border-default);
+  border-radius: 0;
+  margin-top: 18px;
+  padding-top: 14px;
+  container: inference-map / inline-size;
+}
+.panorama .map-v2-workbench-heading, .panorama-view button { scroll-margin-top: calc(var(--header-height, 64px) + 18px); }
+.panorama .map-v2-workbench-heading { margin: 0; min-height: 34px; }
+.panorama .map-v2-workbench h3 { font-size: 17px; }
+.panorama-action, .panorama-date {
+  cursor: pointer;
+  padding: 4px 0;
+  font-size: 12.5px;
+  font-weight: 550;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  text-decoration: none;
+  gap: 4px;
+}
+.panorama-date { background: var(--brand-soft); color: var(--brand-primary); padding-inline: 9px; border-radius: 6px; }
+.panorama .map-v2-return { min-height: 30px; border-radius: var(--radius-sm); }
+.panorama .map-v2-report-context .chapter-intro { margin: 10px 0; }
+.panorama .map-v2-report-context .chapter-intro-text { border-left: none; }
+.panorama-demo { margin-top: 10px; }
+.panorama-demo summary { font-weight: 600; font-size: 13px; cursor: pointer; padding: 10px 0; color: var(--ink-secondary); list-style: none; }
+.panorama-demo summary::-webkit-details-marker { display: none; }
+.panorama-demo summary svg:first-child { color: var(--brand-primary); }
+.panorama-demo summary svg:last-child { margin-left: auto; }
+.panorama-demo[open] summary svg:last-child { transform: rotate(180deg); }
+.panorama .map-v2-evidence { margin-top: 10px; }
+.panorama .map-v2-search { max-width: none; width: 100%; }
+.panorama .report-trends-grid td { min-width: 52px; }
+.panorama .report-trends-grid button { padding-inline: 1px; }
+.panorama .report-trends-grid .trend-stage {
+  min-height: 32px;
+  text-align: left;
+  background: transparent;
+  color: var(--ink-secondary);
+  border: none;
+  outline: none;
+}
+.panorama .report-trends-grid .trend-stage:focus-visible { outline: 2px solid var(--brand-primary); }
+.panorama .report-trends-grid .trend-stage:hover,
+.panorama .trend-selected .trend-stage[aria-pressed=true] { color: var(--brand-primary); font-weight: 750; }
+.panorama .trend-selected td { box-shadow: inset 0 -2px var(--brand-primary); }
+.panorama .report-trends-grid [data-clipped] > :is(button,time) { opacity: 0; pointer-events: none; }
+.panorama .report-trends-grid .report-heat-empty[aria-pressed=true] { opacity: 1; }
+.panorama .report-trends-grid button[aria-pressed=true] { outline-offset: -2px; }
+.panorama .report-trends-grid td button:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: -2px; }
+.panorama .report-trends-highlights { margin-top: 12px; }
+.panorama .report-trends-guide { margin-bottom: 6px; }
+@media (max-width: 1040px) {
+  .panorama-head { gap: 6px 14px; }
+  .panorama-filter-line { gap: 8px; justify-content: flex-start; }
+  .panorama-filter-line .pill-btn { padding-inline: 8px; font-size: 12px; }
+  .panorama-calendar { margin-left: 0; }
+}
+@media (max-width: 760px) {
+  .panorama-head h2 { line-height: 1.55; }
+  .panorama-head .overview-filters, .panorama-filter-line .segmented-pills { width: 100%; }
+  .panorama-filter-line .pill-btn { flex: 1 1 auto; padding-inline: 4px; white-space: nowrap; }
+  .panorama-head { position: relative; gap: 12px; }
+  .panorama-filter-line .filter-reset-btn { position: absolute; top: 0; right: 0; }
+  .panorama-tabs { justify-content: space-between; width: 100%; gap: 4px; }
+  .panorama-tabs button { font-size: 13px; padding: 11px 0; gap: 5px; }
+  .panorama-scope { display: none; }
+  .panorama .map-v2-heading p { display: none; }
+  .panorama .map-v2-heading { gap: 8px; }
+  .panorama .map-v2-communities { font-size: 11px; gap: 8px; }
+  .panorama .map-v2-workbench-heading > div { gap: 4px 9px; }
+  .panorama .map-v2-pr-row { padding-inline: 2px; }
+  .panorama .map-v2-details { padding-inline: 9px; }
+  .panorama .map-v2-pr-row time { font-size: 11px; }
+  .panorama .distribution-toggle, .panorama .report-trends-toggle { flex-shrink: 0; }
+}
+@media (max-width: 490px) {
+  .overview-v3 .panorama { padding: 14px 12px; }
+  .panorama-tabs svg { display: none; }
+  .panorama .map-v2-diagram { padding: 10px; }
+  .panorama .map-v2-flow-toggle { font-size: 11px; padding-inline: 7px; }
+  .panorama .map-v2-unplaced .map-v2-node { min-height: 36px; }
+  .panorama .report-trends-grid th:first-child { padding-inline: 0 5px; }
+  .panorama .overview-date-days { grid-template-columns: repeat(5,minmax(0,1fr)); }
+}
+@media (max-width: 370px) {
+  .panorama-filter-line .pill-btn { font-size: 11px; padding-inline: 1px; }
+  .panorama-tabs button { font-size: 12px; }
+  .panorama .map-v2-repo { padding-inline: 2px; font-size: 10px; }
+}

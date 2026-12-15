@@ -1,6 +1,6 @@
 import { ResearchCover } from "./ResearchCover";
 import "./report-controls.css";
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 import {
   ArrowDown,
   ArrowRight,
@@ -13,13 +13,11 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
-import DirectionDistribution from "../pages/DirectionDistribution";
-import InferenceMap from "../pages/InferenceMap";
-import ReportTrends, { uniquePRs } from "../pages/ReportTrends";
+import InferencePanorama from "./InferencePanorama";
+import { uniquePRs } from "../pages/ReportTrends";
 import { selectChapterIntros, type FlowIndex } from "../pages/chapter-intros";
 import { localReports, useJson, type Report, type Catalog } from "../pages/report-preview-data";
 import spotlight from "virtual:topic-spotlight";
-import OverviewFilters from "./OverviewFilters";
 import "./overview.css";
 import inferenceStages from "../inference-stages.json";
 const stageNames: Record<string,string> = inferenceStages;
@@ -40,11 +38,11 @@ export default function OverviewPage({
   days: string[];
   result?: { data?: FlowIndex; error?: string };
 }) {
-  const [query, setQuery] = useSearchParams();
-  const contentRef = useRef<HTMLDivElement>(null);
+  const [query] = useSearchParams();
   const source = query.get("source") ?? "";
   const from = query.get("from") ?? "";
   const to = query.get("to") ?? "";
+  const chartDay = query.get("chartDay");
   const data = result?.data;
 
   const latestDay = days[0];
@@ -67,13 +65,6 @@ export default function OverviewPage({
     const second = pool.find(item => item.number[0] !== first.number[0]) ?? pool.find(item => item.number !== first.number);
     return first ? second ? [first, second] : [first] : [];
   }, [report?.data]);
-
-  function selectStage(stage: string) {
-    const next = new URLSearchParams(query);
-    if (stage) next.set("stage", stage);
-    else next.delete("stage");
-    setQuery(next, { replace: true });
-  }
 
   const scopedDays = useMemo(
     () => days.filter((day) => (!from || day >= from) && (!to || day <= to)),
@@ -100,7 +91,7 @@ export default function OverviewPage({
       data?.chapters,
       indexedEntries,
       Object.fromEntries(days.map((day) => [day, catalog.days[day].current])),
-      scopedDays,
+      chartDay && scopedDays.includes(chartDay) ? [chartDay] : scopedDays,
       source,
     );
     const papers = scopedDays.reduce((sum, day) => {
@@ -133,14 +124,14 @@ export default function OverviewPage({
       ascendCount,
       topStage,
     };
-  }, [catalog, data, days, scopedDays, source]);
+  }, [catalog, data, days, scopedDays, source, chartDay]);
 
   const latestTotal = latestCounts
     ? latestCounts.upstream + latestCounts.ascend + latestCounts.papers
     : 0;
 
   return (
-    <div className="docx-overview overview-v3" ref={contentRef}>
+    <div className="docx-overview overview-v3">
       {/* Hero Masthead */}
       {import.meta.env.VITE_WORKBENCH_MODE === "enabled" ?
         <ResearchCover day={latestDay} weekday={formatWeekday(latestDay)} local={!!localReports}
@@ -239,9 +230,6 @@ export default function OverviewPage({
         </Link>
       </section>}
 
-      <OverviewFilters contentRef={contentRef} days={days}
-        reportCount={scopedDays.length} prCount={data ? entries.length : undefined} />
-
       {result?.error ? (
         <div className="overview-status-card error" role="alert">
           无法读取 PR 索引。{localReports && "请检查本地日报导入结果。"}
@@ -331,22 +319,10 @@ export default function OverviewPage({
             </div>
           </dl>
 
-          {/* Primary Interactive Lifecycle Explorer */}
-          <div id="lifecycle-explorer" className="overview-lifecycle-anchor">
-            <InferenceMap
-              entries={entries}
-              intros={intros}
-              selection={query.get("stage")}
-              select={selectStage}
-              scope={JSON.stringify([source, from, to])}
-            />
-          <p className="overview-group-mod-link"><Link to={"/group-mods" + (query.get("stage") ? "?stage=" + encodeURIComponent(query.get("stage")!) : "")}>查看本环节的组内 MOD 与社区对照</Link></p>
-
-          </div>
-
-          {/* Community Trends & Cumulative Distribution */}
-          <ReportTrends days={scopedDays} observations={observations} />
-          <DirectionDistribution entries={entries} />
+          <InferencePanorama
+            days={days} scopedDays={scopedDays} entries={entries}
+            observations={observations} intros={intros}
+          />
 
           {/* Bottom Discovery: Recent Reports Grid + Flagship Topic Spotlight */}
           <div className="overview-discovery-grid">

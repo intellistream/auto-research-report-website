@@ -82,12 +82,14 @@ function Ring({ stats, label, selected, interaction }: {
 }
 
 export default function DirectionDistribution({
-  entries,
+  entries, shared,
 }: {
   entries: IndexedPR[];
+  shared?: { stage: DirectionKey | null; select: (key: DirectionKey | null) => void; detailsId: string };
 }) {
   const [query, setQuery] = useSearchParams();
-  const [selectedDirection, setSelectedDirection] = useState<DirectionKey | null>(null);
+  const [localDirection, setSelectedDirection] = useState<DirectionKey | null>(null);
+  const selectedDirection = shared ? shared.stage : localDirection;
   const evidenceId = useId();
   const source = query.get("source") ?? "";
   const interaction = useDonutPreview<DirectionKey>(query.toString());
@@ -113,16 +115,19 @@ export default function DirectionDistribution({
   const selected = stats.directions.find((direction) => direction.key === selectedDirection);
   const directions = stats.directions.filter((d) => d.count > 0 || d.key === selectedDirection);
 
-  const evidence = useMemo(() => selectedDirection
+  const evidence = useMemo(() => !shared && selectedDirection
     ? entries.filter(entry => prDirection(entry) === selectedDirection)
-    : [], [entries, selectedDirection]);
+    : [], [entries, selectedDirection, shared]);
 
   function toggleDirection(direction: DirectionKey) {
-    setSelectedDirection((current) => current === direction ? null : direction);
+    const next = selectedDirection === direction ? null : direction;
+    if (shared) shared.select(next);
+    else setSelectedDirection(next);
   }
 
   function changeMode(comparing: boolean) {
     const next = new URLSearchParams(query);
+    if (shared) next.set("panorama", "distribution");
     if (comparing) {
       next.set("distribution", "compare");
       next.delete("source");
@@ -193,7 +198,7 @@ export default function DirectionDistribution({
                   <th scope="row">
                     <button type="button" className="distribution-direction"
                       aria-pressed={selectedDirection === direction.key}
-                      aria-controls={evidenceId}
+                      aria-controls={shared?.detailsId ?? evidenceId}
                       onClick={() => toggleDirection(direction.key)}>
                       <i style={{ background: direction.color }} aria-hidden />
                       {direction.label}
@@ -233,7 +238,7 @@ export default function DirectionDistribution({
           ? "两个图使用相同日期范围，各以本社区的 PR 总数为分母。"
           : "与每日趋势和推理流程共用筛选，同一 PR 按仓库与编号去重。"}
       </p>
-      <div id={evidenceId} hidden={!selected}>
+      {!shared && <div id={evidenceId} hidden={!selected}>
         {selected && (
           <section className="distribution-evidence" aria-labelledby={evidenceId + "-title"}>
             <h3 id={evidenceId + "-title"}>{selected.label} · {selected.count} 个 PR</h3>
@@ -245,7 +250,7 @@ export default function DirectionDistribution({
             />
           </section>
         )}
-      </div>
+      </div>}
     </section>
   );
 }

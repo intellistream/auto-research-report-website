@@ -32,7 +32,7 @@ const show = (params: Record<string, string> = {}) => {
   const title = within(view.container.querySelector<HTMLElement>(".map-v2-title-row")!);
   const heading = title.getByRole("heading", { name: "沿着推理流程，查看社区改动" });
   const toggle = title.getByRole("button", { name: "显示完整连线" });
-  const map = heading.closest<HTMLElement>(".inference-map-v2")!;
+  const map = heading.closest<HTMLElement>(".panorama")!;
   return { ...view, heading, toggle, map };
 };
 const fullNode = (diagram: HTMLElement, stage: string) => diagram.querySelector<HTMLButtonElement>(`.complete-flow-card[data-stage="${stage}"]`)!;
@@ -96,6 +96,7 @@ describe("embedded complete lifecycle flow", () => {
     expect(container.querySelector(".flow-demo")?.getAttribute("data-stage")).toBe("scheduling");
     const workbench = within(container.querySelector<HTMLElement>(".map-v2-workbench")!);
     expect(workbench.getByRole("heading", { level: 3 }).textContent).toContain("请求调度");
+    fireEvent.click(screen.getByText(/流程示意 · 演示/));
     fireEvent.click(workbench.getByRole("button", { name: "原理说明" }));
     fireEvent.click(workbench.getByRole("button", { name: "继续看：输入处理" }));
     expect(query().get("stage")).toBe("prefill");
@@ -114,15 +115,11 @@ describe("embedded complete lifecycle flow", () => {
   it("updates full-diagram totals and selected-direction evidence on source/date changes without closing the diagram", () => {
     const { container, toggle, map } = show({ stage: "prefill" });
     const filterControls = within(container.querySelector<HTMLElement>(".overview-filters")!);
-    const filterTrigger = filterControls.getByRole("button", { name: "总览筛选" });
+    const filters = filterControls;
     fireEvent.click(toggle);
     const diagram = within(map).getByRole("region", { name: "完整推理生命周期连线" });
-    const distribution = within(screen.getByRole("region", { name: "累计 PR 方向占比" }));
-    fireEvent.click(distribution.getByRole("button", { name: "Prefill 输入上下文处理" }));
     expect(fullNode(diagram, "decode").getAttribute("aria-label")).toContain("14 个 PR");
     expect(within(diagram).getByText("16")).toBeTruthy();
-    fireEvent.click(filterTrigger);
-    const filters = within(filterControls.getByRole("dialog", { name: "总览筛选" }));
     const sourceButton = filters.getByRole("button", { name: "vLLM Ascend" });
     fireEvent.click(sourceButton);
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
@@ -130,8 +127,7 @@ describe("embedded complete lifecycle flow", () => {
     expect(fullNode(diagram, "prefill").getAttribute("aria-label")).toContain("0 个 PR");
     expect(fullNode(diagram, "decode").getAttribute("aria-label")).toContain("2 个 PR");
     expect(within(diagram).getByText("3")).toBeTruthy();
-    expect(distribution.getByText("0 / 4 个 PR")).toBeTruthy();
-    expect(distribution.getByText("当前日期与来源范围内，这个方向没有收录 PR。")).toBeTruthy();
+    expect(screen.getByText("当前日期与来源范围内没有匹配的 PR。")).toBeTruthy();
     const presetButton = filters.getByRole("button", { name: "近 7 期" });
     fireEvent.click(presetButton);
     expect(fullNode(diagram, "decode").getAttribute("aria-label")).toContain("1 个 PR");
@@ -162,5 +158,67 @@ describe("embedded complete lifecycle flow", () => {
     expect(document.activeElement).toBe(chip);
     fireEvent.click(toggle);
     expect(compactNode(container, "classification_conflict").getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
+describe("combined inference panorama", () => {
+  const tab = (name: string) => screen.getByRole("tab", { name });
+  it("keeps a single list, its search and stage when switching visualisations", () => {
+    const { container, toggle } = show();
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
+    expect(container.querySelector(".map-v2-evidence[open]")).toBeNull();
+    fireEvent.click(compactNode(container, "decode"));
+    const search = screen.getByRole("searchbox", { name: "搜索所选环节 PR" });
+    fireEvent.change(search, { target: { value: "#30" } });
+    fireEvent.click(toggle);
+    fireEvent.click(tab("社区 PR 趋势"));
+    expect(container.querySelector(".trend-selected")?.textContent).toContain("循环生成");
+    fireEvent.click(tab("累计方向占比"));
+    expect(screen.getByRole("button", { name: "Decode 常规生成" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "社区对比" }));
+    expect(container.querySelectorAll(".distribution-ring")).toHaveLength(2);
+    expect(container.querySelectorAll(".map-v2-pr-list")).toHaveLength(1);
+    expect(screen.getByRole("searchbox")).toBe(search);
+    expect((search as HTMLInputElement).value).toBe("#30");
+    fireEvent.click(screen.getByRole("button", { name: "Prefill 输入上下文处理" }));
+    expect(query().get("stage")).toBe("prefill");
+    expect(screen.getByText("查看 1 条实际 PR")).toBeTruthy();
+    fireEvent.click(tab("推理流程"));
+    expect(fullNode(container, "prefill").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector(".distribution-ring")).toBeNull();
+  });
+  it("distinguishes the daily heatmap selection from cumulative counts and clears stale days", () => {
+    const { container } = show();
+    fireEvent.click(tab("社区 PR 趋势"));
+    const chooseCell = (day: string) => fireEvent.click(screen.getByRole("button", { name: new RegExp(day + " 循环生成") }));
+    chooseCell(days[1]);
+    expect(screen.getByText("查看 2 条实际 PR")).toBeTruthy();
+    fireEvent.click(tab("推理流程"));
+    expect(compactNode(container, "decode").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("查看 2 条实际 PR")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "取消单日筛选" }));
+    expect(screen.getByText("查看 14 条实际 PR")).toBeTruthy();
+    fireEvent.click(tab("社区 PR 趋势"));
+    chooseCell(days[13]);
+    fireEvent.click(screen.getByRole("button", { name: "近 7 期" }));
+    expect(query().has("chartDay")).toBe(false);
+    expect(query().get("stage")).toBe("decode");
+    fireEvent.click(screen.getByRole("button", { name: "vLLM Ascend" }));
+    fireEvent.click(tab("累计方向占比"));
+    expect(screen.getByText("1 / 2 个 PR")).toBeTruthy();
+    expect(screen.getByText("查看 1 条实际 PR")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "社区对比" }));
+    expect(query().has("source")).toBe(false);
+    expect(query().get("from")).toBe(days[6]);
+    expect(container.querySelectorAll(".distribution-ring")).toHaveLength(2);
+  });
+  it("opens old compare links and supports roving keyboard tabs", () => {
+    render(<MemoryRouter initialEntries={["/?distribution=compare"]}>
+      <OverviewPage catalog={catalog} days={days} result={{ data: flow }} />
+    </MemoryRouter>);
+    expect(tab("累计方向占比").getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(tab("累计方向占比"), { key: "ArrowRight" });
+    expect(tab("推理流程").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("推理流程"));
   });
 });

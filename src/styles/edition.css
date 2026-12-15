@@ -243,29 +243,6 @@
   [data-edition] .overview-kpi-grid .kpi-card { padding-inline: 12px; }
 }
 
-/* Subtle Floating Filter Rail & Popover */
-[data-edition] .overview-filter-trigger[data-rail="true"] {
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  border: 1px solid var(--border-default);
-  box-shadow: var(--shadow-sm);
-}
-[data-edition] .overview-filter-trigger[data-rail="true"]:hover,
-[data-edition] .overview-filter-trigger[data-rail="true"][aria-expanded="true"] {
-  border-color: var(--brand-primary);
-  color: var(--brand-primary);
-  background: var(--bg-surface);
-}
-[data-edition] .overview-filter-trigger[data-rail="true"] .overview-filter-trigger-icon {
-  background: var(--brand-soft);
-  color: var(--brand-primary);
-}
-[data-edition] .overview-filter-popover {
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md);
-}
-
 /* Unified Section Containers (De-boxified, crisp hairlines, NO clunky blue vertical bars) */
 [data-edition] :is(.inference-map-v2, .report-trends, .direction-distribution, .gm-stage-section, .overview-recent-panel, .overview-topic-spotlight) {
   border: 1px solid var(--border-default);
@@ -773,17 +750,8 @@
 @media (max-width: 900px) {
   [data-edition] .archive-v3 .archive-hero-copy { max-width: none; }
 }
-@media (min-width: 1024px) {
-  [data-edition] .overview-v3:has(.overview-filter-trigger[data-inline=true]):has(.overview-kpi-grid) { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-  [data-edition] .overview-v3:has(.overview-filter-trigger[data-inline=true]) > :not(.overview-filters, .overview-kpi-grid) { grid-column: 1 / -1; min-width: 0; }
-  [data-edition] .overview-filters .overview-filter-trigger[data-inline=true] { grid-column: 2; grid-row: 2; margin-right: 6px; }
-  [data-edition] .overview-v3:has(.overview-filter-trigger[data-inline=true]) .overview-kpi-grid { grid-column: 1; grid-row: 2; }
-  [data-edition] .overview-v3:has(.overview-filter-trigger[data-inline=true]) .kpi-card { padding-inline: clamp(10px, 1.4vw, 22px); }
-}
 @media (max-width: 600px) {
   [data-edition] .reader-v3 .reader-section .docx-paragraph { font-size: 15px; }
-  [data-edition] .overview-filters .overview-filter-trigger[data-inline=true] { width: 100%; }
-  [data-edition] .overview-filter-trigger[data-inline=true] .overview-filter-trigger-controls { margin-left: auto; }
   [data-edition] .cover-stories strong { text-wrap: balance; }
 }
 @container chart-card (max-width: 200px) {

@@ -127,7 +127,7 @@ export default function CompleteInferenceFlow({
   );
   const selected = selection
     ? stages.find((stage) => stage.key === selection)?.key
-    : count(busiest.key)
+    : !embedded && count(busiest.key)
       ? busiest.key
       : undefined;
   const located = stages.reduce((sum, stage) => sum + count(stage.key), 0);
