@@ -4,6 +4,7 @@ import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AclGraphTopic from "./AclGraphTopic";
 import AclGraphAnalysis from "./AclGraphAnalysis";
+import { renderAclGraphReading } from "./AclGraphReading";
 import { kvQuantizationProblems } from "./kv-quantization-data";
 import { ACLGRAPH_PROBLEMS } from "./aclgraph-analysis";
 import { graphSections, projectAnalysis } from "./analysis-text";
@@ -58,9 +59,17 @@ describe("single problem reading and public notes", () => {
       fireEvent.change(picker, { target: { value: card.id } });
       const map = model.works.find(work => work.cardId === card.id)!;
       expect(container.querySelectorAll(".acl-object-board [data-object-id]")).toHaveLength(map.objects.length);
-      fireEvent.click(screen.getByRole("button", { name: "材料中的机制" }));
-      expect(container.querySelector(".acl-object-effect")?.textContent).toContain(map.effect[1]);
-      expect(container.querySelector(".acl-figure-boundary")?.textContent).toContain(card.effectsAndLimits.limitations);
+      const switches = within(screen.getByRole("group", { name: "对照运行状态" }));
+      expect(switches.getByRole("button", { name: map.states[0] }).getAttribute("aria-pressed")).toBe("true");
+      expect(container.querySelector(".acl-object-effect")?.textContent).toContain(map.effect[0]);
+      fireEvent.click(switches.getByRole("button", { name: map.states[1] }));
+      expect(container.querySelector(".acl-object-effect")?.textContent).toContain(map.takeaway);
+      expect(container.querySelector(".acl-figure-boundary")?.textContent).toContain(map.shortBoundary);
+      const details = container.querySelector(".acl-object-comparison details")!;
+      fireEvent.click(details.querySelector("summary")!);
+      expect(details.textContent).toContain(map.effect[1]);
+      expect(details.textContent).toContain(card.effectsAndLimits.experimentalConditions);
+      expect(details.textContent).toContain(card.effectsAndLimits.limitations);
     }
   });
 
@@ -93,6 +102,51 @@ describe("single problem reading and public notes", () => {
     fireEvent.click(tile);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(document.activeElement).toBe(tile);
+  });
+
+  it.each(["p2", "p3", "p4", "p5"])("projects one edited assessment into all %s reading surfaces", id => {
+    const problem = structuredClone(ACLGRAPH_PROBLEMS.find(item => item.id === id)!);
+    const assessment = problem.assessment!;
+    assessment.inference = "复核后的推理";
+    assessment.validation = "修订后的验证条件";
+    assessment.stopCondition = "修订后的停止条件";
+    const { container } = render(<MemoryRouter initialEntries={["/?view=analysis&problem=" + id]}>
+      <AclGraphAnalysis problems={[problem]} paginateProblems renderProblemReading={renderAclGraphReading} />
+    </MemoryRouter>);
+    const expected = [assessment.inference, assessment.validation, assessment.stopCondition];
+    const boundaries = container.querySelector<HTMLElement>(".acl-problem-boundaries")!;
+    fireEvent.click(boundaries.querySelector("summary")!);
+    for (const text of expected) expect(within(boundaries).getByText(text)).toBeTruthy();
+    expect([...container.querySelectorAll(".acl-hypothesis p")].map(p => p.textContent)).toEqual(expected);
+    fireEvent.click(container.querySelector(".acl-discussion-grid .acl-locate-path")!);
+    fireEvent.click(container.querySelector(".acl-story-future summary")!);
+    expect(container.querySelector(".acl-story-future details p")?.textContent).toBe(assessment.validation);
+  });
+
+  it.each(["p2", "p3", "p4", "p5"])("locates the entire %s path from a comparison and returns focus from evidence", id => {
+    const { container } = show("?view=analysis&problem=" + id);
+    const thread = readingModels[id].research[0];
+    const discussion = container.querySelector(".acl-research-discussion")!;
+    const material = discussion.querySelector<HTMLButtonElement>(".acl-observation-links button")!;
+    fireEvent.click(material);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.activeElement).toBe(material);
+    fireEvent.click(screen.getByRole("button", { name: "单项工作对照" }));
+    const locate = discussion.querySelector(".acl-locate-path")!;
+    const original = container.querySelector(".acl-object-comparison-header")!.textContent;
+    fireEvent.click(locate);
+    expect(container.querySelector(".acl-object-comparison")).toBeNull();
+    expect(container.querySelector(".acl-system-edge[aria-pressed=true]")?.getAttribute("data-relation")).toBe(thread.entry);
+    expect(container.querySelectorAll(".acl-system-edge[data-linked=true]")).toHaveLength(Object.keys(thread.annotations).length);
+    expect(container.querySelectorAll(".acl-path-note")).toHaveLength(Object.keys(thread.annotations).length);
+    const selected = container.querySelector<HTMLSelectElement>(".acl-material-picker select")!.value;
+    expect(thread.sourceIds).toContain(selected);
+    expect(readingModels[id].placements[selected].notes[thread.entry]).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "退出定位" }));
+    expect(container.querySelector(".acl-path-caption")).toBeNull();
+    expect(container.querySelector(".acl-object-comparison-header")!.textContent).toBe(original);
+    expect(document.activeElement).toBe(locate);
   });
 
   it("shows zero research opportunities for P6 alongside the canonical reason", () => {

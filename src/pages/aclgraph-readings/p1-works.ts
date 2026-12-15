@@ -1,4 +1,4 @@
-import type { WorkLayout } from './types';
+import type { WorkLayout } from "./types";
 
 export default [
   {
@@ -143,6 +143,114 @@ export default [
     "states": [
       "公共默认策略",
       "平台选择策略"
+    ]
+  },
+  {
+    "id": "paper-wisp2026",
+    "name": "WiSP",
+    "edge": "allocate",
+    "input": "专家命中与请求负载",
+    "dependency": "KV 准入下限",
+    "actor": "显存分配策略",
+    "observer": "服务容量",
+    "links": [
+      "估算收益",
+      "限制让渡",
+      "调整配额"
+    ],
+    "states": [
+      "预算固定",
+      "按边际收益分配"
+    ]
+  },
+  {
+    "id": "paper-freetoken2026",
+    "name": "FreeToken",
+    "edge": "resident",
+    "input": "跨层专家请求",
+    "dependency": "图绑定的槽位",
+    "actor": "专家缓存",
+    "observer": "图重放",
+    "links": [
+      "确定需求",
+      "保留地址",
+      "更新映射"
+    ],
+    "states": [
+      "固定驻留",
+      "按需换入"
+    ]
+  },
+  {
+    "id": "pr-vllm-ascend-22737",
+    "name": "Ascend #22737",
+    "edge": "resident",
+    "input": "逐层专家权重",
+    "dependency": "KV 定容时机",
+    "actor": "全层缓冲池",
+    "observer": "可用显存",
+    "links": [
+      "安排预取",
+      "提前计入",
+      "扣除预算"
+    ],
+    "states": [
+      "当前层装载",
+      "双池预取"
+    ]
+  },
+  {
+    "id": "pr-vllm-ascend-23481",
+    "name": "Ascend #23481",
+    "edge": "choose",
+    "input": "本轮专家集合",
+    "dependency": "驻留槽位上限",
+    "actor": "执行计划选择",
+    "observer": "专家执行",
+    "links": [
+      "统计需求",
+      "判断溢出",
+      "选择轮次"
+    ],
+    "states": [
+      "固定执行轮次",
+      "按路由选择"
+    ]
+  },
+  {
+    "id": "pr-vllm-ascend-23804",
+    "name": "Ascend #23804",
+    "edge": "resident",
+    "input": "专家访问记录",
+    "dependency": "驻留容量",
+    "actor": "LRC 替换策略",
+    "observer": "后续专家访问",
+    "links": [
+      "更新统计",
+      "限定数量",
+      "选择驻留"
+    ],
+    "states": [
+      "当前路由",
+      "历史加权"
+    ]
+  },
+  {
+    "id": "pr-vllm-63155",
+    "name": "vLLM #63155",
+    "edge": "charge",
+    "input": "多次图捕获",
+    "dependency": "流与内存池",
+    "actor": "捕获流选择",
+    "observer": "图池占用",
+    "links": [
+      "发起分配",
+      "限制复用",
+      "观察增量"
+    ],
+    "states": [
+      "另开捕获流",
+      "复用捕获流"
     ]
   }
 ] satisfies WorkLayout[];
