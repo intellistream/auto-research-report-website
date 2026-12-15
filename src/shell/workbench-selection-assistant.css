@@ -146,3 +146,41 @@
 .wb-selection-assistant-panel .wb-agent-workspace .wb-agent-composer .wb-agent-reference-bar { float: none; margin: 0 0 6px; }
 .wb-selection-assistant-panel.workbench .wb-agent-workspace .wb-agent-composer textarea { display: block; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; clear: both; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; resize: none; }
 .wb-selection-assistant-panel.workbench .wb-agent-workspace .wb-agent-composer:focus-within { border-color: var(--brand-primary); }
+
+
+/* Editorial compact auth notice */
+.wb-selection-assistant-panel:has(.wb-selection-assistant-notice) {
+  width: min(360px, calc(100dvw - var(--pony-right) - 16px));
+  height: auto;
+  min-height: 0;
+}
+.wb-selection-assistant-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 22px 24px 24px;
+}
+.wb-selection-assistant-notice p {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+.wb-selection-assistant-notice a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  background: var(--ink-primary);
+  color: var(--ink-inverse);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.wb-selection-assistant-notice a:hover {
+  background: var(--brand-primary);
+  color: var(--ink-inverse);
+}

@@ -182,13 +182,14 @@ export default function OverviewFilters({ contentRef, days, reportCount, prCount
     const room = Math.max(above, below);
     // On a short viewport use its full height rather than a tiny anchored panel.
     const fullHeight = docked || room < Math.min(320, available);
+    const dockedTop = Math.min(78, Math.max(viewportInset, geometry.viewport.height - 320));
     panelStyle = {
       width,
       left: Math.max(viewportInset, Math.min(docked ? dockLeft + railWidth + panelGap : buttonBounds.x,
         geometry.viewport.width - width - viewportInset)),
-      top: fullHeight ? viewportInset : opensBelow ? buttonBounds.y + buttonBounds.height + panelGap : "auto",
+      top: docked ? dockedTop : fullHeight ? viewportInset : opensBelow ? buttonBounds.y + buttonBounds.height + panelGap : "auto",
       bottom: fullHeight || opensBelow ? "auto" : geometry.viewport.height - buttonBounds.y + panelGap,
-      maxHeight: fullHeight ? available : room,
+      maxHeight: docked ? Math.max(0, geometry.viewport.height - dockedTop - viewportInset) : fullHeight ? available : room,
     };
   }
 
