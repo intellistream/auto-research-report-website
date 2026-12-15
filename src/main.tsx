@@ -3,6 +3,7 @@ import React, { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { HashRouter } from "react-router-dom";
 import "./base.css";
+if (import.meta.env.VITE_WORKBENCH_MODE === "enabled") document.documentElement.dataset.edition = "workbench";
 const Site = import.meta.env.MODE === "legacy"
   ? lazy(() => import("./App"))
   : lazy(() => import("./pages/DocxPreview"));

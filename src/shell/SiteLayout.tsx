@@ -23,6 +23,7 @@ import DeferredCommandSearch from "./DeferredCommandSearch";
 import ResearchAssistant from "./ResearchAssistant";
 import WorkbenchSelectionAssistant from "./WorkbenchSelectionAssistant";
 import "./shell.css";
+import "../styles/edition.css";
 import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
 
 function getPublicMirrorOrigin(): { href: string; host: string } | undefined {
@@ -165,7 +166,7 @@ export default function SiteLayout({
         <div className="site-header-inner">
           <Link className="site-brand" to="/" aria-label="社区研报首页">
             <span className="site-brand-emblem" aria-hidden="true">
-              <Activity size={19} strokeWidth={2.3} />
+              <BrandMark size={19} />
             </span>
             <span className="site-brand-text">
               <strong>推理<span className="brand-detail">性能</span>研报</strong>
@@ -287,7 +288,7 @@ export default function SiteLayout({
           <div className="site-footer-brand">
             <div className="site-footer-logo">
               <span className="site-brand-emblem small" aria-hidden="true">
-                <Activity size={15} strokeWidth={2.3} />
+                <BrandMark size={15} />
               </span>
               <strong>SAGE · 推理性能研报</strong>
             </div>
@@ -377,4 +378,12 @@ export default function SiteLayout({
     </div>
     </WorkbenchSelectionAssistant>
   );
+}
+
+function BrandMark({ size }: { size: number }) {
+  if (import.meta.env.VITE_WORKBENCH_MODE !== "enabled") return <Activity size={size} strokeWidth={2.3} />;
+  return <svg viewBox="0 0 36 36" width="100%" height="100%" focusable="false">
+    <path fill="#577bff" d="M1 10 18 1l17 9-17 9z"/>
+    <path fill="currentColor" d="m1 18 6-3 11 6 11-6 6 3-17 9zm0 8 6-3 11 6 11-6 6 3-17 9z"/>
+  </svg>;
 }

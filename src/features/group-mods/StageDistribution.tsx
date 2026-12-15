@@ -1,7 +1,7 @@
 import { useDonutPreview } from "../../useDonutPreview";
 import { stageDistribution } from "./selectors";
 import type { Bundle } from "./types";
-import { donutArc } from "../../donut";
+import { donutArc, donutColor } from "../../donut";
 
 // Key colors by stage identity so they stay consistent across snapshot ordering.
 const colors:Record<string,string>={
@@ -9,6 +9,10 @@ const colors:Record<string,string>={
  decode:"#b39459",speculative:"#7296ba",output_return:"#a57765",resource_reclaim:"#7b958d",
 
 };
+function stageColor(id: string) {
+  const index = Object.keys(colors).indexOf(id);
+  return donutColor(index, colors[id]);
+}
 const percent=(value:number)=>value===0?"0%":value.toFixed(1)+"%";
 
 export function StageDistribution({bundle,selectedStage,onSelect}:{
@@ -34,7 +38,7 @@ export function StageDistribution({bundle,selectedStage,onSelect}:{
       <circle cx="90" cy="90" r="66" fill="none" stroke="var(--border-subtle)" strokeWidth="22"/>
       {slices.map(stage=><path key={stage.id} {...interaction.slice(stage.id,stage.offset,stage.share)} d={donutArc(90,90,66,stage.offset,stage.share)} fill="none"
        className="gm-stage-slice" data-stage={stage.id}
-       stroke={colors[stage.id]} strokeWidth={active===stage.id?26:22}
+       stroke={stageColor(stage.id)} strokeWidth={active===stage.id?26:22}
        opacity={active && active!==stage.id ? .3 : 1}>
        <title>{stage.name+"："+stage.count+" 个 MOD（"+percent(stage.share)+"）"}</title>
       </path>)}
@@ -47,7 +51,7 @@ export function StageDistribution({bundle,selectedStage,onSelect}:{
    </figure>
    <div className="gm-stages" role="group" aria-label="按推理环节筛选 MOD">
     {stages.map(stage=><button type="button" key={stage.id} {...interaction.legend(stage.id)} aria-pressed={selectedStage===stage.id} onClick={() => toggleStage(stage.id)}>
-     <i className="gm-stage-swatch" aria-hidden="true" style={{background:colors[stage.id]}}/>
+     <i className="gm-stage-swatch" aria-hidden="true" style={{background:stageColor(stage.id)}}/>
      <span className="gm-stage-name">{stage.name}<small>{stage.count} 个 MOD</small></span>
      <strong>{percent(stage.share)}</strong>
     </button>)}

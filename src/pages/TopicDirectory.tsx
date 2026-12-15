@@ -1,3 +1,4 @@
+import IndexArt from "../views/IndexArt";
 import { BookOpen } from "lucide-react";
 import type { TopicIndex } from "./TopicPages";
 import type { DirectoryIndex } from "./topic-directory-model";
@@ -26,6 +27,7 @@ export default function TopicDirectory({ index, error }: { index?: TopicIndex | 
   return (
     <div className="topic-page">
       <header className="topic-heading topic-dir-hero">
+        <IndexArt kind="topics" />
         <div>
           <span className="docx-eyebrow">
             <BookOpen size={14} aria-hidden /> TECHNICAL TOPICS

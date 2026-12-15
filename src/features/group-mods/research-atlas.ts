@@ -84,7 +84,7 @@ export function researchDirectoryQuery(query: URLSearchParams) {
   if (directory === null) return new URLSearchParams({ view: "research-community" });
   const state = new URLSearchParams(directory);
   for (const key of [...state.keys()]) {
-    if (!["view", "category", "team", "search", "registryStatus", "comparison"].includes(key)) state.delete(key);
+    if (!["view", "category", "team", "search", "registryStatus", "comparison", "page"].includes(key)) state.delete(key);
   }
   if (!["research", "research-community"].includes(state.get("view") ?? "")) state.delete("view");
   return state;

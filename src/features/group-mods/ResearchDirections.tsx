@@ -1,5 +1,5 @@
 import { useDonutPreview } from "../../useDonutPreview";
-import { donutArc } from "../../donut";
+import { donutArc, donutColor } from "../../donut";
 import { comparisonLabels, comparisonTypes, countResearchComparisons } from "./research-comparisons";
 import { researchAtlas } from "./research-atlas";
 
@@ -10,7 +10,7 @@ const directions = researchAtlas.categories.map((category, index) => {
   const ours = mods.filter(mod => mod.team === "ours").length;
   const other = mods.filter(mod => mod.team === "other").length;
   const comparisons = countResearchComparisons(mods.map(mod => mod.id));
-  return { ...category, count: mods.length, ours, other, unknown: mods.length - ours - other, color: colors[index], share: 100 * mods.length / total, comparisons };
+  return { ...category, count: mods.length, ours, other, unknown: mods.length - ours - other, color: donutColor(index, colors[index]), share: 100 * mods.length / total, comparisons };
 });
 
 export function ResearchDirections({ selected, onSelect, showComparisons, count }: { count: number; selected: string | null; onSelect: (id: string) => void; showComparisons: boolean }) {

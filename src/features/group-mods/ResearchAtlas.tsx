@@ -1,5 +1,7 @@
+import IndexArt from "../../views/IndexArt";
 import { Link, useSearchParams } from "react-router-dom";
-import { Boxes, Search } from "lucide-react";
+import { Fragment, useEffect, useRef } from "react";
+import { Boxes, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { Badge, Empty, External, PyramidKvMmluEvidence } from "./components";
 import { ResearchDirections } from "./ResearchDirections";
 import { filterResearchMods, researchAtlas, researchHref, researchStatusLabels, researchTeamLabels } from "./research-atlas";
@@ -10,6 +12,8 @@ import { researchTopicLinks } from "./research-topics";
 import "./research-atlas.css";
 import type { ResearchMod } from "./research-atlas";
 
+const compact = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+const pageSize = 10;
 const directory = researchAtlas.categories.flatMap(category =>
   researchAtlas.mods.filter(mod => mod.classification === category.id)
 );
@@ -30,23 +34,54 @@ export default function ResearchAtlas() {
     : Object.hasOwn(comparisonLabels, requestedStatus) ? requestedStatus as ComparisonStatus : null;
   const matchingMods = filterResearchMods({ ...researchAtlas, mods: directory }, query, comparisonSearchText);
   const visible = status ? matchingMods.filter(mod => researchComparisons.get(mod.id)?.kind === status) : matchingMods;
+  const pages = Math.max(1, Math.ceil(visible.length / pageSize));
+  const rawPage = Number(query.get("page"));
+  const page = Number.isInteger(rawPage) ? Math.max(1, Math.min(pages, rawPage)) : 1;
+  const start = (page - 1) * pageSize;
+  const rows = compact ? visible.slice(start, start + pageSize) : visible;
+  const previous = useRef({ requestedId, page: 1 });
+  useEffect(() => {
+    const last = previous.current;
+    previous.current = { requestedId, page };
+    if (!compact) return;
+    if (requestedId && requestedId !== last.requestedId) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    } else if (!requestedId && (last.requestedId || last.page !== page)) {
+      const item = last.requestedId && document.getElementById("entry-" + last.requestedId);
+      if (item && item.parentElement instanceof HTMLDetailsElement) item.parentElement.open = true;
+      const target = item || document.getElementById("mod-catalog");
+      if (last.requestedId || !document.activeElement?.closest(".gm-filters")) {
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView?.({ block: "start", behavior: "instant" });
+      }
+    }
+  }, [requestedId, page]);
   const availableStatuses = countResearchComparisons(matchingMods.map(mod => mod.id));
   const returnHref = researchHref(query, { researchMod: null, section: null, relation: null });
   const companionQuery = new URLSearchParams({ directory: returnHref.split("?")[1] ?? "" });
   function update(key: string, value: string) {
     const next = new URLSearchParams(query);
+    if (compact) next.delete("page");
     if (value) next.set(key, value);
     else next.delete(key);
     setQuery(next, { replace: key === "search" });
   }
 
   return <div className="gm-page gm-atlas">
-    <header className="gm-hero"><div>
-      <span className="gm-eyebrow"><Boxes size={16} aria-hidden />GROUP RESEARCH</span>
-      <h1>{selected?.displayName ?? (communityView ? "MOD 与社区对照" : "组内 MOD")}</h1>
-      <p>{selected ? selected.subcategory : "按研究方向和团队查看每项 MOD 解决的问题、采用的方法和已有结果。"}</p>
-      <div className="gm-hero-meta"><span>取材截至 {researchAtlas.asOf}</span><External href="https://vllm-hust.sage.org.ai/plugins.html">插件页</External></div>
-    </div></header>
+    <header className="gm-hero">
+      <div>
+        <IndexArt kind="mods" />
+        <span className="gm-eyebrow"><Boxes size={16} aria-hidden />GROUP RESEARCH</span>
+        <h1>{selected?.displayName ?? (communityView ? "MOD 与社区对照" : "组内 MOD")}</h1>
+        <p>{selected ? selected.subcategory : "按研究方向和团队查看每项 MOD 解决的问题、采用的方法和已有结果。"}</p>
+        <div className="gm-hero-meta"><span>取材截至 {researchAtlas.asOf}</span><External href="https://vllm-hust.sage.org.ai/plugins.html">插件页</External></div>
+      </div>
+      {compact && !requestedId && <button className="gm-jump" type="button" onClick={() => {
+        const list = document.getElementById("mod-catalog");
+        list?.focus({ preventScroll: true });
+        list?.scrollIntoView();
+      }}>跳到 MOD 目录 · {visible.length} 项 ↓</button>}
+    </header>
     <nav className="gm-nav" aria-label="组内 MOD 导航">
       <Link aria-current={!communityView ? "page" : undefined} to="/group-mods">研究概览</Link>
       <Link aria-current={communityView ? "page" : undefined} to={researchHref(new URLSearchParams(returnHref.split("?")[1]), {view:"research-community"})}>MOD 与社区对照</Link>
@@ -75,6 +110,7 @@ export default function ResearchAtlas() {
         </div>
       </section>}
       <ResearchDirections count={visible.length} showComparisons={communityView} selected={query.get("category")} onSelect={id => update("category", id)} />
+      {compact && <h2 id="mod-catalog" tabIndex={-1}>MOD 目录</h2>}
       <div className="gm-filters">
         <label className="gm-search"><span><Search size={15} aria-hidden />检索 MOD</span>
           <input value={query.get("search") ?? ""} onChange={e => update("search", e.target.value)} placeholder="名称、问题、PR 编号或人员" /></label>
@@ -93,26 +129,43 @@ export default function ResearchAtlas() {
         </select></label>
         <button type="button" onClick={() => setQuery(communityView ? { view: "research-community" } : {})}>重置筛选</button>
       </div>
-      <p id="mod-results" tabIndex={-1} className="gm-result" role="status">{visible.length} / {directory.length} 项 MOD 与支撑组件</p>
-      {visible.length ? <div className="gm-grid">{visible.map(mod => <ResearchCard key={mod.id} mod={mod} comparison={researchComparisons.get(mod.id)}
+      <p id="mod-results" tabIndex={-1} className="gm-result" role="status">{compact && visible.length ? <>第 {start + 1}–{start + rows.length} 项 · 共 {visible.length} 项{visible.length < directory.length && "匹配"}</> : <>{visible.length} / {directory.length} 项 MOD 与支撑组件</>}</p>
+      {compact && pages > 1 && <CatalogPages page={page} pages={pages} query={query} />}
+      {visible.length ? <div className={compact ? "gm-directory" : "gm-grid"}>{rows.map(mod => <ResearchCard key={mod.id} mod={mod} comparison={researchComparisons.get(mod.id)}
           showComparison={communityView} href={researchHref(query, { researchMod: mod.id })} compareHref={researchHref(query, { researchMod: mod.id, section: "compare" })} />)}</div>
         : <Empty>当前条件没有匹配的 MOD，可以调整或重置筛选。</Empty>}
+      {compact && pages > 1 && <CatalogPages page={page} pages={pages} query={query} bottom />}
     </>}
   </div>;
+}
+
+function CatalogPages({ page, pages, query, bottom }: { page: number; pages: number; query: URLSearchParams; bottom?: boolean }) {
+  const href = (n: number) => researchHref(query, { page: n === 1 ? null : String(n) });
+  return <nav className="gm-pages" aria-label={bottom ? "目录底部分页" : "目录分页"}>
+    {page > 1 && <Link to={href(page - 1)} aria-label="上一页"><ChevronLeft size={16} /></Link>}
+    {Array.from({ length: pages }, (_, index) => {
+      const n = index + 1;
+      const distant = Math.abs(n - page) > 1 && n !== pages && n !== 1;
+      return <Fragment key={n}>
+        {distant && Math.abs(n - page) === 2 && <span className="gm-gap" aria-hidden>…</span>}
+        <Link className={distant ? "gm-distant" : undefined} to={href(n)}
+          aria-current={n === page ? "page" : undefined} aria-label={"第 " + n + " 页"}>{n}</Link>
+      </Fragment>;
+    })}
+    {page < pages && <Link to={href(page + 1)} aria-label="下一页"><ChevronRight size={16} /></Link>}
+  </nav>;
 }
 
 function ResearchCard({ mod, href, compareHref, comparison, showComparison }: { mod: ResearchMod; href: string; compareHref: string; comparison?: ResearchComparison; showComparison: boolean }) {
   const { summary } = mod;
   const { topics } = researchTopicLinks(mod.id);
   const comparisonTitle = comparison?.sources.find(source => source.decisive)?.label;
-  return <article className="gm-card" aria-label={mod.displayName}>
-    <div className="gm-card-top"><Badge>{mod.classification}</Badge><Badge tone={mod.registryStatus === "implemented" || mod.registryStatus === "supported" ? "" : "warn"}>{researchStatusLabels[mod.registryStatus]}</Badge></div>
-    <h3><Link to={href}>{mod.displayName}</Link></h3>
+  const content = <>
     {topics.length > 0 && <p className="gm-card-meta gm-atlas-topics">
       <strong>关联专题</strong>{topics.map(topic => <Link className="gm-badge" key={topic.id} to={topic.href}>{topic.name}</Link>)}
     </p>}
     <div className="gm-card-summary">
-      <p><strong>背景与问题</strong>　{summary.problem}</p>
+      {!compact && <p><strong>背景与问题</strong>　{summary.problem}</p>}
       <p><strong>核心思想</strong>　{summary.idea}</p>
       <p><strong>效果</strong>　<strong className="gm-atlas-result">{summary.result}</strong>　{summary.interpretation}</p>
       <p className="gm-card-meta">{summary.conditions}</p>
@@ -122,6 +175,26 @@ function ResearchCard({ mod, href, compareHref, comparison, showComparison }: { 
     <div className="gm-card-bottom"><Link to={href}>查看完整说明与依据</Link>
       <Link to={compareHref}>社区对照</Link><ComparisonStatusBadge comparison={comparison} />
     </div>
+  </>;
+  const status = <Badge tone={mod.registryStatus === "implemented" || mod.registryStatus === "supported" ? "" : "warn"}>{researchStatusLabels[mod.registryStatus]}</Badge>;
+  if (compact) return <article aria-label={mod.displayName}>
+    <details>
+      <summary id={"entry-" + mod.id}>
+        <span className="gm-brief"><strong>{mod.displayName}</strong><span>{summary.problem}</span></span>
+        <span className="gm-kind">{mod.classification}</span>
+        {showComparison ? <ComparisonStatusBadge comparison={comparison} /> : status}
+        <ChevronDown aria-hidden size={17} />
+      </summary>
+      <div className="gm-expanded">
+        {showComparison && status}
+        {content}
+      </div>
+    </details>
+  </article>;
+  return <article className="gm-card" aria-label={mod.displayName}>
+    <div className="gm-card-top"><Badge>{mod.classification}</Badge>{status}</div>
+    <h3><Link to={href}>{mod.displayName}</Link></h3>
+    {content}
   </article>;
 }
 

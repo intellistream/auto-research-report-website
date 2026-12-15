@@ -1,3 +1,4 @@
+import { ResearchCover } from "./ResearchCover";
 import "./report-controls.css";
 import { useMemo, useRef } from "react";
 import {
@@ -141,6 +142,9 @@ export default function OverviewPage({
   return (
     <div className="docx-overview overview-v3" ref={contentRef}>
       {/* Hero Masthead */}
+      {import.meta.env.VITE_WORKBENCH_MODE === "enabled" ?
+        <ResearchCover day={latestDay} weekday={formatWeekday(latestDay)} local={!!localReports}
+          counts={latestCounts} highlights={highlights} /> :
       <section className="overview-hero" aria-label="研报门户导览">
         <div className="overview-hero-copy">
           <div className="overview-badges" translate="no">
@@ -233,7 +237,7 @@ export default function OverviewPage({
             </>
           )}
         </Link>
-      </section>
+      </section>}
 
       <OverviewFilters contentRef={contentRef} days={days}
         reportCount={scopedDays.length} prCount={data ? entries.length : undefined} />

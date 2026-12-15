@@ -1,3 +1,4 @@
+import IndexArt from "./IndexArt";
 import "./report-controls.css";
 import { useMemo } from "react";
 import {
@@ -140,6 +141,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
     <div className="archive-v3">
       {/* Masthead */}
       <header className="archive-hero">
+        <IndexArt kind="archive" />
         <div className="archive-hero-copy">
           <span className="docx-eyebrow">
             <CalendarDays size={14} aria-hidden /> REPORT ARCHIVE
