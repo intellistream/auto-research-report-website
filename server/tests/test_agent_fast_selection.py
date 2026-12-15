@@ -14,6 +14,7 @@ import test_agent_public_selection as selection
 from test_agent_model_retrieval import stream_response
 from test_interactive_sage_wiring import isolated as isolated
 
+from research_workbench import public_content_search
 from research_workbench.agent_runtime import engine
 from research_workbench.agent_runtime.answer_llm import (
     AnswerLLMConfig,
@@ -342,16 +343,28 @@ def test_separate_public_windows_keep_variant_priority(publication):
         ("不要查我的划线摘录", False),
         ("排除我的高亮标注", False),
         ("不查笔记", False),
+        ("不要看我的划线摘录", False),
+        ("不要搜索我的高亮标注", False),
+        ("不要参考我的划线", False),
+        ("不用我的高亮标注", False),
+        ("不要 我的划线摘录", False),
+        ("无需 使用 我的 高亮标注", False),
+        ("别翻我的划线", False),
+        ("不读我的划线", False),
+        ("不要引用我的划线", False),
+        ("不检索我的划线", False),
+        ("别结合我的划线", False),
+        ("别用我的划线", False),
     ],
 )
 def test_explicit_note_scope(intent, expected):
-    async def run():
+    async def run(query, count):
         ctx = SimpleNamespace(state=SimpleNamespace(references=[]), checkpoint=AsyncMock())
         calls = []
 
         async def lookup(state, tool, args):
             calls.append(tool)
-            return engine.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(3)]))
+            return engine.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
 
         runtime = SimpleNamespace(
             service=SimpleNamespace(answer_generator=None, public_source_resolver=None),
@@ -361,7 +374,40 @@ def test_explicit_note_scope(intent, expected):
             call=lookup,
             reference_arguments=engine.SkillRuntime.reference_arguments,
         )
-        await engine.SkillRuntime.auto_retrieval(runtime, ctx, intent + "讲 GPU")
+        await engine.SkillRuntime.auto_retrieval(runtime, ctx, query)
         assert calls.count("note_lookup") == int(expected)
 
-    asyncio.run(run())
+    asyncio.run(run(intent + "讲 GPU", 3))
+    if not expected and intent != "结合摘录":
+        asyncio.run(run(intent + "讲 GPU", 0))
+        asyncio.run(run(intent, 0))
+
+
+@pytest.mark.parametrize("first,last", [("literal", "ＧＰＵ"), ("gpucache", "GPU")])
+def test_public_windows_use_original_token_offsets(publication, monkeypatch, first, last):
+    text = first + " " + "z " * 400 + last
+    search.add_topic_page(publication, text=text)
+    resolver = PublicSourceResolver(publication)
+    spy = Mock(wraps=public_content_search.search_terms)
+    monkeypatch.setattr(public_content_search, "search_terms", spy)
+    rows = search_publications(resolver, first, expansions=("GPU",))["results"]
+    assert (
+        sum(call.args[0] == text.replace("ＧＰＵ", "gpu").lower() for call in spy.call_args_list)
+        == 1
+    )
+    assert len(rows) == 2
+    assert first in rows[0]["text"]
+    assert first not in rows[1]["text"] and rows[1]["text"].endswith(last)
+    assert resolver.resolve(rows[1]["target"])["highlightText"] == rows[1]["text"]
+
+
+def test_normalization_spans_preserve_source_coordinates():
+    text = "ﬃ Straße e\u0301 中文 KV-cache"
+    terms = public_content_search._term_spans(text, {"ffi", "strasse", "é", "中文", "cache"})
+    assert {key: text[i:j] for key, (i, j) in terms.items()} == {
+        "ffi": "ﬃ",
+        "strasse": "Straße",
+        "é": "e\u0301",
+        "中文": "中文",
+        "cache": "cache",
+    }

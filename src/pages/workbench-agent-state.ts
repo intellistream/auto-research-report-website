@@ -245,6 +245,16 @@ export function turnSourcesUnavailable(receipt?: Partial<AgentTurn> | null): boo
   return !!receipt && (!!receipt.referencesUnavailable
     || ["unauthenticated", "authz_stale", "forbidden", "not_found", "source_revoked"].includes(receipt.errorCode || ""));
 }
+export function savedAnswerState(detail: AgentSessionDetail, live: AgentLiveTurn) {
+  const { turnId } = live;
+  const receipt = detail.turns?.find(turn => turn.turnId === turnId);
+  const answer = detail.messages.find(message => message.turnId === turnId && message.role === "assistant");
+  if (turnSourcesUnavailable(receipt) || answer?.sourceRedacted) return "hidden";
+  // A completed, contiguous lookup can return only a paged tool card.
+  if (!answer && !live.bodyIncomplete && !live.replayIncomplete && !live.streamingBody
+    && live.toolCalls.some(call => call.notePage || call.feedbackPage)) return "lookup";
+  return answer?.body.trim() ? "ready" : "missing";
+}
 // Only the live buffer needs a complete sequence of deltas. Saved messages have their own source checks.
 export function liveTurnContentUnavailable(receipt?: Partial<AgentTurn> | null): boolean {
   return turnSourcesUnavailable(receipt) || receipt?.errorCode === "stream_resume_unavailable"
@@ -449,20 +459,27 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
       if (action.detail.sessionId !== state.activeSessionId || action.detail.studyId !== state.activeProjectId) return state;
       const known = new Map(state.sessionDetail?.turns?.map(turn => [turn.turnId, turn]));
       const turns = (action.detail.turns || []).map(turn => mergeTurnStatus(known.get(turn.turnId), turn));
-      const messages = action.detail.messages.map(message => {
+      // A missing receipt cannot undo a previous visibility denial.
+      const liveReceipt = state.activeTurn && known.get(state.activeTurn.turnId);
+      if (liveReceipt && turnSourcesUnavailable(liveReceipt) && !turns.some(turn => turn.turnId === liveReceipt.turnId))
+        turns.push(liveReceipt);
+      const messages = action.detail.messages.filter(message =>
+        message.role !== "assistant" || message.sourceRedacted || message.body.trim()
+      ).map(message => {
         const receipt = turns.find(turn => turn.userMessageId === message.messageId || (!turn.userMessageId && turn.turnId === message.turnId));
         return receipt && message.role === "user" ? { ...message, requestedSkill: message.sourceRedacted ? null : receipt.requestedSkill === undefined ? message.requestedSkill : receipt.requestedSkill, references: message.sourceRedacted ? [] : receipt.references } : message;
       });
       let next = { ...state, turnsPageLoading: false, turnsPageError: "", sessionDetail: { ...action.detail, messages, turns, turnsNextCursor: action.detail.turnsNextCursor ?? null } };
       for (const receipt of turns) next = turnStatus(next, receipt) as typeof next;
       const receipt = turns.find(turn => turn.turnId === next.activeTurn?.turnId);
+      const saved = next.activeTurn && savedAnswerState({ ...action.detail, turns }, next.activeTurn);
       const keepDraft = next.activeTurn?.terminalStatus === "failed" && !next.activeTurn.replayIncomplete
         && !liveTurnContentUnavailable(receipt || { errorCode: next.activeTurn.failure?.code })
         && !messages.some(message => message.turnId === next.activeTurn?.turnId && (message.role === "assistant" || message.sourceRedacted));
       if (next.activeTurn && (next.activeTurn.terminalStatus || receipt?.referencesUnavailable)) next = { ...next, activeTurn: {
         ...next.activeTurn,
-        ...(messages.some(message => message.turnId === next.activeTurn?.turnId && message.role === "assistant" && !message.sourceRedacted)
-          ? { bodyIncomplete: false } : {}),
+        ...(next.activeTurn.terminalStatus === "completed"
+          ? { bodyIncomplete: saved === "missing" || saved === "hidden" } : {}),
         streamingBody: keepDraft ? next.activeTurn.streamingBody : "", citations: keepDraft ? next.activeTurn.citations : [],
         paragraphs: keepDraft ? next.activeTurn.paragraphs : undefined,
         toolCalls: next.activeTurn.terminalStatus === "completed" && !next.activeTurn.replayIncomplete

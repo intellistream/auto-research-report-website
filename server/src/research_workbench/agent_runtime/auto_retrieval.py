@@ -75,14 +75,26 @@ def keywords(query):
 def plan_retrieval(query, selected_text=""):
     if not isinstance(query, str) or not query.strip() or len(query) > 32000:
         raise ValueError("invalid query")
-    planned, excluded, warnings = [], [], []
+    excluded, warnings = [], []
     intent = re.sub(r'[“「"]([^”」"]*)[”」"]', " ", query)
+    # Remove excluded phrases before looking for affirmative mentions. An
+    # exclusion applies to the whole turn, including zero-hit fallback.
+    intent = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", intent)
+    verb = r"查看|查找|查询|看|查|搜索|参考|使用|结合|翻阅|翻|阅读|读|检索|引用|用"
+    negative = (
+        rf"(?:(?:不要|无需|不用|排除|别|不)(?:{verb})?|exclude\s+|without\s+|do not search\s+)"
+    )
     for tool, pattern in ALIASES.items():
-        negative = rf"(?:不要(?:查|检索|结合|使用)?|不查|不看|不检索|排除|不用|不结合|不使用|exclude\s+|without\s+|do not search\s+)(?:我的|本人|my\s+)?(?:{pattern})"
-        if re.search(negative, intent, re.I):
+        intent, count = re.subn(
+            rf"{negative}(?:我的|本人(?:的)?|my\s+)?(?:{pattern})", " ", intent, flags=re.I
+        )
+        if count:
             excluded.append(tool)
-        elif re.search(pattern, intent, re.I):
-            planned.append(tool)
+    planned = [
+        tool
+        for tool, pattern in ALIASES.items()
+        if tool not in excluded and re.search(pattern, intent, re.I)
+    ]
     if re.search(
         r"^(?:请帮我|帮我|请|现在|立即|please\s+)?(?:删除|撤回|修改|发布|提交反馈|新增笔记|创建|生成.{0,8}报告|(?:delete|withdraw|edit|publish|create)\b)",
         intent,

@@ -25,7 +25,7 @@ import {
 } from "./workbench-agent-contracts";
 import {
   agentFailure, agentWorkspaceReducer, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
-  liveTurnContentUnavailable, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
+  liveTurnContentUnavailable, savedAnswerState, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
 import { parseAgentResearchParams, researchPath, validSectionParam } from "./workbench-navigation";
 import WorkbenchWorkspaceResize, { useAgentReaderWidth, useAgentSidebarWidth } from "./WorkbenchWorkspaceResize";
@@ -663,6 +663,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (failure.operationKind === "turn" && failure.sessionId) pendingTurnOpRef.current.delete(failure.sessionId);
     dispatch({ type: "CLEAR_FAILURE", key: failure.key });
   }
+  const answerReadError = "执行已结束，读取回答失败，请手动刷新对话。";
+  function missingCompletedAnswer(detail: AgentSessionDetail) {
+    const live = current.current.activeTurn;
+    return live?.terminalStatus === "completed"
+      && savedAnswerState({ ...detail, turns: current.current.sessionDetail?.turns }, live) === "missing";
+  }
   function applySessionDetail(detail: AgentSessionDetail, resume = true) {
     const selected = current.current;
     if (cleared.current || !propsRef.current.available || !propsRef.current.session.authenticated
@@ -798,7 +804,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           return;
         }
         applySessionDetail(detail, resume);
-        dispatch({ type: "PATCH", patch: { sessionError: "" } });
+        dispatch({ type: "PATCH", patch: { sessionError: missingCompletedAnswer(detail) ? answerReadError : "" } });
         const result = await readCards(selected.activeSessionId!);
         if (version !== readVersions.current.detail || !result) return;
         dispatch({ type: "PATCH", patch: { researchCards: result.cards.filter(card => card.sessionId === selected.activeSessionId), researchCardsError: "" } });
@@ -887,6 +893,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             if (!matches() || version !== readVersions.current.detail) return;
             if (detail.sessionId !== sessionId || detail.studyId !== current.current.activeProjectId) return;
             applySessionDetail(detail, false);
+            if (missingCompletedAnswer(detail)) continue;
             dispatch({ type: "PATCH", patch: { sessionError: "", turnsPageLoading: false } });
             return;
           } catch {
@@ -894,7 +901,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           }
         }
         if (matches() && version === readVersions.current.detail)
-          dispatch({ type: "PATCH", patch: { sessionError: "执行已结束，读取回答失败，请手动刷新对话。", turnsPageLoading: false } });
+          dispatch({ type: "PATCH", patch: { sessionError: answerReadError, turnsPageLoading: false } });
       } finally {
         if (version === readVersions.current.detail) detailRefreshing.current = false;
       }
@@ -1175,7 +1182,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       };
       const reloadTerminal = () => {
         const live = current.current.activeTurn;
-        if (live?.turnId === id && live.bodyIncomplete) verifyDisconnected(id, sessionId, false);
+        if (live?.turnId === id && (live.bodyIncomplete || live.terminalStatus === "completed")) verifyDisconnected(id, sessionId, false);
         else void refreshSessionMessages(sessionId);
       };
       const isTerminal = (observed: AgentTurn) => observed.state !== "prepared" && observed.state !== "running";

@@ -3197,7 +3197,7 @@ describe("silent memory stream compatibility", () => {
     expect(renderer).not.toHaveBeenCalled(); expect(screen.queryByRole("article", { name: "长期记忆提议" })).toBeNull();
     expect(screen.queryByRole("dialog", { name: "我的记忆" })).toBeNull(); expect(document.body.textContent).not.toContain("PRIVATE PROPOSAL");
     expect(calls(/\/api\/agent\/memories/)).toHaveLength(0);
-    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" }); await screen.findByText("回答完成");
+    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" }); await screen.findByText("执行已结束");
   });
   it("refreshes an open drawer from a content-free update without extra writes", async () => {
     memories = [{ ...memory("saved", "preference"), state: "committed", status: "confirmed" }];
@@ -3467,7 +3467,8 @@ describe("F2 durable per-request recovery and safe retries", () => {
       sessionId: "s1", role: "user", body: "恢复原问题", sourceRefs: [], createdAt: stamp, references: refs }] };
     return turn;
   }
-  it.each(["normal", "24", "25", "27", "27+stop", "31", "24+31", "eof", "retry", "revoked"])("recovers the 31-frame journal once at %s", async mode => {
+  it.each(["normal", "24", "25", "27", "27+stop", "31", "24+31", "eof", "retry", "revoked",
+    "27+partial", "27+mismatch", "27+empty", "27+missing", "27+other", "27+unavailable", "27+hiddenReceipt", "27+redacted"])("recovers the 31-frame journal once at %s", async mode => {
     seed();
     vi.useFakeTimers();
     const path = "/api/agent/turns/durable";
@@ -3476,11 +3477,29 @@ describe("F2 durable per-request recovery and safe retries", () => {
     const view = render(tree(true)); await advance(0);
     const channel = channels[0], answer = "答".repeat(127);
     let retry = mode === "retry";
-    let failures = mode.startsWith("27") ? 3 : 0;
+    let failures = mode === "27" || mode === "27+stop" ? 3 : 0;
+    let variant = mode.split("+")[1];
+    let reads = 0;
     const cancellation = deferred<Response>();
     intercept = url => {
       if (url === path + "/events") return json({ detail: { code: "stream_resume_unavailable" } }, 409);
       if (url === path + "/cancel") return cancellation.promise;
+      if (url === path && variant === "hiddenReceipt") return json({ ...turns.durable, referencesUnavailable: true });
+      if (url === "/api/agent/sessions/s1" && mode.startsWith("27+") && variant && variant !== "stop") {
+        reads++;
+        const detail = structuredClone(details.s1);
+        const message = detail.messages.find(item => item.role === "assistant")!;
+        const prefix = { text: answer.slice(0, 106), citations: [] };
+        if (variant === "partial") Object.assign(message, { paragraphs: [prefix, {}] });
+        if (variant === "mismatch") message.paragraphs = [{ ...prefix, text: "错".repeat(127) }];
+        if (variant === "empty") Object.assign(message, { body: "", paragraphs: [prefix] });
+        if (variant === "missing") detail.messages = detail.messages.filter(item => item !== message);
+        if (variant === "other") Object.assign(message, { turnId: "other", body: "其他轮回答" });
+        if (variant === "hiddenReceipt") detail.turns = [];
+        if (variant === "unavailable") detail.turns![0].referencesUnavailable = true;
+        if (variant === "redacted") message.sourceRedacted = true;
+        return json(detail);
+      }
       if (failures && url === "/api/agent/sessions/s1") { failures--; return json({}, 503); }
       if (retry && url === "/api/agent/sessions/s1") { retry = false; return json({}, 503); }
     };
@@ -3517,7 +3536,28 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(calls(path)).toHaveLength(mode === "normal" || mode === "27+stop" ? 0 : 1);
     if (mode !== "eof") expect(channel.cancel).toHaveBeenCalledTimes(1);
     await advance(2500);
-    if (mode.startsWith("27")) {
+    if (mode.startsWith("27+")) {
+      expect(screen.queryByText(answer.slice(0, 106))).toBeNull();
+      expect(screen.queryByText("错".repeat(127))).toBeNull();
+      expect(turnPosts()).toHaveLength(0);
+      if (variant === "unavailable" || variant === "hiddenReceipt" || variant === "redacted") {
+        expect(reads).toBe(1);
+        expect(screen.queryByText(answer)).toBeNull();
+        expect(screen.queryByText("回答完成")).toBeNull();
+        expect(screen.getAllByText(/正文已隐藏/).length).toBeGreaterThan(0);
+        return;
+      }
+      if (variant === "partial" || variant === "mismatch") {
+        expect(reads).toBe(1);
+        expect(screen.getByText("回答完成")).toBeTruthy();
+      }
+    }
+    if (mode.startsWith("27") && variant !== "partial" && variant !== "mismatch") {
+      if (variant && variant !== "stop") {
+        expect(reads).toBe(3);
+        if (variant === "other") expect(screen.getByText("其他轮回答")).toBeTruthy();
+        variant = "";
+      }
       expect(failures).toBe(0);
       expect(screen.getByText(/读取回答失败/)).toBeTruthy();
       expect(screen.getByText("执行已结束")).toBeTruthy();
@@ -4812,7 +4852,7 @@ describe("cancel acknowledgement recovery", () => {
   it.each([
     ["prepared", "cancelled", "settled", "已取消"],
     ["running", "cancelled", "pending", "已取消"],
-    ["running", "completed", "settled", "回答完成"],
+    ["running", "completed", "settled", "执行已结束"],
     ["running", "failed", "pending", "失败"],
   ] as const)("reconciles %s to the server's %s / %s receipt", async (before, terminal, settlement, title) => {
     const transport = fetcher.getMockImplementation()!;
@@ -5032,7 +5072,7 @@ describe("cancel acknowledgement recovery", () => {
     expect(turnPosts()).toHaveLength(1);
   });
 
-  it.each([["cancelled", "已取消"], ["completed", "回答完成"], ["failed", "失败"]] as const)(
+  it.each([["cancelled", "已取消"], ["completed", "执行已结束"], ["failed", "失败"]] as const)(
     "accepts a direct %s cancellation receipt without polling or resending", async (state, title) => {
       show(); await send();
       intercept = path => {

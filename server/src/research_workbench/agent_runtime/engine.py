@@ -1983,7 +1983,7 @@ class SkillRuntime:
         finished = set()
         for step in steps:
             tool = step["tool"]
-            if tool in finished:
+            if tool in finished or tool in plan["excluded"]:
                 continue
             if (
                 tool == "note_lookup"
