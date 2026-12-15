@@ -457,6 +457,106 @@ it("recovers an already started Nature run after a stale replay and never starts
   expect(screen.queryByRole("button", { name: /核实.*原科研运行/ })).toBeNull();
 });
 
+it.each(["cancel", "route-return"] as const)("unlocks the first explicitly rejected quota attempt and preserves the draft: %s", async mode => {
+  await mountNatureRoute(); await prepare(); const draft = input().value;
+  interceptor = path => path.endsWith("/confirm-and-start")
+    ? json({ detail: { code: "quota_exceeded" } }, 409) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await screen.findByText(/当前科研配额不足，本次未启动/);
+  await waitFor(() => expect(input().disabled).toBe(false));
+  const cancel = screen.getByRole("button", { name: "取消材料确认" }) as HTMLButtonElement;
+  expect(cancel.disabled).toBe(false);
+  if (mode === "cancel") {
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    expect(input().value).toBe(draft);
+    fireEvent.change(input(), { target: { value: "修改后的科研草稿" } });
+  }
+  await leaveAndReturn();
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe(mode === "cancel" ? "修改后的科研草稿" : draft);
+  expect(screen.getByRole("button", { name: /移除技能.*精读论文/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /核实.*原科研运行/ })).toBeNull();
+  expect(posts("/confirm-and-start")).toHaveLength(1);
+  expect(posts("/resolve-start")).toHaveLength(0);
+});
+
+it.each(["same-mount", "route-return"] as const)("resolves quota rejection of an unknown start without another launch: %s", async mode => {
+  await mountNatureRoute(); await prepare(); const draft = input().value;
+  interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  const original = posts("/confirm-and-start")[0][1]?.body;
+  if (mode === "route-return") await leaveAndReturn();
+  interceptor = path => path.endsWith("/confirm-and-start")
+    ? json({ detail: { code: "quota_exceeded" } }, 409) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: mode === "same-mount" ? "确认并开始分析" : "核实原科研运行" }));
+  await screen.findByRole("button", { name: "核实并处置原科研运行" });
+  expect(input().disabled).toBe(true);
+  await leaveAndReturn();
+  interceptor = path => path.endsWith("/resolve-start") ? json({ state: "not_started", run: null }) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe(draft);
+  expect(posts("/confirm-and-start").map(([, init]) => init?.body)).toEqual([original, original]);
+  expect(posts("/resolve-start").map(([, init]) => init?.body)).toEqual([original]);
+  await leaveAndReturn();
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe(draft);
+  expect(posts("/confirm-and-start")).toHaveLength(2);
+});
+
+it("resolves a revoked original run after a request-key conflict without fetching revoked bodies", async () => {
+  await mountNatureRoute(); await prepare();
+  interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  const original = posts("/confirm-and-start")[0][1]?.body;
+  await leaveAndReturn();
+  run = { ...run, state: "revoked", sourceRedacted: true, errorCode: "source_revoked", completedStages: [],
+    nextStage: null, artifacts: [], receipts: [] };
+  interceptor = path => path.endsWith("/confirm-and-start")
+    ? json({ detail: { code: "request_key_conflict" } }, 409)
+    : path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  await screen.findByRole("button", { name: "核实并处置原科研运行" });
+  expect(input().disabled).toBe(true);
+  await leaveAndReturn();
+  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  // Existing project revocation fencing clears private content and returns to the project.
+  await screen.findByText("来源或访问已撤销，已清除项目正文、运行态和草稿。");
+  fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe("");
+  expect(posts("/confirm-and-start").map(([, init]) => init?.body)).toEqual([original, original]);
+  expect(posts("/resolve-start").map(([, init]) => init?.body)).toEqual([original]);
+  expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/artifacts/"))).toHaveLength(0);
+  expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown.split("\n")[1]);
+  await leaveAndReturn();
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe("");
+  expect(screen.queryByRole("button", { name: /核实.*原科研运行/ })).toBeNull();
+});
+
+it("keeps the original identity locked when authoritative resolution rejects a genuine key conflict", async () => {
+  await mountNatureRoute(); await prepare();
+  interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  const original = posts("/confirm-and-start")[0][1]?.body;
+  interceptor = path => path.endsWith("/confirm-and-start") || path.endsWith("/resolve-start")
+    ? json({ detail: { code: "request_key_conflict" } }, 409) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  await screen.findByText(/运行版本或请求标识冲突/);
+  expect(input().disabled).toBe(true);
+  await leaveAndReturn();
+  await screen.findByRole("button", { name: "核实并处置原科研运行" });
+  expect(input().disabled).toBe(true);
+  expect(posts("/confirm-and-start").map(([, init]) => init?.body)).toEqual([original, original]);
+  expect(posts("/resolve-start").map(([, init]) => init?.body)).toEqual([original]);
+});
+
 const untrustedScientificText = '<script>globalThis.injected = true</script><img src="https://assets.invalid/probe.png"> ![](https://assets.invalid/image.png) [原文](https://assets.invalid/paper)';
 it.each(["artifact", "judgment", "report_excerpt"])("keeps untrusted %s content literal without injecting scripts, images or anchors", async surface => {
   if (surface === "judgment") judgments = judgments.map(card => ({ ...card, claim: untrustedScientificText, route: { ...card.route, sourceEvidence: untrustedScientificText } }));

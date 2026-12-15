@@ -353,6 +353,14 @@ def test_resolve_started_run_after_material_revocation(runs, env):
 
     with env.kb.transaction(nature.OWNER) as db:
         revoke_manifest_records(db, [view["id"]], reason="source_revision_changed")
+    replay = nature.pins.call(runs, "POST", url + "/confirm-and-start", json=payload)
+    assert replay.status_code == 409, replay.text
+    assert replay.json()["detail"]["code"] == "request_key_conflict"
+    clash = nature.pins.call(
+        runs, "POST", url + "/resolve-start", json=payload | {"skillKey": "method_design"}
+    )
+    assert clash.status_code == 409, clash.text
+    assert clash.json()["detail"]["code"] == "request_key_conflict"
     retry = nature.pins.call(runs, "POST", url + "/resolve-start", json=payload)
     assert retry.status_code == 200, retry.text
     result = retry.json()
@@ -384,6 +392,15 @@ def test_quota_rollback(site, pdf):
     resp = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
     assert resp.status_code == 409 and resp.json()["detail"]["code"] == "quota_exceeded", resp.text
     assert read(site, mid)["state"] == "draft"
+    empty_ledger(site)
+    payload = body | SKILL
+    url = route(site, mid)
+    resolved = site.client.post(url.replace("/confirm", "/resolve-start"), json=payload)
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json() == {"state": "not_started", "run": None}
+    with site.store.control.transaction() as db:
+        db.execute("UPDATE wb_agent_meta SET daily_turn_limit=200 WHERE owner_user_id=?", (OWNER,))
+    assert site.client.post(url + "-and-start", json=payload).status_code == 409
     empty_ledger(site)
 
 

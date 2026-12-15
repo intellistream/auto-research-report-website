@@ -29,6 +29,10 @@ type Options = {
 };
 type Pending = { draft: object; evidence: ProjectEvidenceItem[]; view: MaterialManifestView; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
 const aborted = () => new DOMException("Aborted", "AbortError");
+const quotaRejected = (error: unknown) => error instanceof AgentApiError
+  && error.status === 409 && error.code === "quota_exceeded";
+const needsStartResolution = (error: unknown) => isManifestRebuildError(error) || quotaRejected(error)
+  || (error instanceof AgentApiError && error.status === 409 && error.code === "request_key_conflict");
 
 /** All private bodies stay in React memory and are stamped with their requesting scope. */
 export function useWorkbenchNatureSkills(options: Options) {
@@ -262,14 +266,19 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (token.isCurrent() && capturedScope === currentScope.current) {
         // Rejection of a retry cannot prove that a previous lost receipt never started.
         if (!recovering && failure instanceof AgentApiError
-          && (failure.status === 422 || (failure.status === 503 && failure.code === "stage_executor_unavailable") || isManifestRebuildError(failure))) {
+          && (failure.status === 422 || (failure.status === 503 && failure.code === "stage_executor_unavailable")
+            || isManifestRebuildError(failure) || quotaRejected(failure))) {
           latest.current.onSettled(operation, false);
-        } else if (recovering && isManifestRebuildError(failure) && !operation.resolveOnly) {
-          // A stale manifest cannot decide whether the first start committed.
-          // Persist the resolution-only state across route/session changes.
+        } else if (recovering && !operation.resolveOnly && needsStartResolution(failure)) {
+          // A rejection of the replay (including quota or a revoked run's
+          // erased checkpoint digest) does not settle the original request.
+          // Only the server's non-starting resolution may release this lock.
           latest.current.onSubmitting({ ...operation, resolveOnly: true });
           setPending(undefined);
-          setError("原材料已变化，请核实原运行；若未启动，将停用旧清单并保留草稿。");
+          setError(quotaRejected(failure)
+            ? "当前科研配额不足，请先核实原运行；核实不会启动新任务。"
+            : "原请求状态需要核实；若未启动，将停用旧清单并保留草稿。");
+          return;
         }
       }
       throw failure;
@@ -277,7 +286,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (token.isCurrent() && capturedScope === currentScope.current) { busy.current = false; setPreparing(false); }
     }
   }
-  const manifestCard = currentCard && <div className="wb-nature-confirmation">
+  const manifestCard = currentCard && !outstanding?.resolveOnly && <div className="wb-nature-confirmation">
     <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[currentCard.skill].label} evidence={currentCard.evidence} view={currentCard.view} disabled={!options.canWrite || !available}
       feeSummary="按阶段实际用量扣减账号配额，继续时只执行未完成阶段。"
       onRebuild={() => prepare(currentCard.skill, currentCard.query, currentCard.references, currentCard.excludedFileIds)} onConfirm={async manifest => {
@@ -290,15 +299,14 @@ export function useWorkbenchNatureSkills(options: Options) {
     <button type="button" disabled={preparing || !!outstanding} onClick={() => { setPending(undefined); setError(""); }}>取消材料确认</button>
     <small>仅取消本次分析，已存入项目的资料保留</small>
   </div>;
-  const recoveryCard = outstanding && (!currentCard || currentCard.requestKey !== outstanding.payload.requestKey) &&
+  const recoveryCard = outstanding && (outstanding.resolveOnly || !currentCard || currentCard.requestKey !== outstanding.payload.requestKey) &&
     <div className="wb-nature-confirmation" role="status">
       <p>{outstanding.resolveOnly
-        ? "原材料已变化。核实原运行不会启动或扣费；若未启动，将停用旧材料清单并保留草稿。"
+        ? "原请求状态尚未确认。核实原运行不会启动或扣费；若未启动，将停用旧材料清单并保留草稿。"
         : "科研运行的启动回执尚未确认。可沿用原请求核实或继续启动，不会创建新的请求标识。"}</p>
       <button type="button" disabled={preparing || !options.canWrite || !available} onClick={() => {
         void submitOperation(outstanding, true).catch(failure => {
-          if (!isAgentAbortError(failure) && (outstanding.resolveOnly || !isManifestRebuildError(failure)))
-            setError(skillRunErrorMessage(failure));
+          if (!isAgentAbortError(failure)) setError(skillRunErrorMessage(failure));
         });
       }}>{outstanding.resolveOnly ? "核实并处置原科研运行" : "核实原科研运行"}</button>
     </div>;
