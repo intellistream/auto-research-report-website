@@ -325,7 +325,23 @@ def _select(candidates, directory, available, sent, *, groups=(), source_calls=N
         for source, ns in by_source.items()
     }
     source_calls = source_calls or {}
-    order = sorted(by_source, key=lambda s: (counts[s], source_calls.get(s, 0), s))
+
+    def priority(source):
+        ns = by_source[source]
+        fresh = any(entries[n]["fresh"] for n in ns)
+        replay = (
+            not fresh
+            and all(n in proposals and proposals[n] is None for n in ns)
+            and assemble({n: None for n in ns}) is not None
+        )
+        return (
+            0 if fresh else 1 if replay else 2,
+            source_calls.get(source, 0) if replay else counts[source],
+            counts[source],
+            source,
+        )
+
+    order = sorted(by_source, key=priority)
     chosen = {}
 
     def accept(additions):

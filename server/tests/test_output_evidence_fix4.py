@@ -81,7 +81,7 @@ def test_fix4_multiple_ordinary_objects_keep_body_and_verified_fact(runs, paper,
     assert go.model_calls == 0
 
 
-def replay_sources(sources):
+def replay_sources(sources, lengths=None):
     material = SimpleNamespace(sourceKey="A", pinnedRevision="v1", evidenceId="eA")
     lines, issue = scan(
         material,
@@ -97,34 +97,38 @@ def replay_sources(sources):
         {1, 2},
     )
     spans, issues = {s["sid"]: s for s in lines}, {"eA": issue}
-    for n, source in enumerate(sources):
+    lengths = lengths or (6,) * len(sources)
+    for n, (source, length) in enumerate(zip(sources, lengths, strict=True)):
         material = SimpleNamespace(sourceKey=source, pinnedRevision="v1", evidenceId="e" + source)
+        explanation = "Requests improve.\n" if length >= 6 else ""
+        extra = "\nRequests remain stable." if length == 7 else ""
         lines, issue = scan(
             material,
             [
                 (
                     source,
                     7,
-                    f"Results\nFigure {31 + 10 * n}: Workload latency.\nRequests improve.\n"
-                    f"Table {32 + 10 * n}: Ablation.\nload|time\nChat|25",
+                    f"Results\nFigure {31 + 10 * n}: Workload latency.\n{explanation}"
+                    f"Table {32 + 10 * n}: Ablation.\nload|time\nChat|25{extra}",
                     {},
                 )
             ],
             {7},
         )
-        assert len(lines) == 6
+        assert len(lines) == length
         spans.update({s["sid"]: s for s in lines})
         issues[material.evidenceId] = issue
     return spans, issues
 
 
 @pytest.mark.parametrize("query", ["Compare throughput", "Review workloads and ablations"])
-@pytest.mark.parametrize("small", [("B", "C"), ("B", "C", "D")])
+@pytest.mark.parametrize("lengths", [(6, 6), (6, 6, 6), (5, 6), (6, 5), (5, 6, 7)])
 @pytest.mark.parametrize("already_read", [False, True])
 def test_fix4_cumulative_replay_leaves_new_rows_and_rotates_sources(
-    monkeypatch, query, small, already_read
+    monkeypatch, query, lengths, already_read
 ):
-    spans, issues = replay_sources(small)
+    small = tuple("BCD"[: len(lengths)])
+    spans, issues = replay_sources(small, lengths)
     monkeypatch.setattr(packets, "index", lambda *args: (spans, issues))
     spec = nature.WORKFLOWS["paper_reading"][0]
     plan = dict(
