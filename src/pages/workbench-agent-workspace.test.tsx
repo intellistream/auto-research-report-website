@@ -3468,7 +3468,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
     return turn;
   }
   it.each(["normal", "24", "25", "27", "27+stop", "31", "24+31", "eof", "retry", "revoked",
-    "27+partial", "27+mismatch", "27+empty", "27+missing", "27+other", "27+unavailable", "27+hiddenReceipt", "27+redacted"])("recovers the 31-frame journal once at %s", async mode => {
+    "27+partial", "27+mismatch", "27+empty", "27+missing", "27+other", "27+unavailable", "27+hiddenReceipt", "27+missingFlag", "27+redacted"])("recovers the 31-frame journal once at %s", async mode => {
     seed();
     vi.useFakeTimers();
     const path = "/api/agent/turns/durable";
@@ -3484,7 +3484,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
     intercept = url => {
       if (url === path + "/events") return json({ detail: { code: "stream_resume_unavailable" } }, 409);
       if (url === path + "/cancel") return cancellation.promise;
-      if (url === path && variant === "hiddenReceipt") return json({ ...turns.durable, referencesUnavailable: true });
+      if (url === path && (variant === "hiddenReceipt" || variant === "missingFlag")) return json({ ...turns.durable, referencesUnavailable: true });
       if (url === "/api/agent/sessions/s1" && mode.startsWith("27+") && variant && variant !== "stop") {
         reads++;
         const detail = structuredClone(details.s1);
@@ -3495,7 +3495,8 @@ describe("F2 durable per-request recovery and safe retries", () => {
         if (variant === "empty") Object.assign(message, { body: "", paragraphs: [prefix] });
         if (variant === "missing") detail.messages = detail.messages.filter(item => item !== message);
         if (variant === "other") Object.assign(message, { turnId: "other", body: "其他轮回答" });
-        if (variant === "hiddenReceipt") detail.turns = [];
+        if (variant === "hiddenReceipt") detail.turns = detail.turns!.filter(turn => turn.turnId !== "durable");
+        if (variant === "missingFlag") Reflect.deleteProperty(detail.turns![0], "referencesUnavailable");
         if (variant === "unavailable") detail.turns![0].referencesUnavailable = true;
         if (variant === "redacted") message.sourceRedacted = true;
         return json(detail);
@@ -3540,11 +3541,27 @@ describe("F2 durable per-request recovery and safe retries", () => {
       expect(screen.queryByText(answer.slice(0, 106))).toBeNull();
       expect(screen.queryByText("错".repeat(127))).toBeNull();
       expect(turnPosts()).toHaveLength(0);
-      if (variant === "unavailable" || variant === "hiddenReceipt" || variant === "redacted") {
+      if (variant === "unavailable" || variant === "hiddenReceipt" || variant === "missingFlag" || variant === "redacted") {
         expect(reads).toBe(1);
         expect(screen.queryByText(answer)).toBeNull();
         expect(screen.queryByText("回答完成")).toBeNull();
         expect(screen.getAllByText(/正文已隐藏/).length).toBeGreaterThan(0);
+        if (variant === "hiddenReceipt") {
+          fireEvent.change(composer(), { target: { value: "第二个独立问题" } });
+          fireEvent.click(screen.getByRole("button", { name: "发送" }));
+          await advance(0);
+          expect(channels).toHaveLength(2);
+          expect(screen.queryByText(answer)).toBeNull();
+          await emit(channels[1], "message.delta", { messageId: "second", text: "第二轮正常正文" });
+          await emit(channels[1], "turn.completed", { status: "completed", settlementState: "settled" });
+          await advance(0);
+          expect(reads).toBe(2);
+          expect(screen.queryByText(answer)).toBeNull();
+          expect(screen.getByText("第二轮正常正文")).toBeTruthy();
+          expect(screen.getAllByText("回答完成")).toHaveLength(1);
+          expect(turnPosts()).toHaveLength(1);
+          expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("第二个独立问题");
+        }
         return;
       }
       if (variant === "partial" || variant === "mismatch") {
@@ -3570,6 +3587,32 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(screen.getAllByText(answer)).toHaveLength(1);
     expect(turnPosts()).toHaveLength(0);
     expect(retry).toBe(false);
+  });
+
+  it.each(["message", "receipt"])("keeps a %s denial through paging, missing rows and unmarked refreshes until context reset", kind => {
+    const turn = seed({ state: "completed" });
+    savedAnswer(turn.turnId, "旧轮受限答案");
+    const detail = details.s1;
+    const page = { ...detail, turnsNextCursor: "next" };
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: page });
+    const denial = structuredClone(page);
+    if (kind === "message") {
+      denial.messages[1].sourceRedacted = true;
+      denial.turns = [];
+    } else denial.turns![0].referencesUnavailable = true;
+    state = agentWorkspaceReducer(state, { type: "SESSION_TURNS_PAGE", detail: denial, cursor: "next" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_TURNS_PAGE", detail: page, cursor: "next" });
+    expect(state.sessionDetail!.turns![0].referencesUnavailable).toBe(kind === "receipt");
+    if (kind === "message") expect(state.sessionDetail!.messages[0].body).toBe("恢复原问题");
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...detail, turns: [], messages: [] } });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail });
+    state = agentWorkspaceReducer(state, { type: "TURN_STATUS", turn });
+    expect(state.sessionDetail!.messages[1]).toMatchObject({ body: "", sourceRedacted: true });
+    expect(state.sessionDetail!.turns![0]).toMatchObject({ referencesUnavailable: kind === "receipt", retryable: false, retryInput: null });
+    expect(agentWorkspaceReducer(state, { type: "RESET_ALL" }).turnDenials.size).toBe(0);
+    state = agentWorkspaceReducer(state, { type: "SELECT_SESSION", sessionId: "s2", projectId: "p1" });
+    expect(state.turnDenials.size).toBe(0);
   });
 
   it("checks the original turn after a header timeout during login revalidation", async () => {

@@ -11,7 +11,7 @@ LABELS = {
 }
 ALIASES = {
     "public_daily_search": r"公开资料|网站资料|日报|专题|论文|public|papers?",
-    "note_lookup": r"笔记|评论|批注|(?:我的|本人(?:的)?)(?:划线(?:摘录)?|高亮(?:标注)?)|notes?|comments?",
+    "note_lookup": r"笔记|评论|批注|(?:我的|本人(?:的)?)[^\S\r\n]*(?:划线(?:摘录)?|高亮(?:标注)?)|notes?|comments?",
     "feedback_lookup": r"反馈|评价|feedback",
     "kb_decision_search": r"我的报告|本人报告|研究报告|知识库|my reports?|knowledge base",
 }
@@ -72,24 +72,52 @@ def keywords(query):
     return " ".join(re.findall(r"[\w]+", text))[:512]
 
 
+# Match a list of source names, not arbitrary text after a negative verb.
+# A comma continues the list only when another source immediately follows it.
+_SPACE = r"[^\S\r\n]*"
+_VERB = r"查看|查找|查询|看|查|搜索|参考|使用|结合|翻阅|翻|阅读|读|检索|引用|用"
+_STANDALONE_BIE = r"(?:(?<!\w)|(?<=[请你先但就也都暂])|(?<=麻烦)|(?<=帮我)|(?<=而且)|(?<=并且)|(?<=然后)|(?<=暂时))别"
+_NEGATIVE = re.compile(
+    rf"(?:不要|无需|不用|排除|{_STANDALONE_BIE}|不){_SPACE}(?:{_VERB})?{_SPACE}"
+    r"|(?:exclude|without|do not search)[^\S\r\n]+",
+    re.I,
+)
+_SOURCE = re.compile(
+    rf"(?:(?:我的|本人(?:的)?|my\b){_SPACE})?"
+    + "(?:"
+    + "|".join(f"(?P<{tool}>{pattern})" for tool, pattern in ALIASES.items())
+    + ")",
+    re.I,
+)
+_JOIN = re.compile(
+    rf"{_SPACE}(?:[、，,]|以及|或者|和|与|及|或|and\b|or\b){_SPACE}|[^\S\r\n]+", re.I
+)
+
+
+def _source_intent(query):
+    intent = re.sub(r'[“「"]([^”」"]*)[”」"]', " ", query)
+    excluded = set()
+    remaining = []
+    cursor = 0
+    for negative in _NEGATIVE.finditer(intent):
+        source = _SOURCE.match(intent, negative.end())
+        if not source:
+            continue
+        remaining.append(intent[cursor : negative.start()])
+        while source:
+            excluded.add(source.lastgroup)
+            cursor = source.end()
+            join = _JOIN.match(intent, cursor)
+            source = join and _SOURCE.match(intent, join.end())
+    remaining.append(intent[cursor:])
+    return " ".join(remaining), [tool for tool in ALIASES if tool in excluded]
+
+
 def plan_retrieval(query, selected_text=""):
     if not isinstance(query, str) or not query.strip() or len(query) > 32000:
         raise ValueError("invalid query")
-    excluded, warnings = [], []
-    intent = re.sub(r'[“「"]([^”」"]*)[”」"]', " ", query)
-    # Remove excluded phrases before looking for affirmative mentions. An
-    # exclusion applies to the whole turn, including zero-hit fallback.
-    intent = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", intent)
-    verb = r"查看|查找|查询|看|查|搜索|参考|使用|结合|翻阅|翻|阅读|读|检索|引用|用"
-    negative = (
-        rf"(?:(?:不要|无需|不用|排除|别|不)(?:{verb})?|exclude\s+|without\s+|do not search\s+)"
-    )
-    for tool, pattern in ALIASES.items():
-        intent, count = re.subn(
-            rf"{negative}(?:我的|本人(?:的)?|my\s+)?(?:{pattern})", " ", intent, flags=re.I
-        )
-        if count:
-            excluded.append(tool)
+    warnings = []
+    intent, excluded = _source_intent(query)
     planned = [
         tool
         for tool, pattern in ALIASES.items()

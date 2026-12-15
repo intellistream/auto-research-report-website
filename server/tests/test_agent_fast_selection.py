@@ -21,7 +21,7 @@ from research_workbench.agent_runtime.answer_llm import (
     OpenAICompatibleAnswerLLMClient,
     build_answer_generator,
 )
-from research_workbench.agent_runtime.auto_retrieval import direct_selection
+from research_workbench.agent_runtime.auto_retrieval import direct_selection, plan_retrieval
 from research_workbench.agent_runtime.interactive_adapter import ExecutorConfig, InteractiveAdapter
 from research_workbench.logging import MetadataOnlyFormatter
 from research_workbench.public_content_search import search_publications
@@ -358,29 +358,100 @@ def test_separate_public_windows_keep_variant_priority(publication):
     ],
 )
 def test_explicit_note_scope(intent, expected):
-    async def run(query, count):
-        ctx = SimpleNamespace(state=SimpleNamespace(references=[]), checkpoint=AsyncMock())
-        calls = []
-
-        async def lookup(state, tool, args):
-            calls.append(tool)
-            return engine.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
-
-        runtime = SimpleNamespace(
-            service=SimpleNamespace(answer_generator=None, public_source_resolver=None),
-            settings=lambda _: dict(
-                use_public_daily=True, use_reports=True, use_global_memory=True, use_notes=True
-            ),
-            call=lookup,
-            reference_arguments=engine.SkillRuntime.reference_arguments,
-        )
-        await engine.SkillRuntime.auto_retrieval(runtime, ctx, query)
-        assert calls.count("note_lookup") == int(expected)
-
-    asyncio.run(run(intent + "讲 GPU", 3))
+    assert asyncio.run(_source_calls(intent + "讲 GPU", 3)).count("note_lookup") == int(expected)
     if not expected and intent != "结合摘录":
-        asyncio.run(run(intent + "讲 GPU", 0))
-        asyncio.run(run(intent, 0))
+        assert "note_lookup" not in asyncio.run(_source_calls(intent + "讲 GPU", 0))
+        assert "note_lookup" not in asyncio.run(_source_calls(intent, 0))
+
+
+async def _source_calls(query, count):
+    ctx = SimpleNamespace(state=SimpleNamespace(references=[]), checkpoint=AsyncMock())
+    calls = []
+
+    async def lookup(state, tool, args):
+        calls.append(tool)
+        return engine.SkillOutput(dict(results=[dict(resourceId=str(i)) for i in range(count)]))
+
+    runtime = SimpleNamespace(
+        service=SimpleNamespace(answer_generator=None, public_source_resolver=None),
+        settings=lambda _: dict(
+            use_public_daily=True, use_reports=True, use_global_memory=True, use_notes=True
+        ),
+        call=lookup,
+        reference_arguments=engine.SkillRuntime.reference_arguments,
+    )
+    await engine.SkillRuntime.auto_retrieval(runtime, ctx, query)
+    return calls
+
+
+NOTES = "note_lookup"
+PUBLIC = "public_daily_search"
+KB = "kb_decision_search"
+
+
+@pytest.mark.parametrize("count", [0, 3])
+@pytest.mark.parametrize(
+    "query,blocked,allowed",
+    [
+        ("不要看公开资料、我的划线摘录，讲 GPU", {PUBLIC, NOTES}, {KB}),
+        ("不要搜索我的高亮标注和公开资料，讲 GPU", {PUBLIC, NOTES}, {KB}),
+        ("不要看知识库、公开资料和我的笔记，讲 GPU", {KB, PUBLIC, NOTES}, set()),
+        ("分别检索我的笔记和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
+        ("分别看我的划线摘录和公开资料讲 GPU", set(), {NOTES, PUBLIC}),
+        ("特别参考我的高亮标注讲 GPU", set(), {NOTES}),
+        ("别看我的笔记", {NOTES}, set()),
+        ("请别检索我的划线摘录", {NOTES}, set()),
+        ("别查公开资料和我的笔记", {NOTES, PUBLIC}, set()),
+        ("不要查公开资料，但要参考我的笔记讲 GPU", {PUBLIC}, {NOTES}),
+    ],
+)
+def test_coordinated_source_scope(query, blocked, allowed, count):
+    assert set(plan_retrieval(query)["excluded"]) == blocked
+    calls = asyncio.run(_source_calls(query, count))
+    assert blocked.isdisjoint(calls)
+    assert allowed.issubset(calls)
+    if NOTES in allowed:
+        assert calls.count(NOTES) == 1
+
+
+@pytest.mark.parametrize("join", ["、", "和", "与", "以及", "及", "或", "或者", "，", ",", " "])
+def test_excluded_lists_end_at_positive_actions(join):
+    plan = plan_retrieval(f"请别查公开资料{join}我的笔记只看知识库讲 GPU")
+    assert set(plan["excluded"]) == {NOTES, PUBLIC}
+    assert [source["tool"] for source in plan["sources"]] == [KB]
+
+
+@pytest.mark.parametrize("prefix", ["个", "区", "识", "辨", "类", "性", "国", "特", "分"])
+def test_compound_bie_preserves_positive_scope(prefix):
+    assert plan_retrieval(prefix + "别检索我的笔记讲 GPU")["explicit_notes"]
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "，只看",
+        ",仅查",
+        "。",
+        "；",
+        ";",
+        "！",
+        "？",
+        "!",
+        "?",
+        "\n",
+        "但要",
+        "只要",
+        "改查",
+        "而看",
+        "讲",
+        "回答",
+        "解释",
+    ],
+)
+def test_negative_scope_stops_before_next_clause(boundary):
+    plan = plan_retrieval(f"别看公开资料{boundary}我的笔记 GPU")
+    assert plan["excluded"] == [PUBLIC]
+    assert plan["explicit_notes"]
 
 
 @pytest.mark.parametrize("first,last", [("literal", "ＧＰＵ"), ("gpucache", "GPU")])
