@@ -255,13 +255,66 @@ def test_actual_html_emphasis_and_code_are_cleaned_without_changing_math():
         "<b>完整条件</b><br/>",
         '<SPAN class="condition" data-label="中文">完整条件</SPAN>',
         "<span title='固定 > 0'>完整条件</span>",
-        "<span hidden data-count=3>完整条件</span>",
+        '<span hidden="hidden" data-count=3>完整条件</span>',
     ],
 )
 def test_known_html_tags_with_legal_attributes_are_cleaned(marked):
     expected = "完整条件"
     ((body, _, notes),) = exported_pages(marked)
     assert body == [expected] and notes[0] == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "条件 0<i and var>1",
+        "条件 0<var and i>1",
+        "条件 0<i or x>1",
+        "0<i and var>1",
+        "0<a and b>1",
+        "0<p or q>1",
+        "0<u and v>1",
+        "0<b given x>1",
+        "0<i>1",
+        "0<i data-count=3>1",
+        '0<a href="example.org">1',
+        "0</i>1",
+        "正文 <span hidden data-count=3>完整条件</span>",
+        "正文 <span class=x>未闭合",
+        "正文 <br and x> 保留",
+        "正文 <hr data-count=3> 保留",
+        "正文 <img and x> 保留",
+        "正文 <img src=x hidden> 保留",
+        "正文 <img> 保留",
+        "正文 <span/> 保留",
+    ],
+)
+def test_unpaired_or_invalid_html_like_text_is_identical_in_body_and_notes(value):
+    # Includes the standalone expression that used to fail export entirely.
+    ((body, _, notes),) = exported_pages(value)
+    assert body == [value]
+    assert notes[0] == value
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        ('<a href="example.org">完整条件</a>', "完整条件"),
+        ("<DIV class=x><b>固定</b>与<i>条件</i></DIV>", "固定与条件"),
+        ("<b>外层<b>内层</b>结论</b>", "外层内层结论"),
+        ("<b>完整`code`条件</b>", "完整code条件"),
+        ("`<b>完整条件</b>`", "<b>完整条件</b>"),
+        ("<b>未闭合<i>完整条件</i>", "<b>未闭合完整条件"),
+        ("0<i and var>1；<i>完整条件</i>", "0<i and var>1；完整条件"),
+        ("0<i `and var`>1</i>", "0<i and var>1</i>"),
+        ("正文<br>条件<hr />完整", "正文条件完整"),
+        ('正文<img src="example.org/a.png" alt=图像/>完整', "正文完整"),
+    ],
+)
+def test_only_structurally_paired_tags_and_strict_void_elements_are_removed(source, expected):
+    ((body, _, notes),) = exported_pages(source)
+    assert body == [expected]
+    assert notes[0] == expected
 
 
 @pytest.mark.parametrize(

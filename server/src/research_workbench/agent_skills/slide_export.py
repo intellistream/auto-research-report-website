@@ -47,14 +47,40 @@ REFERENCE = re.compile(
     r"\[材料[:：]([^\]\n]+?)\s+p\.(\d+(?:[-–]\d+)?)\]|p\.\s*\d+(?:[-–]\d+)?|第\s*\d+\s*页"
 )
 HTML_NAMES = (
-    "a|abbr|b|br|code|del|div|em|font|h[1-6]|hr|i|img|ins|kbd|li|mark|ol|p|pre|q|s|small|"
+    "a|abbr|b|code|del|div|em|font|h[1-6]|i|ins|kbd|li|mark|ol|p|pre|q|s|small|"
     "span|strong|sub|sup|table|tbody|td|th|thead|tr|u|ul|var"
 )
+HTML_ATTRIBUTE = r"""\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)"""
 HTML_TAG = re.compile(
-    rf"</(?:{HTML_NAMES})\s*>|<(?:{HTML_NAMES})"
-    r"""(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*/?>""",
+    rf"<(?P<open>{HTML_NAMES})(?:{HTML_ATTRIBUTE})*\s*>"
+    rf"|</(?P<close>{HTML_NAMES})\s*>|<(?:br|hr)\s*/?>|<img(?:{HTML_ATTRIBUTE})+\s*/?>",
     re.I | re.ASCII,
 )
+
+
+def clean_html(text):
+    """Strip paired known elements and strict void tags; keep ambiguous text."""
+    code = iter(re.finditer(r"`[^`\n]+`", text))
+    protected = next(code, None)
+    stack, removed = [], []
+    for match in HTML_TAG.finditer(text):
+        # Skip literal code without rewriting invalid attributes into valid tags.
+        while protected and protected.end() <= match.start():
+            protected = next(code, None)
+        if protected and protected.start() <= match.start():
+            continue
+        if match["open"]:
+            stack.append(match)
+        elif match["close"]:
+            if stack and stack[-1]["open"].lower() == match["close"].lower():
+                removed.extend((stack.pop().span(), match.span()))
+        else:
+            removed.append(match.span())
+    parts, end = [], 0
+    for start, stop in sorted(removed):
+        parts.append(text[end:start])
+        end = stop
+    return "".join(parts) + text[end:]
 
 
 @dataclass(frozen=True)
@@ -84,12 +110,10 @@ def clean(text):
         return match[0] if before.isdigit() and after.isdigit() else match["value"]
 
     parts = []
-    for part in re.split(r"(`[^`\n]+`)", text):
+    for part in re.split(r"(`[^`\n]+`)", clean_html(text)):
         if part.startswith("`") and part.endswith("`"):
             parts.append(part[1:-1])
             continue
-        # Only known tags with valid attributes can be removed as HTML.
-        part = HTML_TAG.sub("", part)
         part = re.sub(
             r"(?<![a-zA-Z0-9_])(\*\*|__)(?P<value>\S(?:.*?\S)?)\1(?![a-zA-Z0-9_])", unmark, part
         )
