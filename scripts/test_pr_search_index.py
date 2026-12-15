@@ -12,6 +12,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PRSearchIndexTests(unittest.TestCase):
+    def assert_index_size_budget(self, index):
+        def utf8_size(value):
+            return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+        # Match report_archive.write_json(compact=True), including the final newline.
+        total_bytes = utf8_size(index) + 1
+        # Revisit monthly shards before the growing archive approaches 4 MB.
+        self.assertLessEqual(total_bytes, 4_000_000, "Search index exceeds 4 MB; use monthly shards")
+        # Include chapter metadata in the average; daily additions can grow the total normally.
+        self.assertLessEqual(total_bytes, len(index["entries"]) * 1_024,
+                             "Search index exceeds the 1,024-byte average entry budget")
+        for row in index["entries"]:
+            self.assertLessEqual(utf8_size(row), 4_096,
+                                 f"Search index exceeds the 4,096-byte entry budget: {row['workId']}")
+
     def assert_verified_titles(self, entries, expected):
         for work_id, keyword in expected.items():
             rows = [row for row in entries if row["workId"] == work_id]
@@ -35,7 +50,21 @@ class PRSearchIndexTests(unittest.TestCase):
         self.assert_verified_titles(actual["entries"], expected)
         for row in actual["entries"]:
             self.assertEqual(row["version"], catalog["days"][row["day"]]["current"])
-        self.assertLess(len(json.dumps(actual).encode()), 800_000)
+        self.assert_index_size_budget(actual)
+
+    def test_size_budget_allows_normal_growth_and_rejects_bloat(self):
+        row = {"workId": "github:example/repo#1", "title": "中文" * 100}
+        index = {"schemaVersion": 1, "entries": [row] * 2_500, "chapters": []}
+        # More than the old 800 KB cap, while Chinese UTF-8 bytes stay within the average budget.
+        self.assert_index_size_budget(index)
+        for budget, entries, message in (
+            ("average", [{**row, "searchText": "x" * 1_024}], "1,024-byte average"),
+            ("single entry", [row] * 16 + [{**row, "searchText": "中" * 1_400}], "4,096-byte entry"),
+            ("total", [row] * 7_000, "monthly shards"),
+        ):
+            with self.subTest(budget=budget):
+                with self.assertRaisesRegex(AssertionError, message):
+                    self.assert_index_size_budget({**index, "entries": entries})
 
     def test_newer_unregistered_observation_keeps_the_older_verified_title(self):
         rows = cross_day_index()["entries"]
