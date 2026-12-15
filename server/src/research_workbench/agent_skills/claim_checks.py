@@ -319,6 +319,42 @@ def _invalid_constant(value):
     raise ValueError("non-JSON constant")
 
 
+def _research_tail(raw, start):
+    """Inspect only root object keys, including a key without its colon/value."""
+    opener = re.compile(r"[^\S\r\n]*\{").match(raw, start)
+    if not opener:
+        return False, start
+    pos = opener.end()
+    stack, key = ["{"], True
+    decoder = json.JSONDecoder()
+    fields = {"claims", "budget", "spanids", "counterspanids", "statement", "conditions"}
+    while pos < len(raw):
+        char = raw[pos]
+        if char == '"':
+            try:
+                value, end = decoder.raw_decode(raw, pos)
+            except (ValueError, RecursionError):
+                return (
+                    len(stack) == 1 and key and raw[pos + 1 :].strip().casefold() in fields
+                ), len(raw)
+            if len(stack) == 1 and key:
+                if value.casefold() in fields:
+                    return True, end
+                key = False
+            pos = end
+            continue
+        if char in "{[":
+            stack.append(char)
+        elif char in "}]":
+            stack.pop()
+            if not stack:
+                return False, pos + 1
+        elif char == "," and len(stack) == 1:
+            key = True
+        pos += 1
+    return False, pos
+
+
 def research_block(raw):
     """Quarantine every research fence, including unfinished provider drafts.
 
@@ -330,6 +366,7 @@ def research_block(raw):
     start = content = offset = 0
     blocks = []
     pollution = None
+    object_end = 0
     abnormal = False
     for line in raw.splitlines(keepends=True):
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n)?$", line)
@@ -352,14 +389,13 @@ def research_block(raw):
             abnormal |= research and info != "research"
             fence = (marker[1][0], len(marker[1]), research)
             start, content = offset, offset + len(line)
-        elif blocks and re.match(
-            r' {0,3}\{\s*"(?:claims|budget|spanIds|counterSpanIds|statement|conditions)"\s*:',
-            raw[offset:],
-        ):
+        elif blocks and offset >= object_end:
             # A second raw research object is not ordinary trailing prose.
             # Strip the contaminated suffix in full; never salvage its facts.
-            pollution = offset
-            break
+            polluted, object_end = _research_tail(raw, offset)
+            if polluted:
+                pollution = offset
+                break
         offset += len(line)
     if pollution is None and fence and fence[2]:
         blocks.append((start, len(raw), raw[content:], False))

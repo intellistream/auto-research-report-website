@@ -50,6 +50,11 @@ _NEGATIVE = (
 )
 _SUBJECT = r"(?:消融|负载|数据集|实验|\b(?:ablation|workload|dataset|experiment)s?\b)"
 ABSENCE = re.compile(rf"{_NEGATIVE}.{{0,64}}{_SUBJECT}|{_SUBJECT}.{{0,64}}{_NEGATIVE}", re.I)
+PROCESS_NEGATION = re.compile(
+    r"(?:没有|未|无)(?:发生|出现|观察到|记录到)?(?:任何)?(?:失败|报错|错误|崩溃)"
+    r"|\b(?:no|without|not\s+(?:observing|reporting))\s+(?:(?:any|runtime|execution|reported|unexpected|fatal)\s+){0,3}(?:errors?|failures?|crashes?|exceptions?)\b",
+    re.I,
+)
 PLACEHOLDER = re.compile(
     r"\[[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]*sid[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]*\]",
     re.I,
@@ -63,8 +68,7 @@ def absence_locations(text, materials):
         topics.add("ablation")
     if re.search(r"workload|dataset|负载|数据集", text, re.I):
         topics.add("workload")
-    locations, fallback = [], []
-    seen = set()
+    records = {}
     sources = list(
         dict.fromkeys(
             source
@@ -72,54 +76,75 @@ def absence_locations(text, materials):
             for source in item.get("evidenceCoverage", {}).get("scannedPagesBySource", {})
         )
     )
+
+    def merge(entry, authoritative):
+        title = entry.get("label", entry.get("title", ""))
+        match = re.match(r"(figure|fig\.?|table|tab\.?|图|表)\s*(\d+)", title, re.I)
+        kind = (
+            ("table" if match[1].casefold().startswith(("tab", "表")) else "figure")
+            if match
+            else "section"
+        )
+        number = str(int(match[2])) if match else " ".join(title.casefold().split())
+        key = (entry["sourceKey"], entry.get("page"), kind, number)
+        if key in records:
+            if authoritative:
+                records[key]["complete"] |= entry.get("complete", False)
+                records[key]["topics"].update(entry.get("topics", []))
+            return
+        records[key] = dict(
+            entry,
+            label=title,
+            complete=bool(entry.get("complete", False)),
+            topics=set(entry.get("topics", [])),
+        )
+
+    # Merge the complete packet directory first. Individual caption fallbacks
+    # may add locations, but cannot contradict a directory's complete status.
     for item in materials:
         coverage = item.get("evidenceCoverage", {})
-        entries = [*coverage.get("figuresAndTables", []), *coverage.get("sections", [])]
-        if not entries:
-            caption = re.match(
-                r"^(?:figure|fig\.?|table|tab\.?|图|表)\s*\d+", item.get("text", ""), re.I
+        for entry in [*coverage.get("figuresAndTables", []), *coverage.get("sections", [])]:
+            merge(entry, True)
+    for item in materials:
+        caption = re.match(
+            r"^(?:figure|fig\.?|table|tab\.?|图|表)\s*\d+", item.get("text", ""), re.I
+        )
+        if caption or item.get("kind") == "heading":
+            merge(
+                dict(
+                    sourceKey=item.get("sourceKey", item["evidenceId"]),
+                    page=item.get("page"),
+                    label=caption[0] if caption else item["text"][:140],
+                    title=item["text"],
+                ),
+                False,
             )
-            if caption or item.get("kind") == "heading":
-                entries = [
-                    dict(
-                        sourceKey=item.get("sourceKey", item["evidenceId"]),
-                        page=item.get("page"),
-                        label=caption[0] if caption else item["text"][:140],
-                        title=item["text"],
-                    )
-                ]
-        for entry in entries:
-            key = (
-                entry["sourceKey"],
-                entry.get("page"),
-                entry.get("label", entry.get("title", "")),
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            if key[0] not in sources:
-                sources.append(key[0])
-            loc = dict(
-                sourceKey=key[0],
-                source=sources.index(key[0]) + 1,
-                page=key[1],
-                label=key[2],
-                complete=entry.get("complete", False),
-            )
-            fallback.append(loc)
-            entry_topics = set(entry.get("topics", []))
-            if topics & entry_topics or (
-                topics
-                and any(
-                    re.search(
-                        r"ablation|消融" if t == "ablation" else r"workload|dataset|负载|数据集",
-                        entry.get("title", ""),
-                        re.I,
-                    )
-                    for t in topics
+    locations, fallback = [], []
+    for entry in records.values():
+        key = (entry["sourceKey"], entry.get("page"), entry["label"])
+        if key[0] not in sources:
+            sources.append(key[0])
+        loc = dict(
+            sourceKey=key[0],
+            source=sources.index(key[0]) + 1,
+            page=key[1],
+            label=key[2],
+            complete=entry.get("complete", False),
+        )
+        fallback.append(loc)
+        entry_topics = set(entry.get("topics", []))
+        if topics & entry_topics or (
+            topics
+            and any(
+                re.search(
+                    r"ablation|消融" if t == "ablation" else r"workload|dataset|负载|数据集",
+                    entry.get("title", ""),
+                    re.I,
                 )
-            ):
-                locations.append(loc)
+                for t in topics
+            )
+        ):
+            locations.append(loc)
     return (locations or fallback)[:4]
 
 
@@ -402,7 +427,8 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         for block, raw_line in enumerate(markdown.splitlines(keepends=True), 1):
             text_line = visible[offset : offset + len(raw_line)]
             offset += len(raw_line)
-            if ABSENCE.search(text_line) and not re.search(r"未核实|需回查原文", text_line):
+            absence_text = PROCESS_NEGATION.sub(lambda m: " " * len(m[0]), text_line)
+            if ABSENCE.search(absence_text) and not re.search(r"未核实|需回查原文", text_line):
                 locations = absence_locations(text_line, materials)
                 issue("unverified_absence", block, locations)
                 hint = "；".join(

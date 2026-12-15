@@ -175,140 +175,197 @@ def _cost(items):
     )
 
 
-def _select(candidates, directory, available, sent):
-    """Fair source reservations; oversized tables never reserve an entire window.
+def _packet_directory(base, groups, items, fragments, gaps, limit):
+    """Bound scan metadata; selected fragments and complete locators come first."""
+    selected = {s["sid"] for s in items}
+    sources = {s["sourceKey"] for s in items}
+    memberships = groups
+    figures = []
+    for entry in base.get("figuresAndTables", []):
+        key = (entry["sourceKey"], entry["page"], entry["label"])
+        complete = (
+            memberships[key] <= selected if key in memberships else entry.get("complete", False)
+        )
+        figures.append(entry | dict(complete=complete))
+    complete = [e for e in figures if e["complete"]]
+    scopes = base.get("scannedPagesBySource", {})
+    result = dict(
+        scannedPagesBySource={},
+        figuresAndTables=complete,
+        sections=[],
+        sourceGaps=[],
+        tableFragments=fragments,
+        rule=base.get("rule", ""),
+        directoryTruncated=False,
+        omittedFigures=len(figures) - len(complete),
+        omittedSections=len(base.get("sections", [])),
+        omittedGaps=len(gaps),
+        scannedSourceCount=len(scopes),
+    )
 
-    Work out metadata headroom first, then slice only complete parser rows.
-    Repeated headers/conditions are context, not new reading progress.
+    def fits():
+        return size(json.dumps(result, ensure_ascii=False, separators=(",", ":"))) <= limit
+
+    if not fits():
+        return None
+    # Never let thousands of directory pages crowd out actual evidence rows.
+    for source in sorted(scopes, key=lambda s: (s not in sources, s)):
+        result["scannedPagesBySource"][source] = scopes[source]
+        if not fits():
+            del result["scannedPagesBySource"][source]
+    for field, omitted, entries in (
+        ("figuresAndTables", "omittedFigures", [e for e in figures if not e["complete"]]),
+        ("sections", "omittedSections", base.get("sections", [])),
+        ("sourceGaps", "omittedGaps", sorted(gaps, key=lambda g: g["sourceKey"] not in sources)),
+    ):
+        for entry in entries:
+            result[field].append(entry)
+            result[omitted] -= 1
+            if not fits():
+                result[field].pop()
+                result[omitted] += 1
+    result["directoryTruncated"] = bool(
+        result["omittedFigures"]
+        or result["omittedSections"]
+        or result["omittedGaps"]
+        or len(result["scannedPagesBySource"]) < len(scopes)
+    )
+    return result
+
+
+def _select(candidates, directory, available, sent, *, groups=()):
+    """Read new groups first and rotate sources by unique SIDs already sent.
+
+    Metadata is bounded and charged only for the fragments actually selected.
+    Every accepted proposal is checked against the serialized packet budget.
     """
-    large = {}
-    deferred = [
-        dict(sourceKey=source, reason="packet_budget", deferred=True)
-        for source in dict.fromkeys(items[0]["sourceKey"] for items, _ in candidates)
-    ]
-    while True:
-        directory["sourceGaps"] = [entry["gap"] for entry in large.values()] + deferred
-        directory["tableFragments"] = [
-            entry["fragment"] for entry in large.values() if entry["rows"]
-        ]
-        capacity = (
-            available - size(json.dumps(directory, ensure_ascii=False, separators=(",", ":"))) - 128
+    base = directory.copy()
+    limit = max(0, min(8192, available // 2))
+    memberships = {(g["sourceKey"], g["page"], g["label"]): set(g["spanIds"]) for g in groups}
+    entries, by_source = [], {}
+    for members, cost in candidates:
+        context, rows = table_parts(members)
+        pending = [s for s in rows if s["sid"] not in sent]
+        entry = dict(
+            members=members,
+            cost=cost,
+            source=members[0]["sourceKey"],
+            context={s["sid"] for s in context},
+            rows=pending or rows,
+            total=len(rows),
+            pending=len(pending),
+            large=False,
+            group=digest([s["sid"] for s in members])[:16],
+            fresh=any(s["sid"] not in sent for s in members),
         )
-        added = False
-        for n, (members, cost) in enumerate(candidates):
-            if cost <= capacity or n in large:
-                continue
-            context, rows = table_parts(members)
-            pending = [s for s in rows if s["sid"] not in sent]
-            group = digest([s["sid"] for s in members])[:16]
-            large[n] = dict(
-                context=context,
-                rows=pending or rows,
-                gap=dict(
-                    sourceKey=members[0]["sourceKey"],
-                    group=group,
-                    reason="oversize_table" if rows else "oversize_group",
-                    remainingRows=len(pending),
-                    deferred=True,
-                ),
-                fragment=dict(
-                    sourceKey=members[0]["sourceKey"],
-                    group=group,
-                    partial=True,
-                    totalRows=len(rows),
-                    selectedRows=len(rows),
-                    remainingRows=len(pending),
-                    replay=not bool(pending),
-                ),
-            )
-            added = True
-        if not added:
-            break
-    # Do not fragment a table when this source has a complete group available.
-    # Its missing table remains explicit while another page gets a turn.
-    complete_sources = {items[0]["sourceKey"] for items, cost in candidates if cost <= capacity}
-    prepared, minimum = [], {}
-    for n, (members, cost) in enumerate(candidates):
-        source = members[0]["sourceKey"]
-        entry = large.get(n)
-        if entry:
-            if source in complete_sources or not entry["rows"]:
-                continue
-            base = _cost(entry["context"])
-            row_costs = [(s, _cost([s])) for s in entry["rows"]]
-            fitting = [(s, c) for s, c in row_costs if base + c <= capacity]
-            if not fitting:
-                continue
-            cost = base + min(c for _, c in fitting)
-            entry.update(base=base, fitting=fitting)
-        minimum[source] = min(minimum.get(source, cost), cost)
-        prepared.append((members, cost, entry))
-    items, fragments = [], []
-    totals = {}
-    for members, cost, _ in prepared:
-        source = members[0]["sourceKey"]
-        totals[source] = totals.get(source, 0) + cost
-    for source in minimum:
-        if source in complete_sources and totals[source] <= capacity:
-            minimum[source] = totals[source]
-    eligible = set(minimum)
-    if sum(minimum.values()) > capacity:
-        # Even individually affordable reservations can exceed the shared
-        # window. Admit fresh, complete sources first; defer the others rather
-        # than making every candidate wait for an impossible reservation.
-        fresh_sources = {
-            s["sourceKey"] for members, _, _ in prepared for s in members if s["sid"] not in sent
-        }
-        admitted, budget = {}, capacity
-        for source in sorted(
-            minimum,
-            key=lambda s: (s not in fresh_sources, s not in complete_sources, minimum[s], s),
+        by_source.setdefault(entry["source"], []).append(len(entries))
+        entries.append(entry)
+
+    def assemble(chosen):
+        items, fragments, gaps = [], [], []
+        for n, entry in enumerate(entries):
+            if n in chosen:
+                ids = chosen[n]
+                wanted = entry["context"] | ids if ids is not None else None
+                items.extend(
+                    entry["members"]
+                    if wanted is None
+                    else [s for s in entry["members"] if s["sid"] in wanted]
+                )
+                if ids is not None:
+                    fragments.append(
+                        dict(
+                            sourceKey=entry["source"],
+                            group=entry["group"],
+                            partial=True,
+                            totalRows=entry["total"],
+                            selectedRows=len(ids),
+                            remainingRows=max(0, entry["pending"] - len(ids)),
+                            replay=not bool(entry["pending"]),
+                        )
+                    )
+            if entry["large"]:
+                remaining = max(0, entry["pending"] - len(chosen.get(n) or ()))
+                gaps.append(
+                    dict(
+                        sourceKey=entry["source"],
+                        group=entry["group"],
+                        reason="oversize_table" if entry["total"] else "oversize_group",
+                        remainingRows=remaining,
+                        deferred=bool(remaining) or n not in chosen,
+                    )
+                )
+        meta = _packet_directory(base, memberships, items, fragments, gaps, limit)
+        if (
+            meta is None
+            or _cost(items)
+            + size(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+            + 128
+            > available
         ):
-            if minimum[source] <= budget:
-                admitted[source] = minimum[source]
-                budget -= minimum[source]
-        minimum = admitted
-    reserved = sum(minimum.values())
-    remaining = capacity
-    for members, cost, entry in prepared:
-        source = members[0]["sourceKey"]
-        allowance = remaining - reserved + minimum.get(source, 0)
-        if cost > allowance:
+            return None
+        return items, meta
+
+    for n, entry in enumerate(entries):
+        entry["large"] = entry["cost"] > available or assemble({n: None}) is None
+    # Overlap/history must not be mistaken for a new complete group.
+    unread_complete = {e["source"] for e in entries if e["fresh"] and not e["large"]}
+    proposals = {}
+    for n, entry in enumerate(entries):
+        if not entry["large"]:
+            proposals[n] = None
+        elif entry["rows"] and entry["source"] not in unread_complete:
+            for row in entry["rows"]:
+                proposal = {row["sid"]}
+                if assemble({n: proposal}) is not None:
+                    proposals[n] = proposal
+                    break
+    counts = {
+        source: len({s["sid"] for n in ns for s in entries[n]["members"]} & sent)
+        for source, ns in by_source.items()
+    }
+    order = sorted(by_source, key=lambda s: (counts[s], s))
+    chosen = {}
+
+    def accept(additions):
+        proposal = chosen | additions
+        if assemble(proposal) is None:
+            return False
+        chosen.update(additions)
+        return True
+
+    # Protect an entirely affordable small source (e.g. six rows) as a bundle.
+    for source in order:
+        ns = by_source[source]
+        if all(n in proposals and proposals[n] is None for n in ns):
+            bundle = {n: None for n in ns}
+            if not any(entries[n]["fresh"] for n in ns):
+                fresh = [n for n in proposals if entries[n]["fresh"] and n not in bundle]
+                if fresh and not any(assemble(bundle | {n: proposals[n]}) for n in fresh):
+                    continue
+            accept(bundle)
+    # Give least-read sources their minimum complete group/row before filling.
+    fresh_available = any(entries[n]["fresh"] for n in proposals)
+    for source in order:
+        if any(entries[n]["source"] == source for n in chosen):
             continue
-        chosen = members
-        if entry:
-            row_ids, used = set(), entry["base"]
-            for row, row_cost in entry["fitting"]:
-                if used + row_cost <= allowance:
-                    row_ids.add(row["sid"])
-                    used += row_cost
-            if not row_ids:
-                continue
-            context_ids = {s["sid"] for s in entry["context"]}
-            chosen = [s for s in members if s["sid"] in context_ids | row_ids]
-            cost = used
-            fragment = entry["fragment"].copy()
-            fragment.update(
-                selectedRows=len(row_ids),
-                remainingRows=max(0, entry["gap"]["remainingRows"] - len(row_ids))
-                if not fragment["replay"]
-                else 0,
-            )
-            fragments.append(fragment)
-            entry["gap"].update(
-                remainingRows=fragment["remainingRows"], deferred=bool(fragment["remainingRows"])
-            )
-        remaining -= cost
-        reserved -= minimum.pop(source, 0)
-        items.extend(chosen)
-    directory["tableFragments"] = fragments
-    directory["sourceGaps"] = [entry["gap"] for entry in large.values()]
-    # An unaffordable source is a coverage gap, never a reason to drop others.
-    selected_sources = {s["sourceKey"] for s in items}
-    for source in sorted(eligible - selected_sources):
-        directory["sourceGaps"].append(
-            dict(sourceKey=source, reason="packet_budget", deferred=True)
-        )
+        for n in by_source[source]:
+            if n in proposals and (entries[n]["fresh"] or not fresh_available):
+                if accept({n: proposals[n]}):
+                    break
+    for n in list(chosen):
+        if chosen[n] is not None:
+            for row in entries[n]["rows"]:
+                if row["sid"] not in chosen[n]:
+                    accept({n: chosen[n] | {row["sid"]}})
+    for n in proposals:
+        if n not in chosen and (entries[n]["fresh"] or not fresh_available):
+            accept({n: proposals[n]})
+    if not chosen:
+        return []
+    items, meta = assemble(chosen)
+    directory.clear()
+    directory.update(meta)
     return items
 
 
@@ -375,9 +432,10 @@ def build(store, db, manifest, row, spec):
             )
     candidates = []
     # Prefer fresh sections before reading earlier evidence again.
-    replay = ids if not fresh else []
     seen = set()
-    for i in dict.fromkeys([*first.values(), *overlap, *fresh, *history, *replay]):
+    # Keep a complete small source available for replay, rather than leaving
+    # only its first overlap group. The selector still serves unread work first.
+    for i in dict.fromkeys([*first.values(), *overlap, *fresh, *history, *ids]):
         if i not in spans:
             raise fail(409, "source_unavailable")
         if i in seen:
@@ -422,13 +480,11 @@ def build(store, db, manifest, row, spec):
         ],
         rule="未完整注入的图表不得用于断言作者没做实验；未核实/需回查原文。",
     )
-    items = _select(candidates, directory_info, available, sent)
+    items = _select(candidates, directory_info, available, sent, groups=directory)
     if not items:
         return [], None, spans, issues
     # A multi-line fact may only travel with all its physical evidence.
     selected = {s["sid"] for s in items}
-    for entry, public in zip(directory, directory_info["figuresAndTables"], strict=True):
-        public["complete"] = set(entry["spanIds"]) <= selected
     if items:
         items[0]["evidenceCoverage"] = directory_info
     for s in items:
