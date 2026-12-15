@@ -363,6 +363,40 @@ async function mountNatureRoute(store = createComposerDraftStore()) {
   await screen.findByRole("button", { name: "会话 p1" });
   await waitFor(() => expect(input().disabled).toBe(false));
 }
+
+it("does not discard a newer session draft or pending turn when an older index arrives", async () => {
+  let release!: (response: Response) => void;
+  const delayed = new Promise<Response>(resolve => { release = resolve; });
+  interceptor = (path, init) => {
+    if (path === "/api/agent/sessions" && (init.method ?? "GET") === "GET") return delayed;
+    if (path.endsWith("/turns") && init.method === "POST") return Promise.reject(new TypeError("lost response"));
+    return undefined;
+  };
+  function Routes() {
+    const navigate = useNavigate();
+    return <><button onClick={() => navigate("/research?project=p1&session=s1")}>跳到一</button>
+      <button onClick={() => navigate("/research?project=p2&session=s2")}>跳到二</button>
+      <Harness overrides={{ composerDraftStore: store }} /></>;
+  }
+  const store = createComposerDraftStore();
+  render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Routes /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: "跳到二" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  fireEvent.change(input(), { target: { value: "新会话未决消息" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await screen.findByRole("heading", { name: "已提交，正在确认" });
+  const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
+  fireEvent.click(screen.getByRole("button", { name: "跳到一" }));
+  await act(async () => { release(json({ sessions: [sessions[0]], hasMore: false, total: 1 })); });
+  fireEvent.click(screen.getByRole("button", { name: "跳到二" }));
+  await screen.findByRole("heading", { name: "已提交，正在确认" });
+  expect(input().value).toBe("新会话未决消息");
+  expect(input().disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
+  await waitFor(() => expect(posts("/turns")).toHaveLength(2));
+  expect(new Headers(posts("/turns")[1][1]?.headers).get("Idempotency-Key")).toBe(key);
+  expect(posts("/turns")[1][1]?.body).toBe(posts("/turns")[0][1]?.body);
+});
 async function leaveAndReturn(offRoute?: () => void) {
   fireEvent.click(screen.getByRole("button", { name: "离开工作台" }));
   expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();

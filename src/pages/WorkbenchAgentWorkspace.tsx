@@ -394,6 +394,19 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const loadIndex = useCallback(async () => {
     if (cleared.current) return;
     const version = ++readVersions.current.index;
+    // An index can predate a locally created project or session. Only use it
+    // to invalidate identities already known when the read began.
+    const selected = current.current;
+    const draftProjects = new Set([selected.activeProjectId, ...selected.parkedDrafts.map(draft => draft.projectId),
+      ...[...pendingNatureRef.current.values()].map(operation => operation.projectId),
+      ...[...pendingTurnOpRef.current.values()].map(operation => operation.projectId),
+      ...Object.values(selected.researchComposerSources).map(source => source.projectId),
+      ...[...unresolvedBySessionRef.current.values()].flatMap(failures => Object.values(failures).map(failure => failure.projectId))]);
+    const rememberedSessions = new Set([
+      ...selected.parkedDrafts.filter(draft => draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
+      ...Object.values(selected.researchComposerSources).map(source => source.sessionId),
+      ...pendingTurnOpRef.current.keys(), ...unresolvedBySessionRef.current.keys(), ...pendingNatureRef.current.keys(),
+    ]);
     const publish = (action: AgentWorkspaceAction) => { if (version === readVersions.current.index) dispatch(action); };
     dispatch({ type: "PATCH", patch: { projectsLoading: true, sessionsLoading: true, projectsError: "", sessionsError: "" } });
     await Promise.all([
@@ -409,13 +422,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (version !== readVersions.current.index) return;
         // The complete authoritative project index also covers deletion while off-route.
         if (propsRef.current.composerDraftStore) {
-          const selected = current.current;
           const owned = new Set(projects.map(project => project.id));
-          const draftProjects = new Set([selected.activeProjectId, ...selected.parkedDrafts.map(draft => draft.projectId),
-            ...[...pendingNatureRef.current.values()].map(operation => operation.projectId),
-            ...[...pendingTurnOpRef.current.values()].map(operation => operation.projectId),
-            ...Object.values(selected.researchComposerSources).map(source => source.projectId),
-            ...[...unresolvedBySessionRef.current.values()].flatMap(failures => Object.values(failures).map(failure => failure.projectId))]);
           for (const id of draftProjects) if (id && !owned.has(id)) dispatch({ type: "FORGET_DRAFTS", projectId: id });
         }
         publish({ type: "PATCH", patch: { projects, projectsLoading: false } });
@@ -432,13 +439,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       }, undefined, false).then(sessions => {
         if (version !== readVersions.current.index) return;
         if (propsRef.current.composerDraftStore) {
-          const selected = current.current, owned = new Set(sessions.map(item => item.sessionId));
-          const remembered = new Set([
-            ...selected.parkedDrafts.filter(draft => draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
-            ...Object.values(selected.researchComposerSources).map(source => source.sessionId),
-            ...pendingTurnOpRef.current.keys(), ...unresolvedBySessionRef.current.keys(), ...pendingNatureRef.current.keys(),
-          ]);
-          for (const id of remembered) if (id !== selected.activeSessionId && !owned.has(id)) dispatch({ type: "FORGET_DRAFTS", sessionId: id });
+          const owned = new Set(sessions.map(item => item.sessionId));
+          for (const id of rememberedSessions) if (id !== current.current.activeSessionId && !owned.has(id)) dispatch({ type: "FORGET_DRAFTS", sessionId: id });
         }
         const detail = current.current.sessionDetail, summary = sessions.find(item => item.sessionId === detail?.sessionId);
         publish({ type: "PATCH", patch: { sessions, sessionsLoading: false,
