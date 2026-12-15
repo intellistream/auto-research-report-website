@@ -301,7 +301,8 @@ function mergeSessionHistory(state: AgentWorkspaceState, incoming: AgentSessionD
     // A missing receipt can leave a local placeholder. Only the same page's
     // matching receipt and visible question may supply its editable text.
     if (page && denial?.receipt && message.sourceRedacted) {
-      const matches = incoming.turns?.some(turn => turn.referencesUnavailable && turn.sessionId === incoming.sessionId
+      // The merged receipt stays denied even when the page defaults its flag to false.
+      const matches = incoming.turns?.some(turn => turn.sessionId === incoming.sessionId
         && turn.turnId === message.turnId && turn.userMessageId === message.messageId);
       const question = matches && incoming.messages.find(item => item.role === "user" && !item.sourceRedacted
         && item.sessionId === incoming.sessionId && item.turnId === message.turnId && item.messageId === message.messageId);

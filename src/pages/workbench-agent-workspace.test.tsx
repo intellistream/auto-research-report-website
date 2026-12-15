@@ -3622,55 +3622,68 @@ describe("F2 durable per-request recovery and safe retries", () => {
     return structuredClone(details.s1);
   }
 
-  it.each(["visible", "priorRedaction", "pageRedaction", "wrongId", "missingUser", "missingReceipt"])(
-    "restores only a matching visible question after a missing detail and late page: %s", mode => {
-      const page = lateQuestionPage();
-      const initial = structuredClone(page);
-      if (mode === "priorRedaction") initial.messages[0].sourceRedacted = true;
-      let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
-      state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: initial });
-      state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...page, messages: [], turns: [] } });
-      state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...page, turns: [], turnsNextCursor: "next" } });
-      expect(state.sessionDetail!.messages[0].body).toBe("");
-      expect(state.sessionDetail!.messages[1].body).toBe("");
-      if (mode === "pageRedaction") page.messages[0].sourceRedacted = true;
-      if (mode === "wrongId") page.messages[0].messageId = "other-user-message";
-      if (mode === "missingUser") page.messages.shift();
-      if (mode === "missingReceipt") page.turns = [];
-      state = agentWorkspaceReducer(state, { type: "SESSION_TURNS_PAGE", detail: page, cursor: "next" });
-      const [question, answer] = state.sessionDetail!.messages;
-      if (mode === "visible") expect(question).toMatchObject({ body: "恢复原问题", sourceRedacted: false, references: [], sourceRefs: [] });
-      else expect(question).toMatchObject({ body: "", sourceRedacted: true });
-      if (mode !== "missingReceipt") expect(state.sessionDetail!.turns![0]).toMatchObject({
-        referencesUnavailable: true, retryable: false, retryInput: null, references: [],
+  describe.each([true, false])("late receipt with referencesUnavailable=%s", referencesUnavailable => {
+    it.each(["visible", "priorRedaction", "pageRedaction", "wrongId", "missingUser", "missingReceipt",
+      "receiptSession", "receiptTurn", "receiptUserId", "messageSession", "messageTurn", "wrongRole"])(
+      "restores only a matching visible question after a missing detail and late page: %s", mode => {
+        const page = lateQuestionPage();
+        const initial = structuredClone(page);
+        if (mode === "priorRedaction") initial.messages[0].sourceRedacted = true;
+        let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+        state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: initial });
+        state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...page, messages: [], turns: [] } });
+        state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...page, turns: [], turnsNextCursor: "next" } });
+        expect(state.sessionDetail!.messages[0].body).toBe("");
+        expect(state.sessionDetail!.messages[1].body).toBe("");
+        const receipt = page.turns![0];
+        receipt.referencesUnavailable = referencesUnavailable;
+        if (mode === "receiptSession") receipt.sessionId = "s2";
+        if (mode === "receiptTurn") receipt.turnId = "other-turn";
+        if (mode === "receiptUserId") receipt.userMessageId = "other-id";
+        if (mode === "messageSession") page.messages[0].sessionId = "s2";
+        if (mode === "messageTurn") page.messages[0].turnId = "other-turn";
+        if (mode === "wrongRole") page.messages[0].role = "assistant";
+        if (mode === "pageRedaction") page.messages[0].sourceRedacted = true;
+        if (mode === "wrongId") page.messages[0].messageId = "other-user-message";
+        if (mode === "missingUser") page.messages.shift();
+        if (mode === "missingReceipt") page.turns = [];
+        state = agentWorkspaceReducer(state, { type: "SESSION_TURNS_PAGE", detail: page, cursor: "next" });
+        const [question, answer] = state.sessionDetail!.messages;
+        if (mode === "visible") expect(question).toMatchObject({ body: "恢复原问题", sourceRedacted: false, references: [], sourceRefs: [] });
+        else expect(question).toMatchObject({ body: "", sourceRedacted: true });
+        if (mode !== "missingReceipt" && mode !== "receiptTurn") expect(state.sessionDetail!.turns![0]).toMatchObject({
+          referencesUnavailable: true, retryable: false, retryInput: null, references: [],
+        });
+        expect(answer).toMatchObject({ body: "", sourceRedacted: true });
+        expect(turnPosts()).toHaveLength(0);
       });
-      expect(answer).toMatchObject({ body: "", sourceRedacted: true });
-    });
 
-  it("edits only the original question after its unavailable receipt arrives on a late page", async () => {
-    const page = lateQuestionPage();
-    const anchor = recoveryTurn({ turnId: "other", state: "cancelled", settlementState: "settled" });
-    turns.other = anchor;
-    const get = vi.spyOn(WorkbenchAgentApi.prototype, "getSession")
-      .mockResolvedValueOnce({ ...page, turns: [anchor, ...page.turns!] })
-      .mockResolvedValueOnce({ ...page, turns: [anchor], messages: [] })
-      .mockResolvedValueOnce({ ...page, turns: [anchor], turnsNextCursor: "next" })
-      .mockResolvedValueOnce(page);
-    show(); await ready();
-    for (let i = 0; i < 2; i++) {
-      fireEvent.click(within(statusCard("other")).getByRole("button", { name: "刷新状态" }));
-      await flush();
+    it("edits only the original question after its unavailable receipt arrives on a late page", async () => {
+      const page = lateQuestionPage();
+      const anchor = recoveryTurn({ turnId: "other", state: "cancelled", settlementState: "settled" });
+      turns.other = anchor;
+      const get = vi.spyOn(WorkbenchAgentApi.prototype, "getSession")
+        .mockResolvedValueOnce({ ...page, turns: [anchor, ...page.turns!] })
+        .mockResolvedValueOnce({ ...page, turns: [anchor], messages: [] })
+        .mockResolvedValueOnce({ ...page, turns: [anchor], turnsNextCursor: "next" })
+        .mockResolvedValueOnce({ ...page, turns: page.turns!.map(turn => ({ ...turn, referencesUnavailable })) });
+      show(); await ready();
+      for (let i = 0; i < 2; i++) {
+        fireEvent.click(within(statusCard("other")).getByRole("button", { name: "刷新状态" }));
+        await flush();
+        expect(screen.queryByText("受限助手正文")).toBeNull();
+      }
+      fireEvent.click(await screen.findByRole("button", { name: "加载更早请求状态" }));
+      await waitFor(() => expect(statusCard()).toBeTruthy());
+      expect(get).toHaveBeenCalledTimes(4);
       expect(screen.queryByText("受限助手正文")).toBeNull();
-    }
-    fireEvent.click(await screen.findByRole("button", { name: "加载更早请求状态" }));
-    await waitFor(() => expect(statusCard()).toBeTruthy());
-    expect(get).toHaveBeenCalledTimes(4);
-    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
-    fireEvent.click(within(statusCard()).getByRole("button", { name: "重新编辑" }));
-    expect(composer().value).toBe("恢复原问题");
-    expect(screen.queryByText("受限助手正文")).toBeNull();
-    expect(document.querySelector("[data-ref-id]")).toBeNull();
-    expect(turnPosts()).toHaveLength(0);
+      expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+      fireEvent.click(within(statusCard()).getByRole("button", { name: "重新编辑" }));
+      expect(composer().value).toBe("恢复原问题");
+      expect(screen.queryByText("受限助手正文")).toBeNull();
+      expect(document.querySelector("[data-ref-id]")).toBeNull();
+      expect(turnPosts()).toHaveLength(0);
+    });
   });
 
   it("checks the original turn after a header timeout during login revalidation", async () => {

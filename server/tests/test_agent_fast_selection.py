@@ -428,6 +428,43 @@ def test_coordinated_source_scope(query, blocked, allowed, count):
         assert calls.count(NOTES) == 1
 
 
+@pytest.mark.parametrize("count", [0, 3])
+@pytest.mark.parametrize(
+    "query,blocked,expected",
+    [
+        ("别看公开资料，我的笔记也别查，讲 GPU", {PUBLIC, NOTES}, [KB]),
+        ("请不要看公开资料，我的笔记也不要看，讲 GPU", {PUBLIC, NOTES}, [KB]),
+        ("我的笔记和知识库都别查，讲 GPU", {NOTES, KB}, [PUBLIC]),
+        ("别看公开资料，我的笔记要查一下 GPU", {PUBLIC}, [NOTES]),
+        ("别看公开资料，我的笔记和知识库都要查一下 GPU", {PUBLIC}, [NOTES, KB]),
+        ("别看公开资料，我的笔记和知识库里有哪些 GPU 记录？", {PUBLIC}, [NOTES, KB]),
+        ("不要看知识库、公开资料和我的笔记，讲 GPU", {KB, PUBLIC, NOTES}, []),
+        ("不要看公开资料，我的划线摘录，讲 GPU", {PUBLIC, NOTES}, [KB]),
+        ("不用公开资料，我的笔记与知识库，讲 GPU", {PUBLIC, NOTES, KB}, []),
+        ("别查公开资料，我的笔记和知识库暂时都勿再用，讲 GPU", {PUBLIC, NOTES, KB}, []),
+    ],
+)
+def test_clause_source_polarity(query, blocked, expected, count):
+    plan = plan_retrieval(query)
+    assert set(plan["excluded"]) == blocked
+    assert plan["explicit_notes"] == (NOTES in expected)
+    assert sorted(asyncio.run(_source_calls(query, count))) == sorted(expected)
+
+
+@pytest.mark.parametrize("boundary", list("\n。；;！!？?"))
+def test_bare_source_inheritance_stops_at_sentence_boundary(boundary):
+    plan = plan_retrieval(f"别看公开资料{boundary}我的笔记，讲 GPU")
+    assert plan["excluded"] == [PUBLIC] and plan["explicit_notes"]
+
+
+@pytest.mark.parametrize("modifier", ["也", "都", "均", "一律", "先", "暂时"])
+@pytest.mark.parametrize("negative", ["别", "不要", "不用", "无需", "不", "禁止", "勿"])
+def test_postposed_negation_applies_to_entire_subject(modifier, negative):
+    plan = plan_retrieval(f"我的笔记及知识库{modifier}{negative}再参考，讲 GPU")
+    assert set(plan["excluded"]) == {NOTES, KB}
+    assert not plan["explicit_notes"]
+
+
 @pytest.mark.parametrize("join", ["、", "和", "与", "以及", "及", "或", "或者", "，", ",", " "])
 def test_excluded_lists_end_at_positive_actions(join):
     plan = plan_retrieval(f"请别查公开资料{join}我的笔记只看知识库讲 GPU")

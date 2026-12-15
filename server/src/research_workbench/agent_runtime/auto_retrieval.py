@@ -89,10 +89,15 @@ _SPACE = r"[ \t]*"
 _VERB = r"查看|查找|查询|看|查|搜索|参考|使用|结合|翻阅|翻|阅读|读|检索|引用|用"
 # Exclude lexical compounds on either side, independently of preceding adverbs.
 _STANDALONE_BIE = r"(?<![分特个区识鉴判辨告离辞久临类级性国派组系科门宗职种型差有无相话道惜送赠阔永诀])别(?![致样人处的])"
-_NEGATIVE = re.compile(
-    rf"(?:不要|无需|不用|排除|{_STANDALONE_BIE}|不){_SPACE}(?:再{_SPACE})?(?:{_VERB})?{_SPACE}"
-    r"|(?:exclude|without|do not search)[ \t]+",
+_NEGATION = rf"(?:不要|无需|不用|禁止|勿|{_STANDALONE_BIE}|不)"
+_BEFORE_SOURCE = re.compile(
+    rf"(?:(?:排除|{_NEGATION}){_SPACE}(?:再{_SPACE})?(?:{_VERB})?{_SPACE}"
+    r"|(?:exclude|without|do not search)[ \t]+)\Z",
     re.I,
+)
+_AFTER_SOURCE = re.compile(
+    rf"{_SPACE}(?:(?:也|都|均|一律|先|暂时){_SPACE})*{_NEGATION}{_SPACE}"
+    rf"(?:再{_SPACE})?(?:{_VERB}|$)"
 )
 _SOURCE = re.compile(
     rf"(?:(?:{_OWNER}|my\b){_SPACE})?"
@@ -101,54 +106,60 @@ _SOURCE = re.compile(
     + ")",
     re.I,
 )
-_JOIN = re.compile(rf"{_SPACE}(?:[、，,]|以及|或者|和|与|及|或|and\b|or\b){_SPACE}|[ \t]+", re.I)
-_LIST_END = re.compile(
-    rf"{_SPACE}(?:$|[，,。；;！!\r\n]|但要|只要|仅查|只看|改查|而看|讲|回答|解释)"
-)
+_JOIN = re.compile(rf"{_SPACE}(?:、|以及|或者|和|与|及|或|and|or){_SPACE}|[ \t]+", re.I)
+_SENTENCE = re.compile(r"(?<=[\r\n。；;！!？?])")
+# A new imperative can start without a comma, e.g. “别看日报，笔记只看知识库”.
+_CLAUSE = re.compile(r"[,，]|(?=但要|只要|仅查|只看|改查|而看)")
 
 
-def _next_exclusion(intent, cursor):
-    join = _JOIN.match(intent, cursor)
-    if not join:
-        return None
-    source = _SOURCE.match(intent, join.end())
-    # After a comma, a source followed by a predicate starts a new clause.
-    # Accept only a bare list item or an item followed by another source.
-    if source and join.group().strip() in (",", "，") and not _LIST_END.match(intent, source.end()):
-        following = _JOIN.match(intent, source.end())
-        if not following or not _SOURCE.match(intent, following.end()):
-            return None
-    return source
+def _source_groups(clause):
+    """Collect complete coordinated subjects before inspecting their predicates."""
+    group = set()
+    start = end = 0
+    for source in _SOURCE.finditer(clause):
+        if group and not _JOIN.fullmatch(clause, end, source.start()):
+            yield start, end, group
+            group = set()
+        if not group:
+            start = source.start()
+        group.add(source.lastgroup)
+        end = source.end()
+    if group:
+        yield start, end, group
 
 
-def _source_intent(query):
-    intent = re.sub(r'[“「"]([^”」"]*)[”」"]', " ", query)
-    excluded = set()
-    remaining = []
-    cursor = 0
-    for negative in _NEGATIVE.finditer(intent):
-        source = _SOURCE.match(intent, negative.end())
-        if not source:
-            continue
-        remaining.append(intent[cursor : negative.start()])
-        while source:
-            excluded.add(source.lastgroup)
-            cursor = source.end()
-            source = _next_exclusion(intent, cursor)
-    remaining.append(intent[cursor:])
-    return " ".join(remaining), [tool for tool in ALIASES if tool in excluded]
+def _source_intent(intent):
+    requested, excluded = set(), set()
+    for sentence in _SENTENCE.split(intent):
+        inherit = False
+        # Keep a question mark as a predicate, so “我的笔记？” is not a bare item.
+        for part in _CLAUSE.split(sentence.rstrip("\r\n。；;！!")):
+            clause = part.strip(" \t")
+            negative = False
+            previous = 0
+            for start, end, tools in _source_groups(clause):
+                bare = start == 0 and end == len(clause)
+                negative = (
+                    (bare and inherit)
+                    or _BEFORE_SOURCE.search(clause, previous, start) is not None
+                    or _AFTER_SOURCE.match(clause, end) is not None
+                )
+                (excluded if negative else requested).update(tools)
+                previous = end
+            inherit = negative
+    # Exclusions win over repeated mentions and zero-hit fallback.
+    return (
+        [tool for tool in ALIASES if tool in requested and tool not in excluded],
+        [tool for tool in ALIASES if tool in excluded],
+    )
 
 
 def plan_retrieval(query, selected_text=""):
     if not isinstance(query, str) or not query.strip() or len(query) > 32000:
         raise ValueError("invalid query")
     warnings = []
-    intent, excluded = _source_intent(query)
-    planned = [
-        tool
-        for tool, pattern in ALIASES.items()
-        if tool not in excluded and re.search(pattern, intent, re.I)
-    ]
+    intent = re.sub(r'[“「"]([^”」"]*)[”」"]', " ", query)
+    planned, excluded = _source_intent(intent)
     if re.search(
         r"^(?:请帮我|帮我|请|现在|立即|please\s+)?(?:删除|撤回|修改|发布|提交反馈|新增笔记|创建|生成.{0,8}报告|(?:delete|withdraw|edit|publish|create)\b)",
         intent,
