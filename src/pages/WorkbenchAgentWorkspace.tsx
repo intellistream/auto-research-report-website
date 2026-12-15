@@ -1237,6 +1237,22 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   async function cancelTurn(turnId?: string) {
     const turn = turnId ? current.current.sessionDetail?.turns?.find(item => item.turnId === turnId) : current.current.activeTurn;
     if (!turn || ("state" in turn ? !["prepared", "running"].includes(turn.state) : turn.terminalStatus)) return;
+    if (!propsRef.current.available && propsRef.current.routineRevalidating && current.current.activeTurn?.turnId === turn.turnId
+      && (activeHandle.current || streamQueue.current)) {
+      // Local reception can stop while authentication still fences every server write.
+      verification.current?.abort();
+      streamGeneration.current++;
+      streamQueue.current?.discard();
+      const handle = activeHandle.current; activeHandle.current = null;
+      handle?.abort();
+      const message = "登录复核期间已本地停止接收，服务端取消尚未确认。请在复核后刷新状态核对。";
+      dispatch({ type: "TURN_FAILURE", turnId: turn.turnId, failure: {
+        ...agentFailure(new AgentApiError(message, "stream_disconnected", 0), { write: false }),
+        category: "status_unknown", message, retryable: false, canResendDraft: false,
+      } });
+      dispatch({ type: "PATCH", patch: { cancellation: { turnId: turn.turnId, message } } });
+      return;
+    }
     await perform(async signal => {
       verification.current?.abort();
       const { turnId: id, sessionId } = turn;

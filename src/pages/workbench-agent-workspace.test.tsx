@@ -482,6 +482,40 @@ describe("routine session revalidation stream queue", () => {
     } finally { observer.disconnect(); }
   });
 
+  it.each(["assistant", "workspace"])("locally stops cancellation during revalidation without a server write in %s", async host => {
+    const captured = callbacks(), snapshots = observe(), channel = await start(host), pending = await hold();
+    await delta(channel, 1); await delta(channel, 2);
+    expect(snapshots.at(-1)?.lastAppliedSeq).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "取消当前执行" })); await flush();
+    expect(channel.cancel).toHaveBeenCalledTimes(1);
+    expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(0);
+    expect(snapshots.at(-1)).toMatchObject({ lastAppliedSeq: 1, streamState: "failed", failure: { category: "status_unknown" } });
+    expect(screen.getByText("登录复核期间已本地停止接收，服务端取消尚未确认。请在复核后刷新状态核对。")).toBeTruthy();
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    await act(async () => {
+      captured[0].onEvent?.({ id: `${channel.turnId}:4`, turnId: channel.turnId, seq: 4, v: 1, at: stamp,
+        event: "message.delta", payload: { messageId: "queued-answer", text: "\n\n" + parts[3], paragraphIndex: 3 } });
+      captured[0].onStateChange?.("connected");
+    }); await flush();
+    expect(snapshots.at(-1)?.lastAppliedSeq).toBe(1); expect(screen.getByText(first)).toBeTruthy();
+    for (const part of parts.slice(1)) expect(screen.queryByText(part)).toBeNull();
+    expect(screen.getByText(/登录复核期间已本地停止接收，服务端取消尚未确认/)).toBeTruthy();
+    expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(0);
+    expect(channels).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["assistant", "workspace"])("keeps normal cancellation to exactly one server write in %s", async host => {
+    const captured = callbacks(), channel = await start(host);
+    fireEvent.click(screen.getByRole("button", { name: "取消当前执行" }));
+    await waitFor(() => expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(1)); await flush();
+    expect(channel.cancel).toHaveBeenCalledTimes(1); expect(turns[channel.turnId].state).toBe("cancelled");
+    expect(screen.getByRole("heading", { name: "已取消" })).toBeTruthy();
+    await late(captured[0], channel.turnId);
+    expect(screen.queryByText(parts[2])).toBeNull();
+    expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(1);
+    expect(channels).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+
   it("handles consecutive checks, a check without frames and duplicate sequences without losing its cursor", async () => {
     const snapshots = observe(), channel = await start();
     let pending = await hold(); await act(async () => pending.resolve(json(serverSession))); await flush();
