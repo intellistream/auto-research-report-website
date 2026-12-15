@@ -136,6 +136,17 @@ def schedule(stages, extra):
     ]
 
 
+def question(db, run, cp, default):
+    if "turn" not in cp:
+        return default
+    record = db.execute(
+        "SELECT body_json FROM research_stage_record WHERE run_id=? AND part=-4", (run,)
+    ).fetchone()
+    if not record or digest(record[0]) != cp["turn"]["digest"]:
+        raise fail(409, "source_unavailable")
+    return record[0]
+
+
 def build(store, db, manifest, row, spec):
     cp = json.loads(row["checkpoint_json"])
     plan = cp["paper"]
@@ -155,13 +166,19 @@ def build(store, db, manifest, row, spec):
     sent = {i for p in previous for i in p["spanIds"]}
     stage = SimpleNamespace(
         stage=spec,
-        query=manifest.query,
+        query=question(db, row["run_id"], cp, manifest.query),
         skillKey=row["skill_key"],
         workflowVersion="research-v2",
         materials=(),
         completedArtifacts=(),
     )
     available = plan["window"] - spec.max_output_tokens - size(build_prompt(stage).messages) - 2048
+    if "turn" in cp:
+        ids = cp["turn"]["spanIds"]
+        items = [spans[i] for i in ids if i in spans]
+        if not items or len(items) != len(ids) or size([span_input(s) for s in items]) > available:
+            return [], None, spans, issues
+        return items, packet(row["run_id"], spec.stageKey, 0, digest(plan), items), spans, issues
     history = {}
     for r in db.execute(
         "SELECT body_json FROM research_dossier WHERE run_id=? OR (id,revision) IN (SELECT parent_artifact,parent_revision FROM research_parent WHERE child_run=?) ORDER BY revision DESC",

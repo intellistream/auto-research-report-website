@@ -20,6 +20,7 @@ class StageSpec:
     maxBoundedLoops: int
     billable: bool
     max_output_tokens: int
+    turn: str = ""
 
 
 def _stages(*pairs):

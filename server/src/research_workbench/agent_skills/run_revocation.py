@@ -48,6 +48,11 @@ def revoke_runs(db, identities, *, reason, source_key="authorization", now=None)
         ).fetchone():
             db.execute("DELETE FROM research_stage_record WHERE run_id=?", (identity,))
         if row["workflow_version"] == "research-v2":
+            # Leave only the content-free run tombstone for idempotency and billing.
+            db.execute(
+                "DELETE FROM agent_research_dependencies WHERE target_kind='run' AND target_id=?",
+                (identity,),
+            )
             # Parent edges and stage fragments must be removed before their artifacts.
             db.execute(
                 "DELETE FROM agent_research_dependencies WHERE target_kind='artifact' AND target_id IN (SELECT artifact_id FROM agent_skill_artifacts WHERE run_id=?)",

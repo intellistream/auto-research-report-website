@@ -13,6 +13,7 @@ import WorkbenchAgentMessage, { AgentSkillBadge } from "./WorkbenchAgentMessage"
 import { AgentFailureCard, NoteLookupCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
 
 export interface WorkbenchAgentConversationProps {
+  researchTurns?: ReactNode[];
   state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; legacyContext?: string;
   hidden?: boolean; onOpenReport: (id: string, sectionId?: string) => void; onToggleReader: () => void;
   onOpenLocalFile?: (anchor: LocalFileAnchor) => void;
@@ -108,9 +109,10 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
       {state.sessionFailure ? <WorkbenchContentState failure={state.sessionFailure} onRetry={props.onRefresh} retryLabel="重新读取对话" /> : state.sessionError && <p role="alert">{/[\u3400-\u9fff]/.test(state.sessionError) ? state.sessionError : "加载失败，请稍后重试"}<button onClick={props.onRefresh}>重新读取对话</button></p>}
       {state.sessionDetail?.turnsNextCursor && <button disabled={props.disabled || props.busy || props.recoveryBusy || state.turnsPageLoading} onClick={props.onLoadEarlierTurns}>{state.turnsPageLoading ? "正在加载更早请求状态…" : "加载更早请求状态"}</button>}
       {state.turnsPageError && <p role="alert">{state.turnsPageError}</p>}
-      {!state.sessionLoading && !state.sessionDetail?.messages.length && !turn && !state.researchCards.length && !state.localDraftResearchCard && <div className="wb-agent-welcome"><span className="wb-agent-welcome-icon"><Sparkles size={25} aria-hidden="true" /></span><h2 className="wb-agent-title">从一个研究问题开始</h2><p>普通提问几秒出答案；需要长篇报告时用「深度研究」。</p>
+      {!state.sessionLoading && !state.sessionDetail?.messages.length && !turn && !state.researchCards.length && !state.localDraftResearchCard && !props.researchTurns?.length && <div className="wb-agent-welcome"><span className="wb-agent-welcome-icon"><Sparkles size={25} aria-hidden="true" /></span><h2 className="wb-agent-title">从一个研究问题开始</h2><p>普通提问几秒出答案；需要长篇报告时用「深度研究」。</p>
         {props.examples}
       </div>}
+      {props.researchTurns}
       <HistoricalMessages messages={state.sessionDetail?.messages} turns={turns} props={props} onOpenReport={props.onOpenReport} />
       {turn && <div className="wb-agent-live-turn" aria-label="当前执行">
         {turn.streamState === "connecting" && <p role="status">正在连接助手…</p>}

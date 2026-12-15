@@ -59,6 +59,7 @@ beforeEach(() => {
     if (path === "/api/agent/sessions") return json({ sessions, hasMore: false, total: 2 });
     if (path.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
     if (path === "/api/agent/local-files") return json({ files: [], total: 0, limit: 100, offset: 0 });
+    if (path.endsWith("/research-turns")) return json({ items: [], cursor: null, writable: true });
     if (path.endsWith("/research-cards")) return json({ sessionId: path.split("/")[4], cards: [] });
     if (/\/sessions\/s[12]$/.test(path)) return json({ ...sessions.find(item => path.endsWith(item.sessionId)), messages: [], turns: [] });
     if (path.endsWith("/evidence") && method === "GET") return json({ items: path.includes("/p1/") ? evidence : [], nextCursor: null });

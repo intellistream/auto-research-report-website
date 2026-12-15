@@ -192,6 +192,20 @@ def build_prompt(stage):
         "每节必须有具体分析或明确的材料缺口，不能只重复标题和套话。补充说明优先写入对应必需章节的 ### 三级小节，不随意新增二级标题。按顺序使用以下二级标题：\n"
         + "\n".join("## " + heading for heading in template.headings)
     )
+    if getattr(stage.stage, "turn", ""):
+        task = {
+            "ask": "回答所问，分清已证实与未知",
+            "challenge": "逐项查找并引用已有反证，说明比较条件与反驳仍缺什么",
+            "revise": "仅输出替换目标段的新段落",
+            "append_ablation": "仅输出要插入的单变量消融实验及预算、失败判据",
+        }[stage.stage.turn]
+        system = (
+            system.split("当前阶段：")[0]
+            + "当前阶段："
+            + stage.stage.stageKey
+            + "\n只处理引用段落，禁止改动其他段落。"
+            + task
+        )
     if research:
         system += "\n仅核对文字层。仅使用所给 sid，前次推断不作事实。正文用 [sid] 引用，不自行填写页码。末尾另起一行以 ```research 开始、另起一行以 ``` 结束的 JSON，字段 claims 数组，每项含 statement（事实须逐字摘自同一句）、role (fact/hypothesis/attack/mechanism/limitation)、spanIds、counterSpanIds、conditions (model task dataset baseline metric percentile SLO hardware parallelism unit value 均为字符串)。实验预算 budget 含 total、once 和 rows 数组，每行 cards warmup measurement repeats configs cap，分钟与 GPU·h，未知用 null。"
         return PromptContext(

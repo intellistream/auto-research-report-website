@@ -400,7 +400,7 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         ):
             issue("thin_section", i + 1)
         bodies.add(body)
-    if tuple(seen) != required and markdown:
+    if tuple(seen) != required and markdown and not getattr(stage.stage, "turn", ""):
         issue("heading_missing")
     if stage.skillKey == "paper_reading" and markdown:
         issue("visual_unverified")
