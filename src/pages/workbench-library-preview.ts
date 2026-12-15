@@ -11,7 +11,7 @@ export type PreviewFile = {
 };
 export type LibraryPreview = {
   view: MaterialManifestView; files: PreviewFile[]; manifestId: string; revision: number;
-  scopeDigest: string; estimatedMaxCalls: number; expiresAt: number;
+  workflowVersion?: "research-v2"; scopeDigest: string; estimatedMaxCalls: number; expiresAt: number;
 };
 
 // Keep only display metadata, never a second copy of the draft or excerpts.
@@ -73,7 +73,7 @@ export class LibraryPreviewApi extends AgentHttpClient {
     evidenceIds: string[]; requestKey: string }, signal: AbortSignal): Promise<LibraryPreview> {
     return this.request(`/api/agent/sessions/${agentPathId(sessionId)}/research-materials/preview`, {
       method: "POST", body, signal, parse: value => {
-        if (!agentObject(value) || !validate(value.view) || !Array.isArray(value.files) || !value.files.every(validFile)
+        if (!agentObject(value) || (value.workflowVersion !== undefined && value.workflowVersion !== "research-v2") || !validate(value.view) || !Array.isArray(value.files) || !value.files.every(validFile)
           || !Number.isFinite(value.expiresAt) || !Number.isSafeInteger(value.estimatedMaxCalls)) throw new Error("Invalid preview");
         const { view } = value, manifest = view.manifest;
         if (!manifest || manifest.sessionId !== sessionId || manifest.projectId !== body.projectId || manifest.query !== body.query
@@ -94,4 +94,10 @@ export class LibraryPreviewApi extends AgentHttpClient {
       },
     });
   }
+}
+
+// Old receipt strings may predate the visual coverage gate.
+export function coverageReason(reason: string, pending: readonly number[] = []): string {
+  return pending.length || /视觉待核页\s*[:：]?\s*\d/.test(reason)
+    ? reason.replaceAll("全文已读", "仅核对文字层") : reason;
 }

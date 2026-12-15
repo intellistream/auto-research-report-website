@@ -129,16 +129,37 @@ LIFECYCLE_EVENTS = frozenset(
         "stream_handshake_rejected",
         "stream_handshake_accepted",
         "turn_started",
+        "executor_ready",
+        "first_token",
         "disconnect",
         "grace_expired",
         "terminal_settlement",
     }
 )
 LIFECYCLE_REASONS = frozenset(SAFE_ERROR_MESSAGES) | {"csrf_rejected", "origin_mismatch"}
+LIFECYCLE_TIMINGS = (
+    "auth_ms",
+    "state_read_ms",
+    "lock_wait_ms",
+    "reconcile_ms",
+    "lease_tx_ms",
+    "handshake_total_ms",
+    "executor_ready_ms",
+    "first_token_ms",
+)
 
 
 def _lifecycle_payload(
-    event, *, at, turn_id=None, request_id=None, reason=None, status=None, duration_ms=None
+    event,
+    *,
+    at,
+    turn_id=None,
+    request_id=None,
+    reason=None,
+    status=None,
+    duration_ms=None,
+    timings=None,
+    executor_kind=None,
 ):
     if not isinstance(event, str) or event not in LIFECYCLE_EVENTS:
         return
@@ -166,28 +187,50 @@ def _lifecycle_payload(
         data["status"] = status
     if type(duration_ms) in (int, float) and math.isfinite(duration_ms) and duration_ms >= 0:
         data["duration_ms"] = round(duration_ms, 3)
+    if isinstance(timings, dict):
+        for key in LIFECYCLE_TIMINGS:
+            value = timings.get(key)
+            if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+                data[key] = round(value, 3)
+    if isinstance(executor_kind, str) and executor_kind in {"python", "sage"}:
+        data["executor_kind"] = executor_kind
     return data
 
 
 def observe_lifecycle(
-    event, *, at, turn_id=None, request_id=None, reason=None, status=None, duration_ms=None
+    event,
+    *,
+    at,
+    turn_id=None,
+    request_id=None,
+    reason=None,
+    status=None,
+    duration_ms=None,
+    timings=None,
+    executor_kind=None,
 ):
     """Closed schema: never accept request objects, arbitrary fields or exception text.
 
     Callers may supply a turn identity only after verifying its owner. Request
     identities are generated on the server, never copied from HTTP headers.
     """
-    data = _lifecycle_payload(
-        event,
-        at=at,
-        turn_id=turn_id,
-        request_id=request_id,
-        reason=reason,
-        status=status,
-        duration_ms=duration_ms,
-    )
-    if data is not None:
-        LIFECYCLE_LOG.info("agent_lifecycle %s", json_line(data))
+    try:
+        data = _lifecycle_payload(
+            event,
+            at=at,
+            turn_id=turn_id,
+            request_id=request_id,
+            reason=reason,
+            status=status,
+            duration_ms=duration_ms,
+            timings=timings,
+            executor_kind=executor_kind,
+        )
+        if data is not None:
+            LIFECYCLE_LOG.info("agent_lifecycle %s", json_line(data))
+    except Exception:
+        # Observation must never change business results or cancellation semantics.
+        pass
 
 
 class LifecycleFormatter(logging.Formatter):
@@ -201,6 +244,7 @@ class LifecycleFormatter(logging.Formatter):
             safe = _lifecycle_payload(
                 data.get("event"),
                 at=datetime.fromisoformat(data["at"]).timestamp(),
+                timings={key: data.get(key) for key in LIFECYCLE_TIMINGS},
                 **{
                     key: data.get(key)
                     for key in (
@@ -209,12 +253,13 @@ class LifecycleFormatter(logging.Formatter):
                         "reason",
                         "status",
                         "duration_ms",
+                        "executor_kind",
                     )
                 },
             )
             if safe is not None:
                 return "agent_lifecycle " + json_line(safe)
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        except Exception:
             pass
         # No message interpolation or traceback formatting on any error path.
         return "agent_lifecycle internal_error"
@@ -948,6 +993,8 @@ class TurnRuntimeState:
     retained_source_ids: set[str] = field(default_factory=set)
     references: list[dict] = field(default_factory=list)
     public_sources: dict[str, dict] = field(default_factory=dict)
+    execution_began: float | None = None
+    first_token_observed: bool = False
 
 
 class StreamHandle(NamedTuple):
@@ -1092,8 +1139,20 @@ class CancellableSSEResponse(Response):
 
                 from contextlib import aclosing
 
+                if state.execution_began is None:
+                    state.execution_began = monotonic()
+
+                def ready(elapsed_ms):
+                    observe_lifecycle(
+                        "executor_ready",
+                        at=service.clock(),
+                        turn_id=state.turn_id,
+                        executor_kind=runtime.adapter.config.executor,
+                        timings={"executor_ready_ms": elapsed_ms},
+                    )
+
                 async with aclosing(journal()) as records:
-                    await runtime.adapter.run(None, deliver, frames=records)
+                    await runtime.adapter.run(None, deliver, frames=records, on_ready=ready)
 
             async def transport(frame):
                 if abort.is_set() or state.revoked_event.is_set() or handle.superseded.is_set():
@@ -1352,11 +1411,23 @@ class StreamCoordinator:
         # above prevents any subsequent connection from reviving this execution.
         return cancel, grace_expired
 
-    async def connect(self, state, *, auth_session_hash, last_event_id=None):
+    async def connect(self, state, *, auth_session_hash, last_event_id=None, timings=None):
         service = self.service
-        async with state.lock:
-            await self._reconcile_locked(state)
+        began = monotonic()
+        try:
+            await state.lock.acquire()
+        finally:
+            if timings is not None:
+                timings["lock_wait_ms"] = (monotonic() - began) * 1000
+        try:
+            began = monotonic()
+            try:
+                await self._reconcile_locked(state)
+            finally:
+                if timings is not None:
+                    timings["reconcile_ms"] = (monotonic() - began) * 1000
             connection_id = str(uuid4())
+            began = monotonic()
             try:
                 if getattr(state, "local_context_turn", False):
                     from .context_work import context_work
@@ -1391,6 +1462,10 @@ class StreamCoordinator:
                         ):
                             task.cancel()
                 raise
+            finally:
+                if timings is not None:
+                    # Includes worker admission, replay validation and lease/metadata IO.
+                    timings["lease_tx_ms"] = (monotonic() - began) * 1000
             # Expired leases are retained as durable fence high-water marks.
             fence = lease["fence"]
             state.superseded_event.set()
@@ -1419,6 +1494,8 @@ class StreamCoordinator:
                 auth_session_hash,
                 superseded,
             )
+        finally:
+            state.lock.release()
 
     def _prepare_connection(self, state, auth_session_hash, last_event_id, connection_id):
         service = self.service

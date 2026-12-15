@@ -18,6 +18,8 @@ export interface WorkbenchAgentReportSlotProps {
 }
 export interface WorkbenchAgentWorkspaceProps {
   floating?: boolean; initialSelection?: AgentSelectionDraft;
+  /** Existing authenticated draft may stay editable during a silent session check. */
+  draftEditable?: boolean;
   selectionPreviewContainer?: HTMLElement | null;
   api: WorkbenchApi; session: Session; available: boolean; researchSearch: string; onNavigate: (path: string) => void;
   onArchives: () => void; deletedReports: ReadonlySet<string>; onReportDeleted: (id: string) => void;

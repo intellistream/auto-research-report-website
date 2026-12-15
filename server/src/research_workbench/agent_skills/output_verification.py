@@ -384,7 +384,7 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     for index in material_parts:
         pieces[index] = SUFFIX.sub(unbind, pieces[index])
     sections = list(_H2.finditer(masked))
-    required = STAGE_PROMPTS[stage.stage.stageKey].headings
+    required = STAGE_PROMPTS[stage.stage.stageKey.split("_read_")[0]].headings
     seen = []
     bodies = set()
     for i, heading in enumerate(sections):
@@ -400,7 +400,7 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         ):
             issue("thin_section", i + 1)
         bodies.add(body)
-    if tuple(seen) != required and markdown:
+    if tuple(seen) != required and markdown and not getattr(stage.stage, "turn", ""):
         issue("heading_missing")
     if stage.skillKey == "paper_reading" and markdown:
         issue("visual_unverified")

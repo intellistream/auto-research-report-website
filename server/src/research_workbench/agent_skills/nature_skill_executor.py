@@ -10,6 +10,8 @@ import hashlib
 import json
 import os
 import random
+import re
+from copy import copy
 from dataclasses import replace
 from time import monotonic
 
@@ -20,6 +22,7 @@ from ..agent_runtime.answer_llm import (
     OpenAICompatibleAnswerLLMClient,
 )
 from ..agent_runtime.sse import AgentRuntimeError
+from .claim_checks import extract
 from .nature_skill_prompts import build_prompt, normalize_output
 from .output_verification import LIMIT, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
@@ -31,6 +34,7 @@ class NatureSkillExecutor:
 
     def __init__(self, store, config, *, client_factory=OpenAICompatibleAnswerLLMClient):
         self.verification = os.getenv("WORKBENCH_STAGE_VERIFICATION") == "1"
+        store.paper_window = config.context_window_tokens
         self.store, self.config, self.client_factory = store, config, client_factory
 
     def _prepare(self, stage, encoded, config):
@@ -132,6 +136,10 @@ class NatureSkillExecutor:
         return cost
 
     async def __call__(self, stage):
+        if stage.workflowVersion == "research-v2" and not self.verification:
+            executor = copy(self)
+            executor.verification = True
+            return await executor(stage)
         start = monotonic()
         try:
             return await self._execute(stage, start)
@@ -389,6 +397,31 @@ class NatureSkillExecutor:
                 if getattr(receipt, "finish_reason", None) not in {None, "stop"}
                 else "stop"
             )
+            claims = []
+            cited = set()
+            warnings = []
+            if stage.workflowVersion == "research-v2" and finish == "stop":
+                spans = {s["sid"]: s for s in context.materials}
+                raw, claims = extract(
+                    raw,
+                    spans,
+                    stage.skillKey,
+                    stage.stage.order,
+                    len({s["sourceKey"] for s in spans.values()}) == 1,
+                    warnings,
+                )
+                if not raw.strip():
+                    finish = "empty_output"
+
+                def citation(match):
+                    s = spans.get(match[1])
+                    if not s:
+                        return "[待核对页码]"
+                    cited.add(s["sid"])
+                    page = f" p.{s['page']}" if s["page"] else ""
+                    return f"[材料:{s['evidenceId']}{page}]"
+
+                raw = re.sub(r"\[([0-9a-f]{16})\]", citation, raw)
             markdown, diag = verify(
                 stage,
                 raw if raw.strip() else "",
@@ -397,6 +430,10 @@ class NatureSkillExecutor:
                 elapsed=int((monotonic() - start) * 1000),
                 chars=chars,
             )
+            for code in warnings:
+                diag["codes"].append(dict(code=code, count=1))
+                diag["flagged"] += 1
+                diag["nextAction"] = "review"
             if diag["finish"] != "stop":
                 raise StageExecutionError(
                     diag["finish"],
@@ -405,7 +442,14 @@ class NatureSkillExecutor:
                     verification=diag,
                     draft=markdown,
                 )
-            return StageResult(stage.stage.requiredOutputKind, markdown, cost, diag)
+            return StageResult(
+                stage.stage.requiredOutputKind,
+                markdown,
+                cost,
+                diag,
+                tuple(claims),
+                tuple(sorted(cited)),
+            )
         if truncated:
             raise StageExecutionError(
                 "stage_output_truncated", cost_units=cost, billing_unknown=cost is None

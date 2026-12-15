@@ -287,3 +287,14 @@ details[open] > .wb-condition::after { content: " −"; }
   background: #ffebe8; color: #96281e; font-weight: 700;
 }
 .wb-skill-run details pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.wb-research-turn { min-width: 0; margin: 10px 0; padding: 12px 16px; background: #f4f8f7; border-left: 3px solid #38816c; overflow-wrap: anywhere; }
+.wb-research-turn[data-state=failed] { color: #96281e; border-color: #b33025; background: #ffebe8; }
+.wb-research-turn:is([data-state=running],[data-state=queued],[data-state=cancelled]) { border-color: #64748b; background: #f3f5f8; }
+.wb-research-turn p { margin: 5px 0; }
+.wb-research-turn button { margin: 4px; }
+.wb-turn-diff pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 15em; overflow: auto; }
+.wb-turn-editor { display: grid; gap: 6px; }
+.wb-turn-editor textarea { width: 100%; min-height: 70px; }
+.wb-verification, .wb-reading-tools a { font-size: 13px; color: #235768; }
+.wb-reading-tools nav button { overflow-wrap: anywhere; white-space: normal; }

@@ -952,7 +952,10 @@ def _verify_private(db, owner):
             # unchanged, including complete old backups without research tables.
             expected.commit()
             ensure_research_schema(
-                expected, version=marker[0][1], stage_records="research_stage_record" in tables(db)
+                expected,
+                version=marker[0][1],
+                stage_records="research_stage_record" in tables(db),
+                dossiers="research_dossier" in tables(db),
             )
 
         memory_tables = {

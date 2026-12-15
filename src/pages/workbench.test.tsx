@@ -583,7 +583,9 @@ describe("compact report cards and factual quality", () => {
     show(); await screen.findByText("第二份报告问题");
     const first = screen.getByLabelText("生成记录 #1 更多操作"), second = screen.getByLabelText("生成记录 #2 更多操作");
     fireEvent.click(first); expect(first.closest("details")?.open).toBe(true);
-    fireEvent.pointerDown(second); fireEvent.click(second); expect(first.closest("details")?.open).toBe(false);
+    fireEvent.pointerDown(second); expect(first.closest("details")?.open).toBe(false);
+    fireEvent.click(second); expect(first.closest("details")?.open).toBe(false);
+    expect(second.closest("details")?.open).toBe(true);
     fireEvent.keyDown(second, { key: "Escape" }); expect(second.closest("details")?.open).toBe(false);
     jobs.reverse(); fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await waitFor(() => expect(screen.getAllByRole("button", { name: "查看报告" })).toHaveLength(2));
     fireEvent.click(screen.getByLabelText("生成记录 #1 更多操作")); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "删除这份报告" }));

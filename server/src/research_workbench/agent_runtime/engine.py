@@ -20,7 +20,7 @@ import secrets
 import sys
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
-from time import time
+from time import monotonic, time
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
@@ -2310,6 +2310,16 @@ class SkillRuntime:
 class AgentRuntimeService:
     max_terminal_states = 128
 
+    @property
+    def _context_slots(self):
+        # An ASGI app can be hosted by independent event loops in tests.
+        loop = asyncio.get_running_loop()
+        if getattr(self._slots, "loop", None) is not loop:
+            self._slots.loop = loop
+            self._slots.context = asyncio.Semaphore(2)
+            self._slots.index = asyncio.Semaphore(2)
+        return self._slots.context
+
     def __init__(
         self,
         *,
@@ -2331,6 +2341,9 @@ class AgentRuntimeService:
         public_daily_provider=None,
         revocation_recorder=None,
     ):
+        from threading import local
+
+        self._slots = local()
         self.control_store, self.kb_store, self.research_store = (
             control_store,
             kb_store,
@@ -3241,6 +3254,7 @@ class AgentRuntimeService:
             await asyncio.sleep(self.streams.tick)
 
     async def emit(self, state, event_type, payload, *, source_ids=(), retained_source_ids=None):
+        first_token_ms = None
         await self.wait_connected(state)
         window = getattr(state, "delivery_window", None)
         if window is not None:
@@ -3264,6 +3278,23 @@ class AgentRuntimeService:
             if window is not None:
                 window.published = sequence
             state.changed.set()
+            if (
+                event_type == "message.delta"
+                and payload.get("text")
+                and not state.first_token_observed
+            ):
+                state.first_token_observed = True
+                if state.execution_began is not None:
+                    first_token_ms = (monotonic() - state.execution_began) * 1000
+        if first_token_ms is not None:
+            runtime = getattr(self, "interactive", None)
+            observe_lifecycle(
+                "first_token",
+                at=self.clock(),
+                turn_id=state.turn_id,
+                executor_kind=runtime.adapter.config.executor if runtime else "python",
+                timings={"first_token_ms": first_token_ms},
+            )
 
     def _emit_checked(self, state, event_type, payload, source_ids, retained_source_ids):
         self.check_side_effects(state)
@@ -3325,6 +3356,15 @@ class AgentRuntimeService:
             pieces=pieces, paragraphs=paragraphs, citations=saved_citations
         )
         try:
+            if state.execution_began is None:
+                state.execution_began = monotonic()
+                observe_lifecycle(
+                    "executor_ready",
+                    at=self.clock(),
+                    turn_id=state.turn_id,
+                    executor_kind="python",
+                    timings={"executor_ready_ms": (monotonic() - state.execution_began) * 1000},
+                )
             if self.memory_config.enabled and not self.legacy_memory_proposals:
                 from ..agent_storage.memory_records import migrate_proposals
 

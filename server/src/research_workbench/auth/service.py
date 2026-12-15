@@ -155,6 +155,9 @@ def require_agent_member(request: Request) -> CurrentMember:
 
     Turn creation and content writes must additionally require a writing role.
     """
+    from ..request_timing import dependency_started
+
+    dependency_started()
     member = require_member(request)
     if member.role not in {"viewer", "researcher", "maintainer", "admin"}:
         raise AuthError(403, "forbidden", "当前角色无权访问个人 Agent。")

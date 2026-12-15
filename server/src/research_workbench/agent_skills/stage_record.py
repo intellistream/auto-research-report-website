@@ -24,6 +24,13 @@ def cutoff(db, manifest, now, run=None):
                 (run,),
             )
         )
+        dates.extend(
+            r[0]
+            for r in db.execute(
+                "SELECT d.readable_until FROM research_parent p JOIN research_dossier d ON d.run_id=p.parent_run WHERE p.child_run=?",
+                (run,),
+            )
+        )
     return min(dates)
 
 
@@ -63,7 +70,13 @@ def read(db, row, now, artifact, attempt, stage, content):
     if not record:
         return None
     if not content:
-        return json.loads(record["body_json"])
+        projection = json.loads(record["body_json"])
+        pending = json.loads(row["checkpoint_json"]).get("recheck", [])
+        if pending and record["stage"] != "recheck":
+            projection.update(supported=0, located=0, nextAction="review")
+            projection["codes"].extend(dict(code=code, count=1) for code in pending)
+            projection["flagged"] += len(pending)
+        return projection
     parts = db.execute(
         "SELECT body_json FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=? "
         "AND record_kind IN ('content_part','partial_draft') AND readable_until>? ORDER BY part",
@@ -83,14 +96,21 @@ def remember(db, run, spec, attempt, prior, until):
     )
 
 
-def forget(db, run, stage, attempt):
+def drop_intent(db, run, stage, attempt):
     db.execute(
-        "DELETE FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=? AND record_kind='call_cursor'",
+        "DELETE FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=? AND part=-3",
         (run, stage, attempt),
     )
 
 
-def settlement(store, control, row, owner, stage, attempt):
+def forget(db, run, stage, attempt):
+    db.execute(
+        "DELETE FROM research_stage_record WHERE run_id=? AND stage=? AND attempt=? AND record_kind='call_cursor' AND part=-1",
+        (run, stage, attempt),
+    )
+
+
+def settlement(store, control, row, owner, stage, attempt, *, release=True):
     """Only trust a closed Nature turn whose entire physical ledger balances."""
     key = store.model_call_key(owner, row["run_id"], row["workflow_version"], stage, attempt)
     turn = "nature-skill:" + key
@@ -116,7 +136,7 @@ def settlement(store, control, row, owner, stage, attempt):
             and not (usage or call["cached_tokens"] or call["cost_nusd"])
         ):
             return None
-    if not paid:
+    if not paid and release:
         store.control.release_unsent_nature(control, calls[0]["call_id"])
     total = control.execute(
         "SELECT state,charged_turn,actual_tokens,actual_cost_nusd FROM wb_agent_usage_ledger "
@@ -188,7 +208,7 @@ def reconcile(store, db, control, row, owner):
         return
     repaired = False
     for stage, attempt, prior, until in db.execute(
-        "SELECT stage,attempt,body_json,readable_until FROM research_stage_record WHERE run_id=? AND record_kind='call_cursor' AND readable_until>?",
+        "SELECT stage,attempt,body_json,readable_until FROM research_stage_record WHERE run_id=? AND record_kind='call_cursor' AND part=-1 AND readable_until>?",
         (run, store.clock()),
     ).fetchall():
         result = settlement(store, control, row, owner, stage, attempt)
@@ -208,6 +228,8 @@ def reconcile(store, db, control, row, owner):
             "UPDATE agent_skill_stage_attempts SET billing_state=?,cost_units=? WHERE run_id=? AND stage=? AND attempt=?",
             (*result, run, stage, attempt),
         )
+        if result[0] == "none":
+            drop_intent(db, run, stage, attempt)
         if result[0] == "none" and current:
             db.execute(
                 "UPDATE agent_material_manifests SET body_json=json_set(body_json,'$.receipts',json(?)) WHERE manifest_id=? AND state='confirmed'",

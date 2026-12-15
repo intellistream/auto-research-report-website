@@ -59,6 +59,7 @@ beforeEach(() => {
     if (path === "/api/agent/sessions") return json({ sessions, hasMore: false, total: 2 });
     if (path.endsWith("/settings")) return json(DEFAULT_PROJECT_SETTINGS);
     if (path === "/api/agent/local-files") return json({ files: [], total: 0, limit: 100, offset: 0 });
+    if (path.endsWith("/research-turns")) return json({ items: [], cursor: null, writable: true });
     if (path.endsWith("/research-cards")) return json({ sessionId: path.split("/")[4], cards: [] });
     if (/\/sessions\/s[12]$/.test(path)) return json({ ...sessions.find(item => path.endsWith(item.sessionId)), messages: [], turns: [] });
     if (path.endsWith("/evidence") && method === "GET") return json({ items: path.includes("/p1/") ? evidence : [], nextCursor: null });
@@ -90,9 +91,9 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 function Harness({ available = true, overrides = {} }: { available?: boolean; overrides?: Partial<WorkbenchAgentWorkspaceProps> }) {
   const location = useLocation(), navigate = useNavigate();
-  return <WorkbenchAgentWorkspace api={api} session={login} available={available} researchSearch={location.search} onNavigate={navigate}
+  return <><output data-testid="nature-location">{location.pathname + location.search}</output><WorkbenchAgentWorkspace api={api} session={login} available={available} researchSearch={location.search} onNavigate={navigate}
     onArchives={() => undefined} deletedReports={new Set()} onReportDeleted={() => undefined}
-    onClearMemory={registerClear} renderReportPanel={() => <p>原报告阅读器</p>} {...overrides} />;
+    onClearMemory={registerClear} renderReportPanel={() => <p>原报告阅读器</p>} {...overrides} /></>;
 }
 const input = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 async function mount(strict = false, overrides: Partial<WorkbenchAgentWorkspaceProps> = {}, researchReady = true) {
@@ -274,21 +275,108 @@ it("erases project A on switching and fences a delayed artifact body", async () 
   expect(document.querySelector(".wb-research-artifacts")!.getAttribute("data-project-id")).toBe("p2");
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull(); expect(streams.every(stream => stream.closed)).toBe(true);
 });
-it.each(["source.revoked", "401", "logout"])("immediately clears private report, draft, materials and artifacts on %s", async reason => {
-  await mount(); await prepare(); await confirm(); fireEvent.change(input(), { target: { value: "PRIVATE DRAFT" } });
+it.each(["source.revoked", "401", "403-source", "410-source", "logout"])("immediately clears private report, draft, materials and artifacts on %s", async reason => {
+  await mount(false, { draftEditable: true }); await prepare(); await confirm();
+  const composing = input(); composing.focus(); fireEvent.compositionStart(composing);
+  fireEvent.change(composing, { target: { value: "PRIVATE DRAFT" } });
   if (reason === "logout") act(() => { clearPrivate!(); });
-  else if (reason === "401") {
-    interceptor = path => path.includes("/skill-runs/") ? json({ detail: { code: "unauthenticated" } }, 401) : undefined;
+  else if (reason === "401" || reason.endsWith("-source")) {
+    const status = reason === "401" ? 401 : reason === "403-source" ? 403 : 410;
+    interceptor = path => path.includes("/skill-runs/") ? json({ detail: { code: status === 401 ? "unauthenticated" : "source_revoked" } }, status) : undefined;
     await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("run.terminal", { state: "partial", nextStage: "synthesis", errorCode: null }, 9, 9))); });
-    await screen.findByText("私人工作区已清空，请重新确认登录状态。");
+    if (status === 401) await screen.findByText("私人工作区已清空，请重新确认登录状态。");
   } else await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))); });
   await waitFor(() => expect(document.body.textContent).not.toContain(skillRunArtifactFixture.markdown.split("\n")[1]));
   expect(document.body.textContent).not.toContain("PRIVATE DRAFT"); expect((screen.queryByRole("textbox", { name: "消息" }) as HTMLTextAreaElement | null)?.value ?? "").not.toContain("PRIVATE DRAFT");
-  if (reason === "source.revoked") {
-    fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
+  if (reason === "source.revoked" || reason.endsWith("-source")) {
+    expect(input().disabled).toBe(true); expect(input().value).toBe("");
+    fireEvent.compositionEnd(composing, { data: "LATE PRIVATE" });
+    fireEvent.change(composing, { target: { value: "LATE PRIVATE" } });
+    expect(input().value).toBe(""); expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(posts("/turns")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "项目 p2" }));
     await waitFor(() => expect(input().disabled).toBe(false)); expect(input().value).toBe("");
+    fireEvent.change(input(), { target: { value: "新上下文草稿" } }); expect(input().value).toBe("新上下文草稿");
+  } else {
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
   }
   expect(localStorage.length).toBe(0);
+});
+it.each([true, false])("discards a late session index after source revocation (reload succeeds: %s)", async success => {
+  let finish!: (value: Response) => void, reads = 0;
+  const page = (title: string) => json({ sessions: [{ ...sessions[0], title }], total: 1, hasMore: false });
+  interceptor = path => {
+    if (path !== "/api/agent/sessions") return;
+    if (++reads === 1) return new Promise<Response>(resolve => { finish = resolve; });
+    if (reads === 2 && !success) return json({ detail: { code: "unavailable" } }, 503);
+    return page("已核对会话");
+  };
+  const ui = (available: boolean) => <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
+    <Harness available={available} overrides={{ initialSelection: selected }} />
+  </MemoryRouter>;
+  const view = render(ui(true));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  await prepare(); await confirm();
+  expect(reads).toBe(1);
+  await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))); });
+  await waitFor(() => expect(reads).toBe(2));
+  if (success) await screen.findByRole("button", { name: "已核对会话" });
+  await act(async () => finish(page("失权前旧标题")));
+  expect(document.body.textContent).not.toContain("失权前旧标题");
+  view.rerender(ui(false));
+  view.rerender(ui(true));
+  await screen.findByRole("button", { name: "已核对会话" });
+  expect(reads).toBe(success ? 2 : 3);
+  expect(document.body.textContent).not.toContain("失权前旧标题");
+});
+
+type SourceRevocation = "source.revoked" | "403" | "410";
+async function revokeComposingDraft(reason: SourceRevocation) {
+  await mount(false, { draftEditable: true }); await prepare(); await confirm();
+  const old = input(); old.focus(); fireEvent.compositionStart(old);
+  fireEvent.change(old, { target: { value: "OLDge" } });
+  if (reason === "source.revoked") {
+    await act(async () => streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))));
+  } else {
+    interceptor = path => path.includes("/skill-runs/") ? json({ detail: { code: "source_revoked" } }, Number(reason)) : undefined;
+    await act(async () => streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("run.terminal", { state: "partial", nextStage: "synthesis", errorCode: null }, 9, 9))));
+  }
+  await screen.findByText("来源或访问已撤销，已清除项目正文、运行态和草稿。");
+  await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toBe("/research?project=p1"));
+  expect(input().disabled).toBe(true); expect(input().value).toBe("");
+  interceptor = undefined;
+  return old;
+}
+function enterValidContext(choice: "project" | "new" | "session") {
+  fireEvent.click(screen.getByRole("button", { name: choice === "project" ? "项目 p2" : choice === "new" ? "新建对话" : "会话 p1" }));
+}
+it.each(["project", "new"] as const)("keeps the revoked project locked on a duplicate selection until %s is chosen", async recovery => {
+  await revokeComposingDraft("source.revoked");
+  const locked = input(), location = screen.getByTestId("nature-location").textContent;
+  const selected = screen.getByRole("button", { name: "项目 p1" });
+  expect(selected.getAttribute("aria-current")).toBe("page");
+  fireEvent.click(selected);
+  expect(screen.getByTestId("nature-location").textContent).toBe(location);
+  expect(selected.getAttribute("aria-current")).toBe("page");
+  expect(input()).toBe(locked); expect(input().disabled).toBe(true); expect(input().value).toBe("");
+  enterValidContext(recovery);
+  await waitFor(() => expect(input().disabled).toBe(false));
+  expect(input().value).toBe(""); expect(posts("/turns")).toHaveLength(0);
+});
+const revokedEditorCases = (["source.revoked", "403", "410"] as const).flatMap(reason =>
+  (["project", "new", "session"] as const).map(recovery => ({ reason, recovery })));
+it.each(revokedEditorCases)("isolates old composing DOM after $reason and $recovery recovery", async ({ reason, recovery }) => {
+  const old = await revokeComposingDraft(reason);
+  enterValidContext(recovery);
+  await waitFor(() => expect(input().disabled).toBe(false));
+  const fresh = input();
+  expect(fresh).not.toBe(old); expect(document.body.contains(old)).toBe(false);
+  expect(fresh.value).toBe("");
+  fireEvent.compositionEnd(old, { data: "旧" });
+  fireEvent.change(old, { target: { value: "OLD旧" } });
+  expect(old.value).toBe("OLD旧"); expect(input()).toBe(fresh); expect(fresh.value).toBe("");
+  expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(posts("/turns")).toHaveLength(0);
 });
 it("keeps ordinary chat on /turns and deep research on the existing confirmation chain", async () => {
   await mount(); fireEvent.change(input(), { target: { value: "普通问答" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));

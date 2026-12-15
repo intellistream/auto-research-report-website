@@ -9,6 +9,10 @@ import { reportDisplayTitle } from "./workbench-report-presentation";
 export type ReportReferenceOption = { reference: StructuredReferenceChip; number: number; title?: string };
 export interface WorkbenchAgentComposerProps {
   composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; streaming: boolean;
+  /** Only the local text draft; actions continue to obey disabled. */
+  textDisabled?: boolean;
+  /** Changes only when source revocation retires the previous input node. */
+  revocationEditorEpoch?: number;
   textareaRef: RefObject<HTMLTextAreaElement | null>; localReferences?: StructuredReferenceChip[]; onUpload?: () => void;
   reports: ReportReferenceOption[]; sections: StructuredReferenceChip[];
   onChange: (patch: Partial<AgentWorkspaceState["composer"]>) => void;
@@ -25,9 +29,11 @@ function WorkflowIcon({ skill }: { skill?: ComposerSkill }) {
 type MentionOption = { id: string; label: string; description?: string; group: "操作" | "科研工作流技能" | "引用"; reason?: string; skill?: ComposerSkill; reference?: StructuredReferenceChip };
 export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProps) {
   const { composer, textareaRef } = props, listId = useId(), areaRef = useRef<HTMLDivElement>(null);
+  const readonly = props.memberRole === "viewer", disabled = props.disabled || readonly;
   const [mention, setMention] = useState<{ start: number; end: number; filter: string } | null>(null), [selected, setSelected] = useState(0), [browsing, setBrowsing] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-  const mentionOpen = !!mention;
+  const mentionOpen = !!mention && !disabled;
+  useEffect(() => { if (disabled) setMention(null); }, [disabled]);
   // The floating host scrolls its composer; use the top layer to escape that clip.
   useLayoutEffect(() => {
     const menu = menuRef.current, input = textareaRef.current;
@@ -55,7 +61,6 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
     window.addEventListener("resize", position); window.addEventListener("scroll", onScroll, true);
     return () => { observer?.disconnect(); window.removeEventListener("resize", position); window.removeEventListener("scroll", onScroll, true); if (menu.matches(":popover-open")) menu.hidePopover(); };
   }, [props.autoRetrieval, mentionOpen, textareaRef]);
-  const readonly = props.memberRole === "viewer", disabled = props.disabled || readonly;
   // A chip row sits above the textarea, so a changed selection can change the
   // height the draft needs even when the text itself did not change.
   useLayoutEffect(() => {
@@ -63,7 +68,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
     if (!element) return;
     element.style.height = "auto";
     element.style.height = `${Math.min(200, Math.max(40, element.scrollHeight))}px`;
-  }, [composer.text, composer.selectedSkill, composer.references, textareaRef]);
+  }, [composer.text, composer.selectedSkill, composer.references, textareaRef, props.revocationEditorEpoch]);
   // Closing the picker only closes it: the draft belongs to the user, including
   // literal @handles that never matched an option.
   function dismissMention(focus = false) {
@@ -102,6 +107,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
     if (mentionOpen) menuRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [mentionOpen, active, mention?.filter]);
   function detect(value: string, caret: number) {
+    if (disabled) { setMention(null); return; }
     const match = /(?:^|\s)@([^\s@]*)$/u.exec(value.slice(0, caret));
     setMention(match ? { start: caret - match[1].length - 1, end: caret, filter: match[1] } : null); setSelected(0); setBrowsing(false);
   }
@@ -127,8 +133,8 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
           return <span className="wb-agent-reference-chip" data-ref-id={reference.id} data-kind={reference.kind} key={reference.id} title={reference.label}>
             {report && <small className="wb-agent-reference-number">#{report.number}</small>}
             <span>{reference.kind === "report" ? report?.title ?? reportDisplayTitle(reference.label) : reference.label}</span>
-            <button className="wb-agent-reference-remove" type="button" aria-label={`移除引用：${reference.label}`}
-              onClick={() => props.onChange({ references: composer.references.filter(item => item.id !== reference.id) })}>×</button>
+            <button className="wb-agent-reference-remove" type="button" aria-label={`移除引用：${reference.label}`} disabled={disabled}
+              onClick={() => { if (!disabled) props.onChange({ references: composer.references.filter(item => item.id !== reference.id) }); }}>×</button>
           </span>;
         })}
       </div>
@@ -140,21 +146,21 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
         <p>留空关键词可查询全部；输入问题后点击发送。修改问题会从第一页重新查询。</p>
       </fieldset>}
       <label className="wb-sr-only" htmlFor={`${listId}-text`}>消息</label>
-      <textarea id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.autoRetrieval ? "直接提问，自动检索；@ 指定范围" : "提出问题，或输入 @ 选择技能与资料引用"} disabled={disabled}
-        aria-autocomplete="list" aria-expanded={!!mention} aria-controls={mention ? listId : undefined}
-        aria-activedescendant={mention && browsing && options.length ? `${listId}-${active}` : undefined}
+      <textarea key={props.revocationEditorEpoch} id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.autoRetrieval ? "直接提问，自动检索；@ 指定范围" : "提出问题，或输入 @ 选择技能与资料引用"} disabled={readonly || (props.textDisabled ?? props.disabled)}
+        aria-autocomplete="list" aria-expanded={mentionOpen} aria-controls={mentionOpen ? listId : undefined}
+        aria-activedescendant={mentionOpen && browsing && options.length ? `${listId}-${active}` : undefined}
         onChange={event => { props.onChange({ text: event.target.value }); detect(event.target.value, event.target.selectionStart); }}
         onClick={() => { if (!mention) return; const caret = textareaRef.current?.selectionStart ?? 0; if (caret < mention.start || caret > mention.end) dismissMention(); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
           if (mention && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismissMention(true); return; }
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); return; }
-          if (mention) {
+          if (mentionOpen) {
             if (options.length && ["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); setBrowsing(true); setSelected(browsing ? (active + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length : (event.key === "ArrowDown" ? 0 : options.length - 1)); return; }
             if (options.length && (browsing || options.length === 1) && !event.ctrlKey && !event.metaKey && ["Enter", "Tab"].includes(event.key)) { event.preventDefault(); choose(options[active]); return; }
           }
         }} />
-      {mention && <div id={listId} ref={menuRef} popover={props.autoRetrieval && typeof HTMLElement.prototype.showPopover === "function" ? "manual" : undefined} className="wb-agent-mention-menu" role="listbox" aria-label="技能与引用">
+      {mentionOpen && <div id={listId} ref={menuRef} popover={props.autoRetrieval && typeof HTMLElement.prototype.showPopover === "function" ? "manual" : undefined} className="wb-agent-mention-menu" role="listbox" aria-label="技能与引用">
         {!keyword && props.natureSkills !== false && <p className="wb-agent-mention-group-label">输入 @ 加关键词可查找更多操作、报告和文件</p>}
         {options.length ? ["操作", "科研工作流技能", "引用"].filter(group => options.some(option => option.group === group)).map(group => <div role="group" aria-label={group} key={group}><p className="wb-agent-mention-group-label">{group}</p>{options.map((option, index) => option.group === group && <button type="button" role="option" id={`${listId}-${index}`} key={option.id}
           className="wb-agent-mention-option" aria-label={option.label} aria-description={option.reason || option.description} aria-selected={browsing && index === active} aria-disabled={disabled || !!option.reason} tabIndex={-1} disabled={disabled} title={option.reason || option.reference?.label || option.description}
@@ -167,7 +173,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
         {props.onUpload && <button type="button" disabled={disabled} onClick={props.onUpload}>上传文献</button>}
         {composer.selectedSkill && <span className="wb-agent-skill-pill" data-kind="skill">
           <span className="wb-agent-skill-pill-label">{skillLabel}</span><span className="wb-agent-skill-pill-divider" aria-hidden="true" />
-          <button type="button" className="wb-agent-skill-pill-remove" aria-label={`移除技能：${skillLabel}`} onClick={() => props.onChange({ selectedSkill: null })}>×</button>
+          <button type="button" className="wb-agent-skill-pill-remove" aria-label={`移除技能：${skillLabel}`} disabled={disabled} onClick={() => { if (!disabled) props.onChange({ selectedSkill: null }); }}>×</button>
         </span>}
         </div>
         {props.streaming ? <button type="button" className="wb-agent-cancel-execution" onClick={props.onCancelTurn}>取消当前执行</button>

@@ -18,6 +18,9 @@ export type ResearchArtifactsData = ResearchArtifactsScope & {
 export type ResearchArtifactsSlotContext = ResearchArtifactsScope & { epoch: ProjectEpochToken };
 export type WorkbenchResearchArtifactsPanelProps = ResearchArtifactsScope & {
   data?: ResearchArtifactsData;
+  feed?: import("./workbench-research-turns").ResearchFeed;
+  onOriginal?: (anchor: import("./workbench-local-files-types").LocalFileAnchor) => void;
+  onQuote?: () => void;
   skillRunsApi: WorkbenchSkillRunsApi;
   canWrite?: boolean;
   renderReportPanel?: (context: ResearchArtifactsSlotContext) => ReactNode;
@@ -43,7 +46,7 @@ export type ResearchArtifactsTab = (typeof tabs)[number];
 export function WorkbenchResearchArtifactsPanel(props: WorkbenchResearchArtifactsPanelProps) {
   return <ArtifactsPanel key={JSON.stringify([props.projectId, props.authzEpoch, props.revocationEpoch ?? 0])} {...props} />;
 }
-function ArtifactsPanel({ projectId, authzEpoch, revocationEpoch = 0, data, skillRunsApi, canWrite = false,
+function ArtifactsPanel({ feed, onOriginal, onQuote, projectId, authzEpoch, revocationEpoch = 0, data, skillRunsApi, canWrite = false,
   renderReportPanel, renderMarkdown, renderProjectReports, reportFocused, onShowRun, onMatrix, evidenceActions, judgmentActions, onInvalidated,
   activeTab, onTabChange, renderEvidenceTools, renderJudgmentTools, status }: WorkbenchResearchArtifactsPanelProps) {
   const [localTab, setLocalTab] = useState<ResearchArtifactsTab>("当前成果");
@@ -88,7 +91,7 @@ function ArtifactsPanel({ projectId, authzEpoch, revocationEpoch = 0, data, skil
         </div>}
         {hasRun && !showRun && <button type="button" onClick={onShowRun}>查看本会话成果</button>}
         {hasRun && <div hidden={!showRun}>
-          <WorkbenchSkillRunPanel projectId={projectId} authzEpoch={authzEpoch} revocationEpoch={revocationEpoch}
+          <WorkbenchSkillRunPanel feed={feed} onOriginal={onOriginal} onQuote={onQuote} projectId={projectId} authzEpoch={authzEpoch} revocationEpoch={revocationEpoch}
             evidence={evidence} runIds={data.runIds} api={skillRunsApi} canWrite={canWrite} renderMarkdown={renderMarkdown} onInvalidated={erase} />
         </div>}
       </>}

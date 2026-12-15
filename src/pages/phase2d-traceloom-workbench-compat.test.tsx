@@ -19,19 +19,19 @@ configure({ asyncUtilTimeout: 3000 });
 
 // Public HTTP responses come exclusively from the repository. No deployed files,
 // React components, hooks, SDKs, validators or session providers are mocked.
-const publicFiles = import.meta.glob<string>("../../public/**/*.{json,svg}", { eager: true, query: "?raw", import: "default" });
+const publicFiles = import.meta.glob<string>("../../public/**/*.{json,svg}", { query: "?raw", import: "default" });
 function publicText(path: string) {
-  const text = publicFiles[`../../public/${path}`];
-  if (text === undefined) throw new Error(`Missing repo-local public fixture: ${path}`);
-  return text;
+  const load = publicFiles[`../../public/${path}`];
+  if (load === undefined) throw new Error(`Missing repo-local public fixture: ${path}`);
+  return load();
 }
 const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-const topics = JSON.parse(publicText("word-reports/topics.json")) as TopicIndex;
-const catalog = JSON.parse(publicText("word-reports/catalog.json")) as Catalog;
+const topics = JSON.parse(await publicText("word-reports/topics.json")) as TopicIndex;
+const catalog = JSON.parse(await publicText("word-reports/catalog.json")) as Catalog;
 const latestDay = Object.keys(catalog.days).sort().reverse()[0];
 const latestVersion = catalog.days[latestDay].versions.find(row => row.sha256 === catalog.days[latestDay].current)!;
-const dailyReport = JSON.parse(publicText(`word-reports/${latestVersion.path}`)) as Report;
-const groupIndex = JSON.parse(publicText("group-research/index.json")) as GroupIndex;
+const dailyReport = JSON.parse(await publicText(`word-reports/${latestVersion.path}`)) as Report;
+const groupIndex = JSON.parse(await publicText("group-research/index.json")) as GroupIndex;
 const figures = ["online-diagnosis.svg", "timing-boundaries.svg", "workload-baseline.svg", "workload-optimization.svg"];
 const topicHeadings = {
   "inference-diagnosis": "推理优化定位",
@@ -164,14 +164,14 @@ beforeEach(async () => {
     // Serve only the actual published index and content-addressed documents.
     // Other feedback endpoints still reach the unexpected-request assertion.
     if (method === "GET" && /^\/feedback-pages\/(?:index\.json|documents\/[a-f0-9]{64}\.json)$/.test(path)) {
-      const bytes = publicText(path.slice(1));
+      const bytes = await publicText(path.slice(1));
       const response = new Response(bytes, { headers: { "Content-Type": "application/json" } });
       // Native Blob buffers share Node WebCrypto's realm; keep real SHA-256 verification.
       response.arrayBuffer = () => new FetchBlob([bytes]).arrayBuffer();
       return response;
     }
     if (/^\/(word-reports|group-research|topic-assets|data|evidence)\//.test(path)) {
-      return new Response(publicText(path.slice(1)), { headers: { "Content-Type": path.endsWith(".json") ? "application/json" : "text/plain" } });
+      return new Response(await publicText(path.slice(1)), { headers: { "Content-Type": path.endsWith(".json") ? "application/json" : "text/plain" } });
     }
     if (path === "/api/agent/local-files") return json({ files: [], total: 0, limit: 100, offset: 0 });
     if (path === "/api/agent/local-files/limits") return json({ limits: { singleFileBytes: { pdf: 20971520, txt: 2097152, md: 2097152, html: 2097152 }, accountBytes: 209715200, accountFiles: 100 }, usage: { bytes: 0, files: 0 }, remaining: { bytes: 209715200, files: 100 } });
@@ -201,6 +201,8 @@ beforeEach(async () => {
     if (path === "/api/agent/sessions") return json({ sessions: details.map(({ messages: _messages, ...row }) => row), hasMore: false });
     if (path === "/api/agent/sessions/s1") return json(details[0]);
     if (path === "/api/agent/sessions/s1/research-cards") return json({ sessionId: "s1", cards: [] });
+    if (method === "GET" && path === "/api/agent/sessions/s1/research-turns" && !url.search)
+      return json({ items: [], cursor: null, writable: false });
     if (path === "/api/agent/memories") return json({ items: memories, limit: 100, offset: 0, hasMore: false });
     if (path === "/api/agent/memories/m1" && method === "PATCH") {
       memories = memories.map(row => ({ ...row, body: body.body, version: row.version + 1 })); return json(memories[0]);
@@ -252,10 +254,10 @@ afterEach(async () => {
 });
 
 describe("Phase 2D repo-local TraceLoom parity", () => {
-  it("keeps the published topics and valid nonempty SVG figures", () => {
+  it("keeps the published topics and valid nonempty SVG figures", async () => {
     expect(topics.topics.map(row => row.id)).toEqual(expect.arrayContaining(topicIds));
     for (const name of figures) {
-      const svg = publicText(`topic-assets/inference-diagnosis/${name}`);
+      const svg = await publicText(`topic-assets/inference-diagnosis/${name}`);
       const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
       expect(svg.trim().length).toBeGreaterThan(100); expect(parsed.querySelector("parsererror")).toBeNull();
       expect(parsed.documentElement.localName).toBe("svg"); expect(parsed.documentElement.namespaceURI).toBe("http://www.w3.org/2000/svg");
@@ -264,7 +266,7 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
   it("resolves and validates the indexed TraceLoom bundle using its real hashes and schema", async () => {
     validateIndex(groupIndex);
     const row = groupIndex.snapshots.find(item => item.snapshotId === groupIndex.currentSnapshotId)!;
-    const bundle = await decodeBundle(publicText(`group-research/${row.bundlePath}`), groupIndex, row.snapshotId);
+    const bundle = await decodeBundle(await publicText(`group-research/${row.bundlePath}`), groupIndex, row.snapshotId);
     expect(bundle.payload.mods.find(item => item.id === "mod:vllm-hust:traceloom"))
       .toMatchObject({ displayName: "TraceLoom 推理时间线分析", componentId: "traceloom" });
   });
@@ -369,6 +371,7 @@ describe("Phase 2D authenticated three-column Personal Agent compatibility", () 
   it("reads, creates, edits and deletes private notes and confirms/undoes proposed memory over real SDK HTTP", async () => {
     mount(research); await readyWorkbench();
     expect(screen.getByText("PRIVATE_SESSION_MESSAGE")).toBeTruthy();
+    expect(calls("/api/agent/sessions/s1/research-turns")).toHaveLength(1);
     expect(calls(job.report.json)).toHaveLength(1);
     await structured(); expect(calls(job.report.json)).toHaveLength(1); await openNotes();
     await click("正文", "tab");

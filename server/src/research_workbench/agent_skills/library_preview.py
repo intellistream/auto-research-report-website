@@ -20,6 +20,8 @@ from ..research_contracts import (
     ProjectEvidenceItem,
     StrictContract,
 )
+from . import evidence_packet as packet
+from .paper_index import index
 from .workflow_specs import WORKFLOWS
 
 
@@ -87,7 +89,14 @@ def _check_file(store, writer, owner, session, project, file):
     ):
         raise fail(409, "version_conflict") if bound else fail(404, "not_found")
     total = json.loads(row[0]).get("totalPages", 0)
-    if file.pages and (total < 1 or file.pages != [[1, total]] or file.locationId):
+    if file.pages and (
+        file.locationId
+        or (not packet.enabled() and file.pages != [[1, total]])
+        or any(
+            not 1 <= a <= b <= total or (i and a <= file.pages[i - 1][1])
+            for i, (a, b) in enumerate(file.pages)
+        )
+    ):
         raise fail(422, "page_subset_unsupported")
     page = None
     if file.locationId:
@@ -155,20 +164,33 @@ def _summary(db, material, excerpts):
     )
 
 
-def _projection(store, db, manifest):
-    excerpts = store._excerpts(db, manifest)
+def _projection(store, db, manifest, ranges=None):
+    if ranges is None:
+        excerpts = store._excerpts(db, manifest)
+    else:
+        spans, issues = index(store, db, manifest, ranges)
+        excerpts = [s for s in spans.values() if s["text"] and s["kind"] != "axis"]
     files = [
         _summary(db, m, excerpts)
         for m in manifest.materials
         if m.sourceKey.startswith("local_file:")
     ]
+    if ranges is not None:
+        for file, m in zip(
+            files,
+            (m for m in manifest.materials if m.sourceKey.startswith("local_file:")),
+            strict=True,
+        ):
+            if m.evidenceId in ranges:
+                file["selectedRanges"] = ranges[m.evidenceId]
+            file["visualPendingPages"] = issues[m.evidenceId]["visualPendingPages"]
     return files, excerpts
 
 
 def verify_preview(store, db, manifest, metadata):
     if (
         store.clock() >= metadata["expiresAt"]
-        or digest(_projection(store, db, manifest)) != metadata["snapshot"]
+        or digest(_projection(store, db, manifest, metadata.get("ranges"))) != metadata["snapshot"]
     ):
         raise fail(409, "version_conflict")
 
@@ -197,7 +219,7 @@ def preview_library(store, actor, session, body):
                 raise fail(409, "request_key_conflict")
             _, manifest = store._gate(identity, previous["digest"], 1, writer=writer, owner=owner)
             view = store._view(previous, manifest)
-            files, _ = _projection(store, db, manifest)
+            files, _ = _projection(store, db, manifest, metadata.get("ranges"))
         else:
             pins = []
             for eid in body.evidenceIds:
@@ -256,7 +278,18 @@ def preview_library(store, actor, session, body):
                 selections=selections,
             )
             try:
-                view = store._create(db, control, *actor, session, create, identity=identity)
+                ranges = (
+                    {
+                        p.id: f.pages
+                        for p, f in zip(pins[len(body.evidenceIds) :], body.files, strict=True)
+                        if f.pages
+                    }
+                    if packet.enabled()
+                    else None
+                )
+                view = store._create(
+                    db, control, *actor, session, create, identity=identity, ranges=ranges
+                )
             except HTTPException as error:
                 if (
                     error.status_code == 409
@@ -265,7 +298,7 @@ def preview_library(store, actor, session, body):
                     raise fail(409, "version_conflict") from None
                 raise
             manifest = view.manifest
-            files, excerpts = _projection(store, db, manifest)
+            files, excerpts = _projection(store, db, manifest, ranges)
             if not excerpts:
                 raise fail(422, "no_readable_material")
             expiry = db.execute(
@@ -274,6 +307,7 @@ def preview_library(store, actor, session, body):
             ).fetchone()[0]
             deadline = store.clock() + 30 * 86400
             metadata = dict(
+                **({"ranges": ranges} if ranges is not None else {}),
                 request=request_digest,
                 snapshot=digest((files, excerpts)),
                 expiresAt=min(expiry or deadline, deadline),
@@ -287,7 +321,9 @@ def preview_library(store, actor, session, body):
             revision=view.revision,
             scopeDigest=manifest.digest,
             files=files,
-            estimatedMaxCalls=max(map(len, WORKFLOWS.values())),
+            estimatedMaxCalls=max(map(len, WORKFLOWS.values()))
+            + (2 if "ranges" in metadata else 0),
+            **({"workflowVersion": "research-v2"} if "ranges" in metadata else {}),
             expiresAt=metadata["expiresAt"],
             view=view,
         )

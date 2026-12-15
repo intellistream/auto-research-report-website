@@ -1,0 +1,83 @@
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { LocalFileAnchor } from "./workbench-local-files-types";
+import type { ResearchReference, ResearchTurnInput, SkillRunView } from "./workbench-research-contracts";
+import type { SkillRunInvalidation, StageVerification, WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
+
+export type ResearchItem = Pick<SkillRunView, "sessionId" | "projectId" | "skillKey" | "revision" | "state" | "errorCode"> & {
+  runId: string; createdAt: number; summary: string; stage: string | null;
+  intent?: ResearchTurnInput["intent"]; ref?: ResearchReference; accepted?: string;
+  artifactRefs: SkillRunView["artifacts"]; verification?: StageVerification;
+  nextAction: "read" | "cancel" | "retry" | "confirm_cost" | "continue";
+  recheck?: string[]; diff?: { op: "replace" | "insert"; before: string; after: string; blockId: string };
+  answer?: string;
+  successors?: Record<string,{runId:string; revision:number}>;
+  anchors?: Record<string, LocalFileAnchor[]>; spanIds?: string[];
+};
+export type HistoryPage = { items: ResearchItem[]; cursor: string | null; writable: boolean };
+
+export function mergeTurns(items: ResearchItem[], updates: ResearchItem[]) {
+  const map = new Map(items.map(i => [i.runId, i]));
+  for (const item of updates) {
+    if ((map.get(item.runId)?.revision ?? 0) <= item.revision) map.set(item.runId, item);
+  }
+  return [...map.values()].sort((a,b) => a.createdAt - b.createdAt || a.runId.localeCompare(b.runId));
+}
+
+export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, projectId: string | null, sid: string | null,
+  enabled: boolean, invalidate: (notice: SkillRunInvalidation) => void) {
+  const [items, setItems] = useState<ResearchItem[]>([]);
+  const [writable, allow] = useState(false);
+  const [target, select] = useState<ResearchReference>();
+  const [focused, focus] = useState("");
+  const [epoch, bump] = useState(0);
+  const [controller, setController] = useState(() => new AbortController());
+  const version = useRef(0);
+  const refresh = useCallback(async (signal: AbortSignal) => {
+    if (!enabled || !sid || !projectId || signal.aborted) return;
+    const token = ++version.current;
+    let cursor: string | null = null;
+    const rows: ResearchItem[] = [];
+    try {
+      let active = false;
+      do {
+        const page: HistoryPage = await api.researchTurns(sid, cursor, { projectId, signal, onInvalidated: notice => {
+          if (!signal.aborted && notice.reason !== "not_found") invalidate(notice);
+        } });
+        if (signal.aborted || version.current !== token) return;
+        rows.push(...page.items);
+        active = page.writable;
+        cursor = page.cursor;
+      } while (cursor);
+      const revisions = new Map(rows.map(row => [row.runId, row.revision]));
+      setItems(old => mergeTurns(rows, old.filter(i => (revisions.get(i.runId) ?? Infinity) < i.revision)));
+      allow(active);
+      select(prev => prev && rows.some(i => i.runId === prev.runId) ? prev : undefined);
+    } catch {
+      if (!signal.aborted && version.current === token) { setItems([]); allow(false); select(undefined); }
+    }
+  }, [api, projectId, sid, enabled, invalidate]);
+  useLayoutEffect(() => {
+    const request = new AbortController();
+    setController(request); setItems([]); allow(false); select(undefined); focus("");
+    void refresh(request.signal);
+    return () => request.abort();
+  }, [scope, refresh]);
+  const signal = controller.signal;
+  const record = (view: SkillRunView) => {
+    if (signal.aborted || view.sessionId !== sid || view.projectId !== projectId || view.workflowVersion !== "research-v2") return;
+    setItems(old => {
+      const prior = old.find(i => i.runId === view.id);
+      if (prior && prior.revision >= view.revision && prior.state === view.state) return old;
+      return mergeTurns(old, [{ createdAt: Date.now()/1000, summary: "科研分析", ...prior,
+        projectId: view.projectId, sessionId: view.sessionId, skillKey: view.skillKey, runId: view.id, errorCode: view.errorCode,
+        revision: view.revision, stage: view.phase, state: view.state, artifactRefs: view.artifacts,
+        nextAction: view.state === "running" || view.state === "queued" ? "cancel" : "read" }]);
+    });
+  };
+  return { items, writable, target, select, record, focused, focus, epoch,
+    options: { signal, projectId: projectId ?? undefined, onInvalidated: invalidate },
+    reload: () => refresh(signal),
+    async accepted(id: string) { await refresh(signal); if (!signal.aborted) { focus(id); bump(n => n+1); } },
+  };
+}
+export type ResearchFeed = ReturnType<typeof useResearchTurns>;

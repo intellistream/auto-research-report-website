@@ -32,6 +32,7 @@ from ..research_contracts import (
     ResearchRunMaterialManifest,
     compute_manifest_digest,
 )
+from . import evidence_packet as packet
 from .nature_skill_prompts import EXCERPT_BYTES, MATERIAL_BYTES, clip_utf8
 
 UNSUPPORTED = "engine_materials_unsupported"
@@ -607,7 +608,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
         try:
             body = json.loads(row["body_json"])
             body.pop("_confirmation", None)
-            body.pop("_preview", None)
+            ranges = (body.pop("_preview", None) or {}).get("ranges")
             manifest = ResearchRunMaterialManifest.model_validate(body)
             if (
                 manifest.ownerId != owner
@@ -618,7 +619,9 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 or row["authz_version"] != epoch
                 or manifest.revision != row["revision"]
                 or not hmac.compare_digest(manifest.digest, row["digest"])
-                or not hmac.compare_digest(compute_manifest_digest(manifest), row["digest"])
+                or not hmac.compare_digest(
+                    packet.scope(compute_manifest_digest(manifest), ranges), row["digest"]
+                )
             ):
                 raise conflict("manifest_changed")
             expected_sources = set()
@@ -668,7 +671,9 @@ class MaterialManifestStore(ProjectEvidenceStore):
             self._session_project(db, session, body.projectId)
             return self._create(db, control, owner, epoch, session_hash, session, body)
 
-    def _create(self, db, control, owner, epoch, session_hash, session, body, *, identity=None):
+    def _create(
+        self, db, control, owner, epoch, session_hash, session, body, *, identity=None, ranges=None
+    ):
         materials, receipts = [], []
         for selection in body.selections:
             material = self._material(owner, body.projectId, db, control, selection)
@@ -705,7 +710,11 @@ class MaterialManifestStore(ProjectEvidenceStore):
             materials=sorted(materials, key=lambda m: m.evidenceId),
             receipts=sorted(receipts, key=lambda r: r.evidenceId),
         )
-        if manifest.mode == "local_skill" and any(_whole_file(m) for m in materials):
+        if (
+            ranges is None
+            and manifest.mode == "local_skill"
+            and any(_whole_file(m) for m in materials)
+        ):
             preview = self._excerpts(db, manifest)
             by_id = {r.evidenceId: r for r in manifest.receipts}
             for material in manifest.materials:
@@ -721,7 +730,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 scope = f"覆盖 {pages} 页，" if pages else ""
                 clipping = "有截断" if any(x["truncated"] for x in parts) else "仅限所列摘录"
                 receipt.reason = f"仅限当前账号本项目。每阶段预计抽样，{scope}摘录 {size} UTF-8 字节，{clipping}，尚未发送。"
-        manifest.digest = compute_manifest_digest(manifest)
+        manifest.digest = packet.scope(compute_manifest_digest(manifest), ranges)
         db.execute(
             "INSERT INTO agent_material_manifests VALUES(?,?,?,?,?,?,?,'draft',?)",
             (
@@ -731,7 +740,9 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 1,
                 manifest.digest,
                 epoch,
-                manifest.model_dump_json(),
+                manifest.model_dump_json()
+                if ranges is None
+                else canonical(manifest.model_dump() | {"_preview": {"ranges": ranges}}),
                 self.clock(),
             ),
         )
@@ -966,6 +977,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
         return any(
             row["request_key"] == key
             or key in json.loads(row["checkpoint_json"]).get("resumeKeys", {})
+            or key == json.loads(row["checkpoint_json"]).get("acceptKey")
             for row in db.execute("SELECT request_key,checkpoint_json FROM agent_skill_runs")
         )
 
@@ -1016,7 +1028,11 @@ class MaterialManifestStore(ProjectEvidenceStore):
         _, manifest = self._gate(*gate, writer=writer, owner=owner)
         if starting and manifest.mode != "local_skill":
             raise fail(409, "local_skill_manifest_required")
-        if manifest.mode == "local_skill" and not self._excerpts(writer.db, manifest):
+        if (
+            manifest.mode == "local_skill"
+            and "ranges" not in packet.metadata(self, writer.db, manifest)
+            and not self._excerpts(writer.db, manifest)
+        ):
             raise fail(422, "no_readable_material")
         return self.confirm_manifest(*gate, body.requestKey, writer=writer, owner=owner)
 

@@ -34,7 +34,11 @@ export type PaperIdentity = { "arxivId": (string | null); "version": (number | n
 
 export type ProjectEvidenceItem = { "id": string; "projectId": string; "sourceKey": string; "pinnedRevision": string; "kind": "local_file" | "daily" | "topic" | "arxiv" | "report_excerpt"; "paperIdentity": PaperIdentity; "locator": EvidenceLocator; "readDepth": "metadata" | "abstract" | "sections" | "full_text" | "visual_checked"; "evidenceLevel": (string | null); "conditions": Conditions; "limitations": Array<string>; "revision": number; };
 
+export type ResearchReference = { "runId": string; "artifactId": string; "revision": number; "blockId": string; };
+
 export type ResearchRunMaterialManifest = { "schemaVersion": 1; "id": string; "ownerId": string; "projectId": string; "sessionId": string; "revision": number; "authzVersion": number; "query": string; "days": number; "mode": "public_only" | "local_context" | "private_materials" | "deep_research" | "local_skill"; "digest": string; "materials": Array<MaterialSelection>; "receipts": Array<MaterialReceipt>; };
+
+export type ResearchTurnInput = { "expectedRevision": number; "requestKey": string; "ref": ResearchReference; "intent": "ask" | "challenge" | "revise" | "append_ablation"; "query": string; };
 
 export type ResumeSkillRun = { "expectedRevision": number; "requestKey": string; };
 

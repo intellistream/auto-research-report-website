@@ -1,3 +1,5 @@
+import { useResearchTurns } from "./workbench-research-turns";
+import { WorkbenchResearchTurn } from "./WorkbenchResearchTurn";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider, type StructuredReferenceChip } from "./workbench-agent-contracts";
 import { NATURE_SKILLS, type NatureSkillKey } from "./workbench-agent-skills";
@@ -47,7 +49,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   const matrixRequested = useRef(false);
   const [evidenceCounts, setCounts] = useState<Record<string, number>>({});
   const [guard] = useState(createProjectEpochGuard);
-  const knownRuns = useRef<Record<string, Record<string, string[]>>>({});
+  const legacyRuns = useRef<Record<string, Record<string, string[]>>>({});
   const busy = useRef(false), loadVersion = useRef(0);
   const loadingScope = useRef<string | null>(null);
   const scope = JSON.stringify([projectId, authzEpoch, revocationEpoch]);
@@ -61,14 +63,15 @@ export function useWorkbenchNatureSkills(options: Options) {
     for (const client of Object.values(clients)) client.clear();
     setComparison(undefined); setRetry(undefined); setRepair(undefined); setEvidenceIds([]); setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setTab("当前成果");
     setRevocationEpoch(value => value + 1);
-    if (all) { knownRuns.current = {}; setCounts({}); }
+    if (all) { legacyRuns.current = {}; setCounts({}); }
   }, [clients, guard]);
   const invalidate = useCallback((notice: SkillRunInvalidation) => {
     const id = latest.current.projectId;
-    if (id) { delete knownRuns.current[id]; }
+    if (id) { delete legacyRuns.current[id]; }
     reset(); setCounts({});
     latest.current.onInvalidated(notice);
   }, [reset]);
+  const feed = useResearchTurns(clients.runs, scope, projectId, sessionId, available, invalidate);
   const scopedRequest = useCallback(async <T,>(work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const capturedScope = currentScope.current, token = guard.capture();
     const check = () => { if (!token.isCurrent() || capturedScope !== currentScope.current || !latest.current.available) throw aborted(); };
@@ -141,7 +144,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     }
   }, [pending, repair, options.draft]);
   const matches = data?.projectId === projectId && data.authzEpoch === authzEpoch && data.revocationEpoch === revocationEpoch;
-  const runIds = projectId && sessionId ? knownRuns.current[projectId]?.[sessionId] ?? [] : [];
+  const runIds = [...(projectId && sessionId ? legacyRuns.current[projectId]?.[sessionId] ?? [] : []), ...feed.items.map(i => i.runId)];
   const visible: ResearchArtifactsData = { projectId: projectId ?? "", authzEpoch, revocationEpoch,
     evidence: matches ? data.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : [], runIds };
 
@@ -223,10 +226,10 @@ export function useWorkbenchNatureSkills(options: Options) {
     }
   }
   function forgetProject(id: string) {
-    delete knownRuns.current[id]; setCounts(previous => { const next = { ...previous }; delete next[id]; return next; });
+    delete legacyRuns.current[id]; setCounts(previous => { const next = { ...previous }; delete next[id]; return next; });
   }
   const panelProps: Omit<WorkbenchResearchArtifactsPanelProps, "renderReportPanel"> = {
-    projectId: projectId ?? "", authzEpoch, revocationEpoch, data: visible, skillRunsApi: clients.runs,
+    feed, projectId: projectId ?? "", authzEpoch, revocationEpoch, data: visible, skillRunsApi: clients.runs,
     canWrite: options.canWrite && available, activeTab, onTabChange: tab => {
       setTab(tab);
       if (tab === "项目资料" && !matches && loadingScope.current !== scope) void reload();
@@ -267,8 +270,12 @@ export function useWorkbenchNatureSkills(options: Options) {
       const run = await clients.runs.confirmAndStartSkillRun(input.sessionId, input.manifestId, input.payload,
         { projectId: input.projectId, epoch: token, onInvalidated: invalidate });
       if (!token.isCurrent() || scope !== currentScope.current) throw aborted();
-      const project = knownRuns.current[input.projectId] ??= {};
-      project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
+      if (run.workflowVersion === "research-v2") {
+        feed.record(run); feed.focus(run.id); void feed.reload();
+      } else {
+        const project = legacyRuns.current[input.projectId] ??= {};
+        project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
+      }
       setComparison(undefined); focusReport(false); setEvidenceIds([]); setRetry(undefined); setPending(undefined); setTab("当前成果"); latest.current.onStarted();
     } catch (error) {
       if (!token.isCurrent() || scope !== currentScope.current || isAgentAbortError(error)) return;
@@ -300,14 +307,18 @@ export function useWorkbenchNatureSkills(options: Options) {
       feeSummary="按阶段实际用量扣减账号配额，继续时只执行未完成阶段。"
       onRebuild={() => prepare(pending.skill, pending.query, pending.references, pending.excludedFileIds)} onConfirm={async manifest => {
         await start({ sessionId: manifest.sessionId, projectId: manifest.projectId, manifestId: manifest.id,
-          payload: { skillKey: pending.skill, workflowVersion: "v1", expectedDigest: pending.preview.scopeDigest,
+          payload: { skillKey: pending.skill, workflowVersion: pending.preview.workflowVersion ?? "v1", expectedDigest: pending.preview.scopeDigest,
             expectedRevision: pending.preview.revision, confirmExplicit: true, requestKey: pending.requestKey } });
       }} />
     <button type="button" disabled={preparing} onClick={() => { setComparison(undefined); setPending(undefined); setError(""); }}>取消材料确认</button>
     <small>仅取消本次分析，已存入项目的资料保留</small>
   </div>;
   const showReport = useCallback(() => { focusReport(true); setTab("当前成果"); }, []);
-  return { prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: manifestCard || (previous && <ScopeComparison previous={previous} />), preparing,
+  const researchTurns = feed.items.map(item => <WorkbenchResearchTurn key={scope + item.runId} item={item}
+    feed={feed} canWrite={options.canWrite} api={clients.runs} open={() => {
+      setTab("当前成果"); focusReport(false); latest.current.onStarted();
+    }} />);
+  return { researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: manifestCard || (previous && <ScopeComparison previous={previous} />), preparing,
     notice: error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }
 

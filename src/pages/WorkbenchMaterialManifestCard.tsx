@@ -1,4 +1,4 @@
-import { previewScope, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
+import { coverageReason, previewScope, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import type { ProjectEvidenceItem } from "./workbench-research-contracts";
 import { useRef, useState } from "react";
@@ -73,13 +73,16 @@ function Card({ skill, preview, previous, evidence, view, feeSummary, onConfirm,
     return items.length ? <ul>{items.map(item => {
       const receipt = receipts.get(item.evidenceId);
       const file = preview?.files.find(f => item.sourceKey === `local_file:${f.fileId}` && item.locator.locationId === f.locationId);
+      const reason = receipt?.reason && coverageReason(receipt.reason, file?.visualPendingPages);
       return <li key={item.evidenceId}>
         {file && <>
           <strong>{file.filename}</strong>
           <p>{file.totalPages ? `共 ${file.totalPages} 页 · 可用文字 ${file.textPages} 页` : "无物理页码"} · 解析版本 {file.parseVersion}</p>
+          {preview?.workflowVersion === "research-v2" && <p>已授权 {file.selectedRanges.reduce((n, [a, b]) => n + b - a + 1, 0)} 页 · 仅核对文字层</p>}
           <p>授权范围 {file.selectedRanges.map(([from, to]) => from === to ? `第 ${from} 页` : `第 ${from}–${to} 页`).join("、") || (file.locationId ? "指定段落" : "整篇")}
             {file.locationId && ` · 仅定位 ${file.locationId}`}</p>
-          <p>预计读取 {file.estimatedPages.length ? `第 ${file.estimatedPages.join("、")} 页的摘录` : "以摘录清单为准"}，尚未发送</p>
+          <p>预计读取 {file.estimatedPages.length ? `第 ${file.estimatedPages.join("、")} 页的摘录` : "以摘录清单为准"}{receipt?.status !== "consumed" && "，尚未发送"}</p>
+          {preview?.workflowVersion === "research-v2" && <p>{reason?.startsWith("程序扫描") ? reason : "实际已读覆盖待回执 · 模型引用待统计 · 人工复核 0 页"}</p>}
           {!!file.visualPendingPages.length && <p className="wb-material-warning">{file.visualPendingPages.length} 页视觉图表待复核（第 {file.visualPendingPages.join("、")} 页）</p>}
           {!!file.unreadablePages.length && <p>无可用文字页 {file.unreadablePages.join("、")}</p>}
         </>}
@@ -91,7 +94,7 @@ function Card({ skill, preview, previous, evidence, view, feeSummary, onConfirm,
         <p>范围：{item.locator.page ? `第 ${item.locator.page} 页` : "来源元数据"}
           {item.locator.section && ` · ${item.locator.section}`}{item.locator.locationId && ` · 定位 ${item.locator.locationId}`}</p>
         <p>{receipt ? statuses[receipt.status] : "暂无消费收据"}：
-          {receipt?.reason ? reasons[receipt.reason] ?? receipt.reason : "以实际消费收据为准"}</p>
+          {reason ? reasons[reason] ?? reason : "以实际消费收据为准"}</p>
         </details>
       </li>;
     })}</ul> : <p>未选择</p>;
