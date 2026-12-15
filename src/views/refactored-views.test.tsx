@@ -20,7 +20,7 @@ const report = sampleReport as unknown as Report;
 const days = Object.keys(catalog.days).sort().reverse();
 
 describe("refactored website views", () => {
-  it("renders the redesigned overview hero, unified inference overview, and spotlight", () => {
+  it("renders the inference overview and guide before the archive without the issue cover", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/"]}>
         <SiteLayout catalog={catalog} days={days} wide>
@@ -31,6 +31,10 @@ describe("refactored website views", () => {
 
     expect(html).toContain("推理性能研报");
     expect(html).toContain(days[0]);
+    expect(html).not.toContain("overview-hero");
+    expect(html).not.toContain("阅读本期");
+    expect(html).toContain("流程详解");
+    expect(html.indexOf("推理优化全景")).toBeLessThan(html.indexOf("近期日报速览"));
     expect(html).toContain("累计去重 PR");
     expect(html).toContain("推理流程");
     expect(html).toContain("完整连线");

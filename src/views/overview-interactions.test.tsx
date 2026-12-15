@@ -85,8 +85,12 @@ const show = (params: Record<string, string> = {}) => {
   const map = view.container.querySelector<HTMLElement>(".panorama")!;
   // jsdom does not implement the native dialog methods.
   const dialog = map.querySelector("dialog")!;
-  dialog.showModal = () => { dialog.open = true; };
-  dialog.close = () => { dialog.open = false; };
+  dialog.showModal = () => {
+    dialog.open = true;
+  };
+  dialog.close = () => {
+    dialog.open = false;
+  };
   const toggle = within(map).getByRole("button", { name: "完整连线" });
   return { ...view, toggle, map };
 };
@@ -132,6 +136,25 @@ describe("integrated inference overview", () => {
     fireEvent.click(button("最新日期"));
     expect(dates()[0]).toBe(days[13]);
   });
+  it("opens the busiest explanation without filtering PRs, and keeps the steps in sync with playback", () => {
+    const { map } = show();
+    expect(map.querySelector(".stage-guide .flow-demo")?.getAttribute("data-stage")).toBe("decode");
+    expect(map.querySelector(".stage-guide")?.closest("details")).toBeNull();
+    expect(query().has("stage")).toBe(false);
+    expect(map.querySelector(".mx-evidence b")?.textContent).toBe("17");
+    fireEvent.click(button("流程详解"));
+    expect(document.activeElement).toBe(map.querySelector(".stage-guide"));
+    fireEvent.click(button("下一步"));
+    expect(map.querySelector('.flow-demo-steps [aria-current="step"]')?.textContent).toContain(
+      "用「春」得到「风」",
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: "选择讲解环节" }), { target: { value: "speculative" } });
+    expect(query().get("stage")).toBe("speculative");
+    expect(map.querySelector(".guide-purpose")?.textContent).toContain("提出多个候选");
+    expect(map.querySelectorAll(".guide-step")).toHaveLength(3);
+    fireEvent.click(button("查看 PR"));
+    expect(document.activeElement).toBe(map.querySelector(".guide-evidence"));
+  });
   it("preserves one mounted search, pagination and selection through the complete diagram", () => {
     const scope = { source: upstream, from: days[6], to: days[0], stage: "decode" };
     const { map, toggle } = show(scope);
@@ -166,8 +189,8 @@ describe("integrated inference overview", () => {
     expect(container.querySelector(".flow-demo")?.getAttribute("data-stage")).toBe("scheduling");
     const workbench = within(container.querySelector<HTMLElement>(".map-v2-workbench")!);
     expect(workbench.getByRole("heading", { level: 3 }).textContent).toContain("请求调度");
-    fireEvent.click(screen.getByText(/流程示意 · 演示/));
-    fireEvent.click(workbench.getByRole("button", { name: "原理说明" }));
+    expect(workbench.getByText("查看本轮预算")).toBeTruthy();
+    expect(workbench.getByText(/A、B、C 等待处理/)).toBeTruthy();
     fireEvent.click(workbench.getByRole("button", { name: "继续看：输入处理" }));
     expect(query().get("stage")).toBe("prefill");
     expect(fullNode(diagram, "prefill").getAttribute("aria-pressed")).toBe("true");

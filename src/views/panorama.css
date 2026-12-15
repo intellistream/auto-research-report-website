@@ -8,8 +8,7 @@
 .panorama-head,
 .panorama-filter-line,
 .panorama-action,
-.panorama-date,
-.panorama-demo summary {
+.panorama-date {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -19,7 +18,7 @@
   flex-wrap: wrap;
   justify-content: space-between;
 }
-.panorama-head h2 {
+.panorama-head h1 {
   margin: 0;
 }
 .panorama-filter-line {
@@ -35,8 +34,7 @@
 .panorama-calendar .overview-date-picker {
   margin-top: 8px;
 }
-.panorama-action:hover,
-.panorama-demo summary:hover {
+.panorama-action:hover {
   color: var(--brand-primary);
 }
 .panorama .map-v2-workbench {
@@ -89,29 +87,6 @@
 }
 .panorama .map-v2-report-context .chapter-intro-text {
   border-left: none;
-}
-.panorama-demo {
-  margin-top: 10px;
-}
-.panorama-demo summary {
-  font-weight: 600;
-  font-size: 13px;
-  cursor: pointer;
-  padding: 10px 0;
-  color: var(--ink-secondary);
-  list-style: none;
-}
-.panorama-demo summary::-webkit-details-marker {
-  display: none;
-}
-.panorama-demo summary svg:first-child {
-  color: var(--brand-primary);
-}
-.panorama-demo summary svg:last-child {
-  margin-left: auto;
-}
-.panorama-demo[open] summary svg:last-child {
-  transform: rotate(180deg);
 }
 .panorama .map-v2-evidence {
   margin-top: 10px;
@@ -236,7 +211,7 @@
   border-bottom: 1px solid var(--line);
   padding: 0 0 22px;
 }
-.mx .mx-title h2 {
+.mx .mx-title h1 {
   color: var(--text);
   font-size: 29px;
   letter-spacing: -0.04em;
@@ -695,7 +670,7 @@
   border-style: dashed;
   transform: translateX(19px);
 }
-.mx-row.branch .mx-step-text {
+.mx-row.branch .mx-stage-copy {
   margin-left: 19px;
 }
 .mx-row:is(.chosen, .hovering) .mx-track > span {
@@ -914,7 +889,7 @@
   .mx-row.branch .mx-track > span {
     transform: translateX(14px);
   }
-  .mx-row.branch .mx-step-text {
+  .mx-row.branch .mx-stage-copy {
     margin-left: 14px;
   }
   .mx-repos {
@@ -942,7 +917,7 @@
     --chart: 90px;
     --unit: 3px;
   }
-  .mx .mx-title h2 {
+  .mx .mx-title h1 {
     font-size: 25px;
   }
   .mx-range {
@@ -992,7 +967,7 @@
   .mx-row.branch .mx-track > span {
     transform: translateX(11px);
   }
-  .mx-row.branch .mx-step-text {
+  .mx-row.branch .mx-stage-copy {
     margin-left: 11px;
   }
   .mx-key strong {
@@ -1033,7 +1008,7 @@
   .mx .panorama-head {
     gap: 12px;
   }
-  .mx .mx-title h2 {
+  .mx .mx-title h1 {
     font-size: 24px;
   }
   .mx-range {
@@ -1109,7 +1084,7 @@
   .mx-days .mx-cell {
     font-size: 12px;
   }
-  .mx-row.branch .mx-step-text {
+  .mx-row.branch .mx-stage-copy {
     margin-left: 13px;
   }
   .mx-axis .mx-days,
@@ -1224,14 +1199,14 @@
 }
 @media (min-width: 721px) and (max-height: 850px) {
   .overview-v3 .panorama.mx {
-    --row: clamp(35px, calc(10vh - 36px), 44px);
+    --row: clamp(40px, calc(10vh - 36px), 44px);
     --chart: clamp(72px, calc(10vh + 4px), 88px);
     --axis: 35px;
   }
   .mx .panorama-head {
     padding-bottom: 15px;
   }
-  .mx .mx-title h2 {
+  .mx .mx-title h1 {
     font-size: 25px;
   }
   .mx-range {
@@ -1274,7 +1249,7 @@
     --axis: 35px;
     --dist: minmax(0, 1fr) 46px;
   }
-  .mx .mx-title h2 {
+  .mx .mx-title h1 {
     font-size: 23px;
     line-height: 1.35;
   }
@@ -1477,7 +1452,7 @@
   .mx-step-text span {
     white-space: nowrap;
   }
-  .mx-row.branch .mx-step-text {
+  .mx-row.branch .mx-stage-copy {
     margin-left: 6px;
   }
   .mx-row.branch .mx-track > span {
@@ -1611,7 +1586,7 @@
     transform: none;
     border-style: dashed;
   }
-  .mx-row.branch .mx-step-text {
+  .mx-row.branch .mx-stage-copy {
     margin-left: 0;
   }
   .mx-link {
@@ -1832,7 +1807,7 @@
   .mx-overall .mx-rings {
     gap: 9px;
   }
-  .mx-row.branch .mx-step-text {
+  .mx-row.branch .mx-stage-copy {
     margin-left: 9px;
   }
   .mx-compare {
@@ -2107,5 +2082,399 @@
   .mx .map-v2-repo {
     padding-inline: 2px;
     font-size: 10px;
+  }
+}
+
+/* Inference guide. Each explanation is also a playback step. */
+.mx-title-line,
+.guide-shortcut,
+.mx-stage-line,
+.guide-heading,
+.guide-heading h3,
+.guide-picker,
+.guide-actions,
+.guide-actions button,
+.guide-more,
+.guide-more button {
+  display: flex;
+  align-items: center;
+}
+.mx-title-line {
+  gap: 18px;
+}
+.mx .guide-shortcut,
+.guide-actions button,
+.guide-more button {
+  gap: 5px;
+  background: none;
+  border: 0;
+  color: var(--sub);
+  font-weight: 550;
+  font-size: 13px;
+  padding: 5px 0;
+}
+.mx .guide-shortcut,
+.guide-more button {
+  color: var(--vivid);
+}
+.mx .guide-shortcut:hover,
+.guide-more button:hover,
+.guide-actions button:hover {
+  color: var(--rblue);
+}
+.mx-stage-line {
+  gap: 9px;
+}
+.mx-stage-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.mx-action-note {
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.32;
+  color: var(--muted);
+}
+.mx .mx-node {
+  font-size: 13.5px;
+}
+@media (max-width: 1090px) {
+  .mx-action-note {
+    font-size: 11px;
+  }
+  .mx .mx-node {
+    font-size: 13px;
+  }
+  .mx-stage-line {
+    gap: 5px;
+  }
+}
+@media (max-width: 960px) {
+  .mx-action-note {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .mx .mx-node {
+    font-size: 12px;
+  }
+  .mx-title-line {
+    gap: 12px;
+  }
+  .mx .guide-shortcut {
+    font-size: 12px;
+    gap: 3px;
+  }
+}
+@media (max-width: 520px) {
+  .mx .mx-node {
+    font-size: 11.5px;
+  }
+}
+@media (max-width: 360px) {
+  .mx .guide-shortcut svg {
+    display: none;
+  }
+}
+.mx .map-v2-workbench {
+  margin-top: 14px;
+  padding: 0;
+  border: 0;
+}
+.stage-guide,
+.guide-evidence {
+  padding: 22px 0 6px;
+  border-top: 1px solid var(--line);
+  outline: none;
+  scroll-margin-top: calc(var(--header-height, 64px) + 8px);
+}
+.stage-guide {
+  container: inference-map / inline-size;
+}
+.mx .map-v2-workbench > .stage-guide {
+  padding-bottom: 18px;
+}
+.mx .guide-heading {
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.mx .guide-heading h3 {
+  margin: 0;
+  line-height: 1.4;
+  gap: 14px;
+  font-size: 21px;
+  letter-spacing: -0.02em;
+  font-weight: 700;
+}
+.guide-heading h3 > span:first-child {
+  color: var(--muted);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  font-weight: 550;
+  padding-right: 14px;
+  border-right: 1px solid var(--line);
+}
+.guide-picker {
+  position: relative;
+  gap: 6px;
+  color: var(--text);
+  min-height: 32px;
+}
+.guide-picker select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+.guide-picker:focus-within {
+  outline: 2px solid var(--rblue);
+  outline-offset: 3px;
+}
+.guide-picker svg {
+  color: var(--muted);
+}
+.guide-picker:hover {
+  color: var(--vivid);
+}
+.guide-actions {
+  gap: 18px;
+}
+.mx .guide-purpose {
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--sub);
+  margin: 6px 0 19px;
+}
+.stage-guide .flow-demo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: clamp(24px, 4vw, 60px);
+  grid-template-rows: auto auto auto 1fr auto;
+  align-items: start;
+  grid-template-areas: "steps context" "steps scene" "steps controls" "steps result" "more more";
+}
+.stage-guide .flow-demo-steps {
+  grid-area: steps;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  gap: 3px;
+}
+.stage-guide .flow-demo-context {
+  grid-area: context;
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  margin: 6px 0 12px;
+  line-height: 1.6;
+}
+.flow-demo-context strong {
+  color: var(--text);
+  font-size: 14px;
+}
+.stage-guide .flow-demo-scene {
+  grid-area: scene;
+}
+.stage-guide .flow-demo-board {
+  gap: 21px;
+}
+.stage-guide .flow-demo-lane {
+  padding: 11px 9px;
+  background: var(--soft);
+  border: 0;
+  border-radius: 7px;
+  gap: 10px;
+}
+.stage-guide .flow-demo-connector {
+  left: calc(100% + 2px);
+}
+.stage-guide .flow-demo-controls {
+  grid-area: controls;
+  margin-top: 12px;
+}
+.stage-guide .guide-result {
+  grid-area: result;
+  color: var(--sub);
+  line-height: 1.7;
+  font-size: 13.5px;
+}
+.guide-result p {
+  margin: 10px 0 0;
+}
+.guide-result p + p {
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-top: 4px;
+}
+.stage-guide .flow-demo-steps button {
+  border-radius: 7px;
+  align-items: flex-start;
+  background: none;
+  gap: 12px;
+  padding: 10px 13px;
+  border: 0;
+  box-shadow: none;
+  min-height: 0;
+}
+.stage-guide .flow-demo-steps button:hover {
+  background: var(--soft);
+}
+.stage-guide .flow-demo-steps button[data-state="active"] {
+  background: var(--tint);
+}
+.guide-step {
+  display: grid;
+  gap: 3px;
+  color: var(--sub);
+  font-size: 13.5px;
+  line-height: 1.7;
+  text-wrap: pretty;
+  font-weight: 400;
+}
+.guide-step strong {
+  font-size: 14px;
+  color: var(--text);
+  font-weight: 650;
+}
+.stage-guide [aria-current="step"] strong {
+  color: var(--vivid);
+}
+.stage-guide .flow-demo-progress {
+  height: 2px;
+}
+.stage-guide .flow-demo-number {
+  margin-top: 1px;
+}
+.guide-more {
+  grid-area: more;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 10px;
+  padding: 5px 0;
+  flex-wrap: wrap;
+}
+.guide-more a {
+  font-size: 12.5px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.guide-more a:hover {
+  color: var(--vivid);
+}
+.mx .map-v2-workbench-heading h4 {
+  font-size: 16px;
+  margin: 0;
+}
+.mx .map-v2-report-context {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 8px 0 12px;
+}
+.mx .map-v2-report-context .chapter-intro {
+  padding: 0;
+  margin: 0;
+}
+@container inference-map (width < 1020px) {
+  .stage-guide .flow-demo {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.02fr);
+    column-gap: 20px;
+  }
+  .stage-guide .flow-demo-board {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+  }
+  .stage-guide .flow-demo-lane {
+    grid-template-columns: 100px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    gap: 4px 10px;
+    padding: 9px 10px;
+  }
+  .stage-guide .flow-demo-lane-heading {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .stage-guide .flow-demo-lane-heading svg {
+    display: none;
+  }
+  .stage-guide .flow-demo-lane-status {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .stage-guide .flow-demo-cells {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+  .stage-guide .flow-demo-connector {
+    top: calc(100% - 5px);
+    left: calc(50% - 9px);
+    transform: rotate(90deg);
+    z-index: 1;
+  }
+  .guide-step {
+    font-size: 13px;
+  }
+  .stage-guide .flow-demo-steps button {
+    padding: 10px;
+    gap: 9px;
+  }
+}
+@container inference-map (width < 745px) {
+  .stage-guide .flow-demo {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .stage-guide .flow-demo-steps {
+    order: -1;
+    margin-bottom: 12px;
+  }
+  .stage-guide .flow-demo-lane {
+    grid-template-columns: 86px minmax(0, 1fr);
+    min-height: 60px;
+    gap: 3px 8px;
+  }
+  .stage-guide .flow-demo-steps button {
+    padding: 9px 8px;
+  }
+  .stage-guide .flow-demo-steps .flow-demo-number {
+    font-size: 11px;
+  }
+  .guide-more {
+    gap: 6px 14px;
+  }
+}
+@media (max-width: 650px) {
+  .mx .guide-heading h3 {
+    font-size: 18px;
+    gap: 9px;
+  }
+  .mx .guide-heading {
+    gap: 3px 10px;
+  }
+  .guide-heading h3 > span:first-child {
+    padding-right: 9px;
+    font-size: 12px;
+  }
+  .guide-actions button {
+    font-size: 12px;
+  }
+  .mx .guide-purpose {
+    font-size: 14px;
+    margin: 6px 0 12px;
+  }
+  .guide-actions {
+    gap: 10px;
+  }
+  .stage-guide,
+  .guide-evidence {
+    padding-top: 15px;
   }
 }

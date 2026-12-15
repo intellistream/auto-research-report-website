@@ -17,11 +17,13 @@ import {
   ChevronDown,
   ArrowUp,
   ArrowUpRight,
-  PlayCircle,
+  BookOpen,
+  ArrowDown,
 } from "lucide-react";
 import OverviewFilters from "./OverviewFilters";
 import ChapterIntro from "../pages/ChapterIntro";
 import InferenceStageDemo from "../pages/InferenceStageDemo";
+import { inferenceDemos, type DemoStage } from "../pages/inference-demo-data";
 import "./panorama.css";
 import CompleteInferenceFlow from "../pages/CompleteInferenceFlow";
 import { PRList, labels, type Stage, type IndexedPR } from "../pages/InferenceMap";
@@ -40,6 +42,16 @@ const steps = [
   { id: "output_return", name: "输出返回", num: "04", note: "向客户端返回新生成的内容" },
   { id: "resource_reclaim", name: "资源回收", icon: Recycle, note: "释放引用，按策略保留缓存" },
 ] as const;
+const actions: Record<DemoStage, string> = {
+  startup: "加载权重并预热",
+  scheduling: "按预算分配计算和缓存",
+  prefill: "写入 KV，生成首个 token",
+  pd_transfer: "跨实例传输 KV 缓存",
+  decode: "复用 KV，逐个生成 token",
+  speculative: "生成草稿，再批量验证",
+  output_return: "边生成边返回文本",
+  resource_reclaim: "释放占用，保留可复用缓存",
+};
 const ids: Stage[] = [...steps.map((s) => s.id), "classification_conflict", "unclassified"];
 const pct = (x: number, y: number) => (y ? ((100 * x) / y).toFixed(1) + "%" : "—");
 const share = (x: number, y: number) => (y ? x / y : 0);
@@ -133,7 +145,11 @@ export default function InferencePanorama({
     [back, setBack] = useState(0);
   const [hover, setHover] = useState<Stage | null>(null),
     [hoverDay, setHoverDay] = useState("");
-  const [reveal, setReveal] = useState(false);
+  const [reveal, setReveal] = useState<{
+    section: "guide" | "evidence";
+    stage: Stage | null;
+    day?: string;
+  } | null>(null);
   const source = q.get("source") || "",
     selected = (q.get("stage") || q.get("chartStage")) as Stage,
     stage = ids.includes(selected) ? selected : null;
@@ -161,7 +177,10 @@ export default function InferencePanorama({
     const total = counts(entries),
       up = counts(entries.filter((e) => !asc(e))),
       down = counts(entries.filter(asc));
-    const leader = steps.reduce<Stage>((best, s) => (total.n(s.id) > total.n(best) ? s.id : best), steps[0].id);
+    const leader = steps.reduce<DemoStage>(
+      (best, s) => (total.n(s.id) > total.n(best) ? s.id : best),
+      steps[0].id,
+    );
     const high = Math.max(1, ...steps.map(({ id }) => total.n(id)));
     const maxCell = Math.max(
       0.001,
@@ -215,29 +234,33 @@ export default function InferencePanorama({
     setBack((prev) => (index >= prev && index < prev + columns ? prev : Math.floor(index / columns) * columns));
   }, [scopedDays, columns, day]);
   useLayoutEffect(() => {
-    if (!reveal) return;
+    // The router may commit the search parameters after this component updates.
+    // Wait for the new panel before measuring the scroll destination.
+    if (!reveal || reveal.stage !== stage || reveal.day !== day) return;
     const list = root.current?.querySelector<HTMLDetailsElement>(".map-v2-evidence");
-    if (list) list.open = true;
-    const target = list?.querySelector(".map-v2-pr-row, .map-v2-empty") ?? list;
-    if (target && target.getBoundingClientRect().bottom > window.innerHeight)
-      target.scrollIntoView?.({
-        block: "nearest",
-        behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-      });
-    setReveal(false);
-  }, [reveal, scope]);
+    const guide = root.current?.querySelector<HTMLElement>(".stage-guide");
+    const showGuide = reveal.section === "guide" && guide;
+    if (!showGuide && list) list.open = true;
+    const target = showGuide || root.current?.querySelector<HTMLElement>(".guide-evidence") || list;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({
+      block: "start",
+      behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
+    setReveal(null);
+  }, [reveal, stage, day]);
   function edit(changes: Record<string, string>) {
     const next = new URLSearchParams(q);
     for (const [k, v] of Object.entries(changes)) v ? next.set(k, v) : next.delete(k);
     next.delete("panorama");
     setQ(next, { replace: true, preventScrollReset: true });
   }
-  function pick(s: Stage | null, date = "") {
+  function pick(s: Stage | null, date = "", explain = false) {
     // Scrolling to evidence should not activate another row under a stationary pointer.
     setHover(null);
     setHoverDay("");
     edit({ stage: s || "", chartDay: date, chartStage: "" });
-    setReveal(Boolean(s || date));
+    setReveal(s || date ? { section: explain ? "guide" : "evidence", stage: s, day: date || undefined } : null);
   }
   function jump() {
     const target =
@@ -260,6 +283,12 @@ export default function InferencePanorama({
   const accent = source.endsWith("-ascend") ? "var(--color-ascend)" : "var(--color-vllm)";
   const spot = focus || (!compare && coverage ? stats.leader : null);
   const spotName = spot ? steps.find((s) => s.id === spot)?.name || labels[spot] : "暂无数据";
+  const example = coverage ? stats.leader : "scheduling";
+  const explain = (id: DemoStage) => pick(id, "", true);
+  function openGuide() {
+    if (root.current?.querySelector(".stage-guide")) setReveal({ section: "guide", stage, day });
+    else explain(example);
+  }
   const ringProps = { focus: spot, onPick: pick, onFocus: setHover };
   const trendPeak = Math.max(1, ...visible.map((d) => d.total));
   const pin = hoverDay || (!hover ? day : null);
@@ -303,7 +332,14 @@ export default function InferencePanorama({
     >
       <header className="panorama-head">
         <div className="mx-title">
-          <h2 id={panel + "-title"}>推理优化全景</h2>
+          <div className="mx-title-line">
+            <h1 id={panel + "-title"}>推理优化全景</h1>
+            <button type="button" onClick={openGuide} className="guide-shortcut">
+              <BookOpen size={15} aria-hidden />
+              流程详解
+              <ArrowDown size={13} aria-hidden />
+            </button>
+          </div>
           {scopedDays.length > 0 && (
             <div className="mx-range">
               <CalendarDays size={14} />
@@ -515,24 +551,29 @@ export default function InferencePanorama({
                       className="mx-node"
                       data-stage={id}
                       aria-controls={panel + "-details"}
-                      onClick={() => pick(id)}
+                      onClick={() => explain(id)}
                       aria-pressed={stage === id}
-                      title={s.note}
+                      title={s.note + " · 查看原理与演示"}
                     >
                       <span className="mx-track">
                         <span>{Icon ? <Icon size={15} /> : "num" in s && s.num}</span>
                       </span>
-                      <span className="mx-step-text">
-                        {id === "pd_transfer" ? (
-                          <>
-                            P/D <span>缓存交接</span>
-                          </>
-                        ) : (
-                          s.name
-                        )}
+                      <span className="mx-stage-copy">
+                        <span className="mx-stage-line">
+                          <span className="mx-step-text">
+                            {id === "pd_transfer" ? (
+                              <>
+                                P/D <span>缓存交接</span>
+                              </>
+                            ) : (
+                              s.name
+                            )}
+                          </span>
+                          {"term" in s && <small>{s.term}</small>}
+                          {"branch" in s && <small>可选</small>}
+                        </span>
+                        <span className="mx-action-note">{actions[id]}</span>
                       </span>
-                      {"term" in s && <small>{s.term}</small>}
-                      {"branch" in s && <small>可选</small>}
                     </button>
                     <div className="mx-days" onMouseLeave={() => setHoverDay("")}>
                       {visible.map((d) => {
@@ -650,7 +691,7 @@ export default function InferencePanorama({
                   {labels[focus]}　{active} PR · 累计占比 {pct(active || 0, total.total)}
                 </>
               ) : (
-                <>点击环节查看累计 PR，点击格子查看当日明细</>
+                <>点环节看原理与演示，点热力格看当日 PR</>
               )}
             </div>
             <span className="mx-legend">
@@ -683,7 +724,7 @@ export default function InferencePanorama({
                 selection={stage}
                 onSelect={(s) => {
                   dialog.current?.close();
-                  pick(s);
+                  pick(s, "", true);
                 }}
               />
             </div>
@@ -700,23 +741,79 @@ export default function InferencePanorama({
           day={day}
           select={pick}
           onReturn={jump}
+          explain={explain}
+          onEvidence={() => setReveal({ section: "evidence", stage, day })}
         />
       ) : (
-        <section id={panel + "-details"} className="mx-evidence" aria-label="关联 PR">
-          <details key={scope} className="map-v2-evidence">
-            <summary>
-              <List size={17} />
-              <span>查看全部 PR</span>
-              <b>{format(entries.length)}</b>
-              <ChevronDown size={15} />
-            </summary>
-            <PRList items={entries} />
-          </details>
-          <Link className="mx-modlink" to="/group-mods">
-            组内 MOD 与社区对照 <MoveUpRight size={14} />
-          </Link>
-        </section>
+        <>
+          <section id={panel + "-details"} className="mx-evidence" aria-label="关联 PR">
+            <details key={scope} className="map-v2-evidence">
+              <summary>
+                <List size={17} />
+                <span>查看全部 PR</span>
+                <b>{format(entries.length)}</b>
+                <ChevronDown size={15} />
+              </summary>
+              <PRList items={entries} />
+            </details>
+            <Link className="mx-modlink" to="/group-mods">
+              组内 MOD 与社区对照 <MoveUpRight size={14} />
+            </Link>
+          </section>
+          <StageGuide stage={example} onSelect={explain} onReturn={jump} />
+        </>
       )}
+    </section>
+  );
+}
+
+function StageGuide({
+  stage,
+  onSelect,
+  onReturn,
+  onEvidence,
+}: {
+  stage: DemoStage;
+  onSelect: (id: DemoStage) => void;
+  onReturn: () => void;
+  onEvidence?: () => void;
+}) {
+  const scenario = inferenceDemos[stage];
+  const heading = useId();
+  return (
+    <section className="stage-guide" aria-labelledby={heading} tabIndex={-1}>
+      <header className="guide-heading">
+        <h3 id={heading}>
+          <span>流程详解</span>
+          <span className="guide-picker">
+            {labels[stage]}
+            <ChevronDown size={15} aria-hidden />
+            <select
+              aria-label="选择讲解环节"
+              value={stage}
+              onChange={(e) => onSelect(e.target.value as DemoStage)}
+            >
+              {steps.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {labels[s.id]}
+                </option>
+              ))}
+            </select>
+          </span>
+        </h3>
+        <div className="guide-actions">
+          {onEvidence && (
+            <button type="button" onClick={onEvidence}>
+              查看 PR <ArrowDown size={14} aria-hidden />
+            </button>
+          )}
+          <button type="button" onClick={onReturn}>
+            返回全景 <ArrowUp size={14} aria-hidden />
+          </button>
+        </div>
+      </header>
+      <p className="guide-purpose">{scenario.purpose}</p>
+      <InferenceStageDemo key={stage} stage={stage} guided onSelect={onSelect} />
     </section>
   );
 }
@@ -730,6 +827,8 @@ export function InferenceDetails({
   day,
   panel,
   onReturn,
+  explain,
+  onEvidence,
 }: {
   entries: IndexedPR[];
   intros?: ChapterIntros;
@@ -739,6 +838,8 @@ export function InferenceDetails({
   day?: string;
   panel: string;
   onReturn: () => void;
+  explain?: (id: DemoStage) => void;
+  onEvidence?: () => void;
 }) {
   const stage =
     selection && selection !== "classification_conflict" && selection !== "unclassified" ? selection : null;
@@ -746,71 +847,64 @@ export function InferenceDetails({
   const focused = Boolean(selection || day);
   return (
     <section id={panel + "-details"} className="map-v2-workbench" aria-labelledby={panel + "-heading"}>
-      <header className="map-v2-workbench-heading">
-        <div>
-          <h3 id={panel + "-heading"}>{selection ? labels[selection] : "全部环节"}</h3>
-          {selection && (
-            <button className="panorama-action" type="button" onClick={() => select(null)}>
-              <X size={14} aria-hidden />
-              清除选择
-            </button>
-          )}
-          {day && (
-            <button
-              type="button"
-              className="panorama-date"
-              aria-label="取消单日筛选"
-              onClick={() => select(selection)}
-            >
-              {day} <X size={13} aria-hidden />
-            </button>
-          )}
-        </div>
-        <div>
-          {day && (
-            <Link className="panorama-action" to={"/reports/" + day}>
-              阅读当日日报 <ArrowUpRight size={14} aria-hidden />
-            </Link>
-          )}
-          <Link className="panorama-action" to={"/group-mods" + (stage ? "?stage=" + stage : "")}>
-            {stage ? "查看本环节的组内 MOD 与社区对照" : "组内 MOD 与社区对照"}{" "}
-            <ArrowUpRight size={14} aria-hidden />
-          </Link>
-          {focused && (
-            <button type="button" className="map-v2-return" onClick={onReturn}>
-              <ArrowUp size={14} aria-hidden />
-              返回所选环节
-            </button>
-          )}
-        </div>
-      </header>
       {stage && (
-        <>
-          {(!day || chapter?.day === day) && (
-            <div className="map-v2-report-context">
-              <ChapterIntro chapter={chapter || undefined} omitIntroPrefix />
-            </div>
-          )}
-          <details className="panorama-demo">
-            <summary>
-              <PlayCircle size={16} aria-hidden />
-              流程示意 · 演示{labels[stage]}原理
-              <ChevronDown size={16} aria-hidden />
-            </summary>
-            <InferenceStageDemo key={stage} stage={stage} onSelect={select} />
-          </details>
-        </>
+        <StageGuide stage={stage} onSelect={explain ?? select} onReturn={onReturn} onEvidence={onEvidence} />
       )}
-      <details key={scope} className="map-v2-evidence" open={focused}>
-        <summary>
-          <List size={16} aria-hidden />
-          查看 {entries.length} 条实际 PR <ChevronDown size={17} aria-hidden />
-        </summary>
-        <PRList
-          items={entries}
-          emptyMessage={day ? "当日所选范围没有收录 PR。" : "当前日期与来源范围内没有匹配的 PR。"}
-        />
-      </details>
+      <div className="guide-evidence" tabIndex={-1}>
+        <header className="map-v2-workbench-heading">
+          <div>
+            <h4 id={panel + "-heading"}>{selection ? labels[selection] : "全部环节"} · PR 明细</h4>
+            {selection && (
+              <button className="panorama-action" type="button" onClick={() => select(null)}>
+                <X size={14} aria-hidden />
+                清除选择
+              </button>
+            )}
+            {day && (
+              <button
+                type="button"
+                className="panorama-date"
+                aria-label="取消单日筛选"
+                onClick={() => select(selection)}
+              >
+                {day} <X size={13} aria-hidden />
+              </button>
+            )}
+          </div>
+          <div>
+            {day && (
+              <Link className="panorama-action" to={"/reports/" + day}>
+                阅读当日日报 <ArrowUpRight size={14} aria-hidden />
+              </Link>
+            )}
+            <Link className="panorama-action" to={"/group-mods" + (stage ? "?stage=" + stage : "")}>
+              {stage ? "查看本环节的组内 MOD 与社区对照" : "组内 MOD 与社区对照"}{" "}
+              <ArrowUpRight size={14} aria-hidden />
+            </Link>
+            {focused && (
+              <button type="button" className="map-v2-return" onClick={onReturn}>
+                <ArrowUp size={14} aria-hidden />
+                返回所选环节
+              </button>
+            )}
+          </div>
+        </header>
+        {stage && (!day || chapter?.day === day) && (
+          <div className="map-v2-report-context">
+            <ChapterIntro chapter={chapter || undefined} omitIntroPrefix />
+          </div>
+        )}
+        <details key={scope} className="map-v2-evidence" open={focused}>
+          <summary>
+            <List size={16} aria-hidden />
+            查看 {entries.length} 条实际 PR <ChevronDown size={17} aria-hidden />
+          </summary>
+          <PRList
+            items={entries}
+            emptyMessage={day ? "当日所选范围没有收录 PR。" : "当前日期与来源范围内没有匹配的 PR。"}
+          />
+        </details>
+      </div>
     </section>
   );
 }

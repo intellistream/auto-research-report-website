@@ -1,18 +1,15 @@
-import { ResearchCover } from "./ResearchCover";
 import "./report-controls.css";
 import { useMemo } from "react";
 import {
-  ArrowDown,
   ArrowRight,
   ArrowUpRight,
   BookOpen,
-  Sparkles,
 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import InferencePanorama from "./InferencePanorama";
 import { uniquePRs } from "../pages/ReportTrends";
 import { selectChapterIntros, type FlowIndex } from "../pages/chapter-intros";
-import { localReports, useJson, type Report, type Catalog } from "../pages/report-preview-data";
+import { localReports, type Catalog } from "../pages/report-preview-data";
 import spotlight from "virtual:topic-spotlight";
 import "./overview.css";
 const { acl: aclStats } = spotlight;
@@ -38,27 +35,6 @@ export default function OverviewPage({
   const to = query.get("to") ?? "";
   const chartDay = query.get("chartDay");
   const data = result?.data;
-
-  const latestDay = days[0];
-  const latest = catalog.days[latestDay];
-  const latestVersion = latest.versions.find(version => version.sha256 === latest.current);
-  const latestCounts = latestVersion?.counts;
-  const report = useJson<Report>(latestVersion?.path);
-  const highlights = useMemo(() => {
-    const candidates = report?.data?.sections?.flatMap(section => section.blocks.flatMap(block => {
-      if (block.kind !== "entry" || block.needsReview || block.titlePending) return [];
-      const effect = block.paragraphs.map(parts => parts.map(p => p.text).join(""))
-        .find(line => /^效果与边界[：:]/.test(line))?.slice(6).trim();
-      if (!effect) return [];
-      const evidence = effect.match(/^[^。！？]+[。！？]/)?.[0].replace(/\s*\n+\s*/g, "") ?? effect;
-      return [{ number: block.number, title: block.title, evidence }];
-    })) ?? [];
-    const concise = candidates.filter(row => row.evidence.length <= 120 && /[0-9]/.test(row.evidence) && /完成|启动|降低|提升|减少|通过|→|%/.test(row.evidence));
-    const pool = [...concise, ...candidates];
-    const first = pool[0];
-    const second = pool.find(item => item.number[0] !== first.number[0]) ?? pool.find(item => item.number !== first.number);
-    return first ? second ? [first, second] : [first] : [];
-  }, [report?.data]);
 
   const scopedDays = useMemo(
     () => days.filter((day) => (!from || day >= from) && (!to || day <= to)),
@@ -92,110 +68,8 @@ export default function OverviewPage({
     return { observations, entries, intros, papers };
   }, [catalog, data, days, scopedDays, source, chartDay]);
 
-  const latestTotal = latestCounts
-    ? latestCounts.upstream + latestCounts.ascend + latestCounts.papers
-    : 0;
-
   return (
     <div className="docx-overview overview-v3">
-      {/* Hero Masthead */}
-      {import.meta.env.VITE_WORKBENCH_MODE === "enabled" ?
-        <ResearchCover day={latestDay} weekday={formatWeekday(latestDay)} local={!!localReports}
-          counts={latestCounts} highlights={highlights} /> :
-      <section className="overview-hero" aria-label="研报门户导览">
-        <div className="overview-hero-copy">
-          <div className="overview-badges" translate="no">
-            <span className="community-pill vllm">
-              <i /> vLLM
-            </span>
-            <span className="community-pill ascend">
-              <i /> vLLM Ascend
-            </span>
-            <span className="community-pill paper">
-              <i /> arXiv Papers
-            </span>
-          </div>
-          <h1>推理性能研报</h1>
-          {highlights.length ? <div className="issue-highlights" aria-label="本期结论">
-            <span className="docx-eyebrow">本期结论 · {latestDay}</span>
-            {highlights.map(row => <Link key={row.number} to={`/reports/${latestDay}?section=${row.number}`}>
-              <strong><span>{row.number.startsWith("A") ? "Ascend" : row.number.startsWith("V") ? "vLLM" : "论文"} · {row.number}</span> {row.title} ↗</strong>
-              <p>{row.evidence}</p>
-            </Link>)}
-          </div> : <p className="overview-hero-lead">按日期持续追踪大模型推理引擎工程演进，沿单个请求的全生命周期拆解优化机制、适用边界与可核验源码证据。</p>}
-          <div className="overview-hero-actions">
-            <a
-              href="#lifecycle-explorer"
-              className="hero-btn primary"
-              onClick={(event) => {
-                event.preventDefault();
-                document.getElementById("lifecycle-explorer")?.scrollIntoView({ behavior: "smooth" });
-              }}
-            >
-              探索推理全景工作台 <ArrowDown size={15} aria-hidden />
-            </a>
-            <Link to="/topics" className="hero-btn secondary">
-              <Sparkles size={15} aria-hidden /> 技术专题 <ArrowRight size={14} aria-hidden />
-            </Link>
-          </div>
-        </div>
-
-        <Link className="overview-latest-card" to={`/reports/${latestDay}`}>
-          <div className="latest-card-top">
-            <span className="latest-live-badge">
-              <span className="latest-pulse" aria-hidden="true" />
-              {localReports ? "本地最新日报" : "最新一期"}
-            </span>
-            <span className="latest-card-open" aria-hidden="true">
-              阅读本期 <ArrowUpRight size={16} />
-            </span>
-          </div>
-
-          <div className="latest-card-date">
-            <time dateTime={latestDay}>{latestDay}</time>
-            <span>{formatWeekday(latestDay)}</span>
-          </div>
-
-          {latestCounts && (
-            <>
-              <div className="latest-ratio-bar" aria-hidden="true">
-                {latestCounts.upstream > 0 && (
-                  <span
-                    className="bar-vllm"
-                    style={{ width: `${(100 * latestCounts.upstream) / Math.max(1, latestTotal)}%` }}
-                  />
-                )}
-                {latestCounts.ascend > 0 && (
-                  <span
-                    className="bar-ascend"
-                    style={{ width: `${(100 * latestCounts.ascend) / Math.max(1, latestTotal)}%` }}
-                  />
-                )}
-                {latestCounts.papers > 0 && (
-                  <span
-                    className="bar-paper"
-                    style={{ width: `${(100 * latestCounts.papers) / Math.max(1, latestTotal)}%` }}
-                  />
-                )}
-              </div>
-              <div className="latest-card-counts">
-                <span>
-                  <i className="dot-vllm" /> vLLM <strong>{latestCounts.upstream}</strong>
-                </span>
-                <span>
-                  <i className="dot-ascend" /> Ascend <strong>{latestCounts.ascend}</strong>
-                </span>
-                {latestCounts.papers > 0 && (
-                  <span>
-                    <i className="dot-paper" /> 论文 <strong>{latestCounts.papers}</strong>
-                  </span>
-                )}
-              </div>
-            </>
-          )}
-        </Link>
-      </section>}
-
       {result?.error ? (
         <div className="overview-status-card error" role="alert">
           无法读取 PR 索引。{localReports && "请检查本地日报导入结果。"}

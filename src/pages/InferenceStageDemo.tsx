@@ -5,7 +5,7 @@ import "./inference-demo.css";
 
 const stateLabels = { pending: "待就绪", ready: "已有", active: "本步处理", accepted: "已确认", rejected: "不采用", released: "已释放占用", moved: "已进入执行" };
 
-export default function InferenceStageDemo({ stage, onSelect }: { stage: DemoStage; onSelect?: (stage: DemoStage) => void }) {
+export default function InferenceStageDemo({ stage, onSelect, guided = false }: { stage: DemoStage; guided?: boolean; onSelect?: (stage: DemoStage) => void }) {
   const scenario = inferenceDemos[stage];
   const [step, setStep] = useState(0);
   const [playback, setPlayback] = useState<"idle" | "playing" | "paused" | "complete">("idle");
@@ -84,12 +84,12 @@ export default function InferenceStageDemo({ stage, onSelect }: { stage: DemoSta
 
   return <div className="flow-demo" ref={root} data-stage={stage} data-playback={playback}
     style={{ "--step-duration": `${frame.duration}ms` } as CSSProperties}>
-    <p className="flow-demo-context">{scenario.context}</p>
+    <p className="flow-demo-context">{guided && <strong>流程示意</strong>}{scenario.context}</p>
     <div className="flow-demo-steps" role="group" aria-label="演示步骤">
       {scenario.steps.map((item, index) => <button key={item.title} type="button" aria-current={index === step ? "step" : undefined}
         aria-controls={id + "-scene"} onClick={() => chooseStep(index)} data-state={index === step ? "active" : index < step ? "done" : "pending"}>
         <span className="flow-demo-number">{index < step ? <Check size={14} aria-label="已查看" /> : index + 1}</span>
-        <span>{item.title}</span>
+        {guided ? <span className="guide-step"><strong>{item.title}</strong><span>{item.explanation}</span></span> : <span>{item.title}</span>}
         <span className="flow-demo-progress" aria-hidden><i key={`${run}:${index === step}`} /></span>
       </button>)}
     </div>
@@ -119,15 +119,24 @@ export default function InferenceStageDemo({ stage, onSelect }: { stage: DemoSta
         <button type="button" aria-label="下一步" title="下一步" disabled={step === last} onClick={() => chooseStep(step + 1)}><ArrowRight size={15} aria-hidden /></button>
       </div>
       <span className="flow-demo-position" role="status">{step + 1} / {scenario.steps.length}<span className="map-v2-sr-only">，{frame.title}，{playing ? "播放中" : playback === "paused" ? "已暂停" : playback === "complete" ? "播放完毕" : "逐步阅读"}</span></span>
-      <button type="button" className="flow-demo-explain" aria-expanded={expanded} aria-controls={id + "-details"} onClick={() => {
+      {!guided && <button type="button" className="flow-demo-explain" aria-expanded={expanded} aria-controls={id + "-details"} onClick={() => {
         setExpanded(current => !current);
         if (!expanded) setPlayback(current => current === "playing" ? "paused" : current);
-      }}>{expanded ? "收起说明" : "原理说明"}</button>
+      }}>{expanded ? "收起说明" : "原理说明"}</button>}
     </div>
-    <section className="flow-demo-note" id={id + "-details"} hidden={!expanded} aria-label="原理说明"><p>{scenario.purpose}</p>
+    {guided ? <>
+      <div className="guide-result">
+        <p>{scenario.result}</p>
+        <p>{scenario.note}</p>
+      </div>
+      <div className="guide-more">
+        <a href={scenario.reference.url} target="_blank" rel="noreferrer">{scenario.reference.label} ↗</a>
+        {onSelect && <button type="button" onClick={() => onSelect(scenario.next.stage)}>{scenario.next.action ?? "继续看"}：{scenario.next.label}<ArrowRight size={15} aria-hidden /></button>}
+      </div>
+    </> : <section className="flow-demo-note" id={id + "-details"} hidden={!expanded} aria-label="原理说明"><p>{scenario.purpose}</p>
       <ol>{scenario.steps.map(item => <li key={item.title}><strong>{item.title}</strong><p>{item.explanation}</p></li>)}</ol>
       <p>{scenario.result}</p><p>{scenario.note}</p><p>动画仅为流程示意。<a href={scenario.reference.url} target="_blank" rel="noreferrer">{scenario.reference.label} ↗</a></p>
       {onSelect && <button type="button" onClick={() => onSelect(scenario.next.stage)}>{scenario.next.action ?? "继续看"}：{scenario.next.label}<ArrowRight size={15} aria-hidden /></button>}
-    </section>
+    </section>}
   </div>;
 }
