@@ -1,3 +1,4 @@
+import { useDonutPreview } from "../../useDonutPreview";
 import { stageDistribution } from "./selectors";
 import type { Bundle } from "./types";
 import { donutArc } from "../../donut";
@@ -14,10 +15,12 @@ export function StageDistribution({bundle,selectedStage,onSelect}:{
  bundle:Bundle;selectedStage:string|null;onSelect:(id:string)=>void;
 }) {
  const {total,stages,mappedCount,unmappedCount,legacyProjectionCount}=stageDistribution(bundle);
- const selected=stages.find(stage=>stage.id===selectedStage);
+ const interaction = useDonutPreview<string>(selectedStage ?? "");
+ const active = interaction.preview ?? selectedStage;
+ const selected=stages.find(stage=>stage.id===active);
  let offset=0;
  const slices=stages.filter(stage=>stage.count>0).map(stage=>{
-  const slice={...stage,offset};offset+=stage.share;return slice;
+  const slice={...stage,offset,key:stage.id,length:stage.share};offset+=stage.share;return slice;
  });
  const toggleStage = (id: string) => onSelect(selectedStage === id ? "" : id);
  return <section className="gm-stage-section" aria-labelledby="gm-stage-heading">
@@ -26,24 +29,24 @@ export function StageDistribution({bundle,selectedStage,onSelect}:{
   <div className="gm-stage-distribution">
    <figure className="gm-stage-figure">
     <figcaption>环节关联分布</figcaption>
-    <div className="gm-stage-ring">
+    <div className="gm-stage-ring" {...interaction.ring(slices,180,66,22)}>
      <svg viewBox="0 0 180 180" role="img" focusable="false" aria-label={"共 "+total+" 次 MOD 与环节关联。"+slices.map(stage=>stage.name+"："+stage.count+" 个 MOD，占 "+percent(stage.share)).join("；")}>
       <circle cx="90" cy="90" r="66" fill="none" stroke="var(--border-subtle)" strokeWidth="22"/>
-      {slices.map(stage=><path key={stage.id} d={donutArc(90,90,66,stage.offset,stage.share)} fill="none"
+      {slices.map(stage=><path key={stage.id} {...interaction.slice(stage.id,stage.offset,stage.share)} d={donutArc(90,90,66,stage.offset,stage.share)} fill="none"
        className="gm-stage-slice" data-stage={stage.id}
-       stroke={colors[stage.id]} strokeWidth={selectedStage===stage.id?26:22}
-       opacity={selectedStage && selectedStage!==stage.id ? .3 : 1}>
+       stroke={colors[stage.id]} strokeWidth={active===stage.id?26:22}
+       opacity={active && active!==stage.id ? .3 : 1}>
        <title>{stage.name+"："+stage.count+" 个 MOD（"+percent(stage.share)+"）"}</title>
       </path>)}
      </svg>
-     <div className="gm-stage-ring-label" role="status"><strong>{selected?percent(selected.share):total}</strong><span>{selected?selected.count+" 个 MOD / "+total+" 次关联":"环节关联"}</span></div>
+     <div className="gm-stage-ring-label" role="status">{interaction.preview && selected && <b className="donut-name">{selected.name}</b>}<strong>{selected?percent(selected.share):total}</strong><span>{selected?selected.count+" 个 MOD / "+total+" 次关联":"环节关联"}</span></div>
     </div>
     <p className="gm-muted">覆盖 {mappedCount} / {bundle.payload.mods.length} 个 MOD</p>
     {!!unmappedCount&&<p className="gm-muted">{unmappedCount} 个 MOD 的八环节位置尚未明确，保留在目录。</p>}
     {!total&&<p className="gm-muted">当前版本暂无环节关联</p>}
    </figure>
    <div className="gm-stages" role="group" aria-label="按推理环节筛选 MOD">
-    {stages.map(stage=><button type="button" key={stage.id} aria-pressed={selectedStage===stage.id} onClick={() => toggleStage(stage.id)}>
+    {stages.map(stage=><button type="button" key={stage.id} {...interaction.legend(stage.id)} aria-pressed={selectedStage===stage.id} onClick={() => toggleStage(stage.id)}>
      <i className="gm-stage-swatch" aria-hidden="true" style={{background:colors[stage.id]}}/>
      <span className="gm-stage-name">{stage.name}<small>{stage.count} 个 MOD</small></span>
      <strong>{percent(stage.share)}</strong>

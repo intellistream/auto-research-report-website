@@ -1,4 +1,5 @@
-import { useId, useState } from "react";
+import { useDonutPreview } from "../useDonutPreview";
+import { useId, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { DirectionKey } from "../optimization";
 import { donutArc } from "../donut";
@@ -14,12 +15,14 @@ import "./direction-distribution.css";
 const percent = (value: number | null) =>
   value === null ? "—" : value.toFixed(1) + "%";
 
-function Ring({ stats, label, selected }: {
+function Ring({ stats, label, selected, interaction }: {
+  interaction: ReturnType<typeof useDonutPreview<DirectionKey>>;
   stats: Distribution;
   label: string;
   selected: DirectionKey | null;
 }) {
-  const focus = stats.directions.find((direction) => direction.key === selected);
+  const active = interaction.preview ?? selected;
+  const focus = stats.directions.find((direction) => direction.key === active);
   let offset = 0;
   const slices = stats.directions
     .filter((d) => d.count > 0)
@@ -32,7 +35,7 @@ function Ring({ stats, label, selected }: {
   return (
     <figure className="distribution-community">
       <figcaption>{label}</figcaption>
-      <div className="distribution-ring">
+      <div className="distribution-ring" {...interaction.ring(slices, 160, 58, 19)}>
         <svg
           viewBox="0 0 160 160"
           role="img"
@@ -50,12 +53,13 @@ function Ring({ stats, label, selected }: {
           {slices.map((d) => (
             <path
               key={d.key}
+              {...interaction.slice(d.key, d.offset, d.length)}
               d={donutArc(80, 80, 58, d.offset, d.length)}
               fill="none"
               stroke={d.color}
-              strokeWidth={selected === d.key ? 23 : 19}
+              strokeWidth={active === d.key ? 23 : 19}
               className="distribution-slice"
-              opacity={selected && selected !== d.key ? 0.25 : 1}
+              opacity={active && active !== d.key ? 0.25 : 1}
               data-direction={d.key}
             >
               <title>
@@ -64,7 +68,8 @@ function Ring({ stats, label, selected }: {
             </path>
           ))}
         </svg>
-        <div className="distribution-ring-label" role="status">
+        <div className="distribution-ring-label" data-detail={Boolean(focus)} role="status">
+          {interaction.preview && focus && <b className="donut-name">{focus.label}</b>}
           <strong>{focus ? percent(focus.share) : stats.total}</strong>
           <span>{focus ? `${focus.count} / ${stats.total} 个 PR` : "累计 PR"}</span>
         </div>
@@ -85,14 +90,15 @@ export default function DirectionDistribution({
   const [selectedDirection, setSelectedDirection] = useState<DirectionKey | null>(null);
   const evidenceId = useId();
   const source = query.get("source") ?? "";
+  const interaction = useDonutPreview<DirectionKey>(query.toString());
   const compare = query.get("distribution") === "compare" && !source;
-  const stats = directionDistribution(entries);
-  const communities = communitySources.map((community) => ({
+  const stats = useMemo(() => directionDistribution(entries), [entries]);
+  const communities = useMemo(() => communitySources.map((community) => ({
     ...community,
     stats: directionDistribution(
       entries.filter((entry) => entry.workId.split("#")[0] === community.key),
     ),
-  }));
+  })), [entries]);
   const groups = compare
     ? communities
     : [
@@ -106,6 +112,10 @@ export default function DirectionDistribution({
       ];
   const selected = stats.directions.find((direction) => direction.key === selectedDirection);
   const directions = stats.directions.filter((d) => d.count > 0 || d.key === selectedDirection);
+
+  const evidence = useMemo(() => selectedDirection
+    ? entries.filter(entry => prDirection(entry) === selectedDirection)
+    : [], [entries, selectedDirection]);
 
   function toggleDirection(direction: DirectionKey) {
     setSelectedDirection((current) => current === direction ? null : direction);
@@ -131,7 +141,7 @@ export default function DirectionDistribution({
             {compare
               ? "两个社区分别计算占比，共用分类与颜色。"
               : "按当前来源与日期范围查看占比。"}
-            点击右侧图例，查看该方向的 PR。
+            {import.meta.env.VITE_WORKBENCH_MODE === "enabled" ? "悬停或轻触圆环查看占比，点击图例查看相关 PR。" : "点击右侧图例，查看该方向的 PR。"}
           </p>
         </div>
         <div
@@ -159,7 +169,7 @@ export default function DirectionDistribution({
         <div className="distribution-rings">
           {groups.map((group) => (
             <Ring key={group.key} stats={group.stats} label={group.label}
-              selected={selectedDirection} />
+              selected={selectedDirection} interaction={interaction} />
           ))}
         </div>
         {directions.length ? (
@@ -179,7 +189,7 @@ export default function DirectionDistribution({
             </thead>
             <tbody>
               {directions.map((direction) => (
-                <tr key={direction.key} className={selectedDirection === direction.key ? "is-selected" : undefined}>
+                <tr key={direction.key} {...interaction.legend(direction.key)} className={selectedDirection === direction.key ? "is-selected" : undefined}>
                   <th scope="row">
                     <button type="button" className="distribution-direction"
                       aria-pressed={selectedDirection === direction.key}
@@ -229,7 +239,7 @@ export default function DirectionDistribution({
             <h3 id={evidenceId + "-title"}>{selected.label} · {selected.count} 个 PR</h3>
             <PRList
               key={JSON.stringify([selectedDirection, source, query.get("from"), query.get("to")])}
-              items={entries.filter((entry) => prDirection(entry) === selectedDirection)}
+              items={evidence}
               searchLabel="搜索所选方向 PR"
               emptyMessage="当前日期与来源范围内，这个方向没有收录 PR。"
             />
