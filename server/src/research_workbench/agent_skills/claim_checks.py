@@ -348,7 +348,14 @@ def _research_tail(raw, start):
         elif char in "}]":
             stack.pop()
             if not stack:
-                return False, pos + 1
+                # A plain object may prefix another root object on this line.
+                # Do not search strings/nested values or cross a line boundary.
+                opener = re.compile(r"[^\S\r\n]*\{").match(raw, pos + 1)
+                if not opener:
+                    return False, pos + 1
+                stack, key = ["{"], True
+                pos = opener.end()
+                continue
         elif char == "," and len(stack) == 1:
             key = True
         pos += 1

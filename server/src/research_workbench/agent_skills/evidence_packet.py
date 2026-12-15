@@ -233,7 +233,7 @@ def _packet_directory(base, groups, items, fragments, gaps, limit):
     return result
 
 
-def _select(candidates, directory, available, sent, *, groups=()):
+def _select(candidates, directory, available, sent, *, groups=(), source_calls=None):
     """Read new groups first and rotate sources by unique SIDs already sent.
 
     Metadata is bounded and charged only for the fragments actually selected.
@@ -324,7 +324,8 @@ def _select(candidates, directory, available, sent, *, groups=()):
         source: len({s["sid"] for n in ns for s in entries[n]["members"]} & sent)
         for source, ns in by_source.items()
     }
-    order = sorted(by_source, key=lambda s: (counts[s], s))
+    source_calls = source_calls or {}
+    order = sorted(by_source, key=lambda s: (counts[s], source_calls.get(s, 0), s))
     chosen = {}
 
     def accept(additions):
@@ -334,6 +335,15 @@ def _select(candidates, directory, available, sent, *, groups=()):
         chosen.update(additions)
         return True
 
+    # Reserve a new table row before replay bundles can consume its space.
+    for source in order:
+        fresh_rows = [
+            n
+            for n in by_source[source]
+            if n in proposals and proposals[n] is not None and entries[n]["fresh"]
+        ]
+        if fresh_rows and accept({fresh_rows[0]: proposals[fresh_rows[0]]}):
+            break
     # Protect an entirely affordable small source (e.g. six rows) as a bundle.
     for source in order:
         ns = by_source[source]
@@ -341,7 +351,9 @@ def _select(candidates, directory, available, sent, *, groups=()):
             bundle = {n: None for n in ns}
             if not any(entries[n]["fresh"] for n in ns):
                 fresh = [n for n in proposals if entries[n]["fresh"] and n not in bundle]
-                if fresh and not any(assemble(bundle | {n: proposals[n]}) for n in fresh):
+                if fresh and not any(
+                    assemble(chosen | bundle | {n: proposals[n]}) is not None for n in fresh
+                ):
                     continue
             accept(bundle)
     # Give least-read sources their minimum complete group/row before filling.
@@ -384,6 +396,16 @@ def build(store, db, manifest, row, spec):
         )
     ]
     sent = {i for p in previous for i in p["spanIds"]}
+    source_ids = {}
+    for i, span in spans.items():
+        if span["text"] and span["kind"] != "axis":
+            source_ids.setdefault(span["sourceKey"], set()).add(i)
+    source_calls = {}
+    for p in previous:
+        selected = set(p["spanIds"])
+        for source, ids in source_ids.items():
+            if ids <= selected:
+                source_calls[source] = source_calls.get(source, 0) + 1
     stage = SimpleNamespace(
         stage=spec,
         query=question(db, row["run_id"], cp, manifest.query),
@@ -480,7 +502,9 @@ def build(store, db, manifest, row, spec):
         ],
         rule="未完整注入的图表不得用于断言作者没做实验；未核实/需回查原文。",
     )
-    items = _select(candidates, directory_info, available, sent, groups=directory)
+    items = _select(
+        candidates, directory_info, available, sent, groups=directory, source_calls=source_calls
+    )
     if not items:
         return [], None, spans, issues
     # A multi-line fact may only travel with all its physical evidence.
