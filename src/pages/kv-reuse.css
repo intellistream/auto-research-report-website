@@ -72,8 +72,9 @@
 .kv-terms dd { margin: 0; }
 .kv-guide summary { cursor: pointer; color: var(--brand-primary); font-weight: 650; }
 .kv-guide .kv-trace > small, .kv-guide .kv-figure > small { display: block; color: var(--ink-secondary); line-height: 1.6; }
+.kv-attention-matrix { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
 .kv-attention-grid {
-  display: grid; grid-template-columns: 4.2em repeat(3, minmax(0, 1fr)); align-items: center;
+  display: grid; grid-template-columns: 4.2em repeat(3, minmax(3.6rem, 1fr)); align-items: center;
   gap: .4rem .35rem; font-size: .9rem; text-align: center;
 }
 .kv-attention-grid > span { color: var(--ink-secondary); text-align: start; }
@@ -86,7 +87,7 @@
 .kv-attention-grid button:hover { border-color: var(--brand-primary); }
 .kv-attention-grid code, .kv-attention-grid strong {
   background: var(--bg-surface); padding: .3rem 0; white-space: nowrap; border-radius: .35rem;
-  font: .9rem/1.5 var(--font-mono); overflow: hidden;
+  font: .9rem/1.5 var(--font-mono);
 }
 .kv-attention-grid strong { color: var(--brand-primary); font-weight: 700; background: var(--brand-soft); position: relative; }
 .kv-attention-grid strong i { position: absolute; inset: auto auto 0 0; height: 4px; background: currentColor; }
@@ -114,7 +115,7 @@
 @media (max-width: 600px) {
   .kv-guide .kv-steps { display: grid; grid-template-columns: 1fr 1fr; }
   .kv-guide .kv-steps button { font-size: .84rem; padding: .35em .5em; line-height: 1.35; border-radius: .65rem; text-align: start; }
-  .kv-attention-grid { grid-template-columns: 3.3em repeat(3, minmax(0, 1fr)); gap: .3rem; font-size: .8rem; }
+  .kv-attention-grid { grid-template-columns: 3.1em repeat(3, minmax(3rem, 1fr)); gap: .3rem .2rem; font-size: .8rem; }
   .kv-attention-grid code, .kv-attention-grid strong { font-size: .8rem; }
   .kv-guide .kv-block code { gap: .1rem; font-size: .8rem; }
   .kv-guide .kv-block code span { min-width: 1em; }

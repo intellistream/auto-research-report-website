@@ -21,6 +21,7 @@ import type { Catalog } from "../pages/report-preview-data";
 import { preloadTopicDirectory } from "../pages/topic-directory-loader";
 import { workbenchEntry } from "../pages/workbench-api";
 import DeferredCommandSearch from "./DeferredCommandSearch";
+import { ReaderTools } from "./ReaderTools";
 import ResearchAssistant from "./ResearchAssistant";
 import WorkbenchSelectionAssistant from "./WorkbenchSelectionAssistant";
 import "./shell.css";
@@ -86,15 +87,18 @@ export default function SiteLayout({
   const previousPath = useRef(pathname);
   const [searchOpen, setSearchOpen] = useState(false);
   const [assistantHidden, setAssistantHidden] = useState(false);
+  const menuToggle = useRef<HTMLButtonElement>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
 
   useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
 
   const legacyWorkbenchChat = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && import.meta.env.VITE_CHAT_API_URL?.trim() === "/api/chat";
-  const homeAssistant = pathname === "/" && import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat;
+  const headerAssistant = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat;
   const [assistantSlot, setAssistantSlot] = useState<HTMLSpanElement | null>(null);
   const privateResearch = /^\/research(?:\/|$)/.test(pathname) && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+  const authPage = pathname === "/login" || pathname === "/register";
+  const showLauncher = !privateResearch && !authPage;
   const reading = pathname.startsWith("/reports/");
   const latestDay = days[0];
   const mirrorOrigin = getPublicMirrorOrigin();
@@ -137,6 +141,21 @@ export default function SiteLayout({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest(".site-nav-mobile, .site-mobile-toggle")) setMobileMenuOpen(false);
+    };
+    const largeScreen = window.matchMedia?.("(min-width: 1441px)");
+    const closeOnResize = () => { if (largeScreen.matches) setMobileMenuOpen(false); };
+    document.addEventListener("pointerdown", outside);
+    largeScreen?.addEventListener?.("change", closeOnResize);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      largeScreen?.removeEventListener?.("change", closeOnResize);
+    };
+  }, [mobileMenuOpen]);
+
   function toggleTheme() {
     const next = theme === "light" ? "dark" : "light";
     setTheme(next);
@@ -149,7 +168,7 @@ export default function SiteLayout({
   }
 
   return (
-    <WorkbenchSelectionAssistant launcherSlot={homeAssistant ? assistantSlot : null} hideLauncher={privateResearch} hidden={(!homeAssistant && assistantHidden) || pathname === "/login" || pathname === "/register"}>
+    <WorkbenchSelectionAssistant launcherSlot={headerAssistant && showLauncher ? assistantSlot : undefined} hideLauncher={privateResearch} hidden={(!headerAssistant && assistantHidden) || authPage}>
     <div className="docx-preview site-shell-root">
       <a
         className="docx-skip"
@@ -172,7 +191,12 @@ export default function SiteLayout({
         </div>
       )}
 
-      <header className="site-header" onKeyDown={e => { if (e.key === "Escape") setMobileMenuOpen(false); }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setMobileMenuOpen(false); }}>
+      <header className="site-header" onKeyDown={event => {
+        if (event.key === "Escape" && mobileMenuOpen) {
+          setMobileMenuOpen(false);
+          menuToggle.current?.focus({ preventScroll: true });
+        }
+      }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setMobileMenuOpen(false); }}>
         <div className="site-header-inner">
           <Link className="site-brand" to="/" aria-label="社区研报首页">
             <span className="site-brand-emblem" aria-hidden="true">
@@ -224,7 +248,7 @@ export default function SiteLayout({
               <span className="site-search-placeholder">检索 PR / 日报 / 专题 / MOD…</span>
               <kbd aria-hidden="true">Ctrl K</kbd>
             </button>
-            {homeAssistant && <span ref={setAssistantSlot} className="home-assistant-slot" />}
+            {headerAssistant && showLauncher && <span ref={setAssistantSlot} className="site-assistant-slot" />}
 
             <button
               type="button"
@@ -238,7 +262,9 @@ export default function SiteLayout({
 
             <button
               type="button"
+              ref={menuToggle}
               className="site-icon-btn site-mobile-toggle"
+              aria-controls={mobileMenuOpen ? "site-nav-menu" : undefined}
               aria-expanded={mobileMenuOpen}
               aria-label={mobileMenuOpen ? "收起导航菜单" : "展开导航菜单"}
               onClick={() => setMobileMenuOpen((v) => !v)}
@@ -250,7 +276,7 @@ export default function SiteLayout({
         </div>
 
         {mobileMenuOpen && (
-          <nav onClick={() => setMobileMenuOpen(false)} className="site-nav-mobile" aria-label="移动端主导航">
+          <nav id="site-nav-menu" onClick={() => setMobileMenuOpen(false)} className="site-nav-mobile" aria-label="移动端主导航">
             <NavLink to="/" end>
               <Compass size={16} aria-hidden />
               优化总览
@@ -284,14 +310,16 @@ export default function SiteLayout({
       <WorkbenchSessionNotice />
 
       <div className="docx-workspace site-workspace">
-        <main
-          className={wide ? "docx-main docx-main-wide" : "docx-main"}
-          id="main-content"
-          ref={mainRef}
-          tabIndex={-1}
-        >
-          {children}
-        </main>
+        <ReaderTools>
+          <main
+            className={wide ? "docx-main docx-main-wide" : "docx-main"}
+            id="main-content"
+            ref={mainRef}
+            tabIndex={-1}
+          >
+            {children}
+          </main>
+        </ReaderTools>
       </div>
 
       <footer className="site-footer">
@@ -333,6 +361,9 @@ export default function SiteLayout({
                   <Link to="/topics">技术专题综述</Link>
                 </li>
                 <li>
+                  <Link to="/group-mods">组内 MOD</Link>
+                </li>
+                <li>
                   <Link to="/contributors">项目贡献者</Link>
                 </li>
               </ul>
@@ -372,9 +403,9 @@ export default function SiteLayout({
         <div className="site-footer-bottom">
           <span>每一条工程进展均保留原始 PR 链接与版本校验 · 只读研究门户</span>
           <span>北京时间 (Asia/Shanghai){latestDay ? ` · 最新收录至 ${latestDay}` : ""}</span>
-          {!homeAssistant && <button className="research-assistant-visibility" type="button"
+          {!headerAssistant && showLauncher && <button className="research-assistant-visibility" type="button"
             aria-pressed={!assistantHidden} onClick={() => setAssistantHidden(value => !value)}>
-            {assistantHidden ? "显示" : "隐藏"}{import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat ? " AI 检索入口" : "浮动提问入口"}
+            {assistantHidden ? "显示" : "隐藏"}浮动提问入口
           </button>}
         </div>
       </footer>
@@ -385,7 +416,7 @@ export default function SiteLayout({
         days={days}
         catalog={catalog}
       />
-      <ResearchAssistant raised={legacyWorkbenchChat} hidden={(import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat) || assistantHidden || privateResearch || pathname === "/login" || pathname === "/register"} />
+      <ResearchAssistant raised={legacyWorkbenchChat} hidden={headerAssistant || assistantHidden || !showLauncher} />
     </div>
     </WorkbenchSelectionAssistant>
   );

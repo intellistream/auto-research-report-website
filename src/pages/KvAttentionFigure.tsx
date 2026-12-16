@@ -24,23 +24,25 @@ export default function KvAttentionFigure() {
 
   return <figure className="kv-trace kv-attention" aria-labelledby="kv-attention-title">
     <figcaption id="kv-attention-title">选一个位置，看它能读到哪些信息</figcaption>
-    <div className="kv-attention-grid" role="group" aria-label="切换查询位置">
-      <span>查询 Q</span>
-      {tokens.map((token, i) => <button type="button" key={token} aria-pressed={i === position}
-        onClick={() => setPosition(i)}>{token}</button>)}
-    </div>
-    <div className="kv-attention-grid">
-      <span>键 K</span>
-      {keys.map((key, i) => <code key={i} className={weights[i] === 0 ? "is-masked" : ""}>({key.join(", ")})</code>)}
-      <span>得分</span>
-      {scores.map((score, i) => <code key={i} className={weights[i] === 0 ? "is-masked" : ""}>
-        {Number.isFinite(score) ? Number(score.toFixed(2)) : "遮住"}</code>)}
-      <span>权重</span>
-      {weights.map((weight, i) => <strong key={i} className={weight === 0 ? "is-masked" : ""}>
-        {(weight * 100).toFixed(1)}%<i aria-hidden="true" style={{ width: weight * 100 + "%" }} />
-      </strong>)}
-      <span>值 V</span>
-      {values.map((value, i) => <code key={i} className={weights[i] === 0 ? "is-masked" : ""}>({value.join(", ")})</code>)}
+    <div className="kv-attention-matrix">
+      <div className="kv-attention-grid" role="group" aria-label="切换查询位置">
+        <span>查询 Q</span>
+        {tokens.map((token, i) => <button type="button" key={token} aria-pressed={i === position}
+          onClick={() => setPosition(i)}>{token}</button>)}
+      </div>
+      <div className="kv-attention-grid">
+        <span>键 K</span>
+        {keys.map((key, i) => <code key={i} className={weights[i] === 0 ? "is-masked" : ""}>({key.join(", ")})</code>)}
+        <span>得分</span>
+        {scores.map((score, i) => <code key={i} className={weights[i] === 0 ? "is-masked" : ""}>
+          {Number.isFinite(score) ? Number(score.toFixed(2)) : "遮住"}</code>)}
+        <span>权重</span>
+        {weights.map((weight, i) => <strong key={i} className={weight === 0 ? "is-masked" : ""}>
+          {(weight * 100).toFixed(1)}%<i aria-hidden="true" style={{ width: weight * 100 + "%" }} />
+        </strong>)}
+        <span>值 V</span>
+        {values.map((value, i) => <code key={i} className={weights[i] === 0 ? "is-masked" : ""}>({value.join(", ")})</code>)}
+      </div>
     </div>
     <div className="kv-attention-result" aria-live="polite">
       <strong>「{tokens[position]}」的输出</strong><code>({output.join(", ")})</code>

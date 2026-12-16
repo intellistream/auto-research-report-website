@@ -12,7 +12,7 @@ import "../features/group-mods/group-mods.css";
 import ResearchAtlas from "../features/group-mods/ResearchAtlas";
 import { ResearchCompanion } from "../features/group-mods/ResearchCompanion";
 import { findComparisonByRelation } from "../features/group-mods/research-comparisons";
-import { isResearchAtlasRoute, researchAtlas, researchDirectoryQuery, researchHref } from "../features/group-mods/research-atlas";
+import { isResearchAtlasRoute, researchAtlas, researchDirectoryQuery, researchHref, researchStage } from "../features/group-mods/research-atlas";
 
 export default function GroupMods() {
  const location=useLocation();const [query]=useSearchParams();
@@ -43,7 +43,7 @@ export default function GroupMods() {
  if (!segment) return <Navigate replace to={researchHref(query,{
    view:"research-community", search:query.get("search")??query.get("q"), q:null,
    comparison:query.get("comparison")??(oldStatus==="supported"?"direct":oldStatus==="rejected"?"no":null), relationStatus:null,
-   stage:null,kind:null,snapshot:null,mod:null,status:null,review:null,relation:null,
+   stage:researchStage(query),kind:null,snapshot:null,mod:null,status:null,review:null,relation:null,
  })}/>;
  return <ResearchAtlas/>;
 }

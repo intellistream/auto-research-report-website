@@ -19,6 +19,28 @@ function directory(query = "") {
 }
 
 describe("workbench MOD catalog", () => {
+  it("preserves a home stage across paging, details and directory return", async () => {
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const GroupMods = (await import("../../pages/GroupMods")).default;
+    const { container } = render(<MemoryRouter initialEntries={["/group-mods?stage=decode"]}><GroupMods /></MemoryRouter>);
+    expect(container.querySelector(".gm-stage-scope")?.textContent).toContain("循环生成 · 已关联 17 项");
+    expect(container.querySelector('[aria-label="下一页"]')?.getAttribute("href")).toContain("stage=decode");
+    fireEvent.click(container.querySelector('[aria-label="下一页"]')!);
+    expect(container.querySelectorAll(".gm-directory summary")).toHaveLength(7);
+    fireEvent.click(container.querySelector(".gm-directory summary")!);
+    fireEvent.click(container.querySelector(".gm-directory details[open] .gm-card-bottom a")!);
+    expect(container.querySelector(".gm-back")?.getAttribute("href")).toContain("stage=decode");
+    fireEvent.click(container.querySelector(".gm-back")!);
+    expect(container.querySelectorAll(".gm-directory summary")).toHaveLength(7);
+    fireEvent.change(container.querySelector(".gm-stage-scope select")!, { target: { value: "speculative" } });
+    expect(container.querySelectorAll(".gm-directory summary")).toHaveLength(1);
+    expect(container.querySelector(".gm-directory summary")?.id).toBe("entry-diffspec");
+    fireEvent.change(container.querySelector(".gm-stage-scope select")!, { target: { value: "pd_transfer" } });
+    expect(container.textContent).toContain("本环节暂无已标注的关联");
+    expect(container.querySelector(".gm-directory")).toBeNull();
+    fireEvent.click(container.querySelector(".gm-stage-scope button")!);
+    expect(container.querySelector(".gm-result")?.textContent).toContain("共 84 项");
+  });
   it("keeps each MOD reachable exactly once, with short last page", () => {
     const container = directory();
     const ids = new Set<string>();

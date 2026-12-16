@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import OriginalNotesDrawer from "../pages/OriginalNotesDrawer";
 import ResearchAssistant from "./ResearchAssistant";
 import SiteLayout from "./SiteLayout";
 
@@ -116,18 +117,46 @@ describe("research assistant minimize and restore", () => {
     expect(screen.getByRole("dialog", { name: "小马检索" })).toBeTruthy();
   });
 
-  it("floats the reports launcher outside the header and lets the footer hide and restore it", () => {
+  it.each(["/reports", "/reports/2026-12-14", "/topics", "/topics/kv-reuse", "/group-mods", "/contributors"])(
+    "uses the same header assistant on %s, without a floating button or visibility toggle", path => {
+      vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+      vi.stubEnv("VITE_CHAT_API_URL", "");
+      render(<MemoryRouter initialEntries={[path]}><SiteLayout days={[]}><p>内容</p></SiteLayout></MemoryRouter>);
+      const trigger = screen.getByRole("button", { name: "打开小马检索" });
+      expect(trigger.closest("header")).toBeTruthy();
+      expect(document.querySelector(".wb-selection-assistant-trigger")).toBeNull();
+      expect(screen.queryByRole("button", { name: /检索入口/ })).toBeNull();
+      fireEvent.click(trigger);
+      const dialog = screen.getByRole("dialog", { name: "小马检索" });
+      expect(dialog.querySelector("a")?.getAttribute("href")).toContain("login");
+      fireEvent.pointerDown(document.body);
+      expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
+    }
+  );
+  it.each(["/research", "/login", "/register"])("avoids redundant controls on %s", path => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
     vi.stubEnv("VITE_CHAT_API_URL", "");
-    render(<MemoryRouter initialEntries={["/reports"]}><SiteLayout days={[]}><p>报告正文</p></SiteLayout></MemoryRouter>);
-    const launcher = () => screen.queryByRole("button", { name: "打开小马 AI 检索" });
-    expect(launcher()?.closest(".wb-selection-assistant")).toBeTruthy();
-    expect(launcher()?.closest("header")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "隐藏 AI 检索入口" }));
-    expect(launcher()).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "显示 AI 检索入口" }));
-    fireEvent.click(launcher()!);
-    expect(screen.getByRole("dialog", { name: "小马 AI 检索" })).toBeTruthy();
+    render(<MemoryRouter initialEntries={[path]}><SiteLayout days={[]}><p>内容</p></SiteLayout></MemoryRouter>);
+    expect(screen.queryByRole("button", { name: /打开小马|检索入口/ })).toBeNull();
+  });
+
+  it("keeps the report controls outside the text and returns keyboard focus when closing navigation", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    vi.stubEnv("VITE_CHAT_API_URL", "");
+    const onOpen = vi.fn();
+    render(<MemoryRouter initialEntries={["/reports/2026-12-14"]}><SiteLayout days={[]}>
+      <OriginalNotesDrawer open={false} onOpen={onOpen} onClose={vi.fn()} onCollapse={vi.fn()}>内容</OriginalNotesDrawer>
+    </SiteLayout></MemoryRouter>);
+    const tools = screen.getByRole("group", { name: "阅读工具" });
+    expect(tools.closest("main")).toBeNull();
+    fireEvent.click(within(tools).getByRole("button", { name: "笔记" }));
+    expect(onOpen).toHaveBeenCalledOnce();
+    const menu = screen.getByRole("button", { name: "展开导航菜单" });
+    fireEvent.click(menu);
+    const nav = screen.getByRole("navigation", { name: "移动端主导航" });
+    fireEvent.keyDown(within(nav).getByRole("link", { name: "贡献者" }), { key: "Escape" });
+    expect(document.activeElement).toBe(menu);
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("keeps the PR #88 private /research guard and the footer visibility toggle", async () => {

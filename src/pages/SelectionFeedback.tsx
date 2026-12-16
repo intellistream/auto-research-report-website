@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { ReaderTool } from "../shell/ReaderTools";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
@@ -234,8 +235,8 @@ function SelectionFeedbackDrawer({ selection, preview, disabled = false, onOpene
     {selection && <button ref={trigger} type="button" disabled={disabled} aria-expanded={open} aria-controls={id}
       onClick={() => show(selection)}>反馈意见</button>}
     {host && (persistent || draft) && createPortal(<div data-selection-ignore="true" onKeyUp={event => event.stopPropagation()}>
-      {(!tabOwner || tabOwner === id) && <button ref={tab} type="button" className="public-notes-tab selection-feedback-tab"
-        aria-label={draft ? "继续编辑反馈" : "打开反馈面板"} aria-controls={id} aria-expanded={open} onClick={() => open ? setOpen(false) : show(draft)}>反馈</button>}
+      {(!tabOwner || tabOwner === id) && <ReaderTool local={host !== document.body}><button ref={tab} type="button" className="public-notes-tab selection-feedback-tab"
+        aria-label={draft ? "继续编辑反馈" : "打开反馈面板"} aria-controls={id} aria-expanded={open} onClick={() => open ? setOpen(false) : show(draft)}>反馈</button></ReaderTool>}
       <aside ref={panel} id={id} className="public-notes-drawer selection-feedback-drawer" data-open={open}
         style={{ width: displayedWidth }} role="dialog" aria-labelledby={id + "-title"} aria-hidden={!open} inert={!open}>
         <div className="public-notes-resizer" role="separator" tabIndex={0} aria-label="调整反馈面板宽度"

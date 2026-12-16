@@ -4,7 +4,8 @@ import { Fragment, useEffect, useRef } from "react";
 import { Boxes, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { Badge, Empty, External, PyramidKvMmluEvidence } from "./components";
 import { ResearchDirections } from "./ResearchDirections";
-import { filterResearchMods, researchAtlas, researchHref, researchStatusLabels, researchTeamLabels } from "./research-atlas";
+import { inferenceStageNames } from "./stages";
+import { mappedStages, researchStage, filterResearchMods, researchAtlas, researchHref, researchStatusLabels, researchTeamLabels } from "./research-atlas";
 import { comparisonLabels, comparisonReviewedOn, comparisonSearchText, comparisonTypes, countResearchComparisons, researchComparisons } from "./research-comparisons";
 import type { ComparisonStatus, ResearchComparison } from "./research-comparisons";
 import { ComparisonStatusBadge, ResearchComparisonDetail } from "./ResearchComparisonDetail";
@@ -17,10 +18,7 @@ const pageSize = 10;
 const directory = researchAtlas.categories.flatMap(category =>
   researchAtlas.mods.filter(mod => mod.classification === category.id)
 );
-const teams = Object.entries(researchTeamLabels).map(([id, label]) => ({
-  id, label, count: directory.filter(mod => mod.team === id).length
-}));
-const comparisonTotals = countResearchComparisons();
+const mappedCount = directory.filter(mod => mappedStages(mod.id).length > 0).length;
 
 export default function ResearchAtlas() {
   const [query, setQuery] = useSearchParams();
@@ -32,6 +30,12 @@ export default function ResearchAtlas() {
   const status = requestedStatus === "supported" ? "direct"
     : requestedStatus === "rejected" ? "no"
     : Object.hasOwn(comparisonLabels, requestedStatus) ? requestedStatus as ComparisonStatus : null;
+  const stage = researchStage(query);
+  const scope = stage ? directory.filter(mod => mappedStages(mod.id).includes(stage)) : directory;
+  const teams = Object.entries(researchTeamLabels).map(([id, label]) => ({
+    id, label, count: scope.filter(mod => mod.team === id).length
+  }));
+  const comparisonTotals = countResearchComparisons(scope.map(mod => mod.id));
   const matchingMods = filterResearchMods({ ...researchAtlas, mods: directory }, query, comparisonSearchText);
   const visible = status ? matchingMods.filter(mod => researchComparisons.get(mod.id)?.kind === status) : matchingMods;
   const pages = Math.max(1, Math.ceil(visible.length / pageSize));
@@ -76,14 +80,14 @@ export default function ResearchAtlas() {
         <p>{selected ? selected.subcategory : "按研究方向和团队查看每项 MOD 解决的问题、采用的方法和已有结果。"}</p>
         <div className="gm-hero-meta"><span>取材截至 {researchAtlas.asOf}</span><External href="https://vllm-hust.sage.org.ai/plugins.html">插件页</External></div>
       </div>
-      {compact && !requestedId && <button className="gm-jump" type="button" onClick={() => {
+      {compact && !requestedId && scope.length > 0 && <button className="gm-jump" type="button" onClick={() => {
         const list = document.getElementById("mod-catalog");
         list?.focus({ preventScroll: true });
         list?.scrollIntoView();
       }}>跳到 MOD 目录 · {visible.length} 项 ↓</button>}
     </header>
     <nav className="gm-nav" aria-label="组内 MOD 导航">
-      <Link aria-current={!communityView ? "page" : undefined} to="/group-mods">研究概览</Link>
+      <Link aria-current={!communityView ? "page" : undefined} to={stage ? researchHref(new URLSearchParams(returnHref.split("?")[1]), { view: "research" }) : "/group-mods"}>研究概览</Link>
       <Link aria-current={communityView ? "page" : undefined} to={researchHref(new URLSearchParams(returnHref.split("?")[1]), {view:"research-community"})}>MOD 与社区对照</Link>
       <Link to={"/group-mods/questions?" + companionQuery}>后续研究问题</Link>
       <Link to={"/group-mods/sources?" + companionQuery}>来源与口径</Link>
@@ -99,9 +103,21 @@ export default function ResearchAtlas() {
         {comparisonView ? <ResearchComparisonDetail mod={selected} comparison={researchComparisons.get(selected.id)} relation={query.get("relation")} /> : <ResearchProfile mod={selected} />}
       </> : <Empty>未找到该研究组件。</Empty>}
     </> : <>
-      {communityView && <section className="gm-panel">
+      {stage && <section className="gm-stage-scope" data-selection-ignore="true" aria-label="当前推理环节">
+        <label>推理环节
+          <select value={stage} onChange={e => update("stage", e.target.value)}>
+            {Object.entries(inferenceStageNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
+        <div>
+          <strong>{scope.length ? inferenceStageNames[stage] + " · 已关联 " + scope.length + " 项" : "本环节暂无已标注的关联"}</strong>
+          <p>目录共 {directory.length} 项，已有 {mappedCount} 项标注推理环节。未标注的条目仍可在完整目录查看。</p>
+        </div>
+        <button type="button" onClick={() => setQuery(communityView ? { view: "research-community" } : {})}>查看全部 MOD</button>
+      </section>}
+      {communityView && scope.length > 0 && <section className="gm-panel">
         <h2>社区对照</h2>
-        <p className="gm-muted">{researchComparisons.size} 项已复核 · 原文核查日期 {comparisonReviewedOn}</p>
+        <p className="gm-muted">{stage ? "本环节 " : ""}{scope.length} 项已复核 · 原文核查日期 {comparisonReviewedOn}</p>
         <div className="gm-atlas-comparison-counts" role="group" aria-label="按社区对照判定筛选">
           {comparisonTypes.map(kind => <button key={kind} type="button" aria-pressed={status === kind}
             onClick={() => update("comparison", status === kind ? "" : kind)}>
@@ -109,7 +125,8 @@ export default function ResearchAtlas() {
           </button>)}
         </div>
       </section>}
-      <ResearchDirections count={visible.length} showComparisons={communityView} selected={query.get("category")} onSelect={id => update("category", id)} />
+      {!stage && <ResearchDirections count={visible.length} showComparisons={communityView} selected={query.get("category")} onSelect={id => update("category", id)} />}
+      {scope.length > 0 && <>
       {compact && <h2 id="mod-catalog" tabIndex={-1}>MOD 目录</h2>}
       <div className="gm-filters">
         <label className="gm-search"><span><Search size={15} aria-hidden />检索 MOD</span>
@@ -129,12 +146,13 @@ export default function ResearchAtlas() {
         </select></label>
         <button type="button" onClick={() => setQuery(communityView ? { view: "research-community" } : {})}>重置筛选</button>
       </div>
-      <p id="mod-results" tabIndex={-1} className="gm-result" role="status">{compact && visible.length ? <>第 {start + 1}–{start + rows.length} 项 · 共 {visible.length} 项{visible.length < directory.length && "匹配"}</> : <>{visible.length} / {directory.length} 项 MOD 与支撑组件</>}</p>
+      <p id="mod-results" tabIndex={-1} className="gm-result" role="status">{stage && inferenceStageNames[stage] + " · "}{compact && visible.length ? <>第 {start + 1}–{start + rows.length} 项 · 共 {visible.length} 项{visible.length < directory.length && "匹配"}</> : <>{visible.length} / {directory.length} 项 MOD 与支撑组件</>}</p>
       {compact && pages > 1 && <CatalogPages page={page} pages={pages} query={query} />}
       {visible.length ? <div className={compact ? "gm-directory" : "gm-grid"}>{rows.map(mod => <ResearchCard key={mod.id} mod={mod} comparison={researchComparisons.get(mod.id)}
           showComparison={communityView} href={researchHref(query, { researchMod: mod.id })} compareHref={researchHref(query, { researchMod: mod.id, section: "compare" })} />)}</div>
         : <Empty>当前条件没有匹配的 MOD，可以调整或重置筛选。</Empty>}
       {compact && pages > 1 && <CatalogPages page={page} pages={pages} query={query} bottom />}
+      </>}
     </>}
   </div>;
 }

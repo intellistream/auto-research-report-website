@@ -172,3 +172,50 @@
 .public-notes-drawer .wb-structured-block { margin-inline:0; white-space:pre-wrap; overflow-wrap:anywhere; }
 .public-notes-drawer textarea, .public-notes-drawer input { max-width:100%; box-sizing:border-box; }
 .public-notes-drawer .wb-selection-colors, .public-notes-group { flex-wrap:wrap; }
+
+/* In narrow readers the tools share a row above the article, outside its selectable text. */
+@media screen and (max-width: 1240px) {
+  .site-reader-tools:not(:empty) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: var(--site-reading-width);
+    margin-inline: auto;
+    padding: 12px var(--site-gutter) 0;
+  }
+  .site-reader-tools:not(:empty)::before {
+    content: "阅读工具";
+    color: var(--ink-tertiary);
+    font-size: 12px;
+    margin-right: auto;
+  }
+  .site-reader-tools > .public-notes-tab {
+    position: static;
+    z-index: auto;
+    writing-mode: horizontal-tb;
+    letter-spacing: normal;
+    width: auto;
+    height: 36px;
+    min-width: 62px;
+    padding: 4px 14px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    color: var(--ink-secondary);
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: none;
+  }
+  .site-reader-tools > .public-notes-tab[aria-expanded="true"] {
+    color: var(--brand-primary);
+    border-color: var(--border-accent);
+    background: var(--brand-soft);
+  }
+}
+.site-reader-tools > .selection-feedback-tab { order: 1; }
+@media screen and (min-width: 1241px) {
+  .site-reader-tools > .public-notes-tab { z-index: 78; }
+  .site-shell-root:has(+ .wb-selection-assistant .wb-selection-assistant-panel) .site-reader-tools {
+    visibility: hidden;
+  }
+}
+@media print { .site-reader-tools { display: none; } }

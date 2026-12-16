@@ -74,7 +74,18 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
   }, [open]);
   const available = !!state?.session?.authenticated && !state.checking && !state.validating && !state.checkError && Date.parse(state.session.expires_at) > Date.now();
-  const close = () => { setPanel(null); setSearch(""); trigger.current?.focus(); };
+  const close = () => { setPanel(null); setSearch(""); trigger.current?.focus({ preventScroll: true }); };
+  useEffect(() => {
+    if (!open || !launcherSlot || state?.session) return;
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !panelElement.current?.contains(event.target) && !trigger.current?.contains(event.target)) {
+        setPanel(null);
+        setSearch("");
+      }
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [open, launcherSlot, state?.session]);
   useEffect(() => { setPanel(null); setSearch(""); setDeleted(new Set()); }, [scope]);
   useEffect(() => state?.onClearMemory?.(() => { api.clear(); setPanel(null); setSearch(""); setDeleted(new Set()); }), [api, state?.onClearMemory]);
   function openSelection(reference: StructuredReferenceChip, quote: string) {
@@ -86,7 +97,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
   const bridge = enabled ? { openSelection } : null;
   const name = launcherSlot ? "小马检索" : "小马 AI 检索";
   const closeLabel = launcherSlot ? "关闭小马检索" : "关闭 AI 检索";
-  const launcher = <button ref={trigger} hidden={hideLauncher} type="button" className={launcherSlot ? "site-icon-btn home-ai-trigger" : "wb-selection-assistant-trigger"}
+  const launcher = <button ref={trigger} hidden={hideLauncher} type="button" className={launcherSlot ? "site-icon-btn site-ai-trigger" : "wb-selection-assistant-trigger"}
     aria-label={"打开" + name} title={name} aria-expanded={open}
     onKeyDown={event => {
       if (open && event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
@@ -104,7 +115,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
   </button>;
   return <AgentSelectionProvider value={bridge}>{children}
     {enabled && !hidden && <div className="wb-selection-assistant" data-selection-ignore="true" data-quote-docked={quoteDocked} data-quote-expanded={quoteExpanded}>
-      {launcherSlot ? createPortal(launcher, launcherSlot) : launcher}
+      {launcherSlot ? createPortal(launcher, launcherSlot) : launcherSlot === null ? null : launcher}
       {open && <section ref={panelElement} style={panelSize} className="workbench wb-selection-assistant-panel" role="dialog" aria-label={name} onKeyDown={event => {
         // Escape belongs to the IME or an inner menu/drawer before the host.
         if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
