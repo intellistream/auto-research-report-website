@@ -292,8 +292,12 @@
     translate: 0 calc(-23% * var(--story-exit, 0));
   }
 }
+/* Keep the plots and their labels in front of the particle layer. */
+.overview-v3[data-engine-motion] .mx-layout {
+  position: relative;
+}
 .engine-dust {
-  position: absolute;
+  position: fixed;
   top: 0;
   left: 0;
   width: 100%;
@@ -333,6 +337,9 @@
     inset: 34% -10px -8px;
     background: radial-gradient(ellipse 50% 72% at 52% 57%,rgb(var(--mist)/.13),transparent);
   }
+}
+@media print {
+  .engine-dust { display: none; }
 }
 @media (forced-colors:active) {
   .engine-story h1 { -webkit-text-fill-color: currentColor; }

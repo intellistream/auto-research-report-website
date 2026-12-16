@@ -18,8 +18,8 @@ function scatterPoints() {
   };
   return planes.flatMap(({ y }, layer) => {
     const dots = [];
-    for (let u = -50; u <= 50; u += 2.3) {
-      for (let v = -50; v <= 50; v += 2.3) {
+    for (let u = -50; u <= 50; u += 2.15) {
+      for (let v = -50; v <= 50; v += 2.15) {
         const x = u - v;
         const rim = Math.max(u, v) >= 47;
         const top = layer === 3;
@@ -42,6 +42,7 @@ function scatterPoints() {
           alpha: 0.48 + random() * 0.52,
           star: random() < 0.015,
           streak: random() < 0.137,
+          flight: random(),
         });
       }
     }
@@ -64,13 +65,15 @@ export function useEngineDust(
     if (!svg || !canvas || !header || !track || !svg.pauseAnimations || paused) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
     const lead = 10;
-    const pad = 18;
+    let lastScroll = -Infinity, energy = 0;
     let points: ReturnType<typeof scatterPoints> | undefined;
     let ctx: CanvasRenderingContext2D | null = null;
     let request = 0,
       previous = 0;
     let x = 0,
       center = 0,
+      gutter = 0,
+      origin = 0,
       hold = 0,
       height = 0,
       scale = 1,
@@ -88,8 +91,9 @@ export function useEngineDust(
       header!.style.removeProperty("--story-exit");
     }
 
-    function draw(t: number) {
-      const opacity = smooth(0.009, 0.14, t) * (1 - smooth(0.72, 1, t));
+    function draw(t: number, energy: number) {
+      const release = smooth(0.57, 1, t);
+      const opacity = smooth(0.009, 0.14, t) * (1 - release * (1 - energy * 0.5));
       svg!.style.opacity = String(1 - smooth(0.025, 0.194, t));
       header!.style.setProperty("--story-exit", String(smooth(0.11, 0.215, t)));
       if (opacity <= 0) {
@@ -117,7 +121,16 @@ export function useEngineDust(
       const open = smooth(0.06, 0.355, t);
       const leave = smooth(0.55, 1, t);
       const cx = x + (width / 2 - x) * open;
-      const cy = pad + center + (height / 2 - center) * open;
+      const pageShift = Math.min(offset, lead) + Math.max(0, offset - lead - hold);
+      const headerTop = origin - pageShift;
+      // Keep the launch in view on a fast swipe, without slowing page scroll.
+      const launchTop = Math.max(headerTop, origin - lead - depth * release);
+      const cy = launchTop + center + (height / 2 - center) * open;
+      const horizon = Math.max(0, headerTop + height);
+      const bottom = Math.max(depth - cy, 1);
+      const reach = 0.68 + 1.29 * t;
+      const spread = smooth(0.055, 0.35, t);
+      const drift = Math.max(0, pageShift - height) / depth;
       const radius = (0.18 + 0.37 * open + 0.36 * leave) * width;
       const amplitude = height * (0.29 + 0.085 * open + 0.28 * leave);
       const size = Math.max(0.63, scale);
@@ -126,7 +139,7 @@ export function useEngineDust(
       const flash = smooth(0.075, 0.205, t) * (1 - smooth(0.225, 0.52, t));
       // An elongated core gives the flash a soft falloff without a blur
       // filter per particle, even on high pixel density displays.
-      if (beam > 0) {
+      if (beam > 0 && horizon > 0) {
         c.save();
         c.translate(cx, cy);
         c.scale(radius, amplitude * 1.65);
@@ -151,6 +164,8 @@ export function useEngineDust(
       }
 
       for (const point of points) {
+        const arm = point.flight >= 0.43 && point.flight < 0.75;
+        if (release === 1 && !arm) continue;
         const peel = smooth(point.lag, point.lag + 0.188, t);
         const p = point.phase;
         const direction = point.side;
@@ -166,12 +181,41 @@ export function useEngineDust(
         const rise = (0.034 + bend) * Math.sin(angle) + point.scatter * (0.029 + 0.64 * leave);
         const dx = direction * radius * stream * (1 + 0.48 * jet);
         const dy = direction * amplitude * (rise + 0.55 * point.fuzz + jet * point.scatter);
-        const px = cx + point.x * scale * (1 - peel) + dx * peel;
-        const py = cy + point.y * scale * (1 - peel) + dy * peel;
+        let px = cx + point.x * scale * (1 - peel) + dx * peel;
+        let py = cy + point.y * scale * (1 - peel) + dy * peel;
+        // Keep the heart of the wave in the cover. The other fragments
+        // peel off in two twisting streams and a faster, wider spray.
+        const fly = point.flight < 0.43 ? 0 : smooth(0.046 + point.lag * 0.54, 0.255 + point.lag * 0.45, t);
+        if (fly > 0) {
+          let endX: number, endY: number;
+          if (arm) {
+            const path = p * (0.95 + 0.28 * spread) + point.scatter * 0.03 + 0.17 * (t - 0.36);
+            const twist = (path * 1.38 - t * 0.7 - drift * 0.52) * tau + point.layer * 0.75 + point.fuzz;
+            const sweep = 1 - (1 - clamp(path * 1.42)) ** 5;
+            const margin = 0.465 + 0.033 * Math.sin(twist) + 0.066 * point.fuzz;
+            const rim = 0.496 - (gutter / width) * (0.54 + 0.43 * Math.sin(twist) + point.fuzz);
+            const span = sweep * margin * (1 - release) + rim * release;
+            endX = width * (0.5 + direction * span);
+            endY = (cy + path * bottom) * (1 - release) + depth * (path - 0.215) * release;
+          } else {
+            endX = cx + direction * width * (p * 0.52 * reach + 0.22 * leave);
+            endY = cy + bottom * ((0.46 + 0.68 * point.scatter) * reach + 0.25 * leave);
+          }
+          px += fly * (endX - px);
+          py += fly * (endY - py);
+        }
         if (px < 0 || px > width || py < 0 || py > depth) continue;
-        const edge = smooth(0, 28, Math.min(py, depth - py));
-        const w = point.weight * size * (1 + peel * (0.49 + 0.27 * z));
-        const alpha = opacity * edge * point.alpha * (1 - 0.47 * leave) * (0.84 + 0.16 * z);
+        const edge = smooth(0, 18, Math.min(py, depth - py));
+        // Once scrolling settles, clear the chart entirely. Only the margins
+        // retain a dim trace, and the next wheel stroke sets it moving again.
+        const margin = 1 - smooth(gutter * 0.62, gutter, Math.min(px, width - px));
+        const data = smooth(horizon - 24, horizon + 5, py);
+        const ink = energy * (arm ? 0.37 : 0.55) * (1 - release);
+        const peripheral = 0.45 + 0.55 * energy;
+        const clarity = 1 - data + data * (ink + margin * (peripheral - ink));
+        if (clarity < 0.008) continue;
+        const w = point.weight * size * (1 + peel * (0.49 + 0.27 * z) + 0.36 * fly);
+        const alpha = opacity * edge * point.alpha * clarity * (1 - 0.22 * leave) * (0.87 + 0.13 * z);
         c.globalAlpha = alpha;
         c.fillStyle = theme[point.shade];
         if (w > 2) {
@@ -179,14 +223,15 @@ export function useEngineDust(
           c.arc(px, py, w / 2, 0, tau);
           c.fill();
         } else c.fillRect(px - w / 2, py - w / 2, w, w);
-        if (point.streak && peel > 0.05) {
-          const tail = (0.042 + 0.16 * p) * (0.16 + flash + leave * 0.55);
+        if (peel > 0.05 && release < 1 && (point.streak || point.flight > 0.945)) {
+          const length = (0.042 + 0.16 * p) * (0.16 + flash + leave * 0.55);
+          const tail = length * (1 - fly * (arm ? 0.85 : 0.33)) * (1 - release) * (1 - data + data * energy);
           c.strokeStyle = theme[point.shade];
-          c.globalAlpha = alpha * (0.24 + 0.29 * flash);
-          c.lineWidth = Math.max(0.55, w * 0.38);
+          c.globalAlpha = alpha * (0.24 + 0.29 * flash + 0.21 * fly);
+          c.lineWidth = Math.max(0.55, w * (0.38 - data * 0.1));
           c.beginPath();
           c.moveTo(px, py);
-          c.lineTo(px - dx * tail * peel, py - dy * tail * peel);
+          c.lineTo(px - (px - cx) * tail, py - (py - cy) * tail);
           c.stroke();
         }
         if (point.star && peel > 0.15) {
@@ -205,8 +250,9 @@ export function useEngineDust(
       const limit = dt / (delta > 0 ? 1320 : 810);
       progress += Math.sign(delta) * Math.min(limit, Math.abs(delta) * (1 - Math.exp(-dt / 95)));
       if (Math.abs(target - progress) < 0.0015) progress = target;
-      draw(progress);
-      if (progress !== target) request = requestAnimationFrame(tick);
+      energy = Math.min(energy + dt / 125, 1 - smooth(320, 1280, time - lastScroll));
+      draw(progress, energy);
+      if (progress !== target || (energy > 0 && progress > 0)) request = requestAnimationFrame(tick);
       else previous = 0;
     }
     function position() {
@@ -217,36 +263,35 @@ export function useEngineDust(
     function onScroll() {
       if (reduce.matches || document.hidden) return;
       offset = Math.max(0, window.scrollY);
-      const next = position();
-      if (target === next) return;
-      target = next;
+      lastScroll = performance.now();
+      target = position();
       if (!request) request = requestAnimationFrame(tick);
     }
     function measure() {
       const box = svg!.getBoundingClientRect();
       const frame = header!.getBoundingClientRect();
-      width = Math.min(document.documentElement.clientWidth, document.body.clientWidth);
-      dpr = Math.min(2, window.devicePixelRatio || 1);
+      width = Math.max(1, Math.min(document.documentElement.clientWidth, document.body.clientWidth));
+      depth = Math.max(1, window.innerHeight);
+      // Bound the fill cost on large and high-density displays.
+      dpr = Math.min(2, window.devicePixelRatio || 1, Math.sqrt(3_000_000 / (width * depth)));
       x = box.left + box.width / 2;
       height = frame.height;
+      gutter = Math.max(13, (width - frame.width) / 2);
       scale = Math.min(box.width / 620, box.height / 220);
       offset = Math.max(0, window.scrollY);
-      // Measure against the non-sticky wrapper. Place the canvas in the
-      // header itself so fast scrolls can never paint on top of the data.
+      // Keep the origin in document coordinates even while the cover is pinned.
       const start = track!.getBoundingClientRect().top + offset;
-      canvas!.style.top = frame.top - box.top - pad + "px";
-      canvas!.style.left = -box.left + "px";
+      origin = start + frame.top - header!.parentElement!.getBoundingClientRect().top;
       canvas!.style.width = width + "px";
       center = box.top + box.height / 2 - frame.top;
       hold = width <= 720 ? 174 : Math.round(Math.max(216, Math.min(282, height * 1.25)));
-      depth = Math.ceil(height + pad * 2);
       canvas!.style.height = depth + "px";
       theme =
         document.documentElement.dataset.theme === "dark" || svg!.closest('[data-theme="dark"]') ? night : daylight;
       if (reduce.matches || document.hidden) {
         cancelAnimationFrame(request);
         request = 0;
-        progress = target = 0;
+        previous = energy = progress = target = 0;
         clear();
         return;
       }
@@ -254,7 +299,7 @@ export function useEngineDust(
       track!.style.setProperty("--engine-hold", hold + "px");
       track!.setAttribute("data-engine-motion", "");
       progress = target = position();
-      draw(progress);
+      draw(progress, energy);
     }
     const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     resize?.observe(svg);
@@ -278,7 +323,7 @@ export function useEngineDust(
       // If the reader pauses mid-burst, retire just the consumed sticky
       // distance so the pause button and every data row stay under the cursor.
       const pinned = track.isConnected ? header.getBoundingClientRect().top : 0;
-      for (const name of ["top", "left", "width", "height"]) canvas.style.removeProperty(name);
+      for (const name of ["width", "height"]) canvas.style.removeProperty(name);
       track.removeAttribute("data-engine-motion");
       track.style.removeProperty("--engine-stop");
       track.style.removeProperty("--engine-hold");
