@@ -127,6 +127,7 @@ describe("integrated inference overview", () => {
     expect((ask as HTMLInputElement).value).toBe("KV Cache");
     expect(map.querySelectorAll(".research-day")).toHaveLength(4);
     expect(map.querySelectorAll(".topic-feature")).toHaveLength(3);
+    expect(map.querySelectorAll(".topic-feature .topic-plate[aria-hidden=true] svg")).toHaveLength(3);
     expect(map.querySelector(".analysis-landing")?.previousElementSibling?.className).toBe("engine-runway");
   });
   it("links every in-house implementation once and keeps the ribbon paused with reduced motion", () => {
@@ -137,6 +138,9 @@ describe("integrated inference overview", () => {
     expect(links.map(a => a.getAttribute("href")).sort()).toEqual(
       expected.map(m => "/group-mods?researchMod=" + encodeURIComponent(m.id)).sort(),
     );
+    const marks = links.map(link => link.querySelector(".mod-emblem[aria-hidden=true]")?.innerHTML);
+    expect(marks.every(Boolean)).toBe(true);
+    expect(new Set(marks).size).toBe(links.length);
     expect(map.querySelectorAll(".mod-tile[tabindex='0']")).toHaveLength(1);
     expect(map.querySelectorAll(".mod-tile[aria-hidden][tabindex='0']")).toHaveLength(0);
     fireEvent.keyDown(links[0], { key: "ArrowLeft" });

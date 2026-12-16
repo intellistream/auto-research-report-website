@@ -119,7 +119,7 @@
 .research-index p { color: var(--sub); text-wrap: pretty; }
 .research-index a:is(:hover,:focus-visible), .research-index a:is(:hover,:focus-visible) h3 { color: var(--vivid); }
 .research-index a > svg, .topic-feature h3 svg { transition: translate .2s; }
-.research-index a:is(:hover,:focus-visible) > svg, .topic-feature:is(:hover,:focus-visible) h3 svg {
+.research-index a:is(:hover,:focus-visible) > svg:not(.mod-emblem), .topic-feature:is(:hover,:focus-visible) h3 svg {
   translate: 2px -2px;
 }
 .research-days { border-top: 1px solid var(--line); }
@@ -149,34 +149,6 @@
 .issue-stats span:nth-child(3)::before { background: var(--muted); }
 .research-topics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: clamp(16px,2vw,32px); }
 .topic-feature { display: block; }
-.topic-plate {
-  position: relative;
-  display: grid;
-  place-items: center;
-  aspect-ratio: 1.83;
-  background: color-mix(in srgb,var(--tint) 64%,var(--paper));
-  border-radius: 7px;
-  overflow: hidden;
-  isolation: isolate;
-}
-.plate-cache { background: color-mix(in srgb,var(--tint) 68%,var(--soft)); }
-.plate-transfer { background: color-mix(in srgb,var(--rviolet) 8%,var(--paper)); }
-.topic-plate::before {
-  position: absolute;
-  content: "";
-  inset: 15% 8% 0;
-  background: radial-gradient(ellipse, rgb(64 112 246 / .14), transparent 68%);
-  z-index: -1;
-}
-.topic-plate .research-mark {
-  position: absolute;
-  width: 88%;
-  height: 88%;
-  color: #6999ec;
-  overflow: visible;
-  transition: transform .45s;
-}
-.plate-transfer .research-mark { color: #938be8; }
 .topic-feature small {
   display: block;
   margin: 23px 0 8px;
@@ -203,7 +175,6 @@
 .home-practice { min-width: 0; }
 .practice-links { display: flex; flex-wrap: wrap; gap: 8px 26px; }
 .home-practice header { flex-wrap: wrap; }
-.art-route { stroke-dasharray: 9 48; stroke-linecap: round; }
 .mx .home-ask { text-align: center; padding-bottom: clamp(36px,6vw,88px); }
 .home-ask .research-kicker { justify-content: center; }
 .mx .home-ask h2 { font-size: clamp(29px,3vw,46px); }
@@ -254,14 +225,6 @@
 }
 .home-suggestions button:hover { color: var(--vivid); background: var(--tint); }
 
-@media (prefers-reduced-motion: no-preference) {
-  .topic-feature:is(:hover,:focus-visible) .research-mark { transform: scale(1.04); }
-  .topic-feature:is(:hover,:focus-visible) .art-route { animation: art-run 2s linear infinite; }
-  .topic-feature:is(:hover,:focus-visible) :is(.art-lift,.art-verify) { animation: art-float 2.2s ease-in-out infinite; }
-  .topic-feature:is(:hover,:focus-visible) .art-verify { animation-delay: .36s; }
-  @keyframes art-run { to { stroke-dashoffset: -114; } }
-  @keyframes art-float { 45% { transform: translateY(-10px); } }
-}
 @media (max-width: 960px) {
   .research-day { grid-template-columns: 132px minmax(0,1fr) 20px; gap: 5px 15px; }
   .research-day time { grid-row: span 2; }
@@ -282,9 +245,7 @@
   .issue-stats b { margin-left: 0; }
   .issue-stats span::before { width: 4px; height: 4px; margin-right: 1px; }
   .research-topics { grid-template-columns: 1fr; gap: 26px; }
-  .topic-feature { display: grid; grid-template-columns: 34% 1fr; gap: 4px 16px; align-content: center; }
-  .topic-plate { width: 100%; min-height: 112px; grid-row: span 3; align-self: center; }
-  .topic-plate .research-mark { width: 100%; }
+  .topic-feature { display: grid; grid-template-columns: 36% minmax(0, 1fr); gap: 4px 14px; align-content: center; }
   .topic-feature small { margin: 1px 0 0; font-size: 9px; }
   .mx .topic-feature h3 { font-size: 18px; }
   .topic-feature p { margin: 0; font-size: 13px; line-height: 1.6; }

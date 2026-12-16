@@ -1,43 +1,33 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType } from "react-router-dom";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import mods from "virtual:home-mods";
-import { ModSymbols, type ModSymbol } from "./TopicArt";
+import { ModMark } from "./ModMark";
 import "./mod-ribbon.css";
 
 type Tile = typeof mods[number];
-const featured = new Map<string, ModSymbol>([
-  ["bidkv", "cache"], ["traceloom", "profiler"], ["pegaflow-vllm-connectors", "transfer"],
-  ["latchmoe", "experts"], ["betterscale", "parallel"], ["superload", "reload"],
-  ["prefix-router-migration", "routing"], ["vllm-hust-opset", "chip"], ["dla", "scheduling"],
-  ["stateaxis-automatic-prefix-cache", "memory"],
+const featured = new Set([
+  "bidkv", "traceloom", "pegaflow-vllm-connectors", "latchmoe", "betterscale", "superload",
+  "prefix-router-migration", "vllm-hust-opset", "dla", "stateaxis-automatic-prefix-cache",
 ]);
-const byCategory: Record<string, ModSymbol> = {
-  "分布式推理与并行执行": "parallel", "可扩展系统架构": "transfer", "算子与运行时优化": "chip",
-  "请求路由与调度": "scheduling", "性能分析与评测": "profiler", "KV 缓存与推理状态管理": "memory",
-  "服务编排与资源管理": "routing",
-};
 const tiles = [
-  ...Array.from(featured.keys()).flatMap(id => mods.filter(m => m.id === id)),
+  ...Array.from(featured).flatMap(id => mods.filter(m => m.id === id)),
   ...mods.filter(m => !featured.has(m.id)),
 ];
 // Only repeat enough to fill the right edge across the seam.
 const row = [...tiles, ...tiles.slice(0, 12)];
 
-const TileLink = memo(function TileLink({ mod, index, prefix, current }: {
-  mod: Tile; index: number; prefix: string; current: boolean;
+const TileLink = memo(function TileLink({ mod, index, current }: {
+  mod: Tile; index: number; current: boolean;
 }) {
-  const icon = featured.get(mod.id) ?? byCategory[mod.classification] ?? "cache";
   const parts = mod.displayName.match(/^([A-Za-z][\w-]{2,}(?: Router)?)(?: |(?=（))(.+)$/);
   const title = parts?.[1] ?? mod.displayName;
   const detail = parts?.[2] ?? mod.classification;
   return (
     <Link className="mod-tile" to={"/group-mods?researchMod=" + encodeURIComponent(mod.id)}
       aria-label={mod.displayName} aria-hidden={index >= tiles.length || undefined} tabIndex={current ? 0 : -1}
-      data-compact={title.length >= 9 && !/^[a-z]/i.test(title)} data-art={icon}>
-      <svg className="mod-emblem" viewBox="0 0 100 82" aria-hidden="true">
-        <use href={"#" + prefix + "-" + icon} />
-      </svg>
+      data-compact={title.length >= 9 && !/^[a-z]/i.test(title)}>
+      <ModMark id={mod.id} />
       <strong>{title}</strong>
       <span>{detail}</span>
       <ArrowUpRight className="mod-open" size={15} aria-hidden />
@@ -62,7 +52,6 @@ let lastVisit: { key: string; offset: number; paused: boolean } | undefined;
 export default memo(function ModRibbon() {
   const { key } = useLocation();
   const navigation = useNavigationType();
-  const prefix = "mod" + useId().replace(/[^a-z0-9]/gi, "");
   const rail = useRef<HTMLDivElement>(null);
   const [paused, setPaused] = usePlayback();
   const [hover, setHover] = useState(false);
@@ -121,7 +110,6 @@ export default memo(function ModRibbon() {
   }
   return (
     <div className="mod-ribbon" role="group" aria-label="组内插件">
-      <ModSymbols id={prefix} />
       <div ref={rail} className="mod-scroll" aria-live="off"
         onClickCapture={e => {
           const el = e.currentTarget;
@@ -149,7 +137,7 @@ export default memo(function ModRibbon() {
           e.preventDefault();
           step(e.key === "ArrowLeft" ? -1 : 1, true);
         }}>
-        {row.map((mod, i) => <TileLink key={i} mod={mod} prefix={prefix} index={i} current={current === i} />)}
+        {row.map((mod, i) => <TileLink key={i} mod={mod} index={i} current={current === i} />)}
       </div>
       <div className="mod-playback">
         <span>组内插件 <b>{tiles.length}</b></span>
