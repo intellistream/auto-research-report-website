@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import atlas from "../../data/group-research/research-atlas.v1.json";
 import OverviewPage from "./OverviewPage";
 import type { IndexedPR } from "../pages/InferenceMap";
 import type { FlowIndex } from "../pages/chapter-intros";
@@ -127,6 +128,24 @@ describe("integrated inference overview", () => {
     expect(map.querySelectorAll(".research-day")).toHaveLength(4);
     expect(map.querySelectorAll(".topic-feature")).toHaveLength(3);
     expect(map.querySelector(".analysis-landing")?.previousElementSibling?.className).toBe("engine-runway");
+  });
+  it("links every in-house implementation once and keeps the ribbon paused with reduced motion", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduced-motion") }));
+    const { map } = show();
+    const links = Array.from(map.querySelectorAll<HTMLAnchorElement>(".mod-tile:not([aria-hidden])"));
+    const expected = atlas.mods.filter(m => m.team === "ours" && ["implemented", "implemented_restricted"].includes(m.registryStatus));
+    expect(links.map(a => a.getAttribute("href")).sort()).toEqual(
+      expected.map(m => "/group-mods?researchMod=" + encodeURIComponent(m.id)).sort(),
+    );
+    expect(map.querySelectorAll(".mod-tile[tabindex='0']")).toHaveLength(1);
+    expect(map.querySelectorAll(".mod-tile[aria-hidden][tabindex='0']")).toHaveLength(0);
+    fireEvent.keyDown(links[0], { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(links.at(-1));
+    fireEvent.keyDown(links.at(-1)!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(links[0]);
+    fireEvent.click(button("播放插件滚动"));
+    fireEvent.click(button("暂停插件滚动"));
+    expect(button("播放插件滚动")).toBeTruthy();
   });
   it("respects reduced motion and keeps the same engine and controls while filtering or reading", () => {
     vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(prefers-reduced-motion: reduce)" }));

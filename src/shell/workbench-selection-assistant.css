@@ -208,7 +208,11 @@
   bottom: auto;
   right: max(12px, calc((100vw - var(--site-width)) / 2 + var(--site-gutter)));
 }
-@media (max-width: 1250px) {
+.home-ai-trigger svg { color: var(--brand-primary); flex-shrink: 0; }
+@media (min-width: 521px) and (max-width: 610px) {
+  .site-header-inner:has(.home-assistant-slot) .site-brand-text small { display: none; }
+}
+@media (max-width: 520px), (min-width: 1024px) and (max-width: 1120px) {
   .site-header-actions .home-ai-trigger { width: 34px; padding: 0; }
   .home-ai-trigger span { display: none; }
 }

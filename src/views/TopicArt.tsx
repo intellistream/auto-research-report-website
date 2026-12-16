@@ -86,19 +86,25 @@ function Transfer({ id }: { id: string }) {
   );
 }
 
+function Inks({ id }: { id: string }) {
+  const palette = { blue: ["#a9ebff", "#2363ff", "#1b39db"], ice: ["#fff", "#d2e7ff", "#90b9fa"], violet: ["#e3ceff","#956bff","#5047dd"] };
+  return (
+    <defs>
+      {Object.entries(palette).map(([ink, colors]) => (
+        <linearGradient id={id + "-" + ink} key={ink} x2=".7" y2="1">
+          {colors.map((color, i) => <stop key={color} offset={i * .5} stopColor={color} />)}
+        </linearGradient>
+      ))}
+    </defs>
+  );
+}
+
 export function TopicArt({ kind }: { kind: Diagram }) {
   const id = "figure" + useId().replace(/[^a-z0-9]/gi, "");
-  const palette = { blue: ["#a9ebff", "#2363ff", "#1b39db"], ice: ["#fff", "#d2e7ff", "#90b9fa"], violet: ["#e3ceff","#956bff","#5047dd"] };
   return (
     <div className={"topic-plate plate-" + kind} aria-hidden="true">
       <svg className="research-mark" viewBox="0 0 400 220" fill="none">
-        <defs>
-          {Object.entries(palette).map(([ink, colors]) => (
-            <linearGradient id={id + "-" + ink} key={ink} x2=".7" y2="1">
-              {colors.map((color, i) => <stop key={color} offset={i * .5} stopColor={color} />)}
-            </linearGradient>
-          ))}
-        </defs>
+        <Inks id={id} />
         <g stroke="currentColor" opacity=".28" strokeWidth=".65">
           {Array.from({ length: 21 }, (_, i) => (
             <path key={i} d={`M0 ${i*22-200}l400 200 M0 ${i*22}l400 -200`} />
@@ -110,21 +116,39 @@ export function TopicArt({ kind }: { kind: Diagram }) {
   );
 }
 
-export function PracticeArt() {
+type Block = [x: number, y: number, size: number, depth: number, ink: Ink];
+const symbols = {
+  // A selected cache block, a profiler timeline and two connected instances.
+  cache: [[50,48,41,6,"ice"],[50,28,18,16,"blue"],[30,37,18,17,"ice"],[70,27,18,27,"violet"],[50,48,18,16,"blue"]],
+  profiler: [[50,53,41,6,"ice"],[24,39,10,10,"ice"],[37,32,10,24,"violet"],[50,19,10,43,"blue"],[63,41,10,15,"ice"],[76,22,10,27,"violet"]],
+  transfer: [[75,28,21,10,"ice"],[75,17,21,7,"violet"],[25,57,21,10,"ice"],[25,46,21,7,"blue"]],
+  experts: [[50,42,43,7,"ice"],[50,16,15,11,"ice"],[23,31,15,11,"violet"],[77,31,15,11,"blue"],[50,24,18,21,"blue"],[50,51,15,11,"ice"]],
+  parallel: [[50,49,40,6,"ice"],[50,22,17,14,"violet"],[30,34,17,12,"blue"],[70,34,17,12,"blue"],[50,46,17,12,"ice"]],
+  reload: [[50,50,38,9,"blue"],[50,35,38,8,"ice"],[50,19,38,8,"violet"]],
+  routing: [[24,23,15,14,"ice"],[76,23,15,14,"violet"],[50,49,22,17,"blue"]],
+  chip: [[50,45,41,9,"ice"],[50,37,36,6,"blue"],[50,29,32,5,"ice"],[50,19,23,9,"blue"]],
+  scheduling: [[50,50,39,8,"ice"],[29,28,16,16,"blue"],[50,39,16,16,"violet"],[71,49,16,16,"blue"]],
+  memory: [[50,48,40,10,"violet"],[50,35,34,10,"ice"],[50,22,26,10,"blue"],[50,11,14,10,"ice"]],
+} satisfies Record<string, Block[]>;
+
+export type ModSymbol = keyof typeof symbols;
+
+// Reuse one set of miniature illustrations across all plugins, including the wraparound.
+export function ModSymbols({ id }: { id: string }) {
   return (
-    <svg className="practice-art" viewBox="0 0 500 180" aria-hidden="true" fill="none">
-      {Array.from({ length: 25 }, (_, i) => {
-        const y = 22 + i * 5.6;
-        const path = `M26 ${y} C172 ${y},167 ${220 - y * 1.5},250 90 S360 ${185-y},474 ${185-y}`;
-        return (
-          <g key={i} stroke={i < 12 ? "var(--rblue)" : "var(--rviolet)"}>
-            <path d={path} strokeWidth={i % 4 ? ".8" : "1.5"} opacity={i % 4 ? ".34" : ".8"} />
-            {i % 4 === 0 && <path d={path} className="art-route" strokeWidth="3" />}
-            <circle cx="26" cy={y} r="2" />
-            <circle cx="474" cy={185-y} r="2" />
-          </g>
-        );
-      })}
+    <svg width="0" height="0" aria-hidden="true" style={{ position: "absolute" }}>
+      <Inks id={id} />
+      {Object.entries(symbols).map(([name, blocks]) => (
+        <symbol key={name} id={id + "-" + name} viewBox="0 0 100 82">
+          {name === "routing" && <path d="M24 34L50 50L76 34" stroke="#7199ff" strokeWidth="2" fill="none" />}
+          {name === "transfer" && [-5, 0, 5].map(y => (
+            <path key={y} d="M25 55C68 55 32 26 75 26" transform={`translate(0 ${y})`} stroke="#7199ff" strokeWidth="1.6" fill="none" />
+          ))}
+          {blocks.map(([x,y,size,depth,ink], i) => (
+            <Prism key={i} id={id} x={x} y={y} size={size} depth={depth} ink={ink} />
+          ))}
+        </symbol>
+      ))}
     </svg>
   );
 }

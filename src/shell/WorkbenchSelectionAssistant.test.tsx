@@ -127,12 +127,17 @@ it("moves the overview launcher into the header and keeps one assistant with foc
   document.body.appendChild(slot);
   try {
     render(<MemoryRouter><WorkbenchSelectionAssistant launcherSlot={slot}><Reader /></WorkbenchSelectionAssistant></MemoryRouter>);
-    const trigger = screen.getByRole("button", { name: "打开小马 AI 检索" });
+    const trigger = screen.getByRole("button", { name: "打开小马检索" });
+    expect(trigger.textContent).toBe("小马检索");
+    expect(trigger.title).toBe("小马检索");
+    fireEvent.click(trigger);
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
     expect(slot.contains(trigger)).toBe(true);
     expect(document.querySelector(".wb-selection-assistant-trigger")).toBeNull();
     fireEvent.click(trigger);
-    expect(screen.getByRole("dialog", { name: "小马 AI 检索" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "关闭 AI 检索" }));
+    expect(screen.getByRole("dialog", { name: "小马检索" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "关闭小马检索" }));
     expect(document.activeElement).toBe(trigger);
   } finally {
     slot.remove();

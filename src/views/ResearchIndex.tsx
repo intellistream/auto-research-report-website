@@ -5,7 +5,8 @@ import type { Catalog } from "../pages/report-preview-data";
 import type { FlowIndex } from "../pages/chapter-intros";
 import { prepareHomeQuestion } from "../pages/research-prefill";
 import spotlight from "virtual:topic-spotlight";
-import { TopicArt, PracticeArt } from "./TopicArt";
+import { TopicArt } from "./TopicArt";
+import ModRibbon from "./ModRibbon";
 
 // Editorial headlines are bound to the exact “本日归纳” revision. Future or
 // amended reports automatically use an actual PR title from the current issue.
@@ -121,16 +122,15 @@ export default memo(function ResearchIndex({ catalog, data, days }: {
         </div>
       </section>
       <section className="home-practice" aria-labelledby="home-practice-title">
-        <div>
-          <div className="research-kicker" lang="en">03 / ENGINEERING PRACTICE</div>
+        <div className="research-kicker" lang="en">03 / ENGINEERING PRACTICE</div>
+        <header>
           <h2 id="home-practice-title">从社区研究到工程实践</h2>
-          <p>查看组内优化方案，沿着技术问题对照社区实现与验证进展。</p>
-          <div>
-            <Link to="/group-mods">探索组内 MOD <ArrowRight size={17} aria-hidden /></Link>
+          <div className="practice-links">
+            <Link to="/group-mods">探索组内 MOD <ArrowUpRight size={16} aria-hidden /></Link>
             <Link to="/group-mods?view=research-community">MOD 与社区对照 <ArrowUpRight size={16} aria-hidden /></Link>
           </div>
-        </div>
-        <PracticeArt />
+        </header>
+        <ModRibbon />
       </section>
       <AskResearch />
     </div>

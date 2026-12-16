@@ -6,7 +6,7 @@ import { useWorkbenchSession } from "../pages/WorkbenchSession";
 import { loginRouteFor, researchPath } from "../pages/workbench-navigation";
 import { WorkbenchApi } from "../pages/workbench-api";
 import type { StructuredReferenceChip } from "../pages/workbench-agent-contracts";
-import { ArrowUpRight, Quote, Sparkles, MoveDiagonal2, X } from "lucide-react";
+import { ArrowUpRight, Quote, MoveDiagonal2, X } from "lucide-react";
 import { resizePanel, viewportSize, type Point, type Size } from "./assistant-position";
 import { useFloatingDrag } from "./useFloatingDrag";
 import mascot from "./assistant-mascot.webp";
@@ -84,15 +84,28 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     setPanel({ scope, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote } });
   }
   const bridge = enabled ? { openSelection } : null;
+  const name = launcherSlot ? "小马检索" : "小马 AI 检索";
+  const closeLabel = launcherSlot ? "关闭小马检索" : "关闭 AI 检索";
   const launcher = <button ref={trigger} hidden={hideLauncher} type="button" className={launcherSlot ? "site-icon-btn home-ai-trigger" : "wb-selection-assistant-trigger"}
-    aria-label="打开小马 AI 检索" title="小马 AI 检索" aria-expanded={open}
+    aria-label={"打开" + name} title={name} aria-expanded={open}
+    onKeyDown={event => {
+      if (open && event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
+    }}
     onClick={() => open ? close() : setPanel({ scope })}>
-    {launcherSlot ? <><Sparkles size={16} aria-hidden /><span>AI 检索</span></> : <img src={mascot} alt="" />}
+    {launcherSlot ? <>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+        strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+        <path d="M4 20c1-5 4-5 6-9l4 1.4 3 2.1c1.7 1.1 4.1-1 3.1-3L16 5.8 15.5 2 12 4C7 4 3.5 7.6 2 12m4.3-.8-4 5"/>
+        <path d="M14 8h.2"/>
+        <path d="M17 15q.6 3.4 4 4-3.4.6-4 4-.6-3.4-4-4 3.4-.6 4-4Z" fill="currentColor" strokeWidth=".8"/>
+      </svg>
+      <span>{name}</span>
+    </> : <img src={mascot} alt="" />}
   </button>;
   return <AgentSelectionProvider value={bridge}>{children}
     {enabled && !hidden && <div className="wb-selection-assistant" data-selection-ignore="true" data-quote-docked={quoteDocked} data-quote-expanded={quoteExpanded}>
       {launcherSlot ? createPortal(launcher, launcherSlot) : launcher}
-      {open && <section ref={panelElement} style={panelSize} className="workbench wb-selection-assistant-panel" role="dialog" aria-label="小马 AI 检索" onKeyDown={event => {
+      {open && <section ref={panelElement} style={panelSize} className="workbench wb-selection-assistant-panel" role="dialog" aria-label={name} onKeyDown={event => {
         // Escape belongs to the IME or an inner menu/drawer before the host.
         if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
       }}>
@@ -103,7 +116,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
             if (!delta || !bounds) return;
             event.preventDefault(); changeSize(bounds, delta);
           }} {...dragResize}><MoveDiagonal2 size={16} aria-hidden="true" /></button>
-        <header><strong>小马 · AI 检索</strong><button ref={quoteToggle} type="button" className="wb-selection-quote-toggle" aria-label="查看选文原文" title="查看选文原文" aria-controls="wb-assistant-selection-quote" aria-expanded={quoteExpanded} disabled={!available} onClick={() => { if (available) setQuoteExpanded(value => !value); }}><Quote size={16} aria-hidden="true" /></button>{state?.session && <Link className="wb-selection-assistant-workbench" to={researchPath(search)} onClick={close} aria-label="完整工作台"><span>完整工作台</span><ArrowUpRight size={15} aria-hidden="true" /></Link>}<button className="wb-selection-assistant-close" type="button" onClick={close} aria-label="关闭 AI 检索" title="关闭 AI 检索"><X size={18} aria-hidden="true" /></button></header>
+        <header><strong>{launcherSlot ? name : "小马 · AI 检索"}</strong><button ref={quoteToggle} type="button" className="wb-selection-quote-toggle" aria-label="查看选文原文" title="查看选文原文" aria-controls="wb-assistant-selection-quote" aria-expanded={quoteExpanded} disabled={!available} onClick={() => { if (available) setQuoteExpanded(value => !value); }}><Quote size={16} aria-hidden="true" /></button>{state?.session && <Link className="wb-selection-assistant-workbench" to={researchPath(search)} onClick={close} aria-label="完整工作台"><span>完整工作台</span><ArrowUpRight size={15} aria-hidden="true" /></Link>}<button className="wb-selection-assistant-close" type="button" onClick={close} aria-label={closeLabel} title={closeLabel}><X size={18} aria-hidden="true" /></button></header>
         {!state?.session ? <div className="wb-selection-assistant-notice"><p>登录后可检索本人资料。选文不会自动提交。</p><Link to={loginRouteFor(location.pathname, location.search)}>登录并返回此处</Link></div>
           : <Suspense fallback={<p role="status">正在加载助手…</p>}><Workspace key={identity} api={api} session={state.session} available={available}
             draftEditable={state.session.authenticated && !state.checking && !state.checkError}

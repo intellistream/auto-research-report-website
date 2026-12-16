@@ -24,6 +24,23 @@ const groupValidator = {
   },
 };
 
+// Only send the tiles' labels and routes to the homepage, not the complete research dossiers.
+const homeModsId = "virtual:home-mods";
+const homeMods: Plugin = {
+  name: "home-mods",
+  resolveId(id) { if (id === homeModsId) return "\0" + id; },
+  load(id) {
+    if (id !== "\0" + homeModsId) return;
+    const path = resolve("data/group-research/research-atlas.v1.json");
+    this.addWatchFile(path);
+    const atlas: import("./src/features/group-mods/research-atlas").ResearchAtlas = JSON.parse(readFileSync(path, "utf8"));
+    const tiles = atlas.mods
+      .filter(m => m.team === "ours" && ["implemented", "implemented_restricted"].includes(m.registryStatus))
+      .map(({ id, displayName, classification }) => ({ id, displayName, classification }));
+    return `export default ${JSON.stringify(tiles)};`;
+  },
+};
+
 const spotlightId = "virtual:topic-spotlight";
 const topicDirectoryStatsId = "virtual:topic-directory-stats";
 const topicDirectoryIndexId = "virtual:topic-directory-index";
@@ -68,7 +85,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), groupValidator, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
+    plugins: [react(), groupValidator, homeMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { rollupOptions: { input: { workbench: "index.html", workloads: "workloads/index.html" } } },
     server: { port: 5173, strictPort: true, proxy: researchProxy },
     preview: { port: 5173, strictPort: true, proxy: researchProxy },
