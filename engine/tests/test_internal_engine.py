@@ -190,6 +190,32 @@ def test_queued_and_cooperative_running_cancellation_discard_late_result(tmp_pat
         assert client.get(BASE + first + "/artifacts/html", headers=HEADERS).status_code == 404
 
 
+def test_processing_checkpoints_preserve_semantic_stage_and_activity(tmp_path):
+    now = [time()]
+    store = EngineStore(tmp_path / "engine", clock=lambda: now[0])
+    identity = str(uuid4())
+    store.accept(identity, body())
+    store.claim_next()
+    for stage, expected in (
+        ("reading_evidence", "analyzing"),
+        ("synthesizing_research", "synthesizing"),
+        ("reviewing_research", "reviewing"),
+        ("supplementing_2", "supplementing"),
+        ("revising_research", "revising"),
+        ("rendering", "rendering"),
+    ):
+        store.progress(identity, stage)
+        previous = store.get(identity)
+        for _ in range(3):
+            now[0] += 1
+            store.progress(identity, "processing")
+            current = store.get(identity)
+            assert current["stage"] == expected
+            assert current["updatedAt"] == now[0]
+            assert current["revision"] == previous["revision"] + 1
+            previous = current
+
+
 def test_restart_marks_started_interrupted_without_reexecuting_queued(tmp_path):
     store = EngineStore(tmp_path / "engine")
     first, second = str(uuid4()), str(uuid4())

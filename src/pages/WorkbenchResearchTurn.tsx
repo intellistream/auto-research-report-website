@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { AgentApiError } from "./workbench-agent-contracts";
 import type { ResearchTurnInput } from "./workbench-research-contracts";
 import type { ResearchFeed, ResearchItem } from "./workbench-research-turns";
-import { skillRunErrorMessage, verificationMessages, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
+import { isSkillRunBillingPending, skillRunErrorMessage, verificationMessages, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 
 const intents = { ask: "追问", challenge: "质疑", revise: "修订", append_ablation: "追加消融" };
 const labels = { queued:"排队中", running:"运行中", completed:"已完成", partial:"部分完成", failed:"失败", cancelled:"已取消", revoked:"已撤销" };
@@ -21,7 +21,9 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
   const [intent, choose] = useState<ResearchTurnInput["intent"]>("ask");
   const winner = item.ref && feed.items?.find(i => i.runId === item.ref?.runId)?.successors?.[item.ref.artifactId];
   const current = winner && feed.items.find(i => i.runId === winner.runId);
-  const ref = feed.target?.runId === item.runId ? feed.target : undefined;
+  const complete = item.state === "completed" && (!item.intent || !!item.accepted);
+  const ref = complete && feed.target?.runId === item.runId ? feed.target : undefined;
+  const billingPending = isSkillRunBillingPending(item.errorCode) || ["sent_unknown", "pending"].includes(item.errorCode ?? "") || item.verification?.nextAction === "reconcile";
   const request = useRef({ input: "", key: "" });
   async function send(accept: boolean) {
     if (busy || !canWrite || !feed.writable || feed.options.signal.aborted) return;
@@ -50,7 +52,10 @@ export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
     <strong>{item.intent ? intents[item.intent] : "研究任务"} · {labels[item.state]}</strong>
     <p>{item.summary}</p>
     {item.answer && <p>{item.answer}</p>}
-    {item.state === "failed" && <p role="alert">{verificationMessages.get(item.errorCode ?? "") ?? "本阶段未完成，请查看核验记录。"}</p>}
+    {item.state === "failed" && <p role="alert">{item.errorCode?.includes("timeout") || item.verification?.finish === "timeout"
+      ? "执行已停止（超时）" : verificationMessages.get(item.errorCode ?? "") ?? "本阶段未完成，请查看核验记录。"}</p>}
+    {billingPending && <p role="alert">费用待核销（系统不会自动重发），实际费用暂未知。</p>}
+    {item.state !== "completed" && <p>仅完整成稿支持逐段定点修订，避免误入普通聊天读不到底稿。</p>}
     {item.state === "completed" && item.intent && !!item.spanIds?.length && <small>依据已授权原文 {item.spanIds.length} 段</small>}
     <button type="button" onClick={() => { feed.focus(item.runId); open(); }}>查看{item.intent === "ask" || item.intent === "challenge" ? "答复" : "成果"}</button>
     <Difference diff={item.diff}/>

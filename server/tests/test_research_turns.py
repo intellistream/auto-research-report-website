@@ -116,6 +116,48 @@ def test_export(runs, draft, env, go, monkeypatch):
     assert go.model_calls == 0
 
 
+@pytest.mark.parametrize("state", ["failed", "running", "queued", "partial", "cancelled"])
+def test_pptx_rejects_unfinished_run_but_keeps_markdown(runs, draft, env, go, monkeypatch, state):
+    from research_workbench.agent_skills import slide_export
+
+    ref = draft[1]["ref"]
+    path = f"/api/agent/skill-runs/{ref['runId']}/artifacts/{ref['artifactId']}/export?revision={ref['revision']}&format="
+    with env.kb.transaction(fx.OWNER) as db:
+        db.execute("UPDATE agent_skill_runs SET state=? WHERE run_id=?", (state, ref["runId"]))
+    rendered = []
+    monkeypatch.setattr(slide_export, "generate", lambda text: rendered.append(text))
+    assert call(runs, "GET", path + "md").status_code == 200
+    response = call(runs, "GET", path + "pptx")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "pptx_requires_completed"
+    assert not rendered and go.model_calls == 0
+
+
+@pytest.mark.parametrize(
+    "error,status,code",
+    [
+        (RuntimeError("export_busy"), 503, "export_busy"),
+        (RuntimeError("export_timeout"), 504, "export_timeout"),
+        (ValueError("bad"), 422, "pptx_invalid_content"),
+        (OSError("private machine path"), 503, "export_unavailable"),
+    ],
+)
+def test_export_errors_are_distinct(runs, draft, monkeypatch, error, status, code):
+    from research_workbench.agent_skills import slide_export
+
+    ref = draft[1]["ref"]
+
+    def fail_export(text):
+        raise error
+
+    monkeypatch.setattr(slide_export, "generate", fail_export)
+    path = f"/api/agent/skill-runs/{ref['runId']}/artifacts/{ref['artifactId']}/export?revision={ref['revision']}&format=pptx"
+    response = call(runs, "GET", path)
+    assert response.status_code == status
+    assert response.json()["detail"]["code"] == code
+    assert "private machine path" not in response.text
+
+
 @pytest.mark.parametrize("intent", ["ask", "challenge", "append_ablation"])
 def test_follow(runs, draft, intent, env, go):
     url, payload = draft

@@ -26,11 +26,11 @@ export default [
     "input": "草稿词元树",
     "dependency": "目标模型分布",
     "actor": "树验证器",
-    "observer": "已提交输出",
+    "observer": "已接受前缀",
     "links": [
       "提供候选",
       "核验分支",
-      "提交前缀"
+      "接受前缀"
     ],
     "states": [
       "逐词元生成",

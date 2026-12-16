@@ -181,7 +181,7 @@ export function parseJob(value: unknown, studyId: string): Job {
     || !Number.isInteger(data.number) || !str(data.createdAt) || !str(data.query)
     || ![7, 30, 90, 180, 365].includes(data.days)) throw new WorkbenchError(unavailable, "invalid_response");
   const id = identifier(data.id);
-  const stages = ["searching", "supplementing_1", "supplementing_2", "synthesizing", "reviewing", "revising", "rendering"];
+  const stages = ["searching", "supplementing_1", "supplementing_2", "synthesizing", "reviewing", "revising", "rendering", "processing", "planning", "analyzing", "supplementing", "summarizing", "verifying", "archiving"];
   const catalogQuality = parseCatalogQuality(data.quality);
   const reportVersion = str(data.reportVersion);
   const job: Job = { id, studyId, status: data.status, number: data.number, createdAt: data.createdAt,

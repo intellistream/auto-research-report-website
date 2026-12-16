@@ -9,6 +9,13 @@ import "./research-query.css";
 const statusText = {
   queued: "任务已提交，正在排队。",
   running: "正在生成调研报告…",
+  processing: "正在处理，等待阶段信息…",
+  planning: "正在制定研究计划…",
+  analyzing: "正在阅读与分析证据…",
+  supplementing: "正在补充检索…",
+  summarizing: "正在整理证据…",
+  verifying: "正在核查报告…",
+  archiving: "正在保存研究产物…",
   searching: "正在检索论文和 PR…",
   supplementing_1: "Agent 正在定向补查资料（第 1 轮）…",
   supplementing_2: "Agent 正在定向补查资料（第 2 轮）…",
@@ -18,6 +25,8 @@ const statusText = {
   rendering: "正在生成报告文件…",
 };
 const stageTitles: Record<ResearchStage, string> = {
+  processing: "处理中", planning: "制定研究计划", analyzing: "阅读与分析证据",
+  supplementing: "补充检索", summarizing: "整理证据", verifying: "核查报告", archiving: "保存研究产物",
   searching: "检索资料",
   supplementing_1: "补查·第 1 轮",
   supplementing_2: "补查·第 2 轮",

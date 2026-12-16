@@ -5,13 +5,13 @@ import os
 import re
 import subprocess
 import sys
-import textwrap
 import threading
+import unicodedata
 import zipfile
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
-MAX_PAGES = 80
+MAX_PAGES = 16
 MAX_BYTES = 8 * 1024 * 1024
 SLOTS = threading.BoundedSemaphore(2)
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -42,9 +42,45 @@ def generate(text):
         SLOTS.release()
 
 
-LINE_WIDTH = 32
 PAGE_CELL_WIDTH = 32
-REFERENCE = re.compile(r"\[材料:([^\]\s]+) p\.(\d+)\]|p\.\s*\d+(?:[-–]\d+)?|第\s*\d+\s*页")
+REFERENCE = re.compile(
+    r"\[材料[:：]([^\]\n]+?)\s+p\.(\d+(?:[-–]\d+)?)\]|p\.\s*\d+(?:[-–]\d+)?|第\s*\d+\s*页"
+)
+HTML_NAMES = (
+    "a|abbr|b|code|del|div|em|font|h[1-6]|i|ins|kbd|li|mark|ol|p|pre|q|s|small|"
+    "span|strong|sub|sup|table|tbody|td|th|thead|tr|u|ul|var"
+)
+HTML_ATTRIBUTE = r"""\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)"""
+HTML_TAG = re.compile(
+    rf"<(?P<open>{HTML_NAMES})(?:{HTML_ATTRIBUTE})*\s*>"
+    rf"|</(?P<close>{HTML_NAMES})\s*>|<(?:br|hr)\s*/?>|<img(?:{HTML_ATTRIBUTE})+\s*/?>",
+    re.I | re.ASCII,
+)
+
+
+def clean_html(text):
+    """Strip paired known elements and strict void tags; keep ambiguous text."""
+    code = iter(re.finditer(r"`[^`\n]+`", text))
+    protected = next(code, None)
+    stack, removed = [], []
+    for match in HTML_TAG.finditer(text):
+        # Skip literal code without rewriting invalid attributes into valid tags.
+        while protected and protected.end() <= match.start():
+            protected = next(code, None)
+        if protected and protected.start() <= match.start():
+            continue
+        if match["open"]:
+            stack.append(match)
+        elif match["close"]:
+            if stack and stack[-1]["open"].lower() == match["close"].lower():
+                removed.extend((stack.pop().span(), match.span()))
+        else:
+            removed.append(match.span())
+    parts, end = [], 0
+    for start, stop in sorted(removed):
+        parts.append(text[end:start])
+        end = stop
+    return "".join(parts) + text[end:]
 
 
 @dataclass(frozen=True)
@@ -58,48 +94,72 @@ class Citation:
         return f"材料{self.alias} {self.locator}" if self.source else self.locator
 
 
-def wrapped_lines(line, sources):
-    """Carry citation objects with their line, even when a paragraph spans slides."""
-    current = ""
-    refs = []
-    start = 0
-    for match in REFERENCE.finditer(line):
-        # Ordinary text may wrap, but the following reference must fit as a unit.
-        plain = current + line[start : match.start()]
-        offset = 0
-        while len(plain) - offset > LINE_WIDTH:
-            part = plain[offset : offset + LINE_WIDTH].rstrip()
-            if part:
-                yield part, refs
-            refs = []
-            offset += LINE_WIDTH
-            while offset < len(plain) and plain[offset].isspace():
-                offset += 1
-        current = plain[offset:]
-        if match[1]:
-            alias = sources.setdefault(match[1], len(sources) + 1)
-            ref = Citation(f"p.{match[2]}", match[1], alias)
-            token = f"[{ref.label}]"
-        else:
-            ref = Citation(match[0])
-            token = match[0]
-        if len(token) > LINE_WIDTH:
-            raise ValueError("citation_too_long")
-        if current.strip() and len(current) + len(token) > LINE_WIDTH:
-            yield current.rstrip(), refs
-            current, refs = "", []
-        current = current.lstrip() + token
-        refs.append(ref)
-        start = match.end()
-    if not refs:
-        for part in textwrap.wrap(line, LINE_WIDTH, break_on_hyphens=False):
-            yield part, []
-        return
-    tail = line[start:]
-    room = LINE_WIDTH - len(current)
-    yield (current + tail[:room]).rstrip(), refs
-    for part in textwrap.wrap(tail[room:].lstrip(), LINE_WIDTH, break_on_hyphens=False):
-        yield part, []
+def clean(text):
+    """Plain presentation text, never active Markdown/HTML or executable content."""
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(
+        r"\[[^\S\r\n\v\f\x85\u2028\u2029]*(?:sid|[a-f0-9]{16}|待核对页码)[^\S\r\n\v\f\x85\u2028\u2029]*\]",
+        "",
+        text,
+        flags=re.I,
+    )
+
+    def unmark(match):
+        before = match.string[: match.start()].rstrip()[-1:]
+        after = match.string[match.end() :].lstrip()[:1]
+        return match[0] if before.isdigit() and after.isdigit() else match["value"]
+
+    parts = []
+    for part in re.split(r"(`[^`\n]+`)", clean_html(text)):
+        if part.startswith("`") and part.endswith("`"):
+            parts.append(part[1:-1])
+            continue
+        part = re.sub(
+            r"(?<![a-zA-Z0-9_])(\*\*|__)(?P<value>\S(?:.*?\S)?)\1(?![a-zA-Z0-9_])", unmark, part
+        )
+        part = re.sub(
+            r"(?<![a-zA-Z0-9_*])\*(?P<value>\S(?:[^*]*?\S)?)\*(?![a-zA-Z0-9_*])", unmark, part
+        )
+        parts.append(part)
+    text = re.sub(r"^#{1,6}\s+|(?<!\S)(?:\*\*|__)$", "", "".join(parts))
+    text = re.sub(r"^\s*(?:[-*+]\s+|\d+[.)、]\s+)", "", text)
+    return re.sub(r"\s+", " ", text).strip(" |，；、")
+
+
+def width(text):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+def useful(text):
+    """Labels and standalone links may accompany content, but do not merit a page."""
+    if re.fullmatch(r"https?://\S+", text, re.I):
+        return False
+    return len(re.findall(r"[^\W_]", text)) >= 4 or bool(
+        re.search(r"\S\s*(?:<=|>=|[<>=*])\s*\S", text)
+    )
+
+
+def excerpt(text, limit=176):
+    """Keep complete sentences/clauses where possible; full text stays in notes."""
+    if width(text) <= limit:
+        return text
+    result = ""
+    for clause in re.split(r"(?<=[。！？；;，,])\s*|(?<=\.)\s+", text):
+        if width(result + clause) > limit - 2:
+            break
+        result += clause
+    if width(result) < limit // 3:
+        result = ""
+        for word in re.findall(r"[A-Za-z0-9_./×%+−–-]+|.", text):
+            if width(result + word) > limit - 2:
+                if width(result) < limit // 3:
+                    for char in word:
+                        if width(result + char) > limit - 2:
+                            break
+                        result += char
+                break
+            result += word
+    return result.rstrip(" ，,；;") + "…"
 
 
 def page_cell(refs):
@@ -135,67 +195,211 @@ class SlideSpec:
 
 
 def plan(text):
+    """Extractive, deterministic chapter planning. No model or third-party parser."""
+    if len(text.encode()) > MAX_BYTES:
+        raise ValueError("input_limit")
     text = re.sub(r"[\x00-\x08\x0b-\x1f\ufffe\uffff]", "", text.replace("\r\n", "\n"))
-    pages = []
-    title = "研究简报"
-    lines = []
     sources = {}
-    citations = []
+    sections = []
+    current = []
+    heading, title = "研究概览", "研究简报"
+    pending_refs = []
+    header = None
+    fenced = ""
+
+    def content(line):
+        refs = []
+        for m in REFERENCE.finditer(line):
+            alias = sources.setdefault(m[1], len(sources) + 1) if m[1] else 0
+            refs.append(Citation(f"p.{m[2]}" if m[1] else m[0], m[1] or "", alias))
+        plain = clean(REFERENCE.sub("", line))
+        plain = re.sub(r"(?:[；;]?\s*依据[：:]\s*)$", "", plain)
+        plain = re.sub(r"[、](?:\s*[、])*\s*(?=[；;，,。]|$)", "", plain)
+        return plain, refs
 
     def flush():
-        if not lines:
-            return
-        if len(pages) >= MAX_PAGES:
-            raise ValueError("page_limit")
-        body = "\n".join(lines)
+        nonlocal current
+        if current:
+            sections.append((heading, current))
+            current = []
+
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        line = line.strip()
+        if fenced:
+            if re.fullmatch(re.escape(fenced[0]) + "{" + str(len(fenced)) + r",}\s*", line):
+                fenced = ""
+            continue
+        fence = re.match(r"^(`{3,}|~{3,})", line)
+        if fence:
+            # Ordinary examples resume at their closing fence. An unfinished
+            # machine research appendix remains opaque through end of input.
+            fenced = fence[1]
+            continue
+        if not line or re.fullmatch(r"[-*_\s]{3,}", line):
+            continue
+        match = re.match(r"^(#{1,6})\s+(.+)", line)
+        if match:
+            flush()
+            heading, refs = content(match[2])
+            pending_refs.extend(refs)
+            heading = heading or "原文依据"
+            if len(match[1]) == 1 and title == "研究简报":
+                title = heading
+            header = None
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if "|" in line and all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
+            continue
+        if "|" in line and i + 1 < len(lines) and re.match(r"\s*\|?\s*:?-{3,}", lines[i + 1]):
+            header = cells
+            continue
+        if "|" in line and header:
+            # Each atomic row repeats its headers, so no orphaned table heading.
+            line = "；".join(f"{h}：{v}" if h else v for h, v in zip(header, cells) if v)
+        else:
+            header = None
+        plain, refs = content(line)
+        if re.search(r"[\w\u3400-\u9fff]", plain) and not re.fullmatch(r"\d+", plain):
+            current.append((plain, pending_refs + refs))
+            pending_refs = []
+        elif refs:
+            if current:
+                current[-1][1].extend(refs)
+            else:
+                pending_refs.extend(refs)
+    flush()
+    if not sections:
+        raise ValueError("empty_slides")
+    if pending_refs:
+        sections[-1][1][-1][1].extend(pending_refs)
+
+    packed = []
+    for label, entries in sections:
+        if packed and not any(useful(value) for value, _ in entries):
+            packed[-1][1].append((label, entries))
+        else:
+            packed.append((label, [(label, entries)]))
+    if len(packed) > 1 and not any(
+        useful(value) for _, entries in packed[0][1] for value, _ in entries
+    ):
+        _, group = packed.pop(0)
+        packed[0][1][:0] = group
+    sections = [
+        (
+            primary,
+            [
+                (f"{label}：{value}" if label != primary else value, refs)
+                for label, entries in group
+                for value, refs in entries
+            ],
+        )
+        for primary, group in packed
+    ]
+
+    def score(entry):
+        value = entry[0]
+        return 3 * bool(
+            re.search(r"结论|发现|机制|因果|限制|局限|反证|条件|SLO|baseline", value, re.I)
+        ) + 2 * bool(re.search(r"\d+(?:\.\d+)?[%×]|对照|实验|数据|结果", value))
+
+    def page(label, entries):
+        # Full evidence and omitted detail remain editable in speaker notes.
+        selected = sorted(
+            sorted(
+                range(len(entries)),
+                key=lambda n: (not useful(entries[n][0]), -score(entries[n]), n),
+            )[:4]
+        )
+        points = [excerpt(entries[n][0]) for n in selected]
+        refs = tuple(dict.fromkeys(ref for _, citations in entries for ref in citations))
         conditions = next(
-            (v for v in lines if re.search(r"基线|对照|条件|负载|模型|baseline|SLO", v)),
+            (v for v, _ in entries if re.search(r"基线|对照|条件|负载|模型|baseline|SLO", v)),
             "比较条件待核对",
         )
-        pages.append(
-            SlideSpec(
-                title,
-                lines[0],
-                conditions,
-                lines[1:],
-                tuple(dict.fromkeys(citations)),
-                body + "\n" + PENDING,
-            )
+        return SlideSpec(
+            excerpt(label, 84),
+            points[0],
+            excerpt(conditions, 86),
+            points[1:],
+            refs,
+            "\n".join(v for v, _ in entries) + "\n" + PENDING + f"\n章节：{label}",
         )
-        lines.clear()
-        citations.clear()
 
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if re.match(r"^#{1,3}\s", line):
-            flush()
-            label = line.lstrip("# ").strip()
-            # A heading containing a reference belongs in the wrapped body, too.
-            if REFERENCE.search(label):
-                title = "研究简报"
-            else:
-                title = label[:26]
-                if len(label) <= 26:
-                    continue
-            line = label
-        parts = list(wrapped_lines(line, sources))
-        if len(lines) + len(parts) > 7:
-            flush()
-        for part, refs in parts:
-            if len(lines) == 7:
-                flush()
-            lines.append(part)
-            citations.extend(refs)
-    flush()
-    if not pages:
-        raise ValueError("empty_slides")
-    return pages
+    all_entries = [entry for _, entries in sections for entry in entries]
+    substantial = len(sections) >= 8 or sum(width(v) for v, _ in all_entries) >= 6000
+    if not substantial:
+        return [page(label, entries) for label, entries in sections][:MAX_PAGES]
+
+    # At most 12 chapter cards, plus cover, agenda, data and conclusion.
+    # Chapter boundaries, rather than physical line length, determine the plan.
+    groups = [[section] for section in sections]
+    while len(groups) > 12:
+        n = min(
+            range(len(groups) - 1), key=lambda n: sum(len(s[1]) for s in groups[n] + groups[n + 1])
+        )
+        groups[n : n + 2] = [groups[n] + groups[n + 1]]
+    while len(groups) < 9:
+        candidates = [
+            n
+            for n, group in enumerate(groups)
+            if len(group) == 1
+            and len(group[0][1]) >= 2
+            and all(
+                any(useful(v) for v, _ in half)
+                for half in (
+                    group[0][1][: len(group[0][1]) // 2],
+                    group[0][1][len(group[0][1]) // 2 :],
+                )
+            )
+        ]
+        if not candidates:
+            break
+        n = max(candidates, key=lambda n: len(groups[n][0][1]))
+        group = groups[n]
+        label, entries = group[0]
+        middle = len(entries) // 2
+        groups[n : n + 1] = [[(label, entries[:middle])], [(label + " · 深入", entries[middle:])]]
+    core = [
+        page(
+            " / ".join(label for label, _ in group),
+            [entry for _, entries in group for entry in entries],
+        )
+        for group in groups
+    ]
+    agenda = [(label, []) for label in dict.fromkeys(label for label, _ in sections)]
+    data = [
+        entry
+        for label, entries in sections
+        if re.search(r"实验|关键结果|性能|消融|数据|评估", label)
+        for entry in entries
+    ]
+    if not data:
+        data = [
+            entry
+            for entry in all_entries
+            if re.search(r"\d+(?:\.\d+)?[%×]|实验|对照|数据|基线", entry[0])
+        ]
+    quantitative = [
+        entry for entry in all_entries if re.search(r"\d+\.\d+|[%×]|P(?:50|99)", entry[0])
+    ]
+    limits = [
+        entry
+        for label, entries in sections
+        if re.search(r"限制|局限|反证|不足|撤回|边界|总结|结论", label)
+        for entry in entries
+    ]
+    return [
+        page(title, all_entries[:1] + [("章节提炼 · 完整细节与原页依据见演讲者备注", [])]),
+        *([page("议程与核心发现", agenda)] if len(agenda) >= 2 else []),
+        *core,
+        page("关键数据与实验对照", quantitative or data or all_entries[:4]),
+        page("总结与局限", limits or all_entries[-4:]),
+    ]
 
 
 def paragraph(value, size, color="173152"):
-    return f'<a:p><a:r><a:rPr lang="zh-CN" sz="{size}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:latin typeface="{FONT}"/><a:ea typeface="{FONT}"/></a:rPr><a:t>{escape(value)}</a:t></a:r></a:p>'
+    return f'<a:p><a:pPr hangingPunct="0"><a:spcAft><a:spcPts val="650"/></a:spcAft></a:pPr><a:r><a:rPr lang="zh-CN" sz="{size}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:latin typeface="{FONT}"/><a:ea typeface="{FONT}"/></a:rPr><a:t>{escape(value)}</a:t></a:r></a:p>'
 
 
 def box(i, x, y, w, h, lines, size, color="173152", notes=False):
@@ -312,8 +516,8 @@ def render(pages):
         part("theme/theme2", "theme", theme())
         rels("ppt/notesMasters/_rels/notesMaster1.xml", ("theme", "../theme/theme2"))
         for i, page in enumerate(pages, 1):
-            title = box(2, 540000, 350000, 11000000, 750000, [page.title], 2800, "00786A")
-            body = box(3, 540000, 1360000, 11000000, 3300000, [page.claim, *page.bullets], 2000)
+            title = box(2, 540000, 350000, 11000000, 750000, [page.title], 2500, "00786A")
+            body = box(3, 540000, 1360000, 11000000, 3300000, [page.claim, *page.bullets], 1800)
             footer = box(
                 5,
                 540000,

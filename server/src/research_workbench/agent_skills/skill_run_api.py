@@ -159,6 +159,8 @@ def build_skill_run_router(
             with store.access(actor, rid) as (db, _, row, _):
                 cp = turns.guard(row)
                 _, text = turns.document(db, row, aid, revision, store.clock())
+                if format == "pptx" and row["state"] != "completed":
+                    raise fail(409, "pptx_requires_completed")
                 return ("全稿数字、引文及幻灯片待重新核验\n\n" if cp.get("recheck") else "") + text
 
         source = await asyncio.to_thread(check)
@@ -168,8 +170,16 @@ def build_skill_run_router(
                 if format == "md"
                 else await asyncio.to_thread(slide_export.generate, source)
             )
-        except (ValueError, OSError, RuntimeError):
-            raise fail(422, "export_failed") from None
+        except RuntimeError as exc:
+            code = str(exc)
+            raise fail(
+                504 if code == "export_timeout" else 503,
+                code if code in {"export_timeout", "export_busy"} else "export_unavailable",
+            ) from None
+        except ValueError:
+            raise fail(422, "pptx_invalid_content") from None
+        except OSError:
+            raise fail(503, "export_unavailable") from None
 
         def verify():
             if check() != source:

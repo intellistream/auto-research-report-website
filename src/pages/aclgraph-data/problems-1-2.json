@@ -100,7 +100,27 @@
             ],
             "sourceUrl": "https://doi.org/10.1145/3600006.3613165"
           }
-        ]
+        ],
+        "reading": {
+          "question": "同样的显存为什么能接下更多请求？",
+          "nodes": {
+            "input": "长度随解码变化",
+            "dependency": "块表把逻辑位置映射到设备块",
+            "actor": [
+              "按预计最大长度预留连续空间",
+              "序列增长才领块，共享前缀可引用同一块"
+            ],
+            "observer": "在相近请求延迟下比较可持续到达率。"
+          },
+          "before": "已预留但未使用的空间限制并发。",
+          "boundary": "论文没有切换图模式或固定图池大小，无法由此判断增加一张图是否划算。",
+          "after": "按需领块和共享前缀减少预留浪费，调度器能留出更多请求容量。",
+          "evidenceRefIds": [
+            "card:method",
+            "ev-1",
+            "ev-2"
+          ]
+        }
       },
       {
         "id": "paper-prabhu2025vattention",
@@ -165,7 +185,22 @@
             "sourceRevision": "2405.04437v2",
             "applicability": "vAttention 2405.04437v2；GPU KV 管理与连续注意力路径。"
           }
-        ]
+        ],
+        "reading": {
+          "question": "虚拟地址连续时，实际显存可以按需增长吗？",
+          "nodes": {
+            "input": "内核沿连续地址访问 KV",
+            "dependency": "页大小决定一次占用多少空间",
+            "actor": [
+              "以较大粒度映射请求所需的 KV",
+              "保持连续地址，以较小粒度映射物理页"
+            ],
+            "observer": "观察同一到达负载下的最大批次。"
+          },
+          "before": "未填满的页也占据物理容量。",
+          "boundary": "实验中的物理页池已预分配。未验证空闲页可供图池使用，也未给出重放兼容性结论。",
+          "after": "虚拟地址保持连续，物理页随序列增长逐步映射。"
+        }
       },
       {
         "id": "paper-she2026plaserve",
@@ -256,7 +291,26 @@
             ],
             "sourceUrl": "https://arxiv.org/abs/2601.11589v2"
           }
-        ]
+        ],
+        "reading": {
+          "question": "预填充请求该等一个图桶，还是立即执行？",
+          "nodes": {
+            "input": "长短请求需要不同计算量",
+            "dependency": "每个桶有捕获成本和驻留开销",
+            "actor": [
+              "按到达情况处理混合长度",
+              "拆分长短请求，在期限内等待匹配有限图桶"
+            ],
+            "observer": "记录队列等待和请求吞吐。"
+          },
+          "before": "同一批请求难以稳定复用同一形状。",
+          "boundary": "未固定 KV 容量逐桶对比，不能推出容量净收益。",
+          "after": "长短请求分流后，在等待期限内匹配有限图桶。",
+          "evidenceRefIds": [
+            "card:method",
+            "ev-1"
+          ]
+        }
       },
       {
         "id": "paper-liu2025xllm",
@@ -400,7 +454,27 @@
             "sourceRevision": "2510.14686v2",
             "applicability": "Ascend 910B/910C 系统机制，不能直接外推 A5"
           }
-        ]
+        ],
+        "reading": {
+          "question": "多张昇腾图怎样复用一块稳定地址的空间？",
+          "nodes": {
+            "input": "小范围参数变化可沿用捕获路径",
+            "dependency": "输入输出需要在稳定地址间传递",
+            "actor": [
+              "每步由主机派发各段计算",
+              "重放参数化子图，复用固定地址缓冲"
+            ],
+            "observer": "计量解码时每词元延迟和吞吐。"
+          },
+          "before": "短算子之间要支付重复派发成本。",
+          "boundary": "910B/910C 的系统结果不能外推到 A5。缺少图数量变化时的净 KV 容量对照。",
+          "after": "固定偏移与内存池配合分段图，复用已准备好的缓冲区。",
+          "evidenceRefIds": [
+            "card:method",
+            "ev-1",
+            "ev-boundary"
+          ]
+        }
       },
       {
         "id": "paper-wisp2026",
@@ -454,7 +528,25 @@
             "sourceRevision": "2606.21868v2",
             "applicability": "v2；低并发 GPU 服务，作者主结果在物理约束的 24 GiB RTX 3090；采用 eager。"
           }
-        ]
+        ],
+        "reading": {
+          "question": "专家驻留和 KV 扩容，下一块显存给谁？",
+          "nodes": {
+            "input": "专家缺失与 KV 不足都会增加等待",
+            "dependency": "保留请求准入所需的最小容量",
+            "actor": [
+              "两类缓存各用固定预算",
+              "在排空屏障处重新划分预算"
+            ],
+            "observer": [
+              "闲置容量无法及时让渡",
+              "比较新增命中和准入收益"
+            ]
+          },
+          "before": "固定配额难以适应路由和序列长度的共同变化。",
+          "boundary": "WiSP 以 eager 执行，当前实现不支持 CUDA Graph。",
+          "after": "WiSP 在 eager 下保留 KV 准入所需的最低容量，按边际收益调整专家与 KV 份额。"
+        }
       },
       {
         "id": "paper-freetoken2026",
@@ -515,7 +607,25 @@
             "sourceRevision": "2608.16157v1",
             "applicability": "v1；消费级/工作站 GPU 的边缘 MoE 系统；本文核读 §3.3 与 §4.1。"
           }
-        ]
+        ],
+        "reading": {
+          "question": "专家换入换出时，怎样保住图绑定？",
+          "nodes": {
+            "input": "路由随输入改变",
+            "dependency": "图仍引用固定槽位地址",
+            "actor": [
+              "常驻专家集合固定",
+              "按近期使用情况换入，在安全点重建"
+            ],
+            "observer": [
+              "冷门专家长期占用槽位",
+              "检查新映射与槽位内容是否一致"
+            ]
+          },
+          "before": "固定集合无法随路由热点转移。",
+          "boundary": "CUDA 图兼容性不能外推到 CANN。重建与 CPU 侧执行的成本需在目标平台验证。",
+          "after": "FreeToken 在 CUDA 图中使用共享专家槽，预算变化时在调度安全点重建缓存。"
+        }
       }
     ],
     "prs": [
@@ -565,7 +675,22 @@
             "sourceRevision": "df7c76b42125eee4e5fa8fc3b1f2a87b05a47fab",
             "applicability": "仅该提交支持域"
           }
-        ]
+        ],
+        "reading": {
+          "question": "专家无法全部驻留时，解码图怎样找到当前权重？",
+          "nodes": {
+            "input": "路由决定本轮使用的权重",
+            "dependency": "实际可用槽位受驻留上限约束",
+            "actor": [
+              "假设每个专家都有常驻权重",
+              "按需装载到固定槽位，更新逻辑专家与槽位的映射"
+            ],
+            "observer": "检查路由选中的专家与槽位内容是否一致。"
+          },
+          "before": "显存不足时，无法让全部专家同时驻留。",
+          "boundary": "原方案按填充行数限制单组准入。所核对的 A5 版本不支持休眠、EP 或预填充与解码分离。",
+          "after": "槽位地址不变，替换专家时同步更新映射。"
+        }
       },
       {
         "id": "pr-vllm-ascend-22485",
@@ -608,7 +733,26 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22485"
           }
-        ]
+        ],
+        "reading": {
+          "question": "草稿器不读取的隐藏态，为什么还会挤占 KV？",
+          "nodes": {
+            "input": "草稿器不消费完整隐藏态",
+            "dependency": "预算会分配剩余设备容量",
+            "actor": [
+              "分配完整隐藏态并复制",
+              "跳过未消费的缓冲与复制"
+            ],
+            "observer": "查看自动定容得到的 KV 字节数。"
+          },
+          "before": "无消费者的缓冲仍占用预算。",
+          "boundary": "硬件数值来自历史部署。空间可能转入 KV，不能推出总 HBM 下降或服务吞吐提高。",
+          "after": "DeepSeek V4.1 的 DSpark 路径跳过未使用的完整隐藏态缓冲和复制。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-1"
+          ]
+        }
       },
       {
         "id": "pr-vllm-66523",
@@ -645,7 +789,26 @@
             "sourceRevision": "19dcc38f6befa839e955717d9dd24af6021a4c21",
             "applicability": "CUDA/H100 作者启动实验"
           }
-        ]
+        ],
+        "reading": {
+          "question": "捕获图时，预热用的 KV 物理块必须一直占着吗？",
+          "nodes": {
+            "input": "图仍需稳定的虚拟地址",
+            "dependency": "捕获与 KV 共用有限物理显存",
+            "actor": [
+              "保留预热物理块直到图捕获结束",
+              "保留最小物理映射，捕获后按剩余预算扩容 KV"
+            ],
+            "observer": "核对启动结果与捕获后的 KV 块数。"
+          },
+          "before": "大编码器图可能在采样预热阶段耗尽显存。",
+          "boundary": "仅涉及启动。单卡 H100 的结果不代表稳态回收、昇腾收益或吞吐改善。",
+          "after": "启动时归还多余的预热 KV 块，保留虚拟地址和最小物理映射。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-1"
+          ]
+        }
       },
       {
         "id": "pr-vllm-68552",
@@ -688,7 +851,22 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm/pull/68552"
           }
-        ]
+        ],
+        "reading": {
+          "question": "哪个组件应决定后端支持的图桶？",
+          "nodes": {
+            "input": "预填充、解码和验证可有不同能力",
+            "dependency": "显式用户选择仍须优先",
+            "actor": [
+              "公共逻辑兼顾不同后端的默认值",
+              "平台返回各阶段策略，再统一校验用户配置"
+            ],
+            "observer": "核对所选图桶、捕获计数与输出。"
+          },
+          "before": "平台差异容易混进公共默认值。",
+          "boundary": "这是策略接口改造。尚无图数量、显存或端到端收益的实测改善。",
+          "after": "各平台可以分别选桶，公共层负责校验并接受用户覆盖。"
+        }
       },
       {
         "id": "pr-vllm-ascend-22737",
@@ -725,7 +903,25 @@
             "applicability": "Ascend A5 专家卸载路径；固定 head 8214a600ff359a4b160e23dee533c0fbe1509edf。"
           }
         ],
-        "mergedAt": "2026-11-30T09:24:08Z"
+        "mergedAt": "2026-11-30T09:24:08Z",
+        "reading": {
+          "question": "双缓冲预取要提前预留多少空间？",
+          "nodes": {
+            "input": "下一层也需要完整权重",
+            "dependency": "须在估算 KV 容量之前预留",
+            "actor": [
+              "逐层等待权重就绪",
+              "交替使用两个全层缓冲区"
+            ],
+            "observer": [
+              "装载等待落在当前层",
+              "预取占用两份全层容量"
+            ]
+          },
+          "before": "计算依赖本层权重到位，逐层等待会延长执行路径。",
+          "boundary": "方案已合入。该版本尚无完整 NPU 性能验证。",
+          "after": "双池允许交替预取，KV 定容时需扣除两份缓冲。"
+        }
       },
       {
         "id": "pr-vllm-ascend-23481",
@@ -761,7 +957,25 @@
             "sourceRevision": "669f0805307ff48d0b1c64cc97fb291276352744",
             "applicability": "单卡 Ascend A5；BF16 条件图须运行时能力检查。作者历史性能测量使用 950PR/A5、r148 移植环境，stacked head 正确性另测。"
           }
-        ]
+        ],
+        "reading": {
+          "question": "哪些路由只需执行一轮驻留专家？",
+          "nodes": {
+            "input": "取决于实际路由",
+            "dependency": "先按填充行数校验双轮容量",
+            "actor": [
+              "按固定轮次处理",
+              "能容纳时单轮，溢出时双轮"
+            ],
+            "observer": [
+              "小集合也有额外开销",
+              "核对执行轮次和输出"
+            ]
+          },
+          "before": "固定计划无法区分能一次容纳和需要分批的路由。",
+          "boundary": "开放提案，依赖 #23804 的特定旧提交与 BF16 路径，不能直接组合两个最新版本。",
+          "after": "BF16 条件图提案按实际路由选择一轮或两轮驻留专家计算。"
+        }
       },
       {
         "id": "pr-vllm-ascend-23804",
@@ -797,7 +1011,25 @@
             "sourceRevision": "376e99b7ef6f0a73951eeb411e28059b05af69e0",
             "applicability": "Ascend A5 expert offload；固定 head 376e99b7ef6f0a73951eeb411e28059b05af69e0。"
           }
-        ]
+        ],
+        "reading": {
+          "question": "有限槽位应该保留哪些专家？",
+          "nodes": {
+            "input": "记录频率、权重与距上次访问的时间",
+            "dependency": "可保留的专家数有限",
+            "actor": [
+              "仅看本次选择",
+              "综合近期频率、路由权重与年龄评分"
+            ],
+            "observer": [
+              "热点切换可能引起反复换入",
+              "比较命中率与额外搬运量"
+            ]
+          },
+          "before": "只看当前选择，难以估计哪些专家还会复用。",
+          "boundary": "开放提案。比较分组方案前须先固定缓存策略。",
+          "after": "提案结合路由权重与访问历史选择常驻专家。"
+        }
       },
       {
         "id": "pr-vllm-63155",
@@ -834,7 +1066,25 @@
             "applicability": "GB200、DeepSeek-V4.1-Flash、v0.32.0 基础构建；作者每臂两次启动。"
           }
         ],
-        "mergedAt": "2026-10-27T20:45:58Z"
+        "mergedAt": "2026-10-27T20:45:58Z",
+        "reading": {
+          "question": "图池有空闲块，为什么还要申请显存？",
+          "nodes": {
+            "input": "后续捕获仍需要工作区",
+            "dependency": "空闲块复用受流约束",
+            "actor": [
+              "不同捕获各自使用新流",
+              "沿用同一捕获流"
+            ],
+            "observer": [
+              "已有空闲块可能闲置",
+              "后续分配可使用池中空闲块"
+            ]
+          },
+          "before": "池内空闲并不保证另一条流能够直接使用。",
+          "boundary": "来自 GB200 作者案例。仍被辅助状态持有的块不属于空闲块。",
+          "after": "同一捕获流可以复用空闲块，仍在使用的工作区须另计。"
+        }
       }
     ],
     "definition": {
@@ -881,6 +1131,30 @@
           "applicability": "仅固定源码提交；不代表真机验证"
         }
       ]
+    },
+    "reading": {
+      "backgrounds": {
+        "choose": {
+          "lead": "请求通常落在离散捕获尺寸之间。",
+          "detail": "等待邻近请求、填充或回退会产生不同开销。"
+        },
+        "resident": {
+          "lead": "捕获的图需要稳定缓冲。",
+          "detail": "专家换入也要写入图已绑定的槽位。"
+        },
+        "charge": {
+          "lead": "图与临时缓冲会改变留给 KV 的空间。",
+          "detail": "自动定容可把释放量转成更多 KV，而总占用变化很小。"
+        },
+        "allocate": {
+          "lead": "请求长度未知，连续预留会浪费容量。",
+          "detail": "块表或虚拟映射让逻辑地址与实际物理页分开。"
+        },
+        "admit": {
+          "lead": "每条活跃序列都需要可用 KV。",
+          "detail": "一张图加速一次重放，也可能挤掉另一个请求。"
+        }
+      }
     }
   },
   {
@@ -984,7 +1258,27 @@
             ],
             "sourceUrl": "https://www.usenix.org/conference/osdi26/presentation/ghosh"
           }
-        ]
+        ],
+        "reading": {
+          "question": "固定的图参数怎样指向当前输入？",
+          "nodes": {
+            "input": "新一轮的输入可换地址",
+            "dependency": "图能重复寻址同一参数槽",
+            "actor": [
+              "沿捕获时绑定的参数读取",
+              "编译器改写参数访问，重放前更新稳定槽"
+            ],
+            "observer": "核对区域计算结果，另计参数搬运成本。"
+          },
+          "before": "新请求可能需要复制到旧输入位置。",
+          "boundary": "编译和择优测量增加准备成本。不同工作负载的复制开销与收益不同。",
+          "after": "重放时通过稳定槽位间接读取本轮输入指针，减少整张量复制。",
+          "evidenceRefIds": [
+            "card:method",
+            "ev-1",
+            "ev-3"
+          ]
+        }
       },
       {
         "id": "paper-yang2026polygraph",
@@ -1068,7 +1362,26 @@
             ],
             "sourceUrl": "https://arxiv.org/abs/2610.23861v1"
           }
-        ]
+        ],
+        "reading": {
+          "question": "同一张图怎样知道这一轮哪些工作有效？",
+          "nodes": {
+            "input": "实际需要的任务数逐轮变化",
+            "dependency": "设备侧按本轮发布的计划决定是否执行",
+            "actor": [
+              "为不同形状分别准备图",
+              "复用固定图，按本轮计划限定活跃计算"
+            ],
+            "observer": "比较图数量、准备时间和执行步 P99。"
+          },
+          "before": "不同形状分别捕获，准备成本随尺寸集合增长。",
+          "boundary": "未使用训练权重。执行步延迟无法回答真实模型输出是否正确。",
+          "after": "固定图读取本轮计划，只执行有效范围内的任务。",
+          "evidenceRefIds": [
+            "card:method",
+            "ev-1"
+          ]
+        }
       },
       {
         "id": "paper-jin2026eventtensor",
@@ -1176,7 +1489,25 @@
             ],
             "sourceUrl": "https://arxiv.org/abs/2604.13327v2"
           }
-        ]
+        ],
+        "reading": {
+          "question": "消费者怎样得知依赖的数据块已经就绪？",
+          "nodes": {
+            "input": "不同数据块可能先后完成",
+            "dependency": "开发者声明生产与消费的对应关系",
+            "actor": [
+              "等待一组计算结束再进入消费阶段",
+              "事件张量将细粒度依赖交给常驻任务调度器"
+            ],
+            "observer": "记录消费者等待与每输出词元时延。"
+          },
+          "before": "已经就绪的块也可能等待同组的其他工作。",
+          "boundary": "依赖仍需显式给出。尚不能自动发现任意重放中遗漏的状态刷新。",
+          "after": "任务在对应事件就绪后推进，不必等整批任务结束。",
+          "evidenceRefIds": [
+            "card:method"
+          ]
+        }
       },
       {
         "id": "paper-zhang2026moonbright",
@@ -1276,7 +1607,26 @@
             ],
             "sourceUrl": "https://www.usenix.org/conference/osdi26/presentation/zhang-yangyu"
           }
-        ]
+        ],
+        "reading": {
+          "question": "新地址映射和旧地址重用，为何需要不同的同步？",
+          "nodes": {
+            "input": "地址可以是新分配或已使用过",
+            "dependency": "沿用旧地址时可能仍有旧翻译",
+            "actor": [
+              "重用旧地址前建立一致性屏障",
+              "以新虚拟地址并行建立页表，避开旧翻译冲突"
+            ],
+            "observer": "计量映射发布耗时和旧地址可见性。"
+          },
+          "before": "需要处理旧映射的可见性。",
+          "boundary": "同址重映射仍需同步。论文没有验证换页后 CUDA Graph 或 ACL Graph 的重放正确性。",
+          "after": "设备并行建表减少映射等待，旧地址复用仍要满足约束。",
+          "evidenceRefIds": [
+            "card:method",
+            "ev-1"
+          ]
+        }
       }
     ],
     "prs": [
@@ -1324,7 +1674,26 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/21191"
           }
-        ]
+        ],
+        "reading": {
+          "question": "草稿图可以直接读哪一份查询边界？",
+          "nodes": {
+            "input": "请求改变时更新边界值",
+            "dependency": "已有设备副本含本轮边界",
+            "actor": [
+              "重放时重复从主机传输边界",
+              "复用运行器已更新的设备查询边界"
+            ],
+            "observer": "在测试中核对实际消费时读取的值。"
+          },
+          "before": "重放仍在重复传输已有的查询边界。",
+          "boundary": "消费点检查属于测试。单次延迟对照不足以证明稳定收益。",
+          "after": "草稿图直接读取设备上的查询边界，省去重复传输。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-1"
+          ]
+        }
       },
       {
         "id": "pr-vllm-ascend-22156",
@@ -1372,7 +1741,27 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22156"
           }
-        ]
+        ],
+        "reading": {
+          "question": "重写查询边界后，哪些元数据要一起裁齐？",
+          "nodes": {
+            "input": "真实请求数可能小于图的填充请求数",
+            "dependency": "后端规定 KV 长度和块表的请求维度",
+            "actor": [
+              "重写查询边界后，KV 长度与块表仍含合成尾行",
+              "按后端约定裁齐 KV 长度与块表，保留有效行顺序"
+            ],
+            "observer": "对照变批次测试中的形状与生成结果。"
+          },
+          "before": "缩批时合成尾行使 FIA 收到的请求维度不一致。",
+          "boundary": "DFlash 仅对相应昇腾后端采用 FIA 裁齐规则，设备长度后端沿用原约定。DFlash2 缺少修复后的硬件端到端验证。",
+          "after": "草稿图重写查询边界后，按后端约定将 KV 长度和块表裁齐到图的填充请求数，避免请求维度错配。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-1",
+            "ev-2"
+          ]
+        }
       },
       {
         "id": "pr-vllm-52440",
@@ -1413,7 +1802,22 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm/pull/52440"
           }
-        ]
+        ],
+        "reading": {
+          "question": "怎样在重放前发现换了地址的元数据？",
+          "nodes": {
+            "input": "本轮参数可能改为新的张量",
+            "dependency": "快照记录捕获时的设备引用",
+            "actor": [
+              "直接进入使用旧绑定的重放路径",
+              "提议在同步与重放之前检查设备地址"
+            ],
+            "observer": "核对是否在重放之前报出绑定失配。"
+          },
+          "before": "绑定变化可能在后续计算才表现为错误。",
+          "boundary": "仅检查部分绑定，同一地址上的旧值不会触发守卫。",
+          "after": "提案仅在调试模式下检查全图重放的设备地址，尚无测试执行结果。"
+        }
       },
       {
         "id": "pr-vllm-67181",
@@ -1460,7 +1864,22 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm/pull/67181"
           }
-        ]
+        ],
+        "reading": {
+          "question": "专家合并怎样避免读到上一轮的完成信号？",
+          "nodes": {
+            "input": "本轮分发和回传存在时序差",
+            "dependency": "旧信号与新通知复用相同位置",
+            "actor": [
+              "上轮就绪值可能提前放行合并",
+              "在已有屏障之前清零，等待本轮更新"
+            ],
+            "observer": "用交替输入逐轮比较重放与逐次执行。"
+          },
+          "before": "残留的就绪标记可能使消费者提前取数。",
+          "boundary": "跨卡重放验证在 CI 之外完成。普通内核测试和端到端性能均不能替代这组时序用例。",
+          "after": "DeepGEMM 在已有分发屏障前清零就绪标记，防止把上一轮的通知当作本轮完成信号。"
+        }
       }
     ],
     "definition": {
@@ -1518,6 +1937,88 @@
           "applicability": "仅固定源码提交；不代表真机验证"
         }
       ]
+    },
+    "reading": {
+      "backgrounds": {
+        "range": {
+          "lead": "真实请求数和图的填充请求数可以不同。",
+          "detail": "重写查询边界后，KV 长度与块表的请求维度仍要符合注意力后端约定。"
+        },
+        "value": {
+          "lead": "绑定同一槽位不保证内容已更新。",
+          "detail": "生产者需在消费者读取前发布本轮值。"
+        },
+        "binding": {
+          "lead": "虚拟地址复用还依赖底层映射。",
+          "detail": "检查指针只能辨认一部分绑定变化。"
+        },
+        "consume": {
+          "lead": "捕获的内核沿绑定地址读取。",
+          "detail": "有效范围、页面映射和代际必须共同匹配。"
+        },
+        "ready": {
+          "lead": "上一轮的就绪信号可能残留。",
+          "detail": "新数据发布前放行会使合并端读到上一轮结果。"
+        }
+      },
+      "candidate": {
+        "question": "地址没变，怎样发现重放读到了上一轮的状态？",
+        "entry": "range",
+        "annotations": {
+          "range": "本轮请求维度",
+          "value": "本轮写入值",
+          "binding": "捕获地址",
+          "ready": "生产完成信号"
+        },
+        "observations": [
+          {
+            "text": "固定地址的计划缓冲要发布本轮有效范围。草稿图重写查询边界后，KV 长度和块表也要按后端约定裁齐。",
+            "sources": [
+              {
+                "cardId": "paper-yang2026polygraph",
+                "refIds": [
+                  "card:method",
+                  "ev-1"
+                ]
+              },
+              {
+                "cardId": "pr-vllm-ascend-22156",
+                "refIds": [
+                  "card:optimization"
+                ]
+              }
+            ],
+            "sourceRefIds": []
+          },
+          {
+            "text": "地址检查无法识别同址旧值。共享边界要先更新再读取，跨卡就绪标记要在本轮通知前清零。",
+            "sources": [
+              {
+                "cardId": "pr-vllm-ascend-21191",
+                "refIds": [
+                  "card:optimization"
+                ]
+              },
+              {
+                "cardId": "pr-vllm-52440",
+                "refIds": [
+                  "card:optimization",
+                  "ev-1"
+                ]
+              },
+              {
+                "cardId": "pr-vllm-67181",
+                "refIds": [
+                  "ev-2"
+                ]
+              }
+            ],
+            "sourceRefIds": [
+              "code-0"
+            ]
+          }
+        ]
+      }
     }
   }
 ]

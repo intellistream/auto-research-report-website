@@ -10,7 +10,7 @@ import {
 import type { SkillArtifactIndex, SkillArtifact, SkillRunView, SkillSseEnvelope } from "./workbench-research-contracts";
 import "./workbench-research-artifacts.css";
 
-import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
+import { renderSafeSkillMarkdown, type CitationContext } from "./WorkbenchResearchMarkdown";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import type { ProjectEvidenceItem } from "./workbench-research-contracts";
 export { renderSafeSkillMarkdown };
@@ -88,7 +88,7 @@ export function groupSkillOutputs(run: SkillRunView) {
 function RunHeading({ run, refresh, blocked }: { run: SkillRunView; refresh: ReactNode; blocked: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const steps = workflows[run.skillKey];
-  const compact = steps.length > 0 && !blocked && (run.state === "completed" || run.state === "partial");
+  const compact = steps.length > 0;
   const status = <strong className="wb-state" data-state={run.state === "failed" || blocked ? "failed" : run.state}>{stateLabels[run.state]}</strong>;
   return <>
     <div className="wb-run-heading">
@@ -102,13 +102,14 @@ function RunHeading({ run, refresh, blocked }: { run: SkillRunView; refresh: Rea
   </>;
 }
 
-function ResearchTools({ artifact, feed, onQuote, onOriginal, canWrite }: Pick<WorkbenchSkillRunPanelProps, "feed" | "onQuote" | "onOriginal" | "canWrite"> & { artifact: SkillArtifact }) {
+function ResearchTools({ artifact, run, feed, onQuote, onOriginal, canWrite }: Pick<WorkbenchSkillRunPanelProps, "feed" | "onQuote" | "onOriginal" | "canWrite"> & { artifact: SkillArtifact; run: SkillRunView }) {
   const item = feed?.items.find(i => i.runId === artifact.runId);
   const [open, setOpen] = useState(false);
   const path = "/api/agent/skill-runs/" + encodeURIComponent(artifact.runId) + "/artifacts/" + encodeURIComponent(artifact.id) + "/export?revision=" + artifact.revision;
-  const anchors = item?.anchors?.[artifact.id] ?? [];
+  const anchors = item?.projectId === run.projectId && item.sessionId === run.sessionId && item.state !== "revoked" ? item.anchors?.[artifact.id] ?? [] : [];
+  const complete = run.state === "completed";
   return <>
-    {feed?.writable && canWrite && item?.state === "completed" && (!item.intent || item.accepted === artifact.id) &&
+    {complete && feed?.writable && canWrite && item?.state === "completed" && (!item.intent || item.accepted === artifact.id) &&
       <details onToggle={e => setOpen(e.currentTarget.open)}><summary>引用段落</summary><nav>{open && artifact.markdown.split(/\r?\n/).map((line, i) => line.trim() &&
         <button key={i} type="button" onClick={e => {
           e.currentTarget.closest("details")!.open = false;
@@ -117,15 +118,18 @@ function ResearchTools({ artifact, feed, onQuote, onOriginal, canWrite }: Pick<W
         }}>{i+1} · {line.slice(0,60)}</button>)}</nav></details>}
     {!!anchors.length && <details><summary>原页</summary><nav>{anchors.map((a,i) =>
       <button key={i} onClick={() => onOriginal?.(a)}>第 {a.location?.kind === "pdf" && a.location.page} 页</button>)}</nav></details>}
-    {(["md","pptx"] as const).map(fmt => <a key={fmt} title="已下载的文件无法远程收回" download href={path+"&format="+fmt}>{fmt.toUpperCase()}</a>)}
+    <a title="已下载的文件无法远程收回" download href={path+"&format=md"}>MD</a>
+    {complete ? <a title="已下载的文件无法远程收回" download href={path+"&format=pptx"}>PPTX</a>
+      : <button type="button" disabled title="仅完整成稿支持导出 PPTX，当前残稿可下载 Markdown">PPTX（需完整成稿）</button>}
   </>;
 }
 
-function ArtifactReader({ artifact, tools, selected, authorize, renderMarkdown = renderSafeSkillMarkdown }: {
+function ArtifactReader({ artifact, tools, selected, authorize, citations, renderMarkdown }: {
   tools?: ReactNode;
   selected: boolean;
   authorize: (artifact: SkillArtifact, signal: AbortSignal, commit: () => void) => Promise<void>;
   artifact: SkillArtifact; renderMarkdown?: (markdown: string) => ReactNode;
+  citations?: CitationContext;
 }) {
   const body = useRef<HTMLDivElement>(null);
   const [sections, setSections] = useState<HTMLElement[]>([]);
@@ -177,8 +181,8 @@ function ArtifactReader({ artifact, tools, selected, authorize, renderMarkdown =
     try { link.click(); } finally { URL.revokeObjectURL(link.href); }
   }
   return <>
-    {!!artifact.readLimitations.length && <ul className="wb-research-warning" aria-label="阅读局限">{artifact.readLimitations.map((text, i) => <li key={i}><strong>{text}</strong></li>)}</ul>}
     <div className="wb-reading-tools">
+      {!!artifact.readLimitations.length && <details className="wb-reading-limitations"><summary>阅读局限</summary><ul className="wb-research-warning" aria-label="阅读局限">{artifact.readLimitations.map((text, i) => <li key={i}><strong>{text}</strong></li>)}</ul></details>}
       {sections.length >= 2 && <details><summary>章节目录</summary>
         <nav aria-label="章节目录">{sections.map((section, index) =>
           <button key={index} type="button" data-level={section.dataset.section} onClick={event => {
@@ -186,11 +190,12 @@ function ArtifactReader({ artifact, tools, selected, authorize, renderMarkdown =
             section.scrollIntoView({ behavior: "smooth", block: "start" });
           }}>{section.textContent}</button>)}</nav>
       </details>}
-      <button type="button" onClick={() => void requestTransfer(copy)}>复制 Markdown</button>
+      <button type="button" aria-label="复制 Markdown" title="复制 Markdown" onClick={() => void requestTransfer(copy)}>复制</button>
       {tools ?? <button type="button" onClick={() => void requestTransfer(download)}>导出 .md</button>}
       {message && <span role="status">{message}</span>}
     </div>
-    <div ref={body} className="wb-research-markdown">{renderMarkdown(artifact.markdown)}</div>
+    <div ref={body} className="wb-research-markdown">{renderMarkdown && renderMarkdown !== renderSafeSkillMarkdown
+      ? renderMarkdown(artifact.markdown) : renderSafeSkillMarkdown(artifact.markdown, selected ? citations : undefined)}</div>
   </>;
 }
 
@@ -540,8 +545,16 @@ function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, ru
     return cleanup;
   }, [artifacts, guard]);
 
+  function billingPending(run: SkillRunView) {
+    const item = liveFeed.current?.items.find(item => item.runId === run.id && item.projectId === run.projectId
+      && item.sessionId === run.sessionId && item.revision === run.revision);
+    return billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode)
+      || ["sent_unknown", "pending"].includes(run.errorCode ?? "")
+      || checks[run.id + "/" + run.revision]?.nextAction === "reconcile"
+      || item?.verification?.nextAction === "reconcile";
+  }
   async function act(run: SkillRunView, action: "resume" | "cancel") {
-    if (!canWrite || busy.current.has(run.id) || (action === "resume" && (billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode)))) return;
+    if (!canWrite || busy.current.has(run.id) || (action === "resume" && billingPending(run))) return;
     const token = guard.capture();
     busy.current.add(run.id); setPending(previous => ({ ...previous, [run.id]: true }));
     setErrors(previous => ({ ...previous, [run.id]: "" }));
@@ -579,8 +592,7 @@ function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, ru
       {Object.entries(errors).filter(([id]) => !runs[id]).map(([id, message]) => <p key={id} role="alert">{message}</p>)}
       {Object.values(runs).map(run => {
         const failedKey = run.id + "/" + run.revision;
-        const blocked = billingBlocked[run.id] || isSkillRunBillingPending(run.errorCode)
-          || checks[failedKey]?.nextAction === "reconcile";
+        const blocked = billingPending(run);
         const draft = drafts[failedKey];
         const item = feed?.items.find(i => i.runId === run.id);
         const v2 = run.workflowVersion === "research-v2";
@@ -605,22 +617,22 @@ function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, ru
             onClick={() => select(previous => ({ ...previous, [run.id]: item.id }))}>{label} v{item.revision}</button>;
         }
         return <article hidden={focused !== run.id} key={run.id} className="wb-skill-run" aria-label={skillLabels[run.skillKey]}>
+          <div className="wb-run-toolbar">
           <RunHeading key={run.state} run={run} refresh={refreshButton} blocked={blocked} />
-          {run.errorCode && !blocked && <p role="alert" className="wb-stage-failure">{verificationMessages.get(run.errorCode) ?? "本阶段未完成"}</p>}
-          {draft && run.state === "failed" && <details>
-            <summary className="wb-stage-failure">残稿 · 截至第 {checks[failedKey]?.charsStored} 字 · 重试可能再次计费</summary>
-            <pre>{draft.markdown}</pre>
-          </details>}
-          {blocked && <p role="alert" className="wb-research-warning">费用待核销，已禁止自动重跑。请等待费用核销。</p>}
+          {run.state === "failed" && <p role="alert" className="wb-stage-failure" title={run.errorCode?.includes("timeout") || checks[failedKey]?.finish === "timeout" ? "执行已停止（超时）" : verificationMessages.get(run.errorCode ?? "")}>{run.errorCode?.includes("timeout") || checks[failedKey]?.finish === "timeout"
+            ? "已停止（超时）" : run.errorCode === "output_length" ? "输出过长" : run.errorCode === "transport_limit" ? "正文超限" : verificationMessages.get(run.errorCode ?? "") ?? "本阶段未完成"}</p>}
+          {run.state !== "failed" && run.errorCode && !blocked && <p role="alert" className="wb-stage-failure">{verificationMessages.get(run.errorCode) ?? "本阶段未完成"}</p>}
           <div className="wb-research-actions">
-            {resumable && <button type="button" disabled={!canWrite || pending[run.id] || blocked} onClick={() => {
+            {resumable && <button type="button" aria-label={retry ? "重试本阶段" : "继续下一阶段"} title={retry ? "重试本阶段" : "继续下一阶段"} disabled={!canWrite || pending[run.id] || blocked} onClick={() => {
               if (item?.nextAction !== "confirm_cost" || window.confirm("此前请求可能已计费，重试会再次消耗额度。确认重试？")) void act(run, "resume");
-            }}>{retry ? "重试本阶段" : "继续下一阶段"}</button>}
+            }}>{retry ? "重试" : "继续"}</button>}
             {(v2 ? ["running", "queued"].includes(run.state) : !["completed", "revoked", "cancelled"].includes(run.state)) && <button type="button" disabled={!canWrite || pending[run.id]} onClick={() => void act(run, "cancel")}>取消运行</button>}
+          </div>
           </div>
           {errors[run.id] && <p role="alert">{errors[run.id]}</p>}
           <div className="wb-output-switch" role="group" aria-label="研究产物">
             {main.map(item => switchButton(item))}
+            {blocked && <div className="wb-run-toolbar"><span role="alert" className="wb-stage-failure" title="费用待核销，已禁止自动重跑。系统不会自动重发，实际费用暂未知。">费用待核销，已禁止自动重跑</span></div>}
             {!!history.length && <details><summary>阶段记录{historicalSelection && " · v" + historicalSelection.revision}</summary>
               {history.map(item => switchButton(item, true))}
             </details>}
@@ -636,12 +648,33 @@ function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, ru
             : !errors[run.id] && <p role="status">正在读取正文…</p>)}
           {outputs.map(artifact => {
             const unavailable = artifactUnavailable(artifact);
+            const anchors = new Map<string, { anchor: LocalFileAnchor; label: string }>();
+            if (!run.sourceRedacted && !feed?.options.signal.aborted && item?.projectId === projectId
+              && item.sessionId === run.sessionId && item.state !== "revoked") {
+              for (const source of evidence) {
+                if (source.projectId !== projectId || !artifact.evidenceIds.includes(source.id) || !source.sourceKey.startsWith("local_file:")) continue;
+                for (const anchor of item.anchors?.[artifact.id] ?? []) {
+                  if (source.sourceKey !== "local_file:" + anchor.fileId || source.pinnedRevision !== anchor.parseVersion
+                    || !anchor.locationId || anchor.location?.kind !== "pdf" || !Number.isSafeInteger(anchor.location.page) || anchor.location.page < 1) continue;
+                  const page = anchor.location.page;
+                  for (const colon of [":", "："]) anchors.set(`[材料${colon}${source.id} p.${page}]`, {
+                    anchor, label: `材料 ${source.paperIdentity.arxivId ?? source.id} · 第 ${page} 页，查看原文`,
+                  });
+                }
+              }
+            }
             return <section hidden={artifact.id !== selectedId} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
               {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> :
-                <ArtifactReader tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools artifact={artifact} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
+                <ArtifactReader tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools artifact={artifact} run={run} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
+                  citations={{ anchors, onOriginal }}
                   selected={focused === run.id && artifact.id === selectedId} authorize={authorizeTransfer} />}
             </section>;
           })}
+          {v2 && run.state !== "completed" && <p className="wb-draft-boundary">仅完整成稿支持导出 PPTX，当前残稿可下载 Markdown。仅完整成稿支持逐段定点修订，避免误入普通聊天读不到底稿。</p>}
+          {draft && run.state === "failed" && <details>
+            <summary className="wb-stage-failure">残稿 · 截至第 {checks[failedKey]?.charsStored} 字 · 重试可能再次计费</summary>
+            <pre>{draft.markdown}</pre>
+          </details>}
           {v2 && selectedId && selectedReady && checks[selectedId] && <WorkbenchVerificationPanel check={checks[selectedId]}/>}
           <Difference diff={item?.diff}/>
           {run.workflowVersion === "research-v2" && !run.sourceRedacted && run.receipts.map((r, i) =>
