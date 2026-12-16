@@ -287,3 +287,23 @@
     display: none;
   }
 }
+
+/* Echo the orbital line work in the section headings below the data. */
+.research-index .research-kicker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.research-index .research-kicker::before {
+  content: "";
+  width: 30px;
+  height: 11px;
+  background: repeating-radial-gradient(ellipse 15px 5.3px,transparent 0 24%,currentColor 26% 31%);
+  clip-path: ellipse(50% 50%);
+  transform: rotate(-18deg);
+  opacity: .72;
+}
+.research-index section:last-child .research-kicker::before { transform: rotate(18deg); }
+.research-topics li:hover .research-mark {
+  filter: drop-shadow(0 2px 8px color-mix(in srgb, var(--rblue) 28%, transparent));
+}

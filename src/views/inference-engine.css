@@ -177,48 +177,6 @@
   }
 }
 
-/* The masthead never grows or shrinks when the stage changes. */
-.inference-engine[data-stage] {
-  container: engine / inline-size;
-}
-.inference-engine[data-stage] > svg {
-  top: 26px;
-  height: calc(100% - 30px);
-}
-.engine-caption {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  position: absolute;
-  inset: 4px 65px auto 0;
-  color: var(--sub);
-  font-size: 13px;
-  white-space: nowrap;
-}
-.engine-caption strong {
-  font-size: 15px;
-  color: var(--ink);
-}
-.engine-caption span:first-child {
-  font: 650 12px/1.2 var(--font-mono);
-  color: var(--vivid);
-  letter-spacing: .04em;
-}
-.engine-phase::before {
-  content: "/";
-  margin-right: 10px;
-  color: var(--muted);
-}
-.mx .inference-engine[data-stage] button {
-  top: 0;
-}
-.mx .inference-engine .engine-replay {
-  right: 36px;
-}
-.unit-motion {
-  transform-box: fill-box;
-  transform-origin: center;
-}
 .engine-progress {
   position: absolute;
   inset: auto 0 0;
@@ -281,24 +239,81 @@
 .discard .face { fill: var(--soft); stroke: var(--line); }
 .discard .edge { fill: var(--line); }
 
-@container engine (max-width: 485px) {
-  .engine-caption { gap: 6px; font-size: 12px; }
-  .engine-caption strong { font-size: 14px; }
-  .engine-caption span:first-child { font-size: 11px; }
-  .engine-phase::before { margin-right: 6px; }
-  .stage-graphics .stage-label { font-size: 19px; }
+/* A continuous wash across the masthead, with no new panel around it. */
+.engine-head {
+  position: relative;
+  isolation: isolate;
+  --mist: 60 122 246;
+  --iris: 131 118 243;
 }
-@container engine (max-width: 366px) {
-  .engine-caption { font-size: 11px; gap: 5px; }
-  .engine-caption strong { font-size: 13px; }
-  .engine-caption span:first-child { display: none; }
-  .stage-graphics .stage-label { font-size: 20px; }
+.engine-head::before {
+  content: "";
+  z-index: -1;
+  position: absolute;
+  inset: -30px clamp(-38px, -3vw, -12px) -12px;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 31% 85% at 73% 55%, rgb(var(--mist) / .107), transparent),
+    radial-gradient(ellipse 18% 54% at 82% 61%, rgb(var(--iris) / .093), transparent),
+    radial-gradient(ellipse 22% 70% at 59% 62%, rgb(48 192 230 / .062), transparent);
+  mask-image: linear-gradient(transparent,black 18%,black 76%,transparent);
 }
-@media (prefers-reduced-motion: no-preference) {
-  .engine-phase, .inference-engine .stage-graphics, .reader-engine {
-    animation: stage-fade 240ms ease-out;
+.engine-marks text {
+  paint-order: stroke;
+  stroke: color-mix(in srgb,var(--paper) 87%, transparent);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.engine-orbits {
+  color: #4d7ddb;
+  opacity: .81;
+}
+.inference-engine > svg {
+  overflow: visible;
+}
+.engine-dust {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+  visibility: hidden;
+  z-index: -1;
+}
+.engine-story {
+  position: relative;
+  z-index: 1;
+}
+.engine-story h1 {
+  width: fit-content;
+  color: var(--ink);
+  background: linear-gradient(110deg,#0e1b35 38%,#233865 78%,#365795);
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.engine-eyebrow::before {
+  width: 29px;
+  height: 9px;
+  background: repeating-linear-gradient(115deg, transparent 0 3px, currentColor 3px 4.4px);
+  mask-image: linear-gradient(90deg,#0004,#000);
+}
+[data-theme="dark"] .engine-story h1 {
+  background-image: linear-gradient(108deg,#fff 36%,#b7d6ff);
+}
+[data-theme="dark"] .engine-head::before {
+  --mist: 30 102 244;
+  --iris: 72 67 213;
+  opacity: 1;
+  filter: saturate(1.25);
+}
+[data-theme="dark"] .engine-orbits { color: #87caff; }
+@media (max-width: 720px) {
+  .engine-head::before {
+    inset: 34% -10px -8px;
+    background: radial-gradient(ellipse 50% 72% at 52% 57%,rgb(var(--mist)/.13),transparent);
   }
-  @keyframes stage-fade {
-    from { opacity: .38; }
-  }
+}
+@media (forced-colors:active) {
+  .engine-story h1 { -webkit-text-fill-color: currentColor; }
+  .engine-dust, .engine-orbits { display:none; }
 }

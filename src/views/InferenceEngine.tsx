@@ -1,22 +1,59 @@
-import { memo, useId, useLayoutEffect, useRef } from "react";
-import { Pause, Play, RotateCcw } from "lucide-react";
-import { inferenceDemos } from "../pages/inference-demo-data";
-import { Materials, TokenBuses, Processor } from "./EngineParts";
-import { useEngine } from "./EnginePlayback";
-import { StageScene } from "./StageScenes";
+import { memo, useId, useRef } from "react";
+import { Pause, Play } from "lucide-react";
+import { Materials, Processor, TokenBuses } from "./EngineParts";
+import { useCoverPlayback } from "./EnginePlayback";
+import { useEngineDust } from "./EngineDust";
 import "./inference-engine.css";
+
+// Fine, tilted orbital paths frame the chip. All motion uses the cover SVG
+// clock, including the points of light travelling along these paths.
+function Orbits() {
+  return (
+    <g fill="none" className="engine-orbits">
+      {Array.from({ length: 23 }, (_, i) => {
+        const t = i / 22;
+        const a = t * Math.PI;
+        const rx = 143 + 135 * Math.sin(a);
+        const ry = 60 + 41 * Math.cos(1.55 * a) ** 2;
+        const x = (310 + 12 * Math.cos(a)).toFixed(2);
+        const y = (110 - 6 * Math.sin(2 * a)).toFixed(2);
+        return (
+          <g key={i} transform={`translate(${x} ${y}) rotate(${(-25 + 44 * t).toFixed(2)})`}>
+            <ellipse
+              rx={rx}
+              ry={ry}
+              stroke="currentColor"
+              strokeWidth={i % 7 === 0 ? 0.95 : 0.59}
+              strokeDasharray={i % 6 === 0 ? "1.4 4" : undefined}
+              opacity={0.16 + 0.16 * Math.sin(a) ** 2}
+            />
+            {i % 4 === 1 && (
+              <g>
+                <animateMotion
+                  path={`M${-rx},0A${rx},${ry} 0 1 0 ${rx},0A${rx},${ry} 0 1 0 ${-rx},0`}
+                  dur={`${20 + i * 0.48}s`}
+                  begin={`-${i * 2.07}s`}
+                  repeatCount="indefinite"
+                />
+                <circle r={i % 8 === 1 ? 2.2 : 1.65} fill="currentColor" />
+                <circle r="4.2" stroke="currentColor" strokeWidth=".75" opacity=".27" />
+              </g>
+            )}
+          </g>
+        );
+      })}
+    </g>
+  );
+}
 
 const Scene = memo(function Scene({ id }: { id: string }) {
   return (
     <>
       <Materials id={id} />
       <rect width="620" height="220" className="engine-land" fill={`url(#${id}land)`} />
+      <Orbits />
       <TokenBuses id={id} />
-      <g className="unit-motion">
-        <g className="stage-unit">
-          <Processor id={id} />
-        </g>
-      </g>
+      <Processor id={id} />
       <g className="engine-marks">
         <text x="37" y="44">
           INPUT TOKENS
@@ -34,88 +71,26 @@ const Scene = memo(function Scene({ id }: { id: string }) {
   );
 });
 
-export function EngineProgress() {
-  return (
-    <div className="engine-progress" aria-hidden>
-      <i />
-    </div>
-  );
-}
-
-export default function InferenceEngine({ name }: { name?: string }) {
+export default function InferenceEngine() {
   const id = "engine" + useId().replace(/[^a-z0-9]/gi, "");
-  const { stage, paused, toggle, replay, setHero, step } = useEngine()!;
-  const ordinal = stage ? Object.keys(inferenceDemos).indexOf(stage) + 1 : 0;
+  const { surface, paused, toggle } = useCoverPlayback();
+  const dust = useRef<HTMLCanvasElement>(null);
+  useEngineDust(surface, dust, paused);
   const action = paused ? "播放推理引擎动画" : "暂停推理引擎动画";
-  const root = useRef<HTMLDivElement>(null);
-  const prevUnits = useRef<DOMRect[]>([]);
-  useLayoutEffect(() => {
-    const svg = root.current?.querySelector("svg");
-    if (!svg || !window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) return;
-    const prev = prevUnits.current;
-    // Reposition the physical processors when splitting or joining instances.
-    // Keep all data motion on the SVG clock so pausing also freezes packets.
-    const units = Array.from(svg.querySelectorAll<SVGGElement>(".stage-unit"));
-    const area = svg.getBoundingClientRect();
-    // Store local coordinates so scrolling cannot offset a transition.
-    const boxes = units.map((unit) => {
-      const box = unit.getBoundingClientRect();
-      return new DOMRect(box.x - area.x, box.y - area.y, box.width, box.height);
-    });
-    prevUnits.current = boxes;
-    if (!prev.length || paused) return;
-    units.forEach((unit, i) => {
-      const start = prev[i] ?? prev[0],
-        end = boxes[i];
-      if (!end.width) return;
-      const dx = start.x + start.width / 2 - end.x - end.width / 2;
-      const dy = start.y + start.height / 2 - end.y - end.height / 2;
-      const scale = start.width / end.width;
-      const factor = svg.getScreenCTM?.()?.a || 1;
-      unit.parentElement?.animate?.(
-        [{ transform: `translate(${dx / factor}px,${dy / factor}px) scale(${scale})` }, { transform: "none" }],
-        { duration: 410, easing: "cubic-bezier(.2,.7,.14,1)" },
-      );
-    });
-  }, [stage]);
   return (
-    <div ref={root} className="inference-engine" data-stage={stage ?? undefined}>
+    <div className="inference-engine">
       <svg
-        viewBox={stage ? "0 0 620 170" : "0 0 620 220"}
-        ref={setHero}
+        viewBox="0 0 620 220"
+        ref={surface}
         role="img"
-        aria-label={
-          stage
-            ? `推理引擎示意图，${name}，${inferenceDemos[stage].purpose}`
-            : "推理引擎示意图，输入 token 经过计算层，更新 KV 缓存并生成输出"
-        }
+        aria-label="推理引擎示意图，输入 token 经过计算层，更新 KV 缓存并生成输出"
       >
-        {stage ? <StageScene key={stage} id={id} stage={stage} /> : <Scene id={id} />}
+        <Scene id={id} />
       </svg>
+      <canvas className="engine-dust" ref={dust} aria-hidden="true" />
       <button type="button" aria-label={action} title={action} onClick={toggle}>
         {paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}
       </button>
-      {stage && (
-        <>
-          <div className="engine-caption">
-            <span>0{ordinal} / 08</span>
-            <strong>{name}</strong>
-            <span key={stage + step} className="engine-phase">
-              {inferenceDemos[stage].steps[step].title}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="engine-replay"
-            aria-label="重新演示当前环节"
-            title="重新演示当前环节"
-            onClick={replay}
-          >
-            <RotateCcw size={14} aria-hidden />
-          </button>
-          <EngineProgress />
-        </>
-      )}
     </div>
   );
 }

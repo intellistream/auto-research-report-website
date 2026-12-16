@@ -135,29 +135,32 @@ describe("integrated inference overview", () => {
     expect(map.querySelectorAll(".mx-axis time")).toHaveLength(14);
     expect(map.querySelectorAll(".research-mark")).toHaveLength(3);
   });
-  it("links all eight selections to distinct scenes, with a single step and play state", () => {
+  it("plays all eight guides inside the reader without changing the masthead", () => {
     vi.stubGlobal("matchMedia", (media: string) => ({ matches: media.includes(": reduce") }));
     const { map } = show();
     const hero = map.querySelector(".inference-engine")!;
     const stages = ["startup", "scheduling", "prefill", "pd_transfer", "decode", "speculative", "output_return", "resource_reclaim"];
+    const mark = hero.querySelector(".engine-marks");
+    const card = () => map.querySelector(".mx-inspector .reader-engine")!;
     for (const [index, stage] of stages.entries()) {
       const row = compactNode(map, stage);
       fireEvent.click(row);
-      expect(hero.getAttribute("data-stage")).toBe(stage);
-      expect(hero.querySelector("[data-scene]")?.getAttribute("data-scene")).toBe(stage);
-      expect(hero.querySelector(".engine-caption")?.textContent).toContain(row.textContent);
-      expect(hero.querySelectorAll("animateTransform").length).toBeGreaterThan(0);
+      expect(hero.querySelector(".engine-marks")).toBe(mark);
+      expect(card().querySelector("[data-scene]")?.getAttribute("data-scene")).toBe(stage);
+      expect(hero.querySelector("[data-scene]")).toBeNull();
+      expect(card().querySelectorAll("animateTransform").length).toBeGreaterThan(0);
       expect(map.querySelector(".mx-rows")?.getAttribute("data-selected")).toBe(stage);
       for (const step of map.querySelectorAll<HTMLButtonElement>(".flow-demo-steps button")) {
         fireEvent.click(step);
         expect(step.getAttribute("aria-current")).toBe("step");
-        expect(hero.querySelector(".engine-phase")?.textContent).toBe(step.querySelector("strong")?.textContent);
+        expect(card().closest(".flow-demo-scene")?.getAttribute("aria-label")).toBe(step.querySelector("strong")?.textContent);
       }
       fireEvent.mouseMove(compactNode(map, stages[(index + 1) % stages.length]));
       expect(map.querySelector(".mx-key strong")?.textContent).toBe(row.textContent);
-      expect(hero.getAttribute("data-stage")).toBe(stage);
+      expect(hero.querySelector(".engine-marks")).toBe(mark);
     }
-    fireEvent.click(hero.querySelector(".engine-replay")!);
+    fireEvent.click(map.querySelector('.flow-demo-seek [aria-label="重播"]')!);
+    expect(hero.querySelector("button")?.getAttribute("aria-label")).toBe("播放推理引擎动画");
     expect(map.querySelector(".flow-demo")?.getAttribute("data-playback")).toBe("playing");
     expect(map.querySelector(".flow-demo-position")?.textContent).toBe("1 / 3");
     fireEvent.click(map.querySelector(".flow-demo-play")!);
@@ -169,7 +172,7 @@ describe("integrated inference overview", () => {
   });
   it("synchronizes direct stage links with daily PR, distribution, and the guide", () => {
     const { map } = show({ stage: "speculative" });
-    const scene = () => map.querySelector(".inference-engine")?.getAttribute("data-stage");
+    const scene = () => map.querySelector(".mx-inspector .reader-engine [data-scene]")?.getAttribute("data-scene") ?? null;
     expect(scene()).toBe("speculative");
     fireEvent.click(map.querySelector(".mx-row:nth-child(5) .mx-cell")!);
     expect(scene()).toBe("decode");

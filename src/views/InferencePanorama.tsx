@@ -24,7 +24,6 @@ import {
 } from "lucide-react";
 import OverviewFilters from "./OverviewFilters";
 import InferenceEngine from "./InferenceEngine";
-import { EnginePlayback } from "./EnginePlayback";
 
 import type { DemoStage } from "../pages/inference-demo-data";
 import { InferenceDetails, type DetailView } from "./InferenceDetails";
@@ -357,7 +356,7 @@ export default function InferencePanorama({
     const target = rows[row]?.querySelectorAll("button")[col];
     target?.focus({ preventScroll: true });
   }
-  const panorama = (
+  return (
     <section
       id="lifecycle-explorer"
       ref={root}
@@ -384,7 +383,7 @@ export default function InferencePanorama({
             </div>
           )}
         </div>
-        <InferenceEngine name={scene?.name} />
+        <InferenceEngine />
       </header>
       <OverviewFilters days={days} />
       {scopedDays.length === 0 ? (
@@ -805,5 +804,4 @@ export default function InferencePanorama({
       )}
     </section>
   );
-  return <EnginePlayback stage={scene?.id ?? null}>{panorama}</EnginePlayback>;
 }

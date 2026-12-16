@@ -1,6 +1,6 @@
 // Orthographic projection of a square compute plane: (u,v,z) -> (u-v, .43(u+v)-z).
 // Paint the back planes and buses first so packets disappear behind the processor.
-const planes = [
+export const planes = [
   { y: 159, tone: "base" },
   { y: 126, tone: "cache" },
   { y: 90, tone: "compute" },
