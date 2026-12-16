@@ -88,8 +88,13 @@
   grid-column: 1;
   min-width: 0;
   overflow-anchor: none;
-  margin-block: 30px 16px;
+  margin-block: 44px 16px;
   color: var(--ink-primary);
+}
+.research-kicker {
+  margin-bottom: 9px;
+  font-size: 10.5px;
+  letter-spacing: .09em;
 }
 .research-index a {
   color: inherit;
@@ -137,6 +142,10 @@
   font-weight: 550;
   font-size: 13px;
 }
+.research-day time span {
+  color: var(--ink-tertiary);
+  font-weight: 450;
+}
 .research-day small {
   font-size: 12px;
   margin-left: 12px;
@@ -169,26 +178,43 @@
   grid-template-rows: repeat(3, 1fr);
   margin: 0;
   padding: 0;
-  counter-reset: topic;
   min-height: 266px;
 }
 .research-topics li {
   position: relative;
-  counter-increment: topic;
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 6px;
   border-bottom: 1px solid var(--border-subtle);
-  padding: 12px 0 12px 36px;
+  padding: 12px 0 12px 57px;
 }
-.research-topics li::before {
-  content: counter(topic, decimal-leading-zero);
-  color: var(--ink-tertiary);
+.research-topics .research-mark {
   position: absolute;
   left: 0;
-  top: calc(50% - 21px);
-  font: 500 12px/1.75 var(--font-mono);
+  top: calc(50% - 20px);
+  width: 40px;
+  height: 40px;
+  color: var(--rblue);
+}
+.research-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform .28s ease;
+}
+.research-topics li:is(:hover, :focus-within) .research-pulse {
+  transform: translateY(-3px);
+}
+.research-topics li:first-child:is(:hover, :focus-within) .research-pulse {
+  transform: scale(1.35);
+}
+.research-topics li:nth-child(2):is(:hover, :focus-within) .research-pulse {
+  transform: none;
+  stroke-dasharray: 48;
+  animation: topic-branch .48s ease;
+}
+@keyframes topic-branch {
+  from { stroke-dashoffset: 48; }
 }
 .research-topics li > a {
   display: flex;
@@ -215,7 +241,7 @@
   .research-index {
     gap: 36px;
     grid-template-columns: 1fr;
-    margin-top: 16px;
+    margin-top: 26px;
   }
 }
 @media (max-width: 520px) {
@@ -241,7 +267,12 @@
     font-size: 11px;
   }
   .research-topics li {
-    padding-left: 28px;
+    padding-left: 43px;
+  }
+  .research-topics .research-mark {
+    width: 31px;
+    height: 31px;
+    top: calc(50% - 15.5px);
   }
   .research-topics li > a {
     font-size: 14px;

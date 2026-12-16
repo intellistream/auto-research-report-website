@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, useLayoutEffect, type ReactNode, type CSSProperties } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useLayoutEffect, type ReactNode, type CSSProperties } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Box,
@@ -23,6 +23,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import OverviewFilters from "./OverviewFilters";
+import InferenceEngine from "./InferenceEngine";
 
 import type { DemoStage } from "../pages/inference-demo-data";
 import { InferenceDetails, type DetailView } from "./InferenceDetails";
@@ -52,6 +53,38 @@ const share = (x: number, y: number) => (y ? x / y : 0);
 const stamp = (d: string) => d.replaceAll("-", ".");
 const when = (d?: string) => d?.slice(5).replace("-", "/") || "—";
 const format = (n: number) => n.toLocaleString("en-US");
+
+// Animate a visual copy only. The selected total stays available to readers,
+// text selection and the page archive even during rapid filter changes.
+function TotalPRs({ count }: { count: number }) {
+  const value = useRef<HTMLElement>(null);
+  const previous = useRef(0);
+  useEffect(() => {
+    const el = value.current;
+    const start = previous.current;
+    previous.current = count;
+    if (!el || count === start || !window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) return;
+    const duration = start ? 350 : 650;
+    const begin = performance.now();
+    let id: number;
+    function frame(now: number) {
+      if (!el) return;
+      const t = Math.max(0, (now - begin) / duration);
+      if (t >= 1) {
+        delete el.dataset.frame;
+        return;
+      }
+      el.dataset.frame = format(Math.round(count + (start - count) * (1 - t) ** 3));
+      id = requestAnimationFrame(frame);
+    }
+    frame(begin);
+    return () => {
+      cancelAnimationFrame(id);
+      delete el.dataset.frame;
+    };
+  }, [count]);
+  return <strong ref={value}>{format(count)}</strong>;
+}
 function counts(data: IndexedPR[]) {
   const total = data.length,
     values = new Map<Stage, number>();
@@ -333,9 +366,11 @@ export default function InferencePanorama({
       tabIndex={-1}
       style={{ "--n": Math.max(width, 1), "--tone": accent } as CSSProperties}
     >
-      <header className="panorama-head">
-        <div className="mx-title">
+      <header className="engine-head">
+        <div className="engine-story">
+          <div className="engine-eyebrow" lang="en">INFERENCE PERFORMANCE</div>
           <h1 id={panel + "-title"}>推理优化全景</h1>
+          <p>追踪 vLLM 与 vLLM Ascend 的推理优化进展。</p>
           {scopedDays.length > 0 && (
             <div className="mx-range">
               <CalendarDays size={14} />
@@ -349,8 +384,9 @@ export default function InferencePanorama({
             </div>
           )}
         </div>
-        <OverviewFilters days={days} />
+        <InferenceEngine />
       </header>
+      <OverviewFilters days={days} />
       {scopedDays.length === 0 ? (
         <>
           <p>此范围没有日报，请调整起止日期。</p>
@@ -366,7 +402,7 @@ export default function InferencePanorama({
                     <h2>累计去重 PR</h2>
                   </header>
                   <div className="mx-value">
-                    <strong>{format(total.total)}</strong>
+                    <TotalPRs count={total.total} />
                     <div className="mx-repos">
                       <span>
                         <i className="up" />
@@ -421,9 +457,10 @@ export default function InferencePanorama({
                     </div>
                   </header>
                   <div className="mx-days mx-volume" onMouseLeave={() => setHoverDay("")}>
-                    {visible.map((d) => (
+                    {visible.map((d, column) => (
                       <button
                         key={d.date}
+                        style={{ "--column": column } as CSSProperties}
                         aria-controls={panel + "-details"}
                         tabIndex={keyboardDay === d.date ? 0 : -1}
                         title={d.date + " · " + d.total + " PR"}
@@ -564,7 +601,7 @@ export default function InferencePanorama({
                         <ChevronRight className="mx-arrow" size={14} aria-hidden />
                       </button>
                       <div className="mx-days" onMouseLeave={() => setHoverDay("")}>
-                        {visible.map((d) => {
+                        {visible.map((d, column) => {
                           const count = d.n(id),
                             value = ratio ? share(count, d.total) : count,
                             level = value / stats.maxCell;
@@ -591,7 +628,10 @@ export default function InferencePanorama({
                                 (pin === d.date ? " mx-pin" : "")
                               }
                               style={
-                                { "--sh": (count ? 6 + Math.pow(level, 1.18) * 92 : 0) + "%" } as CSSProperties
+                                {
+                                  "--column": column,
+                                  "--sh": (count ? 6 + Math.pow(level, 1.18) * 92 : 0) + "%",
+                                } as CSSProperties
                               }
                               aria-pressed={day === d.date && stage === id}
                               onClick={() => pick(id, d.date)}

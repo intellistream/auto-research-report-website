@@ -10,6 +10,41 @@ import spotlight from "virtual:topic-spotlight";
 import "./overview.css";
 const { acl: aclStats } = spotlight;
 
+function TopicMark({ kind }: { kind: "graph" | "tree" | "pool" }) {
+  return (
+    <svg className="research-mark" aria-hidden viewBox="0 0 44 44" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round">
+      {kind === "graph" ? (
+        <>
+          <path d="M6 22L15 7H30L38 22L30 37H15ZM15 7L30 37M30 7L15 37M6 22H38" />
+          <g fill="var(--paper)">
+            {[[6, 22], [15, 7], [30, 7], [38, 22], [30, 37], [15, 37]].map(([x, y]) => (
+              <circle key={x + "-" + y} cx={x} cy={y} r="2.7" />
+            ))}
+          </g>
+          <circle className="research-pulse" cx="22.5" cy="22" r="4.5" fill="currentColor" />
+        </>
+      ) : kind === "tree" ? (
+        <>
+          <path d="M5 22H10C17 22 13 12 21 12H25C32 12 29 5 38 5M10 22C17 22 13 32 21 32H25C32 32 29 39 38 39M25 12C32 12 29 18 38 18M25 32C32 32 29 26 38 26" />
+          <g fill="var(--paper)">
+            {[[5, 22], [21, 12], [21, 32], [38, 5], [38, 18], [38, 26], [38, 39]].map(([x, y]) => (
+              <circle key={x + "-" + y} cx={x} cy={y} r="2.6" />
+            ))}
+          </g>
+          <path className="research-pulse" strokeWidth="2.5" d="M5 22H10C17 22 13 12 21 12H25C32 12 29 18 38 18" />
+        </>
+      ) : (
+        <>
+          <path d="M5 28L22 19L39 28L22 37ZM5 28V31L22 40L39 31V28M22 37V40" />
+          <path fill="var(--paper)" d="M5 21L22 12L39 21L22 30ZM5 21V24L22 33L39 24V21M22 30V33" />
+          <path className="research-pulse" fill="var(--tint)" d="M5 13L22 4L39 13L22 22ZM5 13V16L22 25L39 16V13M22 22V25" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 function formatWeekday(day: string) {
   const parsed = new Date(`${day}T00:00:00Z`);
@@ -84,6 +119,7 @@ export default function OverviewPage({
         >
           <div className="research-index">
             <section aria-labelledby="recent-reports-title">
+              <div className="research-kicker" lang="en">01 / DAILY REPORTS</div>
               <header>
                 <h2 id="recent-reports-title">近期日报速览</h2>
                 <Link to="/reports">
@@ -110,7 +146,7 @@ export default function OverviewPage({
                     return (
                       <Link key={day} className="research-day" to={"/reports/" + day}>
                         <span>
-                          <time dateTime={day}>{day}</time>
+                          <time dateTime={day}><span>{day.slice(0, 5)}</span>{day.slice(5)}</time>
                           <small>{formatWeekday(day)}</small>
                         </span>
                         <span>{counts?.upstream ?? "—"}</span>
@@ -127,6 +163,7 @@ export default function OverviewPage({
             </section>
 
             <section aria-labelledby="spotlight-topic-title">
+              <div className="research-kicker" lang="en">02 / RESEARCH TOPICS</div>
               <header>
                 <h2 id="spotlight-topic-title">核心推理技术专题</h2>
                 <Link to="/topics">
@@ -136,6 +173,7 @@ export default function OverviewPage({
               <ol className="research-topics">
                 <li>
                   <Link to="/topics/aclgraph">
+                    <TopicMark kind="graph" />
                     ACL Graph：昇腾推理图执行
                     <ArrowRight size={16} aria-hidden />
                   </Link>
@@ -147,6 +185,7 @@ export default function OverviewPage({
                 </li>
                 <li>
                   <Link to="/topics/speculative-decoding">
+                    <TopicMark kind="tree" />
                     推测解码：草稿生成与并行验证
                     <ArrowRight size={16} aria-hidden />
                   </Link>
@@ -165,6 +204,7 @@ export default function OverviewPage({
                 </li>
                 <li>
                   <Link to="/topics/distributed-inference-control-plane">
+                    <TopicMark kind="pool" />
                     分布式推理控制面：调度、KV 与实例池
                     <ArrowRight size={16} aria-hidden />
                   </Link>

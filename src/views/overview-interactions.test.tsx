@@ -118,6 +118,23 @@ afterEach(() => {
 });
 
 describe("integrated inference overview", () => {
+  it("respects reduced motion and keeps the same engine and controls while filtering or reading", () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(prefers-reduced-motion: reduce)" }));
+    const { map } = show();
+    const engine = screen.getByRole("img", { name: /推理引擎示意图/ });
+    const play = button("播放推理引擎动画");
+    expect(map.querySelector(".engine-head .mx-range")?.textContent).toContain("16 期日报");
+    fireEvent.click(play);
+    fireEvent.click(button("近 14 期"));
+    expect(map.querySelector(".engine-head .mx-range")?.textContent).toContain("14 期日报");
+    expect(button("暂停推理引擎动画")).toBe(play);
+    fireEvent.click(play);
+    fireEvent.click(compactNode(map, "scheduling"));
+    expect(screen.getByRole("img", { name: /推理引擎示意图/ })).toBe(engine);
+    expect(button("播放推理引擎动画")).toBe(play);
+    expect(map.querySelectorAll(".mx-axis time")).toHaveLength(14);
+    expect(map.querySelectorAll(".research-mark")).toHaveLength(3);
+  });
   it("shares eight rows and one time axis, opening on the most recent reports", () => {
     const { map } = show();
     expect(map.querySelector('[role="tab"]')).toBeNull();
