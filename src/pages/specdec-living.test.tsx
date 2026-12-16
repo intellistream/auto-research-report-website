@@ -31,7 +31,7 @@ describe("SpecDec novice-to-research reading contract", () => {
   it("keeps the mechanism guide and exposes only active topic sections", () => {
     const guide = render("/topics/speculative-decoding");
     expect(guide).toContain("一次 Target 前向");
-    expect(guide).toContain("从零开始，如何阅读本专题？");
+    expect(guide).toContain("从机制走向研究问题");
     expect(guide).toContain("PR 与趋势");
     expect(guide).not.toContain("阅读综述");
     expect(guide).not.toContain("学术综述");
@@ -68,6 +68,7 @@ describe("SpecDec novice-to-research reading contract", () => {
     for (const id of ["physical-budget","state-commit","history","distributed","critical-path","profitability","tree-verification","draft-alignment"]) {
       expect(analysis).toContain('id="sd-problem-'+id+'"');
     }
+    expect(analysis).toContain("执行链路与研究问题");
     expect(analysis).toContain("背景（痛点与场景）");
     expect(analysis).toContain("现有工作与进展");
     expect(analysis).toContain("研究机会");
@@ -110,11 +111,13 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(findSpecDecEntry("distributed","paper:HybridSpec")?.problem.id).toBe("distributed");
     expect(findSpecDecEntry("invalid","paper:HybridSpec")?.card.title).toBe("HybridSpec");
     expect(findSpecDecEntry(null,"missing")).toBeUndefined();
+    expect(render("/topics/speculative-decoding?card=paper%3ALightSpec")).toContain('class="sd-evidence-dialog"');
     const megaTree = filterSpecDecProblems("pr","23324 MegaTree").flatMap(row=>row.evidence);
     expect(megaTree.some(card=>card.id==="vllm-ascend#23324")).toBe(true);
     expect(megaTree.every(card=>card.kind==="pr")).toBe(true);
     expect(filterSpecDecProblems("paper","JetSpec").flatMap(row=>row.evidence).some(card=>card.id==="paper:JetSpec")).toBe(true);
     expect(filterSpecDecProblems("all","nonexistent-xyz987")).toHaveLength(0);
+    expect(new Set(filterSpecDecProblems("all","＃７０１９１").flatMap(row=>row.evidence).map(card=>card.id))).toEqual(new Set(["vllm#70191"]));
   });
 
   it("retires SpecDec report routes while preserving ACLGraph historical reader", () => {

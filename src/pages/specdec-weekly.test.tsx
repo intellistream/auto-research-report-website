@@ -30,6 +30,15 @@ describe("SpecDec live PR trends", () => {
     expect(render("view=evidence&q=no-such-pr-99999999")).toContain("当前筛选下没有 PR 收录记录");
   });
 
+  it("matches a bare or hash-prefixed PR number exactly, including full-width input", () => {
+    const sample = { ...spec.entries[0], workId: "github:vllm-project/vllm#123", title: "First" };
+    const other = { ...sample, workId: "github:vllm-project/vllm#1234", title: "Second" };
+    const topic = { ...spec, entries: [sample, other] };
+    for (const term of ["123", "#123", "＃１２３"]) {
+      expect(liveSpecDecEntries(topic, new URLSearchParams({ q: term }))).toEqual([sample]);
+    }
+  });
+
   it("allocates a fixed minimum spacing for every date, including the latest date", () => {
     const entries = Array.from({ length: 90 }, (_, i) => ({ ...spec.entries[0], workId: "github:vllm-project/vllm#" + (900000 + i), day: new Date(Date.UTC(2026, 10, 1 + i)).toISOString().slice(0, 10) }));
     const html = render("view=evidence", { ...spec, entries });
