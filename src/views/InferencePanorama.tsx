@@ -62,6 +62,37 @@ function counts(data: IndexedPR[]) {
   return { total, n: (id: Stage) => values.get(id) || 0 };
 }
 const asc = (e: IndexedPR) => e.workId.split("#")[0].endsWith("-ascend");
+
+// Keep the outgoing card only while its grid row collapses. The chart and
+// directory are independent siblings and stay mounted throughout.
+function DetailSlot({ id, children }: { id: string; children: ReactNode }) {
+  const slot = useRef<HTMLDivElement>(null);
+  const [last, setLast] = useState(children);
+  useLayoutEffect(() => {
+    if (children) {
+      setLast(children);
+      return;
+    }
+    const transitions = slot.current?.getAnimations?.() ?? [];
+    if (!transitions.length) {
+      setLast(null);
+      return;
+    }
+    let cancelled = false;
+    Promise.allSettled(transitions.map((transition) => transition.finished)).then(() => {
+      if (!cancelled) setLast(null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [children]);
+  return (
+    <div id={id} className="mx-detail-slot" ref={slot} inert={!children} data-open={!!children}>
+      <div className="mx-detail-clip">{children || last}</div>
+    </div>
+  );
+}
+
 function Ring({
   summary,
   focus,
@@ -243,7 +274,7 @@ export default function InferencePanorama({
   }
   function rememberTrigger(e: import("react").MouseEvent<HTMLElement>) {
     const target = (e.target as Element).closest<HTMLElement>(
-      "button[data-stage],.mx-cell,.mx-volume button,.mx-dist,.mx-guide,.mx-all,.mx-link,.mx-ring path",
+      "button[data-stage],.mx-cell,.mx-volume button,.mx-dist,.mx-guide,.mx-all,.mx-ring path",
     );
     if (target)
       lastTrigger.current =
@@ -260,7 +291,7 @@ export default function InferencePanorama({
   const spot = focus || (!compare && coverage ? stats.leader : null);
   const spotName = spot ? steps.find((s) => s.id === spot)?.name || labels[spot] : "暂无数据";
   const example = steps.find(({ id }) => id === stage)?.id ?? (coverage ? stats.leader : "scheduling");
-  const explain = (id: DemoStage) => pick(id, "", "guide");
+  const explain = (id: DemoStage) => (stage === id ? close() : show(id, "", "guide"));
   const ringProps = { focus: spot, onPick: pick, onFocus: setHover };
   const trendPeak = Math.max(1, ...visible.map((d) => d.total));
   const pin = hoverDay || (!hover ? day : null);
@@ -523,8 +554,8 @@ export default function InferencePanorama({
                         data-stage={id}
                         aria-controls={panel + "-details"}
                         onClick={() => explain(id)}
-                        aria-pressed={stage === id}
-                        title={s.name + " · 流程详解"}
+                        aria-expanded={stage === id}
+                        title={s.name + (stage === id ? " · 收起详情" : " · 流程详解")}
                       >
                         <span className="mx-track" aria-hidden>
                           <Icon size={16} strokeWidth={1.7} />
@@ -653,6 +684,7 @@ export default function InferencePanorama({
                 selection={stage}
                 onSelect={(s) => {
                   dialog.current?.close();
+                  lastTrigger.current = root.current?.querySelector<HTMLElement>(".mx-link") ?? null;
                   show(s, "", "guide");
                 }}
               />
@@ -664,14 +696,17 @@ export default function InferencePanorama({
                 <button
                   type="button"
                   className="mx-guide"
-                  onClick={() => show(example, stage === example ? day : "", "guide")}
+                  aria-controls={panel + "-details"}
+                  aria-expanded={view === "guide"}
+                  onClick={() => pick(example, stage === example ? day : "", "guide")}
                 >
                   <BookOpen size={15} aria-hidden />
-                  流程详解
+                  {view === "guide" ? "收起详解" : "流程详解"}
                 </button>
                 <button
                   type="button"
                   className="mx-all"
+                  aria-controls={panel + "-details"}
                   aria-pressed={open && !stage && !day}
                   onClick={() => pick(null)}
                 >
@@ -690,6 +725,7 @@ export default function InferencePanorama({
                       key={s}
                       data-stage={s}
                       className="mx-exception"
+                      aria-controls={panel + "-details"}
                       aria-pressed={stage === s}
                       onClick={() => pick(s)}
                     >
@@ -706,21 +742,23 @@ export default function InferencePanorama({
                 <i /> 高
               </span>
             </div>
-            {open && (
-              <InferenceDetails
-                panel={panel}
-                entries={evidence}
-                intros={intros}
-                scope={scope}
-                selection={stage}
-                day={day}
-                select={(s) => show(s, "", "pr")}
-                onReturn={close}
-                view={view}
-                changeView={(next) => show(stage, day, next)}
-                explain={(id) => show(id, "", "guide")}
-              />
-            )}
+            <DetailSlot id={panel + "-details"}>
+              {open && (
+                <InferenceDetails
+                  panel={panel}
+                  entries={evidence}
+                  intros={intros}
+                  scope={scope}
+                  selection={stage}
+                  day={day}
+                  select={(s) => show(s, "", "pr")}
+                  onReturn={close}
+                  view={view}
+                  changeView={(next) => show(stage, day, next)}
+                  explain={(id) => show(id, "", "guide")}
+                />
+              )}
+            </DetailSlot>
             {children}
           </div>
         </div>

@@ -147,9 +147,12 @@ describe("integrated inference overview", () => {
     try {
       const row = compactNode(map, "scheduling");
       fireEvent.click(row);
-      const reader = map.querySelector<HTMLDialogElement>(".mx-inspector")!;
+      const reader = map.querySelector<HTMLElement>(".mx-inspector")!;
       expect(reader.closest(".mx-reading-area")).toBe(map.querySelector(".research-index")?.parentElement);
-      expect(reader.open).toBe(true);
+      expect(reader.tagName).toBe("ASIDE");
+      expect(row.getAttribute("aria-expanded")).toBe("true");
+      expect(reader.querySelector(".mx-stage-number")?.textContent).toBe("02");
+      expect(reader.closest(".mx-detail-slot")?.nextElementSibling).toBe(map.querySelector(".research-index"));
       expect(map.querySelector(".mx-layout > .mx-main .mx-table")).toBeTruthy();
       expect(map.querySelectorAll(".mx-row")).toHaveLength(8);
       expect(screen.getByRole("region", { name: "环节原理" })).toBeTruthy();
@@ -184,6 +187,51 @@ describe("integrated inference overview", () => {
     fireEvent.click(map.querySelector(".mx-guide")!);
     expect(query().get("stage")).toBe("speculative");
     expect(query().has("detail")).toBe(false);
+  });
+  it("inserts one collapsible card ahead of the live report and topic links, including on narrow screens", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width") }));
+    const { map } = show({ from: days[13], to: days[0] });
+    const directory = map.querySelector(".research-index")!;
+    const report = directory.querySelector("a.research-day")!;
+    const topic = directory.querySelector(".research-topics a")!;
+    const row = compactNode(map, "scheduling");
+    const slot = document.getElementById(row.getAttribute("aria-controls")!)!;
+    const check = (expanded: boolean) => {
+      expect(slot.nextElementSibling).toBe(directory);
+      expect(slot.hasAttribute("inert")).toBe(!expanded);
+      expect(slot.querySelectorAll(".mx-inspector")).toHaveLength(expanded ? 1 : 0);
+      expect(row.getAttribute("aria-expanded")).toBe(String(expanded));
+      expect(map.querySelector("dialog[open]")).toBeNull();
+      expect(directory.querySelector("a.research-day")).toBe(report);
+      expect(directory.querySelector(".research-topics a")).toBe(topic);
+      expect(report.getAttribute("href")).toBe("/reports/" + days[0]);
+      expect(topic.getAttribute("href")).toBe("/topics/aclgraph");
+      expect(directory.closest("[hidden], [inert], [aria-hidden=true]")).toBeNull();
+    };
+    check(false);
+    fireEvent.click(row);
+    check(true);
+    fireEvent.click(within(slot).getByRole("button", { name: /PR 明细/ }));
+    check(true);
+    fireEvent.click(row);
+    check(false);
+    fireEvent.click(row);
+    fireEvent.click(button("收起详情"));
+    check(false);
+    expect(Object.fromEntries(query())).toEqual({ from: days[13], to: days[0] });
+  });
+  it("lets Escape dismiss a PR card while searching without affecting an open diagram", () => {
+    const { map, toggle } = show();
+    const bar = map.querySelector<HTMLButtonElement>(".mx-row .mx-dist")!;
+    fireEvent.click(bar);
+    const search = screen.getByRole("searchbox");
+    fireEvent.click(toggle);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(map.querySelector(".mx-inspector")).toBeTruthy();
+    fireEvent.click(within(map.querySelector<HTMLElement>(".mx-dialog")!).getByRole("button", { name: "关闭" }));
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(map.querySelector(".mx-inspector")).toBeNull();
+    expect(document.activeElement).toBe(bar);
   });
   it("reopens a day with the same filter when switching between related PRs and a step", () => {
     const { map } = show({ stage: "decode", chartDay: days[1] });
@@ -260,8 +308,8 @@ describe("integrated inference overview", () => {
     fireEvent.click(workbench.getByRole("button", { name: /PR 明细/ }));
     expect(workbench.getByRole("region", { name: "查看 1 条实际 PR" })).toBeTruthy();
     expect(diagram.closest("dialog")?.open).toBe(false);
-    expect(compactNode(container, "prefill").getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(workbench.getByRole("button", { name: "关闭详情" }));
+    expect(compactNode(container, "prefill").getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(workbench.getByRole("button", { name: "收起详情" }));
     expect(document.activeElement).toBe(toggle);
     expect(Object.fromEntries(query())).toEqual({ source: upstream, from: days[6], to: days[0] });
   });
@@ -291,7 +339,7 @@ describe("integrated inference overview", () => {
     expect(query().get("stage")).toBe("classification_conflict");
     expect(map.querySelector(".flow-demo")).toBeNull();
     expect(screen.getByRole("region", { name: "查看 1 条实际 PR" })).toBeTruthy();
-    fireEvent.click(button("关闭详情"));
+    fireEvent.click(button("收起详情"));
     expect(document.activeElement).toBe(chip);
   });
   it("links cumulative bars and rings, retaining the same search through comparison and share modes", () => {
@@ -317,7 +365,7 @@ describe("integrated inference overview", () => {
       fireEvent.click(screen.getByRole("button", { name: new RegExp(day + " 循环生成") }));
     chooseCell(days[1]);
     expect(screen.getByRole("region", { name: "查看 2 条实际 PR" })).toBeTruthy();
-    expect(compactNode(container, "decode").getAttribute("aria-pressed")).toBe("true");
+    expect(compactNode(container, "decode").getAttribute("aria-expanded")).toBe("true");
     expect(query().get("chartDay")).toBe(days[1]);
     fireEvent.click(screen.getByRole("button", { name: "取消单日筛选" }));
     expect(screen.getByRole("region", { name: "查看 14 条实际 PR" })).toBeTruthy();
@@ -352,7 +400,7 @@ describe("integrated inference overview", () => {
     stable();
     fireEvent.click(screen.getByRole("button", { name: /PR 明细/ }));
     stable();
-    fireEvent.click(button("关闭详情"));
+    fireEvent.click(button("收起详情"));
     stable();
   });
   it("holds an older calendar page through stage selection, closing and cell inspection", () => {
@@ -365,7 +413,7 @@ describe("integrated inference overview", () => {
     expect(dates()).toEqual(previous);
     fireEvent.click(screen.getByRole("button", { name: new RegExp(days[14] + " 循环生成") }));
     expect(dates()).toEqual(previous);
-    fireEvent.click(button("关闭详情"));
+    fireEvent.click(button("收起详情"));
     expect(dates()).toEqual(previous);
     fireEvent.click(button("最新日期"));
     expect(dates()).toEqual(days.slice(0, 14).reverse());
@@ -373,7 +421,7 @@ describe("integrated inference overview", () => {
   it("opens old links on the right day and supports keyboard navigation on both axes", () => {
     const { map } = show({ chartStage: "decode", chartDay: days[14], distribution: "compare" });
     expect(map.querySelectorAll(".mx-ring")).toHaveLength(2);
-    expect(compactNode(map, "decode").getAttribute("aria-pressed")).toBe("true");
+    expect(compactNode(map, "decode").getAttribute("aria-expanded")).toBe("true");
     const cell = map.querySelector<HTMLButtonElement>('.mx-cell[aria-pressed="true"]')!;
     expect(cell.getAttribute("aria-label")).toContain(days[14]);
     cell.focus();

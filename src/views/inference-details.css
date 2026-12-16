@@ -1,38 +1,35 @@
-.mx-dismiss-label {
-  display: none;
-}
 .mx-inspector {
+  --card: #f8fafc;
+  margin-top: 16px;
+  padding: 0 clamp(16px, 2vw, 24px);
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  background: var(--card);
   color: var(--ink);
-  background: var(--paper);
-  border: 0;
-  padding: 0;
-  margin: 0;
-  max-width: none;
-  max-height: none;
-  outline: 0;
-  overflow: hidden;
   font-size: 14px;
+  min-width: 0;
 }
-.mx .mx-reader {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
+[data-theme="dark"] .mx-inspector {
+  --card: color-mix(in srgb, var(--paper) 50%, var(--soft));
+  border-color: var(--line);
+}
+.mx-reader {
   container: inference-map / inline-size;
-}
-.mx-reader-head,
-.mx-reader-footer {
-  flex: none;
 }
 .mx-reader-head {
   border-bottom: 1px solid var(--line);
+}
+.mx-stage-number {
+  font: 600 14px var(--font-mono);
+  color: var(--vivid);
+  margin-right: 3px;
 }
 .mx-reader-title,
 .mx-reader-modes,
 .mx-reader-modes button,
 .mx-picker,
-.mx-reader-footer,
-.mx-reader-footer a,
+.mx-reader-links,
+.mx-reader-links a,
 .mx-day-filter,
 .mx-day-filter button,
 .mx-day-filter a,
@@ -42,7 +39,7 @@
   align-items: center;
 }
 .mx-reader-title,
-.mx-reader-footer,
+.mx-reader-links,
 .mx-day-filter,
 .mx-reader .guide-more {
   justify-content: space-between;
@@ -93,15 +90,19 @@
   line-height: 1.45;
 }
 .mx .mx-dismiss {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
   border-radius: 6px;
   flex: none;
+  font-size: 13px;
+  padding: 4px 6px;
+  gap: 4px;
 }
 .mx .mx-dismiss:hover {
-  background: var(--soft);
+  color: var(--vivid);
+  background: var(--tint);
 }
 .mx-reader-modes {
   gap: 21px;
@@ -138,13 +139,7 @@
 }
 .mx-reader-scroll {
   overflow-anchor: none;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
-  padding-right: 5px;
+  min-width: 0;
 }
 .mx-reader [hidden] {
   display: none !important;
@@ -157,13 +152,12 @@
 .mx-reader .mx-reader-modes button:hover {
   color: var(--vivid);
 }
-.mx-reader-footer {
+.mx-reader-links {
   font-size: 12px;
-  min-height: 42px;
-  border-top: 1px solid var(--line);
   color: var(--muted);
+  flex-direction: row-reverse;
 }
-.mx-reader-footer a {
+.mx-reader-links a {
   gap: 4px;
   color: var(--sub);
 }
@@ -184,7 +178,7 @@
   line-height: 1.6;
   margin: 0;
   padding: 10px 12px 5px;
-  background: var(--soft);
+  background: var(--light);
   border-radius: 8px 8px 0 0;
   color: var(--muted);
 }
@@ -193,7 +187,7 @@
 }
 .mx-reader .flow-demo-scene {
   order: -2;
-  background: var(--soft);
+  background: var(--light);
   padding: 2px 12px;
 }
 .mx-reader .flow-demo-board {
@@ -250,7 +244,7 @@
 }
 .mx-reader .flow-demo-controls {
   order: -1;
-  background: var(--soft);
+  background: var(--light);
   border-radius: 0 0 8px 8px;
   padding: 6px 12px 10px;
   margin: 0;
@@ -401,6 +395,7 @@
 .mx-reader .map-v2-details {
   padding: 0;
   margin: 0;
+  background: transparent;
 }
 .mx-reader .map-v2-detail-heading {
   position: sticky;
@@ -416,7 +411,7 @@
   height: 36px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--soft);
+  background: var(--paper);
   padding: 0 9px;
 }
 .mx-reader .map-v2-search input {
@@ -496,34 +491,13 @@
   line-height: 1.65;
   padding: 10px 0;
 }
-/* The directory fixes the height of this row. A guide, PR list or empty result
-   can only scroll inside that row and cannot move the chart or the site footer. */
-.mx-rail {
-  grid-area: 1 / 1 / 3 / 2;
-  min-width: 0;
-  min-height: 0;
-}
-@media (min-width: 760px) and (min-height: 650px) {
-  .mx-rail {
-    position: relative;
-    margin-top: clamp(7px, 1.15dvh, 14px);
-  }
-  .mx-reading-area:has(.mx-rail) > :is(.mx-foot, .research-index) {
-    visibility: hidden;
-    pointer-events: none;
-  }
-  .mx-inspector {
-    position: absolute;
-    inset: 0 0 14px;
-    width: 100%;
-    height: calc(100% - 14px);
-    border-top: 1px solid var(--line);
-  }
+@media (min-width: 760px) {
   .mx-reader-head {
     display: flex;
-    gap: clamp(20px, 3.4vw, 48px);
+    gap: clamp(20px, 2.75vw, 40px);
     align-items: center;
-    min-height: 44px;
+    min-height: 50px;
+    white-space: nowrap;
   }
   .mx-reader-title {
     display: contents;
@@ -532,37 +506,20 @@
     font-size: 17px;
   }
   .mx-reader .mx-reader-modes button {
-    height: 44px;
+    height: 50px;
   }
   .mx-reader .mx-reader-modes {
     gap: 18px;
   }
-  .mx .mx-reader .mx-dismiss {
+  .mx .mx-dismiss {
     order: 2;
+  }
+  .mx-reader-links {
     margin-left: auto;
-    width: auto;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 5px;
-    font-size: 12px;
-  }
-  .mx-dismiss-label {
-    display: block;
-  }
-  .mx-reader-footer {
-    position: absolute;
-    top: 0;
-    right: 117px;
-    min-height: 44px;
-    border: none;
-    flex-direction: row-reverse;
-  }
-  .mx-reader-footer a {
-    gap: 3px;
   }
   .mx-reader-scroll {
-    padding-right: 0;
+    --body-size: clamp(196px, 318px - 10vw, 244px);
+    padding-block: 18px 20px;
   }
   .mx-guide-content {
     display: grid;
@@ -570,7 +527,7 @@
     grid-template-rows: auto 1fr auto;
     gap: 0 clamp(22px, 3vw, 46px);
     align-items: start;
-    padding: 13px 0;
+    min-height: var(--body-size);
   }
   .mx-guide-content .mx-purpose {
     grid-area: 1 / 1;
@@ -665,8 +622,7 @@
     grid-template-rows: auto auto minmax(0, 1fr);
     column-gap: clamp(16px, 2.7vw, 38px);
     align-items: start;
-    height: 100%;
-    padding-top: 13px;
+    height: var(--body-size);
   }
   .mx-reader .mx-pr-summary {
     grid-area: 3 / 1;
@@ -685,10 +641,13 @@
   .mx-reader .mx-related .map-v2-detail-heading {
     grid-area: 1 / 1;
     position: static;
+    background: transparent;
     padding: 0;
     margin: 0;
   }
   .mx-reader .mx-related .map-v2-pr-list {
+    min-height: 0;
+    max-height: 100%;
     grid-area: 1 / 2 / -1 / 3;
     overflow: auto;
     align-content: start;
@@ -725,11 +684,8 @@
   .mx-reader .mx-related .map-v2-pr-row > svg {
     grid-area: 1 / 4;
   }
-  .mx-reader .mx-related .map-v2-empty {
-    grid-column: 1/-1;
-  }
 }
-@media (min-width: 760px) and (max-width: 909px) and (min-height: 650px) {
+@media (min-width: 760px) and (max-width: 979px) {
   .mx .mx-reader-head {
     gap: 16px;
   }
@@ -742,7 +698,7 @@
   .mx .mx-reader .mx-reader-modes {
     gap: 12px;
   }
-  .mx .mx-reader-footer span {
+  .mx .mx-reader-links span {
     display: none;
   }
   .mx .mx-guide-content {
@@ -766,47 +722,71 @@
   }
 }
 
-@media (max-width: 759px), (max-height: 649px) {
-  html:has(.mx-inspector:modal) {
-    overflow: hidden;
-    overscroll-behavior: none;
+@media (max-width: 759px) {
+  .mx-inspector {
+    padding-inline: 14px;
   }
-  @media (pointer: fine) {
-    html:has(.panorama.mx) {
-      scrollbar-gutter: stable;
-    }
+  .mx .mx-reader-title h3 {
+    font-size: 16px;
   }
-  .mx-inspector:modal {
-    position: fixed;
-    top: auto;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    margin-inline: auto;
-    width: min(100%, 540px);
-    height: min(83dvh, 716px);
-    border-radius: 16px 16px 0 0;
-    padding: 0 0 env(safe-area-inset-bottom);
-    box-shadow: 0 -8px 48px #0e1b3426;
+  .mx-reader-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    column-gap: 10px;
   }
-  .mx-inspector::backdrop {
-    background: #0b142e57;
+  .mx-reader-title {
+    width: 100%;
+    min-height: 48px;
+    padding-block: 7px 2px;
   }
-  .mx .mx-reader {
-    padding-inline: 18px;
-  }
-  .mx .mx-dismiss {
-    width: 34px;
-    height: 34px;
-    background: var(--soft);
+  .mx-reader-links {
+    min-height: 36px;
   }
   .mx-reader .flow-demo-controls button {
     min-height: 34px;
   }
-  .mx-reader-scroll {
-    padding-right: 0;
+  .mx-reader .flow-demo-lane {
+    grid-template-columns: 86px minmax(0, 1fr);
+    min-height: 43px;
+    padding-block: 4px;
   }
-  .mx-reader-title {
-    min-height: 54px;
+  .mx-reader-scroll[data-view="pr"] {
+    max-height: min(68dvh, 560px);
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  .mx-reader .map-v2-pagination,
+  .mx-reader .map-v2-detail-heading {
+    background: var(--card);
+  }
+  .mx-reader .map-v2-pagination {
+    flex-wrap: wrap;
+  }
+  .mx-reader .map-v2-search input {
+    font-size: 16px;
+  }
+}
+@media (max-width: 454px) {
+  .mx-reader {
+    display: flex;
+    flex-direction: column;
+  }
+  .mx-reader-head {
+    display: contents;
+  }
+  .mx-reader-modes {
+    border-bottom: 1px solid var(--line);
+  }
+  .mx-reader-links {
+    order: 1;
+    flex-direction: row;
+    border-top: 1px solid var(--line);
+    min-height: 42px;
+  }
+  .mx-reader .flow-demo-cell {
+    overflow-wrap: anywhere;
+    font-size: 11px;
   }
 }
