@@ -46,6 +46,25 @@ function Orbits() {
   );
 }
 
+// Extend the processor's orbital field across the full cover.
+const Sky = memo(function Sky() {
+  return (
+    <svg className="engine-sky" viewBox="0 0 1500 860" preserveAspectRatio="none" aria-hidden="true">
+      <g stroke="currentColor" fill="none">
+        {Array.from({ length: 8 }, (_, i) => (
+          <ellipse key={i} cx="1080" cy="404" rx={585 + i * 58} ry={223 + i * 23}
+            strokeDasharray={i % 3 ? undefined : "2 6"} opacity={0.16 - i * 0.014}
+            transform={"rotate(" + (-29 + 6 * i) + " 1080 404)"} />
+        ))}
+      </g>
+      {Array.from({ length: 88 }, (_, i) => (
+        <circle key={i} fill="currentColor" cx={(i * 673 + 84) % 1500} cy={(i * i * 19 + 120 * i + 46) % 860}
+          opacity={0.18 + 0.07 * (i % 5)} r={i % 6 === 0 ? 2 : 0.95} />
+      ))}
+    </svg>
+  );
+});
+
 const Scene = memo(function Scene({ id }: { id: string }) {
   return (
     <>
@@ -73,19 +92,22 @@ export default function InferenceEngine() {
   useEngineDust(surface, dust, paused);
   const action = paused ? "播放推理引擎动画" : "暂停推理引擎动画";
   return (
-    <div className="inference-engine">
-      <svg
-        viewBox="0 -62 620 344"
-        ref={surface}
-        role="img"
-        aria-label="推理引擎示意图，输入 token 经模型推理生成输出 token"
-      >
-        <Scene id={id} />
-      </svg>
-      <canvas className="engine-dust" ref={dust} aria-hidden="true" />
-      <button type="button" aria-label={action} title={action} onClick={toggle}>
-        {paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}
-      </button>
-    </div>
+    <>
+      <Sky />
+      <div className="inference-engine" data-paused={paused}>
+        <svg
+          viewBox="0 -112 620 444"
+          ref={surface}
+          role="img"
+          aria-label="推理引擎示意图，输入 token 经模型推理生成输出 token"
+        >
+          <g className="engine-assembly"><Scene id={id} /></g>
+        </svg>
+        <canvas className="engine-dust" ref={dust} aria-hidden="true" />
+        <button type="button" aria-label={action} title={action} onClick={toggle}>
+          {paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}
+        </button>
+      </div>
+    </>
   );
 }

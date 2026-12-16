@@ -74,6 +74,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const [revocationEditorEpoch, setRevocationEditorEpoch] = useState(0);
   const readerEpoch = useRef(0), originEpoch = useRef(0);
   const originFlight = useRef<number | null>(null);
+  const initialQuestion = useRef(props.initialQuestion);
   const appliedSelection = useRef<string | null>(null);
   const controllers = useRef(new Map<AbortController, boolean>()), activeHandle = useRef<AgentTurnStreamHandle | null>(null);
   const streamGeneration = useRef(0);
@@ -317,6 +318,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     // Ordinary removal, sending and context changes must not reapply the draft.
     appliedSelection.current = null;
     dispatch({ type: "RESET_ALL" });
+    if (initialQuestion.current && !props.floating && !props.researchSearch && session.member.role !== "viewer") {
+      dispatch({ type: "COMPOSER", patch: { text: initialQuestion.current } });
+    }
     const unsubscribe = props.onClearMemory?.(wipeAllMemory);
     return () => { unsubscribe?.(); alive.current = false; wipeAllMemory(); };
   }, [props.onClearMemory, wipeAllMemory, dispatch]);

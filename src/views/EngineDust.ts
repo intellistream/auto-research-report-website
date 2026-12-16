@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useLayoutEffect, type RefObject } from "react";
 import { planeLift, planes } from "./EngineParts";
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
@@ -61,15 +61,14 @@ export function useEngineDust(
   canvasRef: RefObject<HTMLCanvasElement | null>,
   paused: boolean,
 ) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     const svg = cover.current;
     const canvas = canvasRef.current;
     const header = svg?.closest<HTMLElement>(".engine-head");
-    const track = header?.closest<HTMLElement>(".overview-v3");
+    const track = header?.closest<HTMLElement>(".engine-runway");
     if (!svg || !canvas || !header || !track || !svg.pauseAnimations || paused) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
-    const lead = 12;
-    const unfoldEnd = 0.23;
+    const unfoldEnd = 0.225;
     const chip = svg.querySelector<SVGGElement>(".engine-chip");
     let lastScroll = -Infinity, energy = 0;
     let points: ReturnType<typeof scatterPoints> | undefined;
@@ -81,7 +80,6 @@ export function useEngineDust(
       gutter = 0,
       origin = 0,
       hold = 0,
-      separation = 0,
       height = 0,
       scale = 1,
       width = 0,
@@ -95,19 +93,24 @@ export function useEngineDust(
     function clear() {
       canvas!.style.visibility = "hidden";
       svg!.style.removeProperty("opacity");
+      header!.removeAttribute("data-centered");
       header!.style.removeProperty("--unfold");
       header!.style.removeProperty("--story-exit");
+      header!.style.removeProperty("--to-center");
     }
 
     function draw(phase: number, energy: number) {
       // The stack reaches its exploded view before any surface is replaced by dust.
       const unfold = smooth(0, unfoldEnd, phase);
+      const move = smooth(0.035, unfoldEnd + 0.018, phase);
       const t = clamp((phase - unfoldEnd) / (1 - unfoldEnd));
+      header!.toggleAttribute("data-centered", phase >= 0.143);
       header!.style.setProperty("--unfold", String(unfold));
-      const release = smooth(0.57, 1, t);
-      const opacity = smooth(0.009, 0.14, t) * (1 - release * (1 - energy * 0.5));
-      svg!.style.opacity = String(1 - smooth(0.025, 0.194, t));
-      header!.style.setProperty("--story-exit", String(smooth(0.11, 0.215, t)));
+      header!.style.setProperty("--to-center", String(move));
+      const release = smooth(0.48, 0.96, t);
+      const opacity = smooth(0.009, 0.14, t) * (1 - release);
+      svg!.style.opacity = String(1 - smooth(0.025, 0.18, t));
+      header!.style.setProperty("--story-exit", String(smooth(0.006, 0.143, phase)));
       if (opacity <= 0) {
         canvas!.style.visibility = "hidden";
         if (phase === 0) clear();
@@ -132,19 +135,16 @@ export function useEngineDust(
       // into the space vacated by the title, then the wave runs off the edges.
       const open = smooth(0.06, 0.355, t);
       const leave = smooth(0.55, 1, t);
-      const cx = x + (width / 2 - x) * open;
-      const pageShift = Math.min(offset, lead) + Math.max(0, offset - lead - hold);
-      const headerTop = origin - pageShift;
-      // Keep the launch in view on a fast swipe, without slowing page scroll.
-      const launchTop = Math.max(headerTop, origin - lead - depth * release);
-      const cy = launchTop + center + (height / 2 - center) * open;
-      const horizon = Math.max(0, headerTop + height);
+      const cx = x + (width / 2 - x) * move;
+      const pageShift = Math.max(0, offset - hold);
+      const horizon = Math.max(0, origin + height - pageShift);
+      const cy = origin + center + (height / 2 - center) * move - pageShift * 0.68;
       const bottom = Math.max(depth - cy, 1);
       const reach = 0.68 + 1.29 * t;
       const spread = smooth(0.055, 0.35, t);
       const drift = Math.max(0, pageShift - height) / depth;
       const radius = (0.18 + 0.37 * open + 0.36 * leave) * width;
-      const amplitude = height * (0.29 + 0.085 * open + 0.28 * leave);
+      const amplitude = height * (0.22 + 0.09 * open + 0.21 * leave);
       const size = Math.max(0.63, Math.min(1.06, scale));
       const beam = smooth(0.045, 0.22, t) * (1 - smooth(0.49, 0.89, t));
       const dark = theme === night;
@@ -259,7 +259,7 @@ export function useEngineDust(
       previous = time;
       // Rapid wheel inputs still pass through the separation and flash.
       const delta = target - progress;
-      const limit = dt / (delta > 0 ? 1710 : 1030);
+      const limit = dt / (delta > 0 ? 910 : 720);
       progress += Math.sign(delta) * Math.min(limit, Math.abs(delta) * (1 - Math.exp(-dt / 95)));
       if (Math.abs(target - progress) < 0.0015) progress = target;
       energy = Math.min(energy + dt / 125, 1 - smooth(320, 1280, time - lastScroll));
@@ -268,17 +268,21 @@ export function useEngineDust(
       else previous = 0;
     }
     function position() {
-      if (offset <= separation) return unfoldEnd * offset / separation;
-      const travel = clamp((offset - separation) / (lead + hold - separation + height * 0.82));
-      const burst = 0.048 * smooth(0.05, 0.22, travel) * (1 - smooth(0.23, 0.55, travel));
-      return unfoldEnd + (1 - unfoldEnd) * (travel + burst);
+      return offset >= height + hold - 16 ? 1 : clamp(offset / (height + hold));
     }
     function onScroll() {
       if (reduce.matches || document.hidden) return;
       offset = Math.max(0, window.scrollY);
       lastScroll = performance.now();
       target = position();
-      if (!request) request = requestAnimationFrame(tick);
+      // Jumps to the board bypass the whole effect. Scrolling remains native.
+      if (target === 1) {
+        if (progress === 1) return;
+        cancelAnimationFrame(request);
+        request = previous = energy = 0;
+        progress = 1;
+        draw(1, 0);
+      } else if (!request) request = requestAnimationFrame(tick);
     }
     function measure() {
       const box = svg!.getBoundingClientRect();
@@ -291,16 +295,15 @@ export function useEngineDust(
       height = frame.height;
       gutter = Math.max(13, (width - frame.width) / 2);
       // Account for both the viewBox fit and the responsive scale of the processor.
-      scale = chip?.getScreenCTM()?.a ?? Math.min(box.width / 620, box.height / 344);
+      const unit = svg!.getScreenCTM()?.a || 1;
+      scale = chip?.getScreenCTM()?.a ?? unit;
       offset = Math.max(0, window.scrollY);
-      // Keep the origin in document coordinates even while the cover is pinned.
-      const start = track!.getBoundingClientRect().top + offset;
-      origin = start + frame.top - header!.parentElement!.getBoundingClientRect().top;
+      origin = track!.getBoundingClientRect().top + offset;
       canvas!.style.width = width + "px";
       center = box.top + box.height / 2 - frame.top;
-      const stacked = window.matchMedia("(max-width: 720px)").matches;
-      separation = stacked ? 68 : Math.round(Math.max(86, Math.min(116, height * 0.32)));
-      hold = stacked ? 228 : Math.round(Math.max(290, Math.min(400, height * 1.1)));
+      hold = Math.max(0, track!.offsetHeight - height);
+      header!.style.setProperty("--shift-x", (width / 2 - x) / unit + "px");
+      header!.style.setProperty("--shift-y", (height / 2 - center) / unit + "px");
       canvas!.style.height = depth + "px";
       theme =
         document.documentElement.dataset.theme === "dark" || svg!.closest('[data-theme="dark"]') ? night : daylight;
@@ -311,9 +314,6 @@ export function useEngineDust(
         clear();
         return;
       }
-      track!.style.setProperty("--engine-stop", start - lead + "px");
-      track!.style.setProperty("--engine-hold", hold + "px");
-      track!.setAttribute("data-engine-motion", "");
       progress = target = position();
       draw(progress, energy);
     }
@@ -336,17 +336,9 @@ export function useEngineDust(
       document.removeEventListener("visibilitychange", measure);
       reduce.removeEventListener("change", measure);
       clear();
-      // If the reader pauses mid-burst, retire just the consumed sticky
-      // distance so the pause button and every data row stay under the cursor.
-      const pinned = track.isConnected ? header.getBoundingClientRect().top : 0;
       for (const name of ["width", "height"]) canvas.style.removeProperty(name);
-      track.removeAttribute("data-engine-motion");
-      track.style.removeProperty("--engine-stop");
-      track.style.removeProperty("--engine-hold");
-      if (track.isConnected) {
-        const shift = header.getBoundingClientRect().top - pinned;
-        if (shift < -0.5) window.scrollBy({ top: shift, behavior: "instant" });
-      }
+      header.style.removeProperty("--shift-x");
+      header.style.removeProperty("--shift-y");
     };
   }, [cover, canvasRef, paused]);
 }

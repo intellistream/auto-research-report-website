@@ -1,194 +1,268 @@
+.docx-main:has(.engine-runway) { padding-top: 0; }
+.site-shell-root:has(.engine-runway) { overflow-x: clip; }
+.engine-runway {
+  --nav-offset: calc(var(--header-height, 64px) + 1px);
+  position: relative;
+}
 .engine-head {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(395px, 1fr) minmax(0, 1.25fr);
   align-items: center;
-  --cover-height: clamp(244px, 38svh, 404px);
-  min-height: var(--cover-height);
-  gap: 12px;
-  margin: -14px 0 12px;
+  grid-template-columns: minmax(0, 46%) 1fr;
+  min-height: max(510px, calc(100svh - var(--nav-offset)));
+  isolation: isolate;
+  --mist: 64 129 252;
+  --iris: 127 104 246;
+}
+.engine-head::before, .engine-sky {
+  position: absolute;
+  z-index: -2;
+  left: 50%;
+  translate: -50% 0;
+  top: 0;
+  width: 100vw;
+  height: 100%;
+  pointer-events: none;
+}
+.engine-head::before {
+  content: "";
+  background:
+    radial-gradient(ellipse 35% 43% at 72% 43%, rgb(var(--mist) / .145), transparent),
+    radial-gradient(ellipse 32% 42% at 83% 56%, rgb(var(--iris) / .095), transparent),
+    radial-gradient(ellipse 38% 43% at 55% 59%, rgb(65 205 236 / .076), transparent);
+  opacity: calc(1 - var(--to-center, 0) * .78);
+}
+.engine-sky {
+  color: #5884dc;
+  mask-image: radial-gradient(ellipse 72% 70% at 72% 48%, #000 35%, transparent 90%);
+  opacity: calc(.78 - var(--to-center, 0) * .7);
 }
 .engine-story {
-  min-width: 0;
+  z-index: 2;
+  grid-area: 1 / 1;
+  padding-bottom: clamp(25px, 5svh, 68px);
+  opacity: calc(1 - var(--story-exit, 0));
+  translate: 0 calc(-22% * var(--story-exit, 0));
 }
-.engine-eyebrow,
-.research-kicker {
+.engine-eyebrow, .research-kicker {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font: 600 11px/1.4 var(--font-mono);
+  gap: 12px;
+  font: 600 12px/1.4 var(--font-mono);
+  letter-spacing: .15em;
   color: var(--vivid);
-  letter-spacing: .13em;
 }
 .engine-eyebrow::before {
   content: "";
-  width: 24px;
-  height: 2px;
-  background: currentColor;
+  width: 35px;
+  height: 11px;
+  background: repeating-linear-gradient(115deg, transparent 0 3px,currentColor 3px 4.6px);
+  mask-image: linear-gradient(90deg,#0003,#000);
 }
 .mx .engine-story h1 {
-  font-size: clamp(49px, 4.7vw, 64px);
-  font-weight: 740;
-  line-height: 1.17;
-  letter-spacing: -.035em;
-  margin-top: 18px;
+  margin-top: clamp(18px, 2.6svh, 28px);
+  font-size: clamp(48px, 6.05vw, 88px);
+  line-height: 1.16;
+  letter-spacing: -.052em;
+  font-weight: 760;
+  width: fit-content;
+  color: var(--ink);
+  background: linear-gradient(109deg,#0c1934 36%,#213a71 73%,#385ed0);
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 .mx .engine-story p {
-  font-size: clamp(15px, 1.28vw, 18px);
-  line-height: 1.65;
+  margin: clamp(16px, 2.8svh, 28px) 0 0;
+  font-size: clamp(14px, 1.32vw, 19px);
   color: var(--sub);
-  margin: 18px 0 0;
+  line-height: 1.85;
   text-wrap: pretty;
 }
-.engine-story .mx-range {
-  margin-top: 22px;
-  font-size: 14px;
+.mx .engine-explore {
+  margin-top: clamp(25px, 4.5svh, 45px);
+  display: inline-flex;
+  align-items: center;
+  gap: 25px;
+  border-radius: 7px;
+  background: var(--ink);
+  border: 0;
+  padding: 15px 22px;
+  color: var(--paper);
+  font-size: 15px;
+  font-weight: 590;
+  line-height: 1.3;
+  transition: background-color .2s;
+}
+.mx .engine-explore:hover { background: var(--vivid); }
+.engine-caption, .mx .inference-engine button, .engine-scroll {
+  position: absolute;
+  bottom: clamp(20px, 5svh, 52px);
+}
+.engine-caption {
+  left: 0;
+  opacity: calc(1 - var(--story-exit, 0));
+  padding-block: 8px;
+}
+.engine-caption .mx-range { font-size: 13px; gap: 10px; }
+.mx .engine-scroll {
+  display: grid;
+  justify-items: center;
+  left: 50%;
+  translate: -50%;
+  bottom: 0;
+  padding: 10px 18px 0;
+  gap: 11px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: 550 10px/1.3 var(--font-mono);
+  letter-spacing: .22em;
+  opacity: calc(1 - var(--story-exit, 0));
+}
+.engine-scroll i {
+  width: 1px;
+  height: clamp(28px, 5svh, 58px);
+  background: var(--line);
+  overflow: hidden;
+}
+.engine-scroll i::before {
+  content: "";
+  display: block;
+  height: 65%;
+  background: var(--vivid);
 }
 .inference-engine {
-  min-width: 0;
-  position: relative;
-  width: 100%;
-  height: var(--cover-height);
-  display: grid;
-  align-items: center;
+  grid-area: 1 / 2;
   color: var(--muted);
   user-select: none;
 }
 .inference-engine > svg {
-  width: 100%;
-  height: 100%;
-  display: block;
   position: absolute;
-  inset: 0;
+  display: block;
+  width: min(59%, 108svh);
+  height: 82%;
+  top: 47%;
+  left: 73%;
+  translate: -50% -50%;
+  overflow: visible;
+  pointer-events: none;
 }
-.engine-land {
-  color: #4978dd;
-  opacity: .21;
-  mask-image: radial-gradient(ellipse 53% 66% at 50% 52%, #000 20%, transparent);
+.engine-assembly {
+  translate: calc(var(--shift-x, 0px) * var(--to-center, 0)) calc(var(--shift-y, 0px) * var(--to-center, 0));
+}
+.engine-land { color: #4978dd; opacity: .24; mask-image: radial-gradient(ellipse 52% 67%,black 20%,transparent); }
+.engine-chip { transform-origin: 310px 110px; transform: scale(1.57); }
+.engine-bridges { opacity: var(--unfold, 0); }
+.engine-io { opacity: calc(1 - var(--unfold, 0)); }
+.engine-orbits {
+  transform-origin: 310px 110px;
+  transform: scale(calc(1.12 + 0.18 * var(--unfold, 0)));
+  color: #527cdb;
+  opacity: .83;
 }
 .engine-marks {
-  font: 550 12px/1 var(--font-mono);
-  letter-spacing: .07em;
+  font: 540 11px/1 var(--font-mono);
+  letter-spacing: .085em;
   fill: currentColor;
-}
-[data-theme="dark"] .engine-land {
-  color: #9ebcff;
-  opacity: .31;
-}
-[data-theme="dark"] .inference-engine > svg {
-  filter: drop-shadow(0 0 14px #284efa40);
+  paint-order: stroke;
+  stroke: color-mix(in srgb,var(--paper) 87%, transparent);
+  stroke-width: 3px;
+  stroke-linejoin: round;
 }
 .mx .inference-engine button {
-  display: grid;
-  position: absolute;
-  z-index: 1;
   right: 0;
-  bottom: 10px;
+  display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   padding: 0;
-  color: var(--muted);
   border-radius: 50%;
-  border: 1px solid var(--line);
+  color: var(--muted);
   background: var(--paper);
+  border: 1px solid var(--line);
 }
-.mx .inference-engine button:hover {
-  background: var(--tint);
-  color: var(--vivid);
-  border-color: currentColor;
+.mx .inference-engine button:hover { color: var(--vivid); border-color: currentColor; }
+.engine-dust {
+  visibility: hidden;
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+  z-index: -1;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .engine-story {
-    animation: engine-title-in 400ms ease-out both;
-  }
-  @keyframes engine-title-in {
-    from { opacity: 0; transform: translateY(7px); }
-  }
+.analysis-landing {
+  scroll-margin-top: calc(var(--header-height, 64px) + 12px);
+  outline: none;
 }
-.engine-chip {
-  transform-origin: center;
-  transform: scale(1.2);
+.mx .analysis-landing .overview-filters { border-top-color: transparent; }
+[data-theme="dark"] .engine-story h1 { background-image: linear-gradient(105deg,#fff 40%,#a9c9ff); }
+[data-theme="dark"] .engine-head { --mist: 41 116 255; --iris: 97 78 255; }
+[data-theme="dark"] .engine-sky, [data-theme="dark"] .engine-orbits { color: #86bfff; }
+[data-theme="dark"] .engine-land { color: #a2c9ff; opacity: .28; }
+[data-theme="dark"] .inference-engine > svg { filter: drop-shadow(0 0 18px #284efa40); }
+@media screen and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .engine-runway::after { content: ""; display: block; height: 39svh; }
+  .engine-runway:has([data-paused="true"])::after { height: 0; }
+  .engine-head[data-centered] :is(.engine-scroll,.engine-explore) { visibility: hidden; }
+  .engine-head[data-centered] .engine-sky circle { animation-play-state: paused; }
+  .engine-head { position: sticky; top: var(--nav-offset); }
+  .engine-story { animation: cover-arrival .68s cubic-bezier(.2,.7,.28,1) both; }
+  .engine-scroll i::before { animation: scroll-hint 2.2s ease-in-out infinite; }
+  .engine-sky circle { animation: dust-breathe 5s ease-in-out infinite alternate; }
+  .engine-sky circle:nth-child(3n) { animation-delay: -2s; }
+  .engine-head:has([data-paused="true"]) .engine-sky circle { animation-play-state: paused; }
+  .engine-head:has([data-paused="true"]) .engine-scroll i::before { animation-play-state: paused; }
+  @keyframes cover-arrival { from { transform: translateY(16px); opacity: 0; } }
+  @keyframes scroll-hint { from { transform: translateY(-120%); } to { transform: translateY(200%); } }
+  @keyframes dust-breathe { from { transform: translateY(-5px); } to { transform: translateY(9px); } }
 }
-.engine-bridges { opacity: var(--unfold, 0); }
-.engine-io { opacity: calc(1 - 0.64 * var(--unfold, 0)); }
-.engine-orbits {
-  transform-origin: center;
-  transform: scale(calc(1 + 0.09 * var(--unfold, 0)));
+@media (max-width: 1030px) {
+  .engine-caption .mx-range { font-size: 11px; gap: 6px; }
+  .engine-eyebrow { font-size: 10px; }
+  .engine-marks { font-size: 12px; }
+  .mx .engine-story p { font-size: 13px; }
 }
-@media (min-width: 721px) and (max-height: 660px) {
-  .engine-head { --cover-height: clamp(204px, 38svh, 246px); }
-  .mx .engine-story h1 {
-    font-size: clamp(44px, 4.3vw, 54px);
-    margin-top: 12px;
-  }
-  .mx .engine-story p,
-  .engine-story .mx-range {
-    margin-top: 12px;
-  }
-}
-@media (max-width: 1040px) {
+@media (max-width: 759px) {
   .engine-head {
-    grid-template-columns: minmax(310px, .9fr) minmax(0, 1.15fr);
-    --cover-height: clamp(230px, 36svh, 340px);
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+    min-height: max(548px, calc(100svh - var(--nav-offset)));
+    padding-block: clamp(32px,6svh,66px) 72px;
   }
-  .mx .engine-story h1 {
-    font-size: clamp(43px, 5.2vw, 52px);
-    margin-top: 15px;
-  }
+  .engine-story { text-align: center; padding: 0; }
+  .engine-eyebrow { justify-content: center; }
+  .mx .engine-story h1 { margin: 14px auto 0; font-size: clamp(40px,11.5vw,62px); }
+  .mx .engine-story p { margin-top: 13px; font-size: clamp(12px,3.35vw,15px); }
+  .mx .engine-explore { font-size: 13px; margin-top: 19px; padding: 12px 18px; gap: 15px; }
+  .inference-engine { grid-area: 2 / 1; align-self: stretch; position: relative; min-height: 226px; }
+  .inference-engine > svg { width: min(100%, 62svh); height: 100%; top: 50%; left: 50%; }
   .engine-marks { font-size: 14px; }
-  .engine-story .mx-range {
-    font-size: 12px;
-    gap: 5px;
-    margin-top: 16px;
-  }
-  .mx .engine-story p {
-    font-size: 14px;
-    margin-top: 14px;
-  }
-  .engine-eyebrow {
-    font-size: 10px;
-  }
+  .engine-head::before { background: radial-gradient(ellipse 76% 32% at 55% 63%,rgb(var(--mist) / .15),transparent); }
+  .engine-sky { height: 68%; top: 30%; mask-image: radial-gradient(ellipse at center,black,transparent 78%); }
+  .engine-caption { bottom: 18px; }
+  .engine-caption .mx-range { font-size: clamp(10px,2.7vw,12px); gap: 5px; }
+  .mx .inference-engine button { bottom: -54px; width: 30px; height: 30px; }
+  .mx .engine-scroll { display: none; }
+  .engine-caption .mx-range svg { display: none; }
 }
-/* Keep the raised lid below the navigation in the two-column layout. */
-@media (min-width: 721px) and (max-width: 1040px), (min-width: 721px) and (max-height: 850px) {
-  .engine-head { margin-top: 4px; }
-}
-@media (max-width: 720px) {
-  .engine-head {
-    display: block;
-    min-height: 0;
-    margin: 10px 0 10px;
-    position: relative;
-  }
-  .mx .engine-story h1 {
-    margin-top: 10px;
-    font-size: clamp(36px, 9.5vw, 46px);
-  }
-  .mx .engine-story p {
-    max-width: 36em;
-    font-size: 13px;
-  }
-  .inference-engine {
-    margin-top: 14px;
-    height: clamp(166px, 51vw, 268px);
-  }
-  .engine-story .mx-range {
-    font-size: clamp(10.5px, 3.1vw, 12px);
-    gap: 4px;
-  }
-  .engine-marks {
-    font-size: 15px;
-  }
-  .engine-chip { transform: scale(1.27); }
+@media (max-width: 759px) and (prefers-reduced-motion: no-preference) {
+  .engine-runway::after { content: ""; display: block; height: 25svh; }
 }
 @media (max-width: 359px) {
-  .mx .engine-story p {
-    font-size: 12px;
-  }
-  .engine-story .mx-range {
-    gap: 3px;
-    letter-spacing: -.015em;
-  }
+  .engine-caption .mx-range { gap: 3px; font-size: 9.5px; }
+}
+@media (max-height: 540px) and (orientation: landscape) {
+  .engine-runway::after { content: ""; display: block; height: 0; }
+  .engine-head { position: relative; top: auto; }
+}
+@media (forced-colors:active) {
+  .mx .engine-story h1 { -webkit-text-fill-color: currentColor; }
+  .engine-dust, .engine-orbits, .engine-sky { display:none; }
+}
+@media print {
+  .engine-head { min-height: 280px; }
+  .engine-dust, .engine-scroll, .engine-explore { display: none !important; }
 }
 
 .engine-progress {
@@ -252,110 +326,3 @@
 .stage-token.discard { color: var(--muted); }
 .discard .face { fill: var(--soft); stroke: var(--line); }
 .discard .edge { fill: var(--line); }
-
-/* A continuous wash across the masthead, with no new panel around it. */
-.engine-head {
-  position: relative;
-  isolation: isolate;
-  --mist: 60 122 246;
-  --iris: 131 118 243;
-}
-.engine-head::before {
-  content: "";
-  z-index: -1;
-  position: absolute;
-  inset: -30px clamp(-38px, -3vw, -12px) -12px;
-  pointer-events: none;
-  background:
-    radial-gradient(ellipse 31% 85% at 73% 55%, rgb(var(--mist) / .107), transparent),
-    radial-gradient(ellipse 18% 54% at 82% 61%, rgb(var(--iris) / .093), transparent),
-    radial-gradient(ellipse 22% 70% at 59% 62%, rgb(48 192 230 / .062), transparent);
-  mask-image: linear-gradient(transparent,black 18%,black 76%,transparent);
-}
-.engine-marks text {
-  paint-order: stroke;
-  stroke: color-mix(in srgb,var(--paper) 87%, transparent);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-}
-.engine-orbits {
-  color: #4d7ddb;
-  opacity: .81;
-}
-.inference-engine > svg {
-  overflow: visible;
-}
-/* Give the cover a short native scroll interval. The table stays in the
-   same flow and all of its controls remain available during the burst. */
-@media screen and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .overview-v3[data-engine-motion] {
-    display: flex;
-    flex-direction: column;
-  }
-  .overview-v3[data-engine-motion]::after {
-    content: "";
-    flex: none;
-    height: var(--engine-hold);
-  }
-  .overview-v3[data-engine-motion] > .panorama {
-    position: sticky;
-    top: var(--engine-stop);
-  }
-  .engine-story {
-    opacity: calc(1 - var(--story-exit, 0));
-    translate: 0 calc(-10px * var(--unfold, 0) - 23% * var(--story-exit, 0));
-  }
-}
-/* Keep the plots and their labels in front of the particle layer. */
-.overview-v3[data-engine-motion] .mx-layout {
-  position: relative;
-}
-.engine-dust {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  pointer-events: none;
-  visibility: hidden;
-  z-index: -1;
-}
-.engine-story {
-  position: relative;
-  z-index: 1;
-}
-.engine-story h1 {
-  width: fit-content;
-  color: var(--ink);
-  background: linear-gradient(110deg,#0e1b35 38%,#233865 78%,#365795);
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-.engine-eyebrow::before {
-  width: 29px;
-  height: 9px;
-  background: repeating-linear-gradient(115deg, transparent 0 3px, currentColor 3px 4.4px);
-  mask-image: linear-gradient(90deg,#0004,#000);
-}
-[data-theme="dark"] .engine-story h1 {
-  background-image: linear-gradient(108deg,#fff 36%,#b7d6ff);
-}
-[data-theme="dark"] .engine-head::before {
-  --mist: 30 102 244;
-  --iris: 72 67 213;
-  opacity: 1;
-  filter: saturate(1.25);
-}
-[data-theme="dark"] .engine-orbits { color: #87caff; }
-@media (max-width: 720px) {
-  .engine-head::before {
-    inset: 34% -10px -8px;
-    background: radial-gradient(ellipse 50% 72% at 52% 57%,rgb(var(--mist)/.13),transparent);
-  }
-}
-@media print {
-  .engine-dust { display: none; }
-}
-@media (forced-colors:active) {
-  .engine-story h1 { -webkit-text-fill-color: currentColor; }
-  .engine-dust, .engine-orbits { display:none; }
-}

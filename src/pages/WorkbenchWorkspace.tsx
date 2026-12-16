@@ -13,8 +13,8 @@ export type Draft = { query: string; days: number };
 export type Operation = { key: string; query: string; days: number; retryOf?: string; state: "pending" | "unknown"; error?: string };
 type CreateOperation = { key: string; draft: Draft; project: string; unknown?: boolean };
 
-export default function WorkbenchWorkspace({ api, available, researchSearch, onNavigate, onArchives, deletedReports, onReportDeleted }: {
-  api: WorkbenchApi; available: boolean; ownerId: string; researchSearch: string; onNavigate: (path: string) => void; onArchives: () => void;
+export default function WorkbenchWorkspace({ initialQuestion = "", api, available, researchSearch, onNavigate, onArchives, deletedReports, onReportDeleted }: {
+  initialQuestion?: string; api: WorkbenchApi; available: boolean; ownerId: string; researchSearch: string; onNavigate: (path: string) => void; onArchives: () => void;
   deletedReports: ReadonlySet<string>; onReportDeleted: (id: string) => void;
 }) {
   const parameters = new URLSearchParams(researchSearch), overview = parameters.get("view") === "reports";
@@ -27,7 +27,7 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
   const [items, setItems] = useState<Conversation[]>([]), [projects, setProjects] = useState<Study[]>([]), [total, setTotal] = useState(0), [search, setSearch] = useState("");
   const [current, setCurrent] = useState<Conversation>(), [revision, setRevision] = useState(0), [tick, setTick] = useState(0), [loading, setLoading] = useState(true);
   const [listError, setListError] = useState(""), [projectError, setProjectError] = useState(""), [mobileList, setMobileList] = useState(false), [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const [newDraft, setNewDraft] = useState<Draft>({ query: "", days: 30 }), [newProject, setNewProject] = useState(""), [createOp, setCreateOp] = useState<CreateOperation>();
+  const [newDraft, setNewDraft] = useState<Draft>({ query: initialQuestion, days: 30 }), [newProject, setNewProject] = useState(""), [createOp, setCreateOp] = useState<CreateOperation>();
   const [drafts, setDrafts] = useState<Record<string, Draft>>({}), [operations, setOperations] = useState<Record<string, Operation | undefined>>({}), [opErrors, setOpErrors] = useState<Record<string, string>>({});
   const [deletionMessage, setDeletionMessage] = useState(""), [projectAction, setProjectAction] = useState<{ kind: "rename" | "delete"; project: Study }>(), [projectName, setProjectName] = useState("");
   const [projectBusy, setProjectBusy] = useState(false), [actionError, setActionError] = useState("");

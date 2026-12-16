@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, useLayoutEffect, type ReactNode, type CSSProperties } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import {
   Box,
   ListOrdered,
@@ -15,6 +15,7 @@ import {
   ChevronsRight,
   X,
   CalendarDays,
+  ArrowDown,
   ArrowUpRight,
   Info,
   List,
@@ -35,6 +36,35 @@ import type { ChapterIntros } from "../pages/chapter-intros";
 import { uniquePRs } from "../pages/ReportTrends";
 import { prDirection } from "../pages/direction-distribution";
 import { donutArc } from "../donut";
+
+// Preserve the reading position per history entry, without storing the query or report.
+const homePositions = new Map<string, number>();
+function useHomePosition(root: React.RefObject<HTMLElement | null>, detail: boolean) {
+  const { key } = useLocation();
+  const navigation = useNavigationType();
+  const first = useRef(true);
+  useLayoutEffect(() => {
+    const board = root.current?.querySelector<HTMLElement>(".analysis-landing");
+    const entering = first.current;
+    first.current = false;
+    if (!board || typeof window === "undefined" || !board.scrollIntoView) return;
+    if (entering) {
+      const y = navigation === "POP" ? homePositions.get(key) : undefined;
+      if (y !== undefined) window.scrollTo({ top: y, behavior: "instant" });
+      else if (detail) board.scrollIntoView({ block: "start", behavior: "instant" });
+      else if (navigation === "POP") window.scrollTo({ top: 0, behavior: "instant" });
+    }
+    // A lazy route can start scrolling while the previous UI is still mounted.
+    const address = window.location.href;
+    const remember = () => {
+      if (window.location.href === address) homePositions.set(key, window.scrollY);
+    };
+    if (homePositions.size >= 40) homePositions.delete(homePositions.keys().next().value!);
+    remember();
+    window.addEventListener("scroll", remember, { passive: true });
+    return () => window.removeEventListener("scroll", remember);
+  }, [key, navigation, root, detail]);
+}
 
 const daysPerPage = 14;
 const steps: { id: DemoStage; name: string; icon: LucideIcon; branch?: boolean }[] = [
@@ -212,6 +242,12 @@ export default function InferencePanorama({
   const scope = JSON.stringify([source, q.get("from"), q.get("to"), stage, day]);
   // The selected stage/day is shareable. Opening the reader never changes the page scroll position.
   const open = !!(stage || day || q.get("detail") === "pr");
+  useHomePosition(root, open);
+  function explore() {
+    const board = root.current?.querySelector<HTMLElement>(".analysis-landing");
+    board?.focus({ preventScroll: true });
+    board?.scrollIntoView({ block: "start", behavior: "instant" });
+  }
   const view: DetailView =
     stage &&
     stage !== "unclassified" &&
@@ -365,27 +401,39 @@ export default function InferencePanorama({
       tabIndex={-1}
       style={{ "--n": Math.max(width, 1), "--tone": accent } as CSSProperties}
     >
-      <header className="engine-head">
-        <div className="engine-story">
-          <div className="engine-eyebrow" lang="en">INFERENCE PERFORMANCE</div>
-          <h1 id={panel + "-title"}>推理优化全景</h1>
-          <p>追踪 vLLM 与 vLLM Ascend 的推理优化进展。</p>
-          {scopedDays.length > 0 && (
-            <div className="mx-range">
-              <CalendarDays size={14} />
-              <span>
-                {stamp(scopedDays.at(-1)!)} – {stamp(scopedDays[0])}
-              </span>
-              <i />
-              {scopedDays.length} 期日报
-              <i />
-              <span title="同期日报论文专章，不限 PR 社区">{papers} 篇论文</span>
-            </div>
-          )}
-        </div>
-        <InferenceEngine />
-      </header>
-      <OverviewFilters days={days} />
+      <div className="engine-runway">
+        <header className="engine-head">
+          <div className="engine-story">
+            <div className="engine-eyebrow" lang="en">INFERENCE PERFORMANCE</div>
+            <h1 id={panel + "-title"}>推理优化全景</h1>
+            <p>追踪 vLLM 与 vLLM Ascend 的推理优化进展。<br />从模型准备到资源回收，查看八个环节的改动。</p>
+            <button type="button" className="engine-explore" onClick={explore}>
+              探索推理全景 <ArrowDown size={17} aria-hidden />
+            </button>
+          </div>
+          <InferenceEngine />
+          <div className="engine-caption">
+            {scopedDays.length > 0 && (
+              <div className="mx-range">
+                <CalendarDays size={14} />
+                <span>
+                  {stamp(scopedDays.at(-1)!)} – {stamp(scopedDays[0])}
+                </span>
+                <i />
+                {scopedDays.length} 期日报
+                <i />
+                <span title="同期日报论文专章，不限 PR 社区">{papers} 篇论文</span>
+              </div>
+            )}
+          </div>
+          <button type="button" className="engine-scroll" onClick={explore} aria-label="跳到数据分析">
+            <span lang="en">SCROLL</span><i aria-hidden />
+          </button>
+        </header>
+      </div>
+      <div className="analysis-landing" tabIndex={-1} role="region" aria-label="数据与分析">
+        <OverviewFilters days={days} />
+      </div>
       {scopedDays.length === 0 ? (
         <>
           <p>此范围没有日报，请调整起止日期。</p>

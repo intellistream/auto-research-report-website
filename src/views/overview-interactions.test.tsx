@@ -118,6 +118,16 @@ afterEach(() => {
 });
 
 describe("integrated inference overview", () => {
+  it("distinguishes the homepage research prompt from the table search", () => {
+    const { map } = show();
+    const ask = screen.getByRole("searchbox", { name: "研究问题" });
+    fireEvent.change(ask, { target: { value: "KV Cache" } });
+    fireEvent.click(compactNode(map, "decode"));
+    expect((ask as HTMLInputElement).value).toBe("KV Cache");
+    expect(map.querySelectorAll(".research-day")).toHaveLength(4);
+    expect(map.querySelectorAll(".topic-feature")).toHaveLength(3);
+    expect(map.querySelector(".analysis-landing")?.previousElementSibling?.className).toBe("engine-runway");
+  });
   it("respects reduced motion and keeps the same engine and controls while filtering or reading", () => {
     vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(prefers-reduced-motion: reduce)" }));
     const { map } = show();
@@ -274,7 +284,7 @@ describe("integrated inference overview", () => {
       expect(directory.querySelector("a.research-day")).toBe(report);
       expect(directory.querySelector(".research-topics a")).toBe(topic);
       expect(report.getAttribute("href")).toBe("/reports/" + days[0]);
-      expect(topic.getAttribute("href")).toBe("/topics/aclgraph");
+      expect(topic.getAttribute("href")).toBe("/topics/speculative-decoding");
       expect(directory.closest("[hidden], [inert], [aria-hidden=true]")).toBeNull();
     };
     check(false);
@@ -293,7 +303,7 @@ describe("integrated inference overview", () => {
     const { map, toggle } = show();
     const bar = map.querySelector<HTMLButtonElement>(".mx-row .mx-dist")!;
     fireEvent.click(bar);
-    const search = screen.getByRole("searchbox");
+    const search = screen.getByRole("searchbox", { name: "搜索所选环节 PR" });
     fireEvent.click(toggle);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(map.querySelector(".mx-inspector")).toBeTruthy();
@@ -346,7 +356,7 @@ describe("integrated inference overview", () => {
       within(map.querySelector<HTMLDialogElement>(".mx-dialog")!).getByRole("button", { name: "关闭" }),
     );
     expect(map.querySelector<HTMLDialogElement>(".mx-dialog")?.open).toBe(false);
-    expect(screen.getByRole("searchbox")).toBe(search);
+    expect(screen.getByRole("searchbox", { name: "搜索所选环节 PR" })).toBe(search);
     expect((search as HTMLInputElement).value).toBe("保留");
     expect(screen.getByText("共 12 个 · 第 2 / 2 页")).toBeTruthy();
     expect(Object.fromEntries(query())).toEqual(scope);
@@ -421,7 +431,7 @@ describe("integrated inference overview", () => {
     expect(map.querySelectorAll(".mx-ring")).toHaveLength(2);
     expect(map.querySelectorAll(".mx-row .mx-group")).toHaveLength(16);
     expect(map.querySelectorAll(".map-v2-pr-list")).toHaveLength(1);
-    expect(screen.getByRole("searchbox")).toBe(search);
+    expect(screen.getByRole("searchbox", { name: "搜索所选环节 PR" })).toBe(search);
     expect((search as HTMLInputElement).value).toBe("#30");
     expect(map.querySelector(".mx-cell.zero")?.textContent).toBe("·");
     fireEvent.click(map.querySelector('.mx-dist[aria-label^="输入处理"]')!);

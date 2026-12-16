@@ -34,7 +34,7 @@ describe("refactored website views", () => {
     expect(html).not.toContain("overview-hero");
     expect(html).not.toContain("阅读本期");
     expect(html).toContain("流程详解");
-    expect(html.indexOf("推理优化全景")).toBeLessThan(html.indexOf("近期日报速览"));
+    expect(html.indexOf("推理优化全景")).toBeLessThan(html.indexOf("近期研究动态"));
     expect(html).toContain("累计去重 PR");
     expect(html).toContain("推理流程");
     expect(html).toContain("完整连线");
@@ -44,6 +44,12 @@ describe("refactored website views", () => {
     expect(html).not.toContain("展开完整推理生命周期连线全图");
     expect(html).toContain("ACL Graph：昇腾推理图执行");
     expect(html).toContain("核心推理技术专题");
+    expect(html).toContain("探索推理全景");
+    expect(html).toContain('href="/topics/kv-reuse"');
+    expect(html).toContain('href="/topics/pd-disaggregation"');
+    expect(html).toContain('href="/group-mods?view=research-community"');
+    expect(html).toContain("你想研究什么？");
+    expect(html.match(/class="research-day"/g)).toHaveLength(4);
     const leads = topics.topics.find(t => t.id === "speculative-decoding")!.entries.length;
     expect(html).toContain(`社区线索 ${leads} 条`);
     expect(html).toContain('href="/topics/speculative-decoding?view=analysis"');
@@ -56,7 +62,7 @@ describe("refactored website views", () => {
     const spotlight = html.slice(html.indexOf("核心推理技术专题"));
     expect(spotlight).not.toContain("11 PR");
     for (const stale of ["学术综述", "动态报告"]) expect(html).not.toContain(stale);
-    expect(html).toContain("近期日报速览");
+    expect(html).toContain("近期研究动态");
   });
 
   it("groups archive issues by month and exposes cross-issue search & stage filtering", () => {

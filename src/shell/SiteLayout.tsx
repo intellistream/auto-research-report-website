@@ -15,7 +15,8 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { Link, NavLink, useLocation } from "react-router-dom";
+import { clearHomeQuestion } from "../pages/research-prefill";
+import { Link, NavLink, useLocation, useNavigationType } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
 import { preloadTopicDirectory } from "../pages/topic-directory-loader";
 import { workbenchEntry } from "../pages/workbench-api";
@@ -81,6 +82,7 @@ export default function SiteLayout({
     observer.observe(mainRef.current, { childList: true, subtree: true, characterData: true });
     return () => observer.disconnect();
   }, [pathname, search]);
+  const navigation = useNavigationType();
   const previousPath = useRef(pathname);
   const [searchOpen, setSearchOpen] = useState(false);
   const [assistantHidden, setAssistantHidden] = useState(false);
@@ -98,12 +100,18 @@ export default function SiteLayout({
   const mirrorOrigin = getPublicMirrorOrigin();
 
   useEffect(() => {
+    if (!["/research", "/login", "/register"].includes(pathname)) clearHomeQuestion();
     setMobileMenuOpen(false);
     if (previousPath.current === pathname) return;
+    const previousWasHome = previousPath.current === "/";
     previousPath.current = pathname;
-    window.scrollTo(0, 0);
+    // The overview restores its position after the asynchronous index loads.
+    if (pathname !== "/" || navigation !== "POP") {
+      if (pathname === "/" || previousWasHome) window.scrollTo({ top: 0, behavior: "instant" });
+      else window.scrollTo(0, 0);
+    }
     mainRef.current?.focus({ preventScroll: true });
-  }, [pathname]);
+  }, [pathname, navigation]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
