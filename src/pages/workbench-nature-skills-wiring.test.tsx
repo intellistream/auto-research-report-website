@@ -112,6 +112,79 @@ async function confirm() {
   await waitFor(() => expect(streams.length).toBeGreaterThan(0));
   await screen.findByText((_, element) => element?.className === "wb-research-markdown" && element.textContent === skillRunArtifactFixture.markdown.replace(/^# /, "").replace("\n", ""));
 }
+it.each([false, true])("reconciles an active restored draft against a delayed session index (edited: %s)", async edited => {
+  const store = createComposerDraftStore();
+  const composer = { text: "已恢复的草稿", selectedSkill: null, references: [] };
+  store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1", composer }], pendingTurns: new Map(), unresolved: new Map(), researchSources: {}, pendingNature: new Map() });
+  let finish!: (response: Response) => void;
+  interceptor = path => path === "/api/agent/sessions" ? new Promise<Response>(resolve => { finish = resolve; }) : undefined;
+  function Switch() { const navigate = useNavigate(); return <><button onClick={() => navigate("/research?project=p2&session=s2")}>切换测试会话</button><Harness overrides={{ composerDraftStore: store }} /></>; }
+  const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
+  await waitFor(() => expect(input().value).toBe("已恢复的草稿"));
+  if (edited) fireEvent.change(input(), { target: { value: "请求后的新编辑" } });
+  fireEvent.click(screen.getByRole("button", { name: "切换测试会话" }));
+  await waitFor(() => expect(input().value).toBe(""));
+  await act(async () => finish(json({ sessions: [sessions[1]], hasMore: false, total: 1 })));
+  view.unmount();
+  const saved = store.read(store.epoch());
+  expect(saved?.parkedDrafts.find(draft => draft.page === "session:s1")?.composer.text).toBe(edited ? "请求后的新编辑" : undefined);
+});
+
+it("forgets a deleted session and its unresolved ordinary turn after a complete index", async () => {
+  const store = createComposerDraftStore();
+  const first = await mount(false, { composerDraftStore: store }, false);
+  interceptor = path => path.endsWith("/sessions/s1/turns") ? Promise.reject(new TypeError("lost receipt")) : undefined;
+  fireEvent.change(input(), { target: { value: "未决普通消息" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await screen.findByRole("button", { name: "核实原请求" });
+  first.unmount();
+  expect(store.read(store.epoch())?.pendingTurns.has("s1")).toBe(true);
+  let finish!: (response: Response) => void;
+  interceptor = path => path === "/api/agent/sessions" ? new Promise<Response>(resolve => { finish = resolve; }) : undefined;
+  function Switch() { const navigate = useNavigate(); return <><button onClick={() => navigate("/research?project=p2&session=s2")}>切换测试会话</button><Harness overrides={{ composerDraftStore: store }} /></>; }
+  const second = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
+  await screen.findByRole("button", { name: "核实原请求" });
+  fireEvent.click(screen.getByRole("button", { name: "切换测试会话" }));
+  await waitFor(() => expect(input().value).toBe(""));
+  await act(async () => finish(json({ sessions: [sessions[1]], hasMore: false, total: 1 })));
+  second.unmount();
+  const saved = store.read(store.epoch())!;
+  expect(saved.pendingTurns.has("s1")).toBe(false);
+  expect(saved.unresolved.has("s1")).toBe(false);
+  expect(saved.parkedDrafts.some(draft => draft.page === "session:s1")).toBe(false);
+});
+
+it("preserves a moved session draft when an older missing-session index arrives", async () => {
+  const store = createComposerDraftStore();
+  const view = await mount(false, { composerDraftStore: store }, false);
+  fireEvent.change(input(), { target: { value: "移动后的草稿" } });
+  let finish!: (response: Response) => void, listCount = 0, moved = false;
+  interceptor = (path, init) => {
+    if (path === "/api/agent/sessions/s1" && init.method === "PATCH") return json({ ...sessions[0], title: "改名会话" });
+    if (path === "/api/agent/sessions/s1/project" && init.method === "PATCH") { moved = true; return json({ ...sessions[0], title: "改名会话", studyId: "p2" }); }
+    if (path === "/api/agent/sessions/s1" && moved) return json({ ...sessions[0], title: "改名会话", studyId: "p2", messages: [], turns: [] });
+    if (path === "/api/agent/sessions") {
+      if (++listCount === 1) return new Promise<Response>(resolve => { finish = resolve; });
+      return json({ sessions: [{ ...sessions[0], title: "改名会话", studyId: "p2" }, sessions[1]], hasMore: false, total: 2 });
+    }
+    return undefined;
+  };
+  fireEvent.click(screen.getByRole("button", { name: "对话操作：会话 p1" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "重命名对话：会话 p1" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "重命名对话" }), { target: { value: "改名会话" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存名称" }));
+  await waitFor(() => expect(listCount).toBe(1));
+  fireEvent.click(screen.getByRole("button", { name: "对话操作：改名会话" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移入项目：改名会话" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "目标项目" }), { target: { value: "p2" } });
+  fireEvent.click(screen.getByRole("button", { name: "确认移入" }));
+  await waitFor(() => expect(moved && listCount >= 2).toBe(true));
+  await act(async () => finish(json({ sessions: [sessions[1]], hasMore: false, total: 1 })));
+  expect(input().value).toBe("移动后的草稿");
+  view.unmount();
+  expect(store.read(store.epoch())?.parkedDrafts.find(draft => draft.page === "session:s1")).toMatchObject({ projectId: "p2", composer: { text: "移动后的草稿" } });
+});
+
 it("labels direct runs from the selected evidence and reuses the post-selection refresh", async () => {
   await mount(false, {}, false);
   await prepare();
@@ -661,7 +734,7 @@ it("purges revoked content without forgetting a different unresolved request in 
   expect(String(posts("/resolve-start")[1][0])).toContain("/sessions/s2/material-manifests/m2/");
 });
 
-it("keeps an unrelated project's ordinary turn key and lock through Nature revocation and navigation", async () => {
+it.each([false, true])("keeps an unrelated project's ordinary turn key and lock through Nature revocation (stale list: %s)", async stale => {
   const store = createComposerDraftStore();
   await mountNatureRoute(store);
   fireEvent.click(screen.getByRole("button", { name: "会话 p2" }));
@@ -677,10 +750,31 @@ it("keeps an unrelated project's ordinary turn key and lock through Nature revoc
 
   fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
   await waitFor(() => expect(input().disabled).toBe(false));
+  if (stale) {
+    // Another tab moved s2 to p2; this older list still assigns it to p1.
+    let served = false;
+    interceptor = path => {
+      if (path === "/api/agent/sessions") {
+        served = true;
+        return json({ sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), hasMore: false, total: 2 });
+      }
+      return undefined;
+    };
+    await leaveAndReturn(() => {
+      // A legacy unresolved record can lack projectId even though the
+      // original turn and the parked draft both identify p2.
+      const failure = store.read(store.epoch())!.unresolved.get("s2")!["turn:s2"];
+      delete failure.projectId;
+    });
+    await waitFor(() => expect(served).toBe(true));
+    interceptor = undefined;
+  }
   await prepare();
   interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost Nature receipt")) : undefined;
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  if (stale) interceptor = path => path === "/api/agent/sessions"
+    ? json({ sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), hasMore: false, total: 2 }) : undefined;
   await leaveAndReturn();
   run = { ...run, state: "revoked", sourceRedacted: true, errorCode: "source_revoked", completedStages: [],
     nextStage: null, artifacts: [], receipts: [] };
@@ -709,6 +803,49 @@ it("keeps an unrelated project's ordinary turn key and lock through Nature revoc
   const replay = posts("/turns")[1][1]!;
   expect(new Headers(replay.headers).get("Idempotency-Key")).toBe(key);
   expect(replay.body).toBe(original.body);
+});
+
+it("retains an independent session's draft and original key when a stale list assigns it to the revoked project", async () => {
+  const store = createComposerDraftStore();
+  await mountNatureRoute(store);
+  fireEvent.click(screen.getByRole("button", { name: "会话 p2" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  fireEvent.change(input(), { target: { value: "INDEPENDENT PRIVATE DRAFT" } });
+  interceptor = path => path.endsWith("/sessions/s2/turns") ? Promise.reject(new TypeError("lost receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await screen.findByRole("button", { name: "核实原请求" });
+  const key = new Headers(posts("/turns")[0][1]!.headers).get("Idempotency-Key");
+  fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  // Model the other tab moving the session to independent before the old
+  // project list response arrives. null is an explicit owner, not unknown.
+  interceptor = path => path === "/api/agent/sessions"
+    ? json({ sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), hasMore: false, total: 2 }) : undefined;
+  await leaveAndReturn(() => {
+    const saved = store.read(store.epoch())!;
+    saved.pendingTurns.get("s2")!.projectId = null;
+    saved.unresolved.get("s2")!["turn:s2"].projectId = null;
+    saved.parkedDrafts.find(draft => draft.page === "session:s2")!.projectId = null;
+  });
+  await prepare();
+  interceptor = path => path.endsWith("/confirm-and-start") ? Promise.reject(new TypeError("lost Nature receipt")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await within(screen.getByRole("region", { name: "材料确认清单" })).findByRole("alert");
+  interceptor = path => path === "/api/agent/sessions"
+    ? json({ sessions: sessions.map(item => item.sessionId === "s2" ? { ...item, studyId: "p1" } : item), hasMore: false, total: 2 }) : undefined;
+  await leaveAndReturn();
+  run = { ...run, state: "revoked", sourceRedacted: true, errorCode: "source_revoked", completedStages: [], nextStage: null, artifacts: [], receipts: [] };
+  interceptor = path => path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
+  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  await screen.findByText("来源或访问已撤销，已清除项目正文、运行态和草稿。");
+  await leaveAndReturn(() => {
+    const saved = store.read(store.epoch())!;
+    expect(saved.pendingTurns.get("s2")?.projectId).toBeNull();
+    expect(saved.pendingTurns.get("s2")?.idempotencyKey).toBe(key);
+    expect(saved.unresolved.get("s2")?.["turn:s2"]?.idempotencyKey).toBe(key);
+    expect(saved.parkedDrafts.find(draft => draft.page === "session:s2")?.composer.text).toBe("INDEPENDENT PRIVATE DRAFT");
+  });
+  expect(posts("/turns")).toHaveLength(1);
 });
 
 it("transfers draft ownership once and rejects writes from a previous mount or login", () => {
@@ -872,4 +1009,37 @@ it("keeps the same run and draft after subscription 403 and refreshes without an
   await waitFor(() => expect(input().value).toBe(""));
   expect(screen.queryByRole("button", { name: "重新读取运行状态" })).toBeNull();
   expect(document.querySelector(".wb-research-markdown")).toBeNull();
+});
+
+it.each([
+  ["full duplicate", "full"], ["partial duplicate", "partial"],
+  ["deleted session", "deleted"], ["normal pagination", "normal"], ["missing total", "missing-total"], ["changing total", "changing-total"], ["total without hasMore", "no-has-more"],
+])("reconciles only a complete session index: %s", async (_, scenario) => {
+  const store = createComposerDraftStore();
+  const key = "original-idempotency-key", input = { message: "pending message" };
+  const failure = { key: "turn:missing", category: "status_unknown" as const, code: "network_error", message: "结果未确认",
+    retryable: false, canResendDraft: false, operationKind: "turn" as const, sessionId: "missing", projectId: "p1", idempotencyKey: key };
+  const pending = { idempotencyKey: key, sessionId: "missing", projectId: "p1", input, failure,
+    baselineTurnIds: new Set<string>(), checkedTerminalTurnIds: new Set<string>(), requestFingerprint: JSON.stringify(input) };
+  store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:missing", composer: { text: "private draft", selectedSkill: null, references: [] } }],
+    pendingTurns: new Map([["missing", pending]]), unresolved: new Map([["missing", { "turn:missing": failure }]]), researchSources: {}, pendingNature: new Map() });
+  const rows = Array.from({ length: 100 }, (_, i) => ({ ...sessions[0], sessionId: `list-${i}`, title: `list-${i}` }));
+  let calls = 0;
+  interceptor = path => {
+    if (path !== "/api/agent/sessions") return undefined;
+    calls++;
+    if (calls === 1) return json({ sessions: rows, total: scenario === "missing-total" ? undefined : 102, hasMore: scenario === "no-has-more" ? undefined : true });
+    const second = scenario === "full" ? [rows[0], rows[1]] : scenario === "partial" ? [rows[0], { ...sessions[0], sessionId: "list-101" }]
+      : [{ ...sessions[0], sessionId: "list-100" }, { ...sessions[0], sessionId: scenario === "normal" ? "missing" : "list-101" }];
+    return json({ sessions: second, total: scenario === "missing-total" ? undefined : scenario === "changing-total" ? 101 : 102, hasMore: scenario === "no-has-more" ? undefined : false });
+  };
+  const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ composerDraftStore: store }} /></MemoryRouter>);
+  await waitFor(() => expect(calls).toBe(2));
+  await screen.findByRole("button", { name: "list-0" });
+  view.unmount();
+  const saved = store.read(store.epoch())!;
+  const deleted = scenario === "deleted" || scenario === "no-has-more";
+  expect(saved.parkedDrafts.some(item => item.page === "session:missing")).toBe(!deleted);
+  expect(saved.pendingTurns.get("missing")?.idempotencyKey).toBe(deleted ? undefined : key);
+  expect(saved.unresolved.get("missing")?.["turn:missing"]?.idempotencyKey).toBe(deleted ? undefined : key);
 });

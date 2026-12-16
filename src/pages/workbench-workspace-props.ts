@@ -29,4 +29,3 @@ export interface WorkbenchAgentWorkspaceProps {
   renderMemoryPanel?: (props: WorkbenchMemoryPanelProps) => ReactNode;
   renderMemoryProposal?: (props: WorkbenchMemoryProposalProps) => ReactNode;
 }
-

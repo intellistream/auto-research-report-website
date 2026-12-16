@@ -395,15 +395,10 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     }
     case "FORGET_DRAFTS": {
       const active = "sessionId" in action ? state.activeSessionId === action.sessionId : state.activeProjectId === action.projectId;
-      const removedSessions = new Set("sessionId" in action ? [action.sessionId] : [
-        ...state.sessions.filter(item => item.studyId === action.projectId).map(item => item.sessionId),
-        ...state.parkedDrafts.filter(draft => draft.projectId === action.projectId && draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
-        ...(active && state.activeSessionId ? [state.activeSessionId] : []),
-      ]);
       return { ...state, ...(active ? { composer: { text: "", selectedSkill: null, references: [] },
         localDraftComposer: undefined, localDraftResearchCard: null, pendingFailures: {} } : {}),
         researchComposerSources: Object.fromEntries(Object.entries(state.researchComposerSources).filter(([, source]) =>
-          !removedSessions.has(source.sessionId) && !("projectId" in action && source.projectId === action.projectId))),
+          "sessionId" in action ? source.sessionId !== action.sessionId : source.projectId !== action.projectId)),
         parkedDrafts: state.parkedDrafts.filter(draft => "sessionId" in action
           ? draft.page !== `session:${action.sessionId}` : draft.projectId !== action.projectId) };
     }

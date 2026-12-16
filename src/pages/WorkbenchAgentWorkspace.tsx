@@ -107,21 +107,41 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }
     if (action.type === "FORGET_DRAFTS") {
       const selected = current.current;
-      const removed = "sessionId" in action ? [action.sessionId] : [
-        ...selected.sessions.filter(item => item.studyId === action.projectId).map(item => item.sessionId),
-        ...selected.parkedDrafts.filter(draft => draft.projectId === action.projectId && draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
-        ...[...pendingNatureRef.current.values()].filter(operation => operation.projectId === action.projectId).map(operation => operation.sessionId),
-        ...[...pendingTurnOpRef.current.values()].filter(operation => operation.projectId === action.projectId).map(operation => operation.sessionId),
-        ...[...unresolvedBySessionRef.current].filter(([, failures]) => Object.values(failures).some(failure => failure.projectId === action.projectId)).map(([sessionId]) => sessionId),
-        ...Object.values(selected.researchComposerSources).filter(source => source.projectId === action.projectId).map(source => source.sessionId),
-        ...(selected.activeProjectId === action.projectId && selected.activeSessionId ? [selected.activeSessionId] : []),
-      ];
-      for (const id of removed) {
-        pendingTurnOpRef.current.delete(id); unresolvedBySessionRef.current.delete(id);
-        const operation = pendingNatureRef.current.get(id);
-        // A content invalidation does not settle another paid request. Keep
-        // only its original identifiers/CAS tuple, never its private snapshot.
-        if ("projectId" in action && action.preserveNatureIdentity && operation)
+      // Capture explicit ownership before deleting any records. A stale index must
+      // never override a draft or operation that already identifies its project.
+      const owners = new Map<string, Set<string | null>>();
+      const rememberOwner = (id: string, project: string | null | undefined) => {
+        if (project === undefined) return;
+        const values = owners.get(id) ?? new Set<string | null>();
+        values.add(project); owners.set(id, values);
+      };
+      for (const [id, operation] of pendingTurnOpRef.current) rememberOwner(id, operation.projectId);
+      for (const [id, operation] of pendingNatureRef.current) rememberOwner(id, operation.projectId);
+      for (const [id, failures] of unresolvedBySessionRef.current)
+        for (const failure of Object.values(failures)) rememberOwner(id, failure.projectId);
+      for (const draft of selected.parkedDrafts)
+        if (draft.page.startsWith("session:")) rememberOwner(draft.page.slice(8), draft.projectId);
+      for (const source of Object.values(selected.researchComposerSources)) rememberOwner(source.sessionId, source.projectId);
+      if (selected.activeSessionId) rememberOwner(selected.activeSessionId, selected.activeProjectId);
+      const matches = (sessionId: string, projectId: string | null | undefined) => {
+        if ("sessionId" in action) return sessionId === action.sessionId;
+        if (projectId !== undefined) return projectId === action.projectId;
+        const known = owners.get(sessionId);
+        if (known?.size) return known.size === 1 && known.has(action.projectId);
+        return selected.sessions.some(item => item.sessionId === sessionId && item.studyId === action.projectId);
+      };
+      for (const [id, operation] of pendingTurnOpRef.current) {
+        if (matches(id, operation.projectId)) pendingTurnOpRef.current.delete(id);
+      }
+      for (const [id, failures] of unresolvedBySessionRef.current) {
+        const retained = Object.fromEntries(Object.entries(failures).filter(([, failure]) => !matches(id, failure.projectId)));
+        if (Object.keys(retained).length) unresolvedBySessionRef.current.set(id, retained);
+        else unresolvedBySessionRef.current.delete(id);
+      }
+      for (const [id, operation] of pendingNatureRef.current) {
+        if (!matches(id, operation.projectId)) continue;
+        // Retain only the identity needed to resolve a possibly paid request.
+        if ("projectId" in action && action.preserveNatureIdentity)
           pendingNatureRef.current.set(id, { ...operation, snapshot: undefined, resolveOnly: true });
         else pendingNatureRef.current.delete(id);
       }
@@ -404,9 +424,25 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       ...[...unresolvedBySessionRef.current.values()].flatMap(failures => Object.values(failures).map(failure => failure.projectId))]);
     const rememberedSessions = new Set([
       ...selected.parkedDrafts.filter(draft => draft.page.startsWith("session:")).map(draft => draft.page.slice(8)),
+      ...(selected.activeSessionId && hasComposerDraft(selected.composer) ? [selected.activeSessionId] : []),
       ...Object.values(selected.researchComposerSources).map(source => source.sessionId),
       ...pendingTurnOpRef.current.keys(), ...unresolvedBySessionRef.current.keys(), ...pendingNatureRef.current.keys(),
     ]);
+    // Compare the actual per-session state across the request. A draft may move
+    // from the active composer to parking while the list is in flight, but a
+    // newer edit or operation must not be erased by that older response.
+    const sessionMemory = (id: string) => {
+      const state = current.current;
+      const turn = pendingTurnOpRef.current.get(id);
+      return [
+        ...(state.activeSessionId === id && hasComposerDraft(state.composer) ? [state.activeProjectId, state.composer] : []),
+        ...state.parkedDrafts.filter(draft => draft.page === `session:${id}`).flatMap(draft => [draft.projectId, draft.composer]),
+        ...Object.values(state.researchComposerSources).filter(source => source.sessionId === id),
+        turn, ...(turn ? [...turn.checkedTerminalTurnIds].sort() : []),
+        ...Object.entries(unresolvedBySessionRef.current.get(id) ?? {}).sort(([a], [b]) => a.localeCompare(b)).flat(), pendingNatureRef.current.get(id),
+      ];
+    };
+    const rememberedMemory = new Map([...rememberedSessions].map(id => [id, sessionMemory(id)]));
     const publish = (action: AgentWorkspaceAction) => { if (version === readVersions.current.index) dispatch(action); };
     dispatch({ type: "PATCH", patch: { projectsLoading: true, sessionsLoading: true, projectsError: "", sessionsError: "" } });
     await Promise.all([
@@ -429,18 +465,31 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       })
         .catch(error => { if (version === readVersions.current.index) showReadError(error, message => ({ type: "PATCH", patch: { projectsError: message, projectsLoading: false } })); }),
       request(async signal => {
-        const rows = new Map<string, AgentSession>(); let offset = 0;
-        for (;;) { const page = await agentApi.listSessions({ limit: 100, offset }, signal); const before = rows.size;
-          page.sessions.forEach(item => rows.set(item.sessionId, item)); offset += page.sessions.length;
+        const rows = new Map<string, AgentSession>(); let offset = 0, total: number | undefined, authoritative = true;
+        for (;;) { const page = await agentApi.listSessions({ limit: 100, offset }, signal);
           if (signal.aborted) throw abortError();
-          if (page.hasMore === false || (page.total !== undefined ? offset >= page.total : !page.hasMore)) return [...rows.values()];
-          if (!page.sessions.length || rows.size === before) throw new WorkbenchError("对话列表不完整，请重新加载。", "invalid_response");
+          if (!Number.isSafeInteger(page.total) || page.total! < 0 || (total !== undefined && page.total !== total)) authoritative = false;
+          if (total === undefined) total = page.total;
+          const before = rows.size;
+          for (const item of page.sessions) {
+            if (rows.has(item.sessionId)) authoritative = false;
+            rows.set(item.sessionId, item);
+          }
+          offset += page.sessions.length;
+          if (total !== undefined && (offset > total || (page.hasMore !== undefined && page.hasMore !== (offset < total)))) authoritative = false;
+          if (!page.sessions.length || rows.size === before || page.hasMore === false || (total !== undefined && offset >= total) || (total === undefined && page.hasMore === undefined)) {
+            return { sessions: [...rows.values()], authoritative: authoritative && rows.size === total };
+          }
         }
-      }, undefined, false).then(sessions => {
+      }, undefined, false).then(({ sessions, authoritative }) => {
         if (version !== readVersions.current.index) return;
-        if (propsRef.current.composerDraftStore) {
+        if (authoritative && propsRef.current.composerDraftStore) {
           const owned = new Set(sessions.map(item => item.sessionId));
-          for (const id of rememberedSessions) if (id !== current.current.activeSessionId && !owned.has(id)) dispatch({ type: "FORGET_DRAFTS", sessionId: id });
+          for (const id of rememberedSessions) {
+            const before = rememberedMemory.get(id)!, now = sessionMemory(id);
+            if (id !== current.current.activeSessionId && !owned.has(id) && before.length === now.length && before.every((value, index) => value === now[index]))
+              dispatch({ type: "FORGET_DRAFTS", sessionId: id });
+          }
         }
         const detail = current.current.sessionDetail, summary = sessions.find(item => item.sessionId === detail?.sessionId);
         publish({ type: "PATCH", patch: { sessions, sessionsLoading: false,
