@@ -131,19 +131,21 @@
               "finding": "把重复初始化移至离线，实例启动时读取物化归档。",
               "limit": "加载计时不含离线制备成本，不能单独给出回本点。",
               "evidenceRefIds": [
+                "card:method",
                 "medusa-loading",
                 "medusa-offline"
               ]
             },
             "bind": {
-              "finding": "按可复现的分配顺序恢复设备地址，在当前进程重建内核资源。",
+              "finding": "按可复现的分配顺序重建缓冲，用新地址修补参数，并在当前进程恢复内核。",
               "limit": "已支持的场景限单 GPU、主机侧分配和直接指针。",
               "evidenceRefIds": [
-                "medusa-breakdown"
+                "card:design:分配索引驱动的地址重绑定（Pointer Restoration）",
+                "card:design:触发式内核资源恢复（Trigger-based Kernel Recovery）"
               ]
             }
           },
-          "after": "复用归档并恢复地址与内核，缩短在线加载等待。"
+          "after": "复用归档，按新地址修补指针并恢复内核，减少在线加载等待。"
         }
       },
       {
@@ -265,14 +267,16 @@
               "finding": "复用本地归档里的图模板、内核代码和地址布局记录。",
               "limit": "实验依赖已有归档和暖缓存，计时排除了权重加载。",
               "evidenceRefIds": [
-                "foundry-dense",
-                "foundry-moe"
+                "card:design:确定性地址与内核代码物化（Deterministic Context Materialization）",
+                "card:design:拓扑模板与节点参数特化（Topology Templating）"
               ]
             },
             "capture": {
               "finding": "同一拓扑沿用模板，按当前批次或 rank 更新节点参数。",
               "limit": "拓扑变化需要重新判断能否复用，跨 rank 共享还要求执行流等价。",
               "evidenceRefIds": [
+                "card:design:拓扑模板与节点参数特化（Topology Templating）",
+                "card:design:单卡通信替身与分布式身份恢复（Communication Stubbing & Rank Patching）",
                 "foundry-template"
               ]
             },
@@ -280,8 +284,7 @@
               "finding": "重载内核并恢复地址映射，让模板中的节点绑定当前进程的资源。",
               "limit": "固定布局依赖兼容的内存分配顺序。",
               "evidenceRefIds": [
-                "foundry-template",
-                "foundry-dense"
+                "card:design:确定性地址与内核代码物化（Deterministic Context Materialization）"
               ]
             }
           },
@@ -395,7 +398,8 @@
               "finding": "分别恢复驱动控制状态和显存数据，增量检查点只记录变化区间。",
               "limit": "保存量降低不能证明多卡故障后各参与方能恢复到同一请求进度。",
               "evidenceRefIds": [
-                "gcr-full-checkpoint",
+                "card:design:控制状态与数据分离保存（Hybrid Control-Data Checkpointing）",
+                "card:design:主机影子执行与增量合并（CPU Shadow Execution）",
                 "gcr-incremental"
               ]
             }
@@ -518,6 +522,7 @@
               "finding": "对照冷暖缓存，分别测量编译、保存与装载带来的等待。",
               "limit": "计时止于引擎初始化，无法证明失配产物仍能使用。",
               "evidenceRefIds": [
+                "card:design:缓存与硬件环境受控消融（Cache & Environment Ablation）",
                 "ice-cache"
               ]
             }
@@ -589,25 +594,26 @@
             ]
           },
           "before": "通用方案减少形状特化的准备工作。用同样的请求做运行时比较。",
-          "boundary": "作用限于命中特化分段的尺寸，需另计预编译成本。",
+          "boundary": "32768 词元时组合方案为 3318 ms，仅静态内核为 3314 ms。单词元测试无法说明长输出收益。",
           "notes": {
             "capture": {
               "finding": "按预填充和解码的实际尺寸准备静态分段与超级内核。",
               "limit": "无共享缓存时准备成本高。形状很少命中时，这笔投入可能收不回来。",
               "evidenceRefIds": [
-                "pr21921-validation",
-                "pr21921-featured-boundary"
+                "card:optimization",
+                "pr21921-validation"
               ]
             },
             "dispatch": {
-              "finding": "请求命中特化分段后可以直接执行。作者在部分输入长度上观察到首词等待缩短。",
-              "limit": "测试只生成一个词元，长输入下也有退化，不能据此推断持续服务吞吐。",
+              "finding": "作者报告静态内核与超级内核组合在 1024 和 8192 词元输入下缩短了首词等待。",
+              "limit": "32768 词元时，组合方案为 3318 ms，仅静态内核为 3314 ms。每个请求只生成一个词元，不能推断持续服务吞吐。",
               "evidenceRefIds": [
-                "pr21921-validation"
+                "pr21921-featured-boundary",
+                "card:result"
               ]
             }
           },
-          "after": "命中特化分段的请求可减少首词等待，预编译成本需另计。"
+          "after": "静态内核与超级内核组合在两档较短输入下缩短首词等待，编译成本需另计。"
         }
       },
       {
@@ -682,7 +688,7 @@
               "finding": "提案先校验版本、设备与配置，匹配时装载已有运行包，失配时重新编译。",
               "limit": "已关闭且未合并。旧目录做过实机测试，最终分目录方案没有复测。",
               "evidenceRefIds": [
-                "pr22754-reported-issue",
+                "card:optimization",
                 "pr22754-npu-cache"
               ]
             }
@@ -748,19 +754,20 @@
             ]
           },
           "before": "图引用已经归零，库缓存仍持有活跃块，下一次捕获可能失败。",
-          "boundary": "作者在 GB200 上做了同进程重启验证，未证明其他设备存在同类泄漏。",
+          "boundary": "仅验证 GB200 同进程重启。清理也影响池外 cuBLAS 工作区。不支持同设备上仍有其他活跃引擎时执行此关闭操作。",
           "notes": {
             "cleanup": {
               "finding": "关闭引擎时显式清理 ATen 缓存的 cuBLAS 工作区，解除对图池块的引用。",
-              "limit": "GB200 进程内关闭案例。清理也影响池外工作区，未验证同设备仍有其他活跃引擎的情形。",
+              "limit": "GB200 进程内关闭案例。清理也影响池外 cuBLAS 工作区。不支持同设备上仍有其他活跃引擎时执行此关闭操作。",
               "evidenceRefIds": [
                 "ev-1"
               ]
             },
             "release": {
               "finding": "在 GB200 进程内关闭测试中，作者用分配器快照确认残留活跃块归零，再次捕获通过。",
-              "limit": "这验证了图池回收，不能推出服务提速或昇腾存在同类泄漏。",
+              "limit": "只验证 GB200 进程内回收，不支持同设备另有活跃引擎的场景。不能据此推断服务提速。",
               "evidenceRefIds": [
+                "card:result",
                 "ev-1"
               ]
             }
@@ -850,13 +857,14 @@
               "finding": "草案由执行器先同步设备，再调用模型清理回调，回收持久状态。",
               "limit": "接口仍在评审，最新提交未重跑 GPU 验证。",
               "evidenceRefIds": [
-                "pr67583-gpu-scope"
+                "card:optimization"
               ]
             },
             "serve": {
               "finding": "模型申报执行内存，执行器据此给 KV 留出预算。树外语音插件验证了启动路径。",
               "limit": "仅覆盖草案中的新版执行器，不能据此推断跨进程恢复可用。",
               "evidenceRefIds": [
+                "card:optimization",
                 "pr67583-plugin-startup"
               ]
             }
@@ -924,7 +932,7 @@
               ]
             }
           },
-          "after": "提案在原虚拟地址恢复映射，让保留图继续引用原地址。"
+          "after": "面向符合条件的 A5 MRV2 CaMem 池，提案在原虚拟地址恢复映射及数据，供保留的图重用。"
         }
       }
     ],
@@ -1013,7 +1021,7 @@
         }
       },
       "candidate": {
-        "question": "提前捕获的成本，要多少次请求才能收回来？",
+        "question": "计入恢复和清理成本后，提前捕获要多少次请求才能回本？",
         "entry": "capture",
         "annotations": {
           "reuse": "可复用的准备工作",
@@ -1024,11 +1032,12 @@
         },
         "observations": [
           {
-            "text": "归档可以减少在线准备，但生成归档也要付出成本。",
+            "text": "Medusa 将部分准备移到离线，Foundry 复用归档并特化图模板。比较启动成本时，还要计入归档生成时间。",
             "sources": [
               {
                 "cardId": "paper-zeng2025medusa",
                 "refIds": [
+                  "card:method",
                   "medusa-loading",
                   "medusa-offline"
                 ]
@@ -1036,7 +1045,8 @@
               {
                 "cardId": "paper-liu2026foundry",
                 "refIds": [
-                  "foundry-dense",
+                  "card:design:确定性地址与内核代码物化（Deterministic Context Materialization）",
+                  "card:design:拓扑模板与节点参数特化（Topology Templating）",
                   "foundry-template"
                 ]
               }
@@ -1044,7 +1054,7 @@
             "sourceRefIds": []
           },
           {
-            "text": "扩大捕获集合会拉长启动时间，命中特化分段只在部分请求上缩短首词等待。",
+            "text": "扩大捕获集合会增加启动开销。#21921 在两档较短输入下缩短首词等待，32768 词元时组合方案略慢于仅静态内核。",
             "sources": [
               {
                 "cardId": "paper-kabakibo2026breakingice",
@@ -1055,15 +1065,15 @@
               {
                 "cardId": "pr-vllm-ascend-21921",
                 "refIds": [
-                  "pr21921-validation",
-                  "pr21921-featured-boundary"
+                  "pr21921-featured-boundary",
+                  "card:result"
                 ]
               }
             ],
             "sourceRefIds": []
           },
           {
-            "text": "休眠唤醒要恢复原地址，进程内重启还要清理库工作区。两项验证来自不同平台。",
+            "text": "#20427 提议在符合条件的 A5 MRV2 CaMem 池恢复原虚拟地址。#67279 在 GB200 同进程重启时清理库工作区。两项工作未联合验证。",
             "sources": [
               {
                 "cardId": "pr-vllm-ascend-20427",
@@ -1202,7 +1212,11 @@
           },
           "before": "重复预填充会延长多调用程序。",
           "boundary": "共享前缀不会消除工具等待，缓存感知的贪心调度也存在饥饿风险。",
-          "after": "多次调用可复用公共前缀，减少重复处理。"
+          "after": "多次调用可复用公共前缀，减少重复处理。",
+          "evidenceRefIds": [
+            "card:method",
+            "zheng2024sglang:5577-7112"
+          ]
         }
       },
       {
@@ -1289,7 +1303,7 @@
           }
         ],
         "reading": {
-          "question": "候选树上算完的词元，哪些能提交给用户？",
+          "question": "候选树上哪些词元能通过目标模型验证？",
           "nodes": {
             "input": "多个候选共享一段路径",
             "dependency": "目标模型决定可接受的前缀",
@@ -1301,7 +1315,11 @@
           },
           "before": "每个输出词元都要支付一次目标模型步骤。",
           "boundary": "扩树会增加验证和缓存成本；结果没有覆盖外部工具副作用或重试语义。",
-          "after": "目标模型一次验证候选树中的多个词元，按验证结果提交。"
+          "after": "目标模型并行验证候选树，沿通过验证的前缀推进生成。",
+          "evidenceRefIds": [
+            "card:method",
+            "miao2024specinfer:fulltext:p7:L934"
+          ]
         }
       },
       {
@@ -1396,7 +1414,11 @@
           },
           "before": "主机等待会延迟已经可运行的任务。",
           "boundary": "该论文未验证外部工具调用的幂等、超时或结果提交。这些是本题的外推问题。",
-          "after": "主机条件任务与设备子图共享依赖调度，外部副作用仍需另行核对。"
+          "after": "主机条件任务与设备子图共享依赖调度，外部副作用仍需另行核对。",
+          "evidenceRefIds": [
+            "card:method",
+            "huang2022taskflow:fulltext:p6:L618"
+          ]
         }
       },
       {
@@ -1487,7 +1509,12 @@
           },
           "before": "小任务较多时调度本身消耗时间。",
           "boundary": "实验为不规则批量推理。未覆盖现代语言模型服务或可变引用的外部副作用。",
-          "after": "编译期预判可合批任务，运行时按真实分支决定执行集合。"
+          "after": "编译期预判可合批任务，运行时按真实分支决定执行集合。",
+          "evidenceRefIds": [
+            "card:method",
+            "fegade2024acrobat:17681-19344",
+            "fegade2024acrobat:fulltext:p17:L2442"
+          ]
         }
       }
     ],
@@ -1552,7 +1579,11 @@
           },
           "before": "旧配置和新配置有不同的计算与接受行为。",
           "boundary": "缺少同一草稿方法、长度和后端下的图开关对照，无法单独估计图收益。",
-          "after": "受支持的本地草稿可接入图执行与预填充、解码服务。"
+          "after": "受支持的 GLM 本地草稿可接入图执行与预填充、解码服务。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "pr-22172-production-configuration-boundary"
+          ]
         }
       },
       {
@@ -1614,8 +1645,13 @@
             "observer": "将携带新音频的步骤与整项服务分别计时。"
           },
           "before": "同一图的引擎步也会被图外准备拖慢。",
-          "boundary": "该测量固定图和计算。位置查表是独立微基准，尚不能推出整项服务的收益。",
-          "after": "提案减少了新音频步骤的外围同步，位置查表收益另计。"
+          "boundary": "固定图的引擎步计时与查表微基准分开。目标分支未重跑单测，不能推断完整服务收益。",
+          "after": "面向 v0.23.0 的提案减少新音频步骤的外围同步，位置查表收益另计。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "pr-22217-target-release-branch",
+            "pr-22217-sync-free-prelude-step"
+          ]
         }
       },
       {
@@ -1680,7 +1716,11 @@
           },
           "before": "相近的逻辑分散在多个类里。",
           "boundary": "这是重构，未引入新的执行加速机制，也没有服务性能基准。",
-          "after": "同类视觉塔复用图接入与预算逻辑，模型自行提供专用元数据。"
+          "after": "同类视觉塔共享接入逻辑和默认预算，各模型保留专用元数据，不共用同一张设备图。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "pr-66067-pure-refactor"
+          ]
         }
       },
       {
@@ -1747,7 +1787,7 @@
           },
           "before": "重复的编码层仍由主机逐层发起。",
           "boundary": "尾部和中位数变化方向不同。换后端或主机条件后的差距不能都归于图。",
-          "after": "卷积保留即时执行，重复编码层在预算内重放，超限回退。"
+          "after": "在支持的音频后端，卷积和位置嵌入即时执行，编码层和输出投影在预算内重放，超限回退。"
         }
       }
     ],
@@ -1804,8 +1844,8 @@
           "detail": "验证完成与结果对外生效是不同事件。"
         },
         "tool": {
-          "lead": "工具可能具有外部副作用。",
-          "detail": "重试能否安全执行取决于分支身份、幂等或补偿契约。"
+          "lead": "主机任务能按依赖接续，工具重试还要考虑外部副作用。",
+          "detail": "Taskflow 展示主机与设备子图之间的依赖调度。工具调用的幂等性或补偿机制需另行验证。"
         }
       }
     }

@@ -2,6 +2,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Archive, Check, ChevronDown,
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import type { EvidenceContext } from "./aclgraph-lifecycle-brief";
 import type { AclGraphCard, AclGraphEvidenceRef } from "./aclgraph-analysis";
+import { selectReadingEvidence } from "./aclgraph-readings/evidence";
 import { type LifecycleMap, type MapTone } from "./aclgraph-lifecycle-maps";
 import type { ReadingModel, ResearchThread } from "./aclgraph-readings/types";
 import "./aclgraph-lifecycle-map.css";
@@ -228,6 +229,15 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
   const [snapshots, setSnapshots] = useState<Record<string, Snapshot>>({});
   const titleRef = useRef<HTMLHeadingElement>(null);
   const linkedPath = researchPaths.find(item => item.annotations[edge]);
+  const entryRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!location) return;
+    // The board only exists after switching out of the single-work view.
+    const compact = window.matchMedia?.("(max-width: 720px)")?.matches;
+    const target = compact ? entryRef.current : titleRef.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: compact ? "center" : "start" });
+  }, [location]);
   function locate(next: ResearchThread, selectedEdge: string, material?: string) {
     setView("system");
     setObject(undefined);
@@ -237,8 +247,6 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
     const preferred = material ?? next.sourceIds.find(id => systemEvidence[id]?.primary === selectedEdge)
       ?? next.sourceIds.find(id => matches.includes(id));
     if (preferred) setSource(preferred);
-    titleRef.current?.focus({ preventScroll: true });
-    titleRef.current?.scrollIntoView({ block: "start" });
   }
   const relation = systemRelations[edge];
   const catalog = cards.filter(card => systemEvidence[card.id]).map(card => {
@@ -311,7 +319,7 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
         const a = systemObjects[link.from], b = systemObjects[link.to];
         const vertical = a.x === b.x;
         const Arrow = vertical ? (a.y < b.y ? ArrowDown : ArrowUp) : (a.x < b.x ? ArrowRight : ArrowLeft);
-        return <button type="button" key={id} data-relation={id} className="acl-system-edge" data-linked={paths.includes(id)}
+        return <button type="button" key={id} ref={id === edge ? entryRef : undefined} data-relation={id} className="acl-system-edge" data-linked={paths.includes(id)}
           data-vertical={vertical} aria-pressed={id === edge} aria-label={[a.title, link.verb, b.title, path?.annotations[id]].filter(Boolean).join(" · ")}
           onClick={() => {setEdge(id); setObject(undefined); if (!path?.annotations[id]) setLocation(undefined);}}
           style={{gridColumn: (a.x + b.x) / 2, gridRow: (a.y + b.y) / 2}}>
@@ -349,7 +357,7 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
             <p>{note.finding}</p>
             {card && <details className="acl-source-details" key={card.id + edge}>
               <summary>本处证据 · {note.evidenceRefIds.length} <ChevronDown size={14} aria-hidden="true" /></summary>
-              {card.evidenceRefs.filter(ref => note.evidenceRefIds.includes(ref.refId)).map(ref =>
+              {selectReadingEvidence(card, note.evidenceRefIds).map(ref =>
                 <SourceExcerpt key={ref.refId} evidence={ref} fallback={card.url} />)}
             </details>}
           </>}
@@ -392,7 +400,7 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
           {opportunity.observations.map(point => {
             const sources = point.sources.flatMap(source => {
               const item = catalog.find(work => work.cardId === source.cardId);
-              return item ? [{ ...item, refs: item.card.evidenceRefs.filter(ref => source.refIds.includes(ref.refId)) }] : [];
+              return item ? [{ ...item, refs: selectReadingEvidence(item.card, source.refIds) }] : [];
             });
             const supplemental = model.assessment?.sourceRefs?.filter(ref => point.sourceRefIds.includes(ref.refId)) ?? [];
             const count = sources.reduce((sum, item) => sum + item.refs.length, supplemental.length);
@@ -431,6 +439,9 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
 }
 
 function SourceExcerpt({ evidence, fallback }: { evidence: AclGraphEvidenceRef; fallback?: string }) {
+  if (evidence.refId.startsWith("card:")) {
+    return <p><strong>卡片解读 · {evidence.section}</strong> {evidence.quoteExcerpt}</p>;
+  }
   const url = evidence.sourceUrl ?? fallback;
   return <p>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{evidence.section}</a> : evidence.section} · {evidence.quoteExcerpt}</p>;
 }

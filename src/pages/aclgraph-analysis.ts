@@ -52,6 +52,7 @@ export type CardReading = {
   before: string;
   after: string;
   boundary: string;
+  evidenceRefIds?: string[];
   notes?: Record<string, ReadingNote>;
 };
 export type CandidateReading = {
@@ -262,6 +263,7 @@ export function validateAclGraphProblems(problems: unknown): string[] {
         node.forEach(detail => string(detail, key));
       }
     }
+    if (reading.evidenceRefIds !== undefined) ids(reading.evidenceRefIds, path + ".evidenceRefIds");
     if (reading.notes === undefined) return;
     for (const [id, note] of Object.entries(object(reading.notes, path + ".notes"))) {
       const key = path + ".notes." + id;

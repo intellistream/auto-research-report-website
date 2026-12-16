@@ -2,6 +2,7 @@ import { ACLGRAPH_PROBLEMS, type AclGraphCard, type AclGraphProblem } from "../a
 import { lifecycleLayouts, type LifecycleMap } from "../aclgraph-lifecycle-maps";
 import systemLayout from "../aclgraph-system";
 import { systemEvidence } from "../aclgraph-system-evidence";
+import { readingEvidence } from "./evidence";
 import p1 from "./p1";
 import p2 from "./p2";
 import p3 from "./p3";
@@ -72,7 +73,7 @@ export function createReadingModel(problem: AclGraphProblem): ReadingModel {
       kind: card.kind === "paper" ? "论文" : "PR", primary,
       notes: Object.fromEntries(relationIds.filter(id => layout.relations[id] && id !== "drain").map(id => [id, card.reading?.notes?.[id] ?? {
         finding: card.summaryLine, limit: card.reading?.boundary ?? card.effectsAndLimits.limitations,
-        evidenceRefIds: card.evidenceRefs.map(ref => ref.refId),
+        evidenceRefIds: card.reading?.evidenceRefIds ?? card.evidenceRefs.map(ref => ref.refId),
       }])),
     };
   }
@@ -118,9 +119,15 @@ export function createReadingModel(problem: AclGraphProblem): ReadingModel {
 export function validateReadingModel(model: ReadingModel, problem: AclGraphProblem): string[] {
   const errors: string[] = [];
   const cards = new Map([...problem.papers, ...problem.prs].map(card => [card.id, card]));
+  const availableByCard = new Map([...cards].map(([id, card]) => {
+    if (card.evidenceRefs.some(ref => ref.refId.startsWith("card:"))) errors.push(`${id}: reserved evidence prefix card:`);
+    const ids = readingEvidence(card).map(ref => evidenceKey(id, ref.refId));
+    if (new Set(ids).size !== ids.length) errors.push(`${id}: duplicate reading evidence`);
+    return [id, ids] as const;
+  }));
   const refs = (sourceIds: readonly string[], evidenceRefIds: readonly string[], path: string) => {
     for (const id of sourceIds) if (!cards.has(id)) errors.push(`${path}: missing card ${id}`);
-    const available = new Set(sourceIds.flatMap(id => cards.get(id)?.evidenceRefs.map(ref => evidenceKey(id, ref.refId)) ?? []));
+    const available = new Set(sourceIds.flatMap(id => availableByCard.get(id) ?? []));
     for (const id of evidenceRefIds) if (!available.has(id)) errors.push(`${path}: missing evidence ${id}`);
   };
   for (const [id, relation] of Object.entries(model.relations)) {

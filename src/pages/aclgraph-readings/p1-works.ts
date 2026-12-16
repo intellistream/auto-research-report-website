@@ -79,12 +79,12 @@ export default [
     "edge": "resident",
     "input": "本轮所需专家",
     "dependency": "稳定设备槽位",
-    "actor": "专家装载与图选择器",
-    "observer": "解码图",
+    "actor": "专家装载与映射",
+    "observer": "解码图访问的槽位",
     "links": [
       "指定专家",
       "限制容量",
-      "匹配图"
+      "按映射读取"
     ],
     "states": [
       "完整驻留配置",
