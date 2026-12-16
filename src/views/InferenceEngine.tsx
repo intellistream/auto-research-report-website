@@ -52,20 +52,15 @@ const Scene = memo(function Scene({ id }: { id: string }) {
       <Materials id={id} />
       <rect width="620" height="220" className="engine-land" fill={`url(#${id}land)`} />
       <Orbits />
-      <TokenBuses id={id} />
-      <Processor id={id} />
-      <g className="engine-marks">
-        <text x="37" y="44">
-          INPUT TOKENS
-        </text>
-        <text x="489" y="44">
-          OUTPUT
-        </text>
-        <path d="M389 141 L435 199 H472" fill="none" stroke="currentColor" strokeWidth=".8" />
-        <circle cx="389" cy="141" r="2.5" fill="currentColor" />
-        <text x="480" y="202">
-          KV CACHE
-        </text>
+      <g className="engine-io">
+        <TokenBuses id={id} />
+        <g className="engine-marks" textAnchor="middle">
+          <text x="85" y="43">INPUT TOKENS</text>
+          <text x="535" y="43">OUTPUT TOKENS</text>
+        </g>
+      </g>
+      <g className="engine-chip">
+        <Processor id={id} />
       </g>
     </>
   );
@@ -80,10 +75,10 @@ export default function InferenceEngine() {
   return (
     <div className="inference-engine">
       <svg
-        viewBox="0 0 620 220"
+        viewBox="0 -62 620 344"
         ref={surface}
         role="img"
-        aria-label="推理引擎示意图，输入 token 经过计算层，更新 KV 缓存并生成输出"
+        aria-label="推理引擎示意图，输入 token 经模型推理生成输出 token"
       >
         <Scene id={id} />
       </svg>

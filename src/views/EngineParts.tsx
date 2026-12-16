@@ -6,6 +6,9 @@ export const planes = [
   { y: 90, tone: "compute" },
   { y: 52, tone: "lid" },
 ] as const;
+// In SVG units, shared by the cover planes and their particle origins.
+export const planeLift = (index: number) => ((planes.length - 1) / 2 - index) * 17 + 2;
+
 const buses = [
   "M5 67 H103 Q111 67 118 70 L199 105 H264",
   "M0 105 H105 Q112 105 119 108 L183 135 H262",
@@ -125,7 +128,24 @@ export function Processor({ id, demo = false, load = false }: { id: string; demo
         const glass = tone === "base" || tone === "lid";
         const paint = (material: string) => `url(#${id}${material})`;
         return (
-          <g key={tone} transform={`translate(310 ${y})`}>
+          <g
+            key={tone}
+            transform={`translate(310 ${y})`}
+            style={demo ? undefined : { translate: `0 calc(var(--unfold, 0) * ${planeLift(index)}px)` }}
+          >
+            {!demo && (
+              <animateTransform
+                attributeName="transform"
+                type="translate"
+                additive="sum"
+                values={`0 0;0 ${-1.4 - index * 0.65};0 0`}
+                calcMode="spline"
+                keyTimes="0;.5;1"
+                keySplines=".4 0 .6 1;.4 0 .6 1"
+                dur="6s"
+                repeatCount="indefinite"
+              />
+            )}
             {load && (
               <>
                 <animateTransform
@@ -145,6 +165,27 @@ export function Processor({ id, demo = false, load = false }: { id: string; demo
                   keyTimes={`0;${0.06 + index * 0.06};${0.15 + index * 0.06};1`}
                 />
               </>
+            )}
+            {!demo && index > 0 && (
+              <g className="engine-bridges" fill="none">
+                {[-1, 1].map((side) => (
+                  <g key={side} transform={`scale(${side} 1)`}>
+                    {[0, 1, 2, 3, 4, 5].map((lane) => {
+                      const x = 48 + lane * 8;
+                      const start = 51 - x * 0.43;
+                      return (
+                        <g key={lane} transform={`translate(${x} ${start})`}>
+                          <path d="M0 0v32" stroke="#5284ff" strokeOpacity=".55" strokeDasharray="1.8 2" />
+                          <circle r="1.4" fill="#48caff" stroke="#fff" strokeWidth=".5">
+                            <animate attributeName="cy" values="2;30" dur="1.7s"
+                              begin={`-${(lane * 0.27 + index * 0.45).toFixed(2)}s`} repeatCount="indefinite" />
+                          </circle>
+                        </g>
+                      );
+                    })}
+                  </g>
+                ))}
+              </g>
             )}
             {index > 0 && (
               <path

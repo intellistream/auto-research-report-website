@@ -122,6 +122,10 @@ describe("integrated inference overview", () => {
     vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(prefers-reduced-motion: reduce)" }));
     const { map } = show();
     const engine = screen.getByRole("img", { name: /推理引擎示意图/ });
+    expect(engine.getAttribute("aria-label")).not.toMatch(/KV/i);
+    expect(Array.from(engine.querySelectorAll(".engine-marks text"), (el) => el.textContent)).toEqual([
+      "INPUT TOKENS", "OUTPUT TOKENS",
+    ]);
     const play = button("播放推理引擎动画");
     expect(map.querySelector(".engine-head .mx-range")?.textContent).toContain("16 期日报");
     fireEvent.click(play);

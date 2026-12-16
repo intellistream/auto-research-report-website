@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from "react";
-import { planes } from "./EngineParts";
+import { planeLift, planes } from "./EngineParts";
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 const smooth = (a: number, b: number, t: number) => {
@@ -18,13 +18,17 @@ function scatterPoints() {
   };
   return planes.flatMap(({ y }, layer) => {
     const dots = [];
+    const level = y + planeLift(layer);
     for (let u = -50; u <= 50; u += 2.15) {
       for (let v = -50; v <= 50; v += 2.15) {
         const x = u - v;
         const rim = Math.max(u, v) >= 47;
         const top = layer === 3;
-        const py = y + (u + v) * 0.43;
-        if (!top && py < planes[layer + 1].y + (100 - Math.abs(x)) * 0.43 + 11) continue;
+        const py = level + (u + v) * 0.43;
+        if (!top) {
+          const above = planes[layer + 1].y + planeLift(layer + 1);
+          if (py < above + (100 - Math.abs(x)) * 0.43 + 11) continue;
+        }
         const core = top && Math.abs(u) < 31 && Math.abs(v) < 31;
         const side = x > 0 ? 1 : -1;
         const lift = random();
@@ -64,7 +68,9 @@ export function useEngineDust(
     const track = header?.closest<HTMLElement>(".overview-v3");
     if (!svg || !canvas || !header || !track || !svg.pauseAnimations || paused) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
-    const lead = 10;
+    const lead = 12;
+    const unfoldEnd = 0.23;
+    const chip = svg.querySelector<SVGGElement>(".engine-chip");
     let lastScroll = -Infinity, energy = 0;
     let points: ReturnType<typeof scatterPoints> | undefined;
     let ctx: CanvasRenderingContext2D | null = null;
@@ -75,6 +81,7 @@ export function useEngineDust(
       gutter = 0,
       origin = 0,
       hold = 0,
+      separation = 0,
       height = 0,
       scale = 1,
       width = 0,
@@ -88,17 +95,22 @@ export function useEngineDust(
     function clear() {
       canvas!.style.visibility = "hidden";
       svg!.style.removeProperty("opacity");
+      header!.style.removeProperty("--unfold");
       header!.style.removeProperty("--story-exit");
     }
 
-    function draw(t: number, energy: number) {
+    function draw(phase: number, energy: number) {
+      // The stack reaches its exploded view before any surface is replaced by dust.
+      const unfold = smooth(0, unfoldEnd, phase);
+      const t = clamp((phase - unfoldEnd) / (1 - unfoldEnd));
+      header!.style.setProperty("--unfold", String(unfold));
       const release = smooth(0.57, 1, t);
       const opacity = smooth(0.009, 0.14, t) * (1 - release * (1 - energy * 0.5));
       svg!.style.opacity = String(1 - smooth(0.025, 0.194, t));
       header!.style.setProperty("--story-exit", String(smooth(0.11, 0.215, t)));
       if (opacity <= 0) {
         canvas!.style.visibility = "hidden";
-        if (t === 0) clear();
+        if (phase === 0) clear();
         return;
       }
       ctx ??= canvas!.getContext("2d", { alpha: true });
@@ -133,7 +145,7 @@ export function useEngineDust(
       const drift = Math.max(0, pageShift - height) / depth;
       const radius = (0.18 + 0.37 * open + 0.36 * leave) * width;
       const amplitude = height * (0.29 + 0.085 * open + 0.28 * leave);
-      const size = Math.max(0.63, scale);
+      const size = Math.max(0.63, Math.min(1.06, scale));
       const beam = smooth(0.045, 0.22, t) * (1 - smooth(0.49, 0.89, t));
       const dark = theme === night;
       const flash = smooth(0.075, 0.205, t) * (1 - smooth(0.225, 0.52, t));
@@ -247,18 +259,19 @@ export function useEngineDust(
       previous = time;
       // Rapid wheel inputs still pass through the separation and flash.
       const delta = target - progress;
-      const limit = dt / (delta > 0 ? 1320 : 810);
+      const limit = dt / (delta > 0 ? 1710 : 1030);
       progress += Math.sign(delta) * Math.min(limit, Math.abs(delta) * (1 - Math.exp(-dt / 95)));
       if (Math.abs(target - progress) < 0.0015) progress = target;
       energy = Math.min(energy + dt / 125, 1 - smooth(320, 1280, time - lastScroll));
       draw(progress, energy);
-      if (progress !== target || (energy > 0 && progress > 0)) request = requestAnimationFrame(tick);
+      if (progress !== target || (energy > 0 && progress > unfoldEnd)) request = requestAnimationFrame(tick);
       else previous = 0;
     }
     function position() {
-      const travel = clamp(offset / (lead + hold + height * 0.9));
-      // Put the burst in the first wheel stroke, with more travel for the unfurling.
-      return travel + 0.048 * smooth(0.05, 0.22, travel) * (1 - smooth(0.23, 0.55, travel));
+      if (offset <= separation) return unfoldEnd * offset / separation;
+      const travel = clamp((offset - separation) / (lead + hold - separation + height * 0.82));
+      const burst = 0.048 * smooth(0.05, 0.22, travel) * (1 - smooth(0.23, 0.55, travel));
+      return unfoldEnd + (1 - unfoldEnd) * (travel + burst);
     }
     function onScroll() {
       if (reduce.matches || document.hidden) return;
@@ -277,14 +290,17 @@ export function useEngineDust(
       x = box.left + box.width / 2;
       height = frame.height;
       gutter = Math.max(13, (width - frame.width) / 2);
-      scale = Math.min(box.width / 620, box.height / 220);
+      // Account for both the viewBox fit and the responsive scale of the processor.
+      scale = chip?.getScreenCTM()?.a ?? Math.min(box.width / 620, box.height / 344);
       offset = Math.max(0, window.scrollY);
       // Keep the origin in document coordinates even while the cover is pinned.
       const start = track!.getBoundingClientRect().top + offset;
       origin = start + frame.top - header!.parentElement!.getBoundingClientRect().top;
       canvas!.style.width = width + "px";
       center = box.top + box.height / 2 - frame.top;
-      hold = width <= 720 ? 174 : Math.round(Math.max(216, Math.min(282, height * 1.25)));
+      const stacked = window.matchMedia("(max-width: 720px)").matches;
+      separation = stacked ? 68 : Math.round(Math.max(86, Math.min(116, height * 0.32)));
+      hold = stacked ? 228 : Math.round(Math.max(290, Math.min(400, height * 1.1)));
       canvas!.style.height = depth + "px";
       theme =
         document.documentElement.dataset.theme === "dark" || svg!.closest('[data-theme="dark"]') ? night : daylight;
