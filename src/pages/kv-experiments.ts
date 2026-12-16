@@ -123,8 +123,8 @@ const experiments: Experiment[] = [
   },
   {
     conditionsIndex: { platform: "昇腾 910B2", formats: ["bf16", "int8"], lengths: [], metrics: ["ttft", "tpot", "吞吐"] },
-    title: "MMLU-Pro · 输出速度与整批耗时", detail: "昇腾 910B2 · Qwen3.5-35B-A3B · 200 题",
-    to: analysisLink("serving-benefit") + "#kv-benefit-cases", terms: "动态 INT8 BF16 TTFT TPOT 首字延迟 平均后续 token 耗时 输出吞吐 请求吞吐 请求完成速率 请求/秒",
+    title: "MMLU-Pro · 输出速度与整批耗时", detail: "昇腾 910B2 · Qwen3.5-35B-A3B · 200 题 · TTFT、TPOT 与请求完成速率",
+    to: analysisLink("serving-benefit") + "#kv-ascend-results", terms: "动态 INT8 BF16 首字延迟 平均后续 token 耗时 输出吞吐 请求吞吐 请求/秒 HBM 显存占用 KV 容量",
   },
   {
     conditionsIndex: { platform: "昇腾 910B2", formats: ["bf16", "int8"], lengths: [], concurrency: 8 },

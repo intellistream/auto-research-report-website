@@ -24,7 +24,7 @@ import {
 import type { Entry } from "./TopicPages";
 import AclGraphCardModal, { AclGraphBadge, type AclGraphModalNavScope } from "./AclGraphCardModal";
 import SummaryCard from "./AclGraphSummaryCard";
-import { readingState } from "./TopicCardLink";
+import { readingState, TopicReadingLink } from "./TopicCardLink";
 import { lifecycleBrief, type EvidenceContext } from "./aclgraph-lifecycle-brief";
 import "./aclgraph-analysis.css";
 
@@ -192,6 +192,7 @@ export default function AclGraphAnalysis({
   const keyword = isMaterialSearch ? searchParams.get("q") ?? "" : inlineKeyword;
   const showMaterialResults = isMaterialSearch && (browseAllMaterials || keyword.trim() !== "");
   const includeExperiments = kindFilter === "all" || kindFilter === "experiment";
+  const ExperimentLink = keepReadingHistory ? TopicReadingLink : Link;
   const experiments = showMaterialResults && includeExperiments ? searchExperiments?.(keyword) ?? [] : [];
   const searchTitle = searchExperiments ? "搜索论文、PR 与实验" : "搜索论文与 PR";
   const exactNumber = exactPrSearch && /^#\d+$/.test(keyword.trim());
@@ -514,9 +515,9 @@ export default function AclGraphAnalysis({
     {experiments.length > 0 && <details className="acl-experiment-results" key={kindFilter + ":" + keyword}
       open={kindFilter === "experiment" || !!keyword.trim()}>
       <summary>实验对照 · {experiments.length} 项</summary>
-      <ul>{experiments.map(hit => <li key={hit.to}><Link to={hit.to}>
+      <ul>{experiments.map(hit => <li key={hit.to}><ExperimentLink to={hit.to}>
         <strong>{hit.title}</strong> <span>{hit.detail}</span>
-      </Link></li>)}</ul>
+      </ExperimentLink></li>)}</ul>
     </details>}
 
     {isProblemOverview && problems.length > 0 && <nav className="acl-problem-index" aria-label={labels.navigation}>

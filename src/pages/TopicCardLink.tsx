@@ -1,7 +1,7 @@
 import { useRef, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, type Location } from "react-router-dom";
 
-// Keep the return position in this tab's history, never in a shared card URL.
+// Keep the return position in this tab's history, never in a shared URL.
 // The originating chapter can unmount while a card from another question is open.
 type Origin = {
   key: string;
@@ -23,13 +23,11 @@ export function readingState(key: string, trigger: HTMLElement) {
 export function useReadingReturn() {
   const saved = useRef<Origin | undefined>(undefined);
   return (location: Location, cardId?: string) => {
-    if (cardId) {
-      saved.current = location.state?.fromTopicReading;
-      return false;
-    }
+    // An experiment can itself open a card. On the way back, restore its link
+    // and remember where the experiment was opened in the results list.
     const origin = saved.current;
-    saved.current = undefined;
-    if (!origin || origin.key !== location.key) return false;
+    saved.current = location.state?.fromTopicReading;
+    if (cardId || !origin || origin.key !== location.key) return false;
     const opener = Array.from(document.querySelectorAll<HTMLElement>(".topic-detail [data-card-id], .topic-detail a[data-reading-link]"))
       .find(node => origin.card ? node.dataset.cardId === origin.card
         : node.getAttribute("href") === origin.href && node.textContent === origin.label);
@@ -44,10 +42,16 @@ export function useReadingReturn() {
   };
 }
 
-export default function TopicCardLink({ to, children }: { to: string; children: ReactNode }) {
+type ReadingLinkProps = { to: string; children: ReactNode };
+
+export default function TopicCardLink(props: ReadingLinkProps) {
+  return <TopicReadingLink {...props} dialog />;
+}
+
+export function TopicReadingLink({ to, children, dialog }: ReadingLinkProps & { dialog?: boolean }) {
   const { key } = useLocation();
   const navigate = useNavigate();
-  return <Link to={to} data-reading-link="" aria-haspopup="dialog" onClick={event => {
+  return <Link to={to} data-reading-link="" aria-haspopup={dialog ? "dialog" : undefined} onClick={event => {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     navigate(to, { state: readingState(key, event.currentTarget) });

@@ -226,7 +226,12 @@ function KvServingEvidence() {
     <details className="kv-attention-details">
       <summary>查看计时和截断规则</summary>
       <p>从客户端最早提交到最后一条响应收完，不含启动、加载和编译。首 token 延迟（TTFT）计到第一个非空内容到达。后续 token 的平均用时（TPOT）先逐请求计算，再取平均。思考文本也计入输出量。</p>
-      <p>两组各有 21 题达到输出上限，都留在评分分母中。引擎报告的缓存容量是给定内存预算能存下的 token 数，无法据此推算实际并发上限。<a href={kvAscendBenchmark.quickTest} target="_blank" rel="noreferrer">核对未舍入的测试记录</a></p>
+      <p>每题最多输出 8,192 个 token。两组各有 21 题达到上限，仍计入评分。最大序列数设为 200，实际同时运行的请求数还受调度影响。<a href={kvAscendBenchmark.quickTest} target="_blank" rel="noreferrer">核对未舍入的测试记录</a></p>
+    </details>
+    <details className="kv-attention-details">
+      <summary>KV 容量增加约 78%，显存占用也会相应下降吗？</summary>
+      <p>表中容量表示给定内存预算能存下多少个 token。每个 token 占用变小，引擎可以把腾出的空间继续分给缓存页。</p>
+      <p>原报告已纠正显存（HBM）读数为零的解析错误。按同一时刻两卡的占用量相加，默认 KV 和 INT8 各自采到的峰值为 113,817 和 113,255 MB。INT8 组漏采了开头一段，两组生成长度也不同，无法据此算出同负载下能省多少显存。<a href={kvAscendBenchmark.quickTest} target="_blank" rel="noreferrer">查阅显存采样和纠错记录</a></p>
     </details>
     <p>INT8 这一轮多生成了 16,695 个 token，用户平均多等了 5.61 秒才看到首个 token，整批题晚了 1.61 秒完成。<Link to={analysisLink("model-quality") + "#kv-pairs"}>多答对 3 题，哪些题的对错变了？</Link></p>
     <KvShareLink to={analysisLink("serving-benefit") + "#kv-ascend-results"} label="复制这组计时对照" />

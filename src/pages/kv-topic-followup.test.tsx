@@ -341,6 +341,34 @@ describe("Reading an observation and checking its source", () => {
     expect(document.activeElement?.textContent).toContain("换到昇腾没有提速");
   });
 
+  it("returns from a timing table and nested card to the filtered experiment link", () => {
+    const entry = "?view=analysis&panel=materials&q=910B2+TPOT&kind=experiment";
+    view(entry);
+    const result = screen.getByRole("link", { name: /MMLU-Pro.*TPOT/ });
+    expect(result.hasAttribute("aria-haspopup")).toBe(false);
+    fireEvent.click(result);
+    expect(document.activeElement?.id).toBe("kv-ascend-results");
+    fireEvent.click(screen.getByRole("link", { name: "查看平台适配条件与实验边界" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.activeElement?.textContent).toBe("查看平台适配条件与实验边界");
+    fireEvent.click(screen.getByRole("button", { name: "后退" }));
+    expect(screen.getByTestId("url").textContent).toBe(entry);
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: /MMLU-Pro.*TPOT/ }));
+  });
+
+  it("restores a manually expanded experiment list after leaving the guide", () => {
+    view("?view=analysis&panel=materials");
+    const list = document.querySelector<HTMLDetailsElement>(".acl-experiment-results")!;
+    list.open = true;
+    const result = within(list).getByRole("link", { name: /Gpt-oss-20b.*长度扫描/i });
+    fireEvent.click(result);
+    expect(document.querySelector<HTMLDetailsElement>("#kv-h100-gpt-oss-length")?.open).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "后退" }));
+    expect(document.querySelector<HTMLDetailsElement>(".acl-experiment-results")?.open).toBe(true);
+    expect(document.activeElement?.textContent).toBe(result.textContent);
+  });
+
   it("distinguishes token rate, request rate and time per output token in the HUST record", () => {
     view("?view=analysis&problem=serving-benefit#kv-ascend-results");
     const pair = within(document.querySelector<HTMLElement>(".kv-service-pair")!);
@@ -350,7 +378,11 @@ describe("Reading an observation and checking its source", () => {
     expect(rows).toContainEqual([689141, 705836].map((n, i) =>
       (n / seconds[i]).toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })));
     expect(rows).toContainEqual([0.09621836459523522, 0.09628791624759424].map(t => (t * 1000).toFixed(2)));
-    expect(urls("910B2 TPOT")).toHaveLength(1);
+    expect(pair.getByText(/TPOT/)).toBeTruthy();
+    expect(urls("910B2 TPOT")).toEqual([analysisLink("serving-benefit") + "#kv-ascend-results"]);
+    expect(urls("910B2 HBM")).toEqual(urls("910B2 TTFT"));
+    expect(urls("910B2 并发 200")).toEqual([]);
+    expect(screen.getByText(/113,817 和 113,255 MB/).textContent).toContain("漏采");
     expect(urls("910B2 TPOT")).toEqual(urls("910B2 请求完成速率"));
     expect(urls("910B2 TPOT 16K")).toEqual([]);
   });
