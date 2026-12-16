@@ -3,7 +3,7 @@ import { CalendarDays, RotateCcw } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 
 const sources = [
-  ["", "全部来源", ""],
+  ["", "全部来源", "dot-total"],
   ["github:vllm-project/vllm", "vLLM", "dot-vllm"],
   ["github:vllm-project/vllm-ascend", "vLLM Ascend", "dot-ascend"],
 ] as const;
@@ -114,7 +114,7 @@ export default function OverviewFilters({ days }: { days: string[] }) {
           {sources.map(([value, label, dotClass]) => (
             <button type="button" key={label} className="pill-btn" aria-pressed={source === value}
               onClick={() => updateScope({ source: value })}>
-              {dotClass && <i className={dotClass} aria-hidden />}{label}
+              <i className={dotClass} aria-hidden />{label}
             </button>
           ))}
         </div>

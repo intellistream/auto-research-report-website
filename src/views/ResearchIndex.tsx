@@ -18,13 +18,47 @@ const headlines: Record<string, string> = {
 };
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
-function Issue({ catalog, data, day }: { catalog: Catalog; data: FlowIndex; day: string }) {
+// A small stack of printed sheets for the current issue, independent of the report data.
+function IssuePrint() {
+  return <svg className="issue-print" viewBox="0 0 246 146" fill="none" aria-hidden="true">
+    <g stroke="currentColor" strokeWidth=".8" opacity=".33">
+      <path d="m0 90 184-92m-72 152L253 80M26 19l221 111M64 0l187 94" strokeDasharray="3 4" />
+      <path d="M23 64h8m-4-4v8m178 50h8m-4-4v8M142 12h8m-4-4v8"/>
+    </g>
+    <g transform="translate(120 6) matrix(1 .5 -1 .5 0 0)" stroke="currentColor" strokeWidth="1.35">
+      {[38, 30, 22, 14, 6].map((n, i) => (
+        <g key={n} transform={"translate(" + n + " " + n + ")"}>
+          <path d="M0 0H104V90H0Z" fill="var(--issue-paper)" />
+          <path d="M0 90H104V0" strokeWidth="2.2" opacity={i === 0 ? 1 : .5} />
+        </g>
+      ))}
+      <g className="issue-sheet">
+        <path d="M0 0H104V90H0Z" fill="var(--issue-paper)" />
+        <path d="M8 10h7v70H8Z" fill="currentColor" />
+        <path d="M24 12h48m-48 6h35" strokeWidth="3"/>
+        <g strokeWidth="1.4">{Array.from({ length: 9 }, (_, i) =>
+          <path key={i} d={"M24 " + (30 + i * 5.5) + "h" + (i % 4 === 3 ? 19 : 26)} />
+        )}</g>
+        <path d="M59 30h36v46H59Z"/>
+        <g fill="currentColor" stroke="none">
+          {[14, 22, 18, 28, 36, 30].map((h, i) => <rect key={i} x={62 + i * 5} y={72 - h} width="3" height={h} />)}
+        </g>
+      </g>
+    </g>
+  </svg>;
+}
+
+function Issue({ catalog, data, day, latest }: { catalog: Catalog; data: FlowIndex; day: string; latest: boolean }) {
   const record = catalog.days[day];
   const counts = record.versions.find(v => v.sha256 === record.current)?.counts;
   const entry = data.entries.find(item => item.day === day && item.version === record.current && item.title?.trim());
   const title = headlines[record.current] || (entry ? "本期选读 · " + entry.title : "vLLM 与 vLLM Ascend 推理性能日报");
   return (
-    <Link className="research-day" to={"/reports/" + day}>
+    <Link className="research-day" data-latest={latest || undefined} to={"/reports/" + day}>
+      {latest && <>
+        <IssuePrint />
+        <span className="issue-tag" data-selection-ignore="true">最新一期</span>
+      </>}
       <time dateTime={day}>{day.slice(5).replace("-", ".")}<small>{weekdays[new Date(day + "T00:00:00Z").getUTCDay()]}</small></time>
       <span className="issue-heading">{title}</span>
       <span className="issue-stats">
@@ -89,7 +123,7 @@ export default memo(function ResearchIndex({ catalog, data, days }: {
           <Link to="/reports">全部 {days.length} 期日报 <ArrowUpRight size={16} aria-hidden /></Link>
         </header>
         <div className="research-days">
-          {days.slice(0, 4).map(day => <Issue key={day} catalog={catalog} data={data} day={day} />)}
+          {days.slice(0, 4).map((day, i) => <Issue key={day} latest={i === 0} catalog={catalog} data={data} day={day} />)}
         </div>
       </section>
       <section aria-labelledby="spotlight-topic-title">

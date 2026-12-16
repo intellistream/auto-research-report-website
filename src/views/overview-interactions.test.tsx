@@ -125,7 +125,12 @@ describe("integrated inference overview", () => {
     fireEvent.change(ask, { target: { value: "KV Cache" } });
     fireEvent.click(compactNode(map, "decode"));
     expect((ask as HTMLInputElement).value).toBe("KV Cache");
-    expect(map.querySelectorAll(".research-day")).toHaveLength(4);
+    const issues = [...map.querySelectorAll(".research-day")];
+    expect(issues.map(a => a.getAttribute("href"))).toEqual(days.slice(0, 4).map(day => "/reports/" + day));
+    expect(issues[0].querySelector(".issue-tag")?.textContent).toBe("最新一期");
+    expect(map.querySelectorAll(".issue-print")).toHaveLength(1);
+    expect(issues[0].querySelector(".issue-heading")?.textContent).toContain(entries[0].title);
+    expect(issues[0].querySelectorAll(".issue-stats span")).toHaveLength(2);
     expect(map.querySelectorAll(".topic-feature")).toHaveLength(3);
     expect(map.querySelectorAll(".topic-feature .topic-plate[aria-hidden=true] svg")).toHaveLength(3);
     expect(map.querySelector(".analysis-landing")?.previousElementSibling?.className).toBe("engine-runway");
@@ -193,7 +198,7 @@ describe("integrated inference overview", () => {
         expect(card().closest(".flow-demo-scene")?.getAttribute("aria-label")).toBe(step.querySelector("strong")?.textContent);
       }
       fireEvent.mouseMove(compactNode(map, stages[(index + 1) % stages.length]));
-      expect(map.querySelector(".mx-key strong")?.textContent).toBe(row.textContent);
+      expect(map.querySelector(".mx-ring")?.getAttribute("aria-label")).toContain(row.getAttribute("aria-label"));
       expect(hero.querySelector(".engine-marks")).toBe(mark);
     }
     fireEvent.click(map.querySelector('.flow-demo-seek [aria-label="重播"]')!);
@@ -444,11 +449,20 @@ describe("integrated inference overview", () => {
     fireEvent.click(button("收起详情"));
     expect(document.activeElement).toBe(chip);
   });
+  it.each([["", "--color-total"], [upstream, "--color-vllm"], [ascend, "--color-ascend"]])(
+    "uses the same distinct source tone for the ring, daily trend and heatmap for %s", (source, tone) => {
+      const { map } = show({source});
+      expect(map.style.getPropertyValue("--tone")).toBe("var(" + tone + ")");
+      expect(map.querySelector(".mx-ring path")?.getAttribute("stroke")).toBe("var(" + tone + ")");
+      expect(map.querySelectorAll(".mx-axis time")).toHaveLength(14);
+      expect(map.querySelector(".mx-overall .mx-key")).toBeNull();
+    }
+  );
   it("previews, selects and clears directions from either ring without changing the trend window", () => {
     const { map } = show();
     const prefill = map.querySelector('.mx-ring path[data-stage="prefill"]')!;
     fireEvent.mouseMove(prefill);
-    expect(map.querySelector(".mx-key strong")?.textContent).toBe("输入处理");
+    expect(map.querySelector(".mx-ring")?.getAttribute("aria-label")).toContain("输入处理");
     expect(map.querySelector(".mx-ring text")?.textContent).toBe("5.9%");
     fireEvent.mouseLeave(map.querySelector(".mx-ring")!);
     expect(map.querySelector(".mx-ring text")?.textContent).toBe("82.4%");
@@ -466,14 +480,15 @@ describe("integrated inference overview", () => {
   });
   it("links the cumulative summary and horizontal bars, retaining the same search through comparison and share modes", () => {
     const { map } = show();
-    fireEvent.click(map.querySelector('.mx-highlight')!);
+    expect(map.querySelector(".mx-highlight")).toBeNull();
+    fireEvent.click(map.querySelector('.mx-ring-center')!);
     const search = screen.getByRole("searchbox", { name: "搜索所选环节 PR" });
     fireEvent.change(search, { target: { value: "#30" } });
     fireEvent.click(button("社区对比"));
     fireEvent.click(button("占比"));
     expect(map.querySelectorAll(".mx-comparison .mx-ring")).toHaveLength(2);
     expect(map.querySelectorAll(".mx-row .mx-group")).toHaveLength(16);
-    expect(map.querySelector(".mx-delta")?.textContent).toContain("个百分点");
+    expect(map.querySelector(".mx-dist.mx-separate")?.getAttribute("title")).toContain("个百分点");
     expect([...map.querySelectorAll(".mx-ring text")].map(el => el.textContent)).toEqual(["92.3%", "50.0%"]);
     expect(map.querySelectorAll(".map-v2-pr-list")).toHaveLength(1);
     expect(screen.getByRole("searchbox", { name: "搜索所选环节 PR" })).toBe(search);

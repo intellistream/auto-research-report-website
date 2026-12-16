@@ -180,42 +180,48 @@ function Ring({
   color: string;
 }) {
   let start = 0;
+  const caption = name + " · " + (focus ? labels[focus] + " " + pct(summary.n(focus), summary.total) : format(summary.total) + " PR");
   return (
-    <svg
-      viewBox="0 0 88 88"
-      className="mx-ring"
-      onMouseLeave={() => onFocus(null)}
-      role="img"
-      aria-label={name + " · " + (focus ? labels[focus] + " " + pct(summary.n(focus), summary.total) : format(summary.total) + " PR")}
-    >
-      <circle cx="44" cy="44" r="36" fill="none" stroke="var(--bg-subtle)" strokeWidth="9" />
-      {ids.map((s, i) => {
-        const n = summary.n(s),
-          v = share(n, summary.total) * 100;
-        if (!n) return null;
-        const pos = start;
-        start += v;
-        const gap = Math.min(0.7, v * 0.17);
-        return (
-          <path
-            key={s}
-            d={donutArc(44, 44, 36, pos + gap / 2, v - gap)}
-            fill="none"
-            stroke={color}
-            strokeWidth={focus === s ? 12 : 9}
-            opacity={focus === s ? 1 : [0.26, 0.39, 0.21, 0.32, 0.44, 0.33, 0.2, 0.3, 0.38, 0.2][i]}
-            onMouseMove={() => onFocus(s)}
-            data-stage={s}
-            onClick={() => onPick(s)}
-          >
-            <title>{`${name} · ${labels[s]} · ${n} PR · ${pct(n, summary.total)}`}</title>
-          </path>
-        );
-      })}
-      <text x="44" y="49" textAnchor="middle" fill="currentColor" fontSize={focus && pct(summary.n(focus), summary.total).length > 5 ? 14 : 16} fontWeight="700">
-        {focus ? pct(summary.n(focus), summary.total) : format(summary.total)}
-      </text>
-    </svg>
+    <div className="mx-dial">
+      <svg
+        viewBox="0 0 88 88"
+        className="mx-ring"
+        onMouseLeave={() => onFocus(null)}
+        role="img"
+        aria-label={caption}
+      >
+        <circle cx="44" cy="44" r="36" fill="none" stroke="var(--bg-subtle)" strokeWidth="9" />
+        {ids.map((s, i) => {
+          const n = summary.n(s),
+            v = share(n, summary.total) * 100;
+          if (!n) return null;
+          const pos = start;
+          start += v;
+          const gap = Math.min(0.7, v * 0.17);
+          return (
+            <path
+              key={s}
+              d={donutArc(44, 44, 36, pos + gap / 2, v - gap)}
+              fill="none"
+              stroke={color}
+              strokeWidth={focus === s ? 12 : 9}
+              opacity={focus === s ? 1 : [0.26, 0.39, 0.21, 0.32, 0.44, 0.33, 0.2, 0.3, 0.38, 0.2][i]}
+              onMouseMove={() => onFocus(s)}
+              data-stage={s}
+              onClick={() => onPick(s)}
+            >
+              <title>{`${name} · ${labels[s]} · ${n} PR · ${pct(n, summary.total)}`}</title>
+            </path>
+          );
+        })}
+        <text x="44" y="49" textAnchor="middle" fill={color} fontSize={focus && pct(summary.n(focus), summary.total).length > 5 ? 14 : 16} fontWeight="700">
+          {focus ? pct(summary.n(focus), summary.total) : format(summary.total)}
+        </text>
+      </svg>
+      {focus && <button type="button" className="mx-ring-center"
+        aria-label={caption + "，查看该环节 PR"} title={caption + " · 查看 PR"}
+        onClick={() => onPick(focus)} />}
+    </div>
   );
 }
 
@@ -360,7 +366,7 @@ export default function InferencePanorama({
   }
   function rememberTrigger(e: import("react").MouseEvent<HTMLElement>) {
     const target = (e.target as Element).closest<HTMLElement>(
-      "button[data-stage],.mx-cell,.mx-volume button,.mx-dist,.mx-guide,.mx-all,.mx-highlight,.mx-ring path",
+      "button[data-stage],.mx-cell,.mx-volume button,.mx-dist,.mx-guide,.mx-all,.mx-ring-center,.mx-ring path",
     );
     if (target)
       lastTrigger.current =
@@ -373,10 +379,9 @@ export default function InferencePanorama({
     setBack(Math.max(0, Math.min(max, n)));
     setHoverDay("");
   }
-  const accent = source.endsWith("-ascend") ? "var(--color-ascend)" : "var(--color-vllm)";
+  const accent = !source ? "var(--color-total)" : source.endsWith("-ascend") ? "var(--color-ascend)" : "var(--color-vllm)";
   const spot = focus || (coverage ? stats.leader : null);
   const ringProps = { focus: spot, onPick: pick, onFocus: setHover };
-  const spotName = spot ? labels[spot] : "暂无数据";
   const example = steps.find(({ id }) => id === stage)?.id ?? (coverage ? stats.leader : "scheduling");
   const explain = (id: DemoStage) => (stage === id ? close() : show(id, "", "guide"));
   const dayTotal = day ? stats.daily.find(d => d.date === day)?.total : undefined;
@@ -562,7 +567,11 @@ export default function InferencePanorama({
                       <i />
                     </button>
                   </header>
-                  <div className={"mx-rings" + (compare ? " is-comparing" : "")}>
+                  <span className="mx-ring-description">
+                    {spot && <>{stage ? "已选环节" : hover ? "当前环节" : "占比最高"}{labels[spot]}{format(total.n(spot))} 条 PR</>}
+                    {compare && spot && "，" + comparisonGap(up, down, spot)}
+                  </span>
+                  <div className="mx-rings" data-selection-ignore="true">
                     {compare ? (
                       <div className="mx-comparison">
                         <Ring {...ringProps} name="vLLM" color="var(--color-vllm)" summary={up} />
@@ -571,26 +580,6 @@ export default function InferencePanorama({
                     ) : (
                       <Ring {...ringProps} name={source ? source.endsWith("-ascend") ? "vLLM Ascend" : "vLLM" : "全部来源"} color={accent} summary={total} />
                     )}
-                    <button
-                      type="button"
-                      className="mx-highlight"
-                      disabled={!spot}
-                      aria-controls={panel + "-details"}
-                      aria-label={spotName + "累计占比，查看 PR"}
-                      onClick={() => spot && pick(spot)}
-                    >
-                      <span className="mx-key">
-                        <small>{stage ? "已选环节" : hover ? "当前环节" : coverage ? "占比最高" : "当前范围"}</small>
-                        <strong>{spot ? <StageName id={spot} /> : spotName}</strong>
-                      </span>
-                      {compare && spot ? (
-                        <small className="mx-delta" title="差值按两个社区各自的原始占比计算，最后四舍五入">
-                          {comparisonGap(up, down, spot)}
-                        </small>
-                      ) : (
-                        <small>{spot ? format(total.n(spot)) : 0} PR</small>
-                      )}
-                    </button>
                   </div>
                 </section>
               </div>
@@ -670,7 +659,8 @@ export default function InferencePanorama({
                         "mx-grid mx-row" +
                         (stage === id ? " chosen" : "") +
                         (hover === id ? " hovering" : "") +
-                        (s.branch ? " branch" : "")
+                        (s.branch ? " branch" : "") +
+                        (spot === id ? " ring-focus" : "")
                       }
                       key={id}
                       onMouseMove={() => setHover(id)}

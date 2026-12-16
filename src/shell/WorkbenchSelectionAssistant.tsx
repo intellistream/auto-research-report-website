@@ -22,8 +22,8 @@ const resizeKeys: Partial<Record<string, Point>> = {
 };
 
 /** Only a floating host for the existing Agent workspace; no second chat transport. */
-export default function WorkbenchSelectionAssistant({ children, hidden = false, hideLauncher = false, launcherSlot }: {
-  children: ReactNode; hidden?: boolean; hideLauncher?: boolean; launcherSlot?: HTMLElement | null;
+export default function WorkbenchSelectionAssistant({ children, hidden = false, hideLauncher = false, sideLauncher = false, launcherSlot }: {
+  children: ReactNode; hidden?: boolean; hideLauncher?: boolean; sideLauncher?: boolean; launcherSlot?: HTMLElement | null;
 }) {
   const state = useWorkbenchSession(), location = useLocation(), navigate = useNavigate();
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
@@ -76,7 +76,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
   const available = !!state?.session?.authenticated && !state.checking && !state.validating && !state.checkError && Date.parse(state.session.expires_at) > Date.now();
   const close = () => { setPanel(null); setSearch(""); trigger.current?.focus({ preventScroll: true }); };
   useEffect(() => {
-    if (!open || !launcherSlot || state?.session) return;
+    if (!open || (!launcherSlot && !sideLauncher) || state?.session) return;
     const dismiss = (event: PointerEvent) => {
       if (event.target instanceof Node && !panelElement.current?.contains(event.target) && !trigger.current?.contains(event.target)) {
         setPanel(null);
@@ -85,7 +85,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     };
     document.addEventListener("pointerdown", dismiss);
     return () => document.removeEventListener("pointerdown", dismiss);
-  }, [open, launcherSlot, state?.session]);
+  }, [open, launcherSlot, sideLauncher, state?.session]);
   useEffect(() => { setPanel(null); setSearch(""); setDeleted(new Set()); }, [scope]);
   useEffect(() => state?.onClearMemory?.(() => { api.clear(); setPanel(null); setSearch(""); setDeleted(new Set()); }), [api, state?.onClearMemory]);
   function openSelection(reference: StructuredReferenceChip, quote: string) {
@@ -95,15 +95,17 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     setPanel({ scope, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote } });
   }
   const bridge = enabled ? { openSelection } : null;
-  const name = launcherSlot ? "小马检索" : "小马 AI 检索";
-  const closeLabel = launcherSlot ? "关闭小马检索" : "关闭 AI 检索";
-  const launcher = <button ref={trigger} hidden={hideLauncher} type="button" className={launcherSlot ? "site-icon-btn site-ai-trigger" : "wb-selection-assistant-trigger"}
+  const compactLauncher = launcherSlot || sideLauncher;
+  const name = compactLauncher ? "小马检索" : "小马 AI 检索";
+  const closeLabel = compactLauncher ? "关闭小马检索" : "关闭 AI 检索";
+  const launcher = <button ref={trigger} hidden={hideLauncher} type="button" data-side={sideLauncher || undefined}
+    className={launcherSlot ? "site-icon-btn site-ai-trigger" : "wb-selection-assistant-trigger"}
     aria-label={"打开" + name} title={name} aria-expanded={open}
     onKeyDown={event => {
       if (open && event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
     }}
     onClick={() => open ? close() : setPanel({ scope })}>
-    {launcherSlot ? <>
+    {compactLauncher ? <>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
         strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
         <path d="M4 20c1-5 4-5 6-9l4 1.4 3 2.1c1.7 1.1 4.1-1 3.1-3L16 5.8 15.5 2 12 4C7 4 3.5 7.6 2 12m4.3-.8-4 5"/>
@@ -127,7 +129,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
             if (!delta || !bounds) return;
             event.preventDefault(); changeSize(bounds, delta);
           }} {...dragResize}><MoveDiagonal2 size={16} aria-hidden="true" /></button>
-        <header><strong>{launcherSlot ? name : "小马 · AI 检索"}</strong><button ref={quoteToggle} type="button" className="wb-selection-quote-toggle" aria-label="查看选文原文" title="查看选文原文" aria-controls="wb-assistant-selection-quote" aria-expanded={quoteExpanded} disabled={!available} onClick={() => { if (available) setQuoteExpanded(value => !value); }}><Quote size={16} aria-hidden="true" /></button>{state?.session && <Link className="wb-selection-assistant-workbench" to={researchPath(search)} onClick={close} aria-label="完整工作台"><span>完整工作台</span><ArrowUpRight size={15} aria-hidden="true" /></Link>}<button className="wb-selection-assistant-close" type="button" onClick={close} aria-label={closeLabel} title={closeLabel}><X size={18} aria-hidden="true" /></button></header>
+        <header><strong>{compactLauncher ? name : "小马 · AI 检索"}</strong><button ref={quoteToggle} type="button" className="wb-selection-quote-toggle" aria-label="查看选文原文" title="查看选文原文" aria-controls="wb-assistant-selection-quote" aria-expanded={quoteExpanded} disabled={!available} onClick={() => { if (available) setQuoteExpanded(value => !value); }}><Quote size={16} aria-hidden="true" /></button>{state?.session && <Link className="wb-selection-assistant-workbench" to={researchPath(search)} onClick={close} aria-label="完整工作台"><span>完整工作台</span><ArrowUpRight size={15} aria-hidden="true" /></Link>}<button className="wb-selection-assistant-close" type="button" onClick={close} aria-label={closeLabel} title={closeLabel}><X size={18} aria-hidden="true" /></button></header>
         {!state?.session ? <div className="wb-selection-assistant-notice"><p>登录后可检索本人资料。选文不会自动提交。</p><Link to={loginRouteFor(location.pathname, location.search)}>登录并返回此处</Link></div>
           : <Suspense fallback={<p role="status">正在加载助手…</p>}><Workspace key={identity} api={api} session={state.session} available={available}
             routineRevalidating={state.routineRevalidating} sessionValidation={state.sessionValidation}

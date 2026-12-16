@@ -118,13 +118,14 @@ describe("research assistant minimize and restore", () => {
   });
 
   it.each(["/reports", "/reports/2026-12-14", "/topics", "/topics/kv-reuse", "/group-mods", "/contributors"])(
-    "uses the same header assistant on %s, without a floating button or visibility toggle", path => {
+    "floats a single search trigger on %s and dismisses its sign-in notice on outside press", path => {
       vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
       vi.stubEnv("VITE_CHAT_API_URL", "");
       render(<MemoryRouter initialEntries={[path]}><SiteLayout days={[]}><p>内容</p></SiteLayout></MemoryRouter>);
       const trigger = screen.getByRole("button", { name: "打开小马检索" });
-      expect(trigger.closest("header")).toBeTruthy();
-      expect(document.querySelector(".wb-selection-assistant-trigger")).toBeNull();
+      expect(trigger.closest("header")).toBeNull();
+      expect(document.querySelector(".wb-selection-assistant-trigger[data-side]")).toBe(trigger);
+      expect(document.querySelector(".site-assistant-slot")).toBeNull();
       expect(screen.queryByRole("button", { name: /检索入口/ })).toBeNull();
       fireEvent.click(trigger);
       const dialog = screen.getByRole("dialog", { name: "小马检索" });
@@ -133,6 +134,25 @@ describe("research assistant minimize and restore", () => {
       expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
     }
   );
+  it("moves the launcher on navigation and closes the old prompt without duplicating the assistant", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    vi.stubEnv("VITE_CHAT_API_URL", "");
+    render(<MemoryRouter><SiteLayout days={[]}>
+      <Link to="/reports">读日报</Link><Link to="/">回总览</Link>
+    </SiteLayout></MemoryRouter>);
+    const trigger = () => screen.getByRole("button", { name: "打开小马检索" });
+    fireEvent.click(trigger());
+    fireEvent.click(screen.getByText("读日报"));
+    expect(trigger().hasAttribute("data-side")).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
+    fireEvent.click(trigger());
+    fireEvent.keyDown(trigger(), { key: "Escape" });
+    expect(trigger().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByText("回总览"));
+    expect(trigger().closest("header")).toBeTruthy();
+    expect(document.querySelector(".wb-selection-assistant-trigger")).toBeNull();
+  });
+
   it.each(["/research", "/login", "/register"])("avoids redundant controls on %s", path => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
     vi.stubEnv("VITE_CHAT_API_URL", "");

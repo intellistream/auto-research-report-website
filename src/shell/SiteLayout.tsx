@@ -95,11 +95,12 @@ export default function SiteLayout({
   useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
 
   const legacyWorkbenchChat = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && import.meta.env.VITE_CHAT_API_URL?.trim() === "/api/chat";
-  const headerAssistant = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat;
+  const workbenchAssistant = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat;
   const [assistantSlot, setAssistantSlot] = useState<HTMLSpanElement | null>(null);
   const privateResearch = /^\/research(?:\/|$)/.test(pathname) && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const authPage = pathname === "/login" || pathname === "/register";
   const showLauncher = !privateResearch && !authPage;
+  const homeLauncher = workbenchAssistant && showLauncher && pathname === "/";
   const reading = pathname.startsWith("/reports/");
   const latestDay = days[0];
   const mirrorOrigin = getPublicMirrorOrigin();
@@ -174,7 +175,12 @@ export default function SiteLayout({
   }
 
   return (
-    <WorkbenchSelectionAssistant launcherSlot={headerAssistant && showLauncher ? assistantSlot : undefined} hideLauncher={privateResearch} hidden={(!headerAssistant && assistantHidden) || authPage}>
+    <WorkbenchSelectionAssistant
+      launcherSlot={homeLauncher ? assistantSlot : undefined}
+      sideLauncher={workbenchAssistant && showLauncher && !homeLauncher}
+      hideLauncher={privateResearch}
+      hidden={(!workbenchAssistant && assistantHidden) || authPage}
+    >
     <div className="docx-preview site-shell-root">
       <a
         className="docx-skip"
@@ -255,7 +261,7 @@ export default function SiteLayout({
               <span className="site-search-placeholder">检索 PR / 日报 / 专题 / MOD…</span>
               <kbd aria-hidden="true">Ctrl K</kbd>
             </button>
-            {headerAssistant && showLauncher && <span ref={setAssistantSlot} className="site-assistant-slot" />}
+            {homeLauncher && <span ref={setAssistantSlot} className="site-assistant-slot" />}
 
             <button
               type="button"
@@ -411,7 +417,7 @@ export default function SiteLayout({
         <div className="site-footer-bottom">
           <span>每一条工程进展均保留原始 PR 链接与版本校验 · 只读研究门户</span>
           <span>北京时间 (Asia/Shanghai){latestDay ? ` · 最新收录至 ${latestDay}` : ""}</span>
-          {!headerAssistant && showLauncher && <button className="research-assistant-visibility" type="button"
+          {!workbenchAssistant && showLauncher && <button className="research-assistant-visibility" type="button"
             aria-pressed={!assistantHidden} onClick={() => setAssistantHidden(value => !value)}>
             {assistantHidden ? "显示" : "隐藏"}浮动提问入口
           </button>}
@@ -424,7 +430,7 @@ export default function SiteLayout({
         days={days}
         catalog={catalog}
       />
-      <ResearchAssistant raised={legacyWorkbenchChat} hidden={headerAssistant || assistantHidden || !showLauncher} />
+      <ResearchAssistant raised={legacyWorkbenchChat} hidden={workbenchAssistant || assistantHidden || !showLauncher} />
     </div>
     </WorkbenchSelectionAssistant>
   );
