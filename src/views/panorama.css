@@ -1564,3 +1564,15 @@
     transition: none !important;
   }
 }
+
+.mx-rows[data-selected] .mx-row:not(.chosen, .hovering, :focus-within) :is(.mx-days, .mx-bar) {
+  opacity: .78;
+}
+.mx-row.chosen :is(.mx-n, .mx-dist b) {
+  color: var(--vivid);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mx-row :is(.mx-days, .mx-bar) {
+    transition: opacity .2s ease;
+  }
+}

@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import OverviewFilters from "./OverviewFilters";
 import InferenceEngine from "./InferenceEngine";
+import { EnginePlayback } from "./EnginePlayback";
 
 import type { DemoStage } from "../pages/inference-demo-data";
 import { InferenceDetails, type DetailView } from "./InferenceDetails";
@@ -167,9 +168,7 @@ function Ring({
             data-stage={s}
             onClick={() => onPick(s)}
           >
-            <title>
-              {labels[s]} · {n} PR · {pct(n, summary.total)}
-            </title>
+            <title>{`${labels[s]} · ${n} PR · ${pct(n, summary.total)}`}</title>
           </path>
         );
       })}
@@ -221,7 +220,8 @@ export default function InferencePanorama({
     (q.get("detail") === "guide" || (!day && q.get("detail") !== "pr"))
       ? "guide"
       : "pr";
-  const focus = hover || (hoverDay ? null : stage);
+  const scene = scopedDays.length ? steps.find(s => s.id === stage) : undefined;
+  const focus = stage || hover;
   const width = Math.min(scopedDays.length, daysPerPage),
     max = Math.max(0, scopedDays.length - width),
     skip = Math.min(back, max);
@@ -357,7 +357,7 @@ export default function InferencePanorama({
     const target = rows[row]?.querySelectorAll("button")[col];
     target?.focus({ preventScroll: true });
   }
-  return (
+  const panorama = (
     <section
       id="lifecycle-explorer"
       ref={root}
@@ -384,7 +384,7 @@ export default function InferencePanorama({
             </div>
           )}
         </div>
-        <InferenceEngine />
+        <InferenceEngine name={scene?.name} />
       </header>
       <OverviewFilters days={days} />
       {scopedDays.length === 0 ? (
@@ -497,7 +497,7 @@ export default function InferencePanorama({
                         <Ring {...ringProps} color={accent} summary={total} />
                         <div className="mx-key">
                           <small>
-                            {hover ? "当前环节" : stage ? "所选环节" : total.total ? "占比最高" : "当前范围"}
+                            {stage ? "所选环节" : hover ? "当前环节" : total.total ? "占比最高" : "当前范围"}
                           </small>
                           <strong>{spotName}</strong>
                           <span>{spot ? format(total.n(spot)) : 0} 条 PR</span>
@@ -563,7 +563,7 @@ export default function InferencePanorama({
                 </div>
               </div>
               <div
-                className="mx-rows"
+                className="mx-rows" data-selected={scene?.id}
                 onMouseLeave={() => {
                   setHover(null);
                   setHoverDay("");
@@ -805,4 +805,5 @@ export default function InferencePanorama({
       )}
     </section>
   );
+  return <EnginePlayback stage={scene?.id ?? null}>{panorama}</EnginePlayback>;
 }

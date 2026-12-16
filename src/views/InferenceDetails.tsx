@@ -141,7 +141,7 @@ export function InferenceDetails({
           {stage && (
             <section className="mx-guide-content" hidden={!showingGuide} aria-label="环节原理">
               <p className="mx-purpose">{inferenceDemos[stage].purpose}</p>
-              <InferenceStageDemo key={stage} stage={stage} guided onSelect={explain ?? select} />
+              <InferenceStageDemo key={stage} stage={stage} onSelect={explain ?? select} />
             </section>
           )}
           <section
