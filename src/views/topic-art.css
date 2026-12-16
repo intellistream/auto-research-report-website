@@ -1,18 +1,13 @@
 .topic-plate {
-  --sheet: #f5f5f1;
-  --print: #2456d8;
-  color: #202c3e;
+  --sheet: var(--soft);
+  --print: var(--rblue);
+  color: var(--color-total);
   background: var(--sheet);
   aspect-ratio: 400 / 224;
   border-radius: 5px;
   display: grid;
   place-items: center;
   overflow: hidden;
-}
-[data-theme="dark"] .topic-plate {
-  --sheet: #172334;
-  --print: #81aeff;
-  color: #d2dded;
 }
 .topic-plate .research-mark {
   width: 100%;

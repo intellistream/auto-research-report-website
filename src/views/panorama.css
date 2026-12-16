@@ -10,12 +10,14 @@
   --rule: #eef1f6;
   --soft: #f3f6fa;
   --paper: #fff;
-  --color-total: #08776e;
-  --rblue: #2c60dd;
-  --rviolet: #8150c9;
+  /* The aggregate follows the masthead ink. Reserve chromatic accents for the two sources. */
+  --color-total: #213861;
+  --rblue: #255ed9;
+  --rviolet: #7551bb;
+  --heat-scale: .78;
   --vivid: #2154c9;
   --tint: #edf4ff;
-  --light: #eff3f9;
+  --light: #eff3fb;
   --color-vllm: var(--rblue);
   --color-ascend: var(--rviolet);
   --chart: 110px;
@@ -37,9 +39,10 @@
   --rule: #253246;
   --soft: #192537;
   --paper: var(--bg-surface);
-  --color-total: #55cebb;
-  --rblue: #78a8ff;
-  --rviolet: #bb99ff;
+  --color-total: #d1dff7;
+  --rblue: #72a8ff;
+  --rviolet: #b69bff;
+  --heat-scale: .56;
   --vivid: #98bcff;
   --tint: #192f4e;
   --light: #1a273b;
@@ -396,7 +399,7 @@
   max-width: 28px;
   min-height: 1px;
   border-radius: 4px 4px 0 0;
-  background: color-mix(in srgb, var(--tone) 88%, var(--paper));
+  background: color-mix(in srgb, var(--tone) 85%, var(--paper));
   flex: none;
 }
 .mx .mx-volume button:is(.mx-pin, :hover) {
@@ -568,7 +571,9 @@
   height: calc(var(--row) - 6px);
 }
 .mx .mx-cell {
-  background: color-mix(in srgb, var(--tone) var(--sh), var(--light));
+  /* Keep ink legible on mid-tones before the highest band inverts the labels. */
+  --heat: calc(var(--sh) * var(--heat-scale));
+  background: color-mix(in srgb, var(--tone) var(--heat), var(--light));
   color: var(--ink);
   font-size: var(--dig);
   font-weight: 550;
@@ -612,6 +617,7 @@
   background: color-mix(in srgb, var(--light) 64%, var(--paper));
 }
 .mx .mx-cell.deep {
+  --heat: calc(62% + var(--sh) * .38);
   color: #fff;
   font-weight: 650;
 }
@@ -724,13 +730,13 @@
   margin-left: 4px;
 }
 .mx-legend i:nth-child(2) {
-  background: color-mix(in srgb, var(--tone) 18%, var(--light));
+  background: color-mix(in srgb, var(--tone) calc(20% * var(--heat-scale)), var(--light));
 }
 .mx-legend i:nth-child(3) {
-  background: color-mix(in srgb, var(--tone) 35%, var(--light));
+  background: color-mix(in srgb, var(--tone) calc(42% * var(--heat-scale)), var(--light));
 }
 .mx-legend i:nth-child(4) {
-  background: color-mix(in srgb, var(--tone) 62%, var(--light));
+  background: color-mix(in srgb, var(--tone) calc(68% * var(--heat-scale)), var(--light));
 }
 .mx-legend i:last-child {
   background: var(--tone);
@@ -1445,7 +1451,7 @@
   }
 }
 
-.mx-rows[data-selected] .mx-row:not(.chosen, .hovering, :focus-within) :is(.mx-days, .mx-bar) {
+.mx-rows[data-selected] .mx-row:not(.chosen, .hovering, :focus-within) .mx-bar {
   opacity: .78;
 }
 .mx-row.chosen .mx-n,
@@ -1454,7 +1460,7 @@
 }
 .mx-row.ring-focus .mx-dist b { font-weight: 740; }
 @media (prefers-reduced-motion: no-preference) {
-  .mx-row :is(.mx-days, .mx-bar) {
+  .mx-row .mx-bar {
     transition: opacity .2s ease;
   }
 }

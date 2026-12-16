@@ -40,12 +40,6 @@
   transition: color .22s;
 }
 .mod-tile:is(:hover,:focus-visible) .mod-emblem { color: var(--vivid); }
-.mod-tile:is(:hover,:focus-visible) .mark-jade { color: #008271; }
-.mod-tile:is(:hover,:focus-visible) .mark-iris { color: #7344bc; }
-.mod-tile:is(:hover,:focus-visible) .mark-copper { color: #bb5021; }
-[data-theme="dark"] .mod-tile:is(:hover,:focus-visible) .mark-jade { color: #52d4bf; }
-[data-theme="dark"] .mod-tile:is(:hover,:focus-visible) .mark-iris { color: #c2a1fc; }
-[data-theme="dark"] .mod-tile:is(:hover,:focus-visible) .mark-copper { color: #ffa97b; }
 .mod-tile strong {
   font-size: 16px;
   font-weight: 650;
