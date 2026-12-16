@@ -19,6 +19,20 @@ function directory(query = "") {
 }
 
 describe("workbench MOD catalog", () => {
+  it("filters and clears from one distribution table without changing its denominator", () => {
+    const container = directory();
+    const rows = [...container.querySelectorAll<HTMLButtonElement>(".direction-line")];
+    expect(rows).toHaveLength(10);
+    expect(rows.reduce((sum, row) => sum + parseInt(row.querySelector("strong")!.textContent!), 0)).toBe(84);
+    const value = rows[0].querySelector("strong")!.textContent;
+    fireEvent.click(rows[0]);
+    expect(rows[0].getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector(".direction-go")?.textContent).toContain(value);
+    expect(container.querySelector(".direction-table footer")?.textContent).toContain("共 84 项");
+    fireEvent.click(rows[0]);
+    expect(container.querySelector(".direction-go")).toBeNull();
+    expect(container.querySelector(".gm-result")?.textContent).toContain("共 84 项");
+  });
   it("preserves a home stage across paging, details and directory return", async () => {
     vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     const GroupMods = (await import("../../pages/GroupMods")).default;

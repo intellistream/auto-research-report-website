@@ -1,3 +1,5 @@
+import stageNames from "../inference-stages.json";
+import { navigationTerm, normalizeTerms } from "../navigation-terms";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowUpRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -15,7 +17,7 @@ import { topicsInDisplayOrder } from "../pages/topic-order";
 import { matchingReadings, researchCategories, researchOrder } from "../pages/kv-research-reading";
 import { KV_DESCRIPTION, KV_PATH, KV_PROBLEMS, kvAnalysisLink, kvReadingPath } from "../pages/kv-reuse";
 
-const normalizePRSearch = (value: string) => value.toLowerCase().replace(/[-_\u2010-\u2015]+/g, " ").replace(/\s+/g, " ").trim();
+const normalizePRSearch = (value: string) => normalizeTerms(value).replace(/[-_\u2010-\u2015]+/g, " ").replace(/\s+/g, " ").trim();
 
 const pipelineTopicSearchEntry = {
   id: "pipeline-reordering", title: "流水线优化",
@@ -26,29 +28,29 @@ const rsiCards = getAclGraphCardEntries(rsiProblems);
 const topicKeywords: Record<string, string> = {
   "pipeline-reordering": "pipeline optimization reordering 流水线重排 overlap async scheduling DBO microbatch NanoFlow Opara FlashOverlap CloudMatrix384 StreamEP StreamInfer 跨设备执行 主机与设备协同 设备内算子间 TTFT TPOT 流水空泡 64145 66052 63483 19716 19909 66465",
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
-  "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
+  "speculative-decoding": "speculative decoding 投机解码 推测解码 草稿 验证 EAGLE MTP DFlash",
   "distributed-parallel-optimization": "distributed parallel optimization data parallelism tensor parallelism pipeline parallelism expert parallelism context parallelism sequence parallelism DP TP PP EP CP PCP DCP AllReduce AllGather ReduceScatter AllToAll 数据并行 专家并行 专家热点 分布式并行计算优化 跨卡 跨节点 拓扑 通信",
   "kv-quantization": "KV 量化 KV 缓存量化 KV cache quantization",
   "kv-eviction": "KV驱逐 KV 驱逐 KV eviction prefix cache preemption retraction 前缀驱逐 抢占 回撤",
-  "kv-reuse": "KV cache prefix caching APC KV复用 前缀复用 片段复用",
+  "kv-reuse": "KV cache prefix caching APC KV 复用 KV 缓存复用 KV复用 前缀复用 片段复用",
   "operator-optimization": "kernel optimization 算子融合 访存 OPset Persistent MatMul GEMM SwiGLU Triton Ascend 矩阵乘 冗余清零 Hydragen FlashAttention Flash Attention 共享前缀 级联注意力 HBM",
   rsi: "recursive self-improvement self-evolving inference systems 推理引擎 递归自优化 热更新 算子优化 kernel optimization",
-  "pd-disaggregation": "PD分离 P/D 分离 PD混部 Prefill Decode Disaggregation 解耦 多轮增量 轮中交接 跨D接力 Memory Plane AMPD PPD FluidPD Libra Cronus DepthPivot FlowPrefill TaiChi STAR",
+  "pd-disaggregation": "PD分离 PD 分离 P/D 分离 PD混部 Prefill Decode Disaggregation 解耦 多轮增量 轮中交接 跨D接力 Memory Plane AMPD PPD FluidPD Libra Cronus DepthPivot FlowPrefill TaiChi STAR",
   "sparse-kv": "sparse KV DeepSeek-V4-Flash CSA DSA ECHO HiSparse LeanSparse Agent 工具窗口 Top-k",
 };
 
 const stageCatalog = [
-  { key: "startup", label: "模型准备", en: "Startup & Model Loading", desc: "权重加载、量化初始化、图捕获预热" },
-  { key: "scheduling", label: "请求调度", en: "Request Scheduling", desc: "连续批处理、队列准入、多模态预算" },
-  { key: "prefill", label: "输入处理", en: "Prefill", desc: "并行编码提示词、建立 KV 缓存与首 token" },
-  { key: "pd_transfer", label: "P/D 缓存交接", en: "KV Disaggregation", desc: "分离部署下跨节点 KV 缓存推拉传输" },
-  { key: "decode", label: "循环生成", en: "Autoregressive Decode", desc: "复用 KV 缓存逐词元生成、融合 MoE/注意力" },
-  { key: "speculative", label: "推测解码", en: "Speculative Decoding", desc: "草稿模型采样与目标模型并行验证" },
-  { key: "output_return", label: "输出返回", en: "Streaming Output", desc: "增量解码、工具调用解析与流式返回" },
-  { key: "resource_reclaim", label: "资源回收与缓存保留", en: "Reclaim & Prefix Reuse", desc: "释放请求占用、保留前缀缓存供后续复用" },
+  { key: "startup", label: stageNames.startup, en: "Startup & Model Loading", desc: "权重加载、量化初始化、图捕获预热" },
+  { key: "scheduling", label: stageNames.scheduling, en: "Request Scheduling", desc: "连续批处理、队列准入、多模态预算" },
+  { key: "prefill", label: stageNames.prefill, en: "Prefill", desc: "并行编码提示词、建立 KV 缓存与首 token" },
+  { key: "pd_transfer", label: stageNames.pd_transfer, en: "KV Disaggregation", desc: "分离部署下跨节点 KV 缓存推拉传输" },
+  { key: "decode", label: stageNames.decode, en: "Autoregressive Decode", desc: "复用 KV 缓存逐词元生成、融合 MoE/注意力" },
+  { key: "speculative", label: stageNames.speculative, en: "Speculative Decoding", desc: "草稿模型采样与目标模型并行验证" },
+  { key: "output_return", label: stageNames.output_return, en: "Streaming Output", desc: "增量解码、工具调用解析与流式返回" },
+  { key: "resource_reclaim", label: stageNames.resource_reclaim, en: "Reclaim & Prefix Reuse", desc: "释放请求占用、保留前缀缓存供后续复用" },
 ] as const;
 
-const stageLabels: Record<string, string> = Object.fromEntries(stageCatalog.map((s) => [s.key, s.label]));
+const stageLabels: Record<string, string> = stageNames;
 
 type SearchCategory = "all" | "pr" | "report" | "topic" | "mod";
 
@@ -73,6 +75,8 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
   aclProblems: readonly AclGraphProblem[];
 }): SearchResultItem[] {
   const needle = query.trim().toLowerCase().replace(/^#\s*/, "");
+  const normalizedNeedle = normalizeTerms(needle);
+  const matchesTerm = (value: string) => !needle || value.toLowerCase().includes(needle) || normalizeTerms(value).includes(normalizedNeedle);
   const list: SearchResultItem[] = [];
 
   // 1. Topics & Stages
@@ -104,7 +108,8 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
     ];
     const topicsWithPipeline = searchTopics.some(t => t.id === pipelineTopicSearchEntry.id)
       ? searchTopics : [...searchTopics, pipelineTopicSearchEntry];
-    for (const t of topicsInDisplayOrder(topicsWithPipeline)) {
+    for (const topic of topicsInDisplayOrder(topicsWithPipeline)) {
+      const t = { ...topic, title: navigationTerm(topic.title) };
       if (t.id === "rsi" && needle) {
         for (const { problem, card } of rsiCards) {
           if (card.kind !== "paper") continue;
@@ -196,7 +201,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         continue;
       }
       if (t.id === "kv-reuse" && needle) {
-        const matchTopic = `${t.title} ${t.description} ${topicKeywords[t.id]}`.toLowerCase().includes(needle);
+        const matchTopic = matchesTerm(`${t.title} ${t.description} ${topicKeywords[t.id]}`);
         for (const [view, label] of [["guide", "导引"], ["analysis", "专题剖析"]] as const) {
           if (!matchTopic && !("kv复用" + label).includes(needle.replace(/\s+/g, ""))) continue;
           list.push({ id: "topic-kv-" + view, kind: "topic", title: t.title + " · " + label,
@@ -227,7 +232,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         continue;
       }
       const hay = `${t.title} ${t.description} ${topicKeywords[t.id] ?? ""}`.toLowerCase();
-      if (!needle || hay.includes(needle)) {
+      if (matchesTerm(hay)) {
         list.push({
           id: `topic-${t.id}`,
           kind: "topic",
@@ -242,7 +247,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
 
     for (const stage of stageCatalog) {
       const hay = `${stage.label} ${stage.en} ${stage.desc} ${stage.key}`.toLowerCase();
-      if (!needle || hay.includes(needle)) {
+      if (matchesTerm(hay)) {
         list.push({
           id: `stage-${stage.key}`,
           kind: "stage",

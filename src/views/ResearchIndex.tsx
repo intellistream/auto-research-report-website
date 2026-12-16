@@ -40,7 +40,7 @@ function Issue({ catalog, data, day }: { catalog: Catalog; data: FlowIndex; day:
 const topics = [
   { id: "speculative-decoding", kind: "draft", en: "SPECULATIVE DECODING", title: "推测解码",
     text: "草稿模型先提出一串候选，目标模型如何一次验证多个 Token？" },
-  { id: "kv-reuse", kind: "cache", en: "KV CACHE REUSE", title: "KV 缓存复用",
+  { id: "kv-reuse", kind: "cache", en: "KV CACHE REUSE", title: "KV 复用",
     text: "当多个请求共享相同前缀，哪些注意力计算可以直接复用？" },
   { id: "pd-disaggregation", kind: "transfer", en: "PREFILL / DECODE", title: "P/D 分离",
     text: "把输入处理和逐步生成分配给不同实例，传输成本会怎样影响延迟？" },

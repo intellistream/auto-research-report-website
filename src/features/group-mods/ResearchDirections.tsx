@@ -1,3 +1,4 @@
+import { navigationTerm } from "../../navigation-terms";
 import { useDonutPreview } from "../../useDonutPreview";
 import { donutArc, donutColor } from "../../donut";
 import { comparisonLabels, comparisonTypes, countResearchComparisons } from "./research-comparisons";
@@ -13,7 +14,57 @@ const directions = researchAtlas.categories.map((category, index) => {
   return { ...category, count: mods.length, ours, other, unknown: mods.length - ours - other, color: donutColor(index, colors[index]), share: 100 * mods.length / total, comparisons };
 });
 
-export function ResearchDirections({ selected, onSelect, showComparisons, count }: { count: number; selected: string | null; onSelect: (id: string) => void; showComparisons: boolean }) {
+type DirectionProps = { count: number; selected: string | null; onSelect: (id: string) => void; showComparisons: boolean };
+
+const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+
+export function ResearchDirections(props: DirectionProps) {
+  return workbench ? <DirectionTable {...props} /> : <PublishedDirections {...props} />;
+}
+
+const largest = Math.max(1, ...directions.map(item => item.count));
+const teams = ["张书豪组", "其他老师组", "归属未确认"];
+
+function DirectionTable({ selected, onSelect, showComparisons, count }: DirectionProps) {
+  const headings = showComparisons ? comparisonTypes.map(kind => comparisonLabels[kind]) : teams;
+  const current = directions.find(item => item.id === selected);
+  return <section className="direction-table" aria-labelledby="research-directions">
+    <header>
+      <div>
+        <h2 id="research-directions">按研究方向查看</h2>
+        <p>九个研究方向与一类基础支撑，每项只计一次。选择方向可筛选下方目录。</p>
+      </div>
+      {current && <button type="button" className="direction-go" onClick={() => {
+        const target = document.getElementById("mod-results");
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "start" });
+      }}>{navigationTerm(current.name)} · 查看 {count} 项 ↓</button>}
+    </header>
+    <div className="direction-grid" data-compare={showComparisons} role="group" aria-label="按研究方向筛选 MOD">
+      <div className="direction-head" aria-hidden="true">
+        <span>研究方向</span><span>数量分布</span><span>项数</span><span>占比</span>
+        <span className="direction-split">{headings.map(label => <span key={label}>{label}</span>)}</span>
+      </div>
+      {directions.map(item => {
+        const values = showComparisons ? comparisonTypes.map(kind => item.comparisons[kind]) : [item.ours, item.other, item.unknown];
+        const active = item.id === selected;
+        return <button key={item.id} type="button" className="direction-line"
+          aria-pressed={active} onClick={() => onSelect(active ? "" : item.id)}>
+          <span className="direction-label">{navigationTerm(item.name)}</span>
+          <span className="direction-rail" aria-hidden="true"><i style={{width: 100 * item.count / largest + "%"}} /></span>
+          <strong>{item.count}<span className="direction-unit"> 项</span></strong>
+          <span>{item.share.toFixed(1)}%</span>
+          <span className="direction-split">{values.map((value, i) =>
+            <span key={headings[i]}><span className="direction-unit">{headings[i]} </span>{value}</span>)}</span>
+        </button>;
+      })}
+    </div>
+    <footer>共 {total} 项 · 每项占比以完整目录为基数{current && " · 再次选择当前方向可取消筛选"}</footer>
+  </section>;
+}
+
+// Keep the archived, read-only public edition's source projection stable.
+function PublishedDirections({ selected, onSelect, showComparisons, count }: DirectionProps) {
   const interaction = useDonutPreview<string>(selected ?? "");
   const active = interaction.preview ?? selected;
   const focus = directions.find(item => item.id === interaction.preview);
@@ -62,6 +113,6 @@ export function ResearchDirections({ selected, onSelect, showComparisons, count 
         </div>)}
       </div>
     </div>
-    <p className="gm-stage-note gm-muted">占比按全部 {total} 项计算。{import.meta.env.VITE_WORKBENCH_MODE === "enabled" && "悬停或轻触圆环查看占比。"}点选方向筛选目录，再点一次取消。</p>
+    <p className="gm-stage-note gm-muted">占比按全部 {total} 项计算。点选方向筛选目录，再点一次取消。</p>
   </section>;
 }

@@ -72,7 +72,7 @@ export function InferenceDetails({
   }, [scope, view]);
 
   return (
-    <aside className="mx-inspector" aria-labelledby={panel + "-heading"}>
+    <aside className="mx-inspector" tabIndex={-1} aria-labelledby={panel + "-heading"}>
       <div className="mx-reader">
         <header className="mx-reader-head">
           <div className="mx-reader-title">

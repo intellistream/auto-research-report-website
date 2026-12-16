@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType } from "react-router-dom";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import mods from "virtual:home-mods";
+import { navigationTerm } from "../navigation-terms";
 import { ModMark } from "./ModMark";
 import "./mod-ribbon.css";
 
@@ -21,8 +22,8 @@ const TileLink = memo(function TileLink({ mod, index, current }: {
   mod: Tile; index: number; current: boolean;
 }) {
   const parts = mod.displayName.match(/^([A-Za-z][\w-]{2,}(?: Router)?)(?: |(?=（))(.+)$/);
-  const title = parts?.[1] ?? mod.displayName;
-  const detail = parts?.[2] ?? mod.classification;
+  const title = mod.id === "state-page-copy" ? "State FA" : parts?.[1] ?? mod.displayName;
+  const detail = mod.id === "state-page-copy" ? "状态页复制适配" : navigationTerm(parts?.[2] ?? mod.classification);
   return (
     <Link className="mod-tile" to={"/group-mods?researchMod=" + encodeURIComponent(mod.id)}
       aria-label={mod.displayName} aria-hidden={index >= tiles.length || undefined} tabIndex={current ? 0 : -1}
@@ -140,7 +141,7 @@ export default memo(function ModRibbon() {
         {row.map((mod, i) => <TileLink key={i} mod={mod} index={i} current={current === i} />)}
       </div>
       <div className="mod-playback">
-        <span>组内插件 <b>{tiles.length}</b></span>
+        <span>组内已实现插件 <b>{tiles.length}</b></span>
         <i aria-hidden="true" />
         <button type="button" aria-label="上一个插件" onClick={() => step(-1)}><ChevronLeft size={17} /></button>
         <button type="button" aria-label={label} title={label} onClick={() => setPaused(p => !p)}>

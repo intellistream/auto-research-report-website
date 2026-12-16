@@ -1,4 +1,4 @@
-import IndexArt from "../../views/IndexArt";
+import { navigationTerm } from "../../navigation-terms";
 import { Link, useSearchParams } from "react-router-dom";
 import { Fragment, useEffect, useRef } from "react";
 import { Boxes, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
@@ -74,17 +74,20 @@ export default function ResearchAtlas() {
   return <div className="gm-page gm-atlas">
     <header className="gm-hero">
       <div>
-        <IndexArt kind="mods" />
         <span className="gm-eyebrow"><Boxes size={16} aria-hidden />GROUP RESEARCH</span>
         <h1>{selected?.displayName ?? (communityView ? "MOD 与社区对照" : "组内 MOD")}</h1>
         <p>{selected ? selected.subcategory : "按研究方向和团队查看每项 MOD 解决的问题、采用的方法和已有结果。"}</p>
         <div className="gm-hero-meta"><span>取材截至 {researchAtlas.asOf}</span><External href="https://vllm-hust.sage.org.ai/plugins.html">插件页</External></div>
       </div>
-      {compact && !requestedId && scope.length > 0 && <button className="gm-jump" type="button" onClick={() => {
-        const list = document.getElementById("mod-catalog");
-        list?.focus({ preventScroll: true });
-        list?.scrollIntoView();
-      }}>跳到 MOD 目录 · {visible.length} 项 ↓</button>}
+      {compact && !requestedId && <div className="directory-summary" data-selection-ignore="true">
+        <div><strong>{directory.length}</strong><span>全部条目</span></div>
+        <div><strong>{researchAtlas.categories.length}</strong><span>目录分类</span></div>
+        {scope.length > 0 && <button className="gm-jump" type="button" onClick={() => {
+          const list = document.getElementById("mod-catalog");
+          list?.focus({ preventScroll: true });
+          list?.scrollIntoView();
+        }}>跳到 MOD 目录 · {visible.length} 项 ↓</button>}
+      </div>}
     </header>
     <nav className="gm-nav" aria-label="组内 MOD 导航">
       <Link aria-current={!communityView ? "page" : undefined} to={stage ? researchHref(new URLSearchParams(returnHref.split("?")[1]), { view: "research" }) : "/group-mods"}>研究概览</Link>
@@ -132,7 +135,7 @@ export default function ResearchAtlas() {
         <label className="gm-search"><span><Search size={15} aria-hidden />检索 MOD</span>
           <input value={query.get("search") ?? ""} onChange={e => update("search", e.target.value)} placeholder="名称、问题、PR 编号或人员" /></label>
         <label>研究方向<select value={query.get("category") ?? ""} onChange={e => update("category", e.target.value)}>
-          <option value="">全部方向</option>{researchAtlas.categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          <option value="">全部方向</option>{researchAtlas.categories.map(c => <option key={c.id} value={c.id}>{navigationTerm(c.name)}</option>)}
         </select></label>
         <label>团队归属<select value={query.get("team") ?? ""} onChange={e => update("team", e.target.value)}>
           <option value="">全部团队</option>{teams.map(t => <option key={t.id} value={t.id}>{t.label}（{t.count}）</option>)}
@@ -180,7 +183,7 @@ function ResearchCard({ mod, href, compareHref, comparison, showComparison }: { 
   const comparisonTitle = comparison?.sources.find(source => source.decisive)?.label;
   const content = <>
     {topics.length > 0 && <p className="gm-card-meta gm-atlas-topics">
-      <strong>关联专题</strong>{topics.map(topic => <Link className="gm-badge" key={topic.id} to={topic.href}>{topic.name}</Link>)}
+      <strong>关联专题</strong>{topics.map(topic => <Link className="gm-badge" key={topic.id} to={topic.href}>{compact ? navigationTerm(topic.name) : topic.name}</Link>)}
     </p>}
     <div className="gm-card-summary">
       {!compact && <p><strong>背景与问题</strong>　{summary.problem}</p>}
@@ -199,7 +202,7 @@ function ResearchCard({ mod, href, compareHref, comparison, showComparison }: { 
     <details>
       <summary id={"entry-" + mod.id}>
         <span className="gm-brief"><strong>{mod.displayName}</strong><span>{summary.problem}</span></span>
-        <span className="gm-kind">{mod.classification}</span>
+        <span className="gm-kind">{navigationTerm(mod.classification)}</span>
         {showComparison ? <ComparisonStatusBadge comparison={comparison} /> : status}
         <ChevronDown aria-hidden size={17} />
       </summary>

@@ -32,6 +32,11 @@ const stale = ["view=paper", "学术综述全文", "综述稿", "动态报告", 
 beforeEach(() => { request.topics = undefined; request.paths = []; });
 
 describe("command search loaded topics and fallback", () => {
+  it.each(["投机解码", "推测解码", "speculative-decoding"])("finds the same topic and stage with %s", query => {
+    const results = computeCommandSearchResults({ ...inputs, query });
+    expect(results.some(item => item.to === "/topics/speculative-decoding" && item.title.startsWith("推测解码"))).toBe(true);
+    expect(results.some(item => item.to === "/?stage=speculative" && item.title === "推测解码")).toBe(true);
+  });
   it.each(["loaded", "fallback"])("renders current ACL entries with %s topics", mode => {
     if (mode === "loaded") request.topics = actualIndex;
     expect(aclArchive.academicPaper).toBeDefined();

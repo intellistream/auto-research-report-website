@@ -1,3 +1,4 @@
+import { navigationTerm } from "../navigation-terms";
 import { ArrowUpRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -33,14 +34,16 @@ export default function TopicDirectoryCard({
       }
     }
   }
+  const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+  const tagline = workbench ? status.replace(/^技术专题(?: · )?/, "") : status;
   return (
     <li className="topic-directory-card">
       <div className="topic-directory-card-top">
-        <span className="survey-status">{status}</span>
+        {tagline && <span className="survey-status">{tagline}</span>}
         {summary && <span className="topic-meta">{summary}</span>}
       </div>
       <h2>
-        {path ? <Link to={path}>{title} <ArrowUpRight size={16} aria-hidden="true" /></Link> : title}
+        {path ? <Link to={path}>{workbench ? navigationTerm(title) : title} <ArrowUpRight size={16} aria-hidden="true" /></Link> : title}
       </h2>
       <div className="topic-directory-content">
         <p className="topic-directory-description">{description}</p>

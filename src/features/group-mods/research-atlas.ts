@@ -1,3 +1,4 @@
+import { normalizeTerms } from "../../navigation-terms";
 import inferenceStageNames from "../../inference-stages.json";
 import mapping from "../../../data/group-research/inference-stage-mapping.v1.json";
 import document from "../../../data/group-research/research-atlas.v1.json";
@@ -66,7 +67,7 @@ export function isResearchAtlasRoute(pathname: string, query: URLSearchParams) {
     && (!query.has("relation") || query.has("researchMod"));
 }
 
-const normalized = (value: string) => value.normalize("NFKC").toLocaleLowerCase().replaceAll("投机解码", "推测解码");
+const normalized = normalizeTerms;
 
 export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams, comparisonText?: (id: string) => string) {
   const stage = researchStage(query);

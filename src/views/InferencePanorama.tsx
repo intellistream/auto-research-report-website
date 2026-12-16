@@ -20,7 +20,6 @@ import {
   Info,
   List,
   BookOpen,
-  GitCompare,
   type LucideIcon,
 } from "lucide-react";
 import OverviewFilters from "./OverviewFilters";
@@ -35,7 +34,6 @@ import { labels, type Stage, type IndexedPR } from "../pages/InferenceMap";
 import type { ChapterIntros } from "../pages/chapter-intros";
 import { uniquePRs } from "../pages/ReportTrends";
 import { prDirection } from "../pages/direction-distribution";
-import { donutArc } from "../donut";
 
 // Preserve the reading position per history entry, without storing the query or report.
 const homePositions = new Map<string, number>();
@@ -67,16 +65,25 @@ function useHomePosition(root: React.RefObject<HTMLElement | null>, detail: bool
 }
 
 const daysPerPage = 14;
-const steps: { id: DemoStage; name: string; icon: LucideIcon; branch?: boolean }[] = [
-  { id: "startup", name: "模型准备", icon: Box },
-  { id: "scheduling", name: "请求调度", icon: ListOrdered },
-  { id: "prefill", name: "输入处理", icon: TextCursorInput },
-  { id: "pd_transfer", name: "P/D 交接", icon: Cable, branch: true },
-  { id: "decode", name: "循环生成", icon: Repeat2 },
-  { id: "speculative", name: "推测解码", icon: Sparkles, branch: true },
-  { id: "output_return", name: "输出返回", icon: Send },
-  { id: "resource_reclaim", name: "资源回收", icon: Recycle },
+const steps: { id: DemoStage; icon: LucideIcon; branch?: boolean }[] = [
+  { id: "startup", icon: Box },
+  { id: "scheduling", icon: ListOrdered },
+  { id: "prefill", icon: TextCursorInput },
+  { id: "pd_transfer", icon: Cable, branch: true },
+  { id: "decode", icon: Repeat2 },
+  { id: "speculative", icon: Sparkles, branch: true },
+  { id: "output_return", icon: Send },
+  { id: "resource_reclaim", icon: Recycle },
 ];
+// Keep one accessible name and collapse only the long qualifiers in tight columns.
+function StageName({ id }: { id: Stage }) {
+  const full = labels[id];
+  const extra = id === "resource_reclaim" ? "与缓存保留" : id === "pd_transfer" ? "缓存" : "";
+  if (!extra || !full.includes(extra)) return full;
+  const [before, after] = full.split(extra);
+  return <>{before}<span className="mx-qualifier">{extra}</span>{after}</>;
+}
+
 const ids: Stage[] = [...steps.map((s) => s.id), "classification_conflict", "unclassified"];
 const pct = (x: number, y: number) => (y ? ((100 * x) / y).toFixed(1) + "%" : "—");
 const share = (x: number, y: number) => (y ? x / y : 0);
@@ -156,56 +163,11 @@ function DetailSlot({ id, children }: { id: string; children: ReactNode }) {
   );
 }
 
-function Ring({
-  summary,
-  focus,
-  onPick,
-  onFocus,
-  color,
-}: {
-  summary: ReturnType<typeof counts>;
-  focus: Stage | null;
-  onPick: (s: Stage) => void;
-  onFocus: (s: Stage | null) => void;
-  color: string;
-}) {
-  let start = 0;
-  return (
-    <svg
-      viewBox="0 0 88 88"
-      className="mx-ring"
-      onMouseLeave={() => onFocus(null)}
-      aria-label="按环节查看方向占比"
-    >
-      <circle cx="44" cy="44" r="36" fill="none" stroke="var(--bg-subtle)" strokeWidth="9" />
-      {ids.map((s, i) => {
-        const n = summary.n(s),
-          v = share(n, summary.total) * 100;
-        if (!n) return null;
-        const pos = start;
-        start += v;
-        const gap = Math.min(0.7, v * 0.17);
-        return (
-          <path
-            key={s}
-            d={donutArc(44, 44, 36, pos + gap / 2, v - gap)}
-            fill="none"
-            stroke={color}
-            strokeWidth={focus === s ? 12 : 9}
-            opacity={focus === s ? 1 : [0.26, 0.39, 0.21, 0.32, 0.44, 0.33, 0.2, 0.3, 0.38, 0.2][i]}
-            onMouseMove={() => onFocus(s)}
-            data-stage={s}
-            onClick={() => onPick(s)}
-          >
-            <title>{`${labels[s]} · ${n} PR · ${pct(n, summary.total)}`}</title>
-          </path>
-        );
-      })}
-      <text x="44" y="47.5" textAnchor="middle" fill="currentColor" fontSize={focus ? 13 : 14} fontWeight="700">
-        {focus ? pct(summary.n(focus), summary.total) : format(summary.total)}
-      </text>
-    </svg>
-  );
+function comparisonGap(up: ReturnType<typeof counts>, down: ReturnType<typeof counts>, stage: Stage) {
+  if (!up.total || !down.total) return "单侧暂无数据";
+  const delta = 100 * (up.n(stage) / up.total - down.n(stage) / down.total);
+  if (Math.abs(delta) < 0.05) return "两社区占比持平";
+  return (delta > 0 ? "vLLM" : "Ascend") + " 高 " + Math.abs(delta).toFixed(1) + " 个百分点";
 }
 
 export default function InferencePanorama({
@@ -342,7 +304,7 @@ export default function InferencePanorama({
   }
   function rememberTrigger(e: import("react").MouseEvent<HTMLElement>) {
     const target = (e.target as Element).closest<HTMLElement>(
-      "button[data-stage],.mx-cell,.mx-volume button,.mx-dist,.mx-guide,.mx-all,.mx-ring path",
+      "button[data-stage],.mx-cell,.mx-volume button,.mx-dist,.mx-guide,.mx-all,.mx-highlight",
     );
     if (target)
       lastTrigger.current =
@@ -356,11 +318,16 @@ export default function InferencePanorama({
     setHoverDay("");
   }
   const accent = source.endsWith("-ascend") ? "var(--color-ascend)" : "var(--color-vllm)";
-  const spot = focus || (!compare && coverage ? stats.leader : null);
-  const spotName = spot ? steps.find((s) => s.id === spot)?.name || labels[spot] : "暂无数据";
+  const spot = focus || (coverage ? stats.leader : null);
+  const spotName = spot ? labels[spot] : "暂无数据";
   const example = steps.find(({ id }) => id === stage)?.id ?? (coverage ? stats.leader : "scheduling");
   const explain = (id: DemoStage) => (stage === id ? close() : show(id, "", "guide"));
-  const ringProps = { focus: spot, onPick: pick, onFocus: setHover };
+  const dayTotal = day ? stats.daily.find(d => d.date === day)?.total : undefined;
+  function readSelection() {
+    const reader = document.getElementById(panel + "-details")?.querySelector<HTMLElement>(".mx-inspector");
+    reader?.focus({ preventScroll: true });
+    reader?.scrollIntoView({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" });
+  }
   const trendPeak = Math.max(1, ...visible.map((d) => d.total));
   const pin = hoverDay || (!hover ? day : null);
   const keyboardDay = day && shown.includes(day) ? day : shown.at(-1);
@@ -495,6 +462,7 @@ export default function InferencePanorama({
                       {["数量", "占比"].map((name, i) => (
                         <button
                           key={name}
+                          aria-label={name}
                           aria-pressed={ratio === !!i}
                           onClick={() => edit({ heat: i ? "share" : "" })}
                         >
@@ -533,37 +501,41 @@ export default function InferencePanorama({
                       aria-pressed={compare}
                       onClick={() => edit({ distribution: compare ? "" : "compare", source: "" })}
                     >
-                      <GitCompare size={15} aria-hidden />
-                      <span>社区对比</span>
+                      <span><span className="mx-compare-prefix">社区</span>对比</span>
                       <i />
                     </button>
                   </header>
-                  <div className="mx-rings">
-                    {!compare ? (
-                      <>
-                        <Ring {...ringProps} color={accent} summary={total} />
-                        <div className="mx-key">
-                          <small>
-                            {stage ? "所选环节" : hover ? "当前环节" : total.total ? "占比最高" : "当前范围"}
-                          </small>
-                          <strong>{spotName}</strong>
-                          <span>{spot ? format(total.n(spot)) : 0} 条 PR</span>
-                        </div>
-                      </>
-                    ) : (
-                      [up, down].map((g, i) => (
-                        <div className="mx-pair" key={i}>
-                          <Ring
-                            {...ringProps}
-                            color={i ? "var(--color-ascend)" : "var(--color-vllm)"}
-                            summary={g}
-                          />
-                          <span>{i ? "Ascend" : "vLLM"}</span>
-                        </div>
-                      ))
-                    )}
-                  </div>
+                  <button type="button" className="mx-highlight" disabled={!spot} aria-controls={panel + "-details"}
+                    aria-label={spotName + "累计占比，查看 PR"} onClick={() => spot && pick(spot)}>
+                    <span className="mx-key">
+                      <strong>{spot ? <StageName id={spot} /> : spotName}</strong>
+                      <small>{stage ? "已选环节" : hover ? "当前环节" : coverage ? "占比最高" : ""}</small>
+                    </span>
+                    {compare && spot ? <>
+                      <span className="mx-comparison">
+                        <b title="vLLM"><i className="up" />{pct(up.n(spot), up.total)}</b>
+                        <b title="vLLM Ascend"><i className="asc" />{pct(down.n(spot), down.total)}</b>
+                      </span>
+                      <small className="mx-delta" title="差值按两个社区各自的原始占比计算，最后四舍五入">{comparisonGap(up, down, spot)}</small>
+                    </> : <span className="mx-overall-value">
+                      <b>{spot ? pct(total.n(spot), total.total) : "—"}</b>
+                      <small>{spot ? format(total.n(spot)) : 0} PR</small>
+                    </span>}
+                  </button>
                 </section>
+              </div>
+              <div className="mx-readout" data-active={open} data-selection-ignore="true">
+                <span role="status" aria-live="polite">
+                  {open ? <>
+                    <strong>{stage ? <StageName id={stage} /> : "全部环节"}</strong>
+                    {day && <time dateTime={day}>{when(day)}</time>}
+                    <span>{format(evidence.length)} PR</span>
+                    {stage && <span>{pct(evidence.length, dayTotal ?? total.total)}</span>}
+                  </> : <>点选环节或热力格查看详情</>}
+                </span>
+                {open ? <button type="button" aria-controls={panel + "-details"} onClick={readSelection}>
+                  {view === "guide" ? "查看详解" : "查看 PR"} <ArrowDown size={14} aria-hidden />
+                </button> : <span>单位 {ratio ? "%" : "PR"}</span>}
               </div>
               <div className="mx-grid mx-axis">
                 <div className="mx-tracktitle">
@@ -635,16 +607,17 @@ export default function InferencePanorama({
                     >
                       <button
                         className="mx-node"
+                        aria-label={labels[id]}
                         data-stage={id}
                         aria-controls={panel + "-details"}
                         onClick={() => explain(id)}
                         aria-expanded={stage === id}
-                        title={s.name + (stage === id ? " · 收起详情" : " · 流程详解")}
+                        title={labels[id] + (stage === id ? " · 收起详情" : " · 流程详解")}
                       >
                         <span className="mx-track" aria-hidden>
                           <Icon size={16} strokeWidth={1.7} />
                         </span>
-                        <span>{s.name}</span>
+                        <span title={labels[id]}><StageName id={id} /></span>
                         <ChevronRight className="mx-arrow" size={14} aria-hidden />
                       </button>
                       <div className="mx-days" onMouseLeave={() => setHoverDay("")}>
@@ -659,7 +632,7 @@ export default function InferencePanorama({
                               aria-label={
                                 d.date +
                                 " " +
-                                s.name +
+                                labels[id] +
                                 " " +
                                 count +
                                 " PR" +
@@ -667,7 +640,7 @@ export default function InferencePanorama({
                               }
                               onMouseMove={() => setHoverDay(d.date)}
                               tabIndex={keyboardDay === d.date ? 0 : -1}
-                              title={d.date + " · " + s.name + " · " + count + " PR · " + pct(count, d.total)}
+                              title={d.date + " · " + labels[id] + " · " + count + " PR · " + pct(count, d.total)}
                               className={
                                 "mx-cell" +
                                 (count === 0 ? " zero" : level > 0.73 ? " deep" : "") +
@@ -706,18 +679,18 @@ export default function InferencePanorama({
                       <button
                         aria-controls={panel + "-details"}
                         aria-label={
-                          s.name +
+                          labels[id] +
                           "，累计 " +
                           n +
                           " PR，占比 " +
                           pct(n, total.total) +
-                          (compare ? "，vLLM " + pct(u, up.total) + "，Ascend " + pct(v, down.total) : "")
+                          (compare ? "，vLLM " + pct(u, up.total) + "，Ascend " + pct(v, down.total) + "，" + comparisonGap(up, down, id) : "")
                         }
                         className={"mx-dist" + (compare ? " mx-separate" : "")}
                         onClick={() => pick(id)}
                         aria-pressed={stage === id && !day && view === "pr"}
                         title={
-                          s.name + " · " + n + " PR · " + pct(n, total.total) + "，vLLM " + u + "，Ascend " + v
+                          labels[id] + " · " + n + " PR · " + pct(n, total.total) + "，vLLM " + u + "，Ascend " + v + (compare ? "，" + comparisonGap(up, down, id) : "")
                         }
                       >
                         {!compare ? (

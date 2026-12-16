@@ -26,6 +26,7 @@ import ResearchAssistant from "./ResearchAssistant";
 import WorkbenchSelectionAssistant from "./WorkbenchSelectionAssistant";
 import "./shell.css";
 import "../styles/edition.css";
+import "../styles/directories.css";
 import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
 
 function getPublicMirrorOrigin(): { href: string; host: string } | undefined {
@@ -114,7 +115,12 @@ export default function SiteLayout({
       if (pathname === "/" || previousWasHome) window.scrollTo({ top: 0, behavior: "instant" });
       else window.scrollTo(0, 0);
     }
-    mainRef.current?.focus({ preventScroll: true });
+    const main = mainRef.current;
+    if (main) {
+      // A route change moves the reading cursor. Explicit skip-link focus keeps its indicator.
+      main.dataset.routeFocus = "true";
+      main.focus({ preventScroll: true });
+    }
   }, [pathname, navigation]);
 
   useEffect(() => {
@@ -175,6 +181,7 @@ export default function SiteLayout({
         href="#main-content"
         onClick={(event) => {
           event.preventDefault();
+          if (mainRef.current) delete mainRef.current.dataset.routeFocus;
           mainRef.current?.focus();
         }}
       >
@@ -315,6 +322,7 @@ export default function SiteLayout({
             className={wide ? "docx-main docx-main-wide" : "docx-main"}
             id="main-content"
             ref={mainRef}
+            onBlur={event => { delete event.currentTarget.dataset.routeFocus; }}
             tabIndex={-1}
           >
             {children}
