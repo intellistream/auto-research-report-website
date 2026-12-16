@@ -298,6 +298,7 @@
 }
 
 /* Main Workspace */
+.site-reader-tools:empty { display: none; }
 .site-workspace {
   flex: 1;
 }

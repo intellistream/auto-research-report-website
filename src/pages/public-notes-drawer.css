@@ -177,6 +177,7 @@
 @media screen and (max-width: 1240px) {
   .site-reader-tools:not(:empty) {
     display: flex;
+    isolation: isolate;
     align-items: center;
     gap: 6px;
     max-width: var(--site-reading-width);
