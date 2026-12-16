@@ -1,10 +1,7 @@
-/* The chart determines the rail height. Its own content scrolls independently. */
-.mx-rail {
-  position: relative;
-  min-height: 0;
+.mx-dismiss-label {
+  display: none;
 }
 .mx-inspector {
-  --pad: 18px;
   color: var(--ink);
   background: var(--paper);
   border: 0;
@@ -15,23 +12,6 @@
   outline: 0;
   overflow: hidden;
   font-size: 14px;
-}
-@media (min-width: 900px) {
-  .mx-rail {
-    grid-area: 1 / 2 / 3 / 3;
-    contain: size;
-  }
-  .mx-inspector {
-    position: sticky;
-    top: 66px;
-    width: 100%;
-    height: var(--reader-height, 600px);
-    max-height: max(310px, calc(100dvh - 72px));
-    border-left: 1px solid var(--line);
-  }
-  .mx-inspector .mx-reader {
-    padding: 0 0 0 var(--pad);
-  }
 }
 .mx .mx-reader {
   display: flex;
@@ -516,18 +496,283 @@
   line-height: 1.65;
   padding: 10px 0;
 }
-@media (max-width: 1100px) {
+/* The directory fixes the height of this row. A guide, PR list or empty result
+   can only scroll inside that row and cannot move the chart or the site footer. */
+.mx-rail {
+  grid-area: 1 / 1 / 3 / 2;
+  min-width: 0;
+  min-height: 0;
+}
+@media (min-width: 760px) and (min-height: 650px) {
+  .mx-rail {
+    position: relative;
+    margin-top: clamp(7px, 1.15dvh, 14px);
+  }
+  .mx-reading-area:has(.mx-rail) > :is(.mx-foot, .research-index) {
+    visibility: hidden;
+    pointer-events: none;
+  }
   .mx-inspector {
-    --pad: 14px;
+    position: absolute;
+    inset: 0 0 14px;
+    width: 100%;
+    height: calc(100% - 14px);
+    border-top: 1px solid var(--line);
+  }
+  .mx-reader-head {
+    display: flex;
+    gap: clamp(20px, 3.4vw, 48px);
+    align-items: center;
+    min-height: 44px;
+  }
+  .mx-reader-title {
+    display: contents;
+  }
+  .mx .mx-reader-title h3 {
+    font-size: 17px;
+  }
+  .mx-reader .mx-reader-modes button {
+    height: 44px;
+  }
+  .mx-reader .mx-reader-modes {
+    gap: 18px;
+  }
+  .mx .mx-reader .mx-dismiss {
+    order: 2;
+    margin-left: auto;
+    width: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 5px;
+    font-size: 12px;
+  }
+  .mx-dismiss-label {
+    display: block;
+  }
+  .mx-reader-footer {
+    position: absolute;
+    top: 0;
+    right: 117px;
+    min-height: 44px;
+    border: none;
+    flex-direction: row-reverse;
+  }
+  .mx-reader-footer a {
+    gap: 3px;
+  }
+  .mx-reader-scroll {
+    padding-right: 0;
+  }
+  .mx-guide-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.17fr) minmax(0, 1.04fr);
+    grid-template-rows: auto 1fr auto;
+    gap: 0 clamp(22px, 3vw, 46px);
+    align-items: start;
+    padding: 13px 0;
+  }
+  .mx-guide-content .mx-purpose {
+    grid-area: 1 / 1;
+    z-index: 1;
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.65;
+  }
+  .mx-reader .flow-demo {
+    display: grid;
+    grid-area: 1 / 1 / -1 / -1;
+    grid-template-columns: subgrid;
+    grid-template-rows: subgrid;
+    gap: inherit;
+    align-items: stretch;
+  }
+  .mx-reader .flow-demo-context {
+    grid-area: 3 / 2;
+    border-radius: 0 0 8px 8px;
+    padding: 3px 13px 7px;
+    display: flex;
+    align-items: center;
+    line-height: 1.4;
+    font-size: 12px;
+  }
+  .mx-reader .flow-demo-scene {
+    grid-area: 2 / 2;
+    display: flex;
+    align-items: center;
+    padding: 0 13px;
+  }
+  .mx-reader .flow-demo-board {
+    width: 100%;
+  }
+  .mx-reader .flow-demo-lane {
+    min-height: 38px;
+    padding: 3px 0;
+    gap: 0 6px;
+  }
+  .mx-reader .flow-demo-lane-status {
+    line-height: 1.35;
+  }
+  .mx-reader .flow-demo-lane-heading strong {
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+  .mx-reader .flow-demo-cell {
+    min-height: 26px;
+  }
+  .mx-reader .flow-demo-controls {
+    grid-area: 1 / 2;
+    border-radius: 8px 8px 0 0;
+    padding: 7px 13px 5px;
+    align-items: center;
+  }
+  .mx-reader .flow-demo-steps {
+    grid-area: 1 / 3 / -1 / 4;
+    align-self: start;
+    margin: 0;
+    display: grid;
+  }
+  .mx-reader .flow-demo-steps button {
+    padding: 10px 0;
+  }
+  .mx-reader .flow-demo-steps button:first-child {
+    padding-top: 0;
+  }
+  .mx-reader .guide-step {
+    font-size: 13px;
+  }
+  .mx-reader .guide-result {
+    grid-area: 2 / 1;
+    align-self: start;
+    font-size: 13px;
+  }
+  .mx-reader .guide-more {
+    grid-area: 3 / 1;
+    margin: 8px 0 0;
+    align-content: end;
+    gap: 6px 14px;
+  }
+  .mx-reader .guide-more a {
+    color: var(--sub);
+  }
+  .mx-reader .guide-more button {
+    text-align: left;
+  }
+  .mx-reader .mx-related {
+    display: grid;
+    grid-template-columns: minmax(190px, 25%) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    column-gap: clamp(16px, 2.7vw, 38px);
+    align-items: start;
+    height: 100%;
+    padding-top: 13px;
+  }
+  .mx-reader .mx-pr-summary {
+    grid-area: 3 / 1;
+    max-height: 100%;
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  .mx-reader .mx-related :is(.mx-day-filter, .chapter-intro, .chapter-intro-missing, .mx-purpose) {
+    margin: 0;
+    padding: 0 0 10px;
+    line-height: 1.7;
+  }
+  .mx-reader .mx-related .map-v2-details {
+    display: contents;
+  }
+  .mx-reader .mx-related .map-v2-detail-heading {
+    grid-area: 1 / 1;
+    position: static;
+    padding: 0;
+    margin: 0;
+  }
+  .mx-reader .mx-related .map-v2-pr-list {
+    grid-area: 1 / 2 / -1 / 3;
+    overflow: auto;
+    align-content: start;
+    gap: 0;
+    padding-right: 7px;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+  }
+  .mx-reader .mx-related .map-v2-pagination {
+    grid-area: 2 / 1;
+    align-self: start;
+    position: static;
+    padding: 8px 0 12px;
+    gap: 4px;
+    flex-wrap: wrap;
+    background: none;
+  }
+  .mx-reader .mx-related .map-v2-pr-row {
+    grid-template-columns: 133px minmax(0, 1fr) 76px 14px;
+    grid-template-rows: auto;
+    gap: 8px;
+    padding: 9px 0;
+  }
+  .mx-reader .mx-related .map-v2-repo {
+    justify-self: start;
+  }
+  .mx-reader .mx-related .map-v2-pr-title {
+    grid-area: 1 / 2;
+  }
+  .mx-reader .mx-related time {
+    grid-area: 1 / 3;
+    text-align: right;
+  }
+  .mx-reader .mx-related .map-v2-pr-row > svg {
+    grid-area: 1 / 4;
+  }
+  .mx-reader .mx-related .map-v2-empty {
+    grid-column: 1/-1;
   }
 }
-@media (max-width: 899px) {
+@media (min-width: 760px) and (max-width: 909px) and (min-height: 650px) {
+  .mx .mx-reader-head {
+    gap: 16px;
+  }
+  .mx .mx-reader-title h3 {
+    font-size: 15px;
+  }
+  .mx-reader-modes button svg {
+    display: none;
+  }
+  .mx .mx-reader .mx-reader-modes {
+    gap: 12px;
+  }
+  .mx .mx-reader-footer span {
+    display: none;
+  }
+  .mx .mx-guide-content {
+    column-gap: 16px;
+  }
+  .mx .mx-reader .flow-demo-lane {
+    grid-template-columns: 80px minmax(0, 1fr);
+  }
+  .mx .mx-reader .flow-demo-cell {
+    font-size: 10.5px;
+  }
+  .mx .mx-reader .flow-demo-steps button {
+    gap: 7px;
+  }
+  .mx .mx-reader .guide-step,
+  .mx .mx-reader .guide-result {
+    font-size: 12px;
+  }
+  .mx .mx-reader .mx-purpose {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 759px), (max-height: 649px) {
   html:has(.mx-inspector:modal) {
     overflow: hidden;
     overscroll-behavior: none;
   }
   @media (pointer: fine) {
-    html:has(.mx-inspector:modal) {
+    html:has(.panorama.mx) {
       scrollbar-gutter: stable;
     }
   }

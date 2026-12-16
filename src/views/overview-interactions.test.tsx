@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import OverviewPage from "./OverviewPage";
@@ -148,8 +148,9 @@ describe("integrated inference overview", () => {
       const row = compactNode(map, "scheduling");
       fireEvent.click(row);
       const reader = map.querySelector<HTMLDialogElement>(".mx-inspector")!;
+      expect(reader.closest(".mx-reading-area")).toBe(map.querySelector(".research-index")?.parentElement);
       expect(reader.open).toBe(true);
-      expect(map.querySelector(".mx-layout.with-reader .mx-main .mx-table")).toBeTruthy();
+      expect(map.querySelector(".mx-layout > .mx-main .mx-table")).toBeTruthy();
       expect(map.querySelectorAll(".mx-row")).toHaveLength(8);
       expect(screen.getByRole("region", { name: "环节原理" })).toBeTruthy();
       expect(reader.querySelector(".flow-demo")?.getAttribute("data-stage")).toBe("scheduling");
@@ -334,39 +335,40 @@ describe("integrated inference overview", () => {
     expect(container.querySelectorAll(".mx-ring")).toHaveLength(2);
   });
 
-  it("keeps older cells visible after resizing, then restores the previous dates unless the reader paged", () => {
-    let resize!: (width: number) => void;
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        callback: (changes: { target: HTMLElement; contentRect: { width: number } }[]) => void;
-        constructor(callback: (changes: { target: HTMLElement; contentRect: { width: number } }[]) => void) {
-          this.callback = callback;
-        }
-        observe(el: HTMLElement) {
-          if (el.matches(".mx-axis .mx-days"))
-            resize = (width) => this.callback([{ target: el, contentRect: { width } }]);
-        }
-        disconnect() {}
-      },
-    );
-    const { map } = show();
-    const dates = () =>
-      Array.from(map.querySelectorAll<HTMLTimeElement>(".mx-axis time"), (time) => time.dateTime);
-    for (const userPaged of [false, true]) {
-      act(() => resize(580));
-      const recent = dates();
-      expect(recent).toHaveLength(14);
-      fireEvent.click(screen.getByRole("button", { name: new RegExp(days[13] + " 循环生成") }));
-      act(() => resize(265));
-      expect(dates()).toHaveLength(7);
-      expect(dates()).toContain(days[13]);
-      if (userPaged) fireEvent.click(button("更早日期"));
-      fireEvent.click(button("关闭详情"));
-      act(() => resize(580));
-      expect(dates()).toEqual(userPaged ? days.slice(2).reverse() : recent);
-      if (userPaged) fireEvent.click(button("最新日期"));
+  it("keeps the fourteen-day time axis intact through stage and PR selections", () => {
+    const { map } = show({ from: days[13], to: days[0] });
+    const axis = map.querySelector(".mx-axis .mx-days")!;
+    const expected = days.slice(0, 14).reverse();
+    function stable() {
+      expect(Array.from(axis.querySelectorAll("time"), (el) => el.dateTime)).toEqual(expected);
+      expect(map.querySelectorAll(".mx-cell")).toHaveLength(8 * 14);
+      expect(map.querySelectorAll(".mx-volume button")).toHaveLength(14);
+      expect(map.querySelector(".mx-main .mx-inspector")).toBeNull();
     }
+    stable();
+    fireEvent.click(compactNode(map, "scheduling"));
+    stable();
+    fireEvent.click(compactNode(map, "decode"));
+    stable();
+    fireEvent.click(screen.getByRole("button", { name: /PR 明细/ }));
+    stable();
+    fireEvent.click(button("关闭详情"));
+    stable();
+  });
+  it("holds an older calendar page through stage selection, closing and cell inspection", () => {
+    const { map } = show();
+    const dates = () => Array.from(map.querySelectorAll<HTMLTimeElement>(".mx-axis time"), (e) => e.dateTime);
+    fireEvent.click(button("更早日期"));
+    const previous = days.slice(2).reverse();
+    expect(dates()).toEqual(previous);
+    fireEvent.click(compactNode(map, "prefill"));
+    expect(dates()).toEqual(previous);
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(days[14] + " 循环生成") }));
+    expect(dates()).toEqual(previous);
+    fireEvent.click(button("关闭详情"));
+    expect(dates()).toEqual(previous);
+    fireEvent.click(button("最新日期"));
+    expect(dates()).toEqual(days.slice(0, 14).reverse());
   });
   it("opens old links on the right day and supports keyboard navigation on both axes", () => {
     const { map } = show({ chartStage: "decode", chartDay: days[14], distribution: "compare" });

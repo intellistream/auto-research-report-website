@@ -88,7 +88,7 @@
   grid-column: 1;
   min-width: 0;
   overflow-anchor: none;
-  margin-block: 48px 16px;
+  margin-block: 30px 16px;
   color: var(--ink-primary);
 }
 .research-index a {
@@ -211,28 +211,11 @@
 .research-index a:hover svg {
   color: var(--brand-primary);
 }
-@media (max-width: 899px) {
+@media (max-width: 759px) {
   .research-index {
     gap: 36px;
     grid-template-columns: 1fr;
     margin-top: 16px;
-  }
-}
-@media (min-width: 900px) and (max-width: 1260px) {
-  .with-reader .research-index {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 36px;
-  }
-}
-@media (min-width: 1261px) {
-  .with-reader .research-index {
-    gap: 38px;
-  }
-  .with-reader .research-topics li {
-    padding-left: 28px;
-  }
-  .with-reader .research-topics li > a {
-    font-size: 14px;
   }
 }
 @media (max-width: 520px) {

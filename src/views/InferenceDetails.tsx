@@ -48,8 +48,8 @@ export function InferenceDetails({
   useLayoutEffect(() => {
     const el = dialog.current;
     if (!el) return;
-    // A non-modal side column on desktop, a focus-contained bottom sheet on small screens.
-    const media = window.matchMedia?.("(max-width: 899px)");
+    // The reader shares the directory area on desktop and uses a modal sheet on small screens.
+    const media = window.matchMedia?.("(max-width: 759px), (max-height: 649px)");
     const present = () => {
       if (el.open) el.close?.();
       if (media?.matches && el.showModal) el.showModal();
@@ -72,8 +72,15 @@ export function InferenceDetails({
     };
   }, []);
 
+  function resetReaderScroll() {
+    const area = content.current;
+    if (!area) return;
+    area.scrollTop = 0;
+    const list = area.querySelector(".map-v2-pr-list");
+    if (list) list.scrollTop = 0;
+  }
   useLayoutEffect(() => {
-    if (content.current) content.current.scrollTop = 0;
+    resetReaderScroll();
   }, [scope, view]);
 
   return (
@@ -126,7 +133,8 @@ export function InferenceDetails({
                 aria-label="关闭详情"
                 title="关闭详情 (Esc)"
               >
-                <X size={18} aria-hidden />
+                <span className="mx-dismiss-label">返回目录</span>
+                <X size={17} aria-hidden />
               </button>
             </div>
             {stage && (
@@ -152,29 +160,31 @@ export function InferenceDetails({
             <section
               hidden={showingGuide}
               onClickCapture={(event) => {
-                if ((event.target as Element).closest(".map-v2-pagination button:enabled") && content.current)
-                  content.current.scrollTop = 0;
+                if ((event.target as Element).closest(".map-v2-pagination button:enabled")) resetReaderScroll();
               }}
+              onChangeCapture={resetReaderScroll}
               className="mx-related"
               aria-label={`查看 ${entries.length} 条实际 PR`}
             >
-              {day && (
-                <div className="mx-day-filter">
-                  <button type="button" aria-label="取消单日筛选" onClick={() => select(selection)}>
-                    {day}
-                    <X size={13} aria-hidden />
-                  </button>
-                  <Link to={"/reports/" + day}>
-                    当日日报 <ArrowUpRight size={14} aria-hidden />
-                  </Link>
-                </div>
-              )}
-              {stage && (!day || chapter?.day === day) && (
-                <ChapterIntro chapter={chapter || undefined} omitIntroPrefix />
-              )}
-              {selection === "classification_conflict" && (
-                <p className="mx-purpose">同一条 PR 在不同日报中归入了不同环节。每条仅计入总数一次。</p>
-              )}
+              <div className="mx-pr-summary">
+                {day && (
+                  <div className="mx-day-filter">
+                    <button type="button" aria-label="取消单日筛选" onClick={() => select(selection)}>
+                      {day}
+                      <X size={13} aria-hidden />
+                    </button>
+                    <Link to={"/reports/" + day}>
+                      当日日报 <ArrowUpRight size={14} aria-hidden />
+                    </Link>
+                  </div>
+                )}
+                {stage && (!day || chapter?.day === day) && (
+                  <ChapterIntro chapter={chapter || undefined} omitIntroPrefix />
+                )}
+                {selection === "classification_conflict" && (
+                  <p className="mx-purpose">同一条 PR 在不同日报中归入了不同环节。每条仅计入总数一次。</p>
+                )}
+              </div>
               <PRList
                 key={scope}
                 items={entries}

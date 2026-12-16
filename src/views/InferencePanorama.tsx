@@ -35,6 +35,7 @@ import { uniquePRs } from "../pages/ReportTrends";
 import { prDirection } from "../pages/direction-distribution";
 import { donutArc } from "../donut";
 
+const daysPerPage = 14;
 const steps: { id: DemoStage; name: string; icon: LucideIcon; branch?: boolean }[] = [
   { id: "startup", name: "模型准备", icon: Box },
   { id: "scheduling", name: "请求调度", icon: ListOrdered },
@@ -136,13 +137,9 @@ export default function InferencePanorama({
     panel = useId();
   const root = useRef<HTMLElement>(null),
     dialog = useRef<HTMLDialogElement>(null);
-  const [columns, setColumns] = useState(14),
-    [back, setBack] = useState(0);
+  const [back, setBack] = useState(0);
   const [hover, setHover] = useState<Stage | null>(null),
     [hoverDay, setHoverDay] = useState("");
-  const dateAxis = useRef<HTMLDivElement>(null);
-  // When opening the reader narrows the calendar, restore the original dates on close.
-  const initialWindow = useRef<number | null>(null);
   const lastTrigger = useRef<HTMLElement | null>(null);
   const source = q.get("source") || "",
     selected = (q.get("stage") || q.get("chartStage")) as Stage,
@@ -161,7 +158,7 @@ export default function InferencePanorama({
       ? "guide"
       : "pr";
   const focus = hover || (hoverDay ? null : stage);
-  const width = Math.min(scopedDays.length, columns),
+  const width = Math.min(scopedDays.length, daysPerPage),
     max = Math.max(0, scopedDays.length - width),
     skip = Math.min(back, max);
   const shown = scopedDays.slice(skip, skip + width).reverse();
@@ -200,35 +197,18 @@ export default function InferencePanorama({
     return stage ? base.filter((e) => prDirection(e) === stage) : base;
   }, [stage, day, stats, entries]);
   useLayoutEffect(() => {
-    const el = dateAxis.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    // Size by the actual date axis. A narrower chart still shows complete days, including the selected one.
-    const chart = el.closest<HTMLElement>(".mx-main");
-    const layout = chart?.parentElement;
-    const resize = (w: number) => {
-      if (w > 0) setColumns(Math.max(2, Math.min(14, Math.floor((w + 4) / (w >= 470 ? 34 : 38)))));
-    };
-    resize(el.getBoundingClientRect().width);
-    const obs = new ResizeObserver((changes) => {
-      for (const entry of changes) {
-        if (entry.target === el) resize(entry.contentRect.width);
-        else layout?.style.setProperty("--reader-height", entry.contentRect.height + "px");
-      }
-    });
-    if (chart) obs.observe(chart);
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [scopedDays.length > 0]);
-  useLayoutEffect(() => {
-    initialWindow.current = null;
     setBack(0);
   }, [scopedDays]);
   useLayoutEffect(() => {
-    // Restore the visible window for links into an older cell, including after a resize.
+    // An older daily deep link may need another page. Opening a stage never changes the page.
     if (!day) return;
     const index = scopedDays.indexOf(day);
-    setBack((prev) => (index >= prev && index < prev + columns ? prev : Math.floor(index / columns) * columns));
-  }, [scopedDays, columns, day]);
+    setBack((prev) =>
+      index >= prev && index < prev + daysPerPage
+        ? prev
+        : Math.min(max, Math.floor(index / daysPerPage) * daysPerPage),
+    );
+  }, [scopedDays, max, day]);
   const wasOpen = useRef(false);
   useLayoutEffect(() => {
     if (!open && wasOpen.current) {
@@ -248,14 +228,11 @@ export default function InferencePanorama({
   function show(s: Stage | null, date = "", next: DetailView = "pr") {
     setHover(null);
     setHoverDay("");
-    if (!open) initialWindow.current = skip;
     // Keep the PR view if changing the period removes a selected day.
     const detail = next === "pr" ? "pr" : date ? "guide" : "";
     edit({ stage: s || "", chartDay: date, chartStage: "", detail });
   }
   function close() {
-    if (initialWindow.current !== null) setBack(initialWindow.current);
-    initialWindow.current = null;
     setHover(null);
     setHoverDay("");
     edit({ stage: "", chartDay: "", chartStage: "", detail: "" });
@@ -276,7 +253,6 @@ export default function InferencePanorama({
             null);
   }
   function paging(n: number) {
-    initialWindow.current = null;
     setBack(Math.max(0, Math.min(max, n)));
     setHoverDay("");
   }
@@ -350,7 +326,7 @@ export default function InferencePanorama({
           {children}
         </>
       ) : (
-        <div className={"mx-layout" + (open ? " with-reader" : "")}>
+        <div className="mx-layout">
           <div className="mx-main" onClickCapture={rememberTrigger}>
             <div className="mx-table" onKeyDown={moveCell}>
               <div className="mx-grid mx-summary">
@@ -489,10 +465,11 @@ export default function InferencePanorama({
                     <span>流程图</span>
                   </button>
                 </div>
-                <div className="mx-days" ref={dateAxis}>
+                <div className="mx-days">
                   {visible.map((d) => (
-                    <time key={d.date} dateTime={d.date} className={pin === d.date ? "mx-pin" : ""}>
-                      {when(d.date)}
+                    <time key={d.date} title={d.date} dateTime={d.date} className={pin === d.date ? "mx-pin" : ""}>
+                      <span>{when(d.date).slice(0, 3)}</span>
+                      {when(d.date).slice(3)}
                     </time>
                   ))}
                 </div>
@@ -591,10 +568,16 @@ export default function InferencePanorama({
                               {!count ? (
                                 "·"
                               ) : ratio ? (
-                                <span>
-                                  {(100 * value).toFixed(1)}
-                                  <small>%</small>
-                                </span>
+                                <>
+                                  <span className="mx-exact">
+                                    {(100 * value).toFixed(1)}
+                                    <small>%</small>
+                                  </span>
+                                  <span className="mx-rounded">
+                                    {Math.round(value * 100)}
+                                    <small>%</small>
+                                  </span>
+                                </>
                               ) : (
                                 count
                               )}
@@ -647,7 +630,36 @@ export default function InferencePanorama({
                 })}
               </div>
             </div>
-            <div className="mx-foot">
+          </div>
+          <dialog
+            id={panel + "-flow"}
+            aria-label="完整推理流程"
+            ref={dialog}
+            className="mx-dialog"
+            onClick={(e) => {
+              if (e.target === dialog.current) dialog.current.close();
+            }}
+          >
+            <div>
+              <header>
+                <b>完整推理流程</b>
+                <button aria-label="关闭" onClick={() => dialog.current?.close()}>
+                  <X size={18} />
+                </button>
+              </header>
+              <CompleteInferenceFlow
+                embedded
+                entries={entries}
+                selection={stage}
+                onSelect={(s) => {
+                  dialog.current?.close();
+                  show(s, "", "guide");
+                }}
+              />
+            </div>
+          </dialog>
+          <div className="mx-reading-area">
+            <div className="mx-foot" onClickCapture={rememberTrigger}>
               <div className="mx-actions">
                 <button
                   type="button"
@@ -694,50 +706,23 @@ export default function InferencePanorama({
                 <i /> 高
               </span>
             </div>
-          </div>
-          <dialog
-            id={panel + "-flow"}
-            aria-label="完整推理流程"
-            ref={dialog}
-            className="mx-dialog"
-            onClick={(e) => {
-              if (e.target === dialog.current) dialog.current.close();
-            }}
-          >
-            <div>
-              <header>
-                <b>完整推理流程</b>
-                <button aria-label="关闭" onClick={() => dialog.current?.close()}>
-                  <X size={18} />
-                </button>
-              </header>
-              <CompleteInferenceFlow
-                embedded
-                entries={entries}
+            {open && (
+              <InferenceDetails
+                panel={panel}
+                entries={evidence}
+                intros={intros}
+                scope={scope}
                 selection={stage}
-                onSelect={(s) => {
-                  dialog.current?.close();
-                  show(s, "", "guide");
-                }}
+                day={day}
+                select={(s) => show(s, "", "pr")}
+                onReturn={close}
+                view={view}
+                changeView={(next) => show(stage, day, next)}
+                explain={(id) => show(id, "", "guide")}
               />
-            </div>
-          </dialog>
-          {open && (
-            <InferenceDetails
-              panel={panel}
-              entries={evidence}
-              intros={intros}
-              scope={scope}
-              selection={stage}
-              day={day}
-              select={(s) => show(s, "", "pr")}
-              onReturn={close}
-              view={view}
-              changeView={(next) => show(stage, day, next)}
-              explain={(id) => show(id, "", "guide")}
-            />
-          )}
-          {children}
+            )}
+            {children}
+          </div>
         </div>
       )}
     </section>

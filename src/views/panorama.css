@@ -288,18 +288,6 @@
   grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
 }
-@media (min-width: 900px) {
-  .mx-layout.with-reader {
-    grid-template-columns: minmax(0, 1fr) clamp(340px, 30vw, 394px);
-    gap: clamp(18px, 1.9vw, 32px);
-  }
-}
-@media (min-width: 900px) and (max-width: 1080px) {
-  .mx-layout.with-reader {
-    grid-template-columns: minmax(0, 1fr) 318px;
-    gap: 17px;
-  }
-}
 .mx-main {
   container: board / inline-size;
 }
@@ -676,6 +664,25 @@
 .mx-cell:has(small) > span {
   font-size: clamp(10.5px, 30cqi, 12px);
 }
+.mx-cell .mx-rounded {
+  display: none;
+}
+@container (width < 30px) {
+  .mx-cell > .mx-exact {
+    display: none;
+  }
+  .mx-cell > .mx-rounded {
+    display: inline;
+  }
+  .mx .mx-cell:has(small) > .mx-rounded {
+    font-size: 10px;
+  }
+}
+@container (width < 21px) {
+  .mx-cell .mx-rounded small {
+    display: none;
+  }
+}
 .mx-cell small {
   font-size: 0.78em;
 }
@@ -836,28 +843,159 @@
   outline: none;
 }
 
-/* Each chart adapts to its actual column, without changing row positions when the inspector opens. */
-@media (min-width: 721px) and (max-height: 850px) {
+/* Give the chart and its date axis the full content width in every reading state. */
+.mx-reading-area {
+  container: board / inline-size;
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.mx-reading-area > .mx-foot {
+  grid-area: 1 / 1;
+}
+.mx-reading-area > .research-index {
+  grid-area: 2 / 1;
+}
+@media (min-width: 760px) {
   .panorama.mx {
-    --chart: clamp(75px, calc(11vh - 4px), 89px);
-    --row: clamp(37px, calc(9vh - 28px), 45px);
-    --axis: 39px;
-    --summary-top: 14px;
+    --row: clamp(31px, calc(4.7dvh - 6px), 45px);
+    --chart: clamp(68px, 8.8dvh, 98px);
+    --axis: clamp(30px, 3.9dvh, 42px);
+    --summary-top: clamp(8px, 1.35dvh, 16px);
+    --head: 28px;
   }
   .mx .panorama-head {
-    padding-bottom: 16px;
+    padding-bottom: clamp(12px, 1.7dvh, 20px);
   }
   .mx .mx-title h1 {
-    font-size: 26px;
+    font-size: clamp(24px, 2vw, 29px);
   }
   .mx .mx-range {
     margin-top: 5px;
   }
-  .mx-foot {
-    margin-top: 11px;
-    height: 52px;
+  .mx .mx-foot {
+    margin-top: clamp(7px, 1.15dvh, 14px);
+    height: clamp(40px, 5dvh, 52px);
+  }
+  .mx .mx-summary :is(.mx-value, .mx-volume, .mx-rings) {
+    margin-top: 5px;
+  }
+  .mx .mx-stat .mx-value {
+    gap: clamp(4px, 0.75dvh, 10px);
+    padding-bottom: 4px;
+  }
+  .mx .mx-value strong {
+    font-size: clamp(30px, min(4.05cqi, 5dvh), 49px);
+  }
+  .mx .mx-repos {
+    font-size: 11.5px;
+    gap: 2px 12px;
   }
 }
+@media (min-width: 910px) and (max-width: 1040px) {
+  .mx .mx-title {
+    display: block;
+    width: auto;
+  }
+  .mx .panorama-head {
+    gap: 10px;
+  }
+  .mx .mx-range {
+    font-size: 11.5px;
+    gap: 4px;
+  }
+  .mx .pill-btn {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+  .mx .panorama-filter-line {
+    gap: 7px;
+  }
+}
+@media (min-width: 760px) and (max-width: 909px) {
+  .mx .panorama-head {
+    gap: 9px;
+  }
+  .mx .mx-title {
+    display: flex;
+    width: 100%;
+  }
+  .mx .mx-range {
+    margin-top: 0;
+  }
+}
+@media (min-width: 760px) and (max-height: 810px) {
+  .mx .mx-value strong {
+    font-size: clamp(28px, 3.65cqi, 39px);
+  }
+  .mx .mx-stat .mx-value {
+    gap: 4px;
+    padding-bottom: 1px;
+  }
+  .mx .mx-repos {
+    font-size: 11px;
+    line-height: 1.35;
+  }
+  .mx .mx-title h1 {
+    font-size: 24px;
+  }
+  .mx .panorama-head {
+    padding-bottom: 10px;
+  }
+  .mx .mx-foot {
+    height: 39px;
+    margin-top: 6px;
+  }
+  .mx .mx-row .mx-days {
+    height: calc(var(--row) - 4px);
+  }
+}
+@media (min-width: 936px) and (max-width: 1160px) {
+  .mx .mx-table {
+    --l: 16%;
+    --g: 2%;
+    --r: 22%;
+  }
+  .mx .mx-axis .mx-days {
+    font-size: 11.5px;
+  }
+}
+@media (min-width: 760px) and (max-width: 935px) {
+  .mx .mx-table {
+    --l: 17.5%;
+    --r: 22%;
+    --g: 2%;
+    --unit: 3px;
+  }
+  .mx .mx-node {
+    gap: 6px;
+  }
+  .mx .mx-period {
+    font-size: 11px;
+  }
+  .mx .mx-period > span {
+    display: inline;
+  }
+  .mx .mx-period button {
+    width: 16px;
+  }
+  .mx .mx-summary header {
+    gap: 4px;
+  }
+  .mx .mx-table .mx-axis .mx-days time span {
+    display: none;
+  }
+  .mx .mx-table .mx-axis .mx-days {
+    font-size: 12px;
+  }
+  .mx .mx-table .mx-cell:has(small) > span {
+    font-size: 10.5px;
+  }
+  .mx .mx-cell small {
+    font-size: 0.7em;
+  }
+}
+
 @container board (width < 1080px) {
   .mx-table {
     --l: clamp(144px, 17.5cqi, 180px);
@@ -1144,39 +1282,19 @@
     font-size: 11px;
   }
 }
-@container board (485px <= width < 680px) {
-  .mx-rings:not(:has(.mx-pair)) {
-    flex-direction: column;
-    justify-content: center;
-    gap: 3px;
-    padding-bottom: 1px;
-  }
-  .mx-rings:not(:has(.mx-pair)) .mx-ring {
-    height: min(68%, 64px);
-    max-width: 100%;
-  }
-  .mx-key span {
-    display: none;
-  }
-  .mx-key strong {
-    font-size: 12px;
-  }
-}
-@container board (width < 485px) {
+/* Preserve the shared calendar on phones. Each stage label and its totals
+   get one line above the 14 cells, which can use the entire board width. */
+@container board (width < 700px) {
   .mx-table {
-    --l: 24%;
-    --r: 21%;
-    --g: 8px;
-    --row: 42px;
-    --axis: 38px;
-    --chart: 70px;
+    --unit: clamp(2px, 0.7cqi, 4px);
     --head: 28px;
+    --chart: 66px;
     --summary-top: 12px;
   }
   .mx-grid.mx-summary {
-    grid-template-columns: 0.87fr 1.13fr;
+    grid-template-columns: 0.86fr 1.14fr;
     grid-template-rows: auto auto;
-    gap: 10px 24px;
+    gap: 8px 22px;
     position: relative;
   }
   .mx-summary :is(.mx-value, .mx-volume, .mx-rings) {
@@ -1189,20 +1307,19 @@
   .mx-stat:after {
     content: "";
     position: absolute;
-    right: -12px;
-    top: 6px;
-    bottom: 5px;
+    right: -11px;
+    top: 5px;
+    bottom: 3px;
     width: 1px;
     background: var(--line);
   }
   .mx-value strong {
-    font-size: 30px;
+    font-size: 29px;
   }
   .mx-repos {
-    font-size: 11.5px;
-  }
-  .mx .mx-tracktitle h2 {
-    font-size: 12px;
+    font-size: 11px;
+    line-height: 1.35;
+    gap: 2px;
   }
   .mx-stat .mx-value {
     gap: 5px;
@@ -1213,11 +1330,11 @@
     grid-row: 1;
   }
   .mx-rings {
-    gap: 8px;
+    gap: 9px;
     padding-bottom: 0;
   }
   .mx-ring {
-    max-width: 46%;
+    max-width: 45%;
   }
   .mx-key small,
   .mx-key span,
@@ -1235,104 +1352,162 @@
     grid-row: 2;
     grid-column: 1/-1;
     border-top: 1px solid var(--rule);
-    padding-top: 10px;
-  }
-  .mx-trend .mx-volume {
-    margin-left: calc(var(--l) + var(--g));
-    margin-right: calc(var(--r) + var(--g));
+    padding-top: 8px;
   }
   .mx .mx-period {
-    margin-left: 4px;
+    gap: 1px;
+    margin-left: 1px;
+    font-size: 11px;
   }
   .mx-period > span {
     display: inline;
   }
-  .mx .mx-period button.mx-prev,
-  .mx .mx-period button.mx-next {
-    position: absolute;
-    bottom: 11px;
-    min-height: 32px;
-    width: calc(var(--r) - 2px);
-    border: 1px solid var(--line);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 6px;
-    color: var(--sub);
+  .mx .mx-period button {
+    width: 22px;
+    height: 28px;
   }
-  .mx .mx-period button:disabled {
-    opacity: 0.5;
-  }
-  .mx-period .mx-prev {
-    left: 0;
-  }
-  .mx-period .mx-next {
-    right: 0;
-  }
-  .mx-period .mx-prev:after {
-    content: "更早";
-  }
-  .mx-period .mx-next:before {
-    content: "更近";
-  }
-  .mx .mx-period button[aria-label="最新日期"] {
-    width: 20px;
+  .mx .mx-period:has(.mx-prev:disabled):has(.mx-next:disabled) button {
+    display: none;
   }
   .mx .mx-mode button {
-    padding-inline: 8px;
+    padding-inline: 6px;
+  }
+  .mx .mx-trend .mx-volume {
+    height: 60px;
+  }
+  .mx .mx-volume button {
+    font-size: 11px;
+  }
+  .mx-volume button i {
+    width: 63%;
+  }
+  .mx-grid.mx-axis,
+  .mx-grid.mx-row {
+    grid-template-columns: minmax(100px, 1fr) minmax(0, 1.65fr);
+    column-gap: 14px;
+    height: auto;
+  }
+  .mx-grid.mx-axis {
+    grid-template-rows: 24px 32px;
+  }
+  .mx-axis .mx-days {
+    grid-column: 1/-1;
+    grid-row: 1;
+    color: var(--sub);
+    font-size: 11px;
+  }
+  .mx-axis time span {
+    display: none;
+  }
+  .mx .mx-tracktitle {
+    gap: 6px;
+    justify-content: flex-start;
+  }
+  .mx .mx-tracktitle h2 {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .mx .mx-link {
+    width: 22px;
+  }
+  .mx .mx-grid.mx-row {
+    grid-template-rows: 32px 26px;
+    padding-bottom: 5px;
+  }
+  .mx .mx-row .mx-days {
+    height: 100%;
+    grid-column: 1/-1;
+    grid-row: 2;
   }
   .mx .mx-node {
-    font-size: 12px;
-    gap: 5px;
-    white-space: normal;
+    font-size: 12.5px;
+    gap: 7px;
   }
-  .mx .mx-node span:last-of-type {
-    word-break: keep-all;
-  }
-  .mx-track svg {
-    width: 14px;
+  .mx .mx-node .mx-arrow {
+    display: block;
+    margin-left: 1px;
+    width: 12px;
   }
   .mx-track {
     width: 16px;
   }
-  .mx .mx-link {
-    width: 16px;
+  .mx-track svg {
+    width: 14px;
   }
-  .mx .mx-tracktitle {
-    gap: 3px;
-    justify-content: flex-start;
-  }
-  .mx .mx-node .mx-arrow {
+  .mx-track:before,
+  .mx-track:after {
     display: none;
   }
-  .mx-comp-title i {
-    display: none;
+  .mx .mx-row .mx-dist:not(.mx-separate),
+  .mx .mx-axis .mx-labels:not(.mx-comp-title) {
+    grid-template-columns: minmax(0, 1fr) 33px 44px;
+    grid-template-rows: auto;
+    gap: 7px;
+    align-items: center;
+    text-align: right;
+  }
+  .mx .mx-axis .mx-labels:not(.mx-comp-title) > span:first-child {
+    display: block;
+    text-align: left;
+  }
+  .mx .mx-axis .mx-labels:not(.mx-comp-title) > span:nth-child(2),
+  .mx .mx-row .mx-n {
+    text-align: right;
+  }
+  .mx .mx-row .mx-dist > .mx-bar {
+    grid-column: 1;
+    grid-row: 1;
+    height: 5px;
+  }
+  .mx .mx-group b,
+  .mx .mx-dist {
+    font-size: 11.5px;
+  }
+  .mx .mx-row .mx-dist .mx-group {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    text-align: right;
   }
   .mx .mx-comp-title,
   .mx .mx-dist.mx-separate {
-    gap: 3px;
+    gap: 12px;
   }
   .mx-comp-title span {
+    font-size: 11px;
+    justify-content: end;
+  }
+  .mx .mx-row .mx-cell {
+    font-size: 11.5px;
+  }
+  .mx .mx-row .mx-cell.zero {
+    font-size: 15px;
+  }
+  .mx .mx-cell.minor:not(:hover, :focus-visible, [aria-pressed="true"]) span {
+    visibility: hidden;
+  }
+}
+@container board (width < 375px) {
+  .mx-trend header {
+    gap: 2px;
+  }
+  .mx .mx-period {
+    font-size: 10.5px;
+  }
+  .mx .mx-period button {
+    width: 18px;
+  }
+  .mx .mx-mode button {
+    padding-inline: 4px;
+  }
+  .mx .mx-table h2 {
+    font-size: 12px;
+  }
+  .mx .mx-period:has(button[aria-label="最新日期"]) > span {
     font-size: 10px;
   }
-  .mx-comp-title span:first-child,
-  .mx-group:first-child b {
-    color: var(--rblue);
-  }
-  .mx-comp-title span + span,
-  .mx-group + .mx-group b {
-    color: var(--rviolet);
-    justify-content: end;
-    text-align: right;
-  }
-  .mx .mx-dist,
-  .mx .mx-group b,
-  .mx-axis .mx-days {
-    font-size: 11px;
-  }
-  .mx .mx-dist .mx-group + .mx-group {
-    text-align: right;
-  }
+}
+@container board (width < 485px) {
   .mx-foot {
     height: auto;
     flex-wrap: wrap;
