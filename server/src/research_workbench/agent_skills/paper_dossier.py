@@ -83,6 +83,9 @@ def parents(store, db, control, identity, manifest, spans):
         "SELECT d.* FROM research_dossier d JOIN agent_skill_runs r ON r.run_id=d.run_id WHERE d.project_id=? AND d.readable_until>? AND r.state='completed' ORDER BY r.created_at DESC,d.rowid DESC",
         (manifest.projectId, store.clock()),
     ):
+        cp = json.loads(store.run_row(db, row["run_id"])["checkpoint_json"])
+        if "turn" in cp or cp.get("recheck"):
+            continue
         body = json.loads(row["body_json"])
         if not set(body["directory"]) <= spans.keys() or not any(
             verified_fact(c, spans) for c in body["claims"]
@@ -254,7 +257,11 @@ def read(store, identity, project, aid, revision):
                 if digest([old, old_issues]) != plan["index"]:
                     raise fail(404, "not_found")
         body = json.loads(row[1])
-        facts = list(public_facts(body, spans))
+        facts = (
+            []
+            if json.loads(run["checkpoint_json"]).get("recheck")
+            else list(public_facts(body, spans))
+        )
         for stat in body["coverage"].values():
             stat["full"] = fully_read(stat)
         return dict(

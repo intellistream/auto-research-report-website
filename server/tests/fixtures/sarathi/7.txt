@@ -1,0 +1,158 @@
+0
+250
+500
+750
+1000
+1250
+1500
+1750
+2000
+Number of Tokens
+0
+200
+400
+600
+800
+1000
+1200
+1400
+Arithmetic Intensity (FLOPs/bytes)
+Decode
+Prefill
+Balanced - Sarathi-Serve
+Memory Bound Region - Low MFU
+Compute Bound Region - Low MBU
+Figure 5: Arithmetic intensity trend for LLaMA2-70B lin-
+ear operations with different number of token running on
+four A100s. Decode batches have low arithmetic intensity
+i.e., they are bottlenecked by memory fetch time, leading to
+low compute utilization. Prefill batches are compute bound
+with sub-optimal bandwidth utilization. Sarathi-Serve forms
+balanced batches by combining decodes and prefill chunks to
+maximize both compute and bandwidth utilization.
+an iteration for LLaMA2-70B as a function of the number of
+tokens. Note that execution time increases only marginally in
+the beginning i.e., as long as the batch is in a memory-bound
+regime, but linearly afterwards i.e., when the batch becomes
+compute-bound.2
+Takeaway-2: Decode batches operate in memory-bound
+regime leaving compute underutilized. This implies that more
+tokens can be processed along with a decode batch without
+significantly increasing its latency.
+3.2
+Throughput-Latency Trade-off
+Iteration-level batching improves system throughput but we
+show that it comes at the cost of high TBT latency due to a
+phenomenon we call generation stalls.
+Figure 7 compares different scheduling policies. The ex-
+ample shows a timeline (left to right) of requests A, B, C
+and D. Requests A and B are in decode phase at the start of
+the interval and after one iteration, requests C and D enter
+the system. Orca and vLLM both use FCFS iteration-level
+batching with eager admission of prefill requests but differ in
+their batch composition policy. Orca supports hybrid batches
+composed of both prefill and decode requests whereas vLLM
+only supports batches that contain either all prefill or all de-
+code requests. Irrespective of this difference, both Orca and
+vLLM can improve throughput by maximizing the batch size
+2Theoretically, we expect the operators to become compute-bound at
+∼200 tokens on A100 GPUs, however, in practice we observe that it hap-
+pens at ∼500-600 tokens for higher tensor parallel dimensions due to fixed
+overheads.
+128
+256
+512
+1024
+2048
+4096
+Number of tokens
+0
+200
+400
+600
+800
+1000
+Time (ms)
+TP-2
+TP-4
+Figure 6: Linear layer execution time as function of number of
+tokens in a batch for LLaMA2-70B on A100(s) with different
+tensor parallel degrees. When the number of tokens is small,
+execution time is dictated by the cost of fetching weights from
+HBM memory. Hence, execution time is largely stagnant in
+the 128-512 tokens range, especially for higher tensor parallel
+degrees. Once the number of tokens in the batch cross a
+critical threshold, the operation become compute bound and
+the runtime increases linearly with number of tokens.
+Ad , Bd
+Cp
+Dp
+C, D enter
+Decodes for A, B stalled 
+Timeline
+vLLM
+Ad , Bd
+Cp, Dp, Ad, Bd
+C, D enter
+Decodes for A, B stalled 
+Ad , Bd
+C, D enter
+…
+…
+Ad , Bd
+Ad , Bd
+Bd
+Bd
+…
+Cp, Dp
+A exits
+B exits
+Prefills for C, D stalled 
+Prefill
+Prioritized
+Schedules 
+Decode 
+Prioritized
+Schedule 
+TBT without 
+prefill interference
+TBT with 
+prefill interference
+Ad , Bd
+Ad , Bd, Cp1
+Ad , Bd, Cp2
+…
+No stalls
+A exits
+B exits
+C, D enter
+Stall-free
+Schedule 
+Ad , Bd, Cd, Dd
+Bd, Cd, Dp1
+Bd, Cd, Dp2
+A exits
+Ad , Bd, Cd, Dd
+Orca
+FasterTransformer
+Sarathi-Serve
+Figure 7: A generation stall occurs when one or more prefills
+are scheduled in between consecutive decode iterations of
+a request. A, B, C and D represent different requests. Sub-
+script d represents a decode iteration, p represents a full prefill
+and p0, p1 represent two chunked prefills of a given prompt.
+vLLM induces generation stalls by scheduling as many pre-
+fills as possible before resuming ongoing decodes. Despite
+supporting hybrid batches, Orca cannot mitigate generation
+stalls because the execution time of batches containing long
+prompts remains high. FasterTransformer is free of generation
+stalls as it finishes all ongoing decodes before scheduling a
+new prefill but compromises on throughput due to low decode
+batch size. In contrast, Sarathi-Serve generates a schedule
+that eliminates generation stalls yet delivers high throughput.
+in subsequent decode iterations. However, eagerly scheduling
+prefills of requests C and D delays the decodes of already
+running requests A and B because an iteration that computes
+one or more prefills can take several seconds depending on the
+122    18th USENIX Symposium on Operating Systems Design and Implementation
+USENIX Association

@@ -45,8 +45,6 @@
 .acl-runtime-kind { color: var(--reading-muted); font-size: 0.71rem; font-weight: 660; }
 .acl-runtime-object > strong { color: var(--reading-ink); overflow-wrap: anywhere; }
 .acl-runtime-detail { display: grid; min-width: 0; overflow-wrap: anywhere; color: var(--reading-muted); font-size: 0.8rem; }
-.acl-runtime-detail > span { grid-area: 1 / 1; }
-.acl-runtime-detail [data-visible="false"] { visibility: hidden; }
 .acl-runtime-object[data-tone="active"] { border-color: var(--reading-accent); background: var(--reading-selected); }
 .acl-runtime-object[data-tone="active"] .acl-runtime-kind { color: var(--reading-accent); }
 .acl-runtime-object[data-tone="warning"] { border-color: var(--reading-warning-rule); background: var(--reading-warm); }

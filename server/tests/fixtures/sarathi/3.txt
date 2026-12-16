@@ -1,0 +1,111 @@
+that increasing load can significantly increase tail latency in a
+state-of-the-art LLM serving system vLLM [53].
+Each LLM inference request goes through two phases – a
+prefill phase followed by a decode phase. The prefill phase
+corresponds to the processing of the input prompt and the
+decode phase corresponds to the autoregressive token genera-
+tion. The prefill phase is compute-bound because it processes
+all tokens of an input prompt in parallel whereas the decode
+phase is memory-bound because it processes only one token
+per-request at a time. Therefore, decodes benefit significantly
+from batching because larger batches can use GPUs more
+efficiently whereas prefills do not benefit from batching.
+Current LLM inference schedulers can be broadly classified
+into two categories1, namely, prefill-prioritizing and decode-
+prioritizing depending on how they schedule the prefill and
+decode phases while batching requests. In this paper, we argue
+that both strategies have fundamental pitfalls that make them
+unsuitable for serving online inference (see Figure 2).
+Traditional request-level batching systems such as Faster-
+Transformer [7] employ decode-prioritizing scheduling.
+These systems submit a batch of requests to the execution
+engine that first computes the prefill phase of all requests and
+then schedules their decode phase. The batch completes only
+after all requests in it have finished their decode phase i.e.,
+new prefills are not scheduled as long as one or more requests
+are doing decodes. This strategy optimizes inference for la-
+tency metric time-between-tokens or TBT – an important
+performance metric for LLMs. This is because new requests
+do not affect the execution of ongoing requests in their de-
+code phase. However, decode-prioritizing schedulers severely
+compromise on throughput because even if some requests in a
+batch finish early, the execution continues with reduced batch
+size until the completion of the last request.
+Orca [75] introduced iteration-level batching wherein re-
+quests can dynamically enter or exit a batch at the granu-
+larity of individual iterations. Iteration-level batching im-
+proves throughput by avoiding inefficiencies of request-level
+batching systems. Orca and several other recent systems
+like vLLM [23] combine iteration-level batching with prefill-
+prioritizing scheduling wherein they eagerly schedule the
+prefill phase of one or more requests first i.e., whenever GPU
+memory becomes available. This way, prefill-prioritizing
+schedulers have better throughput because computing pre-
+fills first allows subsequent decodes to operate at high batch
+sizes. However, prioritizing prefills leads to high latency be-
+cause it interferes with ongoing decodes. Since prefills can
+take arbitrarily long time depending on the lengths of the
+given prompts, prefill-prioritizing schedulers lead to an unde-
+sirable phenomenon that we refer to as generation stalls in
+this paper. For example, Figure 1a shows that a generation
+stall in vLLM can last over several seconds.
+Another challenge introduced by traditional iteration-level
+1We classify recent schedulers Splitwise [58] and DistServe [77] under a
+third category “disaggregated” and discuss them in §6.
+TBT Latency
+Throughput
+vLLM
+Prefill prioritizing
+FasterTransformer
+Decode prioritizing
+Orca
+Prefill prioritizing
+Sarathi-Serve
+Stall-free 
+batching
+Iteration-level
+batching
+Paged
+Attention
+Figure 2: Current LLM serving systems involve a tradeoff be-
+tween throughput and latency depending on their scheduling
+policy. Prioritizing prefills optimizes throughput but sacrifices
+TBT (time-between-tokens) tail latency whereas prioritizing
+decodes has the opposite effect. Sarathi-Serve serves high
+throughput with low TBT latency via stall-free batching. (The
+figure is illustrative and actual values will depend on the
+model and workload characteristics.)
+scheduling systems like Orca [75] is pipeline stalls or bub-
+bles [49]. These appear in pipeline-parallelism (PP) deploy-
+ments that are needed to scale LLM inference across several
+nodes. In servers with high bandwidth connectivity such as
+NVIDIA DGX A100 [16], tensor-parallelism (TP) [64] can
+enable deployment of an LLM on up to 8 GPUs, supporting
+large batch sizes with low latencies. However, TP can have
+prohibitively high latencies when hyper-clusters are unavail-
+able [33]. Thus, as an alternative to TP, pipeline-parallelism
+(PP) [33, 55] is typically used across commodity networks.
+Existing systems rely on micro-batches to mitigate pipeline
+stalls or bubbles [49]. However, the standard micro-batch
+based scheduling can still lead to pipeline bubbles due to the
+unique characteristics of LLM inference. Specifically, LLM
+inference consists of a mixture of varying length prefills and
+decodes. The resulting schedule can thus have wildly vary-
+ing runtimes across different micro-batches that waste GPU
+cycles and degrade the overall system throughput.
+To address these challenges, we propose Sarathi-Serve, a
+scheduler to balance the throughput-latency tradeoff for scal-
+able online LLM inference serving. Sarathi-Serve is based
+on two key ideas: chunked-prefills and stall-free scheduling.
+Chunked-prefills splits a prefill request into equal compute-
+sized chunks and computes a prompt’s prefill phase over mul-
+tiple iterations (each with a subset of the prompt tokens).
+Stall-free scheduling allows new requests to join a running
+batch without pausing ongoing decodes. This involves con-
+structing a batch by coalescing all the on-going decodes with
+one (or more) prefill chunks from new requests such that each
+batch reaches the pre-configured chunk size. Sarathi-Serve
+builds upon iteration-level batching but with an important
+distinction: it throttles the number of prefill tokens in each it-
+118    18th USENIX Symposium on Operating Systems Design and Implementation
+USENIX Association

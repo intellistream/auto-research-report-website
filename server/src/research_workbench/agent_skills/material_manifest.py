@@ -977,6 +977,7 @@ class MaterialManifestStore(ProjectEvidenceStore):
         return any(
             row["request_key"] == key
             or key in json.loads(row["checkpoint_json"]).get("resumeKeys", {})
+            or key == json.loads(row["checkpoint_json"]).get("acceptKey")
             for row in db.execute("SELECT request_key,checkpoint_json FROM agent_skill_runs")
         )
 

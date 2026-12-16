@@ -1152,7 +1152,12 @@ class CancellableSSEResponse(Response):
                     )
 
                 async with aclosing(journal()) as records:
-                    await runtime.adapter.run(None, deliver, frames=records, on_ready=ready)
+
+                    async def native(send):
+                        async for frame in records:
+                            await send(frame)
+
+                    await runtime.adapter.run(native, deliver, frames=records, on_ready=ready)
 
             async def transport(frame):
                 if abort.is_set() or state.revoked_event.is_set() or handle.superseded.is_set():

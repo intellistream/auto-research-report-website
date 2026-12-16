@@ -1,10 +1,15 @@
 import hashlib
 import json
 import os
+from itertools import product
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from research_workbench import runner
+from research_workbench.agent_skills import evidence_packet, paper_dossier
+from research_workbench.agent_skills.nature_skill_executor import NatureSkillExecutor
 from research_workbench.auth import AuthConfig
 from research_workbench.config import WorkbenchConfig, authentication_config
 from research_workbench.engine_protocol import EngineConfig
@@ -82,6 +87,107 @@ def private_configuration(tmp_path):
     path.write_text(json.dumps(settings))
     path.chmod(0o600)
     return path, settings
+
+
+RESEARCH_FLAGS = (
+    "WORKBENCH_RESEARCH_V2",
+    "WORKBENCH_STAGE_VERIFICATION",
+    "WORKBENCH_RESEARCH_REUSE",
+)
+
+
+def assert_research_flags(*, v2, verification, reuse):
+    assert evidence_packet.enabled() is v2
+    store = SimpleNamespace(clock=lambda: 0)
+    client_factory = Mock()
+    executor = NatureSkillExecutor(
+        store, SimpleNamespace(context_window_tokens=4096), client_factory=client_factory
+    )
+    assert executor.verification is verification
+    client_factory.assert_not_called()
+    db = Mock()
+    db.execute.return_value = ()
+    assert (
+        paper_dossier.parents(store, db, None, None, SimpleNamespace(projectId="project"), {}) == []
+    )
+    assert db.execute.call_count == int(reuse)
+
+
+@pytest.mark.parametrize(("v2", "verification", "reuse"), tuple(product((False, True), repeat=3)))
+@pytest.mark.parametrize("executor", ["python", "sage"])
+def test_runner_check_propagates_research_flags(
+    private_configuration, monkeypatch, capsys, v2, verification, reuse, executor
+):
+    path, settings = private_configuration
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setenv("WB_CHAT_EXECUTOR", executor)
+    monkeypatch.delenv("WB_SAGE_EXECUTION_PYTHON", raising=False)
+    if executor == "sage":
+        interpreter = path.with_name("sage-python")
+        interpreter.write_text("#!/bin/sh\nexit 0\n")
+        interpreter.chmod(0o700)
+        monkeypatch.setenv("WB_SAGE_EXECUTION_PYTHON", str(interpreter))
+    flags = {key: str(int(value)) for key, value in zip(RESEARCH_FLAGS, (v2, verification, reuse))}
+    settings.update(flags)
+    path.write_text(json.dumps(settings))
+    for key, value in flags.items():
+        monkeypatch.setenv(key, "0" if value == "1" else "1")
+    loaded = load_configuration(path)
+    assert loaded == settings
+    environment = runtime_environment(loaded)
+    assert all(environment[key] == value for key, value in flags.items())
+    assert environment["WB_CHAT_EXECUTOR"] == executor
+    if executor == "sage":
+        assert environment["WB_SAGE_EXECUTION_PYTHON"] == str(interpreter)
+    os.environ.clear()
+    os.environ.update(environment)
+    assert_research_flags(v2=v2, verification=verification, reuse=reuse)
+    runner.main(["--config", str(path), "--check"])
+    assert "Configuration validated" in capsys.readouterr().out
+    assert os.environ == environment
+    assert_research_flags(v2=v2, verification=verification, reuse=reuse)
+    assert not (path.parent / "data").exists()
+
+
+@pytest.mark.parametrize("key", RESEARCH_FLAGS)
+@pytest.mark.parametrize("value", ["true", "yes", "2", "", " 1"])
+def test_runner_check_rejects_invalid_research_flags(
+    private_configuration, monkeypatch, capsys, key, value
+):
+    path, settings = private_configuration
+    settings[key] = value
+    path.write_text(json.dumps(settings))
+    with pytest.raises(ValueError, match=f"{key} must be 0 or 1"):
+        load_configuration(path)
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    with pytest.raises(SystemExit) as caught:
+        runner.main(["--config", str(path), "--check"])
+    assert caught.value.code == 2
+    assert "Startup refused" in capsys.readouterr().err
+    assert not (path.parent / "data").exists()
+
+
+@pytest.mark.parametrize("ambient", [False, True])
+def test_runner_research_defaults_strip_ambient_flags(
+    private_configuration, monkeypatch, capsys, ambient
+):
+    path, settings = private_configuration
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    for key, value in zip(RESEARCH_FLAGS, ("1", "1", "0")):
+        monkeypatch.delenv(key, raising=False)
+        if ambient:
+            monkeypatch.setenv(key, value)
+    assert load_configuration(path) == settings
+    environment = runtime_environment(settings)
+    assert set(RESEARCH_FLAGS).isdisjoint(environment)
+    os.environ.clear()
+    os.environ.update(environment)
+    assert_research_flags(v2=False, verification=False, reuse=True)
+    runner.main(["--config", str(path), "--check"])
+    assert "Configuration validated" in capsys.readouterr().out
+    assert set(RESEARCH_FLAGS).isdisjoint(os.environ)
+    assert_research_flags(v2=False, verification=False, reuse=True)
+    assert not (path.parent / "data").exists()
 
 
 @pytest.mark.parametrize("header", ["", "CF-Connecting-IP", "X-Forwarded-For"])

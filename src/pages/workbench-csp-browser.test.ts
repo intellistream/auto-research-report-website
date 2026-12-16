@@ -65,6 +65,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
             limits: { singleFileBytes: { pdf: 1000000, txt: 1000000, md: 1000000, html: 1000000 }, accountBytes: 10000000, accountFiles: 100 },
             usage: { bytes: 0, files: 0 }, remaining: { bytes: 10000000, files: 100 },
           });
+          if (pathname.endsWith("/research-turns")) return json(response, { items: [], cursor: null, writable: true });
           if (pathname.endsWith("/research-cards")) return json(response, { sessionId: "s1", cards: [] });
           if (pathname === "/api/agent/usage") return json(response, {
             track1: { charged: 0, dailyGenerationLimit: 10, active: 0, activeJobLimit: 2, resetsAt: "2099-01-01T00:00:00Z" },
@@ -251,7 +252,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       revision: stage === "ppt_outline_synthesis" ? 1 : i + 1,
       state: i === stages.length - 1 ? "ready" as const : "partial" as const,
     })).sort((a, b) => a.kind.localeCompare(b.kind));
-    const snapshot = { ...skillRunPartialFixture, skillKey: key, state: "completed", revision: 10,
+    const snapshot = { ...skillRunPartialFixture, workflowVersion: "research-v2", skillKey: key, state: "completed", revision: 10,
       phase: stages.at(-1), nextStage: null, errorCode: null, completedStages: stages, artifacts };
     const paragraph = "将请求按上下文长度分桶，在相同显存预算下重放到达序列。长输入占用连续计算窗口，短请求只能排队等待。分块预填充缩短了单次阻塞时间，但也增加了调度开销。";
     const report = [
@@ -266,7 +267,12 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
     ].join("\n");
     try {
       let redacted = false;
-      await page.route("**/confirm-and-start", route => route.fulfill({ status: 202, json: snapshot }));
+      let started = false;
+      await page.route("**/research-turns", route => route.fulfill({ json: {
+        items: started && !redacted ? [{ ...snapshot, runId: snapshot.id, artifactRefs: artifacts, createdAt: 1, summary: "分析长上下文", nextAction: "read" }] : [],
+        cursor: null, writable: true,
+      } }));
+      await page.route("**/confirm-and-start", route => { started = true; return route.fulfill({ status: 202, json: snapshot }); });
       await page.route("**/skill-runs/**", route => {
         const url = route.request().url();
         if (url.endsWith("/events")) return route.fulfill({ contentType: "text/event-stream",
@@ -286,6 +292,15 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       await page.getByRole("button", { name: "确认并开始分析" }).click();
       const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown");
       await body.getByText("长上下文推理中的调度与尾延迟").waitFor();
+      await page.getByText("分析长上下文", {exact:true}).waitFor();
+      expect(await page.locator(".wb-agent-welcome").count()).toBe(0);
+      expect(await page.locator(".wb-research-turn").count()).toBe(1);
+      if (reading) {
+        await page.locator(".wb-skill-artifact:visible").getByText("引用段落",{exact:true}).click();
+        await page.getByRole("button",{name:/^3 · 将请求/}).click();
+        await page.getByText("引用 v2 · 第 3 行").waitFor();
+        await page.getByText("取消引用").click();
+      }
       const history = page.locator(".wb-output-switch details");
       await history.locator("summary").click();
       await history.getByRole("button", { name: /阶段草稿 v1/ }).click();
@@ -345,6 +360,11 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
         }
       }
       if (reading) {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        results.push({ width: 390, overflow });
+        expect(overflow).toBe(0);
+        await page.setViewportSize({ width: 1440, height: 900 });
         // Leave both the outline and the old revision mounted during a same-revision revocation.
         await page.getByText("章节目录", { exact: true }).click();
         await history.locator("summary").click();

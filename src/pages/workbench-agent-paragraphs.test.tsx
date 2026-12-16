@@ -55,9 +55,11 @@ it("keeps legacy messages and treats an explicit empty paragraphs array as the n
   v.rerender(<MemoryRouter><WorkbenchAgentMessage message={message([])}/></MemoryRouter>);expect(screen.queryByText("LEGACY_OR_PROTOCOL_BODY")).toBeNull();
 });
 it("normalizes history paragraphs independently of invalid source entries and honors redaction", () => {
-  const row = message([{text:"New history",citations:[file()]}]);
-  const session = {sessionId:"s1",studyId:null,title:"History",memoryMode:"confirm_first",messages:[{...row,paragraphs:[{text:"New history",citations:[null,7,file()]},{text:7,citations:[]}]}]};
+  const row = message([{text:"New history",citations:[file()]}], {body:"New history"});
+  const session = {sessionId:"s1",studyId:null,title:"History",memoryMode:"confirm_first",messages:[{...row,paragraphs:[{text:"New history",citations:[null,7,file()]}]}]};
   expect(normalizeAgentSessionDetail(session).messages[0].paragraphs).toEqual([{text:"New history",citations:[file()]}]);
+  const invalid = normalizeAgentSessionDetail({...session,messages:[{...row,paragraphs:[...row.paragraphs!,{text:7,citations:[]}]}]}).messages[0];
+  expect(invalid.paragraphs).toBeUndefined();expect(invalid.body).toBe("New history");
   const redacted = normalizeAgentSessionDetail({...session,messages:[{...row,sourceRedacted:true}]}).messages[0];expect(redacted.body).toBe("");expect(redacted.paragraphs).toBeUndefined();
 });
 

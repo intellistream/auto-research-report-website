@@ -1,0 +1,106 @@
+[38] Tri Dao. Flashattention-2: Faster attention with better
+parallelism and work partitioning, 2023.
+[39] Tri Dao, Daniel Y. Fu, Stefano Ermon, Atri Rudra,
+and Christopher Ré. Flashattention: Fast and memory-
+efficient exact attention with io-awareness, 2022.
+[40] Tim Dettmers, Mike Lewis, Younes Belkada, and Luke
+Zettlemoyer. Llm.int8(): 8-bit matrix multiplication for
+transformers at scale, 2022.
+[41] Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and
+Luke Zettlemoyer. Qlora: Efficient finetuning of quan-
+tized llms, 2023.
+[42] Jiarui Fang, Yang Yu, Chengduo Zhao, and Jie Zhou.
+Turbotransformers: an efficient GPU serving system
+for transformer models. In PPoPP ’21: 26th ACM SIG-
+PLAN Symposium on Principles and Practice of Parallel
+Programming, Virtual Event, Republic of Korea, Febru-
+ary 27- March 3, 2021, pages 389–402. ACM, 2021.
+[43] Elias Frantar, Saleh Ashkboos, Torsten Hoefler, and Dan
+Alistarh. Gptq: Accurate post-training quantization for
+generative pre-trained transformers, 2023.
+[44] Pin Gao, Lingfan Yu, Yongwei Wu, and Jinyang Li. Low
+latency rnn inference with cellular batching. In Proceed-
+ings of the Thirteenth EuroSys Conference, EuroSys ’18,
+New York, NY, USA, 2018. Association for Computing
+Machinery.
+[45] Arpan Gujarati, Reza Karimi, Safya Alzayat, Wei Hao,
+Antoine Kaufmann, Ymir Vigfusson, and Jonathan
+Mace. Serving {DNNs} like clockwork: Performance
+predictability from the bottom up. In 14th USENIX
+Symposium on Operating Systems Design and Imple-
+mentation (OSDI 20), pages 443–462, 2020.
+[46] Dan Hendrycks and Kevin Gimpel. Gaussian error linear
+units (gelus), 2023.
+[47] Cunchen Hu, Heyang Huang, Liangliang Xu, Xusheng
+Chen, Jiang Xu, Shuang Chen, Hao Feng, Chenxi Wang,
+Sa Wang, Yungang Bao, et al. Inference without interfer-
+ence: Disaggregate llm inference for mixed downstream
+workloads. arXiv preprint arXiv:2401.11181, 2024.
+[48] Haiyang Huang, Newsha Ardalani, Anna Sun, Liu Ke,
+Hsien-Hsin S. Lee, Anjali Sridhar, Shruti Bhosale,
+Carole-Jean Wu, and Benjamin Lee. Towards moe de-
+ployment: Mitigating inefficiencies in mixture-of-expert
+(moe) inference, 2023.
+[49] Yanping Huang, Youlong Cheng, Ankur Bapna, Orhan
+Firat, Dehao Chen, Mia Chen, HyoukJoong Lee, Jiquan
+Ngiam, Quoc V Le, Yonghui Wu, et al. Gpipe: Effi-
+cient training of giant neural networks using pipeline
+parallelism. Advances in neural information processing
+systems, 32, 2019.
+[50] Abhinav Jangda, Jun Huang, Guodong Liu, Amir
+Hossein Nodehi Sabet, Saeed Maleki, Youshan Miao,
+Madanlal Musuvathi, Todd Mytkowicz, and Olli
+Saarikivi.
+Breaking the computation and commu-
+nication abstraction barrier in distributed machine
+learning workloads. In Proceedings of the 27th ACM
+International Conference on Architectural Support
+for Programming Languages and Operating Systems,
+ASPLOS ’22, page 402–416, New York, NY, USA,
+2022. Association for Computing Machinery.
+[51] Albert Q Jiang, Alexandre Sablayrolles, Arthur Mensch,
+Chris Bamford, Devendra Singh Chaplot, Diego de las
+Casas, Florian Bressand, Gianna Lengyel, Guillaume
+Lample, Lucile Saulnier, et al. Mistral 7b. arXiv preprint
+arXiv:2310.06825, 2023.
+[52] Jared Kaplan, Sam McCandlish, Tom Henighan, Tom B.
+Brown, Benjamin Chess, Rewon Child, Scott Gray, Alec
+Radford, Jeffrey Wu, and Dario Amodei. Scaling laws
+for neural language models. CoRR, abs/2001.08361,
+2020.
+[53] Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying
+Sheng, Lianmin Zheng, Cody Hao Yu, Joseph Gonzalez,
+Hao Zhang, and Ion Stoica. Efficient memory manage-
+ment for large language model serving with pagedatten-
+tion. SOSP ’23, page 611–626, New York, NY, USA,
+2023. Association for Computing Machinery.
+[54] Jiamin Li, Yimin Jiang, Yibo Zhu, Cong Wang, and
+Hong Xu. Accelerating distributed MoE training and
+inference with lina. In 2023 USENIX Annual Technical
+Conference (USENIX ATC 23), pages 945–959, Boston,
+MA, July 2023. USENIX Association.
+[55] Deepak Narayanan, Aaron Harlap, Amar Phanishayee,
+Vivek Seshadri, Nikhil R Devanur, Gregory R Ganger,
+Phillip B Gibbons, and Matei Zaharia. Pipedream: gen-
+eralized pipeline parallelism for dnn training. In Pro-
+ceedings of the 27th ACM Symposium on Operating
+Systems Principles, pages 1–15, 2019.
+[56] Christopher Olston, Noah
+Fiedel, Kiril
+Gorovoy,
+Jeremiah
+Harmsen, Li
+Lao, Fangwei
+Li, Vinu
+Rajashekhar, Sukriti
+Ramesh, and Jordan
+Soyke.
+Tensorflow-serving: Flexible, high-performance ml
+serving, 2017.
+[57] OpenAI.
+GPT-4
+technical report.
+CoRR,
+abs/2303.08774, 2023.
+132    18th USENIX Symposium on Operating Systems Design and Implementation
+USENIX Association

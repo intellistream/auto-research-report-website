@@ -1,0 +1,58 @@
+[75] Gyeong-In Yu, Joo Seong Jeong, Geon-Woo Kim, Soo-
+jeong Kim, and Byung-Gon Chun. Orca: A distributed
+serving system for Transformer-Based generative mod-
+els. In 16th USENIX Symposium on Operating Systems
+Design and Implementation (OSDI 22), pages 521–538,
+Carlsbad, CA, July 2022. USENIX Association.
+[76] Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Tianle
+Li, Siyuan Zhuang, Zhanghao Wu, Yonghao Zhuang,
+Zhuohan Li, Zi Lin, Eric. P Xing, Joseph E. Gonzalez,
+Ion Stoica, and Hao Zhang. Lmsys-chat-1m: A large-
+scale real-world llm conversation dataset, 2023.
+[77] Yinmin Zhong, Shengyu Liu, Junda Chen, Jianbo Hu,
+Yibo Zhu, Xuanzhe Liu, Xin Jin, and Hao Zhang. Dist-
+serve: Disaggregating prefill and decoding for goodput-
+optimized large language model serving, 2024.
+A
+Artifact Appendix
+Abstract
+Our open source artifact is available on GitHub. This reposi-
+tory contains our implementation of Sarathi-Serve as well as
+the harnesses and scripts for running and plotting the experi-
+ments described in this paper.
+This repository originally started as a fork of the vLLM
+project. Sarathi-Serve is a lightweight high-performance re-
+search prototype and doesn’t have complete feature parity
+with open-source vLLM. We have only retained the most
+critical features and adopted the codebase for faster research
+iterations.
+Scope
+This artifact allows the readers to validate the claims made in
+the Sarathi-Serve paper (the figures) and provides a means to
+replicate the experiments described. The artifact can be used
+to set up the necessary environment, execute the main results,
+and perform microbenchmarks, thus providing a comprehen-
+sive understanding of the key claims in Sarathi-Serve.
+Contents
+The repository is structured as follows, the primary source
+code for the system is contained in directory /sarathi. The
+implementations for custom CUDA kernels are within the
+/csrc directory. All the scripts to reproduce the experiments
+are in /osdi-experiments and finally, the trace files used for
+the experiments are stored in /data.
+Hosting
+You can obtain our artifacts from GitHub: GitHub. The main
+branch of the Github repository is actively updated, but we
+will maintain clear and accessible instructions about our arti-
+facts in an easily identifiable README file. All the detailed
+instructions and README files to reproduce the experiments
+in the OSDI paper are available in the branch osdi-sarathi-
+serve.
+Requirements
+Sarathi-Serve has been tested with CUDA 12.1 on A100 and
+A40 GPUs. The specific GPU SKUs on which the experi-
+ments were performed and the parallelism strategies used
+are clearly explained in the README corresponding to the
+figures in the artifact, for ease of reproducibility.
+134    18th USENIX Symposium on Operating Systems Design and Implementation
+USENIX Association

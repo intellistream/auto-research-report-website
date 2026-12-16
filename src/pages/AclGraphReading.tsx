@@ -3,7 +3,6 @@ import { useState } from "react";
 import { AclGraphFigureEvidence, replayWorks, type ReplayStage } from "./AclGraphFigureEvidence";
 import type { EvidenceContext } from "./aclgraph-lifecycle-brief";
 import { createReadingModel } from "./aclgraph-readings";
-import type { ReadingModel } from "./aclgraph-readings/types";
 import AclGraphLifecycleMap from "./AclGraphLifecycleMap";
 import SummaryCard from "./AclGraphSummaryCard";
 import type { AclGraphCard, AclGraphProblem } from "./aclgraph-analysis";
@@ -89,16 +88,16 @@ function ReplayFigure({ cards, openCard }: FigureProps) {
   </figure>;
 }
 
-function EvidenceGroup({ label, cards, model, openCard }: {
-  label: string; cards: AclGraphCard[]; model: ReadingModel; openCard: (card: AclGraphCard) => void;
+function EvidenceGroup({ label, cards, openCard }: {
+  label: string; cards: AclGraphCard[]; openCard: (card: AclGraphCard) => void;
 }) {
   const paper = cards[0]?.kind === "paper";
   return <div className="acl-evidence-shelf">
     <h4 className="acl-card-group-title"><span aria-hidden="true" className={`acl-card-group-dot ${paper ? "acl-paper-dot" : "acl-pr-dot"}`} />
       {label} · {cards.length} {paper ? "篇" : "条"}</h4>
     <div className="acl-card-grid">{cards.map(card =>
-      <SummaryCard key={card.id} card={card} compact onOpen={() => openCard(card)}
-        summary={model.works.find(work => work.cardId === card.id)?.intervention.action} />
+      <SummaryCard key={card.id} card={card} onOpen={() => openCard(card)}
+        summary={card.reading?.after} />
     )}</div>
   </div>;
 }
@@ -120,8 +119,8 @@ export function renderAclGraphReading(problem: AclGraphProblem, openCard: (card:
     <section className="acl-reading-section" aria-labelledby={evidenceId}>
       <h3 id={evidenceId} tabIndex={-1}>本题证据</h3>
       <div className="acl-reading-evidence">
-        <EvidenceGroup label="学术论文精读" cards={problem.papers} model={model} openCard={openCard} />
-        <EvidenceGroup label="工程 PR" cards={problem.prs} model={model} openCard={openCard} />
+        <EvidenceGroup label="学术论文精读" cards={problem.papers} openCard={openCard} />
+        <EvidenceGroup label="工程 PR" cards={problem.prs} openCard={openCard} />
       </div>
     </section>
   </div>;

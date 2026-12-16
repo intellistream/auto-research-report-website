@@ -1,0 +1,132 @@
+1
+2
+4
+8
+Batch Size
+0
+2K
+4K
+Tokens per Second
+Prefill
+1
+8
+16
+32
+64
+Batch Size
+0
+200
+400
+600
+800
+Tokens per Second
+Decode
+Figure 3: Throughput of the prefill and decode phases with
+different batch sizes for Mistral-7B running on a single A100
+GPU. We use prompt length of 1024 for both prefill and
+decode experiments. Note that different y-axis, showing pre-
+fills are much more efficient than decode. Further, note that
+batching boosts decode throughput almost linearly but has a
+marginal effect on prefill throughput.
+To avoid wasted compute of request-level batching,
+Orca [75] introduced a fine-grained iteration-level batching
+mechanism where requests can dynamically enter and exit
+a batch after each model iteration.(Algorithm 2). This ap-
+proach can significantly increase system throughput and is
+being used in many LLM inference serving systems today
+e.g., vLLM [23], TensorRT-LLM [21], and LightLLM [12].
+Current iteration-level batching systems such as vLLM [23]
+and Orca [75] use prefill-prioritizing schedules that eagerly
+admit new requests in a running batch at the first available
+opportunity, e.g., whenever GPU memory becomes available.
+Prioritizing prefills can improve throughput because it in-
+creases the batch size of subsequent decode iterations.
+3
+Motivation
+In this section, we first analyse the cost of prefill and decode
+operations. We then highlight the throughput-latency trade-off
+and pipeline bubbles that appear in serving LLMs.
+3.1
+Cost Analysis of Prefill and Decode
+As discussed in §2.2, while the prefill phase processes all input
+tokens in parallel and effectively saturates GPU compute, the
+decode phase processes only a single token at a time and is
+very inefficient. Figure 3 illustrates throughput as a function of
+batch size, and we can observe that while for decode iterations
+throughput increases roughly linearly with batch size, prefill
+throughput almost saturates even with a single request.
+Takeaway-1: The two phases of LLM inference – prefill and
+decode – demonstrate contrasting behaviors wherein batching
+boosts decode phase throughput immensely but has little effect
+on prefill throughput.
+Figure 4 breaks down the prefill and decode compute times
+128
+256
+512
+1K
+2K
+Sequence Length
+0
+50
+100
+150
+Time (ms)
+Prefill
+1
+8
+16
+32
+64
+Batch Size
+0
+50
+100
+150
+Time (ms)
+Decode
+linear
+attention
+others
+Figure 4: Prefill and decode time with different input sizes
+for Mistral-7B running on single A100 GPU. Linear layers
+contribute to the majority of runtime in both prefill and decode
+phases. Due to the low arithmetic intensity in decode batches,
+the cost of linear operation for 1 decode token is nearly same
+as 128 prefill tokens.
+into linear, attention and others, and shows their individual
+contributions. From the figure, we see that linear operators
+contribute to the majority of the runtime cost. While attention
+cost grows quadratically with sequence length, linear opera-
+tors still contribute more than 80% to the total time even at
+high sequence lengths. Therefore, optimizing linear operators
+is important for improving LLM inference.
+Low Compute Utilization during Decodes: Low compute
+utilization during the decode phase is a waste of GPU’s pro-
+cessing capacity. To understand this further, we analyze the
+arithmetic intensity of prefill and decode iterations. Since
+the majority of the time in LLM inference is spent in linear
+operators, we focus our analysis on them.
+Matrix multiplication kernels overlap memory accesses
+along with computation of math operations. The total ex-
+ecution time of an operation can be approximated to T =
+max(Tmath,Tmem), where Tmath and Tmem represent the time
+spent on math and memory fetch operations respectively.
+An operation is considered memory-bound if Tmath < Tmem.
+Memory-bound operations have low Model FLOPs Utiliza-
+tion (MFU) [35]. On the other hand, compute-bound opera-
+tions have low Model Bandwidth Utilization (MBU). When
+Tmath = Tmem, both compute and memory bandwidth utiliza-
+tion are maximized. Arithmetic intensity quantifies the num-
+ber of math operations performed per byte of data fetched
+from the memory. At the optimal point, the arithmetic in-
+tensity of operation matches the FLOPS-to-Bandwidth ratio
+of the device. Figure 5 shows arithmetic intensity as a func-
+tion of the number of tokens in the batch for linear layers in
+LLaMA2-70B running on four A100 GPUs. Prefill batches
+amortize the cost of fetching weights of the linear operators
+from HBM memory to GPU cache over a large number of
+tokens, allowing it to have high arithmetic intensity. In con-
+trast, decode batches have very low computation intensity.
+Figure 6 shows the total execution time of linear operators in
+USENIX Association
+18th USENIX Symposium on Operating Systems Design and Implementation    121

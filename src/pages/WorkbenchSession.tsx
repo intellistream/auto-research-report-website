@@ -3,8 +3,10 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { WorkbenchApi, WorkbenchError, isAbort, type Session } from "./workbench-api";
 import { adminLocation, researchPath, type ResearchContext } from "./workbench-navigation";
 
+export type SessionValidationSnapshot = { loginGeneration: number; checkGeneration: number; confirmedGeneration: number };
 export type WorkbenchSessionState = {
   api: WorkbenchApi; session?: Session; checking: boolean; validating: boolean; message: string; checkError: string; connection: string;
+  routineRevalidating: boolean; sessionValidation: SessionValidationSnapshot;
   logoutRetry: boolean | null; checkSession: () => Promise<void>; logout: (all: boolean) => Promise<void>;
   research: ResearchContext; rememberResearch: () => ResearchContext; openResearch: (path: string) => void;
   acceptSession: (next: Session) => void;
@@ -57,6 +59,8 @@ function EnabledSession({ children }: { children: ReactNode }) {
   const [api] = useState(() => new WorkbenchApi());
   const [session, setSession] = useState<Session>();
   const [checking, setChecking] = useState(true), [validating, setValidating] = useState(false);
+  const checkGeneration = useRef(0);
+  const [validation, setValidation] = useState({ checkGeneration: 0, confirmedGeneration: 0 });
   const [message, setMessage] = useState(""), [checkError, setCheckError] = useState("");
   const [loginDiagnosticId, setLoginDiagnosticId] = useState<string>();
   const [logoutRetry, setLogoutRetry] = useState<boolean | null>(null);
@@ -83,6 +87,8 @@ function EnabledSession({ children }: { children: ReactNode }) {
   }, [api]);
   const acceptSession = useCallback((next: Session) => {
     generation.current++; api.cancelPending(); flight.current = null;
+    const check = ++checkGeneration.current;
+    setValidation({ checkGeneration: check, confirmedGeneration: check });
     if (current.current && (current.current.member.user_id !== next.member.user_id
       || current.current.member.authz_version !== next.member.authz_version)) clearMemory();
     clearLoginResult(); logoutPending.current = false; signingOut.current = false;
@@ -130,6 +136,8 @@ function EnabledSession({ children }: { children: ReactNode }) {
     if (!alive.current || signingOut.current || logoutPending.current) return Promise.resolve();
     if (flight.current) return flight.current;
     const expected = generation.current, expectedAuthOp = authOp.current, expectedApiAuthEpoch = api.currentAuthEpoch();
+    const check = ++checkGeneration.current;
+    setValidation(old => ({ ...old, checkGeneration: check }));
     setValidating(true);
     const request = Promise.resolve().then(async () => {
       try {
@@ -138,6 +146,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
         if (current.current && (current.current.member.user_id !== next.member.user_id
           || current.current.member.authz_version !== next.member.authz_version)) clearMemory();
         clearLoginResult(); current.current = next; setSession(next); setCheckError("");
+        setValidation({ checkGeneration: check, confirmedGeneration: check });
       } catch (error) {
         if (!alive.current || expected !== generation.current || expectedAuthOp !== authOp.current || expectedApiAuthEpoch !== api.currentAuthEpoch() || isAbort(error)) return;
         if (!current.current && authAbort.current !== null && error instanceof WorkbenchError && error.status === 401 && anonymousCodes.has(error.code)) return;
@@ -228,5 +237,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
     if (locationRef.current.pathname !== adminLocation) navigate(next);
   };
   const connection = session && checkError ? `${checkError} 已暂停新的操作，已接收的生成继续。` : "";
-  return <Context.Provider value={{ api, session, checking, validating, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch, acceptSession, loginLocal, registerLocal, cancelLocalAuth, notifyAuthRejected, onClearMemory, loginDiagnosticId, clearLoginResult }}>{children}</Context.Provider>;
+  const routineRevalidating = !!session?.authenticated && !checking && validating && !checkError && Date.parse(session.expires_at) > Date.now();
+  const sessionValidation = { loginGeneration: generation.current, ...validation };
+  return <Context.Provider value={{ api, session, checking, validating, routineRevalidating, sessionValidation, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch, acceptSession, loginLocal, registerLocal, cancelLocalAuth, notifyAuthRejected, onClearMemory, loginDiagnosticId, clearLoginResult }}>{children}</Context.Provider>;
 }

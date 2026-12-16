@@ -73,7 +73,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     observer?.observe(element); window.addEventListener("resize", measure);
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
   }, [open]);
-  const available = !!state?.session && !state.checking && !state.validating && !state.checkError;
+  const available = !!state?.session?.authenticated && !state.checking && !state.validating && !state.checkError && Date.parse(state.session.expires_at) > Date.now();
   const close = () => { setPanel(null); setSearch(""); trigger.current?.focus(); };
   useEffect(() => { setPanel(null); setSearch(""); setDeleted(new Set()); }, [scope]);
   useEffect(() => state?.onClearMemory?.(() => { api.clear(); setPanel(null); setSearch(""); setDeleted(new Set()); }), [api, state?.onClearMemory]);
@@ -119,6 +119,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
         <header><strong>{launcherSlot ? name : "小马 · AI 检索"}</strong><button ref={quoteToggle} type="button" className="wb-selection-quote-toggle" aria-label="查看选文原文" title="查看选文原文" aria-controls="wb-assistant-selection-quote" aria-expanded={quoteExpanded} disabled={!available} onClick={() => { if (available) setQuoteExpanded(value => !value); }}><Quote size={16} aria-hidden="true" /></button>{state?.session && <Link className="wb-selection-assistant-workbench" to={researchPath(search)} onClick={close} aria-label="完整工作台"><span>完整工作台</span><ArrowUpRight size={15} aria-hidden="true" /></Link>}<button className="wb-selection-assistant-close" type="button" onClick={close} aria-label={closeLabel} title={closeLabel}><X size={18} aria-hidden="true" /></button></header>
         {!state?.session ? <div className="wb-selection-assistant-notice"><p>登录后可检索本人资料。选文不会自动提交。</p><Link to={loginRouteFor(location.pathname, location.search)}>登录并返回此处</Link></div>
           : <Suspense fallback={<p role="status">正在加载助手…</p>}><Workspace key={identity} api={api} session={state.session} available={available}
+            routineRevalidating={state.routineRevalidating} sessionValidation={state.sessionValidation}
             draftEditable={state.session.authenticated && !state.checking && !state.checkError}
             floating initialSelection={panel?.draft} selectionPreviewContainer={quoteContainer} researchSearch={search}
             onNavigate={path => { const next = new URL(path, "https://workbench.invalid"); if (next.searchParams.has("job")) { close(); navigate(path); } else setSearch(next.search); }}

@@ -324,12 +324,16 @@ def request_messages(client, context, query, evidence, *, preflight=False):
     validation_started = perf_counter()
     messages, registry, encoded = assemble(data, provisional=False)
     validation_ms = round((perf_counter() - validation_started) * 1000, 3)
-    history = conversation_history(
-        service,
-        state,
-        max_turns=client.config.history_max_turns,
-        max_tokens=client.config.history_max_tokens,
-        max_bytes=max(0, limit - len(encoded)),
+    history = (
+        []
+        if evidence.data.get("routingMode") == "selected_public"
+        else conversation_history(
+            service,
+            state,
+            max_turns=client.config.history_max_turns,
+            max_tokens=client.config.history_max_tokens,
+            max_bytes=max(0, limit - len(encoded)),
+        )
     )
     messages[1:1] = history
     service.verify_sources(state, state.source_ids)
@@ -410,16 +414,23 @@ def request_cache_key(client, query):
     )
 
 
+def has_prior_turn(service, state):
+    with service.kb_store.connection(state.owner_user_id) as db:
+        return (
+            db.execute(
+                "SELECT 1 FROM agent_turns current JOIN agent_turns prior ON prior.session_id=current.session_id "
+                "WHERE current.turn_id=? AND (prior.created_at,prior.rowid)<(current.created_at,current.rowid) LIMIT 1",
+                (state.turn_id,),
+            ).fetchone()
+            is not None
+        )
+
+
 def history_reserve(client, service, state, limit):
     """Metadata-only reserve before selecting excerpts; history is read live later."""
     if not client.config.history_max_turns or not client.config.history_max_tokens:
         return 0
-    with service.kb_store.connection(state.owner_user_id) as db:
-        previous = db.execute(
-            "SELECT 1 FROM agent_turns current JOIN agent_turns prior ON prior.session_id=current.session_id "
-            "WHERE current.turn_id=? AND (prior.created_at,prior.rowid)<(current.created_at,current.rowid) LIMIT 1",
-            (state.turn_id,),
-        ).fetchone()
+    previous = has_prior_turn(service, state)
     return min(limit // 4, client.config.history_max_tokens * 4) if previous else 0
 
 

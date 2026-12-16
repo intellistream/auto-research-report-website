@@ -1,0 +1,76 @@
+import { useRef, useState } from "react";
+import { AgentApiError } from "./workbench-agent-contracts";
+import type { ResearchTurnInput } from "./workbench-research-contracts";
+import type { ResearchFeed, ResearchItem } from "./workbench-research-turns";
+import { isSkillRunBillingPending, skillRunErrorMessage, verificationMessages, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
+
+const intents = { ask: "追问", challenge: "质疑", revise: "修订", append_ablation: "追加消融" };
+const labels = { queued:"排队中", running:"运行中", completed:"已完成", partial:"部分完成", failed:"失败", cancelled:"已取消", revoked:"已撤销" };
+export function Difference({ diff }: Pick<ResearchItem,"diff">) {
+  if (!diff) return null;
+  return <details className="wb-turn-diff" open><summary>{diff.blockId} · {diff.op === "insert" ? "在此后插入" : "替换此段"}</summary>
+    <p>原文</p><pre>{diff.before}</pre><p>提案</p><pre>{diff.after}</pre></details>;
+}
+
+export function WorkbenchResearchTurn({ item, feed, api, open, canWrite }: {
+  item: ResearchItem; feed: ResearchFeed; api: WorkbenchSkillRunsApi; open: () => void; canWrite: boolean;
+}) {
+  const [error, setError] = useState("");
+  const [busy, pending] = useState(false);
+  const [query, write] = useState("");
+  const [intent, choose] = useState<ResearchTurnInput["intent"]>("ask");
+  const winner = item.ref && feed.items?.find(i => i.runId === item.ref?.runId)?.successors?.[item.ref.artifactId];
+  const current = winner && feed.items.find(i => i.runId === winner.runId);
+  const complete = item.state === "completed" && (!item.intent || !!item.accepted);
+  const ref = complete && feed.target?.runId === item.runId ? feed.target : undefined;
+  const billingPending = isSkillRunBillingPending(item.errorCode) || ["sent_unknown", "pending"].includes(item.errorCode ?? "") || item.verification?.nextAction === "reconcile";
+  const request = useRef({ input: "", key: "" });
+  async function send(accept: boolean) {
+    if (busy || !canWrite || !feed.writable || feed.options.signal.aborted) return;
+    pending(true); setError("");
+    const input = JSON.stringify(accept ? [item.runId,"accept"] : [ref,query,intent]);
+    if (input !== request.current.input) request.current = { input, key: crypto.randomUUID() };
+    const requestKey = request.current.key;
+    try {
+      if (accept && item.ref) {
+        await api.acceptResearchTurn(item.runId, { expectedRevision: item.ref.revision, requestKey }, feed.options);
+        await feed.accepted(item.runId);
+      } else if (ref) {
+        const run = await api.submitResearchTurn(item.sessionId, { ref, query, intent, expectedRevision: ref.revision, requestKey }, feed.options);
+        if (feed.options.signal.aborted) return;
+        feed.record(run); feed.select(undefined); feed.focus(run.id); write(""); await feed.reload();
+      }
+    } catch (e) {
+      if (feed.options.signal.aborted) return;
+      if (e instanceof AgentApiError && e.code === "revision_conflict") {
+        setError("已有新版本。提案已保留，请对照最新稿。"); await feed.reload();
+      } else setError(e instanceof AgentApiError && e.code === "confirmation_required" ? "请重新选择并确认材料范围。" : skillRunErrorMessage(e));
+    } finally { pending(false); }
+  }
+  if (item.state === "revoked") return null;
+  return <article className="wb-research-turn" data-state={item.state}>
+    <strong>{item.intent ? intents[item.intent] : "研究任务"} · {labels[item.state]}</strong>
+    <p>{item.summary}</p>
+    {item.answer && <p>{item.answer}</p>}
+    {item.state === "failed" && <p role="alert">{item.errorCode?.includes("timeout") || item.verification?.finish === "timeout"
+      ? "执行已停止（超时）" : verificationMessages.get(item.errorCode ?? "") ?? "本阶段未完成，请查看核验记录。"}</p>}
+    {billingPending && <p role="alert">费用待核销（系统不会自动重发），实际费用暂未知。</p>}
+    {item.state !== "completed" && <p>仅完整成稿支持逐段定点修订，避免误入普通聊天读不到底稿。</p>}
+    {item.state === "completed" && item.intent && !!item.spanIds?.length && <small>依据已授权原文 {item.spanIds.length} 段</small>}
+    <button type="button" onClick={() => { feed.focus(item.runId); open(); }}>查看{item.intent === "ask" || item.intent === "challenge" ? "答复" : "成果"}</button>
+    <Difference diff={item.diff}/>
+    {winner && !item.accepted && current?.diff && <details open><summary>已采纳的 v{winner.revision}</summary>
+      <Difference diff={current.diff}/></details>}
+    {item.accepted ? <strong>已采纳新版本</strong> : item.diff && !winner && canWrite && feed.writable &&
+      <button disabled={busy} onClick={() => void send(true)}>采纳新版本</button>}
+    {ref && canWrite && feed.writable && <div className="wb-turn-editor">
+      <strong>引用 v{ref.revision} · 第 {ref.blockId.slice(1)} 行</strong>
+      <select aria-label="研究操作" value={intent} onChange={e => choose(e.target.value as typeof intent)}>
+        {Object.entries(intents).map(([key,label]) => <option key={key} value={key}>{label}</option>)}</select>
+      <textarea autoFocus aria-label="针对引用段落提问" maxLength={4000} value={query} onChange={e => write(e.target.value)}/>
+      <button disabled={busy || !query.trim()} onClick={() => void send(false)}>提交{intents[intent]}（可能计费）</button>
+      <button onClick={() => feed.select(undefined)}>取消引用</button>
+    </div>}
+    {error && <p role="alert">{error}</p>}
+  </article>;
+}

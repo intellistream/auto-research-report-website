@@ -1,0 +1,107 @@
+[58] Pratyush Patel, Esha Choukse, Chaojie Zhang, Íñigo
+Goiri, Aashaka Shah, Saeed Maleki, and Ricardo Bian-
+chini. Splitwise: Efficient generative llm inference using
+phase splitting, 2023.
+[59] Reiner Pope, Sholto Douglas, Aakanksha Chowdh-
+ery, Jacob Devlin, James Bradbury, Anselm Levskaya,
+Jonathan Heek, Kefan Xiao, Shivani Agrawal, and Jeff
+Dean. Efficiently scaling transformer inference, 2022.
+[60] Markus N. Rabe and Charles Staats. Self-attention does
+not need o(n2) memory, 2022.
+[61] Noam Shazeer. Fast transformer decoding: One write-
+head is all you need, 2019.
+[62] Ying Sheng, Shiyi Cao, Dacheng Li, Banghua Zhu,
+Zhuohan Li, Danyang Zhuo, Joseph E Gonzalez, and
+Ion Stoica. Fairness in serving large language models.
+arXiv preprint arXiv:2401.00588, 2023.
+[63] Ying Sheng, Lianmin Zheng, Binhang Yuan, Zhuohan
+Li, Max Ryabinin, Daniel Y. Fu, Zhiqiang Xie, Beidi
+Chen, Clark Barrett, Joseph E. Gonzalez, Percy Liang,
+Christopher Ré, Ion Stoica, and Ce Zhang. Flexgen:
+High-throughput generative inference of large language
+models with a single gpu, 2023.
+[64] Mohammad Shoeybi, Mostofa Patwary, Raul Puri,
+Patrick LeGresley, Jared Casper, and Bryan Catanzaro.
+Megatron-lm: Training multi-billion parameter language
+models using gpu model parallelism. arXiv preprint
+arXiv:1909.08053, 2019.
+[65] Yutao Sun, Li Dong, Shaohan Huang, Shuming Ma,
+Yuqing Xia, Jilong Xue, Jianyong Wang, and Furu Wei.
+Retentive network: A successor to transformer for large
+language models, 2023.
+[66] Hugo Touvron, Louis Martin, Kevin Stone, Peter Al-
+bert, Amjad Almahairi, Yasmine Babaei, Nikolay Bash-
+lykov, Soumya Batra, Prajjwal Bhargava, Shruti Bhosale,
+Dan Bikel, Lukas Blecher, Cristian Canton Ferrer, Moya
+Chen, Guillem Cucurull, David Esiobu, Jude Fernan-
+des, Jeremy Fu, Wenyin Fu, Brian Fuller, Cynthia Gao,
+Vedanuj Goswami, Naman Goyal, Anthony Hartshorn,
+Saghar Hosseini, Rui Hou, Hakan Inan, Marcin Kardas,
+Viktor Kerkez, Madian Khabsa, Isabel Kloumann, Artem
+Korenev, Punit Singh Koura, Marie-Anne Lachaux,
+Thibaut Lavril, Jenya Lee, Diana Liskovich, Yinghai Lu,
+Yuning Mao, Xavier Martinet, Todor Mihaylov, Pushkar
+Mishra, Igor Molybog, Yixin Nie, Andrew Poulton,
+Jeremy Reizenstein, Rashi Rungta, Kalyan Saladi, Alan
+Schelten, Ruan Silva, Eric Michael Smith, Ranjan Sub-
+ramanian, Xiaoqing Ellen Tan, Binh Tang, Ross Taylor,
+Adina Williams, Jian Xiang Kuan, Puxin Xu, Zheng
+Yan, Iliyan Zarov, Yuchen Zhang, Angela Fan, Melanie
+Kambadur, Sharan Narang, Aurelien Rodriguez, Robert
+Stojnic, Sergey Edunov, and Thomas Scialom. Llama 2:
+Open foundation and fine-tuned chat models, 2023.
+[67] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob
+Uszkoreit, Llion Jones, Aidan N Gomez, Ł ukasz Kaiser,
+and Illia Polosukhin.
+Attention is all you need.
+In
+I. Guyon, U. Von Luxburg, S. Bengio, H. Wallach,
+R. Fergus, S. Vishwanathan, and R. Garnett, editors,
+Advances in Neural Information Processing Systems,
+volume 30. Curran Associates, Inc., 2017.
+[68] Guan Wang, Sijie Cheng, Xianyuan Zhan, Xiangang Li,
+Sen Song, and Yang Liu. Openchat: Advancing open-
+source language models with mixed-quality data, 2023.
+[69] Shibo
+Wang, Jinliang
+Wei, Amit
+Sabne, Andy
+Davis, Berkin Ilbeyi, Blake Hechtman, Dehao Chen,
+Karthik Srinivasa Murthy, Marcello Maggioni, Qiao
+Zhang, Sameer Kumar, Tongfei Guo, Yuanzhong Xu,
+and Zongwei Zhou.
+Overlap communication with
+dependent computation via decomposition in large
+deep learning models. In Proceedings of the 28th ACM
+International Conference on Architectural Support
+for Programming Languages and Operating Systems,
+Volume 1, ASPLOS 2023, page 93–106, New York, NY,
+USA, 2022. Association for Computing Machinery.
+[70] Xiaohui Wang, Ying Xiong, Yang Wei, Mingxuan Wang,
+and Lei Li. LightSeq: A high performance inference
+library for transformers. In Proceedings of the 2021
+Conference of the North American Chapter of the As-
+sociation for Computational Linguistics: Human Lan-
+guage Technologies: Industry Papers (NAACL-HLT),
+pages 113–120. Association for Computational Linguis-
+tics, June 2021.
+[71] Jason Wei, Yi Tay, Rishi Bommasani, Colin Raffel, Bar-
+ret Zoph, Sebastian Borgeaud, Dani Yogatama, Maarten
+Bosma, Denny Zhou, Donald Metzler, Ed H. Chi, Tat-
+sunori Hashimoto, Oriol Vinyals, Percy Liang, Jeff Dean,
+and William Fedus. Emergent abilities of large language
+models. Trans. Mach. Learn. Res., 2022, 2022.
+[72] Bingyang Wu, Yinmin Zhong, Zili Zhang, Gang Huang,
+Xuanzhe Liu, and Xin Jin. Fast distributed inference
+serving for large language models, 2023.
+[73] Guangxuan Xiao, Ji Lin, Mickael Seznec, Hao Wu,
+Julien Demouth, and Song Han. Smoothquant: Accu-
+rate and efficient post-training quantization for large
+language models, 2023.
+[74] Zihao Ye, Lequn Chen, Ruihang Lai, Yilong Zhao, Size
+Zheng, Junru Shao, Bohan Hou, Hongyi Jin, Yifei Zuo,
+Liangsheng Yin, Tianqi Chen, and Luis Ceze. Accel-
+erating self-attentions for llm serving with flashinfer,
+February 2024.
+USENIX Association
+18th USENIX Symposium on Operating Systems Design and Implementation    133

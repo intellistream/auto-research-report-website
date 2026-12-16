@@ -240,7 +240,7 @@ class InteractiveAdapter:
                         return
                     if len(frame) > self.config.max_bytes:
                         raise ExecutionError("journal frame too large")
-                    expected.append(frame)
+                    expected.append((frame, monotonic()))
                     # Send event records, not a second copy of the SSE wire
                     # representation. Keep canonical bytes for the return check.
                     record = {"op": "input"}
@@ -257,8 +257,12 @@ class InteractiveAdapter:
                 raise
 
         async def deliver(frame):
-            if not expected or expected.popleft() != frame:
+            from ..request_timing import stage_sample
+
+            original, started = expected.popleft() if expected else (None, 0)
+            if original != frame:
                 raise ExecutionError("journal mismatch")
+            stage_sample("ipc_ms", started)
             await send(frame)
             credits.release()
 

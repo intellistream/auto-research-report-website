@@ -3,6 +3,7 @@
 import re
 from collections import Counter, defaultdict
 
+from .claim_checks import research_block
 from .nature_skill_prompts import (
     _H2,
     STAGE_PROMPTS,
@@ -43,6 +44,108 @@ DESTINATION = re.compile(
     r"(?:(?:https?|ftps?)://|mailto:|[/?#]|\.\.?/|[\w~.%+-]+/|[\w~.%+-]+\.[a-z][a-z0-9]{0,15}(?=[?#]|$))",
     re.I,
 )
+_NEGATIVE = (
+    r"(?:缺少?|缺乏|缺失|没有|未(?:开展|进行|做|测|提供|评估|给出|展示)|未给|尚无|不存在|无(?!法|关|需)"
+    r"|\b(?:no|missing|absent|lack(?:s|ing)?|without|never|not\s+(?:evaluated|tested|conducted|provided|performed))\b)"
+)
+_SUBJECT = r"(?:消融|负载|数据集|实验|\b(?:ablation|workload|dataset|experiment)s?\b)"
+ABSENCE = re.compile(rf"{_NEGATIVE}.{{0,64}}{_SUBJECT}|{_SUBJECT}.{{0,64}}{_NEGATIVE}", re.I)
+PROCESS_NEGATION = re.compile(
+    r"(?:没有|未|无)(?:发生|出现|观察到|记录到)?(?:任何)?(?:失败|报错|错误|崩溃)"
+    r"|\b(?:no|without|not\s+(?:observing|reporting))\s+(?:(?:any|runtime|execution|reported|unexpected|fatal)\s+){0,3}(?:errors?|failures?|crashes?|exceptions?)\b",
+    re.I,
+)
+PLACEHOLDER = re.compile(
+    r"\[[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]*sid[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]*\]",
+    re.I,
+)
+
+
+def absence_locations(text, materials):
+    """Use only the authorized scan directory, never invent a table number."""
+    topics = set()
+    if re.search(r"ablation|消融", text, re.I):
+        topics.add("ablation")
+    if re.search(r"workload|dataset|负载|数据集", text, re.I):
+        topics.add("workload")
+    records = {}
+    sources = list(
+        dict.fromkeys(
+            source
+            for item in materials
+            for source in item.get("evidenceCoverage", {}).get("scannedPagesBySource", {})
+        )
+    )
+
+    def merge(entry, authoritative):
+        title = entry.get("label", entry.get("title", ""))
+        match = re.match(r"(figure|fig\.?|table|tab\.?|图|表)\s*(\d+)", title, re.I)
+        kind = (
+            ("table" if match[1].casefold().startswith(("tab", "表")) else "figure")
+            if match
+            else "section"
+        )
+        number = str(int(match[2])) if match else " ".join(title.casefold().split())
+        key = (entry["sourceKey"], entry.get("page"), kind, number)
+        if key in records:
+            if authoritative:
+                records[key]["complete"] |= entry.get("complete", False)
+                records[key]["topics"].update(entry.get("topics", []))
+            return
+        records[key] = dict(
+            entry,
+            label=title,
+            complete=bool(entry.get("complete", False)),
+            topics=set(entry.get("topics", [])),
+        )
+
+    # Merge the complete packet directory first. Individual caption fallbacks
+    # may add locations, but cannot contradict a directory's complete status.
+    for item in materials:
+        coverage = item.get("evidenceCoverage", {})
+        for entry in [*coverage.get("figuresAndTables", []), *coverage.get("sections", [])]:
+            merge(entry, True)
+    for item in materials:
+        caption = re.match(
+            r"^(?:figure|fig\.?|table|tab\.?|图|表)\s*\d+", item.get("text", ""), re.I
+        )
+        if caption or item.get("kind") == "heading":
+            merge(
+                dict(
+                    sourceKey=item.get("sourceKey", item["evidenceId"]),
+                    page=item.get("page"),
+                    label=caption[0] if caption else item["text"][:140],
+                    title=item["text"],
+                ),
+                False,
+            )
+    locations, fallback = [], []
+    for entry in records.values():
+        key = (entry["sourceKey"], entry.get("page"), entry["label"])
+        if key[0] not in sources:
+            sources.append(key[0])
+        loc = dict(
+            sourceKey=key[0],
+            source=sources.index(key[0]) + 1,
+            page=key[1],
+            label=key[2],
+            complete=entry.get("complete", False),
+        )
+        fallback.append(loc)
+        entry_topics = set(entry.get("topics", []))
+        if topics & entry_topics or (
+            topics
+            and any(
+                re.search(
+                    r"ablation|消融" if t == "ablation" else r"workload|dataset|负载|数据集",
+                    entry.get("title", ""),
+                    re.I,
+                )
+                for t in topics
+            )
+        ):
+            locations.append(loc)
+    return (locations or fallback)[:4]
 
 
 def is_destination(value):
@@ -265,6 +368,14 @@ def locate(identity, atom, sources):
 
 
 def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
+    research = getattr(stage, "workflowVersion", "") == "research-v2"
+    recovery, appendix_codes = None, []
+    if research:
+        if chars is None:
+            chars = len(markdown)
+        markdown, _, appendix_codes, recovery = research_block(markdown)
+        if recovery and recovery["retryRequired"] and finish == "stop":
+            finish = "stage_output_invalid"
     sources = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     aliases = _material_ids(materials)
     for item in materials:
@@ -275,10 +386,13 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     groups = atoms = located = stored = 0
     pieces = []
 
-    def issue(code, block=0):
+    def issue(code, block=0, locations=None):
         counts[code] += 1
         if len(issues) < 512:
-            issues.append(dict(blockId=f"b{block}", ordinal=atoms, code=code, validSpanIds=[]))
+            entry = dict(blockId=f"b{block}", ordinal=atoms, code=code, validSpanIds=[])
+            if locations:
+                entry["recheckLocations"] = locations
+            issues.append(entry)
 
     def append(value):
         nonlocal stored, finish
@@ -289,6 +403,46 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         pieces.append(value)
         stored += len(value)
 
+    for code in appendix_codes:
+        issue(code)
+    masked = text_nodes(markdown)
+    # Replace visible placeholders explicitly; a legal-looking page elsewhere
+    # cannot turn these unresolved citations into grounded evidence.
+    pieces_before, cursor = [], 0
+    for match in PLACEHOLDER.finditer(masked):
+        issue("literal_sid", masked.count("\n", 0, match.start()) + 1)
+        pieces_before.extend((markdown[cursor : match.start()], PENDING))
+        cursor = match.end()
+    pieces_before.append(markdown[cursor:])
+    markdown = "".join(pieces_before)
+    if stage.skillKey in {
+        "review_diagnosis",
+        "problem_definition",
+        "method_design",
+        "paper_reading",
+    }:
+        visible = text_nodes(markdown)
+        guarded = []
+        offset = 0
+        for block, raw_line in enumerate(markdown.splitlines(keepends=True), 1):
+            text_line = visible[offset : offset + len(raw_line)]
+            offset += len(raw_line)
+            absence_text = PROCESS_NEGATION.sub(lambda m: " " * len(m[0]), text_line)
+            if ABSENCE.search(absence_text) and not re.search(r"未核实|需回查原文", text_line):
+                locations = absence_locations(text_line, materials)
+                issue("unverified_absence", block, locations)
+                hint = "；".join(
+                    f"来源 {loc['source']} p.{loc['page']} {loc['label'].title()}（{'本包已注入' if loc['complete'] else '未完整注入'}）"
+                    for loc in locations
+                )
+                notice = "【未核实/需回查原文" + ("：" + hint if hint else "") + "】"
+                prefix = re.match(
+                    r"[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+|[-+*][ \t]+|\d+[.)][ \t]+|\|[ \t]*)?",
+                    raw_line,
+                ).end()
+                raw_line = raw_line[:prefix] + notice + raw_line[prefix:]
+            guarded.append(raw_line)
+        markdown = "".join(guarded)
     masked = text_nodes(markdown)
     lines = masked.splitlines(True)
     definitions = reference_lines(lines)
@@ -400,13 +554,18 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         ):
             issue("thin_section", i + 1)
         bodies.add(body)
-    if tuple(seen) != required and markdown:
+    if (
+        tuple(seen) != required
+        and markdown
+        and not getattr(stage.stage, "turn", "")
+        and "_read_" not in stage.stage.stageKey
+    ):
         issue("heading_missing")
     if stage.skillKey == "paper_reading" and markdown:
         issue("visual_unverified")
     if finish != "stop":
         issue(finish)
-    return "".join(pieces), dict(
+    diagnostic = dict(
         attempt=stage.attempt,
         stage=stage.stage.stageKey,
         finish=finish,
@@ -428,3 +587,6 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
         if counts
         else "continue",
     )
+    if recovery:
+        diagnostic["recovery"] = recovery
+    return "".join(pieces), diagnostic

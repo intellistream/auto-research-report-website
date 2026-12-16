@@ -99,6 +99,8 @@ export interface StageVerification {
 }
 
 export const verificationMessages = new Map(Object.entries({
+  numbers_pending: "全稿数字待重检", citations_pending: "全部引文待重检", ppt_pending: "已有幻灯片已失效",
+  condition_mismatch: "比较条件不一致", budget_exceeded: "超出实验预算", budget_unknown: "实验预算信息不足",
   citation_syntax: "引文格式待核对", unknown_alias: "材料编号未识别", page_outside_packet: "页码不在本次摘录中",
   ambiguous_locator: "页码或图表定位不明确", missing_citation: "缺少引文", heading_missing: "章节不完整",
   thin_section: "章节内容不足", visual_unverified: "视觉内容未核查", empty_output: "模型未返回正文",
@@ -178,6 +180,24 @@ export class WorkbenchSkillRunsApi {
         throw error;
       }
       finally { network.abort(); signal.removeEventListener("abort", abortNetwork); }
+    });
+  }
+  researchTurns(sid: string, cursor: string | null, options: SkillRunRequestOptions) {
+    const path = '/api/agent/sessions/' + agentPathId(sid) + '/research-turns' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '');
+    return this.http(path, "GET", undefined, 200, options, value => {
+      const page = value as import("./workbench-research-turns").HistoryPage;
+      if (!Array.isArray(page?.items) || page.items.some(item => item.projectId !== options.projectId || item.sessionId !== sid || !item.runId)
+        || !(page.cursor === null || typeof page.cursor === "string")) throw invalidResponse();
+      return page;
+    });
+  }
+  submitResearchTurn(sid: string, input: import("./workbench-research-contracts").ResearchTurnInput, options: SkillRunRequestOptions) {
+    return this.http('/api/agent/sessions/' + agentPathId(sid) + '/research-turns', "POST", input, 202, options,
+      value => runView(value, { sessionId: sid, projectId: options.projectId }));
+  }
+  acceptResearchTurn(id: string, input: ResumeSkillRun, options: SkillRunRequestOptions) {
+    return this.http('/api/agent/research-turns/' + agentPathId(id) + '/accept', "POST", input, 200, options, value => {
+      if ((value as { runId: string })?.runId !== id) throw invalidResponse();
     });
   }
   confirmAndStartSkillRun(sessionId: string, manifestId: string, payload: {

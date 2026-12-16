@@ -104,10 +104,22 @@ describe("research assistant minimize and restore", () => {
     expect(screen.getByText("隐藏时继续生成")).toBeTruthy();
   });
 
-  it("floats the workbench launcher outside the header and lets the footer hide and restore it", () => {
+  it("keeps a single home search launcher in the header without a floating launcher or footer toggle", () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
     vi.stubEnv("VITE_CHAT_API_URL", "");
-    render(<MemoryRouter><SiteLayout days={[]}><p>报告正文</p></SiteLayout></MemoryRouter>);
+    render(<MemoryRouter initialEntries={["/"]}><SiteLayout days={[]}><p>首页</p></SiteLayout></MemoryRouter>);
+    const trigger = screen.getByRole("button", { name: "打开小马检索" });
+    expect(trigger.closest("header")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "打开小马 AI 检索" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /检索入口/ })).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "小马检索" })).toBeTruthy();
+  });
+
+  it("floats the reports launcher outside the header and lets the footer hide and restore it", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    vi.stubEnv("VITE_CHAT_API_URL", "");
+    render(<MemoryRouter initialEntries={["/reports"]}><SiteLayout days={[]}><p>报告正文</p></SiteLayout></MemoryRouter>);
     const launcher = () => screen.queryByRole("button", { name: "打开小马 AI 检索" });
     expect(launcher()?.closest(".wb-selection-assistant")).toBeTruthy();
     expect(launcher()?.closest("header")).toBeNull();

@@ -290,3 +290,157 @@ def index(store, db, manifest, ranges, *, legacy=False):
         )
         all_spans.update((s["sid"], s) for s in spans)
     return all_spans, issues
+
+
+_CAPTION = re.compile(r"^(fig(?:ure)?\.?|table|图|表)\s*(\d+)\b", re.I)
+
+
+def evidence_topics(text):
+    topics = []
+    for topic, pattern in (
+        (
+            "ablation",
+            r"ablation|in isolation|individual (?:techniques|components)|消融|单独|独立评估",
+        ),
+        ("workload", r"workload|dataset|负载|数据集"),
+    ):
+        if re.search(pattern, text, re.I):
+            topics.append(topic)
+    return topics
+
+
+def table_parts(members):
+    """Split only explicit, complete parser rows; keep every context location.
+
+    Flattened cells without row boundaries cannot be safely sliced. They stay
+    an unavailable group rather than being promoted to invented table rows.
+    """
+    rows = [s for s in members if s["kind"] == "table" and s.get("headers") and s.get("cells")]
+    row_ids = {s["sid"] for s in rows}
+    return [s for s in members if s["sid"] not in row_ids], rows
+
+
+def evidence_groups(spans):
+    """Packet dependencies only; never change physical SIDs or frozen indexes.
+
+    PDF text often places table cells *before* the caption and splits a sentence
+    into separate parser nodes. Group those locations for transport without
+    granting them the stronger sentence/table binding used by verified_fact.
+    """
+    parent = {sid: sid for sid in spans}
+
+    def root(sid):
+        while parent[sid] != sid:
+            parent[sid] = parent[parent[sid]]
+            sid = parent[sid]
+        return sid
+
+    def join(ids):
+        ids = list(ids)
+        for sid in ids[1:]:
+            parent[root(sid)] = root(ids[0])
+
+    pages = {}
+    for sid, span in spans.items():
+        pages.setdefault((span["sourceKey"], span["page"]), []).append(sid)
+    labels = {}
+    for page, ids in pages.items():
+        ids.sort(key=lambda sid: spans[sid]["paragraph"])
+        tables = {}
+        for pos, sid in enumerate(ids):
+            match = _CAPTION.match(spans[sid]["text"])
+            if not match or match[1].casefold() not in {"table", "表"}:
+                continue
+            members = [sid]
+            # A run of flattened headers/cells terminates at prose, a heading,
+            # or the previous caption. Numeric cells remain evidence, not axes
+            # that may be dropped independently of the table.
+            for before in reversed(ids[:pos]):
+                s = spans[before]
+                if s["kind"] in {"caption", "heading", "footnote"} or _CAPTION.match(s["text"]):
+                    break
+                if s["kind"] not in {"table", "table_header", "locator_only", "axis"} and (
+                    len(s["text"]) > 110 or re.search(r"[.!?。！？]$", s["text"])
+                ):
+                    break
+                members.append(before)
+            tables[sid] = set(members)
+            join(members)
+        table_cells = {i: caption for caption, members in tables.items() for i in members}
+        for pos, sid in enumerate(ids):
+            s = spans[sid]
+            match = _CAPTION.match(s["text"])
+            if match:
+                kind = "table" if match[1].casefold() in {"table", "表"} else "figure"
+                key = (*page, kind, match[2])
+                labels.setdefault(key, []).append(sid)
+                members, chars = [sid], 0
+                # Adjacent explanation includes continuation sentences, rather
+                # than stopping at the caption's first full stop. A second
+                # reference to the same figure/table joins its explanation too.
+                for after in ids[pos + 1 :]:
+                    nxt = spans[after]
+                    if nxt["kind"] in {"heading", "caption", "footnote"} or _CAPTION.match(
+                        nxt["text"]
+                    ):
+                        break
+                    if after in table_cells and table_cells[after] != sid:
+                        break
+                    if nxt["kind"] == "axis" and re.fullmatch(
+                        r"[1-9]\d?(?:\.\d{1,2}){2,}", nxt["text"]
+                    ):
+                        break
+                    members.append(after)
+                    chars += len(nxt["text"])
+                    if (len(members) >= 9 or chars >= 1000) and re.search(
+                        r"[.!?。！？]$", nxt["text"]
+                    ):
+                        break
+                join(members)
+            if pos:
+                prev = spans[ids[pos - 1]]
+                # Layout barriers and blank paragraphs must not create a false
+                # adjacency. Short physical continuation lines travel together.
+                same_column = not (prev.get("bbox") and s.get("bbox")) or (
+                    abs(prev["bbox"][0] - s["bbox"][0]) < 30
+                )
+                if (
+                    prev["kind"] == s["kind"] == "body"
+                    and len(prev["text"]) < 300
+                    and len(s["text"]) < 300
+                    and not re.search(r"[.!?。！？]$", prev["text"])
+                    and same_column
+                    and (prev.get("continuesTo") == sid or prev["locationId"] != s["locationId"])
+                    and not re.match(r"(?:[-+•▪]|\d+[.)])\s", s["text"])
+                ):
+                    join((ids[pos - 1], sid))
+    # Explicit parser tables can continue onto the next physical page. Keep
+    # inherited headers and all their rows together, including title-first PDFs.
+    ordered = list(spans)
+    for before, after in zip(ordered, ordered[1:]):
+        a, b = spans[before], spans[after]
+        if (
+            a["sourceKey"] == b["sourceKey"]
+            and a["kind"] in {"table", "table_header", "locator_only"}
+            and b["kind"] in {"table", "table_header", "locator_only"}
+            and (a["page"] == b["page"] or (a["page"] and b["page"] == a["page"] + 1))
+        ):
+            join((before, after))
+    for members in labels.values():
+        join(members)
+    groups = {}
+    for sid in spans:
+        groups.setdefault(root(sid), []).append(sid)
+    units = list(groups.values())
+    directory = [
+        dict(
+            sourceKey=k[0],
+            page=k[1],
+            label=f"{k[2]} {k[3]}",
+            title=spans[v[0]]["text"][:140],
+            topics=evidence_topics(" ".join(spans[i]["text"] for i in groups[root(v[0])])),
+            spanIds=groups[root(v[0])],
+        )
+        for k, v in labels.items()
+    ]
+    return units, directory
