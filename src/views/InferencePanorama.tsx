@@ -33,6 +33,7 @@ import CompleteInferenceFlow from "../pages/CompleteInferenceFlow";
 import { labels, type Stage, type IndexedPR } from "../pages/InferenceMap";
 import type { ChapterIntros } from "../pages/chapter-intros";
 import { uniquePRs } from "../pages/ReportTrends";
+import { donutArc } from "../donut";
 import { prDirection } from "../pages/direction-distribution";
 
 // Preserve the reading position per history entry, without storing the query or report.
@@ -160,6 +161,61 @@ function DetailSlot({ id, children }: { id: string; children: ReactNode }) {
     <div id={id} className="mx-detail-slot" ref={slot} inert={!children} data-open={!!children}>
       <div className="mx-detail-clip">{children || last}</div>
     </div>
+  );
+}
+
+function Ring({
+  name,
+  summary,
+  focus,
+  onPick,
+  onFocus,
+  color,
+}: {
+  name: string;
+  summary: ReturnType<typeof counts>;
+  focus: Stage | null;
+  onPick: (s: Stage) => void;
+  onFocus: (s: Stage | null) => void;
+  color: string;
+}) {
+  let start = 0;
+  return (
+    <svg
+      viewBox="0 0 88 88"
+      className="mx-ring"
+      onMouseLeave={() => onFocus(null)}
+      role="img"
+      aria-label={name + " · " + (focus ? labels[focus] + " " + pct(summary.n(focus), summary.total) : format(summary.total) + " PR")}
+    >
+      <circle cx="44" cy="44" r="36" fill="none" stroke="var(--bg-subtle)" strokeWidth="9" />
+      {ids.map((s, i) => {
+        const n = summary.n(s),
+          v = share(n, summary.total) * 100;
+        if (!n) return null;
+        const pos = start;
+        start += v;
+        const gap = Math.min(0.7, v * 0.17);
+        return (
+          <path
+            key={s}
+            d={donutArc(44, 44, 36, pos + gap / 2, v - gap)}
+            fill="none"
+            stroke={color}
+            strokeWidth={focus === s ? 12 : 9}
+            opacity={focus === s ? 1 : [0.26, 0.39, 0.21, 0.32, 0.44, 0.33, 0.2, 0.3, 0.38, 0.2][i]}
+            onMouseMove={() => onFocus(s)}
+            data-stage={s}
+            onClick={() => onPick(s)}
+          >
+            <title>{`${name} · ${labels[s]} · ${n} PR · ${pct(n, summary.total)}`}</title>
+          </path>
+        );
+      })}
+      <text x="44" y="49" textAnchor="middle" fill="currentColor" fontSize={focus && pct(summary.n(focus), summary.total).length > 5 ? 14 : 16} fontWeight="700">
+        {focus ? pct(summary.n(focus), summary.total) : format(summary.total)}
+      </text>
+    </svg>
   );
 }
 
@@ -304,7 +360,7 @@ export default function InferencePanorama({
   }
   function rememberTrigger(e: import("react").MouseEvent<HTMLElement>) {
     const target = (e.target as Element).closest<HTMLElement>(
-      "button[data-stage],.mx-cell,.mx-volume button,.mx-dist,.mx-guide,.mx-all,.mx-highlight",
+      "button[data-stage],.mx-cell,.mx-volume button,.mx-dist,.mx-guide,.mx-all,.mx-highlight,.mx-ring path",
     );
     if (target)
       lastTrigger.current =
@@ -319,6 +375,7 @@ export default function InferencePanorama({
   }
   const accent = source.endsWith("-ascend") ? "var(--color-ascend)" : "var(--color-vllm)";
   const spot = focus || (coverage ? stats.leader : null);
+  const ringProps = { focus: spot, onPick: pick, onFocus: setHover };
   const spotName = spot ? labels[spot] : "暂无数据";
   const example = steps.find(({ id }) => id === stage)?.id ?? (coverage ? stats.leader : "scheduling");
   const explain = (id: DemoStage) => (stage === id ? close() : show(id, "", "guide"));
@@ -505,23 +562,36 @@ export default function InferencePanorama({
                       <i />
                     </button>
                   </header>
-                  <button type="button" className="mx-highlight" disabled={!spot} aria-controls={panel + "-details"}
-                    aria-label={spotName + "累计占比，查看 PR"} onClick={() => spot && pick(spot)}>
-                    <span className="mx-key">
-                      <strong>{spot ? <StageName id={spot} /> : spotName}</strong>
-                      <small>{stage ? "已选环节" : hover ? "当前环节" : coverage ? "占比最高" : ""}</small>
-                    </span>
-                    {compare && spot ? <>
-                      <span className="mx-comparison">
-                        <b title="vLLM"><i className="up" />{pct(up.n(spot), up.total)}</b>
-                        <b title="vLLM Ascend"><i className="asc" />{pct(down.n(spot), down.total)}</b>
+                  <div className={"mx-rings" + (compare ? " is-comparing" : "")}>
+                    {compare ? (
+                      <div className="mx-comparison">
+                        <Ring {...ringProps} name="vLLM" color="var(--color-vllm)" summary={up} />
+                        <Ring {...ringProps} name="vLLM Ascend" color="var(--color-ascend)" summary={down} />
+                      </div>
+                    ) : (
+                      <Ring {...ringProps} name={source ? source.endsWith("-ascend") ? "vLLM Ascend" : "vLLM" : "全部来源"} color={accent} summary={total} />
+                    )}
+                    <button
+                      type="button"
+                      className="mx-highlight"
+                      disabled={!spot}
+                      aria-controls={panel + "-details"}
+                      aria-label={spotName + "累计占比，查看 PR"}
+                      onClick={() => spot && pick(spot)}
+                    >
+                      <span className="mx-key">
+                        <small>{stage ? "已选环节" : hover ? "当前环节" : coverage ? "占比最高" : "当前范围"}</small>
+                        <strong>{spot ? <StageName id={spot} /> : spotName}</strong>
                       </span>
-                      <small className="mx-delta" title="差值按两个社区各自的原始占比计算，最后四舍五入">{comparisonGap(up, down, spot)}</small>
-                    </> : <span className="mx-overall-value">
-                      <b>{spot ? pct(total.n(spot), total.total) : "—"}</b>
-                      <small>{spot ? format(total.n(spot)) : 0} PR</small>
-                    </span>}
-                  </button>
+                      {compare && spot ? (
+                        <small className="mx-delta" title="差值按两个社区各自的原始占比计算，最后四舍五入">
+                          {comparisonGap(up, down, spot)}
+                        </small>
+                      ) : (
+                        <small>{spot ? format(total.n(spot)) : 0} PR</small>
+                      )}
+                    </button>
+                  </div>
                 </section>
               </div>
               <div className="mx-readout" data-active={open} data-selection-ignore="true">

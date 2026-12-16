@@ -19,6 +19,21 @@ function directory(query = "") {
 }
 
 describe("workbench MOD catalog", () => {
+  it.each(["", "?view=research-community"])("keeps the MOD ring in sync with its direction rows for %s", query => {
+    const container = directory(query);
+    const center = () => container.querySelector(".gm-stage-ring-label")?.textContent;
+    const segments = container.querySelectorAll(".gm-stage-ring path");
+    expect(segments).toHaveLength(10);
+    expect(center()).toContain("84");
+    fireEvent.click(segments[2]);
+    const row = container.querySelector('.direction-line[aria-pressed="true"]')!;
+    expect(center()).toContain(row.querySelector(".direction-label")?.textContent);
+    expect(center()).toContain("4.8%");
+    expect(container.querySelector(".gm-result")?.textContent).toContain("共 4 项");
+    fireEvent.click(row);
+    expect(container.querySelector(".direction-go")).toBeNull();
+    expect(center()).toBe("84项组件");
+  });
   it("filters and clears from one distribution table without changing its denominator", () => {
     const container = directory();
     const rows = [...container.querySelectorAll<HTMLButtonElement>(".direction-line")];

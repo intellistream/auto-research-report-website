@@ -228,7 +228,7 @@ describe("integrated inference overview", () => {
     expect(map.querySelectorAll(".mx-volume button")).toHaveLength(14);
     expect(map.querySelectorAll(".mx-cell")).toHaveLength(8 * 14);
     expect(map.querySelector(".mx-value strong")?.textContent).toBe("17");
-    expect(map.querySelector(".mx-overall-value b")?.textContent).toBe("82.4%");
+    expect(map.querySelector(".mx-ring text")?.textContent).toBe("82.4%");
     expect(map.querySelector(".mx-covered,.mx-action-note,.mx-inspector,.flow-demo")).toBeNull();
     expect(compactNode(map, "scheduling").textContent).toBe("请求调度");
     expect(compactNode(map, "decode").textContent).toBe("循环生成");
@@ -444,6 +444,26 @@ describe("integrated inference overview", () => {
     fireEvent.click(button("收起详情"));
     expect(document.activeElement).toBe(chip);
   });
+  it("previews, selects and clears directions from either ring without changing the trend window", () => {
+    const { map } = show();
+    const prefill = map.querySelector('.mx-ring path[data-stage="prefill"]')!;
+    fireEvent.mouseMove(prefill);
+    expect(map.querySelector(".mx-key strong")?.textContent).toBe("输入处理");
+    expect(map.querySelector(".mx-ring text")?.textContent).toBe("5.9%");
+    fireEvent.mouseLeave(map.querySelector(".mx-ring")!);
+    expect(map.querySelector(".mx-ring text")?.textContent).toBe("82.4%");
+    fireEvent.click(prefill);
+    expect(query().get("stage")).toBe("prefill");
+    fireEvent.click(button("社区对比"));
+    const segments = map.querySelectorAll('.mx-comparison path[data-stage="decode"]');
+    expect(segments).toHaveLength(2);
+    fireEvent.click(segments[1]);
+    expect(query().get("stage")).toBe("decode");
+    expect(map.querySelectorAll(".mx-axis time")).toHaveLength(14);
+    fireEvent.click(segments[0]);
+    expect(query().has("stage")).toBe(false);
+    expect(map.querySelectorAll(".mx-axis time")).toHaveLength(14);
+  });
   it("links the cumulative summary and horizontal bars, retaining the same search through comparison and share modes", () => {
     const { map } = show();
     fireEvent.click(map.querySelector('.mx-highlight')!);
@@ -451,10 +471,10 @@ describe("integrated inference overview", () => {
     fireEvent.change(search, { target: { value: "#30" } });
     fireEvent.click(button("社区对比"));
     fireEvent.click(button("占比"));
-    expect(map.querySelectorAll(".mx-comparison b")).toHaveLength(2);
+    expect(map.querySelectorAll(".mx-comparison .mx-ring")).toHaveLength(2);
     expect(map.querySelectorAll(".mx-row .mx-group")).toHaveLength(16);
     expect(map.querySelector(".mx-delta")?.textContent).toContain("个百分点");
-    expect(map.querySelector(".mx-ring")).toBeNull();
+    expect([...map.querySelectorAll(".mx-ring text")].map(el => el.textContent)).toEqual(["92.3%", "50.0%"]);
     expect(map.querySelectorAll(".map-v2-pr-list")).toHaveLength(1);
     expect(screen.getByRole("searchbox", { name: "搜索所选环节 PR" })).toBe(search);
     expect((search as HTMLInputElement).value).toBe("#30");
@@ -501,7 +521,7 @@ describe("integrated inference overview", () => {
     fireEvent.click(screen.getByRole("button", { name: "社区对比" }));
     expect(query().has("source")).toBe(false);
     expect(query().get("from")).toBe(days[6]);
-    expect(container.querySelectorAll(".mx-comparison b")).toHaveLength(2);
+    expect(container.querySelectorAll(".mx-comparison .mx-ring")).toHaveLength(2);
   });
 
   it("keeps the fourteen-day time axis intact through stage and PR selections", () => {
@@ -541,7 +561,7 @@ describe("integrated inference overview", () => {
   });
   it("opens old links on the right day and supports keyboard navigation on both axes", () => {
     const { map } = show({ chartStage: "decode", chartDay: days[14], distribution: "compare" });
-    expect(map.querySelectorAll(".mx-comparison b")).toHaveLength(2);
+    expect(map.querySelectorAll(".mx-comparison .mx-ring")).toHaveLength(2);
     expect(compactNode(map, "decode").getAttribute("aria-expanded")).toBe("true");
     const cell = map.querySelector<HTMLButtonElement>('.mx-cell[aria-pressed="true"]')!;
     expect(cell.getAttribute("aria-label")).toContain(days[14]);
