@@ -16,7 +16,7 @@ import WorkbenchAgentMessage, { isSafeHttpUrl } from "./WorkbenchAgentMessage";
 import { formatNusd } from "./WorkbenchAgentUsage";
 import { AgentFailureCard, ResearchConfirmCard, ResearchProgressCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
 import { WorkbenchApi, WorkbenchError, type Job, type Session, type Study } from "./workbench-api";
-import { WorkbenchAgentStreamClient, type AgentStreamOptions } from "./workbench-agent-stream";
+import { MAX_REVALIDATION_EVENTS, WorkbenchAgentStreamClient, type AgentStreamOptions } from "./workbench-agent-stream";
 import {
   AgentApiError, type AgentMemoryItem, type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSSEEvent,
   type AgentSSEEventType, type AgentTurn, type AgentUsageSummary, type ProjectKnowledgeSettings,
@@ -72,7 +72,7 @@ function recoveryTurn(patch: Partial<AgentTurn> = {}): AgentTurn {
     userMessageId: `${turnId}:user`, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null, ...patch };
 }
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
+function deferred<T>() { let resolve!: (value: T) => void, reject!: (error: unknown) => void; const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; }); return { promise, resolve, reject }; }
 
 // Real byte streams go through the frozen SDK, including SSE framing and fetch.
 class SSEChannel {
@@ -415,6 +415,224 @@ describe("floating assistant session revalidation and IME draft isolation", () =
 });
 
 
+
+describe("routine session revalidation stream queue", () => {
+  const first = "复核前第一段", parts = [first, "核准后第二段", "核准后第三段", "核准后第四段"];
+  function observe() {
+    const snapshots: AgentWorkspaceState["activeTurn"][] = [], reduce = agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => {
+      const next = reduce(state, action); snapshots.push(next.activeTurn); return next;
+    });
+    return snapshots;
+  }
+  function callbacks() {
+    const captured: Omit<AgentStreamOptions, "turnId">[] = [], original = WorkbenchAgentStreamClient.prototype.streamTurn;
+    vi.spyOn(WorkbenchAgentStreamClient.prototype, "streamTurn").mockImplementation(function (this: WorkbenchAgentStreamClient, id, options = {}) {
+      captured.push(options); return original.call(this, id, options);
+    });
+    return captured;
+  }
+  async function late(options: Omit<AgentStreamOptions, "turnId">, turnId: string) {
+    await act(async () => options.onEvent?.({ id: `${turnId}:1000`, turnId, seq: 1000, v: 1, at: stamp,
+      event: "message.delta", payload: { messageId: "queued-answer", text: parts[2], paragraphIndex: 2 } }));
+    await flush();
+  }
+  async function start(host = "assistant") {
+    if (host === "assistant") await showAssistant();
+    else { showResearch("/research?project=p1&session=s1"); await ready(); }
+    fireEvent.change(composer(), { target: { value: "解释这段选文" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(channels).toHaveLength(1));
+    const channel = channels[0];
+    await emit(channel, "message.delta", { messageId: "queued-answer", text: first, paragraphIndex: 0 });
+    expect(screen.getByText(first)).toBeTruthy(); return channel;
+  }
+  async function hold() {
+    const pending = deferred<Response>(); intercept = path => path === "/api/session" ? pending.promise : undefined;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(sessionState?.validating).toBe(true); expect(sessionState?.routineRevalidating).toBe(true);
+    expect((screen.getByRole("button", { name: "资料" }) as HTMLButtonElement).disabled).toBe(true);
+    return pending;
+  }
+  const delta = (channel: SSEChannel, index: number, seq?: number) => emit(channel, "message.delta", {
+    messageId: "queued-answer", text: "\n\n" + parts[index], paragraphIndex: index,
+  }, seq);
+
+  it.each(["assistant", "workspace"])("keeps approved text visible and replays all queued frames once in %s", async host => {
+    const snapshots = observe(), channel = await start(host), visibility: boolean[] = [];
+    const observer = new MutationObserver(() => visibility.push(document.body.textContent!.includes(first)));
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    try {
+      const pending = await hold();
+      for (const index of [1, 2, 3]) {
+        await delta(channel, index);
+        expect(screen.getByText(first)).toBeTruthy(); expect(screen.queryByText(parts[index])).toBeNull();
+      }
+      await emit(channel, "citation.attached", { citationId: "queued-citation", title: "排队引用", url: "https://example.org/queued", paragraphIndex: 3 });
+      await emit(channel, "usage.recorded", { usageId: "queued-usage", inputTokens: 3, outputTokens: 4, costNusd: 5 });
+      await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
+      expect(screen.queryByTitle("排队引用")).toBeNull();
+      expect(snapshots.at(-1)).toMatchObject({ lastSeq: 1, lastAppliedSeq: 1, lastEventId: `${channel.turnId}:1` });
+      await act(async () => pending.resolve(json(serverSession))); await flush();
+      for (const part of parts) expect(screen.getAllByText(part)).toHaveLength(1);
+      expect(screen.getByTitle("排队引用").getAttribute("href")).toBe("https://example.org/queued");
+      expect(snapshots.some(turn => turn?.lastAppliedSeq === 7 && turn.terminalStatus === "completed"
+        && turn.usageRecords.length === 1 && turn.paragraphs?.length === 4)).toBe(true);
+      expect(visibility.length).toBeGreaterThan(0); expect(visibility.every(Boolean)).toBe(true);
+      expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(1);
+    } finally { observer.disconnect(); }
+  });
+
+  it.each(["assistant", "workspace"])("locally stops cancellation during revalidation without a server write in %s", async host => {
+    const captured = callbacks(), snapshots = observe(), channel = await start(host), pending = await hold();
+    await delta(channel, 1); await delta(channel, 2);
+    expect(snapshots.at(-1)?.lastAppliedSeq).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "取消当前执行" })); await flush();
+    expect(channel.cancel).toHaveBeenCalledTimes(1);
+    expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(0);
+    expect(snapshots.at(-1)).toMatchObject({ lastAppliedSeq: 1, streamState: "failed", failure: { category: "status_unknown" } });
+    expect(screen.getByText("登录复核期间已本地停止接收，服务端取消尚未确认。请在复核后刷新状态核对。")).toBeTruthy();
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    await act(async () => {
+      captured[0].onEvent?.({ id: `${channel.turnId}:4`, turnId: channel.turnId, seq: 4, v: 1, at: stamp,
+        event: "message.delta", payload: { messageId: "queued-answer", text: "\n\n" + parts[3], paragraphIndex: 3 } });
+      captured[0].onStateChange?.("connected");
+    }); await flush();
+    expect(snapshots.at(-1)?.lastAppliedSeq).toBe(1); expect(screen.getByText(first)).toBeTruthy();
+    for (const part of parts.slice(1)) expect(screen.queryByText(part)).toBeNull();
+    expect(screen.getByText(/登录复核期间已本地停止接收，服务端取消尚未确认/)).toBeTruthy();
+    expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(0);
+    expect(channels).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["assistant", "workspace"])("keeps normal cancellation to exactly one server write in %s", async host => {
+    const captured = callbacks(), channel = await start(host);
+    fireEvent.click(screen.getByRole("button", { name: "取消当前执行" }));
+    await waitFor(() => expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(1)); await flush();
+    expect(channel.cancel).toHaveBeenCalledTimes(1); expect(turns[channel.turnId].state).toBe("cancelled");
+    expect(screen.getByRole("heading", { name: "已取消" })).toBeTruthy();
+    await late(captured[0], channel.turnId);
+    expect(screen.queryByText(parts[2])).toBeNull();
+    expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(1);
+    expect(channels).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("handles consecutive checks, a check without frames and duplicate sequences without losing its cursor", async () => {
+    const snapshots = observe(), channel = await start();
+    let pending = await hold(); await act(async () => pending.resolve(json(serverSession))); await flush();
+    expect(screen.getByText(first)).toBeTruthy();
+    for (const index of [1, 2, 3]) {
+      pending = await hold(); await delta(channel, index); await delta(channel, index, channel.seq);
+      expect(screen.queryByText(parts[index])).toBeNull(); expect(screen.getByText(first)).toBeTruthy();
+      await act(async () => pending.resolve(json(serverSession))); await flush();
+      for (const part of parts.slice(0, index + 1)) expect(screen.getAllByText(part)).toHaveLength(1);
+      expect(snapshots.at(-1)?.lastAppliedSeq).toBe(index + 1);
+    }
+    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("runs buffered side effects only after approval and appends arrivals behind the draining queue", async () => {
+    const captured = callbacks(), snapshots = observe(), channel = await start("workspace"), pending = await hold();
+    const card = researchCard({ callId: "queued-tool", turnId: channel.turnId }); cards.push(card);
+    await delta(channel, 1);
+    await emit(channel, "tool.called", { callId: card.callId, tool: "research_query", status: "pending_confirmation" });
+    await emit(channel, "memory.updated", { memoryId: "queued-memory", operation: "retracted", version: 2 });
+    expect(calls("/api/agent/tool-calls/queued-tool")).toHaveLength(0);
+    const reduce = vi.mocked(workspaceState.agentWorkspaceReducer).getMockImplementation()!;
+    let injected = false;
+    vi.mocked(workspaceState.agentWorkspaceReducer).mockImplementation((state, action) => {
+      const next = reduce(state, action);
+      if (!injected && action.type === "SSE_EVENT" && action.event.seq === 2) {
+        injected = true;
+        captured[0].onEvent?.({ id: `${channel.turnId}:5`, turnId: channel.turnId, seq: 5, v: 1, at: stamp,
+          event: "message.delta", payload: { messageId: "queued-answer", text: "\n\n" + parts[2], paragraphIndex: 2 } });
+      }
+      return next;
+    });
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    expect(injected).toBe(true); expect(snapshots.at(-1)?.lastAppliedSeq).toBe(5);
+    for (const part of parts.slice(0, 3)) expect(screen.getAllByText(part)).toHaveLength(1);
+    expect(calls("/api/agent/tool-calls/queued-tool")).toHaveLength(1);
+    // A retracted memory cannot be revived by a later proposal from this stream.
+    await emit(channel, "memory.proposed", { proposalId: "queued-memory", body: "不得恢复的记忆" }, 6);
+    expect(document.body.textContent).not.toContain("不得恢复的记忆"); expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["network", "server", "401", "403", "authz", "account", "expired", "logout", "authz_stale", "source_revoked"])("discards unapproved and late frames on %s", async reason => {
+    const captured = callbacks(), snapshots = observe(), channel = await start(), pending = await hold(), oldLogin = serverSession!;
+    await delta(channel, 1); expect(screen.queryByText(parts[1])).toBeNull();
+    if (["authz_stale", "source_revoked"].includes(reason)) await emit(channel, "error", { code: reason, message: "撤权", retryable: false });
+    else if (reason === "logout") await act(async () => { await sessionState!.logout(false); });
+    else if (reason === "network") { await act(async () => pending.reject(new TypeError("Failed to fetch"))); await flush(); }
+    else {
+      const response = reason === "server" ? json({}, 503) : reason === "401" || reason === "403"
+        ? json({ detail: { code: reason === "401" ? "session_expired" : "member_disabled" } }, Number(reason))
+        : json(reason === "account" ? login("other") : reason === "authz" ? login("owner-a", 3) : { ...oldLogin, expires_at: stamp });
+      await act(async () => pending.resolve(response)); await flush();
+    }
+    expect(document.body.textContent).not.toContain(first); expect(document.body.textContent).not.toContain(parts[1]);
+    const before = snapshots.length;
+    await late(captured[0], channel.turnId);
+    await act(async () => pending.resolve(json(oldLogin))); await flush();
+    expect(document.body.textContent).not.toContain(first); expect(document.body.textContent).not.toContain(parts[2]);
+    expect(snapshots.slice(before).every(turn => !turn || !turn.streamingBody.includes(parts[2]))).toBe(true);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("hides approved text on a failed quiet check without inventing a received cursor", async () => {
+    const snapshots = observe(); await start(); const pending = await hold();
+    await act(async () => pending.reject(new TypeError("Failed to fetch"))); await flush();
+    expect(document.body.textContent).not.toContain(first);
+    expect(snapshots.at(-1)).toMatchObject({ lastSeq: 1, lastAppliedSeq: 1, bodyIncomplete: true, streamingBody: "" });
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["gap", "overflow", "resumeUnavailable"])("uses read-only reconciliation for %s and never resends a turn", async reason => {
+    const snapshots = observe(), channel = await start(), pending = await hold();
+    const detail = deferred<Response>(), sessionId = turns[channel.turnId].sessionId;
+    intercept = path => path === "/api/session" ? pending.promise : path === `/api/agent/sessions/${sessionId}` ? detail.promise : undefined;
+    if (reason === "overflow") {
+      await act(async () => { for (let i = 0; i <= MAX_REVALIDATION_EVENTS; i++) channel.emit("message.delta", { messageId: "queued-answer", text: "排队内容" }); });
+      await flush(); expect(document.body.textContent).not.toContain(first);
+    } else if (reason === "gap") await delta(channel, 1, 3);
+    else await emit(channel, "error", { code: "stream_resume_unavailable", message: "无法回放", retryable: false });
+    expect(document.body.textContent).not.toContain(first); expect(screen.queryByText(parts[1])).toBeNull();
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    expect(document.body.textContent).not.toContain(first); expect(document.body.textContent).not.toContain(parts[1]);
+    expect(snapshots.some(turn => turn?.bodyIncomplete)).toBe(true);
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(1);
+    await act(async () => detail.resolve(json(details[sessionId]))); await flush();
+  });
+
+  it.each(["session", "project", "unmount"])("drops the old queue and refuses callbacks after %s change", async reason => {
+    const captured = callbacks(); await start("workspace"); const channel = channels[0], pending = await hold(); await delta(channel, 1);
+    if (reason === "unmount") cleanup();
+    else act(() => { sessionState!.openResearch(reason === "session" ? "/research?project=p1&session=s2" : "/research?project=p2&session=s3"); });
+    await flush(); expect(channel.cancel).toHaveBeenCalled();
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    await late(captured[0], channel.turnId);
+    expect(document.body.textContent).not.toContain(first); expect(document.body.textContent).not.toContain(parts[1]);
+    expect(document.body.textContent).not.toContain(parts[2]);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["unconfirmed", "superseded", "login"])("never releases queued content with a %s validation snapshot", async reason => {
+    const captured = callbacks();
+    const snapshot = { loginGeneration: 1, checkGeneration: 1, confirmedGeneration: 1 };
+    const tree = (available: boolean, routineRevalidating: boolean, sessionValidation = snapshot) => <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
+      <Harness overrides={{ available, routineRevalidating, sessionValidation }} /></MemoryRouter>;
+    const view = render(tree(true, false)), channel = await send();
+    await emit(channel, "message.delta", { messageId: "queued-answer", text: first, paragraphIndex: 0 });
+    view.rerender(tree(false, true, { ...snapshot, checkGeneration: 2 })); await delta(channel, 1);
+    expect(screen.getByText(first)).toBeTruthy(); expect(screen.queryByText(parts[1])).toBeNull();
+    view.rerender(tree(true, false, reason === "unconfirmed" ? { ...snapshot, checkGeneration: 2 }
+      : reason === "superseded" ? { ...snapshot, checkGeneration: 3, confirmedGeneration: 3 }
+        : { loginGeneration: 2, checkGeneration: 2, confirmedGeneration: 2 }));
+    await flush(); await late(captured[0], channel.turnId);
+    expect(document.body.textContent).not.toContain(first); expect(document.body.textContent).not.toContain(parts[1]);
+    expect(document.body.textContent).not.toContain(parts[2]); expect(channel.cancel).toHaveBeenCalled(); expect(turnPosts()).toHaveLength(1);
+  });
+});
 
 describe("issue 185 existing session project management", () => {
   it.each(["sources", "menu"])("moves the same standalone conversation via %s and preserves messages and draft", async entry => {

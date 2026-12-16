@@ -9,17 +9,17 @@ import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import { useScopedLocalFiles } from "./workbench/useScopedLocalFiles";
 import { fileHasPublishedContent } from "./workbench-local-files-types";
 import "./workbench-local-files.css";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { FileText, Maximize2, Minimize2, X } from "lucide-react";
 import { WorkbenchError, errorMessage, validId, type Job, type Study, type WorkbenchApi } from "./workbench-api";
 import { agentAbortable, WorkbenchAgentApi } from "./workbench-agent-api";
 import WorkbenchSessionProjectDialog from "./WorkbenchSessionProjectDialog";
-import { sleepWithAbort, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
+import { MAX_REVALIDATION_EVENTS, sleepWithAbort, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { WorkbenchMemoryApi } from "./workbench-memory-api";
 import {
   AgentApiError, createAgentAuthProvider, isAgentAbortError,
-  type AgentMemoryItem, type AgentSession, type AgentSessionDetail, type AgentTurn, type CreateAgentTurnInput, type MemoryClientLike, type NotesClientLike,
+  type AgentMemoryItem, type AgentSession, type AgentSessionDetail, type AgentSSEEvent, type AgentTurn, type CreateAgentTurnInput, type MemoryClientLike, type NotesClientLike,
   type ProjectKnowledgeSettings, type ResearchCard, type StructuredReferenceChip,
   type WorkbenchMemoryPanelProps, type WorkbenchMemoryProposalProps, type WorkbenchReportPanelAgentProps,
 } from "./workbench-agent-contracts";
@@ -77,6 +77,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const appliedSelection = useRef<string | null>(null);
   const controllers = useRef(new Map<AbortController, boolean>()), activeHandle = useRef<AgentTurnStreamHandle | null>(null);
   const streamGeneration = useRef(0);
+  const streamQueue = useRef<{ reconcile: () => void; discard: () => void } | null>(null);
+  useLayoutEffect(() => { streamQueue.current?.reconcile(); }, [props.available, props.routineRevalidating, props.sessionValidation, session]);
   const verification = useRef<AbortController | null>(null);
   const indexReady = useRef(false);
   const indexFlight = useRef<{ version: number; promise: Promise<void>; controller: AbortController; additions: Map<string, AgentSession> } | null>(null);
@@ -283,6 +285,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     // unmount must not cancel that new request by clearing the shared API twice.
     if (cleared.current) return;
     cleared.current = true; generation.current++; contextEpoch.current++;
+    streamQueue.current?.discard();
     indexReady.current = false; indexFlight.current = null;
     verification.current?.abort();
     resetNature(true); natureComposer.current = null;
@@ -323,6 +326,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
 
   const contextChange = useCallback(() => {
     contextEpoch.current++; verification.current?.abort();
+    streamQueue.current?.discard();
     resetNature(); natureComposer.current = null; setComposerNotice("");
     resetDialogs(); setMovingSession(null); setMoveNotice(""); newMoveProject.current = null;
     dispatch({ type: "PATCH", patch: { localDraftComposer: undefined, researchComposerSources: {} } });
@@ -676,7 +680,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     dispatch({ type: "SESSION_DETAIL", detail });
     const active = current.current.sessionDetail?.turns?.find(turn => ["prepared", "running"].includes(turn.state));
     if (!active) {
-      if (current.current.activeTurn?.terminalStatus) { streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null; }
+      if (current.current.activeTurn?.terminalStatus) { streamQueue.current?.discard(); streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null; }
       return;
     }
     if (!resume || !canWrite() || detail.archivedAt) return;
@@ -785,6 +789,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
               dispatch({ type: "PATCH", patch: { cancellation: { turnId: receipt.turnId, message } } });
             }
             if (current.current.activeTurn?.turnId === receipt.turnId && current.current.activeTurn.terminalStatus) {
+              streamQueue.current?.discard();
               streamGeneration.current++; activeHandle.current?.abort(); activeHandle.current = null;
             }
           }
@@ -938,13 +943,31 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!canWrite() || !propsRef.current.session.authenticated || current.current.activeSessionId !== turn.sessionId
       || !["prepared", "running"].includes(turn.state)) return;
     verification.current?.abort();
+    streamQueue.current?.discard();
     activeHandle.current?.abort(); activeHandle.current = null;
     const epoch = generation.current, context = contextEpoch.current, stream = ++streamGeneration.current;
+    const projectId = current.current.activeProjectId, login = propsRef.current.sessionValidation;
+    const owner = propsRef.current.session.member.user_id, authzVersion = propsRef.current.session.member.authz_version;
+    const apiAuthEpoch = api.currentAuthEpoch();
     dispatch({ type: "STREAM_STATE", turnId: turn.turnId, streamState: "connecting" });
     const sameTurn = () => !cleared.current && alive.current && generation.current === epoch && contextEpoch.current === context
       && streamGeneration.current === stream && current.current.activeSessionId === turn.sessionId && current.current.activeTurn?.turnId === turn.turnId;
-    const valid = () => sameTurn() && propsRef.current.available;
+    const sameAuthorization = () => sameTurn() && !sourceRevoked.current && current.current.activeProjectId === projectId
+      && propsRef.current.session.authenticated && propsRef.current.session.member.user_id === owner
+      && propsRef.current.session.member.authz_version === authzVersion && api.currentAuthEpoch() === apiAuthEpoch
+      && propsRef.current.sessionValidation?.loginGeneration === login?.loginGeneration
+      && Date.parse(propsRef.current.session.expires_at) > Date.now();
+    const valid = () => sameAuthorization() && propsRef.current.available;
+    const routine = () => sameAuthorization() && !propsRef.current.available && !!propsRef.current.routineRevalidating && !!login;
     let pending = false, settled = false;
+    const queue: AgentSSEEvent[] = [];
+    let awaitingCheck: number | null = null, draining = false, transportDone: string | null = null;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    const discard = () => {
+      clearTimeout(expiry);
+      queue.length = 0; awaitingCheck = null; transportDone = null;
+      if (streamQueue.current?.reconcile === reconcile) streamQueue.current = null;
+    };
     const trace = (reason: string, received?: number) => {
       try { console.debug("agent_stream", { received, applied: current.current.activeTurn?.lastAppliedSeq, reason }); }
       catch { /* diagnostics cannot change delivery */ }
@@ -953,10 +976,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (epoch === generation.current && alive.current && !cleared.current && error && authLoss(error)
         && (error.code !== "source_revoked" || sameTurn())) { authLostRef.current(error); return; }
       if (settled || !sameTurn()) return;
+      // The transport can finish before a buffered terminal frame is approved.
+      if (!error && !pending && (routine() || awaitingCheck !== null || queue.length || draining)) { transportDone = reason; return; }
       settled = true;
       trace(reason);
       const live = current.current.activeTurn!;
       const verify = pending || live.bodyIncomplete || live.replayIncomplete || !live.terminalStatus;
+      discard();
       streamGeneration.current++;
       activeHandle.current = null;
       if (!live.terminalStatus) {
@@ -967,7 +993,63 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       }
       verifyDisconnected(turn.turnId, turn.sessionId, verify);
     };
-    const onError = (error: AgentApiError) => finish("error", error);
+    const onError = (error: AgentApiError) => {
+      if (sameTurn() && !authLoss(error) && (awaitingCheck !== null || queue.length)) skip("stream_failed");
+      finish("error", error);
+    };
+    const skip = (reason: string, seq = current.current.activeTurn?.lastSeq ?? 0) => {
+      for (const event of queue) seq = Math.max(seq, event.seq);
+      discard(); pending = true;
+      dispatch({ type: "SSE_SKIPPED", turnId: turn.turnId, seq, invalidate: true });
+      trace(reason, seq);
+    };
+    const apply = (event: AgentSSEEvent) => {
+      const before = current.current.activeTurn;
+      dispatch({ type: "SSE_EVENT", event });
+      trace(current.current.activeTurn?.lastAppliedSeq === event.seq ? "applied" : "ignored", event.seq);
+      if (!before || before.terminalStatus || event.seq <= before.lastSeq || current.current.activeTurn?.lastSeq !== event.seq) return;
+      if (current.current.activeTurn.bodyIncomplete && event.event !== "turn.completed") return;
+      if (event.event === "memory.updated" && event.payload.operation === "retracted") {
+        deadMemoryIdsRef.current.add(event.payload.memoryId);
+        memoryHydrationEpochRef.current.set(event.payload.memoryId, (memoryHydrationEpochRef.current.get(event.payload.memoryId) || 0) + 1);
+      }
+      if (event.event === "memory.proposed" || event.event === "memory.updated") {
+        const memoryId = event.event === "memory.proposed" ? event.payload.proposalId : event.payload.memoryId;
+        if (deadMemoryIdsRef.current.has(memoryId)) { dispatch({ type: "SCRUB_MEMORY", memoryId, permanent: true }); return; }
+      }
+      if (event.event === "tool.called" && event.payload.tool === "research_query" && event.payload.status === "pending_confirmation") void refreshResearch(event.payload.callId);
+      if (event.event === "memory.updated" && current.current.memoryDrawerOpen) setMemoryRefresh(value => value + 1);
+      if (event.event === "turn.completed") { finish("completed"); void loadUsage(); void loadIndex(); }
+    };
+    const reconcile = () => {
+      if (!sameTurn() || settled) { discard(); return; }
+      // Hosts without a validation snapshot retain the existing skip-and-verify path.
+      if (!login) return;
+      if (!sameAuthorization()) { discard(); wipeAllMemory(); return; }
+      armExpiry();
+      if (routine()) { awaitingCheck = propsRef.current.sessionValidation!.checkGeneration; return; }
+      if (!valid() || (awaitingCheck !== null && (propsRef.current.sessionValidation?.checkGeneration !== awaitingCheck
+        || propsRef.current.sessionValidation?.confirmedGeneration !== awaitingCheck))) {
+        skip("validation_failed"); activeHandle.current?.abort(); finish("validation_failed"); return;
+      }
+      awaitingCheck = null;
+      if (draining) return;
+      draining = true;
+      try { while (queue.length && valid() && !settled) apply(queue.shift()!); }
+      finally { draining = false; }
+      if (transportDone && !queue.length) finish(transportDone);
+    };
+    const armExpiry = () => {
+      clearTimeout(expiry);
+      expiry = setTimeout(() => {
+        if (!sameTurn()) { discard(); return; }
+        if (Date.parse(propsRef.current.session.expires_at) <= Date.now()) { discard(); wipeAllMemory(); }
+        else armExpiry();
+      }, Math.min(2_147_483_647, Math.max(0, Date.parse(propsRef.current.session.expires_at) - Date.now())));
+    };
+    streamQueue.current = { reconcile, discard };
+    // Expiry must revoke even when the server is quiet or its session check stalls.
+    armExpiry();
     try {
       const handle = streamClient.streamTurn(turn.turnId, {
         eventsUrl: turn.eventsUrl, lastEventId,
@@ -979,37 +1061,29 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           if (epoch === generation.current && alive.current && !cleared.current && event.event === "error" && ["unauthenticated", "forbidden", "authz_stale", "source_revoked"].includes(event.payload.code)) {
             authLostRef.current(new AgentApiError(event.payload.message, event.payload.code, event.payload.code === "forbidden" ? 403 : 401)); return;
           }
+          if (!sameAuthorization()) { discard(); wipeAllMemory(); return; }
           const before = current.current.activeTurn;
-          if (!valid() || pending || before?.resumeUnavailable) {
-            pending = true;
-            dispatch({ type: "SSE_SKIPPED", turnId: turn.turnId, seq: event.seq });
-            trace(!valid() ? "validating" : "pending", event.seq);
-            return;
-          }
-          dispatch({ type: "SSE_EVENT", event });
-          trace(current.current.activeTurn?.lastAppliedSeq === event.seq ? "applied" : "ignored", event.seq);
-          if (!before || before.terminalStatus || event.turnId !== turn.turnId || event.seq <= before.lastSeq
-            || current.current.activeTurn?.lastSeq !== event.seq) return;
-          if (current.current.activeTurn.bodyIncomplete && event.event !== "turn.completed") return;
-          if (event.event === "memory.updated" && event.payload.operation === "retracted") {
-            deadMemoryIdsRef.current.add(event.payload.memoryId);
-            memoryHydrationEpochRef.current.set(event.payload.memoryId, (memoryHydrationEpochRef.current.get(event.payload.memoryId) || 0) + 1);
-          }
-          if (event.event === "memory.proposed" || event.event === "memory.updated") {
-            const memoryId = event.event === "memory.proposed" ? event.payload.proposalId : event.payload.memoryId;
-            if (deadMemoryIdsRef.current.has(memoryId)) {
-              dispatch({ type: "SCRUB_MEMORY", memoryId, permanent: true }); return;
+          if (pending || before?.resumeUnavailable) { skip("pending", event.seq); return; }
+          if (event.seq <= (before?.lastAppliedSeq ?? 0)) return;
+          if (routine() || awaitingCheck !== null || draining || queue.length) {
+            if (routine()) awaitingCheck = propsRef.current.sessionValidation!.checkGeneration;
+            if (event.event === "error" && event.payload.code === "stream_resume_unavailable") {
+              skip("resume_unavailable", event.seq); activeHandle.current?.abort(); finish("resume_unavailable"); return;
             }
+            if (event.seq > (queue.at(-1)?.seq ?? before?.lastAppliedSeq ?? 0) + 1) {
+              skip("sequence_gap", event.seq); activeHandle.current?.abort(); finish("sequence_gap"); return;
+            }
+            if (queue.some(buffered => buffered.seq === event.seq)) return;
+            if (queue.length >= MAX_REVALIDATION_EVENTS) { skip("queue_overflow", event.seq); activeHandle.current?.abort(); finish("queue_overflow"); return; }
+            queue.push(event); reconcile(); return;
           }
-          if (event.event === "tool.called" && event.payload.tool === "research_query" && event.payload.status === "pending_confirmation") void refreshResearch(event.payload.callId);
-          if (event.event === "memory.updated" && current.current.memoryDrawerOpen) setMemoryRefresh(value => value + 1);
-          if (event.event === "turn.completed") { finish("completed"); void loadUsage(); void loadIndex(); }
+          if (!valid()) { skip("unavailable", event.seq); return; }
+          apply(event);
         },
         onStateChange: streamState => { if (valid()) dispatch({ type: "STREAM_STATE", turnId: turn.turnId, streamState }); }, onError,
       });
       if (!settled) activeHandle.current = handle;
-      void handle.done.then(result => finish(result?.state ?? "resolved")).catch(error => onError(error instanceof AgentApiError ? error : new AgentApiError("连接状态未知，请刷新查看当前执行。", "stream_disconnected", 0, { failureCategory: "status_unknown" })))
-        .finally(() => { if (activeHandle.current === handle) activeHandle.current = null; });
+      void handle.done.then(result => finish(result?.state ?? "resolved")).catch(error => onError(error instanceof AgentApiError ? error : new AgentApiError("连接状态未知，请刷新查看当前执行。", "stream_disconnected", 0, { failureCategory: "status_unknown" })));
     } catch (error) { onError(error instanceof AgentApiError ? error : new AgentApiError("执行流连接未能确认。", "stream_failed", 0, { failureCategory: "status_unknown" })); }
   }
   function composerInput(composer: typeof state.composer, draft = composer.text): CreateAgentTurnInput {
@@ -1163,6 +1237,22 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   async function cancelTurn(turnId?: string) {
     const turn = turnId ? current.current.sessionDetail?.turns?.find(item => item.turnId === turnId) : current.current.activeTurn;
     if (!turn || ("state" in turn ? !["prepared", "running"].includes(turn.state) : turn.terminalStatus)) return;
+    if (!propsRef.current.available && propsRef.current.routineRevalidating && current.current.activeTurn?.turnId === turn.turnId
+      && (activeHandle.current || streamQueue.current)) {
+      // Local reception can stop while authentication still fences every server write.
+      verification.current?.abort();
+      streamGeneration.current++;
+      streamQueue.current?.discard();
+      const handle = activeHandle.current; activeHandle.current = null;
+      handle?.abort();
+      const message = "登录复核期间已本地停止接收，服务端取消尚未确认。请在复核后刷新状态核对。";
+      dispatch({ type: "TURN_FAILURE", turnId: turn.turnId, failure: {
+        ...agentFailure(new AgentApiError(message, "stream_disconnected", 0), { write: false }),
+        category: "status_unknown", message, retryable: false, canResendDraft: false,
+      } });
+      dispatch({ type: "PATCH", patch: { cancellation: { turnId: turn.turnId, message } } });
+      return;
+    }
     await perform(async signal => {
       verification.current?.abort();
       const { turnId: id, sessionId } = turn;
@@ -1171,6 +1261,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       if (handle) {
         // Closing the local stream says nothing about the server's execution state.
         streamGeneration.current++;
+        streamQueue.current?.discard();
         activeHandle.current = null;
         dispatch({ type: "STREAM_STATE", turnId: id, streamState: "cancelled" });
       }

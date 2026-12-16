@@ -1185,16 +1185,16 @@ def test_nature_budget_config_and_admission(runs, env, go, monkeypatch, override
 
     defaults = AnswerLLMConfig()
     assert (defaults.max_tokens, defaults.timeout_s) == (2048, 45)
-    assert request_budget_seconds() == 465
+    assert request_budget_seconds() == 690
     assert sum(map(len, WORKFLOWS.values())) == 10
-    assert max(sum(s.timeoutSeconds for s in stages) for stages in WORKFLOWS.values()) == 435
+    assert max(sum(s.timeoutSeconds for s in stages) for stages in WORKFLOWS.values()) == 660
     monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16385")
     with pytest.raises(ValueError):
         workflow("paper_reading", "v1")
     monkeypatch.delenv("NATURE_SKILL_MAX_OUTPUT_TOKENS")
     for stages in WORKFLOWS.values():
         for stage in stages:
-            assert (stage.max_output_tokens, stage.timeoutSeconds) == (8192, 145)
+            assert (stage.max_output_tokens, stage.timeoutSeconds) == (12288, 220)
     if override:
         monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "6200")
         monkeypatch.setenv("NATURE_SKILL_INGEST_EVIDENCE_MAX_OUTPUT_TOKENS", "4608")
@@ -1225,7 +1225,7 @@ def test_nature_budget_config_and_admission(runs, env, go, monkeypatch, override
     initial, _ = wf.create(runs)
     assert wf.get(runs, initial).json()["state"] == "completed"
     assert [x["max_tokens"] for x in go.payloads] == (
-        [4608, 6200, 6200] if override else [8192] * 3
+        [4608, 6200, 6200] if override else [12288] * 3
     )
     if override:
         assert all(110 < c.timeout_s < 125 for c in go.configs)

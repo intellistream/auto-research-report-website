@@ -207,7 +207,37 @@ def build_prompt(stage):
             + task
         )
     if research:
-        system += "\n仅核对文字层。仅使用所给 sid，前次推断不作事实。正文用 [sid] 引用，不自行填写页码。末尾另起一行以 ```research 开始、另起一行以 ``` 结束的 JSON，字段 claims 数组，每项含 statement（事实须逐字摘自同一句）、role (fact/hypothesis/attack/mechanism/limitation)、spanIds、counterSpanIds、conditions (model task dataset baseline metric percentile SLO hardware parallelism unit value 均为字符串)。实验预算 budget 含 total、once 和 rows 数组，每行 cards warmup measurement repeats configs cap，分钟与 GPU·h，未知用 null。"
+        if "_read_" in stage.stage.stageKey:
+            system = system.split("当前阶段：")[0] + (
+                f"当前阶段：{stage.stage.stageKey}\n"
+                f"本次输出上限 {stage.stage.max_output_tokens} tokens。"
+                "这是补读，仅针对本包新增证据与尚未解决的缺口做增量补充，禁止重写整篇前稿、复述已完成章节。"
+                "正文最多约 1200 tokens，按需使用 ### 新增证据、### 缺口更新、### 仍需回查；没有新增发现时直接说明。"
+            )
+        system += (
+            "\n仅核对文字层。仅使用本包实际给出的 sid，前次推断不作事实。"
+            "正文引用格式示例 [a1b2c3d4e5f60718]；必须替换成真实 sid，禁止照抄示例或占位符。"
+            "不自行填写页码。数值必须与同一模型、基线、负载、指标、SLO 和单位绑定；缺条件时标未核实，不能跨配置拼接。"
+            "欲指控论文缺少消融实验或某类负载，必须对照 evidenceCoverage 的全文已扫描页面及图表目录回查。"
+            "目录扫描不等于已读；相关证据组未完整注入时，必须标注‘未核实/需回查原文’，严禁由未注入推出作者没做。"
+            "\n末尾输出一个以独立行 ```research 开始、独立行 ``` 结束的紧凑 JSON。"
+            "附录控制在约 1500 tokens 内（补读约 600），只选本阶段少量关键新增主张，不逐字重复大段正文或前次主张。"
+            "claims 数组每项含 statement、role (fact/hypothesis/attack/mechanism/limitation)、spanIds。"
+            "事实 statement 只摘录一条完整原句，跨行时引用全部连续 SID；复用已有 SID，禁止重抄证据全文。"
+            "counterSpanIds 仅有反证时输出；conditions 仅输出非空且与该主张相关的字符串字段"
+            "（model task dataset baseline metric percentile SLO hardware parallelism unit value），禁止硬填空字段。"
+            "数值的比较条件不完整则保留未核实，不能为了过检编造字段。"
+        )
+        if (
+            stage.skillKey == "method_design"
+            or getattr(stage.stage, "turn", "") == "append_ablation"
+        ):
+            system += (
+                "仅本方法/实验设计阶段附 budget：total、once（GPU·h）、rows；"
+                "每行 cards、warmup、measurement（分钟）、repeats、configs、cap（GPU·h），未知用 null。"
+            )
+        else:
+            system += "本阶段不输出 budget 预算结构。"
         return PromptContext(
             [
                 dict(role="system", content=system),

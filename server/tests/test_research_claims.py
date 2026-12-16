@@ -1,6 +1,11 @@
+import json
+from pathlib import Path
+
 import pytest
 
-from research_workbench.agent_skills.claim_checks import budget, check, extract
+from research_workbench.agent_skills.claim_checks import budget, check, extract, research_block
+
+SARATHI = Path(__file__).parent / "fixtures" / "sarathi"
 
 conditions = dict(
     model="66B",
@@ -117,6 +122,7 @@ def test_budget_diagnostic_and_missing_column():
     )
     assert warnings == ["budget_exceeded"] and "可执行" not in body
     assert "16" in body
+    assert "16 GPU·h" in body and "需缩减第 1 行" in body and '"executable"' not in body
     assert (
         check(claim, {"a": dict(kind="locator_only", text=sentence)}, 1)["status"] == "unverified"
     )
@@ -433,3 +439,62 @@ def test_explicit_percentage_target_is_unambiguous(slo):
     c = conditions | dict(metric="attainment", SLO=slo, value="1.8", unit="%")
     proposal = claim | dict(statement="1.8%", conditions=c)
     assert check(proposal, {"a": dict(kind="body", text=source)}, 1)["status"] == "supported"
+
+
+@pytest.mark.parametrize(
+    "name,code", [("draft1.md", "research_json_repaired"), ("draft4.md", None)]
+)
+def test_sarathi_real_exported_appendices(name, code):
+    # Frozen first-run exports, not regenerated model output. draft1 has one
+    # extra brace; draft4 has ordinary reviewer prose after the closing fence.
+    raw = (SARATHI / name).read_text(encoding="utf-8")
+    body, data, codes, recovery = research_block(raw)
+    assert len(data["claims"]) >= 9 and not recovery["retryRequired"]
+    assert codes == ([code] if code else [])
+    assert "```research" not in body and '"spanIds"' not in body
+    if name == "draft4.md":
+        assert "审稿意见对照" in body and "待澄清 3" in body
+    # A successful JSON parse cannot vouch for missing/unknown source SIDs.
+    assert extract(raw, {}, "paper_reading", 1, True)[1] == []
+
+
+@pytest.mark.parametrize(
+    "mode", ["truncated", "closed-invalid", "extra-object", "duplicate", "constant", "two-fences"]
+)
+def test_corrupt_appendices_are_quarantined_without_recovering_claims(mode):
+    valid = json.dumps(dict(claims=[claim]))
+    encoded = {
+        "truncated": valid[:-4],
+        "closed-invalid": valid[:-4] + "\n```",
+        "extra-object": valid + "{}\n```",
+        "duplicate": '{"claims":[],"claims":' + json.dumps([claim]) + "}\n```",
+        "constant": '{"claims":' + json.dumps([claim]) + ',"x":NaN}\n```',
+        "two-fences": valid + "\n```\n```research\n" + valid + "\n```",
+    }[mode]
+    raw = "Readable draft.\n```research\n" + encoded
+    warnings = []
+    body, claims = extract(raw, spans, "paper_reading", 1, True, warnings)
+    assert body == "Readable draft." and claims == []
+    assert any(c.startswith("research_json_") for c in warnings)
+    assert research_block(raw)[3]["retryRequired"]
+
+
+@pytest.mark.parametrize("name", ["draft1.md", "draft4.md"])
+def test_truncating_real_appendix_never_exposes_json(name):
+    raw = (SARATHI / name).read_text(encoding="utf-8")
+    start = raw.index("```research")
+    for cut in (start + 20, start + 300, raw.index('"spanIds"', start) + 10):
+        body, claims = extract(raw[:cut], spans, "paper_reading", 1, True)
+        assert claims == [] and "```research" not in body and '"claims"' not in body
+
+
+def test_repair_only_after_a_complete_verified_object():
+    raw = "正文\n```research\n" + json.dumps(dict(claims=[claim])) + "}\n```\n结尾说明"
+    warnings = []
+    body, claims = extract(raw, spans, "paper_reading", 1, True, warnings)
+    assert claims[0]["status"] == "supported" and "结尾说明" in body
+    assert warnings == ["research_json_repaired"]
+    assert research_block("```research\n" + json.dumps(dict(claims=[claim])) + "\n```")[1]
+    # An example nested in another language's code block is not an appendix.
+    example = "````text\n```research\n{}\n```\n````"
+    assert research_block(example) == (example, {}, [], None)

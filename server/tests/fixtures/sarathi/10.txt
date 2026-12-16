@@ -1,0 +1,123 @@
+Algorithm 3 Stall-free batching with Sarathi-Serve. First the
+batch is filled with with ongoing decode tokens (lines 6-8)
+and optionally one prefill chunk from ongoing (lines 10-12).
+Finally, new requests are added (lines 13-20) within the token
+budget so as to maximize throughput with minimal latency
+impact on the TBT of delaying the ongoing decodes.
+1: Input: Tmax, Application TBT SLO.
+2: Initialize token_budget, τ ←compute_token_buget(Tmax)
+3: Initialize batch_num_tokens, nt ←0
+4: Initialize current batch B ←/0
+5: while True do
+6:
+for R in B do
+7:
+if is_prefill_complete(R) then
+8:
+nt ←nt +1
+9:
+for R in B do
+10:
+if not is_prefill_complete(R) then
+11:
+c ←get_next_chunk_size(R, τ, nt)
+12:
+nt ←nt +c
+13:
+Rnew ←get_next_request()
+14:
+while can_allocate_request(Rnew) ∧nt < τ do
+15:
+c ←get_next_chunk_size(Rnew, τ, nt)
+16:
+if c > 0 then
+17:
+nt ←nt +c
+18:
+B ←Rnew
+19:
+else
+20:
+break
+21:
+22:
+process_hybrid_batch(B)
+23:
+B ←filter_finished_requests(B)
+24:
+nt ←0
+subsequent iterations. At the same time, with stall-free batch-
+ing, it coalesces the chunked prefills with ongoing decodes
+of A and B. This way, Sarathi-Serve stalls neither decodes
+nor prefills unlike existing systems, allowing Sarathi-Serve to
+be largely free of latency spikes in TBT without compromis-
+ing throughput. Furthermore, stall-free batching combined
+with chunked-prefills also ensures uniform compute hybrid
+batches in most cases, which helps reduce bubbles when using
+pipeline parallelism, thereby enabling efficient and scalable
+deployments.
+4.3
+Determining Token Budget
+The token budget is determined based on two competing fac-
+tors — TBT SLO requirement and chunked-prefills overhead.
+From a TBT minimization point of view, a smaller token bud-
+get is preferable because iterations with fewer prefill tokens
+have lower latency. However, smaller token budget can result
+in excessive chunking of prefills resulting in overheads due
+to 1) lower GPU utilization and 2) repeated KV-cache access
+in the attention operation which we discuss below.
+During the computation of chunked-prefills, the attention
+operation for every chunk of a prompt needs to access the
+KV-cache of all prior chunks of the same prompt. This results
+in increased memory reads from the GPU HBM even though
+the computational cost is unchanged. For example, if a prefill
+sequence is split into N chunks, then the first chunk’s KV-
+cache is loaded N −1 times, the second chunk’s KV-cache is
+loaded N −2 times, and so on. However, we find that even
+at small chunk sizes attention prefill operation is compute
+bound operation. In practice, there can be small overhead
+associated with chunking due to fixed overheads of kernel
+launch, etc. We present a detailed study of the overheads of
+chunked-prefills in §5.4.
+Thus, one needs to take into account the trade-offs between
+prefill overhead and decode latency while determining the
+token budget. This can be handled with a one-time profiling of
+batches with different number of tokens and setting the token
+budget to maximum number of tokens that can be packed in a
+batch without violating TBT SLO.
+Another factor that influences the choice of token budget
+is the tile-quantization effect [13]. GPUs compute matmuls
+by partitioning the given matrices into tiles and assigning
+them to different thread blocks for parallel computation. Here,
+each thread block refers to a group of GPU threads and com-
+putes the same number of arithmetic operations. Therefore,
+matmuls achieve maximum GPU utilization when the ma-
+trix dimensions are divisible by the tile size. Otherwise, due
+to tile-quantization, some thread blocks perform extraneous
+computation [13]. We observe that tile-quantization can dra-
+matically increase prefill computation time e.g., in some cases,
+using chunk size of 257 can increase prefill time by 32% com-
+pared to that with chunk size 256.
+Finally, when using pipeline parallelism the effect of token
+budget on pipeline bubbles should also be taken into account.
+Larger chunks lead to higher inter-batch runtime variations
+that result in pipeline bubbles which results in lower overall
+system throughput. On the other hand, picking a very small
+token budget can lead to higher overhead due to lower arith-
+metic intensity and other fixed overheads.
+Therefore, selecting a suitable token budget is a complex
+decision which depends on the desired TBT SLO, parallelism
+configuration, and specific hardware properties. We leverage
+Vidur [28], a LLM inference profiler and simulator to deter-
+mine the token budget that maximizes system capacity under
+specific deployment scenario.
+4.4
+Implementation
+We implement Sarathi-Serve on top of the open-source im-
+plementation of vLLM [23,53]. We added support for paged
+chunk prefill using FlashAttention v2 [38] and FlashInfer [74]
+kernels. We use FlashAttention backend for all the evalua-
+tions in this paper due to its support for wider set of models.
+We also extend the base vLLM codebase to support various
+USENIX Association
+18th USENIX Symposium on Operating Systems Design and Implementation    125

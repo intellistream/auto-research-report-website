@@ -1,0 +1,110 @@
+[21] Tensorrt-llm: A tensorrt toolbox for optimized large
+language model inference.
+https://github.com/
+NVIDIA/TensorRT-LLM.
+[22] Using
+NVIDIA’s
+AI/ML
+Frameworks
+for Gen-
+erative
+AI
+on
+VMware
+vSphere.
+https:
+//core.vmware.com/blog/using-nvidias-aiml-
+frameworks-generative-ai-vmware-vsphere.
+[23] vllm: Easy, fast, and cheap llm serving for everyone.
+https://github.com/vllm-project/vllm.
+[24] Yi series of large language models trained from scratch
+by developers at 01.AI. https://huggingface.co/
+01-ai/Yi-34B-200K.
+[25] You.com. https://you.com/.
+[26] Reyna Abhyankar, Zijian He, Vikranth Srivatsa, Hao
+Zhang, and Yiying Zhang.
+Apiserve: Efficient api
+support for large-language model inferencing. arXiv
+preprint arXiv:2402.01869, 2024.
+[27] Abien Fred Agarap. Deep learning using rectified linear
+units (relu), 2019.
+[28] Amey Agrawal, Nitin Kedia, Jayashree Mohan, Ashish
+Panwar, Nipun Kwatra, Bhargav S Gulavani, Ramachan-
+dran Ramjee, and Alexey Tumanov. Vidur: A large-scale
+simulation framework for llm inference. Proceedings of
+The Seventh Annual Conference on Machine Learning
+and Systems, 2024, Santa Clara, 2024.
+[29] Amey Agrawal, Ashish Panwar, Jayashree Mohan,
+Nipun Kwatra, Bhargav S. Gulavani, and Ramachandran
+Ramjee. Sarathi: Efficient llm inference by piggyback-
+ing decodes with chunked prefills, 2023.
+[30] Joshua Ainslie, James Lee-Thorp, Michiel de Jong, Yury
+Zemlyanskiy, Federico Lebrón, and Sumit Sanghai. Gqa:
+Training generalized multi-query transformer models
+from multi-head checkpoints, 2023.
+[31] Ebtesam Almazrouei, Hamza Alobeidli, Abdulaziz
+Alshamsi, Alessandro Cappelli, Ruxandra Cojocaru,
+Mérouane Debbah, Étienne Goffinet, Daniel Hesslow,
+Julien Launay, Quentin Malartic, Daniele Mazzotta,
+Badreddine Noune, Baptiste Pannier, and Guilherme
+Penedo. The falcon series of open language models,
+2023.
+[32] Mikel Artetxe, Shruti Bhosale, Naman Goyal, Todor Mi-
+haylov, Myle Ott, Sam Shleifer, Xi Victoria Lin, Jingfei
+Du, Srinivasan Iyer, Ramakanth Pasunuru, Giri Anan-
+tharaman, Xian Li, Shuohui Chen, Halil Akin, Man-
+deep Baines, Louis Martin, Xing Zhou, Punit Singh
+Koura, Brian O’Horo, Jeff Wang, Luke Zettlemoyer,
+Mona Diab, Zornitsa Kozareva, and Ves Stoyanov. Ef-
+ficient large scale language modeling with mixtures of
+experts, 2022.
+[33] Sanjith Athlur, Nitika Saran, Muthian Sivathanu, Ra-
+machandran Ramjee, and Nipun Kwatra. Varuna: scal-
+able, low-cost training of massive deep learning models.
+In Proceedings of the Seventeenth European Conference
+on Computer Systems, pages 472–487, 2022.
+[34] Tom Brown, Benjamin Mann, Nick Ryder, Melanie
+Subbiah, Jared D Kaplan, Prafulla Dhariwal, Arvind
+Neelakantan, Pranav Shyam, Girish Sastry, Amanda
+Askell, et al.
+Language models are few-shot learn-
+ers. Advances in neural information processing systems,
+33:1877–1901, 2020.
+[35] Aakanksha Chowdhery, Sharan Narang, Jacob De-
+vlin, Maarten Bosma, Gaurav Mishra, Adam Roberts,
+Paul Barham, Hyung Won Chung, Charles Sutton, Se-
+bastian Gehrmann, Parker Schuh, Kensen Shi, Sasha
+Tsvyashchenko, Joshua Maynez, Abhishek Rao, Parker
+Barnes, Yi Tay, Noam Shazeer, Vinodkumar Prab-
+hakaran, Emily Reif, Nan Du, Ben Hutchinson, Reiner
+Pope, James Bradbury, Jacob Austin, Michael Isard, Guy
+Gur-Ari, Pengcheng Yin, Toju Duke, Anselm Levskaya,
+Sanjay Ghemawat, Sunipa Dev, Henryk Michalewski,
+Xavier Garcia, Vedant Misra, Kevin Robinson, Liam Fe-
+dus, Denny Zhou, Daphne Ippolito, David Luan, Hyeon-
+taek Lim, Barret Zoph, Alexander Spiridonov, Ryan Sep-
+assi, David Dohan, Shivani Agrawal, Mark Omernick,
+Andrew M. Dai, Thanumalayan Sankaranarayana Pil-
+lai, Marie Pellat, Aitor Lewkowycz, Erica Moreira, Re-
+won Child, Oleksandr Polozov, Katherine Lee, Zong-
+wei Zhou, Xuezhi Wang, Brennan Saeta, Mark Diaz,
+Orhan Firat, Michele Catasta, Jason Wei, Kathy Meier-
+Hellstern, Douglas Eck, Jeff Dean, Slav Petrov, and
+Noah Fiedel. Palm: Scaling language modeling with
+pathways. CoRR, abs/2204.02311, 2022.
+[36] Arman Cohan, Franck Dernoncourt, Doo Soon Kim,
+Trung Bui, Seokhwan Kim, Walter Chang, and Nazli
+Goharian. A discourse-aware attention model for ab-
+stractive summarization of long documents. In Pro-
+ceedings of the 2018 Conference of the North American
+Chapter of the Association for Computational Linguis-
+tics: Human Language Technologies, Volume 2 (Short
+Papers), pages 615–621, New Orleans, Louisiana, June
+2018. Association for Computational Linguistics.
+[37] Daniel Crankshaw, Xin Wang, Guilio Zhou, Michael J
+Franklin, Joseph E Gonzalez, and Ion Stoica. Clipper:
+A {Low-Latency} online prediction serving system. In
+14th USENIX Symposium on Networked Systems Design
+and Implementation (NSDI 17), pages 613–627, 2017.
+USENIX Association
+18th USENIX Symposium on Operating Systems Design and Implementation    131

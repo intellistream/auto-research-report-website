@@ -183,7 +183,7 @@ export type AgentWorkspaceAction =
   | { type: "TURN_STATUS"; turn: AgentTurn }
   | { type: "SESSION_DETAIL"; detail: AgentSessionDetail }
   | { type: "SESSION_TURNS_PAGE"; detail: AgentSessionDetail; cursor: string }
-  | { type: "SSE_SKIPPED"; turnId: string; seq: number }
+  | { type: "SSE_SKIPPED"; turnId: string; seq: number; invalidate?: boolean }
   | { type: "SSE_EVENT"; event: AgentSSEEvent }
   | { type: "STREAM_STATE"; turnId: string; streamState: AgentLiveTurn["streamState"] }
   | { type: "TURN_FAILURE"; turnId?: string; failure: AgentFailureRecord }
@@ -568,8 +568,8 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     }
     case "SSE_SKIPPED": {
       const turn = state.activeTurn;
-      if (!turn || turn.turnId !== action.turnId || turn.terminalStatus || action.seq <= turn.lastSeq) return state;
-      return { ...state, activeTurn: incompleteBody({ ...turn, lastSeq: action.seq }) };
+      if (!turn || turn.turnId !== action.turnId || turn.terminalStatus || (!action.invalidate && action.seq <= turn.lastSeq)) return state;
+      return { ...state, activeTurn: incompleteBody({ ...turn, lastSeq: Math.max(turn.lastSeq, action.seq) }) };
     }
     case "SSE_EVENT": return reduceEvent(state, action.event);
     case "STREAM_STATE": {

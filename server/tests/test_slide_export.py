@@ -33,7 +33,7 @@ def test_package(tmp_path, monkeypatch):
         assert doc.testzip() is None
         assert b"theme2.xml" in doc.read("ppt/notesMasters/_rels/notesMaster1.xml.rels")
         assert b"theme1.xml" in doc.read("ppt/slideMasters/_rels/slideMaster1.xml.rels")
-        assert len([x for x in doc.namelist() if re.fullmatch(r"ppt/slides/slide\d+.xml", x)]) == 14
+        assert len([x for x in doc.namelist() if re.fullmatch(r"ppt/slides/slide\d+.xml", x)]) == 16
         for name in doc.namelist():
             assert "vba" not in name.lower()
             raw = doc.read(name)
@@ -49,23 +49,29 @@ def test_package(tmp_path, monkeypatch):
                         )
                         in doc.namelist()
                     )
-        for i in range(1, 15):
+        for i in range(1, 17):
             slide = doc.read(f"ppt/slides/slide{i}.xml").decode()
-            assert (
-                "研究结果" in slide
-                and "a:tbl" in slide
-                and f"{i} / 14" in slide
-                and "p.12" in slide
-            )
+            assert "a:tbl" in slide and f"{i} / 16" in slide
             assert "未视觉复核" in doc.read(f"ppt/notesSlides/notesSlide{i}.xml").decode()
     assert not list(tmp_path.iterdir())
 
 
 def test_overflow():
-    pages = slides.plan("长文" * 1100)
-    assert len(pages) > 1 and all(len(p.bullets) <= 6 for p in pages)
-    with pytest.raises(ValueError):
-        slides.generate("字" * 20000)
+    source = "\n".join(
+        f"## 研究章节 {i}\n"
+        + "\n".join(
+            f"在模型、负载与 SLO 固定条件下，实验结果 {n} 的吞吐提高 3.7×，需要回查对照条件。[材料:长稿 p.123]\n"
+            * 3
+            for n in range(9)
+        )
+        for i in range(14)
+    )
+    assert len(source) > 19000
+    pages = slides.plan(source)
+    assert 12 <= len(pages) <= 16
+    assert all(p.claim.strip() and len(p.bullets) <= 3 for p in pages)
+    assert slides.generate(source).startswith(b"PK")
+    assert len(slides.plan("字" * 20000)) <= 16
 
 
 def exported_pages(source):
@@ -87,27 +93,33 @@ def exported_pages(source):
 @pytest.mark.parametrize("length", range(21, 29))
 def test_wrap_preserves_source(length):
     ((body, cell, notes),) = exported_pages("甲" * length + " [材料:ABC p.12]")
-    assert sum("[材料1 p.12]" in line for line in body) == 1
+    assert body == ["甲" * length]
     assert "材料1 · ABC" in notes
     assert cell == "材料1 p.12"
 
 
 def test_same_page_distinct_sources():
-    ((body, cell, notes),) = exported_pages("[材料:甲&A p.12][材料:乙<B p.12]")
-    assert "".join(body) == "[材料1 p.12][材料2 p.12]"
+    ((body, cell, notes),) = exported_pages("对比结果[材料:甲&A p.12][材料:乙<B p.12]")
+    assert body == ["对比结果"]
     assert cell == "材料1 p.12 · 材料2 p.12"
     assert "材料1 · 甲&A" in notes and "材料2 · 乙<B" in notes
 
 
 def test_only_sources_used_on_each_slide():
     source = (
-        "甲" * 210 + "[材料:A p.123]" + "乙" * 220 + "[材料:B p.9]" + "丙" * 230 + "[材料:A p.1234]"
+        "## 第一章\n"
+        + "甲" * 210
+        + "[材料:A p.123]\n## 第二章\n"
+        + "乙" * 220
+        + "[材料:B p.9]\n## 第三章\n"
+        + "丙" * 230
+        + "[材料:A p.1234]"
     )
     pages = list(exported_pages(source))
     assert len(pages) >= 3
     seen = []
     for body, cell, notes in pages:
-        refs = [ref for line in body for ref in re.findall(r"\[(材料\d+ p\.\d+)\]", line)]
+        refs = [line.removeprefix("原页 · ") for line in notes if line.startswith("原页 · ")]
         seen.extend(refs)
         assert cell == (" · ".join(refs) or "页码待核对")
         for n, name in enumerate(("A", "B"), 1):
@@ -127,9 +139,11 @@ def test_only_sources_used_on_each_slide():
     ],
 )
 def test_page_cell_never_truncates_numbers(numbers):
-    ((body, cell, notes),) = exported_pages("\n".join(f"[材料:A p.{n}]" for n in numbers))
+    ((body, cell, notes),) = exported_pages(
+        "实验结果\n" + "\n".join(f"[材料:A p.{n}]" for n in numbers)
+    )
     expected = [f"材料1 p.{n}" for n in numbers]
-    assert body == [f"[{ref}]" for ref in expected]
+    assert body == ["实验结果"]
     assert "材料1 · A" in notes
     assert [line for line in notes if line.startswith("原页 · ")] == [
         f"原页 · {ref}" for ref in expected
@@ -140,3 +154,323 @@ def test_page_cell_never_truncates_numbers(numbers):
     assert cell == " · ".join(visible) + (
         f" … 等 {len(expected) - len(visible)} 处见备注" if len(visible) < len(expected) else ""
     )
+
+
+def test_markdown_table_rows_keep_headers_and_clean_markup():
+    source = """# 精读报告
+## 实验对照
+| 模型 | 基线 | 性能与条件 |
+|---|:---:|---:|
+| **Yi-34B** | `vLLM` | 同负载容量 3.7× [材料:论文 A p.123] |
+| Mistral | Orca | 固定 SLO 与预算 |
+[sid]
+### 结论
+- **保持比较条件**，未视觉复核。[材料:论文 A p.1234]
+```research
+{"claims": [broken appendix
+"""
+    pages = slides.plan(source)
+    assert 1 <= len(pages) <= 16
+    body, cell, notes = next(exported_pages(source))
+    assert "模型：Yi-34B；基线：vLLM；性能与条件：同负载容量 3.7×" in body
+    assert cell == "材料1 p.123"
+    assert "材料1 · 论文 A" in notes
+    for p in pages:
+        assert not re.search(
+            r"\*\*|`|\|---|\[sid\]|claims|broken appendix|^#",
+            "\n".join([p.title, p.claim, *p.bullets, p.notes]),
+        )
+
+
+@pytest.mark.parametrize("source", ["", "### 标题\n[sid]\n|---|---|\n123", "[材料:A p.123]"])
+def test_rejects_empty_or_reference_only_slides(source):
+    with pytest.raises(ValueError, match="empty_slides"):
+        slides.plan(source)
+
+
+def test_detail_and_full_page_ranges_remain_in_notes():
+    detail = "条件" * 300 + "特有的完整尾句。"
+    (p,) = slides.plan(detail + " [材料:资料 p.123-1234]")
+    assert "特有的完整尾句" in p.notes
+    assert p.citations[0].locator == "p.123-1234"
+    assert "原页 · 材料1 p.123-1234" in p.speaker_notes()
+    assert slides.width(p.claim) <= 176
+
+
+def test_heading_citation_is_preserved_with_the_chapter():
+    (p,) = slides.plan("### 条件与结果 [材料:论文甲 p.1234]\n保持模型与基线相同。")
+    assert p.title == "条件与结果"
+    assert "材料1 · 论文甲" in p.speaker_notes()
+    assert "原页 · 材料1 p.1234" in p.speaker_notes()
+
+
+def test_data_overview_prefers_measurements_to_generic_performance_prose():
+    source = (
+        "## 性能指标\n吞吐与尾延迟是不同的指标。\n"
+        + "\n".join(f"## 章节 {n}\n机制与条件需要回查。" for n in range(8))
+        + "\n## 核心发现\n相同模型、负载与 SLO 下，容量 3.7× [材料:论文 p.123]"
+    )
+    data = next(p for p in slides.plan(source) if p.title == "关键数据与实验对照")
+    assert "3.7×" in data.claim
+    assert "容量 3.7×" in data.notes
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "实验条件 1 < batch < 8 且吞吐 > 10，收益 2 * 3 = 6。",
+        "约束 1 <= batch <= 8 且吞吐 >= 10，收益 2*3=6。",
+        "约束 1<batch<8，吞吐>10，乘积 a*b*c 与 2**3**4 保持不变。",
+        "收益 2 *3 + 4* 5 = 26，乘积 2 **3** 4 保持不变。",
+        "输入 1<batch 且 throughput>10",
+        "条件 x<y && z>0",
+        "条件 x<y 且 z>0",
+        "条件 x<i && z>0",
+        "条件 x<var 且 z>0",
+        "> 10",
+        ">= 10",
+        "< 8",
+        "<= 8",
+    ],
+)
+def test_math_conditions_are_identical_in_body_and_notes(value):
+    ((body, _, notes),) = exported_pages("## 实验条件\n" + value)
+    assert body == [value]
+    assert notes[0] == value
+
+
+def test_actual_html_emphasis_and_code_are_cleaned_without_changing_math():
+    source = (
+        '<span class="condition">**条件**</span>：__吞吐__与*收益*；`2 * 3 < 8` 和 `__init__`。'
+    )
+    expected = "条件：吞吐与收益；2 * 3 < 8 和 __init__。"
+    ((body, _, notes),) = exported_pages(source)
+    assert body == [expected]
+    assert notes[0] == expected
+
+
+@pytest.mark.parametrize(
+    "marked",
+    [
+        "<b>完整条件</b><br/>",
+        '<SPAN class="condition" data-label="中文">完整条件</SPAN>',
+        "<span title='固定 > 0'>完整条件</span>",
+        '<span hidden="hidden" data-count=3>完整条件</span>',
+    ],
+)
+def test_known_html_tags_with_legal_attributes_are_cleaned(marked):
+    expected = "完整条件"
+    ((body, _, notes),) = exported_pages(marked)
+    assert body == [expected] and notes[0] == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "条件 0<i and var>1",
+        "条件 0<var and i>1",
+        "条件 0<i or x>1",
+        "0<i and var>1",
+        "0<a and b>1",
+        "0<p or q>1",
+        "0<u and v>1",
+        "0<b given x>1",
+        "0<i>1",
+        "0<i data-count=3>1",
+        '0<a href="example.org">1',
+        "0</i>1",
+        "正文 <span hidden data-count=3>完整条件</span>",
+        "正文 <span class=x>未闭合",
+        "正文 <br and x> 保留",
+        "正文 <hr data-count=3> 保留",
+        "正文 <img and x> 保留",
+        "正文 <img src=x hidden> 保留",
+        "正文 <img> 保留",
+        "正文 <span/> 保留",
+    ],
+)
+def test_unpaired_or_invalid_html_like_text_is_identical_in_body_and_notes(value):
+    # Includes the standalone expression that used to fail export entirely.
+    ((body, _, notes),) = exported_pages(value)
+    assert body == [value]
+    assert notes[0] == value
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        ('<a href="example.org">完整条件</a>', "完整条件"),
+        ("<DIV class=x><b>固定</b>与<i>条件</i></DIV>", "固定与条件"),
+        ("<b>外层<b>内层</b>结论</b>", "外层内层结论"),
+        ("<b>完整`code`条件</b>", "完整code条件"),
+        ("`<b>完整条件</b>`", "<b>完整条件</b>"),
+        ("<b>未闭合<i>完整条件</i>", "<b>未闭合完整条件"),
+        ("0<i and var>1；<i>完整条件</i>", "0<i and var>1；完整条件"),
+        ("0<i `and var`>1</i>", "0<i and var>1</i>"),
+        ("正文<br>条件<hr />完整", "正文条件完整"),
+        ('正文<img src="example.org/a.png" alt=图像/>完整', "正文完整"),
+    ],
+)
+def test_only_structurally_paired_tags_and_strict_void_elements_are_removed(source, expected):
+    ((body, _, notes),) = exported_pages(source)
+    assert body == [expected]
+    assert notes[0] == expected
+
+
+@pytest.mark.parametrize(
+    "source,heading,expected",
+    [
+        (
+            "## 条件A\n固定模型与实验条件\n## 条件B\n提高1%\n## 条件C\n下降2%",
+            "条件A",
+            ["固定模型与实验条件", "条件B：提高1%", "条件C：下降2%"],
+        ),
+        (
+            "## 条件B\n提高1%\n## 条件C\n下降2%\n## 条件A\n固定模型与实验条件",
+            "条件A",
+            ["条件B：提高1%", "条件C：下降2%", "固定模型与实验条件"],
+        ),
+    ],
+)
+def test_merged_short_sections_keep_each_conditions_result(source, heading, expected):
+    (page,) = slides.plan(source)
+    assert page.title == heading
+    ((body, _, notes),) = exported_pages(source)
+    assert body == expected
+    assert notes[: len(expected)] == expected
+    assert f"章节：{heading}" in notes
+
+
+@pytest.mark.parametrize("wide_table", [False, True])
+def test_single_chapter_long_documents_skip_agenda_even_when_body_is_split(wide_table):
+    source = "# 试验\n" + "中" * 4000
+    if wide_table:
+        source += "\n" + "\n".join(
+            [
+                "|" + "|".join(f"条件{n}" for n in range(12)) + "|",
+                "|" + "---|" * 12,
+                "|" + "固定模型与 SLO|" * 12,
+                "保持实验负载相同，吞吐提高20%。",
+            ]
+        )
+    pages = slides.plan(source)
+    assert 4 <= len(pages) <= 16
+    assert not any(p.title == "议程与核心发现" for p in pages)
+    assert pages[0].title == "试验" and pages[1].claim.startswith("中" * 20)
+    exported = list(exported_pages(source))
+    assert len(exported) == len(pages)
+    assert all(body != ["试验"] for body, _, _ in exported)
+    assert any("中" * 4000 in notes for _, _, notes in exported)
+
+
+def test_agenda_requires_distinct_chapters_and_ignores_synthetic_subdivisions():
+    source = "\n".join("## 相同章节\n保持模型、负载与实验条件一致。" for _ in range(8))
+    assert not any(p.title == "议程与核心发现" for p in slides.plan(source))
+    agenda = next(
+        p
+        for p in slides.plan(source + "\n## 不同章节\n核对另一项实验结果。")
+        if p.title == "议程与核心发现"
+    )
+    assert [agenda.claim, *agenda.bullets] == ["相同章节", "不同章节"]
+
+
+@pytest.mark.parametrize(
+    "fence,language",
+    [
+        ("```", "json"),
+        ("```", "python"),
+        ("```", ""),
+        ("~~~", "json"),
+        ("````", "research example"),
+    ],
+)
+def test_closed_code_examples_never_drop_later_conclusions(fence, language):
+    source = f"前文说明\n{fence}{language}\n{{}}\n{fence}\n## 核心结论\n提升 20% [材料:甲 p.123]"
+    pages = list(exported_pages(source))
+    assert any(body == ["提升 20%"] and cell == "材料1 p.123" for body, cell, _ in pages)
+    conclusion = next(notes for body, _, notes in pages if body == ["提升 20%"])
+    assert "提升 20%" in conclusion and "材料1 · 甲" in conclusion
+    assert "原页 · 材料1 p.123" in conclusion
+    assert not any("{}" in line for body, _, notes in pages for line in body + notes)
+
+
+@pytest.mark.parametrize("ending", ["", "\n```", "\n```\n"])
+def test_truncated_or_closed_machine_appendix_stays_opaque(ending):
+    source = '正文结论 [材料:甲 p.123]\n```research extra appendix\n{"claims": [incomplete' + ending
+    ((body, cell, notes),) = exported_pages(source)
+    assert body == ["正文结论"] and cell == "材料1 p.123"
+    assert not any("claims" in v or "incomplete" in v for v in notes)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "# 试验 [材料:甲 p.123]\n## 条件",
+        "## 结论\n[材料:甲 p.123]",
+        "[材料:甲 p.123]\n# 试验\n## 条件",
+        "# 试验 [材料:甲 p.123]\n## 条件 [材料:乙 p.1234]\n[材料:丙 p.12345]",
+    ],
+)
+def test_leading_citations_cross_empty_headings_and_reach_body(prefix):
+    ((body, cell, notes),) = exported_pages(prefix + "\n这里是正文")
+    assert body == ["这里是正文"]
+    assert "材料1 p.123" in cell
+    assert "材料1 · 甲" in notes and "原页 · 材料1 p.123" in notes
+    if "材料:乙" in prefix:
+        assert "材料2 · 乙" in notes and "原页 · 材料2 p.1234" in notes
+        assert "材料3 · 丙" in notes and "原页 · 材料3 p.12345" in notes
+
+
+@pytest.mark.parametrize(
+    "value", ["a" * 2000, "https://example.org/experiments/" + "segment" * 300]
+)
+def test_unbroken_tokens_have_readable_prefixes_and_complete_notes(value):
+    ((body, _, notes),) = exported_pages(value)
+    assert len(body[0]) > 100 and body[0].endswith("…")
+    assert body[0].startswith(value[:60])
+    assert notes[0] == value
+
+
+def test_mixed_content_never_splits_a_label_or_url_into_a_shell_page():
+    table = "\n".join(
+        [
+            "|" + "|".join(f"条件{n}" for n in range(12)) + "|",
+            "|" + "---|" * 12,
+            "|" + "固定模型与 SLO|" * 12,
+        ]
+    )
+    url = "https://example.org/experiments/" + "segment" * 300
+    source = "\n".join(
+        [
+            "# 混合样本",
+            "## 数据表",
+            table,
+            "## 嵌套列表",
+            "- 外层",
+            "  - 内层实验条件相同",
+            "## 长段落",
+            "中" * 4000,
+            "## 单独网址",
+            url,
+            "## 核心结论",
+            "提升 20% [材料:甲 p.123]",
+        ]
+    )
+    pages = list(exported_pages(source))
+    for body, _, _ in pages:
+        assert body not in (["外层"], ["内层"], ["…"], ["https:…"])
+        assert any(
+            len(re.findall(r"[^\W_]", value)) >= 4 and not value.startswith("https://")
+            for value in body
+        )
+    notes = [v for _, _, notes in pages for v in notes]
+    assert "单独网址：" + url in notes and "中" * 4000 in notes
+    assert all(any(f"条件{n}" in v for v in notes) for n in range(12))
+    assert "原页 · 材料1 p.123" in notes
+
+
+@pytest.mark.parametrize("token", ["[sid]", "[ SID ]", "[\tSiD\t]", "[\u00a0sid\u3000]"])
+def test_horizontal_space_placeholders_are_removed_from_body_and_notes(token):
+    ((body, _, notes),) = exported_pages(f"正文 {token} [sid] **")
+    assert body == ["正文"] and notes[0] == "正文"
+    assert not any(re.search(r"sid|\*\*", v, re.I) for v in body + notes)

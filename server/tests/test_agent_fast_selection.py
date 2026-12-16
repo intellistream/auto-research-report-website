@@ -1,6 +1,7 @@
 """Offline selection routing, replay-safe scope and bounded search tests."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import threading
@@ -12,6 +13,7 @@ import pytest
 import test_agent_public_search as search
 import test_agent_public_selection as selection
 from test_agent_model_retrieval import stream_response
+from test_agent_runtime_and_sse import frames
 from test_interactive_sage_wiring import isolated as isolated
 
 from research_workbench import public_content_search
@@ -31,6 +33,176 @@ from research_workbench.request_timing import stage
 templates, worlds, sealed = selection.templates, selection.worlds, selection.sealed
 publication = search.publication
 QUESTION = "请用两句话通俗解释这段选文做了什么优化。"
+LIVE_QUESTION = "请用大白话解释这段选文提到的改动解决了什么痛点、核心思路是什么？"
+LIVE_SELECTION = (
+    "8 请求、输入 2048/输出 512 词元、并发 8。\n\n"
+    "完整解码图下，基线 main 6397a8e 与补丁连续对照，rank 0 的 100 步分析窗口中："
+    "每步计划调用 14→4 次，元数据设备侧 CPU 时间 1495→601 微秒，节省 894 微秒。"
+    "真正省去的是 10 次重复构建"
+)
+NATURAL_QUESTIONS = [
+    LIVE_QUESTION,
+    LIVE_QUESTION.replace("、", ""),
+    LIVE_QUESTION.replace("、", "，"),
+    "请用大白话解释这段选文提到的改动解决了什么痛点？",
+    "这段选文讲了什么？",
+    "这段内容解决了什么问题或痛点？",
+    "这段话的核心思路是什么？",
+    "这个改动的原理是什么？",
+    "这个补丁的机制是什么？",
+    "这段优化为什么这么改？",
+    "怎么理解这段选文？",
+    "用通俗语言说明这段选文",
+    "用大白话说明这段内容",
+    "核心思路是什么？",
+    "为什么这么做？",
+]
+
+
+@pytest.mark.parametrize("kind", ["python", "sage"])
+@pytest.mark.parametrize("query", NATURAL_QUESTIONS)
+def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind, query):
+    if kind == "sage":
+        request.getfixturevalue("isolated")
+    assert len(LIVE_SELECTION) == 146 and LIVE_SELECTION.count("\n") == 2
+    # Exercise the exact source bytes through the real sealed public-source resolver.
+    document = json.loads(sealed[2].read_text(encoding="utf-8"))
+    excerpt = LIVE_SELECTION if query != NATURAL_QUESTIONS[1] else LIVE_SELECTION.replace("\n", "")
+    document["intro"] = [[dict(text=excerpt)]]
+    raw = json.dumps(document, ensure_ascii=False).encode()
+    sealed[2].write_bytes(raw)
+    metadata = next(iter(sealed[3].files.values()))
+    metadata.update(sha256=hashlib.sha256(raw).hexdigest(), size=len(raw))
+    sealed[1]["anchor"] = selection.public.anchor("/intro/0", 0, len(excerpt))
+    world, chip = selection.configured(worlds, sealed, monkeypatch)
+    requests = []
+
+    def provider(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        data = json.loads(payload["messages"][-1]["content"])
+        return stream_response(
+            json.dumps(
+                dict(
+                    paragraphs=[
+                        dict(
+                            text="offline natural answer",
+                            sources=[row["sourceId"] for row in data["sourceCatalog"]],
+                        )
+                    ]
+                )
+            )
+        )
+
+    client = OpenAICompatibleAnswerLLMClient(
+        AnswerLLMConfig(api_key="offline"), transport=httpx.MockTransport(provider)
+    )
+    answer = Mock(wraps=build_answer_generator(client))
+    answer.plan_query = AsyncMock(side_effect=AssertionError("must not plan"))
+    world.runtime.answer_generator = answer
+    call = AsyncMock(side_effect=AssertionError("must not retrieve"))
+    monkeypatch.setattr(world.runtime.skills, "call", call)
+    turn = world.reserve(
+        query, tool="auto_retrieval", references=[chip], arguments=dict(query=query, automatic=True)
+    )
+    try:
+        response = world.request("GET", turn["eventsUrl"])
+    finally:
+        asyncio.run(client.aclose())
+    assert frames(response.content)[-1]["payload"]["status"] == "completed", response.text
+    evidence = answer.call_args.kwargs["evidence"].data
+    assert evidence["routingMode"] == "selected_public" and evidence["sources"] == []
+    assert evidence["selectedContent"]["items"] == [dict(target=sealed[1], excerpt=excerpt)]
+    assert (
+        answer.call_count == len(requests) == 1
+        and answer.plan_query.await_count == call.await_count == 0
+    )
+    events = frames(response.content)
+    assert events[-1]["payload"] == dict(status="completed", settlementState="settled")
+    assert "event: citation.attached" in response.text
+    with world.control.connection() as db:
+        assert (
+            db.execute(
+                "SELECT state FROM wb_agent_usage_ledger WHERE turn_id=?", (turn["turnId"],)
+            ).fetchone()[0]
+            == "settled"
+        )
+
+
+@pytest.mark.parametrize("query", NATURAL_QUESTIONS)
+@pytest.mark.parametrize(
+    "clause", ["再查笔记", "查论文", "对比一下", "结合历史", "验证一下", "上文", "扩展", "外部来源"]
+)
+def test_natural_direct_rejects_extra_scope(query, clause):
+    assert not direct_selection(query.rstrip("？") + "，" + clause)
+
+
+@pytest.mark.parametrize(
+    "target", ["这段选文", "这段内容", "这段话", "这个改动", "这个补丁", "这段优化"]
+)
+@pytest.mark.parametrize(
+    "suffix", ["解决了什么痛点", "核心思路是什么", "的原理是什么", "的机制是什么", "为什么这么做"]
+)
+def test_bounded_natural_variants(target, suffix):
+    assert direct_selection("请用大白话解释" + target + suffix + "？")
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    ["multiple", "private", "explicit", "manual", "mismatched", "history", "disabled", "anchor"],
+)
+def test_natural_direct_keeps_runtime_boundaries(worlds, sealed, monkeypatch, boundary):
+    world, chip = selection.configured(worlds, sealed, monkeypatch)
+    if boundary == "private":
+        from test_agent_private_selection import selected
+
+        world, chip = selected(worlds)
+    query, arguments, references = LIVE_QUESTION, dict(query=LIVE_QUESTION, automatic=True), [chip]
+    if boundary == "multiple":
+        references.append(
+            dict(chip, id="second-selection", anchor=selection.public.anchor("/intro/0", 0, 1))
+        )
+    if boundary == "explicit":
+        query = "@检索笔记 " + query
+        arguments["query"] = query
+    if boundary == "manual":
+        arguments["automatic"] = False
+    if boundary == "mismatched":
+        arguments["query"] = "different"
+    answer = Mock(return_value="offline boundary answer")
+    world.runtime.answer_generator = answer
+    if boundary == "history":
+        world.run_turn(
+            "解释这段选文",
+            tool="auto_retrieval",
+            references=[chip],
+            arguments=dict(query="解释这段选文", automatic=True),
+        )
+        query = "这个改动的原理是什么？"
+        arguments["query"] = query
+        answer.reset_mock()
+    if boundary == "disabled":
+        world.control.upsert_project_settings(
+            selection.matrix.OWNER, world.study["id"], use_public_daily=False
+        )
+    if boundary == "anchor":
+        references[0] = dict(chip, anchor=selection.public.anchor("/intro/0", 0, 99999))
+    call = AsyncMock(return_value=engine.SkillOutput(dict(sources=[], warnings=[])))
+    monkeypatch.setattr(world.runtime.skills, "call", call)
+    receipt = world.turn(query, tool="auto_retrieval", references=references, arguments=arguments)
+    if boundary == "anchor":
+        assert receipt.status_code == 404 and call.await_count == answer.call_count == 0
+        return
+    assert receipt.status_code == 201, receipt.text
+    response = world.request("GET", receipt.json()["eventsUrl"])
+    if boundary == "disabled":
+        assert (
+            answer.call_count == 0
+            and frames(response.content)[-1]["payload"]["status"] == "cancelled"
+        )
+    else:
+        assert call.await_count == 1
+        assert answer.call_args.kwargs["evidence"].data.get("routingMode") != "selected_public"
 
 
 @pytest.mark.parametrize("kind", ["python", "sage"])

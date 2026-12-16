@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 import test_library_preview as lib
@@ -111,6 +112,82 @@ def test_chain(runs, paper, enabled, go, env, monkeypatch):
     for run in chain:
         assert lib.pins.call(runs, "GET", url(run)).status_code == 404
     assert lib.pins.call(runs, "GET", url(independent)).status_code == 200
+
+
+@pytest.mark.parametrize("extra", ["brace", "trailing-prose"])
+def test_repaired_fact_crosses_skills_then_revocation_erases_four_tables(
+    runs, paper, enabled, go, env, extra
+):
+    from research_workbench.agent_skills.claim_checks import verified_fact
+
+    raw = (Path(__file__).parent / "fixtures/sarathi/12.txt").read_text(encoding="utf-8")
+    quote = "We leave this exploration for future work."
+    with env.kb.transaction(OWNER) as db:
+        db.execute("UPDATE kb_nodes SET body=? WHERE node_id='node'", (raw,))
+
+    def respond(key):
+        items = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+        span = next(s for s in items if s["text"] == quote)
+        data = dict(claims=[dict(role="fact", statement=quote, spanIds=[span["sid"]])])
+        encoded = json.dumps(data) + ("}" if extra == "brace" else "")
+        return nature.response(
+            "已核对 [" + span["sid"] + "]\n```research\n" + encoded + "\n```\n尾随说明。"
+        )
+
+    go.failure = respond
+    preview = lib.post(runs, [paper], requestKey="real-parent").json()
+    result = lib.confirm(
+        runs, preview, workflowVersion="research-v2", requestKey="real-parent-start"
+    ).json()
+    parent = lib.wf.get(runs, result).json()
+    assert parent["state"] == "completed", parent
+    assert lib.pins.call(runs, "GET", url(parent)).json()["facts"][0]["statement"] == quote
+    go.payloads.clear()
+    go.failure = lambda key: nature.response("仅使用本次注入的原文事实分析，额外条件仍待核查。")
+    preview = lib.post(runs, [paper], requestKey="real-child").json()
+    result = lib.confirm(
+        runs,
+        preview,
+        workflowVersion="research-v2",
+        skillKey="method_design",
+        requestKey="real-child-start",
+    ).json()
+    child = lib.wf.get(runs, result).json()
+    assert child["state"] == "completed", child
+    injected = json.loads(go.payloads[0]["messages"][1]["content"])["authorizedExcerpts"]
+    selected = {s["sid"] for s in injected}
+    facts = [c for s in injected for c in s.get("原文事实", [])]
+    assert facts and all(c["statement"] == quote and set(c["spanIds"]) <= selected for c in facts)
+    with env.kb.transaction(OWNER) as db:
+        bodies = [
+            json.loads(r[0])
+            for r in db.execute(
+                "SELECT body_json FROM research_dossier WHERE run_id=?", (parent["id"],)
+            )
+        ]
+        assert any(
+            verified_fact(c, {s["sid"]: s for s in injected}) for b in bodies for c in b["claims"]
+        )
+        assert db.execute(
+            "SELECT 1 FROM research_parent WHERE child_run=?", (child["id"],)
+        ).fetchone()
+        cp = json.loads(
+            db.execute(
+                "SELECT checkpoint_json FROM agent_skill_runs WHERE run_id=?", (child["id"],)
+            ).fetchone()[0]
+        )
+        assert cp["parents"]
+        revoke_runs(db, [parent["id"]], reason="source_deleted")
+        for table in (
+            "research_parent",
+            "research_stage_record",
+            "research_dossier",
+            "agent_skill_artifacts",
+        ):
+            assert not db.execute("SELECT 1 FROM " + table).fetchone(), table
+    assert lib.pins.call(runs, "GET", url(parent)).status_code == 404
+    assert lib.pins.call(runs, "GET", url(child)).status_code == 404
+    assert go.model_calls == 0
 
 
 def test_upgrade_twice_restart_rollback(tmp_path):

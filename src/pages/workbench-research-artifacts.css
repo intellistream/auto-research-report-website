@@ -10,7 +10,7 @@
 .wb-skill-status > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: .5rem; }
 .wb-skill-status dd { min-width: 0; margin: 0; }
 .wb-research-markdown { min-width: 0; max-width: 100%; }
-.wb-research-markdown { overflow-x: auto; }
+.wb-research-markdown { overflow-wrap: anywhere; }
 .wb-research-artifacts .wb-mechanism-scroll { width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; }
 .wb-research-artifacts .project-evidence { min-width: 0; max-width: 100%; }
 /* The report slot keeps its original flex/scroll ownership inside the tab. */
@@ -271,14 +271,6 @@ details[open] > .wb-condition::after { content: " −"; }
 }
 [data-reader-fullscreen=true] .wb-skill-runs { max-width: 860px; margin-inline: auto; }
 
-@media (min-width: 1280px) {
-  .wb-agent-workspace .wb-agent-reader:has(.wb-skill-runs) .wb-agent-reader-heading {
-    min-height: 42px; padding: 3px 14px;
-  }
-  .wb-agent-reader:has(.wb-skill-runs) .wb-research-tabs { margin: 4px 12px 0; padding: 3px; }
-  .wb-agent-reader:has(.wb-skill-runs) .wb-research-tabs button { min-height: 30px; padding: 2px; }
-  .wb-agent-reader .wb-research-tabpanel[data-report-panel=false]:has(.wb-skill-runs) { padding: 6px 14px 24px; }
-}
 @media (max-width: 1279px) {
   .wb-agent-reader .wb-reader-preset { display: none; }
 }
@@ -298,3 +290,42 @@ details[open] > .wb-condition::after { content: " −"; }
 .wb-turn-editor textarea { width: 100%; min-height: 70px; }
 .wb-verification, .wb-reading-tools a { font-size: 13px; color: #235768; }
 .wb-reading-tools nav button { overflow-wrap: anywhere; white-space: normal; }
+
+.wb-run-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; }
+.wb-run-toolbar .wb-run-heading { flex: 1 1 auto; min-width: 0; }
+.wb-run-toolbar .wb-research-actions { margin: 0; gap: 4px; }
+.wb-run-toolbar > .wb-stage-failure { margin: 0; padding: 1px 6px; font-size: 12px; }
+.wb-run-toolbar .wb-steps { flex-basis: 100%; margin-block: 3px; padding-block: 6px; }
+.wb-draft-boundary { color: #755125; font-size: 13px; }
+.wb-reading-limitations { position: relative; }
+.wb-reading-limitations[open] ul { position: absolute; top: 100%; left: 0; z-index: 3; width: min(70vw, 26em); background: #fff8e7; box-shadow: 0 4px 16px #17393126; }
+.wb-research-tabpanel[data-report-panel=false] button.wb-citation {
+  display: inline; min-height: 0; padding: 0 3px; margin: 0 1px; border: 1px solid #bdd7ce;
+  border-radius: 4px; font: inherit; font-size: .85em; line-height: inherit; vertical-align: baseline;
+}
+.wb-citation:focus-visible { outline: 2px solid #138262; outline-offset: 2px; }
+@media (min-width: 640px) {
+  .wb-run-heading small { display: none; }
+  .wb-skill-runs .wb-research-markdown > :first-child { margin-top: 0; }
+  .wb-agent-reader:has(.wb-skill-runs) .wb-agent-mobile-tabs { min-height: 28px; padding-block: 0; }
+  .wb-agent-workspace .wb-agent-reader:has(.wb-skill-runs) > .wb-agent-reader-heading { min-height: 28px; padding: 0 12px; }
+  .wb-agent-workspace .wb-agent-reader:has(.wb-skill-runs) > .wb-agent-reader-heading button { min-height: 26px; padding-block: 1px; }
+  .wb-agent-reader:has(.wb-skill-runs) .wb-research-tabs { margin: 2px 12px 0; padding: 2px; }
+  .wb-agent-reader:has(.wb-skill-runs) .wb-research-tabs button { min-height: 24px; padding: 0; }
+  .wb-agent-reader .wb-research-tabpanel[data-report-panel=false]:has(.wb-skill-runs) { padding: 0 14px 24px; }
+  .wb-research-tabpanel .wb-skill-run .wb-output-switch button { min-height: 24px; padding-block: 0; }
+  .wb-skill-run .wb-output-switch summary { line-height: 24px; }
+  .wb-skill-run .wb-output-switch:has(> button:only-child) { display: none; }
+  .wb-skill-run .wb-output-switch { min-height: 24px; }
+  .wb-reading-tools { gap: 2px 6px; margin: 0; }
+  .wb-run-toolbar .wb-research-actions { gap: 2px; }
+  .wb-run-toolbar { gap: 0 4px; }
+  .wb-run-toolbar .wb-run-heading { flex: 0 1 auto; gap: 2px; }
+  .wb-research-tabpanel .wb-run-heading h3 { line-height: 20px; }
+  .wb-research-tabpanel .wb-run-heading button,
+  .wb-research-tabpanel .wb-run-toolbar .wb-research-actions button { min-height: 20px; line-height: 20px; font-size: 12px; padding-block: 0; }
+  .wb-research-tabpanel .wb-run-toolbar .wb-research-actions button { padding-inline: 6px; }
+  .wb-run-toolbar > .wb-stage-failure { font-size: 11px; padding: 0 3px; line-height: 20px; }
+  .wb-research-tabpanel .wb-reading-tools button { min-height: 22px; padding-block: 0; }
+  .wb-skill-run .wb-reading-tools summary { line-height: 22px; }
+}

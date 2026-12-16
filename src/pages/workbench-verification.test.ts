@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { WorkbenchSkillRunPanel } from "./WorkbenchSkillRunPanel";
 import { verificationMessages, verificationSummary, type StageVerification, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 import { skillRunArtifactFixture, skillRunPartialFixture } from "./workbench-skill-runs-fixtures";
+import type { ResearchFeed } from "./workbench-research-turns";
 
 afterEach(cleanup);
 const projection: StageVerification = {
@@ -21,8 +22,10 @@ it("separates locator rate from support and translates every warning", () => {
 });
 it.each(["output_length", "billing_unknown"])("first stage %s is red, revocation clears drafts", async errorCode => {
   const run = { ...skillRunPartialFixture, state: "failed", completedStages: [], artifacts: [], errorCode };
+  const resumeSkillRun = vi.fn(async () => run);
   const api = {
     getSkillRun: vi.fn(async () => run),
+    resumeSkillRun,
     getVerification: async () => ({ ...projection, finish: errorCode }),
     getStageContent: async () => ({ markdown: "受限残稿", readableUntil: Date.now() / 1000 + 60 }),
   } as unknown as WorkbenchSkillRunsApi;
@@ -32,8 +35,12 @@ it.each(["output_length", "billing_unknown"])("first stage %s is red, revocation
   const view = render(panel(1));
   await screen.findByText("受限残稿");
   expect(screen.getByText("失败").dataset.state).toBe("failed");
-  expect(screen.queryByText("继续下一阶段")).toBeNull();
-  expect((screen.getByText("重试本阶段") as HTMLButtonElement).disabled).toBe(errorCode === "billing_unknown");
+  expect(screen.queryByRole("button", { name: "继续下一阶段" })).toBeNull();
+  const retry = screen.getByRole("button", { name: "重试本阶段" }) as HTMLButtonElement;
+  expect(retry.disabled).toBe(errorCode === "billing_unknown");
+  fireEvent.click(retry);
+  if (errorCode === "billing_unknown") expect(resumeSkillRun).not.toHaveBeenCalled();
+  else await waitFor(() => expect(resumeSkillRun).toHaveBeenCalledOnce());
   run.state = "revoked";
   view.rerender(panel(2));
   expect(screen.queryByText("受限残稿")).toBeNull();
@@ -65,7 +72,8 @@ it.each(["503", "missing tail", "wrong length", "missing metadata", "lost record
   }));
   const retry = await screen.findByText("仅重试读取正文");
   expect(screen.getByText(/正文或核验信息读取失败/)).toBeTruthy();
-  expect(screen.queryByText(/精读最终报告|复制 Markdown|导出 .md/)).toBeNull();
+  expect(screen.queryByText(/精读最终报告|导出 .md/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "复制 Markdown" })).toBeNull();
   expect(getStageContent).toHaveBeenCalledTimes(mode === "missing tail" ? 1 : 0);
   failed = false;
   fireEvent.click(retry);
@@ -75,7 +83,7 @@ it.each(["503", "missing tail", "wrong length", "missing metadata", "lost record
   const writeText = vi.fn();
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   try {
-    fireEvent.click(screen.getByText("复制 Markdown"));
+    fireEvent.click(screen.getByRole("button", { name: "复制 Markdown" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(first + tail));
   } finally { Reflect.deleteProperty(navigator, "clipboard"); }
   const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
@@ -90,16 +98,42 @@ it.each(["503", "missing tail", "wrong length", "missing metadata", "lost record
   expect(resumeSkillRun).not.toHaveBeenCalled();
 });
 
-it("blocks ordinary retry when the durable diagnostic requires reconciliation", async () => {
-  const run = { ...skillRunPartialFixture, state: "failed", completedStages: [], artifacts: [], errorCode: "stage_execution_failed" };
+it.each(["stage_execution_failed", "reconciliation_required"])("blocks ordinary retry when the durable diagnostic requires reconciliation: %s", async errorCode => {
+  const run = { ...skillRunPartialFixture, state: "failed", completedStages: [], artifacts: [], errorCode };
+  const resumeSkillRun = vi.fn();
   const api = {
     getSkillRun: async () => run,
+    resumeSkillRun,
     getVerification: async () => ({ ...projection, charsStored: 0, finish: "billing_unknown", nextAction: "reconcile" }),
     streamSkillRunEvents: () => new Promise(() => {}),
   } as unknown as WorkbenchSkillRunsApi;
   render(createElement(WorkbenchSkillRunPanel, { api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true }));
   await screen.findByText(/费用待核销，已禁止自动重跑/);
-  expect((screen.getByText("重试本阶段") as HTMLButtonElement).disabled).toBe(true);
+  const retry = screen.getByRole("button", { name: "重试本阶段" }) as HTMLButtonElement;
+  expect(retry.disabled).toBe(true);
+  fireEvent.click(retry);
+  expect(resumeSkillRun).not.toHaveBeenCalled();
+});
+
+it("blocks a v2 retry from the matching feed receipt when the legacy diagnostic is absent", async () => {
+  const run = { ...skillRunPartialFixture, workflowVersion: "research-v2", state: "failed", artifacts: [], errorCode: "stage_timeout" };
+  const resumeSkillRun = vi.fn();
+  const api = {
+    getSkillRun: async () => run, getVerification: async () => null, resumeSkillRun,
+    streamSkillRunEvents: () => new Promise(() => {}),
+  } as unknown as WorkbenchSkillRunsApi;
+  const feed = {
+    epoch: 1, writable: true, options: { signal: new AbortController().signal }, reload: vi.fn(),
+    items: [{ runId: run.id, projectId: run.projectId, sessionId: run.sessionId, revision: run.revision,
+      nextAction: "retry", verification: { ...projection, finish: "timeout", nextAction: "reconcile" } }],
+  } as unknown as ResearchFeed;
+  render(createElement(WorkbenchSkillRunPanel, { api, feed, projectId: "p1", runIds: [run.id], authzEpoch: 1, canWrite: true }));
+  const warning = await screen.findByText("费用待核销，已禁止自动重跑");
+  expect(warning.title).toContain("系统不会自动重发，实际费用暂未知");
+  const retry = screen.getByRole("button", { name: "重试本阶段" }) as HTMLButtonElement;
+  expect(retry.disabled).toBe(true);
+  fireEvent.click(retry);
+  expect(resumeSkillRun).not.toHaveBeenCalled();
 });
 
 it("exports a short legacy report with no length header and null verification", async () => {
@@ -112,7 +146,7 @@ it("exports a short legacy report with no length header and null verification", 
   } as unknown as WorkbenchSkillRunsApi;
   render(createElement(WorkbenchSkillRunPanel, { api, projectId: "p1", runIds: ["run-A"], authzEpoch: 1, canWrite: true }));
   await screen.findByText("旧稿正文");
-  expect(screen.getByText("复制 Markdown")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "复制 Markdown" })).toBeTruthy();
   expect(screen.getByText("导出 .md")).toBeTruthy();
   expect(screen.queryByText("仅重试读取正文")).toBeNull();
   expect(getStageContent).not.toHaveBeenCalled();

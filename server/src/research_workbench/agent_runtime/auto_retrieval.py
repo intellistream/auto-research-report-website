@@ -36,12 +36,23 @@ def names_selection(query):
 def direct_selection(query):
     # Accept only self-contained transformations. Extra clauses fall back to retrieval.
     text = re.sub(r"\s+", "", query).strip("。！？?!").lower()
-    target = r"(?:这(?:一)?段(?:选文|话|文字|原文|内容|文本)?|这句话|(?:所选|选中(?:的)?)(?:内容|文本|段落|文字)|选文|原文)"
-    style = r"(?:(?:请|帮我|用[一二两三四五\d]+句话|用大白话|通俗(?:易懂)?(?:地)?|简单(?:地)?|简要|直接|只|一下)){0,5}"
+    if re.search(
+        r"对比|比较|查证|验证|核实|检索|搜索|查找|查询|再查|外部|来源|笔记|知识库|论文|"
+        r"上文|前文|历史|之前|刚才|上一|最新|扩展|延伸|结合|继续|追问|@|"
+        r"compare|verify|search|lookup|notes?|papers?|history|previous|latest|external",
+        text,
+    ):
+        return False
+    target = r"(?:这(?:一)?段(?:选文|话|文字|原文|内容|文本|优化)?|这句话|这个(?:改动|补丁|优化)|(?:所选|选中(?:的)?)(?:内容|文本|段落|文字)|选文|原文)"
+    style = r"(?:(?:请|帮我|用[一二两三四五\d]+句话|用(?:大白话|通俗(?:易懂)?(?:的话|语言)?)|通俗(?:易懂)?(?:地)?|简单(?:地)?|简要|直接|只|一下)){0,5}"
     action = r"(?:解释|解读|概括|总结|改写|翻译|翻译成(?:中文|英文|英语|汉语)|说明)"
+    subject = rf"{target}(?:(?:提到|涉及|描述)的(?:改动|补丁|优化))?"
+    question = r"(?:讲了什么|说了什么|做了什么优化|解决了什么(?:问题|痛点)(?:或(?:问题|痛点))?|(?:的)?(?:核心)?(?:思路|原理|机制)是什么|为什么(?:要)?(?:这么|这样)(?:改|做))"
+    questions = rf"{question}(?:(?:[、，,；;？?]|以及|和|还有)?{question})?"
     return bool(
         re.fullmatch(
             rf"{style}(?:{action}(?:一下)?(?:{target})?(?:做了什么优化|是什么意思|的意思|的要点|成中文|成英文)?|(?:把|将)?{target}{style}{action}(?:一下)?|{target}是什么意思)"
+            rf"|{style}(?:{action}(?:一下)?{subject}{questions}|{subject}{questions}|{questions}|(?:怎么|如何)理解{target}|为什么(?:要)?(?:这么|这样)(?:改|做){target})"
             r"|(?:please)?(?:explain|summarize|rewrite|paraphrase|translate)(?:this|the)?(?:selection|passage|paragraph|text|excerpt)?(?:insimpleterms|intoenglish|intochinese)?",
             text,
         )

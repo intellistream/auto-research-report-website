@@ -1,12 +1,14 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import test_library_preview as lib
 import test_nature_skill_executor as nature
 
+from research_workbench.agent_skills import evidence_packet as packets
 from research_workbench.agent_skills.evidence_packet import coverage, order, packet, schedule
-from research_workbench.agent_skills.paper_index import scan
+from research_workbench.agent_skills.paper_index import digest, evidence_groups, scan
 
 env, evidence, manifests, runs, no_network, paper, go = (
     lib.env,
@@ -236,3 +238,175 @@ def test_prose_is_not_a_section_boundary(prefix):
     lines, _ = scan(m, [("loc", 1, prefix + "\nthroughput improved.", {"kind": "heading"})], {1})
     assert [s["kind"] for s in lines] == ["body", "body"]
     assert lines[1]["continuesFrom"] == lines[0]["sid"]
+
+
+def sarathi_index(mode):
+    # Exact PyMuPDF physical-page text from the Item 130 blind run, all 19
+    # pages to reproduce real first-packet pressure rather than three easy pages.
+    fixture = Path(__file__).parent / "fixtures" / "sarathi"
+    rows = []
+    for page in range(1, 20):
+        raw = (fixture / f"{page}.txt").read_text(encoding="utf-8")
+        parts = raw.splitlines() if mode == "line" else [raw]
+        rows.extend((f"{page}-{n}", page, text, {}) for n, text in enumerate(parts))
+    lines, issue = scan(m, rows, set(range(1, 20)))
+    return {s["sid"]: s for s in lines}, {"e": issue}
+
+
+def first_packet(
+    monkeypatch, spans, issues, *, window=128000, query="Compare throughput", tokens=12288
+):
+    monkeypatch.setattr(packets, "index", lambda *args: (spans, issues))
+    spec = nature.WORKFLOWS["paper_reading"][0]
+    plan = dict(
+        index=digest([spans, issues]), ranges={}, window=window, output={spec.stageKey: tokens}
+    )
+    row = dict(checkpoint_json=json.dumps(dict(paper=plan)), run_id="r", skill_key="paper_reading")
+    db = SimpleNamespace(execute=lambda *args: [])
+    items, cursor, _, _ = packets.build(None, db, SimpleNamespace(query=query), row, spec)
+    return items, cursor
+
+
+@pytest.mark.parametrize("mode", ["page", "line"])
+@pytest.mark.parametrize("query", ["Compare throughput", "核查消融与两类负载，定位性能条件"])
+def test_sarathi_first_packet_contains_complete_measurement_groups(monkeypatch, mode, query):
+    spans, issues = sarathi_index(mode)
+    items, cursor = first_packet(monkeypatch, spans, issues, query=query)
+    assert cursor and len(items) < len(spans)
+    page12 = "\n".join(s["text"] for s in items if s["page"] == 12)
+    for expected in ("Yi-34B", "openchat_sharegpt4", "strict SLO", "4.0×", "Orca", "3.7×", "vLLM"):
+        assert expected in page12, (mode, expected, page12)
+    assert any(
+        all(
+            t in "\n".join(spans[i]["text"] for i in group)
+            for t in ("strict SLO", "4.0×", "Orca", "3.7×", "vLLM", "Yi-34B", "openchat_sharegpt4")
+        )
+        for group in evidence_groups(spans)[0]
+    )
+    page14 = "\n".join(s["text"] for s in items if s["page"] == 14)
+    for expected in (
+        "Figure 14",
+        "512",
+        "1024",
+        "2048",
+        "25%",
+        "Table 4",
+        "two A100s",
+        "128 requests",
+        "openchat_sharegpt4",
+        "arxiv_summarization",
+        "0.14",
+        "0.17",
+        "0.76",
+        "3.90",
+    ):
+        assert expected in page14, (mode, expected, page14)
+    selected = set(cursor["spanIds"])
+    for group in evidence_groups(spans)[0]:
+        assert not (selected & set(group)) or set(group) <= selected
+    directory = items[0]["evidenceCoverage"]
+    assert directory["scannedPagesBySource"] == {"source": list(range(1, 20))}
+    assert all(t["complete"] for t in directory["figuresAndTables"] if t["page"] == 14)
+    assert "未核实/需回查原文" in directory["rule"]
+
+
+def test_packet_skips_oversize_table_whole_and_preserves_frozen_budget(monkeypatch):
+    lines, issue = scan(
+        m,
+        [
+            (
+                "loc",
+                1,
+                "Independent sentence.\n\nmodel|latency\n"
+                + "\n".join(f"M{i}|{i}" for i in range(80))
+                + "\nTable 1: Measurements.\n",
+                {},
+            )
+        ],
+        {1},
+    )
+    spans = {s["sid"]: s for s in lines}
+    items, cursor = first_packet(monkeypatch, spans, {"e": issue}, window=17000, tokens=8192)
+    assert cursor and items and not any("Table 1" in s["text"] for s in items)
+    assert not items[0]["evidenceCoverage"]["figuresAndTables"][0]["complete"]
+    assert (
+        packets.frozen_spec(
+            nature.WORKFLOWS["paper_reading"][0], dict(output={"ingest_evidence": 8192})
+        ).max_output_tokens
+        == 8192
+    )
+    assert not any(s["kind"] in {"table", "table_header"} for s in items)
+
+
+def test_old_8192_plan_survives_new_defaults_and_paid_retry(paper, runs, env, monkeypatch, go):
+    monkeypatch.setenv("WORKBENCH_RESEARCH_V2", "1")
+    with monkeypatch.context() as old:
+        old.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "8192")
+        go.failure = lambda key: nature.response(
+            '可读残稿\n```research\n{"claims":[', reason="length"
+        )
+        preview = lib.post(runs, [paper]).json()
+        initial = lib.confirm(runs, preview, workflowVersion="research-v2").json()
+    failed = lib.wf.get(runs, initial).json()
+    assert failed["errorCode"] == "output_length" and not failed["artifacts"]
+    root = f"/api/agent/skill-runs/{initial['id']}/"
+    assert (
+        lib.pins.call(runs, "GET", root + "stage-content?attempt=1").json()["markdown"]
+        == "可读残稿"
+    )
+    diag = lib.pins.call(runs, "GET", root + "verification?attempt=1").json()
+    assert diag["recovery"]["retryRequired"] and diag["nextAction"] == "retry"
+    with env.kb.connection(lib.OWNER) as db:
+        assert not db.execute("SELECT 1 FROM research_dossier").fetchone()
+    go.failure = lambda key: nature.response("有条件的分析仍需结合注入的原文核验。")
+    response = lib.pins.call(
+        runs,
+        "POST",
+        root + "resume",
+        json=dict(expectedRevision=failed["revision"], requestKey="old-plan-retry"),
+    )
+    assert response.status_code == 202, response.text
+    final = lib.wf.get(runs, initial).json()
+    assert final["state"] == "completed", final
+    assert [p["max_tokens"] for p in go.payloads] == [8192] * 4
+    with env.kb.connection(lib.OWNER) as db:
+        saved = json.loads(db.execute("SELECT checkpoint_json FROM agent_skill_runs").fetchone()[0])
+        assert set(saved["paper"]["output"].values()) == {8192}
+    assert go.model_calls == 0
+
+
+@pytest.mark.parametrize("title_first", [False, True])
+def test_table_title_headers_and_rows_are_an_atomic_group(title_first):
+    table = "model|latency\nA|1.04\nB|0.14"
+    caption = "Table 1: Latencies on two A100s, using 128 requests."
+    raw = caption + "\n" + table if title_first else table + "\n" + caption
+    lines, _ = scan(m, [("loc", 1, raw, {})], {1})
+    spans = {s["sid"]: s for s in lines}
+    units, _ = evidence_groups(spans)
+    assert units == [list(spans)]
+
+
+@pytest.mark.parametrize("reason", ["stop", "length"])
+def test_invalid_appendix_never_creates_an_artifact_or_verified_claim(
+    paper, runs, env, monkeypatch, go, reason
+):
+    monkeypatch.setenv("WORKBENCH_RESEARCH_V2", "1")
+    go.failure = lambda key: nature.response(
+        '可读残稿\n```research\n{"claims":[{"statement":"broken\n```', reason=reason
+    )
+    preview = lib.post(runs, [paper]).json()
+    result = lib.confirm(runs, preview, workflowVersion="research-v2").json()
+    failed = lib.wf.get(runs, result).json()
+    assert failed["errorCode"] == ("stage_output_invalid" if reason == "stop" else "output_length")
+    root = f"/api/agent/skill-runs/{failed['id']}/"
+    assert (
+        lib.pins.call(runs, "GET", root + "stage-content?attempt=1").json()["markdown"]
+        == "可读残稿"
+    )
+    diagnostic = lib.pins.call(runs, "GET", root + "verification?attempt=1").json()
+    assert "research_json_invalid" in {c["code"] for c in diagnostic["codes"]}
+    assert diagnostic["recovery"]["retryRequired"]
+    with env.kb.connection(lib.OWNER) as db:
+        for table in ("research_dossier", "agent_skill_artifacts", "research_parent"):
+            assert not db.execute("SELECT 1 FROM " + table).fetchone()
+    assert len(go.calls) == 1 and go.model_calls == 0

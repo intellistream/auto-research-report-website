@@ -68,3 +68,14 @@ it("uses the failure style and shows individual issues", () => {
   render(<WorkbenchVerificationPanel check={{finish:"stop",atoms:1,located:0,codes:[],issues:[{blockId:"b3",code:"missing_citation"}]} as unknown as StageVerification}/>);
   expect(screen.getByText(/第 3 行 · 缺少引文/)).toBeTruthy();
 });
+
+it.each(["sent_unknown", "pending", "billing_reconciliation_required"])("separates stopped execution and %s cost without a false zero", code => {
+  const props = setup();
+  const view = render(<WorkbenchResearchTurn {...props} item={{ ...item, state: "failed", errorCode: "stage_timeout",
+    verification: { nextAction: "reconcile", finish: code } as StageVerification }}/>);
+  expect(screen.getByText("执行已停止（超时）")).toBeTruthy();
+  expect(screen.getByText(/费用待核销（系统不会自动重发）/)).toBeTruthy();
+  expect(screen.getByText(/仅完整成稿支持逐段定点修订/)).toBeTruthy();
+  expect(screen.queryByLabelText("针对引用段落提问")).toBeNull();
+  expect(view.container.textContent).not.toContain("$0");
+});
