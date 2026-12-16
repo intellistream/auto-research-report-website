@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import WorkbenchAgentWorkspace from "./WorkbenchAgentWorkspace";
 import type { WorkbenchAgentWorkspaceProps } from "./WorkbenchAgentWorkspace";
 import { WorkbenchApi, type Session } from "./workbench-api";
-import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
+import { DEFAULT_PROJECT_SETTINGS, type AgentWorkspaceState } from "./workbench-agent-state";
+import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
 import { NATURE_SKILLS } from "./workbench-agent-skills";
 import { readableManifestFixture, researchArtifactsFixture, skillRunPartialFixture, skillRunArtifactFixture, encodeSkillRunEvent, skillRunEventFixture } from "./workbench-skill-runs-fixtures";
 import type { SkillRunView } from "./workbench-research-contracts";
@@ -110,6 +111,166 @@ async function mount(strict = false, overrides: Partial<WorkbenchAgentWorkspaceP
 }
 const posts = (suffix: string) => fetcher.mock.calls.filter(([url, init]) => String(url).endsWith(suffix) && init?.method === "POST");
 const collectionReads = () => fetcher.mock.calls.filter(([url, init]) => /\/projects\/[^/]+\/(evidence|judgments|mechanism-matrix)(?:\?|$)/.test(String(url)) && (init?.method ?? "GET") === "GET");
+function directCitationHistory() {
+  run = { ...run, workflowVersion: "research-v2", state: "failed" };
+  const pages = [1, 3, 12];
+  const anchors = pages.map(page => ({ fileId: "private-pdf", parseVersion: "parse-v1", locationId: `page-${page}`, location: { kind: "pdf", page } }));
+  const artifact = { ...skillRunArtifactFixture, evidenceIds: ["private-pdf"],
+    markdown: "# 直达成果\n" + Array.from({ length: 257 }, (_, i) => `依据[材料:private-pdf p.${pages[i % pages.length]}]。`).join("") };
+  interceptor = path => {
+    if (path.endsWith("/research-turns")) return json({ items: [{ ...run, runId: run.id, artifactRefs: run.artifacts, createdAt: 1,
+      summary: "直达草稿", nextAction: "read", anchors: { [artifact.id]: anchors } }], cursor: null, writable: true });
+    if (path.includes("/artifacts/")) return json(artifact);
+    if (path.endsWith("/reader")) return json({ file: { fileId: "private-pdf", filename: "paper.pdf", format: "pdf", byteLength: 100, parseVersion: "parse-v1", totalPages: 12 } });
+    if (path.includes("/locations/")) return json({ detail: { code: "location_unavailable" } }, 410);
+  };
+  return artifact;
+}
+it.each([false, true])("loads only citation evidence on a direct draft entry without visiting project materials (StrictMode: %s)", async strict => {
+  directCitationHistory();
+  await mount(strict, {}, false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  await waitFor(() => expect(document.querySelectorAll(".wb-research-markdown button.wb-citation")).toHaveLength(257));
+  expect(collectionReads().every(([url]) => String(url).includes("/evidence"))).toBe(true);
+  expect(collectionReads()).toHaveLength(1);
+  expect(screen.getByRole("tab", { name: "项目资料" }).getAttribute("aria-selected")).toBe("false");
+  fireEvent.click(document.querySelector<HTMLButtonElement>("button.wb-citation")!);
+  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes("/local-files/private-pdf/locations/page-1"))).toBe(true));
+});
+it("leaves transient citation mapping failures as plain text without retry loops or erasing the authorized draft", async () => {
+  directCitationHistory(); const history = interceptor;
+  interceptor = (path, init) => path.endsWith("/evidence") ? json({ detail: { code: "unavailable" } }, 503) : history?.(path, init);
+  await mount(false, {}, false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  await waitFor(() => expect(collectionReads()).toHaveLength(1));
+  expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+  expect(document.querySelector(".wb-research-markdown")?.textContent).toContain("直达成果");
+  fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
+  expect(collectionReads()).toHaveLength(1);
+});
+it.each(["project", "session", "source.revoked"] as const)("discards a delayed direct citation mapping after %s, even after returning to the same scope", async boundary => {
+  directCitationHistory(); const history = interceptor;
+  let finish!: (response: Response) => void, signal: AbortSignal | null | undefined;
+  if (boundary === "source.revoked") run = { ...run, state: "running" };
+  interceptor = (path, init) => path.endsWith("/evidence") ? new Promise(resolve => { finish = resolve; signal = init.signal; }) : history?.(path, init);
+  await mount(false, {}, false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  if (boundary === "source.revoked") {
+    await waitFor(() => expect(streams.length).toBeGreaterThan(0));
+    await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))); });
+  }
+  else fireEvent.click(screen.getByRole("button", { name: boundary === "session" ? "会话 p2" : "项目 p2" }));
+  await waitFor(() => expect(signal?.aborted).toBe(true));
+  expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+  expect(document.querySelector(".wb-research-markdown")).toBeNull();
+  interceptor = (path, init) => path.endsWith("/evidence") ? json({ items: [], nextCursor: null }) : history?.(path, init);
+  fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  await act(async () => { finish(json({ items: evidence, nextCursor: null })); });
+  expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+  expect(screen.getByLabelText("项目 p1 证据条数").textContent).not.toBe("3");
+});
+
+it.each([401, 403, 410])("clears the direct draft instead of linking citations after an evidence permission denial (%s)", async status => {
+  directCitationHistory(); const history = interceptor;
+  interceptor = (path, init) => path.endsWith("/evidence") ? json({ detail: { code: status === 401 ? "unauthenticated" : "source_revoked" } }, status) : history?.(path, init);
+  await mount(false, {}, false);
+  await waitFor(() => expect(collectionReads()).toHaveLength(1));
+  await waitFor(() => expect(document.querySelector(".wb-research-markdown")).toBeNull());
+  expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+});
+it("loads all citation evidence pages once and reuses them across tab visits", async () => {
+  directCitationHistory(); const history = interceptor;
+  let pages = 0;
+  interceptor = (path, init) => path.endsWith("/evidence") ? json(++pages === 1
+    ? { items: evidence.slice(0, 1), nextCursor: "second" } : { items: evidence.slice(1), nextCursor: null }) : history?.(path, init);
+  await mount(false, {}, false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(257));
+  expect(collectionReads()).toHaveLength(2);
+  expect(String(collectionReads()[1][0])).toContain("cursor=second");
+  fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
+  expect(collectionReads()).toHaveLength(2);
+});
+
+function materialHook() {
+  const initial = { catalog: [], draft: { text: "分析这篇论文", selectedSkill: "paper_reading", references: [selected.reference], excludedFileIds: ["skip-b", "skip-a"] } as AgentWorkspaceState["composer"],
+    auth: { getCsrfToken: () => "offline" }, projectId: "p1", sessionId: "s1", authzEpoch: "owner-A:1", available: true, canWrite: true,
+    ensureSession: async () => "s1", request: <T,>(work: (signal: AbortSignal) => Promise<T>) => work(new AbortController().signal),
+    onInvalidated: vi.fn(), onChooseFiles: vi.fn(), onRemoveFile: vi.fn(), onStarted: vi.fn() };
+  let nature!: ReturnType<typeof useWorkbenchNatureSkills>;
+  function Card({ options }: { options: typeof initial }) { nature = useWorkbenchNatureSkills(options); return <>{nature.manifestCard}{nature.panelProps.renderEvidenceTools?.()}</>; }
+  const view = render(<Card options={initial} />);
+  return { initial, get nature() { return nature; }, rerender: (options: typeof initial) => view.rerender(<Card options={options} />),
+    async prepare() { await act(async () => { await nature.prepare("paper_reading", initial.draft.text, initial.draft.references, initial.draft.excludedFileIds); }); } };
+}
+it("keeps the same confirmation DOM and request key after a semantically equal composer rebuild", async () => {
+  const hook = materialHook(); await hook.prepare();
+  const card = screen.getByRole("region", { name: "材料确认清单" });
+  const draft = { ...hook.initial.draft, references: hook.initial.draft.references.map(ref => ({ ...ref, label: "刷新后的文件名" })), excludedFileIds: ["skip-a", "skip-b", "skip-a"] };
+  expect(draft).not.toBe(hook.initial.draft);
+  hook.rerender({ ...hook.initial, draft });
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBe(card);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" })); });
+  expect(posts("/confirm-and-start")).toHaveLength(1);
+  expect(hook.initial.onStarted).toHaveBeenCalledOnce();
+});
+it.each(["question", "skill", "file-add", "file-remove", "parse-version", "location", "exclusion", "project", "session", "permission", "write-permission", "unavailable"] as const)(
+  "immediately clears the confirmation card on a real %s change and never restores it on return", async change => {
+    const hook = materialHook(); await hook.prepare();
+    expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+    const options = { ...hook.initial, draft: structuredClone(hook.initial.draft) };
+    if (change === "question") options.draft.text += "新问题";
+    if (change === "skill") options.draft.selectedSkill = "method_design";
+    if (change === "file-add") options.draft.references.push({ ...selected.reference, id: "other", fileId: "other" });
+    if (change === "file-remove") options.draft.references = [];
+    if (change === "parse-version") options.draft.references[0].parseVersion = "v2";
+    if (change === "location") options.draft.references[0].locationId = "paragraph-2";
+    if (change === "exclusion") options.draft.excludedFileIds = ["private-pdf"];
+    if (change === "project") options.projectId = "p2";
+    if (change === "session") options.sessionId = "s2";
+    if (change === "permission") options.authzEpoch = "owner-A:2";
+    if (change === "write-permission") options.canWrite = false;
+    if (change === "unavailable") options.available = false;
+    hook.rerender(options);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    hook.rerender(hook.initial);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    expect(posts("/confirm-and-start")).toHaveLength(0);
+  },
+);
+it("accepts an in-flight preview across an equal composer rebuild and rejects one after a real change", async () => {
+  const hook = materialHook();
+  let finish!: (response: Response) => void;
+  interceptor = path => path.endsWith("/research-materials/preview") ? new Promise(resolve => { finish = resolve; }) : undefined;
+  let preparing!: Promise<void>;
+  act(() => { preparing = hook.nature.prepare("paper_reading", hook.initial.draft.text, hook.initial.draft.references); });
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  hook.rerender({ ...hook.initial, draft: structuredClone(hook.initial.draft) });
+  await act(async () => { finish(previewResponse({ files: [selected.reference], evidenceIds: [], query: hook.initial.draft.text })); await preparing; });
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  act(() => { preparing = hook.nature.prepare("paper_reading", hook.initial.draft.text, hook.initial.draft.references); });
+  await waitFor(() => expect(posts("/research-materials/preview")).toHaveLength(2));
+  hook.rerender({ ...hook.initial, draft: { ...hook.initial.draft, text: "真正的新问题" } });
+  await act(async () => { finish(previewResponse({ files: [selected.reference], evidenceIds: [], query: hook.initial.draft.text })); await preparing; });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+});
+it("clears a confirmation when selected project evidence changes or a source is revoked", async () => {
+  const hook = materialHook();
+  act(() => { hook.nature.panelProps.onTabChange?.("项目资料"); });
+  const pin = await screen.findByRole("checkbox", { name: /本次引用 arxiv:/ });
+  fireEvent.click(pin); await hook.prepare();
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  fireEvent.click(pin);
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  await hook.prepare();
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  act(() => { hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }); });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(hook.initial.onInvalidated).toHaveBeenCalledWith({ reason: "source_revoked" });
+});
 async function prepare(label = "精读论文", typed = false) {
   if (!typed) { fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: `@${label}` })); }
   fireEvent.change(input(), { target: { value: `${typed ? `@${label} ` : ""}分析这篇论文的机制与实验` } });
