@@ -8,7 +8,8 @@ import KvQuantizationTopic from "./KvQuantizationTopic";
 import { roundingExample } from "./KvQuantizationExample";
 import { budgetResults } from "./kv-budget-research";
 import { contractExample } from "./KvBudgetTradeoff";
-import { kvQuantizationProblems } from "./kv-quantization-data";
+import { reviews, reviewAnchor } from "./KvEvidenceReview";
+import { analysisLink, kvQuantizationProblems } from "./kv-quantization-data";
 import { a3Rows } from "./kv-a3";
 import { alignChoices, blockChoices, pageBudget } from "./kv-page-budget";
 import { findExperiments, guideLink, readGuideSelection } from "./kv-experiments";
@@ -251,5 +252,106 @@ describe("Holding the byte budget fixed", () => {
     expect(table.querySelector("a")?.getAttribute("href")).toBe(base + "?used=127#kv-page-budget");
     fireEvent.click(within(table).getByText("129"));
     expect(document.querySelector(".kv-budget-summary")?.textContent).toContain("528 KiB");
+  });
+});
+
+describe("Reading an observation and checking its source", () => {
+  it("uses every card exactly once and resolves the cited reference on that card", () => {
+    expect(Object.keys(reviews).sort()).toEqual(kvQuantizationProblems.map(p => p.id).sort());
+    for (const p of kvQuantizationProblems) {
+      const { rows, question, check } = reviews[p.id];
+      const cards = [...p.papers, ...p.prs];
+      expect(rows.map(r => r.card).sort()).toEqual(cards.map(c => c.id).sort());
+      expect(check).not.toEqual(p.gap.researchOpportunity);
+      const reading = view("?view=analysis&problem=" + p.id);
+      const section = screen.getByRole("region", { name: question });
+      expect(section.querySelectorAll("[data-evidence]")).toHaveLength(cards.length);
+      for (const row of rows) {
+        const card = cards.find(c => c.id === row.card)!;
+        const ref = card.evidenceRefs.find(r => r.refId === row.ref)!;
+        const item = section.querySelector('[data-evidence="' + row.ref + '"]')!;
+        expect(item.textContent).toContain(row.finding);
+        if (card.kind === "pr") expect(row.name).toContain("#" + card.number);
+        expect(item.querySelector("a[data-reading-link]")?.getAttribute("href")).toBe(analysisLink(p.id, card.id));
+        expect(item.querySelector("a[target]")?.getAttribute("href")).toBe(ref.sourceUrl);
+        expect(item.querySelector("a[target]")?.getAttribute("title")).toBe(ref.section);
+      }
+      reading.unmount();
+    }
+  });
+
+  it.each([
+    ["serving-benefit", "#kv-a3-ttft", "看 A2/A3 的实现和限制", "首字等多久？"],
+    ["budget-tradeoff", "#kv-budget-4", "读实验条件", "4 位 · 留 8 段"],
+    ["serving-benefit", "#kv-a3-tpot", "Ascend C8 的容量对照", "后续每个词元呢？"],
+  ])("restores the originating question, control and link for %s%s", (question, fragment, name, selected) => {
+    const entry = "?view=analysis&problem=" + question + fragment;
+    view(entry);
+    fireEvent.click(screen.getByRole("link", { name }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByTestId("url").textContent).toBe(entry);
+    expect(screen.getByRole("link", { name: selected }).getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(screen.getByRole("link", { name }));
+  });
+
+  it("returns from another question even after switching cards and using Forward", () => {
+    const entry = "?view=analysis&problem=model-quality#" + reviewAnchor("model-quality");
+    view(entry);
+    fireEvent.click(screen.getByRole("link", { name: "vLLM #70427" }));
+    fireEvent.click(screen.getByRole("button", { name: "全专题" }));
+    fireEvent.click(screen.getByRole("button", { name: "下一张" }));
+    expect(screen.getByTestId("url").textContent).toContain("problem=paged-layout&card=paper-kitty");
+    fireEvent.click(screen.getByRole("button", { name: "后退" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("url").textContent).toBe(entry);
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "vLLM #70427" }));
+    fireEvent.click(screen.getByRole("button", { name: "前进" }));
+    expect(screen.getByTestId("url").textContent).toContain("card=paper-kitty");
+    fireEvent.click(screen.getByRole("button", { name: "关闭卡片详情" }));
+    expect(screen.getByTestId("url").textContent).toBe(entry);
+  });
+
+  it("returns a summary card to the previous demo without changing a shared card URL", () => {
+    const entry = "?view=analysis&problem=budget-tradeoff#kv-budget-8";
+    const reading = view(entry);
+    const card = document.querySelector<HTMLElement>('[data-card-id="paper-hqekv"]')!;
+    fireEvent.click(card);
+    const shared = screen.getByTestId("url").textContent!;
+    expect(shared).toBe("?view=analysis&problem=budget-tradeoff&card=paper-hqekv");
+    fireEvent.click(screen.getByRole("button", { name: "关闭卡片详情" }));
+    expect(screen.getByTestId("url").textContent).toBe(entry);
+    expect(document.activeElement).toBe(card);
+    reading.unmount();
+    view(shared);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByTestId("url").textContent).toBe("?view=analysis&problem=budget-tradeoff");
+  });
+
+  it("returns from a guide link to its controls, including an expanded scenario", () => {
+    const entry = "?largest=2&group=2&bits=4#kv-calibration";
+    view(entry);
+    const details = document.querySelector<HTMLDetailsElement>(".kv-scenarios")!;
+    details.open = true;
+    fireEvent.click(screen.getByRole("link", { name: /换到昇腾没有提速/ }));
+    expect(screen.getByTestId("url").textContent).toContain("card=pr-hust-693");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByTestId("url").textContent).toBe(entry);
+    expect(document.querySelector<HTMLDetailsElement>(".kv-scenarios")!.open).toBe(true);
+    expect(document.activeElement?.textContent).toContain("换到昇腾没有提速");
+  });
+
+  it("distinguishes token rate, request rate and time per output token in the HUST record", () => {
+    view("?view=analysis&problem=serving-benefit#kv-ascend-results");
+    const pair = within(document.querySelector<HTMLElement>(".kv-service-pair")!);
+    const rows = pair.getAllByRole("row").map(row => Array.from(row.querySelectorAll("td"), cell => cell.textContent));
+    const seconds = [669.6414255071431, 671.2478602509946];
+    expect(rows).toContainEqual(seconds.map(sec => (200 / sec).toFixed(5)));
+    expect(rows).toContainEqual([689141, 705836].map((n, i) =>
+      (n / seconds[i]).toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })));
+    expect(rows).toContainEqual([0.09621836459523522, 0.09628791624759424].map(t => (t * 1000).toFixed(2)));
+    expect(urls("910B2 TPOT")).toHaveLength(1);
+    expect(urls("910B2 TPOT")).toEqual(urls("910B2 请求完成速率"));
+    expect(urls("910B2 TPOT 16K")).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+import TopicCardLink from "./TopicCardLink";
 import { Link, useLocation } from "react-router-dom";
 import { a3Conditions, a3Rows, a3Url } from "./kv-a3";
 import { analysisLink } from "./kv-quantization-data";
@@ -42,7 +43,7 @@ export default function KvA3Evidence() {
     </details>
     <p>要测量单独切换 KV 精度的作用，还要固定并发、到达率、输入、输出和前缀复用条件。</p>
     <div className="kv-guide-links">
-      <Link replace to={analysisLink("serving-benefit", "pr-ascend-25441")}>看 A2/A3 的实现和限制</Link>
+      <TopicCardLink to={analysisLink("serving-benefit", "pr-ascend-25441")}>看 A2/A3 的实现和限制</TopicCardLink>
       <a href={a3Url} target="_blank" rel="noreferrer">核对 A3 原始表格</a>
       <KvShareLink to={link(current.id)} label="复制这项 A3 对照" />
     </div>

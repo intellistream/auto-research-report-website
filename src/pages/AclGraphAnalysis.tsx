@@ -24,6 +24,7 @@ import {
 import type { Entry } from "./TopicPages";
 import AclGraphCardModal, { AclGraphBadge, type AclGraphModalNavScope } from "./AclGraphCardModal";
 import SummaryCard from "./AclGraphSummaryCard";
+import { readingState } from "./TopicCardLink";
 import { lifecycleBrief, type EvidenceContext } from "./aclgraph-lifecycle-brief";
 import "./aclgraph-analysis.css";
 
@@ -116,6 +117,7 @@ export default function AclGraphAnalysis({
   renderProblemReading,
   paginateProblems = false,
   browseAllMaterials = false,
+  keepReadingHistory = false,
   searchExperiments,
   materialMatcher,
 }: {
@@ -138,6 +140,7 @@ export default function AclGraphAnalysis({
   renderProblemReading?: (problem: AclGraphProblem, openCard: (card: AclGraphCard, context?: EvidenceContext) => void) => ReactNode;
   paginateProblems?: boolean;
   browseAllMaterials?: boolean;
+  keepReadingHistory?: boolean;
   materialMatcher?: (keyword: string) => (text: string) => boolean;
   searchExperiments?: (keyword: string) => readonly { title: string; detail: string; to: string }[];
 }) {
@@ -248,9 +251,11 @@ export default function AclGraphAnalysis({
     params.set("card", entry.card.id);
     setActiveProblemId(entry.problem.id);
     const openingFromResults = isMaterialSearch && !activeEntry;
+    const origin = keepReadingHistory && selectedProblem && !activeEntry && cardOpener.current
+      ? readingState(location.key, cardOpener.current) : undefined;
     setQuery(params, {
-      replace: !openingFromResults,
-      state: openingFromResults ? { fromMaterialResults: true } : location.state,
+      replace: !openingFromResults && !origin,
+      state: openingFromResults ? { fromMaterialResults: true } : origin ?? location.state,
     });
   }
 
@@ -263,7 +268,7 @@ export default function AclGraphAnalysis({
 
   function closeCard() {
     setEvidenceOrigin(undefined);
-    if (isMaterialSearch && location.state?.fromMaterialResults) {
+    if ((isMaterialSearch && location.state?.fromMaterialResults) || (keepReadingHistory && location.state?.fromTopicReading)) {
       navigate(-1);
       return;
     }

@@ -46,7 +46,9 @@ export const kvAscendBenchmark = {
     ["正确题数", "142/200", "145/200"],
     ["实际输出（token）", "689,141", "705,836"],
     ["输出速率（token/s）", "1,029.12", "1,051.53"],
+    ["请求完成速率（请求/秒）", "0.29867", "0.29795"],
     ["平均首 token 延迟（秒）", "23.65", "29.26"],
+    ["平均后续 token 耗时（毫秒）", "96.22", "96.29"],
     ["完成整批请求（秒）", "669.64", "671.25"],
   ],
 } as const;
@@ -425,13 +427,13 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         problem: "切换 KV 精度后，较大的缓存预算能容纳更多 token，但模型也可能改变答案和输出长度。给定相同题目与服务配置，怎样区分容量变化、生成速率、请求完成时间和质量变化？",
         optimization: "该 PR 整理已有实验，公开基线与动态 INT8 两组的启动配置、逐题结果和复算入口。在 MMLU-Pro 上按同一批请求的实际输出量和整批墙钟时间计算输出速率，另用独立的 GSM8K 子集检查答题质量。",
         effectsAndLimits: {
-          resultSummary: "MMLU-Pro 固定 200 题中，默认 KV 与动态 INT8 分别答对 142、145 题。INT8 输出速率高 2.18%，整批完成时间从 669.64 增至 671.25 秒。独立的 GSM8K 固定 200 题分别答对 194、195 题。",
+          resultSummary: "MMLU-Pro 固定 200 题中，默认 KV 与动态 INT8 分别答对 142、145 题。INT8 输出速率高 2.18%，每秒完成的请求少约 0.24%，整批完成时间从 669.64 增至 671.25 秒。独立的 GSM8K 固定 200 题分别答对 194、195 题。",
           experimentalConditions: kvAscendBenchmark.conditions + " MMLU-Pro 两组各跑一轮，输出上限 8,192 token。GSM8K 的实际输入为 761–1,654 token，客户端并发 8，输出上限 2,048 token。",
-          limitations: "MMLU-Pro 有 21 题由对变错、24 题由错变对，两组各有 21 题达到长度上限。GSM8K 两组分别有 1、2 题截断，均计入分母。并发 8 的合成输入另行测量性能，无任务评分。质量结论限于各自的固定子集和这一轮配置。",
+          limitations: "MMLU-Pro 有 21 题由对变错、24 题由错变对，两组各有 21 题达到长度上限。GSM8K 两组分别有 1、2 题截断，均计入分母。并发 8 的合成输入另行测量性能，无任务评分。GSM8K 运行时还有未提交的源码变更，仅凭提交号无法复现。质量结论限于各自的固定子集和这一轮配置。",
         },
         evidenceRefs: [
-          evidence("HUST-693-mmlu", "快速测试 · 同批配对、设备配置与合成负载", kvAscendBenchmark.quickTest, "两组均完成 200 个请求。INT8 输出量增加，平均首 token 延迟与整批耗时也增加。", "MMLU-Pro：142/200 → 145/200", "平均 TTFT：23.65 → 29.26 秒"),
-          evidence("HUST-693-gsm", "GSM8K 独立记录 · 结果、模型与评分配置", kvAscendBenchmark.gsm8k, "严格匹配与宽松提取结果一致，两组均保留截断题。", "BF16：194/200（97.0%）", "动态 INT8：195/200（97.5%）"),
+          evidence("HUST-693-mmlu", "快速测试 · 同批配对、设备配置与合成负载", kvAscendBenchmark.quickTest, "两组均完成 200 个请求。INT8 输出量增加，平均首 token 延迟与整批耗时也增加。", "MMLU-Pro：142/200 → 145/200", "平均 TTFT：23.65 → 29.26 秒", "平均 TPOT：96.22 → 96.29 ms", "完成请求/秒：0.29867 → 0.29795"),
+          evidence("HUST-693-gsm", "GSM8K 独立记录 · 结果、模型与评分配置", kvAscendBenchmark.gsm8k, "严格匹配与宽松提取结果一致，1 题由错变对，其余 199 题对错一致，两组均保留截断题。", "BF16：194/200（97.0%）", "动态 INT8：195/200（97.5%）"),
           evidence("HUST-693-platform", "技术归档 · 代码与功能身份", `${kvArchive}/README.md`, "初始化时区分动态 INT8 与静态 C8。图回放前须有来自有效数据的校准结果。归档分别列出了修复版本和快速测试实际使用的插件版本。"),
           evidence("HUST-693-integration", "基准仓库 PR #791 · 集成记录", `${benchmarkRepo}/pull/791`, "该集成 PR 将 #693 的材料归入基准仓库主分支。"),
         ],

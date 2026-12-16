@@ -1,3 +1,4 @@
+import TopicCardLink from "./TopicCardLink";
 import { Link } from "react-router-dom";
 import { analysisLink } from "./kv-quantization-data";
 import { alignChoices, blockChoices, pageBudget, pageSource } from "./kv-page-budget";
@@ -63,7 +64,7 @@ export default function KvPageBudget({ selection, change }: { selection: GuideSe
     </details>
     <div className="kv-guide-links">
       <a href={pageSource} target="_blank" rel="noreferrer">核对页大小公式</a>
-      <Link to={analysisLink("paged-layout", "pr-vllm-48411")}>搬运缓存时少算系数会怎样？</Link>
+      <TopicCardLink to={analysisLink("paged-layout", "pr-vllm-48411")}>搬运缓存时少算系数会怎样？</TopicCardLink>
       <Link to={analysisLink("budget-tradeoff") + "#kv-budget-16"}>固定预算，少存几段还是少用几位？</Link>
       <KvShareLink to={guideLink(selection, anchor)} label="复制分页算例" />
     </div>
@@ -85,6 +86,6 @@ export function PageBoundaryTable() {
         </tr>;
       })}</tbody>
     </table>
-    <p>多写一个 token，INT8 就要再分一页。这里的逐行系数只是一种布局。<Link to={analysisLink("paged-layout", "pr-vllm-48411")}>逐层卸载</Link> 要把系数一起搬走，<Link to={analysisLink("paged-layout", "pr-ascend-24792")}>昇腾 C8_MXFP 回收</Link> 则需要恢复预先确定的 V 系数。</p>
+    <p>多写一个 token，INT8 就要再分一页。这里的逐行系数只是一种布局。<TopicCardLink to={analysisLink("paged-layout", "pr-vllm-48411")}>逐层卸载</TopicCardLink> 要把系数一起搬走，<TopicCardLink to={analysisLink("paged-layout", "pr-ascend-24792")}>昇腾 C8_MXFP 回收</TopicCardLink> 则需要恢复预先确定的 V 系数。</p>
   </details>;
 }

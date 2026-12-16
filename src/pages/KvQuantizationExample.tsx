@@ -1,3 +1,4 @@
+import TopicCardLink from "./TopicCardLink";
 import { Link } from "react-router-dom";
 import { guideLink, type ChangeSelection, type GuideSelection } from "./kv-experiments";
 import { analysisLink } from "./kv-quantization-data";
@@ -105,8 +106,8 @@ export function KvCalibration({ selection, change }: Props) {
     <details className="kv-attention-details">
       <summary>真实的 8 位缓存也这样做吗？</summary>
       <p>上图为对称 4 位整数教学例。读工程实现时，分别问谁共用系数、何时确定、读时去哪里找。</p>
-      <p><Link to={analysisLink("quantization-granularity", "pr-vllm-30141")}>预先校准的 FP8</Link> 可以让一个头的不同位置共用一份系数，由引擎加载。<Link to={analysisLink("quantization-granularity", "pr-vllm-38378")}>Triton 的逐位置方案</Link> 在写入时给每个位置的每个 KV 头单独计算 K、V 系数，读取时还要按页和槽位找到它们。</p>
-      <p><Link to={analysisLink("model-quality", "pr-vllm-70427")}>另一种截断发生在非对称 INT4</Link>。即使逐行重算，若零点编号放不下，也有可能丢掉一端的值。</p>
+      <p><TopicCardLink to={analysisLink("quantization-granularity", "pr-vllm-30141")}>预先校准的 FP8</TopicCardLink> 可以让一个头的不同位置共用一份系数，由引擎加载。<TopicCardLink to={analysisLink("quantization-granularity", "pr-vllm-38378")}>Triton 的逐位置方案</TopicCardLink> 在写入时给每个位置的每个 KV 头单独计算 K、V 系数，读取时还要按页和槽位找到它们。</p>
+      <p><TopicCardLink to={analysisLink("model-quality", "pr-vllm-70427")}>另一种截断发生在非对称 INT4</TopicCardLink>。即使逐行重算，若零点编号放不下，也有可能丢掉一端的值。</p>
     </details>
     <div className="kv-guide-links">
       <Link to={guideLink(selection, "kv-quantize-value")}>回到上图调整第四个数</Link>

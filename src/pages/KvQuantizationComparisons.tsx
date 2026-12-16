@@ -1,3 +1,4 @@
+import TopicCardLink from "./TopicCardLink";
 import KvShareLink from "./KvShareLink";
 import { bitWidths, guideLink, loads, platforms, type Bits, type ChangeSelection, type GuideSelection } from "./kv-experiments";
 import { Link } from "react-router-dom";
@@ -65,7 +66,7 @@ export function KvMethodComparison(props: ComparisonProps) {
       <thead><tr><th scope="col">方法</th><th scope="col">K 和 V 怎么存</th><th scope="col">什么时候试</th><th scope="col">要付出什么代价</th></tr></thead>
       <tbody>{quantizationMethods.map(row => <tr key={row.name}>
         <th scope="row">
-          <Link to={analysisLink(row.problem, row.card)}>{row.name} <ArrowUpRight size={15} aria-hidden="true" /></Link>
+          <TopicCardLink to={analysisLink(row.problem, row.card)}>{row.name} <ArrowUpRight size={15} aria-hidden="true" /></TopicCardLink>
           <span>{row.scope}</span>
         </th>
         <td>{row.storage}</td>
@@ -127,7 +128,7 @@ export function KvPlatformComparison({ selection, change }: ComparisonProps) {
     <div className="kv-guide-links">
       <KvShareLink to={guideLink(selection, "kv-platforms")} label="复制整套演示和筛选" />
       <Link to={analysisLink("serving-benefit")}>看服务指标与答题质量</Link>
-      <Link to={analysisLink("serving-benefit", "pr-hust-693")}>核对昇腾配置与实测边界</Link>
+      <TopicCardLink to={analysisLink("serving-benefit", "pr-hust-693")}>核对昇腾配置与实测边界</TopicCardLink>
     </div>
   </section>;
 }
