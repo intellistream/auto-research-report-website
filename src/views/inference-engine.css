@@ -271,8 +271,29 @@
 .inference-engine > svg {
   overflow: visible;
 }
+/* Give the cover a short native scroll interval. The table stays in the
+   same flow and all of its controls remain available during the burst. */
+@media screen and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .overview-v3[data-engine-motion] {
+    display: flex;
+    flex-direction: column;
+  }
+  .overview-v3[data-engine-motion]::after {
+    content: "";
+    flex: none;
+    height: var(--engine-hold);
+  }
+  .overview-v3[data-engine-motion] > .panorama {
+    position: sticky;
+    top: var(--engine-stop);
+  }
+  .engine-story {
+    opacity: calc(1 - var(--story-exit, 0));
+    translate: 0 calc(-23% * var(--story-exit, 0));
+  }
+}
 .engine-dust {
-  position: fixed;
+  position: absolute;
   top: 0;
   left: 0;
   width: 100%;
