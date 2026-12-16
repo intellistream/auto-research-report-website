@@ -58,6 +58,9 @@ export function useWorkbenchNatureSkills(options: Options) {
   const [guard] = useState(createProjectEpochGuard);
   const [citationGuard] = useState(createProjectEpochGuard);
   const citationRequested = useRef<number | null>(null);
+  const citationDenied = useRef(false);
+  // The host appends UI generation/context counters to the permission identity.
+  const authIdentity = JSON.stringify([authzEpoch.replace(/(:[^:]+):\d+:\d+$/, "$1"), auth.currentAuthEpoch?.() ?? auth.getCsrfToken()]);
   const [citationEvidence, setCitationEvidence] = useState<{ scope: string; session: string; evidence: ProjectEvidenceItem[] }>();
   const legacyRuns = useRef<Record<string, Record<string, string[]>>>({});
   const busy = useRef(false), loadVersion = useRef(0);
@@ -76,7 +79,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     for (const client of Object.values(clients)) client.clear();
     setComparison(undefined); setRetry(undefined); setRepair(undefined); setEvidenceIds([]); setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setTab("当前成果");
     setRevocationEpoch(value => value + 1);
-    if (all) { legacyRuns.current = {}; setCounts({}); }
+    if (all) { citationDenied.current = false; legacyRuns.current = {}; setCounts({}); }
   }, [clients, guard, citationGuard]);
   const invalidate = useCallback((notice: SkillRunInvalidation) => {
     const id = latest.current.projectId;
@@ -134,19 +137,21 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (version !== loadVersion.current || capturedScope !== currentScope.current) return;
       setEvidenceIds(ids => ids.filter(key => result.evidence.some(item => item.id === key)));
       setData(result); setCounts(previous => ({ ...previous, [id]: result.evidence.length }));
+      citationDenied.current = false; // A successful explicit collection read permits automatic mapping again.
     } catch (failure) {
       if (version !== loadVersion.current || capturedScope !== currentScope.current || isAgentAbortError(failure)) return;
       invalidate({ reason: accessLoss(failure) ?? "not_found" });
     } finally { if (version === loadVersion.current && capturedScope === currentScope.current) { loadingScope.current = null; setLoading(false); } }
   }, [clients, scopedRequest, invalidate]);
+  useLayoutEffect(() => { citationDenied.current = false; }, [projectId, sessionId, auth, authIdentity, options.canWrite]);
   useLayoutEffect(() => {
     citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
     return () => { citationGuard.advance(); };
-  }, [scope, sessionId, available, clients, citationGuard]);
+  }, [scope, sessionId, available, clients, citationGuard, authIdentity]);
   const loadCitationEvidence = useCallback(async () => {
     const id = projectId, session = sessionId, capturedScope = scope, token = citationGuard.capture();
     if (!id || !session || capturedScope !== currentScope.current || latest.current.sessionId !== session || !latest.current.available
-      || loadingScope.current === capturedScope || citationRequested.current === token.epoch) return;
+      || loadingScope.current === capturedScope || citationDenied.current || citationRequested.current === token.epoch) return;
     citationRequested.current = token.epoch;
     const active = () => token.isCurrent() && currentScope.current === capturedScope && latest.current.sessionId === session && latest.current.available;
     try {
@@ -164,11 +169,12 @@ export function useWorkbenchNatureSkills(options: Options) {
     } catch (failure) {
       if (!active() || isAgentAbortError(failure)) return;
       const reason = accessLoss(failure);
-      if (reason || failure instanceof AgentApiError && [403, 404, 410].includes(failure.status)) invalidate({ reason: reason ?? "not_found" });
+      if (!reason && failure instanceof AgentApiError && [403, 404, 410].includes(failure.status)) citationDenied.current = true;
+      if (reason || citationDenied.current) invalidate({ reason: reason ?? "not_found" });
       // Keep authorized text readable as plain citations on a transient failure.
       // Do not loop: an explicit visit to project materials can retry the read.
     }
-  }, [scope, projectId, sessionId, citationGuard, clients, invalidate]);
+  }, [scope, projectId, sessionId, citationGuard, clients, invalidate, authIdentity]);
   useLayoutEffect(() => {
     guard.advance();
     setRepair(undefined); setEvidenceIds([]); setData(undefined);

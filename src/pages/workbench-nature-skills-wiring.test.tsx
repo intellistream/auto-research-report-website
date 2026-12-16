@@ -148,6 +148,34 @@ it("leaves transient citation mapping failures as plain text without retry loops
   fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
   expect(collectionReads()).toHaveLength(1);
 });
+it.each([{ status: 403, code: "forbidden" }, { status: 404, code: "not_found" }, { status: 410, code: "forbidden" }])(
+  "does not loop automatic citation reads after persistent plain $status $code", async ({ status, code }) => {
+    directCitationHistory(); const history = interceptor;
+    interceptor = (path, init) => path.endsWith("/evidence")
+      ? new Promise(resolve => setTimeout(() => resolve(json({ detail: { code } }, status)), 10)) : history?.(path, init);
+    const view = await mount(false, {}, false);
+    await waitFor(() => expect(collectionReads().length).toBeGreaterThan(0));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    expect(collectionReads().length).toBe(1);
+    expect(screen.getByRole("button", { name: "查看成果" })).toBeTruthy();
+    expect(document.querySelector(".wb-research-markdown")?.textContent).toContain("直达成果");
+    expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+    // An explicit retry is allowed, but another denial must not restart the loop.
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    await waitFor(() => expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(2));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(2);
+    // A real permission identity change allows one new automatic attempt.
+    view.rerender(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ initialSelection: selected,
+      session: { ...login, member: { ...login.member, authz_version: 2 } } }} /></MemoryRouter>);
+    await waitFor(() => expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(3));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(3);
+    interceptor = history;
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(257));
+  },
+);
 it.each(["project", "session", "source.revoked"] as const)("discards a delayed direct citation mapping after %s, even after returning to the same scope", async boundary => {
   directCitationHistory(); const history = interceptor;
   let finish!: (response: Response) => void, signal: AbortSignal | null | undefined;
