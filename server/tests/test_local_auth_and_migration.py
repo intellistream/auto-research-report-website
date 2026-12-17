@@ -744,7 +744,9 @@ def test_me_is_read_only_and_does_not_consume_notice(site):
         ({"next": "/%2f/evil.example"}, "/#/%2f/evil.example"),
         ({"next": "/x\\y"}, "/research"),
         (
-            {"return_to": "/#/reports/2026-12-14?readerSource=ascend&readerQuery=%2325916&version=abc&section=chapter-3"},
+            {
+                "return_to": "/#/reports/2026-12-14?readerSource=ascend&readerQuery=%2325916&version=abc&section=chapter-3"
+            },
             "/#/reports/2026-12-14?readerSource=ascend&readerQuery=%2325916&version=abc&section=chapter-3",
         ),
         ({"return_to": "/old#path", "next": "/new"}, "/old#path"),
