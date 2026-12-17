@@ -2,7 +2,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { HashRouter, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import DailyReportReader from "./DailyReportReader";
+import type { Report } from "./report-preview-data";
+import december14 from "../../public/word-reports/2026-12-14/b6db204f22a4e7f0e730fcd0f6d94fb56f6de48534553fe93892242f32e9a5f1/report.json";
 import AuthLoginPage from "./AuthLoginPage";
 import AuthRegisterPage from "./AuthRegisterPage";
 import DocxPreview from "./DocxPreview";
@@ -58,6 +61,42 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetcher);
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.history.replaceState({}, "", "/"); });
+
+it.each(["# 25916", "#25916 ", "  #  a1  "])("returns to the filtered Ascend reader after login with %j", async term => {
+  const scroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = vi.fn();
+  onTestFinished(() => { Element.prototype.scrollIntoView = scroll; });
+  const report = december14 as Report;
+  const version = { sha256: report.sha256, path: "unused", counts: report.counts };
+  const catalog = { schemaVersion: 1 as const, days: { [report.day]: { current: version.sha256, versions: [version] } } };
+  const path = "/reports/" + report.day;
+  const search = new URLSearchParams({ version: version.sha256, section: "A1" });
+  window.location.hash = "#" + path + "?" + search;
+  const { container } = render(<HashRouter><WorkbenchSessionProvider><SiteLayout days={[report.day]}>
+    <Probe /><Routes>
+      <Route path="/login" element={<AuthLoginPage />} />
+      <Route path={path} element={<DailyReportReader catalog={catalog} days={[report.day]} day={report.day}
+        version={version} result={{ data: report }} />} />
+    </Routes>
+  </SiteLayout></WorkbenchSessionProvider></HashRouter>);
+  fireEvent.click(screen.getByRole("button", { name: /^Ascend \(/ }));
+  input("在本期正文中检索", term);
+  search.set("readerSource", "ascend");
+  search.set("readerQuery", term);
+  const expected = path + "?" + search;
+  expect(screen.getByTestId("location").textContent).toBe(expected);
+  expect(container.querySelector(".reader-entry-card#A1")).toBeTruthy();
+  fireEvent.click(await within(container.querySelector<HTMLElement>(".site-header")!).findByRole("link", { name: "登录" }));
+  const submit = await ready();
+  const github = screen.getByRole("link", { name: "使用 GitHub 账号登录" });
+  expect(new URL(github.getAttribute("href")!, location.origin).searchParams.get("return_to")).toBe("/#" + expected);
+  fillLogin();
+  fireEvent.click(submit);
+  await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(expected));
+  expect(screen.getByTestId("identity").textContent).toBe(local.username);
+  expect((screen.getByLabelText("在本期正文中检索") as HTMLInputElement).value).toBe(term);
+  expect(container.querySelector(".reader-entry-card#A1")).toBeTruthy();
+});
 
 describe("unified account header", () => {
   it("links to the hash login page with sanitized research context", async () => {

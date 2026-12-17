@@ -761,6 +761,13 @@ def test_oauth_next_and_return_to_compatibility(site, params, expected):
         ).fetchone() == (expected,)
 
 
+@pytest.mark.parametrize("query", ["%23+25916", "%2325916+", "++%23++a1++"])
+def test_github_callback_keeps_daily_reader_number_spacing(site, query):
+    target = f"/#/reports/2026-12-14?version=abc&section=A1&readerSource=ascend&readerQuery={query}"
+    # The offline login helper checks the callback's 303 Location byte for byte.
+    assert login(site.device(), site.github, "admin", return_to=target).status_code == 200
+
+
 def test_admin_member_updates_mixed_last_admin_and_audit_filters(site):
     member = register(site.client).json()["member"]
     admin = site.device()

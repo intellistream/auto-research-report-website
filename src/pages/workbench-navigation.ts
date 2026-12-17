@@ -85,10 +85,11 @@ export function safeNextPath(raw: string | null | undefined, fallback = "/resear
   // Only single-encoded query spaces normalize safely through the backend's unquote.
   const search = question < 0 ? "" : raw.slice(question).replace(/%20/gi, "+");
   const normalized = pathname + search;
-  // Only a single-encoded PR number in the daily reader is data, never a route fragment.
-  // Validate a copy and keep the original encoding for both local login and OAuth.
+  // The reader trims spaces around a number and after its optional #. URLSearchParams
+  // writes those spaces as +. Only mask the encoded # in a daily PR or entry number
+  // (A1, V7, P12) during validation, keeping the original filter for both login paths.
   const validationSearch = /^\/reports\/\d{4}-\d{2}-\d{2}$/.test(pathname)
-    ? search.replace(/((?:^\?|&)readerQuery=)%23(?=\d+(?:&|$))/, "$1")
+    ? search.replace(/((?:^\?|&)readerQuery=\+*)%23(?=\+*[AaVvPp]?\d+\+*(?:&|$))/, "$1")
     : search;
   let decoded = pathname + validationSearch;
   for (let i = 0; i <= 3; i++) {
