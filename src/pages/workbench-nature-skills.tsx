@@ -69,6 +69,12 @@ export function useWorkbenchNatureSkills(options: Options) {
   const matrixRequested = useRef(false);
   const [evidenceCounts, setCounts] = useState<Record<string, number>>({});
   const [guard] = useState(createProjectEpochGuard);
+  // A dispatched confirmation has its own lifetime. Routine validation still
+  // cancels previews/readers, but cannot undo a write already at the server.
+  const [confirmationGuard] = useState(createProjectEpochGuard);
+  const confirming = useRef(false);
+  const resumeConfirmation = useRef<(() => void) | undefined>(undefined);
+  const [unknownConfirmation, setUnknownConfirmation] = useState(false);
   const [citationGuard] = useState(createProjectEpochGuard);
   const citationRequested = useRef<number | null>(null);
   const citationDenied = useRef(false);
@@ -116,6 +122,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   }, [auth]);
 
   const reset = useCallback((all = false) => {
+    confirmationGuard.advance(); confirming.current = false; setUnknownConfirmation(false);
     createdSession.current = undefined; matrixRequested.current = false; focusReport(false);
     guard.advance(); loadVersion.current++; busy.current = false; loadingScope.current = null;
     citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
@@ -123,7 +130,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     setComparison(undefined); setRetry(undefined); setRepair(undefined); setEvidenceIds([]); setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setTab("当前成果");
     setRevocationEpoch(value => value + 1);
     if (all) { citationDenied.current = false; legacyRuns.current = {}; setCounts({}); }
-  }, [clients, guard, citationGuard]);
+  }, [clients, guard, citationGuard, confirmationGuard]);
   const invalidate = useCallback((notice: SkillRunInvalidation) => {
     const id = latest.current.projectId;
     if (id) { delete legacyRuns.current[id]; }
@@ -221,7 +228,23 @@ export function useWorkbenchNatureSkills(options: Options) {
     }
   }, [scope, projectId, sessionId, citationGuard, clients, invalidate, authIdentity]);
   useLayoutEffect(() => {
-    guard.advance(); busy.current = false; setPreparing(false); setLoading(false); loadingScope.current = null;
+    if (confirming.current) {
+      if (!viewAvailable) setUnknownConfirmation(true);
+      confirming.current = false; busy.current = false; setPreparing(false);
+    }
+    return () => { confirmationGuard.advance(); };
+  }, [confirmationGuard, clients, viewIdentity, viewAvailable, sessionBoundary, draftSnapshot]);
+  useLayoutEffect(() => {
+    if (available) resumeConfirmation.current?.();
+  }, [available]);
+  useLayoutEffect(() => { setUnknownConfirmation(false); }, [viewIdentity, sessionBoundary]);
+  useLayoutEffect(() => {
+    // Clearing evidence on a failed check must not dismiss the warning.
+    if (latest.current.available) setUnknownConfirmation(false);
+  }, [draftSnapshot]);
+  useLayoutEffect(() => {
+    guard.advance(); setLoading(false); loadingScope.current = null;
+    if (!confirming.current) { busy.current = false; setPreparing(false); }
     return () => { guard.advance(); };
   }, [scope, sessionBoundary, available, authIdentity, clients, guard]);
   useLayoutEffect(() => () => { for (const client of Object.values(clients)) client.clear(); },
@@ -248,7 +271,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     evidence: matches ? data.evidence : citationMatches ? citationEvidence.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : [], runIds };
 
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = [], bindId?: string) {
-    if (busy.current || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
+    if (busy.current || unknownConfirmation || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
     if (!projectId) { setError("请先在左侧选择或新建所属项目"); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
     const attempt = { session: sessionId, scope, draft: draftSnapshot, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
@@ -372,21 +395,40 @@ export function useWorkbenchNatureSkills(options: Options) {
     if (busy.current || !latest.current.available || !latest.current.canWrite || scope !== currentScope.current
       || pending && pending.draft !== currentDraft.current
       || input.sessionId !== latest.current.sessionId || input.projectId !== latest.current.projectId) return;
-    const token = guard.capture();
-    busy.current = true; setPreparing(true); setError("");
+    const token = confirmationGuard.capture();
+    confirming.current = true; busy.current = true; setPreparing(true); setError("");
+    const current = () => token.isCurrent() && scope === currentScope.current && draftSnapshot === currentDraft.current
+      && input.sessionId === latest.current.sessionId && latest.current.canWrite && authIdentity === authorizationIdentity(latest.current)
+      && (latest.current.sessionExpiresAt === undefined || Date.parse(latest.current.sessionExpiresAt) > Date.now());
+    // Keep the original promise pending (and the card locked) until a successful
+    // check. Leaving the authorized view wakes the waiter only to discard it.
+    const waitForAuthorization = () => new Promise<void>(resolve => {
+      const wake = () => {
+        token.signal.removeEventListener("abort", wake);
+        resumeConfirmation.current = undefined;
+        resolve();
+      };
+      resumeConfirmation.current = wake;
+      token.signal.addEventListener("abort", wake, { once: true });
+    });
     try {
       const run = await clients.runs.confirmAndStartSkillRun(input.sessionId, input.manifestId, input.payload,
         { projectId: input.projectId, epoch: token, onInvalidated: invalidate });
-      if (!token.isCurrent() || scope !== currentScope.current) throw aborted();
+      while (current() && !latest.current.available) await waitForAuthorization();
+      if (!current()) return;
       if (run.workflowVersion === "research-v2") {
-        feed.record(run); feed.focus(run.id); void feed.reload();
+        feed.record(run); feed.focus(run.id); void feed.reload(true);
       } else {
         const project = legacyRuns.current[input.projectId] ??= {};
         project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
       }
       setComparison(undefined); focusReport(false); setEvidenceIds([]); setRetry(undefined); setPending(undefined); setTab("当前成果"); latest.current.onStarted();
     } catch (error) {
-      if (!token.isCurrent() || scope !== currentScope.current || isAgentAbortError(error)) return;
+      while (current() && !latest.current.available) await waitForAuthorization();
+      if (!current()) return;
+      if (isAgentAbortError(error) || error instanceof AgentApiError && error.code === "invalid_response") {
+        setPending(undefined); setRetry(undefined); setUnknownConfirmation(true); return;
+      }
       if (error instanceof AgentApiError && (error.status === 0 || error.status >= 500 && error.code !== "stage_executor_unavailable")) {
         // Keep only the original CAS and idempotency tuple. The server gates
         // the explicit retry again, even for a previously accepted request.
@@ -400,10 +442,12 @@ export function useWorkbenchNatureSkills(options: Options) {
         setError(skillRunErrorMessage(error));
         if (error instanceof AgentApiError && error.code === "version_conflict") setRetry(undefined);
       } else throw error;
-    } finally { if (token.isCurrent() && scope === currentScope.current) { busy.current = false; setPreparing(false); } }
+    } finally {
+      if (token.isCurrent()) { confirming.current = false; busy.current = false; setPreparing(false); }
+    }
   }
   const manifestCard = !viewAvailable || !options.canWrite ? null : retry && retry.projectId === projectId && retry.sessionId === sessionId ? <section aria-label="材料确认清单">
-    <p role="alert">确认结果尚未返回，请检查网络。重试仅核对并提交原确认，不重复建任务。</p>
+    <p role="alert">确认结果尚未返回，请检查网络。重试仅核对并提交原确认，可能启动尚未创建的任务。请先查看研究任务记录。</p>
     <button type="button" disabled={preparing || !options.canWrite || !available} onClick={() => void start(retry)}>重试原确认</button>
   </section> : repair && repair.scope === scope && repair.session === sessionId && repair.draft === draftSnapshot ? <section role="alert" className="wb-nature-confirmation">
     <p>该文件目前仅绑定在当前对话，是否加入当前项目并重新检查？</p>
@@ -427,7 +471,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       setTab("当前成果"); focusReport(false); latest.current.onStarted();
     }} />);
   return { researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: manifestCard || (previous && <ScopeComparison previous={previous} />), preparing,
-    notice: error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
+    notice: unknownConfirmation ? "确认已发出，暂时无法核实结果。请先查看研究任务记录，不要重复提交。修改问题或材料后可重新核对。" : error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }
 
 function ResearchEvidenceForm({ disabled, onAdd }: { disabled: boolean; onAdd: (input: AddProjectEvidence) => Promise<void> }) {

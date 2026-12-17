@@ -33,7 +33,7 @@ const registerClear = (listener: () => void) => { clearPrivate = listener; retur
 let evidence = structuredClone(researchArtifactsFixture.evidence);
 let judgments = structuredClone(researchArtifactsFixture.judgments);
 const selected = { id: "paper-selection", quote: "", reference: { id: "local:private-pdf", kind: "local_file" as const, fileId: "private-pdf", parseVersion: "parse-v1", label: "paper.pdf" } };
-function previewResponse(body: { files: { fileId: string; parseVersion: string; locationId?: string }[]; evidenceIds: string[]; query: string }, id = "m1") {
+function previewResponse(body: { files: { fileId: string; parseVersion: string; locationId?: string }[]; evidenceIds: string[]; query: string }, id = "m1", workflowVersion?: "research-v2") {
   const view = structuredClone(readableManifestFixture);
   view.id = view.manifest!.id = id;
   view.manifest!.query = body.query;
@@ -41,7 +41,7 @@ function previewResponse(body: { files: { fileId: string; parseVersion: string; 
   view.manifest!.materials = [...body.files.map(file => ({ ...original, sourceKey: "local_file:" + file.fileId,
     pinnedRevision: file.parseVersion, locator: { ...original.locator, locationId: file.locationId ?? null, page: null, parseVersion: file.parseVersion } })),
     ...body.evidenceIds.map(evidenceId => ({ ...original, evidenceId }))];
-  return json({ view, manifestId: id, scopeDigest: view.manifest!.digest, revision: 1, estimatedMaxCalls: 3, expiresAt: 1234567890,
+  return json({ view, workflowVersion, manifestId: id, scopeDigest: view.manifest!.digest, revision: 1, estimatedMaxCalls: 3, expiresAt: 1234567890,
     files: view.manifest!.materials.map(m => ({ fileId: m.sourceKey.slice(11), filename: "paper.pdf", locationId: m.locator.locationId,
       totalPages: 19, textPages: 19, parseVersion: m.pinnedRevision, selectedRanges: [[1,19]], visualPendingPages: [3,4], estimatedPages: [1,2], unreadablePages: [] })) }, 201);
 }
@@ -797,6 +797,177 @@ async function checkedWorkspace(path = "/research?project=p1&session=s1", withSe
   render(<MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><CheckedWorkspace withSelection={withSelection} /></WorkbenchSessionProvider></MemoryRouter>);
   await waitFor(() => expect(input().disabled).toBe(false));
 }
+const confirmPath = "/confirm-and-start";
+function delayedConfirmation() {
+  let respond!: (response: Response) => void;
+  let revalidate!: (response: Response) => void;
+  let accepted = false;
+  let reads = 0;
+  run = { ...run, skillKey: "paper_reading", workflowVersion: "research-v2", revision: 1, state: "queued",
+    phase: null, heartbeatAt: null, completedStages: [], nextStage: "ingest_evidence", errorCode: null, artifacts: [], receipts: [] };
+  interceptor = (path, init) => {
+    if (path.endsWith(confirmPath)) {
+      accepted = true;
+      return new Promise(resolve => { respond = resolve; });
+    }
+    if (path === "/api/session") return new Promise(resolve => { revalidate = resolve; });
+    if (path.endsWith("/research-turns") && accepted) {
+      reads++;
+      return json({ items: [{ ...run, runId: run.id, artifactRefs: [], createdAt: 1, summary: "已接收", nextAction: "cancel" }],
+        cursor: null, writable: true });
+    }
+    return undefined;
+  };
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  expect(posts(confirmPath)).toHaveLength(1);
+  return { get reads() { return reads; }, signal: posts(confirmPath)[0][1]!.signal!,
+    reply: (response = json(run, 202)) => act(async () => { respond(response); }),
+    resume: (response = json(login)) => act(async () => { revalidate(response); }) };
+}
+
+it.each(["stable", "before", "during", "after"])("consumes one confirmation receipt %s session validation", async timing => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  await checkedWorkspace();
+  interceptor = (path, init) => path.endsWith("/research-materials/preview")
+    ? previewResponse(JSON.parse(String(init.body)), "m1", "research-v2") : undefined;
+  await prepare();
+  const draft = input().value;
+  const op = delayedConfirmation();
+  if (timing === "stable" || timing === "before") await op.reply();
+  if (timing !== "stable") {
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    if (timing !== "before") {
+      expect(op.signal.aborted).toBe(false);
+      if (timing === "during") await op.reply();
+      const button = within(screen.getByRole("region", { name: "材料确认清单" })).getByRole("button", { name: /确认中|正在确认|确认并开始/ });
+      fireEvent.click(button); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      expect(input().value).toBe(draft); expect(op.reads).toBe(0);
+    }
+    await op.resume();
+    if (timing === "after") {
+      expect(input().disabled).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      expect(op.signal.aborted).toBe(false);
+      await op.reply();
+    }
+  }
+  await waitFor(() => expect(input().value).toBe(""));
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(await screen.findByText("排队中", { selector: "strong" })).toBeTruthy();
+  expect(op.reads).toBe(1);
+  expect(posts(confirmPath)).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  expect(posts("/turns")).toHaveLength(0);
+});
+
+it("recovers only the interrupted post-confirmation history GET after a routine check", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  await checkedWorkspace();
+  interceptor = (path, init) => path.endsWith("/research-materials/preview")
+    ? previewResponse(JSON.parse(String(init.body)), "m1", "research-v2") : undefined;
+  await prepare();
+  const op = delayedConfirmation(), routes = interceptor;
+  let release!: (response: Response) => void, reads = 0;
+  interceptor = (path, init) => {
+    if (path.endsWith("/research-turns") && ++reads === 1) return new Promise(resolve => { release = resolve; });
+    return routes?.(path, init);
+  };
+  await op.reply();
+  expect(reads).toBe(1);
+  expect(input().value).toBe("");
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(reads).toBe(1);
+  await op.resume();
+  expect(reads).toBe(2);
+  await act(async () => { release(json({ items: [], cursor: null, writable: false })); });
+  expect(await screen.findByText("排队中", { selector: "strong" })).toBeTruthy();
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await op.resume();
+  expect(reads).toBe(2);
+  expect(posts(confirmPath)).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+});
+
+it.each([401, 403, 503])("does not publish a buffered confirmation after session check %s", async status => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  await checkedWorkspace(); await prepare();
+  const op = delayedConfirmation();
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await op.reply();
+  expect(op.reads).toBe(0);
+  await op.resume(json({ detail: { code: status === 401 ? "unauthenticated" : "forbidden" } }, status));
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(screen.queryByText("排队中")).toBeNull();
+  if (status === 503) expect(screen.getByText(/暂时无法核实结果/)).toBeTruthy();
+  else expect(screen.getByText("未登录")).toBeTruthy();
+  expect(op.reads).toBe(0);
+  expect(posts(confirmPath)).toHaveLength(1);
+});
+
+it.each(["project", "session", "role", "permission", "login", "credentials", "material", "expired", "logout", "source"])(
+  "drops an in-flight confirmation on %s even after returning to the same view", async boundary => {
+    const hook = materialHook(); await hook.prepare();
+    const op = delayedConfirmation();
+    const paused = { ...hook.initial, available: false, routineRevalidating: true };
+    hook.rerender(paused);
+    expect(op.signal.aborted).toBe(false);
+    const changed = { ...paused, draft: structuredClone(paused.draft) };
+    if (boundary === "project") changed.projectId = "p2";
+    if (boundary === "session") changed.sessionId = "s2";
+    if (boundary === "role") changed.canWrite = false;
+    if (boundary === "permission") changed.authzEpoch = "owner-A:2";
+    if (boundary === "login") changed.loginGeneration++;
+    if (boundary === "credentials") changed.auth = { getCsrfToken: () => "changed" };
+    if (boundary === "material") changed.draft.references[0].parseVersion = "parse-v2";
+    if (boundary === "expired") changed.sessionExpiresAt = "2000-01-01T00:00:00Z";
+    if (boundary === "logout") changed.routineRevalidating = false;
+    hook.rerender(changed);
+    if (boundary === "source") act(() => { hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }); });
+    expect(op.signal.aborted).toBe(true);
+    interceptor = undefined;
+    hook.rerender(hook.initial);
+    await op.reply();
+    expect(hook.initial.onStarted).not.toHaveBeenCalled();
+    expect(hook.nature.researchTurns).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    expect(posts(confirmPath)).toHaveLength(1);
+    expect(posts("/research-materials/preview")).toHaveLength(1);
+  },
+);
+
+it("keeps a buffered confirmation locked across a failed validation and a later recovery", async () => {
+  const hook = materialHook(); await hook.prepare();
+  const op = delayedConfirmation();
+  hook.rerender({ ...hook.initial, available: false, routineRevalidating: true });
+  await op.reply();
+  await hook.prepare();
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  hook.rerender({ ...hook.initial, available: false });
+  interceptor = undefined;
+  hook.rerender(hook.initial);
+  await act(async () => {});
+  await hook.prepare();
+  expect(hook.nature.notice).toMatch(/不要重复提交/);
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(posts(confirmPath)).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+});
+
+it("quarantines an unreadable 202 instead of offering another ordinary confirmation", async () => {
+  const hook = materialHook(); await hook.prepare();
+  const op = delayedConfirmation();
+  hook.rerender({ ...hook.initial, available: false, routineRevalidating: true });
+  await op.reply(json({ id: "truncated" }, 202));
+  hook.rerender(hook.initial);
+  await waitFor(() => expect(hook.nature.notice).toMatch(/不要重复提交/));
+  await hook.prepare();
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(posts(confirmPath)).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+});
+
 it("preserves the exact card and citations across two 15s checks and focus, blocks new work, and confirms only manually", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
