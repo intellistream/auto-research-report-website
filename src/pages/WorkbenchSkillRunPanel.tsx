@@ -50,6 +50,7 @@ import type { LocalFileAnchor } from "./workbench-local-files-types";
 export type WorkbenchSkillRunPanelProps = {
   feed?: ResearchFeed;
   onOriginal?: (anchor: LocalFileAnchor) => void;
+  onCitationEvidenceNeeded?: () => void;
   onQuote?: () => void;
   projectId: string;
   authzEpoch: string | number;
@@ -124,14 +125,18 @@ function ResearchTools({ artifact, run, feed, onQuote, onOriginal, canWrite }: P
   </>;
 }
 
-function ArtifactReader({ artifact, tools, selected, authorize, citations, renderMarkdown }: {
+function ArtifactReader({ artifact, tools, selected, authorize, citations, onCitationEvidenceNeeded, renderMarkdown }: {
   tools?: ReactNode;
   selected: boolean;
   authorize: (artifact: SkillArtifact, signal: AbortSignal, commit: () => void) => Promise<void>;
   artifact: SkillArtifact; renderMarkdown?: (markdown: string) => ReactNode;
   citations?: CitationContext;
+  onCitationEvidenceNeeded?: () => void;
 }) {
   const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selected && !body.current?.closest("[hidden]")) onCitationEvidenceNeeded?.();
+  }, [selected, onCitationEvidenceNeeded]);
   const [sections, setSections] = useState<HTMLElement[]>([]);
   const [message, setMessage] = useState("");
   useLayoutEffect(() => {
@@ -233,7 +238,7 @@ export function WorkbenchSkillRunPanel(props: WorkbenchSkillRunPanelProps) {
   const key = JSON.stringify([props.projectId, props.authzEpoch, props.revocationEpoch ?? 0]);
   return <SkillRunPanel key={key} {...props} />;
 }
-function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, runIds, api, canWrite = false, renderMarkdown, onInvalidated }: WorkbenchSkillRunPanelProps) {
+function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, evidence = [], projectId, runIds, api, canWrite = false, renderMarkdown, onInvalidated }: WorkbenchSkillRunPanelProps) {
   const [guard] = useState(createProjectEpochGuard);
   const [runs, setRuns] = useState<Record<string, SkillRunView>>({});
   const [checks, setChecks] = useState<Record<string, StageVerification>>({});
@@ -649,8 +654,9 @@ function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, ru
           {outputs.map(artifact => {
             const unavailable = artifactUnavailable(artifact);
             const anchors = new Map<string, { anchor: LocalFileAnchor; label: string }>();
-            if (!run.sourceRedacted && !feed?.options.signal.aborted && item?.projectId === projectId
-              && item.sessionId === run.sessionId && item.state !== "revoked") {
+            const authorized = !run.sourceRedacted && !feed?.options.signal.aborted && item?.projectId === projectId
+              && item.sessionId === run.sessionId && item.state !== "revoked";
+            if (authorized) {
               for (const source of evidence) {
                 if (source.projectId !== projectId || !artifact.evidenceIds.includes(source.id) || !source.sourceKey.startsWith("local_file:")) continue;
                 for (const anchor of item.anchors?.[artifact.id] ?? []) {
@@ -667,6 +673,7 @@ function SkillRunPanel({ feed, onOriginal, onQuote, evidence = [], projectId, ru
               {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> :
                 <ArtifactReader tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools artifact={artifact} run={run} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
                   citations={{ anchors, onOriginal }}
+                  onCitationEvidenceNeeded={authorized && !!item.anchors?.[artifact.id]?.length ? onCitationEvidenceNeeded : undefined}
                   selected={focused === run.id && artifact.id === selectedId} authorize={authorizeTransfer} />}
             </section>;
           })}

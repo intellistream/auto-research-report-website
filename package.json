@@ -10,6 +10,8 @@
     "dev:pipeline": "vite --mode pipeline --host 127.0.0.1",
     "build": "tsc -b && vite build",
     "test": "npm run test:scripts && npm run test:unit && npm run test:workbench-fullstack",
+    "typecheck": "tsc -b",
+    "check:public-pages": "node scripts/check-public-pages.mjs",
     "test:unit": "vitest run --exclude src/pages/workbench-phase2c-fullstack-e2e.test.tsx",
     "test:workbench-fullstack": "vitest run src/pages/workbench-phase2c-fullstack-e2e.test.tsx",
     "preview": "vite preview --host 0.0.0.0",

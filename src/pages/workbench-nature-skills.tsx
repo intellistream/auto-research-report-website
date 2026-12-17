@@ -12,10 +12,11 @@ import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api"
 import { createProjectEpochGuard, skillRunErrorMessage, WorkbenchSkillRunsApi, type SkillRunInvalidation } from "./workbench-skill-runs-api";
 import type { ResearchArtifactsData, ResearchArtifactsTab, WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
 import type { ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
+import type { AgentWorkspaceState } from "./workbench-agent-state";
 
 type Options = {
   catalog: LocalFileRecord[];
-  draft: object; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
+  draft: AgentWorkspaceState["composer"]; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean;
   ensureSession: (signal: AbortSignal) => Promise<string>;
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
@@ -24,13 +25,19 @@ type Options = {
   onRemoveFile: (id: string) => void;
   onStarted: () => void;
 };
-type Attempt = { session: string | null; scope: string; draft: object; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
+type Attempt = { session: string | null; scope: string; draft: string; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
 type Pending = Attempt & { preview: LibraryPreview };
 type Start = {
   sessionId: string; projectId: string; manifestId: string;
   payload: Parameters<WorkbenchSkillRunsApi["confirmAndStartSkillRun"]>[2];
 };
 const aborted = () => new DOMException("Aborted", "AbortError");
+function composerSnapshot(draft: Options["draft"], evidenceIds: string[]) {
+  const references = draft.references.map(ref => JSON.stringify([ref.kind, ref.id, ref.fileId, ref.parseVersion, ref.locationId, ref.page,
+    ref.reportId, ref.reportVersion, ref.jsonPointer, ref.sectionId, ref.nodeId, ref.noteId, ref.dailyReportId, ref.studyId, ref.anchor]));
+  return JSON.stringify([draft.text, draft.selectedSkill, [...new Set(references)].sort(), [...new Set(evidenceIds)].sort(),
+    [...new Set(draft.excludedFileIds ?? [])].sort()]);
+}
 
 /** All private bodies stay in React memory and are stamped with their requesting scope. */
 export function useWorkbenchNatureSkills(options: Options) {
@@ -49,22 +56,31 @@ export function useWorkbenchNatureSkills(options: Options) {
   const matrixRequested = useRef(false);
   const [evidenceCounts, setCounts] = useState<Record<string, number>>({});
   const [guard] = useState(createProjectEpochGuard);
+  const [citationGuard] = useState(createProjectEpochGuard);
+  const citationRequested = useRef<number | null>(null);
+  const citationDenied = useRef(false);
+  // The host appends UI generation/context counters to the permission identity.
+  const authIdentity = JSON.stringify([authzEpoch.replace(/(:[^:]+):\d+:\d+$/, "$1"), auth.currentAuthEpoch?.() ?? auth.getCsrfToken()]);
+  const [citationEvidence, setCitationEvidence] = useState<{ scope: string; session: string; evidence: ProjectEvidenceItem[] }>();
   const legacyRuns = useRef<Record<string, Record<string, string[]>>>({});
   const busy = useRef(false), loadVersion = useRef(0);
   const loadingScope = useRef<string | null>(null);
   const scope = JSON.stringify([projectId, authzEpoch, revocationEpoch]);
   const currentScope = useRef(scope); currentScope.current = scope;
+  const draftSnapshot = composerSnapshot(options.draft, evidenceIds);
+  const currentDraft = useRef(draftSnapshot); currentDraft.current = draftSnapshot;
   const clients = useMemo(() => ({ evidence: new WorkbenchProjectEvidenceApi(auth), judgments: new WorkbenchProjectJudgmentsApi(auth),
     library: new LibraryPreviewApi(auth), files: new WorkbenchLocalFilesApi(auth), runs: new WorkbenchSkillRunsApi(auth) }), [auth]);
 
   const reset = useCallback((all = false) => {
     matrixRequested.current = false; focusReport(false);
     guard.advance(); loadVersion.current++; busy.current = false; loadingScope.current = null;
+    citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
     for (const client of Object.values(clients)) client.clear();
     setComparison(undefined); setRetry(undefined); setRepair(undefined); setEvidenceIds([]); setData(undefined); setPending(undefined); setLoading(false); setPreparing(false); setError(""); setTab("当前成果");
     setRevocationEpoch(value => value + 1);
-    if (all) { legacyRuns.current = {}; setCounts({}); }
-  }, [clients, guard]);
+    if (all) { citationDenied.current = false; legacyRuns.current = {}; setCounts({}); }
+  }, [clients, guard, citationGuard]);
   const invalidate = useCallback((notice: SkillRunInvalidation) => {
     const id = latest.current.projectId;
     if (id) { delete legacyRuns.current[id]; }
@@ -121,11 +137,44 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (version !== loadVersion.current || capturedScope !== currentScope.current) return;
       setEvidenceIds(ids => ids.filter(key => result.evidence.some(item => item.id === key)));
       setData(result); setCounts(previous => ({ ...previous, [id]: result.evidence.length }));
+      citationDenied.current = false; // A successful explicit collection read permits automatic mapping again.
     } catch (failure) {
       if (version !== loadVersion.current || capturedScope !== currentScope.current || isAgentAbortError(failure)) return;
       invalidate({ reason: accessLoss(failure) ?? "not_found" });
     } finally { if (version === loadVersion.current && capturedScope === currentScope.current) { loadingScope.current = null; setLoading(false); } }
   }, [clients, scopedRequest, invalidate]);
+  useLayoutEffect(() => { citationDenied.current = false; }, [projectId, sessionId, auth, authIdentity, options.canWrite]);
+  useLayoutEffect(() => {
+    citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
+    return () => { citationGuard.advance(); };
+  }, [scope, sessionId, available, clients, citationGuard, authIdentity]);
+  const loadCitationEvidence = useCallback(async () => {
+    const id = projectId, session = sessionId, capturedScope = scope, token = citationGuard.capture();
+    if (!id || !session || capturedScope !== currentScope.current || latest.current.sessionId !== session || !latest.current.available
+      || loadingScope.current === capturedScope || citationDenied.current || citationRequested.current === token.epoch) return;
+    citationRequested.current = token.epoch;
+    const active = () => token.isCurrent() && currentScope.current === capturedScope && latest.current.sessionId === session && latest.current.available;
+    try {
+      const evidence: ProjectEvidenceItem[] = [], seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await clients.evidence.list(id, { limit: 100, cursor }, token.signal);
+        if (!active()) return;
+        evidence.push(...page.items); cursor = page.nextCursor ?? undefined;
+        if (cursor && seen.has(cursor)) throw new Error("Repeated evidence cursor");
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+      setCitationEvidence({ scope: capturedScope, session, evidence });
+      setCounts(previous => ({ ...previous, [id]: evidence.length }));
+    } catch (failure) {
+      if (!active() || isAgentAbortError(failure)) return;
+      const reason = accessLoss(failure);
+      if (!reason && failure instanceof AgentApiError && [403, 404, 410].includes(failure.status)) citationDenied.current = true;
+      if (reason || citationDenied.current) invalidate({ reason: reason ?? "not_found" });
+      // Keep authorized text readable as plain citations on a transient failure.
+      // Do not loop: an explicit visit to project materials can retry the read.
+    }
+  }, [scope, projectId, sessionId, citationGuard, clients, invalidate, authIdentity]);
   useLayoutEffect(() => {
     guard.advance();
     setRepair(undefined); setEvidenceIds([]); setData(undefined);
@@ -137,22 +186,25 @@ export function useWorkbenchNatureSkills(options: Options) {
   useEffect(() => { setPending(undefined); setTab("当前成果"); setError(""); busy.current = false; setPreparing(false); loadingScope.current = null; }, [scope, available]);
 
   useLayoutEffect(() => {
-    if ((pending && pending.draft !== options.draft) || (repair && repair.draft !== options.draft)) {
+    if ((pending && (pending.draft !== draftSnapshot || pending.session !== sessionId || pending.scope !== scope))
+      || (repair && (repair.draft !== draftSnapshot || repair.session !== sessionId || repair.scope !== scope)) || !available || !options.canWrite) {
       setRepair(undefined);
       setPending(undefined);
-      setError("问题已变更，旧确认卡已失效，请重新核对");
+      setRetry(undefined);
+      if (pending || repair) setError("问题或材料已变更，旧确认卡已失效，请重新核对");
     }
-  }, [pending, repair, options.draft]);
-  const matches = data?.projectId === projectId && data.authzEpoch === authzEpoch && data.revocationEpoch === revocationEpoch;
+  }, [pending, repair, draftSnapshot, scope, sessionId, available, options.canWrite]);
+  const matches = available && data?.projectId === projectId && data.authzEpoch === authzEpoch && data.revocationEpoch === revocationEpoch;
+  const citationMatches = available && citationEvidence?.scope === scope && citationEvidence.session === sessionId;
   const runIds = [...(projectId && sessionId ? legacyRuns.current[projectId]?.[sessionId] ?? [] : []), ...feed.items.map(i => i.runId)];
   const visible: ResearchArtifactsData = { projectId: projectId ?? "", authzEpoch, revocationEpoch,
-    evidence: matches ? data.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : [], runIds };
+    evidence: matches ? data.evidence : citationMatches ? citationEvidence.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : [], runIds };
 
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = [], bindId?: string) {
     if (busy.current || !latest.current.canWrite || !available || scope !== currentScope.current) return;
     if (!projectId) { setError("请先在左侧选择或新建所属项目"); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
-    const attempt = { session: sessionId, scope, draft: options.draft, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
+    const attempt = { session: sessionId, scope, draft: draftSnapshot, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
     setRetry(undefined); setRepair(undefined); setError(""); setPending(undefined);
     if (!evidenceIds.length && !references.some(ref => ref.kind === "local_file" && ref.fileId && !excludedFileIds.includes(ref.fileId))) {
       setError("请先引用已解析的文献或勾选项目证据。"); options.onChooseFiles(); return;
@@ -165,11 +217,11 @@ export function useWorkbenchNatureSkills(options: Options) {
         const id = await latest.current.ensureSession(signal);
         targetSession = attempt.session = id;
         if (bindId) await clients.files.bind(bindId, { scope: "study", studyId: projectId }, signal);
-        if (signal.aborted || currentScope.current !== scope || latest.current.draft !== attempt.draft) throw aborted();
+        if (signal.aborted || currentScope.current !== scope || currentDraft.current !== attempt.draft || !latest.current.canWrite) throw aborted();
         return clients.library.preview(id, { projectId, query, files, evidenceIds, requestKey: crypto.randomUUID() }, signal);
       });
       if (scope !== currentScope.current || (latest.current.sessionId && latest.current.sessionId !== targetSession)
-        || latest.current.draft !== attempt.draft) return;
+        || currentDraft.current !== attempt.draft || !latest.current.canWrite) return;
       setPending({ ...attempt, preview });
     } catch (failure) {
       if (scope !== currentScope.current || isAgentAbortError(failure)) return;
@@ -182,7 +234,7 @@ export function useWorkbenchNatureSkills(options: Options) {
           setRepair({ ...attempt, fileId: id }); return;
         }
         if (failure.status === 409 && failure.code === "version_conflict") {
-          if (latest.current.draft !== attempt.draft || targetSession !== latest.current.sessionId) return;
+          if (currentDraft.current !== attempt.draft || targetSession !== latest.current.sessionId) return;
           if (targetSession && !previous) setComparison({ scope, session: targetSession,
             lines: selectionScope(references, excludedFileIds, visible.evidence.filter(item => evidenceIds.includes(item.id)), options.catalog) });
           setError("原选定范围或版本已变化，请移除旧引用，重新选择并核对新范围。"); return;
@@ -235,6 +287,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (tab === "项目资料" && !matches && loadingScope.current !== scope) void reload();
     },
     reportFocused, onShowRun: () => focusReport(false), onMatrix: loadMatrix,
+    onCitationEvidenceNeeded: !matches && !citationMatches && available ? loadCitationEvidence : undefined,
     onInvalidated: invalidate,
     evidenceActions: { loading, error: "", onRetry: () => { void reload(); },
       onRemove: item => mutate(signal => clients.evidence.remove(item.projectId, item.id, item.revision, signal)) },
@@ -262,7 +315,8 @@ export function useWorkbenchNatureSkills(options: Options) {
       </>,
   };
   async function start(input: Start) {
-    if (busy.current || !latest.current.canWrite || scope !== currentScope.current
+    if (busy.current || !latest.current.available || !latest.current.canWrite || scope !== currentScope.current
+      || pending && pending.draft !== currentDraft.current
       || input.sessionId !== latest.current.sessionId || input.projectId !== latest.current.projectId) return;
     const token = guard.capture();
     busy.current = true; setPreparing(true); setError("");
@@ -285,7 +339,7 @@ export function useWorkbenchNatureSkills(options: Options) {
         invalidate({ reason: "not_found" }); setRetry(input); return;
       }
       if (error instanceof AgentApiError && error.status === 409 && error.code === "version_conflict"
-        && pending && pending.session === latest.current.sessionId && pending.draft === latest.current.draft) {
+        && pending && pending.session === latest.current.sessionId && pending.draft === currentDraft.current) {
         setComparison({ scope, session: input.sessionId, lines: previewScope(pending.preview) });
       }
       if (retry) {
@@ -294,15 +348,15 @@ export function useWorkbenchNatureSkills(options: Options) {
       } else throw error;
     } finally { if (token.isCurrent() && scope === currentScope.current) { busy.current = false; setPreparing(false); } }
   }
-  const manifestCard = retry && retry.projectId === projectId && retry.sessionId === sessionId ? <section aria-label="材料确认清单">
+  const manifestCard = !available || !options.canWrite ? null : retry && retry.projectId === projectId && retry.sessionId === sessionId ? <section aria-label="材料确认清单">
     <p role="alert">确认结果尚未返回，请检查网络。重试仅核对并提交原确认，不重复建任务。</p>
     <button type="button" disabled={preparing || !options.canWrite} onClick={() => void start(retry)}>重试原确认</button>
-  </section> : repair && repair.scope === scope && repair.session === sessionId ? <section role="alert" className="wb-nature-confirmation">
+  </section> : repair && repair.scope === scope && repair.session === sessionId && repair.draft === draftSnapshot ? <section role="alert" className="wb-nature-confirmation">
     <p>该文件目前仅绑定在当前对话，是否加入当前项目并重新检查？</p>
     <strong>{repair.references.find(ref => ref.fileId === repair.fileId)?.label}</strong>
     <button type="button" disabled={preparing || !options.canWrite} onClick={() => void prepare(repair.skill, repair.query, repair.references, repair.excludedFileIds, repair.fileId)}>加入本项目并重新检查</button>
     <button type="button" onClick={() => { setRepair(undefined); options.onRemoveFile(repair.fileId); }}>移除此文件</button>
-  </section> : pending && pending.scope === scope && pending.session === sessionId && pending.preview.view.projectId === projectId && <div className="wb-nature-confirmation">
+  </section> : pending && pending.scope === scope && pending.session === sessionId && pending.draft === draftSnapshot && pending.preview.view.projectId === projectId && <div className="wb-nature-confirmation">
     <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={visible.evidence} previous={previous} preview={pending.preview} view={pending.preview.view} disabled={!options.canWrite || !available}
       feeSummary="按阶段实际用量扣减账号配额，继续时只执行未完成阶段。"
       onRebuild={() => prepare(pending.skill, pending.query, pending.references, pending.excludedFileIds)} onConfirm={async manifest => {
