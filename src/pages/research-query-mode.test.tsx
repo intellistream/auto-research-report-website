@@ -21,11 +21,11 @@ describe("v4 research entry modes", () => {
   });
   it("requires a session before displaying private research", () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
-    const html = render("/research?study=s1&job=j1"); expect(html).toContain("正在确认登录状态"); expect(html).not.toContain("<form");
+    const html = render("/research?study=s1&job=j1"); expect(html).toContain('aria-busy="true"'); expect(html).not.toContain("<form");
   });
   it("shows the legacy anonymous migration notice without looking up a task", () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
     const html = render("/research?task=569aeb71-ff29-4ea6-9c87-8dfe537a7795");
-    expect(html).toContain("旧匿名任务不在个人工作台中提供访问"); expect(html).not.toContain("<form"); expect(html).not.toContain("正在读取调研任务");
+    expect(html).toContain("旧匿名任务不在个人工作台中提供访问"); expect(html).not.toContain("<form");
   });
 });

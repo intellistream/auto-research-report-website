@@ -1,3 +1,4 @@
+import TopicSkeleton from "./TopicSkeleton";
 import { BookOpen } from "lucide-react";
 import type { TopicIndex } from "./TopicPages";
 import type { DirectoryIndex } from "./topic-directory-model";
@@ -8,7 +9,7 @@ import "./topics.css";
 export default function TopicDirectory({ index, error }: { index?: TopicIndex | DirectoryIndex; error?: string }) {
   // Directory and statistics form one snapshot, never a partially loaded list.
   if (error) return <div className="overview-status-card error" role="alert">专题索引暂不可用。</div>;
-  if (!index) return <div className="overview-status-card" role="status">正在加载专题…</div>;
+  if (!index) return <TopicSkeleton directory />;
   if (![1, 2].includes(index.schemaVersion) || !Array.isArray(index.topics)) return <div className="overview-status-card error" role="alert">专题索引格式不受支持。</div>;
   const publishedTopics = index.topics;
   const kvReuse = publishedTopics.find(row => row.id === "kv-reuse");

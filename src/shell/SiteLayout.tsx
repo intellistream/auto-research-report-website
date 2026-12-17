@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   ChartColumn,
@@ -18,7 +18,7 @@ import {
 import { clearHomeQuestion } from "../pages/research-prefill";
 import { Link, NavLink, useLocation, useNavigationType } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
-import { preloadTopicDirectory } from "../pages/topic-directory-loader";
+import { TopicDirectoryRoute } from "../pages/reader-pages";
 import { workbenchEntry } from "../pages/workbench-api";
 import DeferredCommandSearch from "./DeferredCommandSearch";
 import { ReaderTools } from "./ReaderTools";
@@ -105,16 +105,14 @@ export default function SiteLayout({
   const latestDay = days[0];
   const mirrorOrigin = getPublicMirrorOrigin();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!["/research", "/login", "/register"].includes(pathname)) clearHomeQuestion();
     setMobileMenuOpen(false);
     if (previousPath.current === pathname) return;
-    const previousWasHome = previousPath.current === "/";
     previousPath.current = pathname;
     // The overview restores its position after the asynchronous index loads.
     if (pathname !== "/" || navigation !== "POP") {
-      if (pathname === "/" || previousWasHome) window.scrollTo({ top: 0, behavior: "instant" });
-      else window.scrollTo(0, 0);
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     }
     const main = mainRef.current;
     if (main) {
@@ -230,7 +228,7 @@ export default function SiteLayout({
               <CalendarDays size={15} aria-hidden />
               日报档案
             </NavLink>
-            <NavLink to="/topics" onPointerEnter={preloadTopicDirectory} onFocus={preloadTopicDirectory}>
+            <NavLink to="/topics" onPointerEnter={TopicDirectoryRoute.preload} onFocus={TopicDirectoryRoute.preload}>
               <BookOpen size={15} aria-hidden />
               技术专题
             </NavLink>
@@ -298,7 +296,7 @@ export default function SiteLayout({
               <CalendarDays size={16} aria-hidden />
               日报档案
             </NavLink>
-            <NavLink to="/topics" onPointerEnter={preloadTopicDirectory} onFocus={preloadTopicDirectory}>
+            <NavLink to="/topics" onPointerEnter={TopicDirectoryRoute.preload} onFocus={TopicDirectoryRoute.preload}>
               <BookOpen size={16} aria-hidden />
               技术专题
             </NavLink>

@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { reportPreviewDocument } from "./workbench-report-preview";
 import { WorkbenchError, isAbort } from "./workbench-api";
@@ -64,7 +65,7 @@ function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = t
   return <>
     <details className="wb-report-tools"><summary aria-label="更多报告操作" title="更多报告操作">更多报告操作</summary><div className="wb-actions wb-report-toolbar" role="group" aria-label="报告操作">{actions}<div className="wb-report-downloads" role="group" aria-label="报告格式下载">{formats.map(format => <button key={format} disabled={busy || !available} onClick={() => void save(format)}>下载 {format.toUpperCase()}</button>)}</div></div></details>
     {previewEnabled && !formats.includes("pdf") && html && <p className="wb-muted">PDF 暂不可用，HTML 仍可阅读和下载。</p>}
-    {previewEnabled && (preview ? <iframe title="当前报告预览" srcDoc={preview} sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" /> : html && !error && <Notice>正在读取报告正文…</Notice>)}
+    {previewEnabled && (preview ? <iframe title="当前报告预览" srcDoc={preview} sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" /> : html && !error && <LoadingSkeleton layout="inline" label="正在读取报告正文…" />)}
     {error && <WorkbenchContentState failure={error} onRetry={available && !busy ? () => failedFormat ? void save(failedFormat) : setAttempt(value => value + 1) : undefined} retryLabel={failedFormat ? `重试下载 ${failedFormat.toUpperCase()}` : "重新读取报告"} />}
   </>;
 }

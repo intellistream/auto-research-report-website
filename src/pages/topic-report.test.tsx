@@ -61,7 +61,6 @@ describe("living topic report", () => {
     expect(html).toContain("日报历史证据＋一手PR抽查");
     expect(html).not.toContain("日报工程分析");
     expect(html).not.toContain(`href="${archiveBase}topic-reports/aclgraph/${version}/report.pdf"`);
-    expect(html).toContain("正在核验冻结版本");
     expect(html).toContain('id="survey-analysis" tabindex="-1"');
     expect(html).not.toContain('id="survey-analysis" tabindex="-1" open=""');
     expect(html).not.toContain('<details open="" id="survey-section-0"');

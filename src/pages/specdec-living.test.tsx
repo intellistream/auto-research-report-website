@@ -24,8 +24,7 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(spec.candidateBaseline).toHaveLength(105);
     expect(spec.archivedSurvey?.reportVersion).toMatch(/^[a-f0-9]{64}$/);
     const historical = render("/topics/speculative-decoding?view=report&version=" + spec.archivedSurvey!.reportVersion);
-    expect(historical).toContain("正在加载原文对应版本");
-    expect(historical).not.toContain("PR 收录趋势");
+    expect(historical).not.toContain('id="specdec-start"');
   });
 
   it("keeps the mechanism guide and exposes only active topic sections", () => {

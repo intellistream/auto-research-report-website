@@ -1,3 +1,4 @@
+import LoadingSkeleton from "./LoadingSkeleton";
 import { lazy, Suspense, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { AsyncLoadBoundary } from "./AsyncLoadBoundary";
 import assistantMascot from "./assistant-mascot.webp";
@@ -88,7 +89,7 @@ export default function ResearchAssistant({ hidden = false, raised = false }: { 
           </div>
         ) : null}>
           <Suspense fallback={visible ? (
-            <div className="research-assistant-panel research-assistant-load-status" role="status">正在打开研报助手…</div>
+            <div className="research-assistant-panel research-assistant-load-status"><LoadingSkeleton label="研报助手" /></div>
           ) : null}>
             <ResearchAssistantPanel open={visible} id={panelId} dock={dock} trigger={trigger} mascot={<Mascot />}
               dragWidget={dragWidget} onMinimize={minimize} onClose={close} onPanelChange={setDialog} alignTrigger={alignTrigger} />

@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useModSearchIndex } from "../features/group-mods/search";
@@ -102,7 +103,7 @@ export default function KvRelatedMods({ selectedProblem, onSelectProblem }: {
   return <section id="kv-related-mods" className="kv-related" aria-label="相关组内 MOD">
     <header><h2>相关组内 MOD</h2><Link to="/group-mods">组内 MOD 目录 <ArrowUpRight size={15} aria-hidden="true" /></Link></header>
     {error ? <p role="status">暂时无法读取组内 MOD 索引。</p>
-      : !data ? <p role="status">正在读取组内 MOD 索引…</p>
+      : !data ? <LoadingSkeleton layout="inline" label="正在读取组内 MOD 索引…" />
       : !reviewed ? <p>组内快照已更新。可从目录查看现行登记与实验条件。</p>
       : <>
         <p>下列组件依据 <time dateTime={reviewed.asOf}>{reviewed.asOf}</time> 的组内快照核读。选择一个案例，查看组件作用于请求的哪一步，再对读相应论文或社区 PR 的实验条件。</p>

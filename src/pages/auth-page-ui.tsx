@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -31,8 +32,8 @@ export function PasswordField({ id, label, value, onChange, autoComplete, disabl
   </div>{hint && <small id={`${id}-hint`} className="auth-hint">{hint}</small>}{error && <p id={`${id}-error`} className="auth-field-error" role="alert">{error}</p>}</div>;
 }
 export function AuthNotices({ state }: { state: WorkbenchSessionState | null }) {
-  if (!state) return <p className="auth-notice" role="status">正在确认登录状态…</p>;
-  return <>{state.checking && <p className="auth-notice" role="status">正在确认登录状态…</p>}
+  if (!state) return <LoadingSkeleton layout="inline" label="正在确认登录状态…" />;
+  return <>{state.checking && <LoadingSkeleton layout="inline" label="正在确认登录状态…" />}
     {state.message && <div className="auth-notice" role="status"><p>{state.message}</p>
       {state.loginDiagnosticId && <p>诊断号：{state.loginDiagnosticId}</p>}
       {state.logoutRetry === null && <button className="auth-text-button" type="button" aria-label="关闭登录提示" onClick={state.clearLoginResult}>关闭</button>}

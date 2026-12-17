@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import PublicContentSelection from "./PublicContentSelection";
 import PublicNotesDrawer from "./PublicNotesDrawer";
 import { projectTopic, type PublicSelection } from "./public-content-source";
@@ -131,7 +132,7 @@ function PreviousVersions({ topicId, version, newerRevision }: {
 }) {
   const frozen = useFrozenVersion(topicId, version);
   if (frozen?.error) return <p role="status">前序版本暂不可读。{frozen.error}</p>;
-  if (!frozen?.data) return <p role="status">正在读取历史版本…</p>;
+  if (!frozen?.data) return <LoadingSkeleton layout="page" label="正在读取历史版本…" />;
   const { data } = frozen;
   if (data.report.revision >= newerRevision) return <p role="status">前序版本修订号无效。</p>;
   return <>

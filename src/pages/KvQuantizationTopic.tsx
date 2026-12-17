@@ -7,7 +7,7 @@ import KvQualityEvidence from "./KvQualityEvidence";
 import KvAttentionError from "./KvAttentionError";
 import { findExperiments, guideLink, guideParams, readGuideSelection, type ChangeSelection, type GuideSelection } from "./kv-experiments";
 import KvQuantizationExample from "./KvQuantizationExample";
-import { resolveAclGraphSearch } from "./AclGraphTopic";
+import { resolveAclGraphSearch } from "./analysis-search";
 import TopicDetailLayout from "./TopicDetailLayout";
 import type { Topic } from "./TopicPages";
 import { getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";

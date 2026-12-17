@@ -1,7 +1,8 @@
+import LoadingSkeleton from "./LoadingSkeleton";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { AgentSelectionProvider, type AgentSelectionDraft } from "../pages/AgentSelectionContext";
+import { AgentSelectionProvider, selectionQuestion, type AgentSelectionDraft } from "../pages/AgentSelectionContext";
 import { useWorkbenchSession } from "../pages/WorkbenchSession";
 import { loginRouteFor, researchPath } from "../pages/workbench-navigation";
 import { WorkbenchApi } from "../pages/workbench-api";
@@ -88,11 +89,15 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
   }, [open, launcherSlot, sideLauncher, state?.session]);
   useEffect(() => { setPanel(null); setSearch(""); setDeleted(new Set()); }, [scope]);
   useEffect(() => state?.onClearMemory?.(() => { api.clear(); setPanel(null); setSearch(""); setDeleted(new Set()); }), [api, state?.onClearMemory]);
-  function openSelection(reference: StructuredReferenceChip, quote: string) {
-    if (!enabled || latestScope.current !== scope) return;
+  function openSelection(reference: StructuredReferenceChip, quote: string, question?: string) {
+    if (!enabled || latestScope.current !== scope) return false;
+    const previous = panel?.draft?.question;
+    if (previous && previous.status !== "accepted") return false;
     if (reference.studyId) setSearch(`?${new URLSearchParams({ project: reference.studyId })}`);
     setQuoteExpanded(false);
-    setPanel({ scope, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote } });
+    setPanel({ scope, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote,
+      question: question ? selectionQuestion(question) : undefined } });
+    return true;
   }
   const bridge = enabled ? { openSelection } : null;
   const compactLauncher = launcherSlot || sideLauncher;
@@ -131,7 +136,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
           }} {...dragResize}><MoveDiagonal2 size={16} aria-hidden="true" /></button>
         <header><strong>{compactLauncher ? name : "小马 · AI 检索"}</strong><button ref={quoteToggle} type="button" className="wb-selection-quote-toggle" aria-label="查看选文原文" title="查看选文原文" aria-controls="wb-assistant-selection-quote" aria-expanded={quoteExpanded} disabled={!available} onClick={() => { if (available) setQuoteExpanded(value => !value); }}><Quote size={16} aria-hidden="true" /></button>{state?.session && <Link className="wb-selection-assistant-workbench" to={researchPath(search)} onClick={close} aria-label="完整工作台"><span>完整工作台</span><ArrowUpRight size={15} aria-hidden="true" /></Link>}<button className="wb-selection-assistant-close" type="button" onClick={close} aria-label={closeLabel} title={closeLabel}><X size={18} aria-hidden="true" /></button></header>
         {!state?.session ? <div className="wb-selection-assistant-notice"><p>登录后可检索本人资料。选文不会自动提交。</p><Link to={loginRouteFor(location.pathname, location.search)}>登录并返回此处</Link></div>
-          : <Suspense fallback={<p role="status">正在加载助手…</p>}><Workspace key={identity} api={api} session={state.session} available={available}
+          : <Suspense fallback={<LoadingSkeleton layout="inline" label="正在加载助手…" />}><Workspace key={identity} api={api} session={state.session} available={available}
             routineRevalidating={state.routineRevalidating} sessionValidation={state.sessionValidation}
             draftEditable={state.session.authenticated && !state.checking && !state.checkError}
             floating initialSelection={panel?.draft} selectionPreviewContainer={quoteContainer} researchSearch={search}

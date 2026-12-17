@@ -1,9 +1,11 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import PublicNotesDrawer from "./PublicNotesDrawer";
 import type { PublicSelection } from "./public-content-source";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import PublicContentSelection from "./PublicContentSelection";
 import { analysisPointer, projectAnalysis, type AnalysisText, type AnalysisSection } from "./analysis-text";
 import versions from "./analysis-text-versions";
+import "./aclgraph-analysis.css";
 
 export type AnalysisTopic = keyof typeof versions;
 export function AnalysisSelection({ topic, sections, version = versions[topic], children }: {
@@ -38,7 +40,7 @@ export function PinnedAnalysis({ topic, version }: { topic: string; version: str
     void load();
     return () => controller.abort();
   }, [key, topic, version]);
-  if (result?.key !== key) return <p role="status">正在读取专题剖析原文…</p>;
+  if (result?.key !== key) return <LoadingSkeleton layout="page" label="正在读取专题剖析原文…" />;
   if (!result.document) return <p role="alert">此版本的专题剖析原文暂不可用。</p>;
   return <AnalysisSelection topic={topic as AnalysisTopic} sections={result.document.sections} version={version}>
     <article className="acl-analysis"><h1>专题剖析 · 固定版本原文</h1>{result.document.sections.map((section, i) =>

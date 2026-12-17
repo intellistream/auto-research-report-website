@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import AclGraphAnalysis from "./AclGraphAnalysis";
-import { resolveAclGraphSearch } from "./AclGraphTopic";
+import { resolveAclGraphSearch } from "./analysis-search";
 import KvEvictionGuide from "./KvEvictionGuide";
 import { KV_EVICTION_DESCRIPTION, KV_EVICTION_PATH, KV_EVICTION_PROBLEMS, KV_EVICTION_SOURCES, KV_EVICTION_TITLE } from "./kv-eviction-data";
 import { getAclGraphAnalysisStats, getAclGraphRepositoryCounts } from "./aclgraph-analysis";

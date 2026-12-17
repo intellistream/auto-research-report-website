@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { errorMessage, isAbort, type AuditFilters, type AuditPage, type WorkbenchApi } from "./workbench-api";
 import { AuditTable } from "./WorkbenchAdminTables";
@@ -54,7 +55,7 @@ export default function WorkbenchAudit({ api, available }: { api: WorkbenchApi; 
     </form>
     {validation && <Notice error>{validation}</Notice>}
     {error && <Notice error>{error}<button disabled={!available || loading} onClick={() => setRevision(value => value + 1)}>重试</button></Notice>}
-    {loading && <Notice>正在读取操作记录…</Notice>}
+    {loading && <LoadingSkeleton layout="inline" label="正在读取操作记录…" />}
     {!loading && !error && !page.items.length && <p className="wb-empty">没有符合筛选条件的操作记录</p>}
     {!!page.items.length && <AuditTable items={page.items} />}
     {page.nextOffset !== undefined && <button disabled={!available || loading || moreBusy} onClick={() => void more()}>{moreBusy ? "正在加载…" : "加载更多操作记录"}</button>}

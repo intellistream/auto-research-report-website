@@ -62,97 +62,6 @@
   transition: width 80ms linear;
 }
 
-.reader-v3 {
-  display: grid;
-  gap: 18px;
-}
-
-/* Editorial Issue Masthead */
-.reader-masthead {
-  padding: clamp(20px, 2.8vw, 30px);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-xl);
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-xs);
-  margin: 0;
-}
-
-.reader-masthead-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-bottom: 16px;
-  margin-bottom: 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.reader-back-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ink-secondary) !important;
-  font-size: 13px;
-  font-weight: 650;
-  text-decoration: none !important;
-}
-
-.reader-back-link:hover {
-  color: var(--brand-primary) !important;
-}
-
-.reader-issue-stepper {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.stepper-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-pill);
-  background: var(--bg-subtle);
-  color: var(--ink-secondary) !important;
-  font-size: 12px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  text-decoration: none !important;
-  transition:
-    background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease;
-}
-
-.stepper-btn:hover {
-  border-color: var(--border-accent);
-  background: var(--brand-soft);
-  color: var(--brand-primary) !important;
-}
-
-.reader-meta-badges {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.reader-date-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 11px;
-  border-radius: var(--radius-pill);
-  background: var(--brand-soft);
-  color: var(--brand-primary);
-  font-size: 13px;
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
-}
-
 .reader-status-pill {
   display: inline-flex;
   align-items: center;
@@ -821,8 +730,7 @@
   color: var(--ink-primary);
 }
 
-.reader-state-box,
-.reader-loading {
+.reader-state-box {
   padding: 36px 24px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);

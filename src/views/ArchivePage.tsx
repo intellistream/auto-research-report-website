@@ -1,12 +1,13 @@
 import inferenceStages from "../inference-stages.json";
 import { normalizeTerms } from "../navigation-terms";
+import { DailyReportReader } from "../pages/reader-pages";
+import { useReaderIntent } from "../pages/useReaderIntent";
 import "./report-controls.css";
 import { useMemo } from "react";
 import {
+  CalendarDays, Download,
   ArrowRight,
   ArrowUpRight,
-  CalendarDays,
-  Download,
   GitPullRequest,
   RotateCcw,
   Search,
@@ -31,6 +32,7 @@ function getWeekday(day: string) {
 }
 
 export default function ArchivePage({ catalog, days }: { catalog: Catalog; days: string[] }) {
+  const intent = useReaderIntent(DailyReportReader.preload);
   const [params, setParams] = useSearchParams();
   const flowResult = useJson<FlowIndex>("flow-index.json");
 
@@ -139,12 +141,12 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
             <CalendarDays size={14} aria-hidden /> REPORT ARCHIVE
           </span>
           <h1>日报档案</h1>
-          {!workbench && days[0] && <Link className="archive-latest" to={`/reports/${days[0]}`}>阅读最新一期 · {days[0]} ↗</Link>}
+          {!workbench && days[0] && <Link {...intent} className="archive-latest" to={`/reports/${days[0]}`}>阅读最新一期 · {days[0]} ↗</Link>}
           <p>按北京时间自然日归档，支持跨期检索工程 PR 与推理环节。工程条目按期累计，同一 PR 跨期可重复计入。</p>
         </div>
         {workbench && <div className="directory-summary" data-selection-ignore="true">
           <div><strong>{days.length}</strong><span>收录期数</span></div>
-          {days[0] && <Link className="directory-action" to={`/reports/${days[0]}`}>
+          {days[0] && <Link {...intent} className="directory-action" to={`/reports/${days[0]}`}>
             阅读最新一期 <ArrowUpRight size={16} aria-hidden />
             <small>{days[0]}</small>
           </Link>}
@@ -320,7 +322,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
                     const total = c.upstream + c.ascend + c.papers;
                     return (
                       <li key={day} className="archive-issue-item">
-                        <Link className="archive-row archive-row-v3" to={`/reports/${day}`}>
+                        <Link {...intent} className="archive-row archive-row-v3" to={`/reports/${day}`}>
                           <div className="archive-date-badge">
                             <strong>{day.slice(8)}</strong>
                             <small>{getWeekday(day)}</small>
@@ -380,6 +382,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
                               return (
                                 <li key={pr.workId + pr.number}>
                                   <Link
+                                    {...intent}
                                     className="archive-pr-hit"
                                     to={{ pathname: `/reports/${day}`, search: search.toString() }}
                                   >

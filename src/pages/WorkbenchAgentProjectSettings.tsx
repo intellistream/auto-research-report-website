@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import type { MemberRole, ProjectKnowledgeSettings } from "./workbench-agent-contracts";
 import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
 
@@ -14,7 +15,7 @@ export default function WorkbenchAgentProjectSettings({ settings = DEFAULT_PROJE
   const readonly = memberRole === "viewer";
   return <section className="wb-agent-knowledge-settings" aria-label="可用资料" aria-busy={loading || saving}>
     {readonly && <p className="wb-agent-readonly-banner">当前账号可浏览资料，不能修改项目设置。</p>}
-    {loading && <p role="status">正在读取知识配置…</p>}
+    {loading && <LoadingSkeleton layout="inline" label="正在读取知识配置…" />}
     {error && <p role="alert">{error}</p>}
     <div className="wb-agent-knowledge-switches">{switches.map(([key, label]) => <div className="wb-agent-switch-row" key={key}>
       <span>{label}<small>{descriptions[key]}</small></span><button type="button" className="wb-agent-switch" role="switch" aria-label={label}

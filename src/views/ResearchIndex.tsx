@@ -1,3 +1,5 @@
+import { DailyReportReader } from "../pages/reader-pages";
+import { useReaderIntent } from "../pages/useReaderIntent";
 import { memo, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowUpRight, Search } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -49,12 +51,13 @@ function IssuePrint() {
 }
 
 function Issue({ catalog, data, day, latest }: { catalog: Catalog; data: FlowIndex; day: string; latest: boolean }) {
+  const intent = useReaderIntent(DailyReportReader.preload);
   const record = catalog.days[day];
   const counts = record.versions.find(v => v.sha256 === record.current)?.counts;
   const entry = data.entries.find(item => item.day === day && item.version === record.current && item.title?.trim());
   const title = headlines[record.current] || (entry ? "本期选读 · " + entry.title : "vLLM 与 vLLM Ascend 推理性能日报");
   return (
-    <Link className="research-day" data-latest={latest || undefined} to={"/reports/" + day}>
+    <Link {...intent} className="research-day" data-latest={latest || undefined} to={"/reports/" + day}>
       {latest && <>
         <IssuePrint />
         <span className="issue-tag" data-selection-ignore="true">最新一期</span>
@@ -81,7 +84,7 @@ const topics = [
 ] as const;
 const suggestions = ["推测解码", "KV Cache", "P/D 分离", "请求调度"];
 
-function AskResearch() {
+export function AskResearch() {
   const navigate = useNavigate();
   const [question, setQuestion] = useState("");
   function open(text: string) {

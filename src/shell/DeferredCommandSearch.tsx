@@ -1,3 +1,4 @@
+import LoadingSkeleton from "./LoadingSkeleton";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import type { CommandSearchModalProps } from "./CommandSearchModal";
 import { AsyncLoadBoundary } from "./AsyncLoadBoundary";
@@ -27,7 +28,7 @@ function SearchShell({ query, onChange, onClose, onMount, failed = false }: {
       </div>
       <div className="cmd-empty" aria-busy={!failed}>
         {failed ? <><p role="alert">搜索暂时不可用。可关闭后继续操作；重新加载前请先保存未发送内容。</p><button type="button" className="cmd-tab" onClick={() => window.location.reload()}>重新加载网页</button></>
-          : <p role="status">正在打开搜索…</p>}
+          : <LoadingSkeleton layout="inline" label="正在打开搜索…" />}
       </div>
     </div>
   </div>;

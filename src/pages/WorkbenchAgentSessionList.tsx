@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useRef, useState, type DragEvent } from "react";
 import { BookOpen, ChevronDown, ChevronRight, Folder, Library, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import type { MemberRole, Study } from "./workbench-api";
@@ -93,7 +94,7 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
         <div className="wb-agent-search"><Search size={15} aria-hidden="true" /><input type="search" aria-label="搜索项目和对话名称" placeholder="搜索项目和对话名称" value={state.searchQuery} onChange={event => props.onSearch(event.target.value)} /></div>
       </div>
       <div className="wb-agent-sidebar-scroll">
-        {(state.projectsLoading || state.sessionsLoading) && <p role="status">正在读取项目与对话…</p>}
+        {(state.projectsLoading || state.sessionsLoading) && <LoadingSkeleton layout="inline" label="正在读取项目与对话…" />}
         {state.projectsError && <p role="alert">{state.projectsError}</p>}{state.sessionsError && <p role="alert">{state.sessionsError}</p>}
         <div className="wb-agent-project-group"><h3 className="wb-agent-group-title">项目</h3><button className="wb-agent-icon-button" aria-label="新建项目" title="新建项目" disabled={writeDisabled} onClick={() => edit("create", "", "")}><Plus size={16} aria-hidden="true" /></button></div><ul className="wb-agent-project-tree" aria-label="项目与对话">{state.projects.map(projectRow)}</ul>
         {!state.projects.length && !state.projectsLoading && <p className="wb-agent-list-empty">创建项目，整理你的研究。</p>}

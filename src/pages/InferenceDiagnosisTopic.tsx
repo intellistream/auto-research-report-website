@@ -2,7 +2,7 @@ import { Fragment, useEffect, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import TopicDetailLayout from "./TopicDetailLayout";
 import AclGraphAnalysis from "./AclGraphAnalysis";
-import { resolveAclGraphSearch } from "./AclGraphTopic";
+import { resolveAclGraphSearch } from "./analysis-search";
 import { getAclGraphAnalysisStats, safeAnalysisUrl } from "./aclgraph-analysis";
 import { INFERENCE_DIAGNOSIS_PATH as path, INFERENCE_DIAGNOSIS_PROBLEMS as problems } from "./inference-diagnosis";
 import guide, { type ContentBlock } from "./inference-diagnosis-data/guide";

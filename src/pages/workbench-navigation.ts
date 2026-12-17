@@ -73,18 +73,8 @@ export function siteLoginReturn(pathname: string, search = ""): string {
   if (pathname === adminLocation || pathname === archivesLocation) return "/#" + pathname;
   if (pathname === "/research") return "/#" + researchPath(search);
   if (!/^\/(?:$|(?:feedback-source|reports|topics|group-mods|contributors|statistics|items|runs)(?:\/|$))/.test(pathname)) return "/#/";
-  const safe = (path: string) => {
-    if (path.length > 2048 || !path.startsWith("/#/")) return false;
-    try {
-      let decoded = path;
-      for (let i = 0; i < 3; i++) decoded = decodeURIComponent(decoded);
-      return !/[\\\u0000-\u0020\u007f]/.test(decoded) && !decoded.slice(2).includes("#");
-    } catch { return false; }
-  };
-  const base = "/#" + pathname;
-  if (!safe(base)) return "/#/";
-  const full = base + search;
-  return (!search || search.startsWith("?")) && safe(full) ? full : base;
+  const base = safeNextPath(pathname, "/");
+  return "/#" + (search.startsWith("?") ? safeNextPath(pathname + search, base) : base);
 }
 
 /** Validate every decoding layer before handing a target to the hash router or OAuth. */
@@ -95,7 +85,12 @@ export function safeNextPath(raw: string | null | undefined, fallback = "/resear
   // Only single-encoded query spaces normalize safely through the backend's unquote.
   const search = question < 0 ? "" : raw.slice(question).replace(/%20/gi, "+");
   const normalized = pathname + search;
-  let decoded = normalized;
+  // Only a single-encoded PR number in the daily reader is data, never a route fragment.
+  // Validate a copy and keep the original encoding for both local login and OAuth.
+  const validationSearch = /^\/reports\/\d{4}-\d{2}-\d{2}$/.test(pathname)
+    ? search.replace(/((?:^\?|&)readerQuery=)%23(?=\d+(?:&|$))/, "$1")
+    : search;
+  let decoded = pathname + validationSearch;
   for (let i = 0; i <= 3; i++) {
     if (!decoded.startsWith("/") || decoded.startsWith("//") || /[\\\u0000-\u0020\u007f#]|\s/u.test(decoded)) return fallback;
     const pathname = decoded.split("?")[0];

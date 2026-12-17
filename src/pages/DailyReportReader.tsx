@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft,
-  ArrowRight,
   ArrowUp,
   BookOpen,
   Check,
@@ -29,6 +27,7 @@ import {
   type Report,
   type Version,
 } from "./report-preview-data";
+import { DailySkeleton, IssueNavigation } from "../views/ReportFrame";
 import "../views/reader.css";
 
 import PublicContentSelection from "./PublicContentSelection";
@@ -223,7 +222,7 @@ export default function DailyReportReader({
       </div>
     );
   }
-  if (!report) return <p className="reader-loading" role="status">正在加载日报正文…</p>;
+  if (!report) return <DailySkeleton day={day} days={days} />;
   if (report.day !== day || report.sha256 !== version.sha256) {
     return <p className="reader-state-box error" role="alert">日报日期或版本与目录不一致。</p>;
   }
@@ -263,24 +262,7 @@ export default function DailyReportReader({
 
       {/* Issue Masthead */}
       <header className="docx-heading reader-masthead">
-        <div className="reader-masthead-top">
-          <Link className="reader-back-link" to="/reports">
-            <ArrowLeft size={15} aria-hidden /> 日报档案
-          </Link>
-
-          <nav className="reader-issue-stepper" aria-label="相邻期次切换">
-            {prevDay && (
-              <Link className="stepper-btn" to={`/reports/${prevDay}`} title={`上一期：${prevDay}`}>
-                <ArrowLeft size={14} aria-hidden /> 上一期 · {prevDay.slice(5)}
-              </Link>
-            )}
-            {nextDay && (
-              <Link className="stepper-btn" to={`/reports/${nextDay}`} title={`下一期：${nextDay}`}>
-                下一期 · {nextDay.slice(5)} <ArrowRight size={14} aria-hidden />
-              </Link>
-            )}
-          </nav>
-        </div>
+        <IssueNavigation prevDay={prevDay} nextDay={nextDay} />
 
         <div className="reader-title-block">
           <div className="reader-meta-badges">

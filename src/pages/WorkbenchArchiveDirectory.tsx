@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { Notice, dateText } from "./workbench-ui";
 
 /** Local display model only: adapt the published owner deletion DTO at its boundary. */
@@ -13,7 +14,7 @@ export default function WorkbenchArchiveDirectory({ entries, hasMore, loading, a
     <div className="wb-section-heading"><h2 id="wb-archives-title" className="wb-sr-only">已归档报告</h2><button disabled={!available || loading} onClick={onRefresh}>刷新</button></div>
     <p className="wb-meta">本人不能预览或下载归档报告，仍可删除。</p>
     {error && <Notice error>{error}<button disabled={!available || loading} onClick={onRefresh}>重试</button></Notice>}
-    {loading && <Notice>正在读取归档报告…</Notice>}
+    {loading && <LoadingSkeleton layout="inline" label="正在读取归档报告…" />}
     {!loading && !error && !entries.length && <p className="wb-empty">{hasMore ? "当前已读取的记录中没有归档报告，可继续加载。" : "没有已归档报告"}</p>}
     {entries.length > 0 && <div className="wb-admin-scroll" role="region" aria-label="已归档报告，可横向滚动" tabIndex={0}>
       <table className="wb-admin-table wb-archive-table" aria-label="本人归档报告删除目录"><thead><tr><th scope="col">原研究与报告</th><th scope="col">生成时间</th><th scope="col">在线截止</th><th scope="col">归档时间</th><th scope="col">操作</th></tr></thead>

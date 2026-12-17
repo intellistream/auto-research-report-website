@@ -77,24 +77,11 @@
   color: var(--ink-secondary);
 }
 
-.topic-back,
 .topic-links a,
 .topic-card h2 a {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-}
-
-.topic-back {
-  width: fit-content;
-  color: var(--ink-secondary) !important;
-  font-size: 13px;
-  font-weight: 650;
-  text-decoration: none !important;
-}
-
-.topic-back:hover {
-  color: var(--brand-primary) !important;
 }
 
 .topic-directory,

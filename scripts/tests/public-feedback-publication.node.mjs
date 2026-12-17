@@ -209,7 +209,8 @@ test("historical reuse distinguishes rendering noise, real content updates and i
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("real publisher preserves pixels-only archives, accepts live content, and rejects incomplete sources", { timeout: 300000 }, async t => {
+// The serial publication scenarios can exceed five minutes on CI. Keep the 90s limit per command.
+test("real publisher preserves pixels-only archives, accepts live content, and rejects incomplete sources", { timeout: 480000 }, async t => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "feedback-topic-test-")));
   let server, browser;
   async function write(path, value) {

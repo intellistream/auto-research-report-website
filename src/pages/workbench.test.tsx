@@ -236,7 +236,7 @@ describe("member workbench interactions using controlled fixtures", () => {
   });
   it("revokes the selected device session and clears private UI on logout", async () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.click(screen.getByLabelText(/账号菜单 @/)); fireEvent.click(screen.getByRole("button", { name: "退出所有设备" }));
-    await screen.findByText("已退出所有设备。"); expect(screen.queryByText("第一份报告问题")).toBeNull(); expect(fetcher.mock.calls.some(([path, o]) => path === "/api/session/logout-all" && o.headers["X-CSRF-Token"] === "controlled-csrf")).toBe(true);
+    await screen.findByRole("link", { name: "使用 GitHub 账号登录" }); expect(screen.queryByText("第一份报告问题")).toBeNull(); expect(fetcher.mock.calls.some(([path, o]) => path === "/api/session/logout-all" && o.headers["X-CSRF-Token"] === "controlled-csrf")).toBe(true);
   });
   it("deletes one terminal report only after confirming its scope", async () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.click(within(screen.getByTestId("job-j1")).getByLabelText("生成记录 #1 更多操作")); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "删除这份报告" }));
@@ -398,7 +398,7 @@ describe("automatic session checks and failure-only retry", () => {
     hook = (path) => path === "/api/session" ? new Promise((done) => { resolve = done; }) : undefined;
     fireEvent(window, new Event("focus")); fireEvent(document, new Event("visibilitychange")); fireEvent(window, new Event("pageshow"));
     await waitFor(() => expect(checks()).toBe(before + 1));
-    expect(screen.queryByText("正在确认登录状态…")).toBeNull(); expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
+    expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
     await act(async () => { resolve(json(session)); });
     expect(checks()).toBe(before + 1); expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "使用 GitHub 账号登录" })).toBeNull();
@@ -471,12 +471,12 @@ describe("automatic session checks and failure-only retry", () => {
     hook = (path) => path === "/api/session" ? new Promise((done) => { resolve = done; }) : undefined;
     fireEvent(window, new Event("focus")); await waitFor(() => expect(checks()).toBe(2));
     fireEvent.click(screen.getByLabelText(/账号菜单 @/)); fireEvent.click(screen.getByRole("button", { name: all ? "退出所有设备" : "退出当前设备" }));
-    const notice = all ? "已退出所有设备。" : "已退出当前设备。"; await screen.findByText(notice);
+    await screen.findByRole("link", { name: "使用 GitHub 账号登录" });
     await act(async () => { resolve(json(session)); });
-    expect(screen.getByText(notice)).toBeTruthy(); expect(screen.queryByText("第一份报告问题")).toBeNull();
+    expect(screen.queryByText("第一份报告问题")).toBeNull();
     expect(screen.queryByDisplayValue("退出后应移除的草稿")).toBeNull(); expect(screen.queryByLabelText(/账号菜单 @/)).toBeNull();
     hook = undefined; await act(async () => { fireEvent(window, new Event("focus")); }); expect(checks()).toBe(3);
-    expect(screen.getByText(notice)).toBeTruthy(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.getByRole("link", { name: "使用 GitHub 账号登录" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
   });
 
   it("ignores a successful check arriving after a protected request rejects the session", async () => {

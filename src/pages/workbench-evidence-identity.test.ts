@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { getAclGraphProblems } from "./aclgraph-analysis";
+import { ACLGRAPH_PROBLEMS } from "./aclgraph-problems";
 import { indexAclGraphEvidence, indexDailyEvidence, indexTopicEvidence, matchEvidenceIdentity, normalizeEvidenceIdentity, normalizeEvidencePr, parseEvidenceArxiv } from "./workbench-evidence-identity";
 import type { Entry } from "../types";
 import type { Source } from "../features/group-mods/types";
@@ -28,7 +28,7 @@ describe("canonical evidence identities", () => {
     expect(matchEvidenceIdentity("OWNER/REPO#123", normalizeEvidenceIdentity("owner/repo#123")!)).toBe(true);
   });
   it("adapts the actual ACL Graph index using typed card identities", () => {
-    const cards = getAclGraphProblems().flatMap(problem => [...problem.papers, ...problem.prs]);
+    const cards = ACLGRAPH_PROBLEMS.flatMap(problem => [...problem.papers, ...problem.prs]);
     const indexed = indexAclGraphEvidence(cards);
     expect(indexed.length).toBeGreaterThan(0);
     const paper = indexed.find(row => row.identity.arxivId)!;

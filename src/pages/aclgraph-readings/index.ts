@@ -1,4 +1,5 @@
-import { ACLGRAPH_PROBLEMS, type AclGraphCard, type AclGraphProblem } from "../aclgraph-analysis";
+import { ACLGRAPH_PROBLEMS } from "../aclgraph-problems";
+import { type AclGraphCard, type AclGraphProblem } from "../aclgraph-analysis";
 import { lifecycleLayouts, type LifecycleMap } from "../aclgraph-lifecycle-maps";
 import systemLayout from "../aclgraph-system";
 import { systemEvidence } from "../aclgraph-system-evidence";

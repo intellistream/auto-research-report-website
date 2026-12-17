@@ -307,7 +307,7 @@ $('apply-selection').onclick=()=>navigateSelection();
 function navigateSelection(){
   if(selectionLoading)return;
   selectionLoading=true;$('apply-selection').disabled=true;$('apply-selection').textContent='正在应用…';
-  selectionNotice(shownRecord?.id?'正在加载所选结果。当前仍显示批次 '+shownRecord.id+'。':'正在加载所选结果。');
+  selectionNotice(shownRecord?.id?'当前仍显示批次 '+shownRecord.id+'。':'');
   const query=new URLSearchParams({kind:filterKind,workload:filterWorkload,dataset:filterDataset});
   window.location.assign(filterRun?'?capture='+encodeURIComponent(filterRun):'?'+query);
 }
@@ -2478,13 +2478,21 @@ function biSubgraph(parent,graph){
   for(const n of graph.nodes){const[x,y]=positions[n.id];drawing.append(svg('circle',{cx:x,cy:y,r:9,fill:colors[n.role]}));drawing.append(svg('text',{x,y:y+27,'text-anchor':'middle','font-size':12,fill:'#264762'},n.role+' · '+n.label));const v=['behavior','cost'].includes(n.id)?biTime(n.value):n.id==='batch'?String(n.value||'未知').slice(0,14):n.id==='condition'?(n.value==='recorded_window_overlap'?'与录制相交':n.value||'未知'):n.value;drawing.append(svg('text',{x,y:y+45,'text-anchor':'middle','font-size':11,fill:'#6a7e92'},String(v)))}
   add(parent,'p',graph.boundary).className='small-copy';
 }
+function biLoading(parent,label){
+  const lines=document.createElement('div');
+  lines.className='skeleton-lines';
+  lines.setAttribute('role','status');
+  lines.setAttribute('aria-label',label);
+  for(let i=0;i<4;i++)add(lines,'span','');
+  parent.replaceChildren(lines);
+}
 async function biOpenRequest(id,parent){
   parent.dataset.request=id;
-  parent.replaceChildren();add(parent,'p','正在读取请求证据…');
+  biLoading(parent,'读取请求证据');
   try{const request=await biQuery({action:'request',request_id:id});if(parent.dataset.request!==id)return;parent.replaceChildren();add(parent,'h4','请求 '+id);biTable(parent,['字段','值'],['input_tokens','output_tokens','decode_ns','client_wall_ns','behavior:native_output_gap','z:observation_mode'].filter(k=>request.readings[k]).map(k=>[({input_tokens:'输入token',output_tokens:'输出token',decode_ns:'Decode经过时间',client_wall_ns:'客户端经过时间','behavior:native_output_gap':'是否出现原生输出停顿','z:observation_mode':'录制相交条件'})[k],k.endsWith('_ns')?biTime(request.readings[k].value):k==='z:observation_mode'?(request.readings[k].value==='recorded_window_overlap'?'与录制窗口相交':request.readings[k].value==='outside_recorded_windows'?'在录制窗口外':'未知'):String(request.readings[k].value)]));add(parent,'p','来源：'+request.source+'；录制窗口：'+(request.recording_window_ids.join('、')||'无相交记录'));biRaw(parent,'测量ID、原生身份与事件时间线',request)}catch(error){parent.replaceChildren();add(parent,'p',error.message)}
 }
 async function biOpenCase(id,parent){
-  parent.replaceChildren();add(parent,'p','正在读取行为实例…');
+  biLoading(parent,'读取行为实例');
   try{
     parent.dataset.request=id;const c=await biQuery({action:'case',request_id:id});if(parent.dataset.request!==id)return;parent.replaceChildren();add(parent,'h4','请求 '+id);biSubgraph(parent,c.subgraph);
     add(parent,'h3','同一实例的工作量对照与后果');

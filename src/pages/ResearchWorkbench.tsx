@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { clearHomeQuestion, homeQuestion, retainForSignIn } from "./research-prefill";
@@ -17,7 +18,7 @@ import "./workbench-agent-layout.css";
 export default function ResearchWorkbench() {
   const state = useWorkbenchSession(), location = useLocation(), navigate = useNavigate();
   const admin = location.pathname === adminLocation, archives = location.pathname === archivesLocation;
-  if (!state) return <div className="workbench"><Notice>正在确认登录状态…</Notice></div>;
+  if (!state) return <div className="workbench"><LoadingSkeleton layout="page" label="正在确认登录状态…" /></div>;
   const { api, session, checking, validating, message, checkError, connection, logoutRetry, checkSession, logout, research, openResearch, rememberResearch } = state;
   const question = !admin && !archives && !location.search ? homeQuestion() : "";
   const safeNext = safeNextPath(location.pathname + location.search);
@@ -26,7 +27,7 @@ export default function ResearchWorkbench() {
       <p>{admin ? "请先登录，只有管理员可以访问管理后台。" : "在一项研究中持续生成报告，旧报告和生成记录分别保留。"}</p></header>
     {question && <div className="wb-incoming-question"><strong>待研究的问题</strong><p>{question}</p>
       <small>登录后可编辑问题，确认后再发送。</small></div>}
-    {checking ? <Notice>正在确认登录状态…</Notice> : <>
+    {checking ? <LoadingSkeleton layout="page" label="正在确认登录状态…" /> : <>
       {message && <Notice><p>{message}</p>
         {state.loginDiagnosticId && <p>诊断号：{state.loginDiagnosticId}</p>}
         {logoutRetry === null && <button type="button" aria-label="关闭登录提示" onClick={state.clearLoginResult}>关闭</button>}

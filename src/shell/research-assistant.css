@@ -450,19 +450,3 @@
     font-size: 16px;
   }
 }
-
-.research-assistant-visibility:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 3px;
-}
-
-.research-assistant-visibility {
-  min-height: 36px;
-  padding: 6px 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  color: var(--ink-secondary);
-  background: var(--bg-surface);
-  font: inherit;
-  cursor: pointer;
-}

@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { BookOpen, Menu, PanelRightClose, PanelRightOpen, Sparkles } from "lucide-react";
@@ -105,7 +106,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
     </div></header>
     {rename !== null && <WorkbenchAgentDialog title="重命名对话" onClose={() => setRename(null)}><form onSubmit={event => { event.preventDefault(); if (rename.trim()) void props.onRenameTitle(rename.trim()).then(() => setRename(null)); }}><label>对话名称<input value={rename} maxLength={120} onChange={event => setRename(event.target.value)} /></label><div className="wb-agent-dialog-actions"><button type="button" onClick={() => setRename(null)}>取消</button><button className="wb-agent-primary" disabled={!rename.trim()}>保存名称</button></div></form></WorkbenchAgentDialog>}
     <div ref={historyRef} className="wb-message-history" onScroll={onHistoryScroll} hidden={props.hidden} tabIndex={0} aria-label="对话记录">
-      {state.sessionLoading && <p role="status">正在读取对话…</p>}
+      {state.sessionLoading && <LoadingSkeleton layout="inline" label="正在读取对话…" />}
       {state.sessionFailure ? <WorkbenchContentState failure={state.sessionFailure} onRetry={props.onRefresh} retryLabel="重新读取对话" /> : state.sessionError && <p role="alert">{/[\u3400-\u9fff]/.test(state.sessionError) ? state.sessionError : "加载失败，请稍后重试"}<button onClick={props.onRefresh}>重新读取对话</button></p>}
       {state.sessionDetail?.turnsNextCursor && <button disabled={props.disabled || props.busy || props.recoveryBusy || state.turnsPageLoading} onClick={props.onLoadEarlierTurns}>{state.turnsPageLoading ? "正在加载更早请求状态…" : "加载更早请求状态"}</button>}
       {state.turnsPageError && <p role="alert">{state.turnsPageError}</p>}
@@ -144,7 +145,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
           ? () => props.onRetryUncertainTurn(failure.sessionId!) : undefined}
         onDismiss={failure.inspected && (failure.operationKind !== "turn" || !streaming) ? () => props.onDismissFailure?.(failure) : undefined}
         onRetrySupersede={failure.operationKind === "research_supersede" ? () => props.onRetrySupersede(failure) : undefined} />)}
-      {state.researchCardsLoading && <p role="status">正在读取研究任务…</p>}{state.researchCardsError && <p role="alert">{state.researchCardsError}</p>}
+      {state.researchCardsLoading && <LoadingSkeleton layout="inline" label="正在读取研究任务…" />}{state.researchCardsError && <p role="alert">{state.researchCardsError}</p>}
       {state.researchCards.map(card => card.status === "pending_confirmation" ? <ResearchConfirmCard key={`${card.callId}:${card.draftVersion}`} card={card} projects={state.projects} standalone={standalone} memberRole={props.memberRole}
         disabled={props.disabled || Object.values(state.pendingFailures).some(failure => failure.operationKind === "research_supersede" || (failure.callId === card.callId && failure.category === "status_unknown"))} busy={props.busy} usage={state.usage} onStart={input => props.onStartResearch(input, card)} onPrepare={input => props.onPrepareResearch(input, card)} onConfirm={input => props.onConfirmResearch(card, input)} onCancel={() => props.onRejectResearch(card)} />
         : <ResearchProgressCard key={card.callId} card={card} onOpenReport={props.onOpenReport} onRefresh={() => props.onRefreshResearch(card.callId)} />)}

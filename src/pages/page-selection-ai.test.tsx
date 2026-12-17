@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import * as sessionModule from "./WorkbenchSession";
+import { WorkbenchNotesApi } from "./workbench-notes-api";
+import { WorkbenchApi } from "./workbench-api";
 import { MemoryRouter } from "react-router-dom";
 import { AgentSelectionProvider } from "./AgentSelectionContext";
 import PublicContentSelection from "./PublicContentSelection";
@@ -16,7 +19,7 @@ const {Buffer} = await vi.importActual<{Buffer: {from: (input: ArrayBuffer) => U
 const rectangles = ["getClientRects", "getBoundingClientRect"] as const;
 const original = rectangles.map(key => Object.getOwnPropertyDescriptor(Range.prototype, key));
 afterEach(() => {
-  cleanup(); window.getSelection()?.removeAllRanges(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
+  cleanup(); vi.restoreAllMocks(); window.getSelection()?.removeAllRanges(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
   rectangles.forEach((key, i) => { if (original[i]) Object.defineProperty(Range.prototype, key, original[i]!); else Reflect.deleteProperty(Range.prototype, key); });
 });
 
@@ -32,10 +35,19 @@ it("captures topic DOM text against a hashed snapshot and hands only fixed coord
     {text: "示例专题", context: "示例专题"}, {text: "甲😀乙", context: "示例专题"},
   ]};
   const raw = JSON.stringify(doc), version = createHash("sha256").update(raw).digest("hex");
-  const fetcher = vi.fn(async (url: string) => url.endsWith("index.json")
-    ? Response.json({"/topics/sample": version}) : new Response(raw));
+  let ready!: () => void;
+  const wait = new Promise<void>(resolve => { ready = resolve; });
+  const fetcher = vi.fn(async (url: string) => {
+    await wait;
+    if (url.startsWith('/api/feedback/v1/topic-comments?')) return Response.json({ items: [], next: null });
+    return url.endsWith("index.json") ? Response.json({"/topics/sample": version}) : new Response(raw);
+  });
   vi.stubGlobal("fetch", fetcher);
-  const openSelection = vi.fn();
+  vi.spyOn(WorkbenchNotesApi.prototype, "listItems").mockResolvedValue({ items: [], hasMore: false, nextCursor: null });
+  vi.spyOn(sessionModule, "useWorkbenchSession").mockReturnValue({
+    api: new WorkbenchApi(), session: {member: {user_id: "reader", role: "researcher"}}
+  } as sessionModule.WorkbenchSessionState);
+  const openSelection = vi.fn().mockReturnValue(true);
   render(<MemoryRouter initialEntries={["/topics/sample"]}><AgentSelectionProvider value={{openSelection}}>
     <main id="main-content"><h1>示例专题</h1><p>甲😀乙</p></main><PageContentFeedback/>
   </AgentSelectionProvider></MemoryRouter>);
@@ -43,22 +55,27 @@ it("captures topic DOM text against a hashed snapshot and hands only fixed coord
   const range = document.createRange(); range.setStart(paragraph.firstChild!, 1); range.setEnd(paragraph.firstChild!, 3);
   window.getSelection()?.addRange(range);
   fireEvent.pointerUp(paragraph);
-  fireEvent.click(await screen.findByRole("button", {name: "展开选文面板"}));
-  const panel = screen.getByRole("complementary", {name: "原文选取"});
-  await waitFor(() => expect(within(panel).getByRole("button", {name: "放入AI助手"})).toBeTruthy());
+  expect(screen.getByText("正在核对选文…")).toBeTruthy();
+  expect(screen.queryByRole("button", {name: "问 AI"})).toBeNull();
+  ready();
+  await screen.findByRole("button", {name: "问 AI"});
+  const panel = screen.getByRole("complementary", {name: "专题选文"});
   // Native pointerup and the delayed selectionchange may describe the same range.
   // Reprocessing it must not collapse the shared panel or reset its actions.
   fireEvent.pointerUp(paragraph);
   await new Promise(resolve => setTimeout(resolve, 200));
-  expect(screen.getByRole("button", {name: "展开选文面板"}).getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("complementary", {name: "专题选文"})).toBe(panel);
   expect(openSelection).not.toHaveBeenCalled();
-  fireEvent.click(within(panel).getByRole("button", {name: "放入AI助手"}));
+  fireEvent.click(within(panel).getByRole("button", {name: "问 AI"}));
+  expect(openSelection).not.toHaveBeenCalled();
+  fireEvent.click(within(panel).getByRole("button", {name: "通俗解释"}));
+  fireEvent.click(within(panel).getByRole("button", {name: "发送给小马"}));
   expect(openSelection).toHaveBeenCalledWith({id: expect.any(String), kind: "public_selection", label: "专题选文",
-    dailyReportId: `page:topics-sample@${version}`, anchor: "pub-sel:v1?ptr=%2Fblocks%2F1&s=1&e=2"}, "😀");
-  expect(fetcher.mock.calls.every(([url]) => !url.includes("/api/"))).toBe(true);
+    dailyReportId: `page:topics-sample@${version}`, anchor: "pub-sel:v1?ptr=%2Fblocks%2F1&s=1&e=2"}, "😀", "请用通俗的话解释选中这段话的意思。");
+  expect(fetcher.mock.calls.every(([url]) => !url.includes("/api/") || url.startsWith("/api/feedback/v1/topic-comments?"))).toBe(true);
   expect(screen.queryByRole("button", {name: "选文反馈"})).toBeNull();
   expect(document.querySelector(".page-feedback-tools")).toBeNull();
-  expect(screen.getByRole("button", {name: "展开选文面板"}).getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("complementary", {name: "专题选文"})).toBeNull();
 });
 
 
@@ -73,8 +90,7 @@ it("keeps the marked reader as the sole owner and does not fetch page snapshots"
   </main><PageContentFeedback/></MemoryRouter>);
   const paragraph=screen.getByText(text), range=document.createRange();
   range.selectNodeContents(paragraph);window.getSelection()?.addRange(range);fireEvent.pointerUp(paragraph);
-  fireEvent.click(await screen.findByRole("button",{name:"展开选文面板"}));
-  expect(screen.getAllByRole("complementary",{name:"原文选取"})).toHaveLength(1);
+  expect(await screen.findAllByRole("complementary",{name:"专题选文"})).toHaveLength(1);
   expect(selected).toHaveBeenLastCalledWith(expect.objectContaining({highlightText:text}));
   expect(fetcher).not.toHaveBeenCalled();
 });

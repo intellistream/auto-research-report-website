@@ -4,7 +4,13 @@
 <title>负载分析 · 推理性能研报</title>
 <link rel="stylesheet" href="./observatory.css">
 <aside class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div>推理性能研报<small>SAGE · WORKLOAD</small></div></div><a class="workbench-return" href="../#/">← 返回研报总览</a><div class="nav-label">观测与分析</div><nav aria-label="页面导航"><a class="active" href="#data-import">当前结果</a><a href="#anomaly-decisions">诊断总览</a><a href="#batch">关系与证据</a><a href="#within-analysis">类内分析</a><a href="#supplementary-stage">分布与对照</a><a href="#review-stage">AI 分析</a></nav><div class="sidebar-foot">C · 负载条件　B · 实际行为<br>P · 系统压力　Z · 运行配置</div></aside>
-<header class="page-header" id="overview"><nav class="workload-path" aria-label="面包屑"><a href="../#/">推理性能研报</a> / 负载分析</nav><h1>负载异常诊断</h1><p id="load-status" role="status">正在读取分析结果…</p></header>
+<header class="page-header" id="overview"><nav class="workload-path" aria-label="面包屑"><a href="../#/">推理性能研报</a> / 负载分析</nav><h1>负载异常诊断</h1></header>
+<div id="load-status">
+  <div class="loading-skeleton" role="status" aria-label="读取负载分析结果" aria-busy="true">
+    <div class="skeleton-lines" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+    <div class="skeleton-lines" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+  </div>
+</div>
 <section class="panel" id="data-import">
 <div class="source-heading">
 <div><h2>当前分析结果</h2><p id="website-status"></p><div class="source-meta" id="active-run"></div></div>

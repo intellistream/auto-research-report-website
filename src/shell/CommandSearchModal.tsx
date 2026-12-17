@@ -1,5 +1,6 @@
 import stageNames from "../inference-stages.json";
 import { navigationTerm, normalizeTerms } from "../navigation-terms";
+import { ACLGRAPH_PROBLEMS } from "../pages/aclgraph-problems";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowUpRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -9,7 +10,7 @@ import type { FlowIndex } from "../pages/chapter-intros";
 import type { TopicIndex } from "../pages/TopicPages";
 import { uniquePRs } from "../pages/ReportTrends";
 import { useJson, type Catalog } from "../pages/report-preview-data";
-import { ACLGRAPH_PROBLEMS, formatRepositoryLabel, getAclGraphAnalysisStats, getAclGraphCardEntries, type AclGraphProblem } from "../pages/aclgraph-analysis";
+import { formatRepositoryLabel, getAclGraphAnalysisStats, getAclGraphCardEntries, type AclGraphProblem } from "../pages/aclgraph-analysis";
 import { rsiAnalysisPath, rsiProblems } from "../pages/rsi-analysis";
 import { DISTRIBUTED_PARALLEL_PROBLEMS, DISTRIBUTED_PARALLEL_PATH } from "../pages/distributed-parallel";
 
@@ -342,7 +343,7 @@ export interface CommandSearchModalProps {
 
 export default function CommandSearchModal({ open, onClose, days, catalog, initialQuery = "" }: CommandSearchModalProps) {
   const [attempts, setAttempts] = useState({ report: 0, mod: 0, pr: 0, topic: 0 });
-  const fallbackCatalog = useJson<Catalog>(open && !catalog ? "catalog.json" : undefined, attempts.report);
+  const fallbackCatalog = useJson<Catalog>(open && !catalog ? "catalog.json" : undefined, { attempt: attempts.report });
   const resolvedCatalog = catalog || fallbackCatalog?.data;
   const resolvedDays = days.length ? days : Object.keys(resolvedCatalog?.days || {}).sort().reverse();
   const modIndex = useFullModSearchIndex(open, attempts.mod);
@@ -353,8 +354,8 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
 
-  const flowResult = useJson<FlowIndex>(open ? "flow-index.json" : undefined, attempts.pr);
-  const topicResult = useJson<TopicIndex>(open ? "topics.json" : undefined, attempts.topic);
+  const flowResult = useJson<FlowIndex>(open ? "flow-index.json" : undefined, { attempt: attempts.pr });
+  const topicResult = useJson<TopicIndex>(open ? "topics.json" : undefined, { attempt: attempts.topic });
 
   useEffect(() => {
     if (!open) return;

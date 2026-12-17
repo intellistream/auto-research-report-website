@@ -150,7 +150,10 @@ class RequestBoundary:
         max_seconds = 5 if local_auth else MAX_BODY_SECONDS
         if notes_batch:
             max_bytes, max_seconds = 1024 * 1024, 30
-        elif scope["method"] == "POST" and canonical_path == "/api/feedback/v1/items":
+        elif scope["method"] == "POST" and canonical_path in {
+            "/api/feedback/v1/items",
+            "/api/feedback/v1/topic-comments",
+        }:
             max_bytes, max_seconds = 320 * 1024, 15
         elif (
             scope["method"] == "PATCH"

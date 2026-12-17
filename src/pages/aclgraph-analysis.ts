@@ -1,6 +1,3 @@
-import problems12 from "./aclgraph-data/problems-1-2.json";
-import problems34 from "./aclgraph-data/problems-3-4.json";
-import problems56 from "./aclgraph-data/problems-5-6.json";
 import { DEFINITION_LABELS } from "./analysis-text";
 
 export type AclGraphBadgeTone = "green" | "blue" | "orange" | "indigo" | "gold" | "teal" | "gray";
@@ -408,16 +405,10 @@ export function loadProblems(chunks: readonly unknown[]): readonly AclGraphProbl
   return Object.freeze((problems as AclGraphProblem[]).sort((a, b) => a.index - b.index));
 }
 
-export const ACLGRAPH_PROBLEMS: readonly AclGraphProblem[] = loadProblems([problems12, problems34, problems56]);
 export type AclGraphModalEntry = { problem: AclGraphProblem; card: AclGraphCard; globalIndex: number; problemCardIndex: number };
 
-export function getAclGraphProblems(): readonly AclGraphProblem[] { return ACLGRAPH_PROBLEMS; }
-export function getAclGraphProblemById(id: string): AclGraphProblem | undefined {
-  return ACLGRAPH_PROBLEMS.find(problem => problem.id === id);
-}
-
 /** Stable order: problem.index, then papers, then PRs. Both indices are zero-based. */
-export function getAclGraphCardEntries(problems: readonly AclGraphProblem[] = ACLGRAPH_PROBLEMS): AclGraphModalEntry[] {
+export function getAclGraphCardEntries(problems: readonly AclGraphProblem[]): AclGraphModalEntry[] {
   const entries: AclGraphModalEntry[] = [];
   for (const problem of [...problems].sort((a, b) => a.index - b.index)) {
     const cards: AclGraphCard[] = [...problem.papers, ...problem.prs];
@@ -426,12 +417,12 @@ export function getAclGraphCardEntries(problems: readonly AclGraphProblem[] = AC
   return entries;
 }
 
-export function findAclGraphCardById(cardId: string, problems: readonly AclGraphProblem[] = ACLGRAPH_PROBLEMS): AclGraphModalEntry | undefined {
+export function findAclGraphCardById(cardId: string, problems: readonly AclGraphProblem[]): AclGraphModalEntry | undefined {
   return getAclGraphCardEntries(problems).find(entry => entry.card.id === cardId);
 }
 
 /** No wrap at either boundary. Pass [problem] for a scoped sequence, or use withinProblem on the global sequence. */
-export function getAdjacentAclGraphCards(cardId: string, problems: readonly AclGraphProblem[] = ACLGRAPH_PROBLEMS) {
+export function getAdjacentAclGraphCards(cardId: string, problems: readonly AclGraphProblem[]) {
   const entries = getAclGraphCardEntries(problems);
   const index = entries.findIndex(entry => entry.card.id === cardId);
   const current = index < 0 ? undefined : entries[index];
@@ -454,7 +445,7 @@ export function getAclGraphRepositoryCounts(problems: readonly AclGraphProblem[]
   return counts;
 }
 
-export function getAclGraphAnalysisStats(problems: readonly AclGraphProblem[] = ACLGRAPH_PROBLEMS) {
+export function getAclGraphAnalysisStats(problems: readonly AclGraphProblem[]) {
   const cards = getAclGraphCardEntries(problems).map(entry => entry.card);
   const papers = cards.filter((card): card is AclGraphPaperCard => card.kind === "paper");
   const prs = cards.filter((card): card is AclGraphPrCard => card.kind === "pr");

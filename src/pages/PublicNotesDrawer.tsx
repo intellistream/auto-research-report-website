@@ -1,4 +1,6 @@
 import { loginRouteFor } from "./workbench-navigation";
+import LoadingSkeleton from "../shell/LoadingSkeleton";
+import { NoteBody } from "./WorkbenchNoteField";
 import OriginalNotesDrawer from "./OriginalNotesDrawer";
 import WorkbenchLocalFileNotes, { type LocalFileNotesProps } from "./WorkbenchLocalFileNotes";
 import { loadPublicNotes } from "./public-notes-load";
@@ -12,7 +14,7 @@ import {
   isAgentAbortError,
   type PrivateNoteItem,
 } from "./workbench-agent-contracts";
-import { publicSelectionPath, sourceIdentity, type PublicSelection, type PublicSource, type PublicTarget } from "./public-content-source";
+import { readerKind, publicSelectionPath, sourceIdentity, type PublicSelection, type PublicSource, type PublicTarget } from "./public-content-source";
 import {
   PUBLIC_NOTES_SOURCE_APP,
   buildPublicNoteUpsert,
@@ -70,6 +72,7 @@ function freshKey(externalNoteId: string, version: number): string {
 }
 
 function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, requestedNotes, onRequestedNotesHandled }: PublicNotesDrawerProps) {
+  const rich = readerKind(source) !== "page";
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const identity = useMemo(() => {
     try {
@@ -108,7 +111,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
     const ids = new Set(focusGroup.ids);
     return groups.current.filter((view) => ids.has(view.externalNoteId));
   }, [focusGroup, groups]);
-  const canWrite = Boolean(session && session.member.role !== "viewer");
+  const canWrite = Boolean(session && !session.member.read_only && session.member.role !== "viewer");
 
   const fetchAll = useCallback(async (signal?: AbortSignal) => {
     const client = apiRef.current;
@@ -273,7 +276,8 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
     onRequestedNotesHandled?.();
   }, [requestedNotes, items, loadedOnce, startEdit, onRequestedNotesHandled]);
 
-  const save = useCallback(async (draft: NoteEditorDraft) => {    const client = apiRef.current;
+  const save = useCallback(async (draft: NoteEditorDraft) => {
+    const client = apiRef.current;
     if (!client || !editor) return;
     const token = saveToken.current + 1;
     saveToken.current = token;
@@ -281,8 +285,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
     const controller = new AbortController();
     saveAbort.current = controller;
 
-    const noteMarkdown = draft.noteMarkdown.trim();
-    const sig = JSON.stringify([noteMarkdown, draft.color, draft.tags]);
+    const sig = JSON.stringify([draft.noteMarkdown, draft.color, draft.tags]);
     const reuseAttempt = editor.attemptSig === sig && Boolean(editor.idempotencyKey) && Boolean(editor.updatedAt);
     const idempotencyKey = reuseAttempt ? editor.idempotencyKey : freshKey(editor.externalNoteId, editor.version);
     const updatedAt = reuseAttempt ? editor.updatedAt : new Date().toISOString();
@@ -293,7 +296,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
       updatedAt,
       target: editor.target,
       highlightText: editor.highlightText,
-      draft: { noteMarkdown, color: draft.color, tags: draft.tags },
+      draft,
     });
     const sizeProblem = checkPublicNoteSize(event);
     if (sizeProblem) {
@@ -378,7 +381,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
     return (
       <li key={view.externalNoteId} className="public-notes-item" data-color={view.color}>
         <blockquote>{sliceCodePoints(view.highlightText, 160)}</blockquote>
-        {view.noteMarkdown ? <p className="public-notes-note">{view.noteMarkdown}</p> : null}
+        {view.noteMarkdown ? <NoteBody className="public-notes-note" text={view.noteMarkdown} /> : null}
         <div className="public-notes-meta">
           {view.tags.map((tag) => <span key={tag} className="public-notes-tag">#{tag}</span>)}
           <time dateTime={view.updatedAt}>{view.updatedAt.slice(0, 10)}</time>
@@ -393,7 +396,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
   };
 
   return <OriginalNotesDrawer open={open} onOpen={() => setOpen(true)} onClose={close} onCollapse={() => setOpen(false)}
-    count={groups.current.length} subtitle={`${source.kind === "daily" ? "日报" : "专题"} · ${source.id}`} id="public-notes-drawer">
+    count={groups.current.length} subtitle={rich ? "仅自己可见" : `${source.kind === "daily" ? "日报" : "专题"} · ${source.id}`} id="public-notes-drawer">
         {session && quota && <p className="public-notes-empty" role="status">本人笔记 {quota.used} / {quota.limit} 条{quota.remaining === 0 ? " · 已达上限，可编辑或删除已有笔记，删除后可新增。" : ""}</p>}
         {!session ? (
           <div className="public-notes-empty">
@@ -402,6 +405,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
           </div>
         ) : editor ? (
           <WorkbenchNoteEditor key={editor.externalNoteId}
+            richText={rich}
             mode={editor.mode}
             initialHighlightText={editor.highlightText}
             initialNoteMarkdown={editor.draft.noteMarkdown}
@@ -419,7 +423,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
           />
         ) : (
           <div className="public-notes-body">
-            {loading ? <p className="public-notes-empty">正在加载笔记…</p> : null}
+            {loading ? <LoadingSkeleton layout="inline" label="正在加载笔记…" /> : null}
             {error ? <p className="public-notes-error" role="alert">{error}</p> : null}
             {focusGroup ? (
               <div className="public-notes-group">
@@ -429,7 +433,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
             ) : null}
             {!loading && !error && loadedOnce && visibleNotes.length === 0 ? (
               <p className="public-notes-empty">
-                {focusGroup ? "这段内容的笔记已全部删除。" : "当前没有笔记。选中正文文字后点「添加笔记」。"}
+                {focusGroup ? "这段内容的笔记已全部删除。" : rich ? "当前没有笔记。选中正文文字后点「记笔记」。" : "当前没有笔记。选中正文文字后点「添加笔记」。"}
               </p>
             ) : null}
             {truncated && !focusGroup ? <p className="public-notes-empty">部分笔记尚未加载完成，请刷新后重试。</p> : null}

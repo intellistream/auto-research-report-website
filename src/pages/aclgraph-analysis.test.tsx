@@ -1,3 +1,4 @@
+import { ACLGRAPH_PROBLEMS } from "./aclgraph-problems";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -7,7 +8,7 @@ import AclGraphTopic, { AclGraphTopicCard, resolveAclGraphSearch } from "./AclGr
 import AclGraphAnalysis, { filterAclGraphProblems } from "./AclGraphAnalysis";
 import { resolveModalKeyAction } from "./AclGraphCardModal";
 import {
-  ACLGRAPH_PROBLEMS, ASCEND_APPLICABILITY_BADGES, READ_DEPTH_BADGES, VLLM_STATUS_BADGES,
+  ASCEND_APPLICABILITY_BADGES, READ_DEPTH_BADGES, VLLM_STATUS_BADGES,
   findAclGraphCardById, formatPrStateBadge, formatRepositoryLabel, getAclGraphAnalysisStats,
   getAclGraphCardEntries, getAdjacentAclGraphCards, getVenueBadge, safeAnalysisUrl, validateAclGraphProblems,
   type AclGraphProblem, type AclGraphVenueTier,
@@ -30,8 +31,8 @@ describe("ACL Graph analysis schema", () => {
   it("accepts legacy fixtures and derives live statistics without quotas", () => {
     expect(validateAclGraphProblems(fixtureProblems)).toEqual([]);
     expect(validateAclGraphProblems(ACLGRAPH_PROBLEMS)).toEqual([]);
-    const cards = getAclGraphCardEntries();
-    expect(getAclGraphAnalysisStats()).toMatchObject({
+    const cards = getAclGraphCardEntries(ACLGRAPH_PROBLEMS);
+    expect(getAclGraphAnalysisStats(ACLGRAPH_PROBLEMS)).toMatchObject({
       problems: ACLGRAPH_PROBLEMS.length,
       papers: ACLGRAPH_PROBLEMS.reduce((n, p) => n + p.papers.length, 0),
       prs: ACLGRAPH_PROBLEMS.reduce((n, p) => n + p.prs.length, 0),
@@ -84,21 +85,21 @@ describe("ACL Graph analysis schema", () => {
       ["pr-vllm-ascend-22737", "merged"], ["pr-vllm-ascend-23481", "open"],
       ["pr-vllm-ascend-23804", "open"], ["pr-vllm-63155", "merged"], ["pr-vllm-ascend-20427", "open"],
     ]) {
-      const card = findAclGraphCardById(id)?.card;
+      const card = findAclGraphCardById(id, ACLGRAPH_PROBLEMS)?.card;
       expect(card).toMatchObject({ state });
       expect(card?.evidenceRefs[0]).toMatchObject({ ...evidenceMetadata, sourceRevision: expect.any(String), applicability: expect.any(String) });
-      const html = ssr(<AclGraphAnalysis />, `?view=analysis&card=${id}`);
+      const html = ssr(<AclGraphAnalysis problems={ACLGRAPH_PROBLEMS} />, `?view=analysis&card=${id}`);
       expect(html).toContain("2026-12-09");
       expect(html).toContain("证据版本");
     }
-    expect(findAclGraphCardById("paper-wisp2026")?.card).toMatchObject({ arxivId: "2606.21868v2", readDepth: "sections" });
-    expect(findAclGraphCardById("paper-freetoken2026")?.card).toMatchObject({ arxivId: "2608.16157v1", readDepth: "sections" });
+    expect(findAclGraphCardById("paper-wisp2026", ACLGRAPH_PROBLEMS)?.card).toMatchObject({ arxivId: "2606.21868v2", readDepth: "sections" });
+    expect(findAclGraphCardById("paper-freetoken2026", ACLGRAPH_PROBLEMS)?.card).toMatchObject({ arxivId: "2608.16157v1", readDepth: "sections" });
     expect(ACLGRAPH_PROBLEMS.find(p => p.id === "p6")).toHaveProperty("assessment.status", "no_candidate");
     expect(ACLGRAPH_PROBLEMS.find(p => p.id === "p6")?.gap.researchOpportunity).toBe("");
-    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-23481")?.card)).toContain("0a7b5a3716f952c9f92e52f8c598a59d2ea4be99");
-    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-22737")?.card)).toContain("NPU 性能验证未完成");
-    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-20427")?.card)).toContain("测试在最新 main 同步前");
-    expect(JSON.stringify(findAclGraphCardById("pr-vllm-67279")?.card)).toContain("没有 Ascend 同类泄漏证明");
+    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-23481", ACLGRAPH_PROBLEMS)?.card)).toContain("0a7b5a3716f952c9f92e52f8c598a59d2ea4be99");
+    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-22737", ACLGRAPH_PROBLEMS)?.card)).toContain("NPU 性能验证未完成");
+    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-20427", ACLGRAPH_PROBLEMS)?.card)).toContain("测试在最新 main 同步前");
+    expect(JSON.stringify(findAclGraphCardById("pr-vllm-67279", ACLGRAPH_PROBLEMS)?.card)).toContain("没有 Ascend 同类泄漏证明");
   });
 
   it("rejects incomplete suggested definitions and keeps state-only topics searchable", () => {

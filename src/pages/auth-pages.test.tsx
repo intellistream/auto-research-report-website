@@ -312,7 +312,6 @@ describe.each(["login", "register"])("logout during local %s", kind => {
     expect(fetcher.mock.calls.find(([path]) => path === `/auth/local/${kind}`)![1].signal.aborted).toBe(true);
     expect(fetcher.mock.calls.filter(([path]) => path === "/api/session")).toHaveLength(2);
     expect(fetcher.mock.calls.filter(([path]) => path === logoutPath)).toHaveLength(1);
-    expect(latestState?.message).toBe(all ? "已退出所有设备。" : "已退出当前设备。");
     expect(latestState?.logoutRetry).toBeNull(); expect(cookie).toBe(false);
     await act(async () => { resolveAuth(json(alice)); fireEvent(window, new Event("focus")); });
     expect(fetcher.mock.calls.filter(([path]) => path === "/api/session")).toHaveLength(3);
@@ -332,19 +331,19 @@ describe.each(["login", "register"])("logout during local %s", kind => {
       await latestState!.logout(false); await cancelled; resolveAuth(json(sessionFor()));
     });
     expect(fetcher.mock.calls.find(([path]) => path === "/api/session/logout")![1].headers["X-CSRF-Token"]).toBe("server-csrf");
-    expect(latestState?.message).toBe("已退出当前设备。"); expect(latestState?.logoutRetry).toBeNull();
+    expect(latestState?.logoutRetry).toBeNull();
   });
-  it("accepts a 401 from the revocation request as confirmation that the session is gone", async () => {
+  it.each([false, true])("a 401 confirms only the current session is gone (all=%s)", async all => {
     let resolveAuth!: (response: Response) => void;
     authReply = () => { sessionReply = () => json({ ...sessionFor(), csrf_token: "server-csrf" }); return new Promise(done => { resolveAuth = done; }); };
     otherReply = () => anonymous();
     show(`/${kind}`); const button = await ready(kind === "register");
     if (kind === "register") fillRegister(); else fillLogin();
     fireEvent.click(button);
-    await act(async () => { await latestState!.logout(false); resolveAuth(json(sessionFor())); });
-    expect(fetcher.mock.calls.find(([path]) => path === "/api/session/logout")![1].headers["X-CSRF-Token"]).toBe("server-csrf");
+    await act(async () => { await latestState!.logout(all); resolveAuth(json(sessionFor())); });
+    expect(fetcher.mock.calls.find(([path]) => path === (all ? "/api/session/logout-all" : "/api/session/logout"))![1].headers["X-CSRF-Token"]).toBe("server-csrf");
     expect(latestState?.logoutRetry).toBeNull(); expect(latestState?.checking).toBe(false);
-    expect(latestState?.message).toBe("登录会话已失效，请重新登录。");
+    expect(Boolean(latestState?.message)).toBe(all);
     expect(screen.getByTestId("identity").textContent).toBe("anonymous");
   });
   it.each(["authentication_required", "session_expired", "session_revoked"])("confirms logout when the server reports %s", async code => {
@@ -357,7 +356,7 @@ describe.each(["login", "register"])("logout during local %s", kind => {
     await act(async () => { await latestState!.logout(false); resolveAuth(json(sessionFor())); });
     expect(fetcher.mock.calls.filter(([path]) => path === "/api/session")).toHaveLength(2);
     expect(fetcher.mock.calls.some(([path]) => path.startsWith("/api/session/logout"))).toBe(false);
-    expect(latestState?.message).toBe("已退出当前设备。"); expect(latestState?.logoutRetry).toBeNull();
+    expect(latestState?.logoutRetry).toBeNull();
     expect(latestState?.checking).toBe(false); expect(screen.getByTestId("identity").textContent).toBe("anonymous");
   });
   it.each([[false, "network"], [true, "network"], [false, "server"], [false, "unexpected401"], [true, "logout"]] as const)("retries unconfirmed logout (all=%s, failure=%s)", async (all, failure) => {
@@ -389,11 +388,10 @@ describe.each(["login", "register"])("logout during local %s", kind => {
     await act(async () => { resolveAuth(json(alice)); fireEvent(window, new Event("focus")); });
     expect(fetcher).toHaveBeenCalledTimes(calls);
     fail = false; fireEvent.click(screen.getByRole("button", { name: "重试退出" }));
-    await screen.findByText(all ? "已退出所有设备。" : "已退出当前设备。");
+    await waitFor(() => expect(latestState?.checking).toBe(false));
     expect(latestState?.logoutRetry).toBeNull(); expect(latestState?.checking).toBe(false);
     expect(fetcher.mock.calls.filter(([path]) => path === "/api/session")).toHaveLength(failure === "logout" ? 2 : 3);
     expect(fetcher.mock.calls.filter(([path]) => path === logoutPath)).toHaveLength(failure === "logout" ? 2 : 1);
-    expect(latestState?.message).toBe(all ? "已退出所有设备。" : "已退出当前设备。");
     expect(cookie).toBe(false); expect(screen.getByTestId("identity").textContent).toBe("anonymous");
     await act(async () => { fireEvent(window, new Event("focus")); });
     expect(screen.getByTestId("identity").textContent).toBe("anonymous");
@@ -478,7 +476,6 @@ describe("auth routing and deployment modes", () => {
     await screen.findByRole("heading", { name: route === "/login" ? "登录" : "创建账号" });
     await ready(route === "/register");
     expect(fetcher.mock.calls.some(([path]) => String(path).includes("catalog.json"))).toBe(true);
-    expect(screen.queryByText("正在加载日报档案…")).toBeNull();
     expect(screen.getByRole("form", { name: route === "/login" ? "用户名密码登录" : "注册账号" })).toBeTruthy();
   });
   it.each(["/login", "/register"])("redirects an authenticated visitor away from %s", async route => {

@@ -3,6 +3,7 @@ import type { MouseEventHandler, ReactNode } from "react";
 import { Link, useParams, useSearchParams, type To } from "react-router-dom";
 import RelatedGroupMods from "../features/group-mods/RelatedGroupMods";
 import { relatedResearchMods } from "../features/group-mods/research-topics";
+import "./topic-frame.css";
 import "./topic-detail.css";
 
 type TopicSection = {

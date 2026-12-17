@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { localFileError, type WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import type { LocalFileContext, LocalFileQuota, LocalFileRecord, NewFileBinding } from "./workbench-local-files-types";
@@ -48,7 +49,7 @@ export default function WorkbenchLocalFilesPanel({ api, context, projects, sessi
     {context.manage && quotaError && <p role="status">无法读取用量：{quotaError}</p>}
     <div className="wb-file-actions">{onUpload && <button type="button" disabled={!canWrite || busy || uploadDisabled} onClick={onUpload}>上传文献</button>}
       <button type="button" disabled={busy || loading} onClick={() => setRevision(v => v + 1)}>{loading ? "刷新中…" : "刷新"}</button></div>
-    {loading && <p role="status">正在读取文件…</p>}{error && <p role="alert">{error}</p>}
+    {loading && <LoadingSkeleton layout="inline" label="正在读取文件…" />}{error && <p role="alert">{error}</p>}
     {!loading && !error && !files.length && <p>暂无本地文献。</p>}
     {files.map(file => <article className="wb-file-card" key={file.fileId} aria-label={file.filename}>
       <div className="wb-file-summary">

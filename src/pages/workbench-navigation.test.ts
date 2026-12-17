@@ -79,3 +79,18 @@ describe("same-site login return", () => {
     expect(siteLoginReturn("/reports", "#//other.org")).toBe("/#/reports");
   });
 });
+
+describe("daily reader sign-in", () => {
+  it.each(["#25916", "25916", "中文 检索"])("preserves %s through both login routes", readerQuery => {
+    const path = "/reports/2026-12-14";
+    const search = "?" + new URLSearchParams({ readerSource: "ascend", readerQuery, version: "abc", section: "chapter-3" });
+    const next = new URL(loginRouteFor(path, search), "https://test.org").searchParams.get("next");
+    expect(next).toBe(path + search);
+    expect(safeNextPath(next)).toBe(next);
+    expect(siteLoginReturn(path, search)).toBe("/#" + next);
+    expect(new URL(githubLoginHref(next!), "https://test.org").searchParams.get("return_to")).toBe("/#" + next);
+  });
+  it.each(["%252325916", "%23evil", "#25916", "%2325916%0a"])("rejects unsafe reader input %s", value => {
+    expect(safeNextPath("/reports/2026-12-14?readerQuery=" + value)).toBe("/research");
+  });
+});

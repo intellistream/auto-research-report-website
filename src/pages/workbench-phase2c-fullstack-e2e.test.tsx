@@ -119,7 +119,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
       checking: false, validating: false, checkError: "", session: { authenticated: true },
     }));
     await screen.findByText("已定位到该版本的原文");
-    fireEvent.click(screen.getByRole("button", { name: "展开选文面板" }));
+    fireEvent.click(screen.getByRole("button", { name: "问 AI" }));
     fireEvent.click(screen.getByRole("button", { name: "放入AI助手" }));
     const dialog = await screen.findByRole("dialog", { name: "小马 AI 检索" });
     fireEvent.click(within(dialog).getByRole("button", { name: "查看选文原文" }));

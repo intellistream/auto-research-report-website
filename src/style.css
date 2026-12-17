@@ -1262,12 +1262,6 @@ input[type="date"] {
 .narrow > .badge {
   margin-left: 20px;
 }
-.loading {
-  text-align: center;
-  font-size: 13px;
-  color: #8ea396;
-  padding: 150px 20px;
-}
 .no-results {
   text-align: center;
   color: #9aa99e;

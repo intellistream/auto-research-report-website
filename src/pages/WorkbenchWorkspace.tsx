@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Files, Folder, List, MoreHorizontal, SquarePen } from "lucide-react";
 import { ConversationWorkbenchApi, WorkbenchError, errorMessage, isAbort, validId, type WorkbenchApi, type Study, type Conversation, type Usage } from "./workbench-api";
@@ -134,7 +135,7 @@ export default function WorkbenchWorkspace({ initialQuestion = "", api, availabl
       <aside id="wb-studies" className={"wb-studies" + (mobileList ? " wb-list-open" : "")} aria-label="项目与对话">
         <div className="wb-workspace-actions"><button aria-label="新建对话" onClick={fresh}><SquarePen size={18} aria-hidden="true" />新建对话</button><button aria-current={overview ? "page" : undefined} onClick={() => navigate({ view: "reports" })}><Files size={18} aria-hidden="true" />报告总览</button></div>
         <div className="wb-study-tools"><input aria-label="搜索本人对话与项目" type="search" value={search} onChange={event => { setItems([]); setCurrent(undefined); setSearch(event.target.value); }} placeholder="搜索对话或项目" /></div>
-        {loading && !items.length && <Notice>正在读取工作区…</Notice>}{listError && <Notice error>{listError}<button onClick={change}>重新读取列表</button></Notice>}{projectError && <Notice error>项目列表暂未更新。<button onClick={change}>重新读取项目</button></Notice>}
+        {loading && !items.length && <LoadingSkeleton layout="section" label="正在读取工作区…" />}{listError && <Notice error>{listError}<button onClick={change}>重新读取列表</button></Notice>}{projectError && <Notice error>项目列表暂未更新。<button onClick={change}>重新读取项目</button></Notice>}
         {projects.filter(project => !search || project.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()) || visible.some(item => item.projectId === project.id)).map(project => {
           const folded = collapsed.has(project.id), entries = visible.filter(item => item.projectId === project.id);
           return <section className="wb-project-group" key={project.id}><div className="wb-project-heading-row"><button className="wb-project-heading" aria-expanded={!folded} aria-controls={"wb-project-" + project.id} onClick={() => setCollapsed(old => { const next = new Set(old); if (folded) next.delete(project.id); else next.add(project.id); return next; })}>{folded ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}<Folder size={16} aria-hidden="true" /><span title={project.name}>{project.name}</span></button>

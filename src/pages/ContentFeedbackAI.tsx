@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useRef, useState } from "react";
 import ContentFeedbackImprovement from "./ContentFeedbackImprovement";
 import type { WorkbenchApi } from "./workbench-api";
@@ -82,7 +83,7 @@ export default function ContentFeedbackAI({ api, inspect, refreshKey = 0 }: {
         <option value="">全部</option>{Object.entries(states).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label><button type="button" disabled={busy} onClick={reload}>重新核对任务</button></div>
       {error && <p role="alert">{error}</p>}
-      {!page && !error && <p role="status">正在读取周期任务…</p>}
+      {!page && !error && <LoadingSkeleton layout="inline" label="正在读取周期任务…" />}
       {page?.total === 0 && <p>暂无符合条件的周期任务。此处为空不表示周期调度已启用。</p>}
       <ul className="feedback-rows">{page?.items.map(item => <li key={item.id}><button type="button" className="feedback-row"
         aria-pressed={selected === item.id} disabled={busy} onClick={() => { clear(); setSelected(item.id); setRefresh(n => n + 1); }}>

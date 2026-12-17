@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import "./report-controls.css";
 import { useMemo } from "react";
 import ResearchIndex from "./ResearchIndex";
@@ -58,9 +59,7 @@ export default function OverviewPage({
           无法读取 PR 索引。{localReports && "请检查本地日报导入结果。"}
         </div>
       ) : !data ? (
-        <div className="overview-status-card" role="status">
-          正在读取日报与推理环节索引…
-        </div>
+        <LoadingSkeleton label="日报与推理环节索引" layout="grid" />
       ) : data.schemaVersion !== 1 || !Array.isArray(data.entries) ? (
         <div className="overview-status-card error" role="alert">
           PR 索引版本或格式不受支持。

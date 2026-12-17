@@ -1,3 +1,4 @@
+import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-problems";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -11,7 +12,6 @@ import index from "../../../public/group-research/index.json";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
 import { modTopicProblems, relatedResearchMods, researchTopicLinks } from "./research-topics";
 import TopicDetailLayout from "../../pages/TopicDetailLayout";
-import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-analysis";
 import { directions } from "../../pages/control-plane-directions";
 import parallelProblems from "../../pages/distributed-parallel-data/problems.json";
 import { INFERENCE_DIAGNOSIS_PROBLEMS } from "../../pages/inference-diagnosis";
@@ -143,7 +143,6 @@ describe("research overview and preserved snapshot routes", () => {
       "e4488783eb1150f030094058feec8feae5337082/MOD_METADATA.json", "problem=shared-prefix-hbm-reads", "problem=p2"])
       expect(detail).toContain(text);
     expect(render("/group-mods?researchMod=" + id + "&section=compare")).toContain("没有同条件对测");
-    expect(render("/group-mods?snapshot=" + index.currentSnapshotId)).toContain("正在核验并打开组内 MOD 数据");
     const superload = render("/group-mods?researchMod=superload");
     for (const text of ["打包前的连接器入口", "固定 8 页", "378 MiB", "192 个计时请求", "增 16.6%"]) expect(superload).toContain(text);
   });

@@ -137,6 +137,36 @@ and remove the unused inline placeholder. Set `WORKBENCH_NOTES_PULL_ENABLED = "0
 by default and `WORKBENCH_NOTES_PULL_PROVIDERS_JSON = "[]"`; configure bounded polling
 with `WORKBENCH_NOTES_PULL_INTERVAL_SECONDS` when enabling a reviewed provider.
 
+### GitHub OAuth through the shared Xray proxy
+
+The gateway pins public addresses before CONNECT. On the Coder host the upstream
+selects a dedicated outbound for `domain:github.com`. A numeric CONNECT can return
+200 yet drop the TLS handshake when that route is missed. A successful Git fetch
+through a hostname CONNECT does not exercise this path.
+
+Prepare a private candidate on the proxy host. Use the active Xray JSON as
+`$source` and a new path outside the checkout and any watched config directory
+as `$candidate`. The candidate contains private upstream settings.
+
+```sh
+python3 deploy/phase2d/prepare_github_routing.py "$source" "$candidate"
+xray run -test -format json -config "$candidate"
+```
+
+The [TLS routing option](https://xtls.github.io/config/inbound.html#sniffingobject)
+uses SNI to select the existing outbound on the loopback listener. `routeOnly`
+keeps the numeric destination and the client verifies GitHub's certificate.
+Other configured domain rules and the model provider are excluded. Keep the
+gateway allowlist, DNS validation and bridge unchanged.
+
+During an approved rollout, retain the original file and its permissions,
+install the verified candidate through the proxy's configuration manager and
+restart that proxy. A website release alone will not update this host service.
+From the API network, use its normal HTTPS proxy to verify TLS for both
+`github.com` and `api.github.com`, then complete a GitHub sign-in and check the
+session. If either fails, restore the previous proxy config and restart it.
+Never log OAuth codes, cookies, proxy configuration or access tokens.
+
 ## Controlled upgrade and canary sequence
 
 From the reviewed repository/release, use explicit absolute paths. The variables

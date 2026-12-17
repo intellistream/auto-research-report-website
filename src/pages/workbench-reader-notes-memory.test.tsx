@@ -142,7 +142,6 @@ describe("issue 184 note locations", () => {
     expect(notesApi.upsertItem).not.toHaveBeenCalled();
     await click("重试加载结构化报告");
     expect(requests("json")).toHaveLength(2);
-    expect(screen.getByText(/正在加载报告章节/)).toBeTruthy();
     expect(screen.getByRole("option", { name: "原章节待加载（保留当前位置）" })).toBeTruthy();
     expect(screen.getByLabelText("自写笔记正文")).toBe(body);
     expect(body.closest("form")).toBe(form); expect(body.disabled).toBe(false);
@@ -154,7 +153,6 @@ describe("issue 184 note locations", () => {
     fireEvent.change(screen.getByLabelText("标签"), { target: { value: "during, kept" } }); await click("绿色");
     await act(async () => pending.resolve(await blob())); await settle();
     expect(screen.getByLabelText("自写笔记正文")).toBe(body); expect(body.closest("form")).toBe(form);
-    expect(screen.queryByText(/报告章节加载失败|正在加载报告章节/)).toBeNull();
     expect((screen.getByLabelText("笔记位置") as HTMLSelectElement).value).toBe(original.target.sectionId);
     await click("保存笔记");
     expect(notesApi.upsertItem).toHaveBeenCalledTimes(1);
