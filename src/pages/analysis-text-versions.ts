@@ -2,5 +2,5 @@
 export default {
   "aclgraph": "698b8cfa862a627cdd3795746e94972cf5b1f6f5b26904656920186f4ec8e03b",
   "inference-diagnosis": "8dd23392c1076a6b539b45ca4b465dda140c3c1edf1128f70ffc725f35576e04",
-  "speculative-decoding": "52e273bd9591076056b33c8333760deab4f93e066d8e907644bd7b1ed9931bbe"
+  "speculative-decoding": "73657fdbb7997a1566770dbfbc9ebe03a0adc416c745fefe16a3242cde21e275"
 } as const;
