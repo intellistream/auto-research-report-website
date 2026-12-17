@@ -619,7 +619,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       }
     } finally { if (epoch === generation.current && context === contextEpoch.current) { writeLock.current = false; if (alive.current) setBusy(false); } }
   }
-  async function ensureSession(signal: AbortSignal) {
+  async function ensureSession(signal: AbortSignal, onCreated?: (id: string) => void) {
     const selected = current.current;
     if (selected.activeSessionId) {
       if (selected.sessionDetail?.sessionId !== selected.activeSessionId || selected.sessionDetail.studyId !== selected.activeProjectId)
@@ -629,6 +629,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const projectId = selected.activeProjectId;
     const reuseEmpty = !selected.parkedDrafts.some(draft => draft.projectId === projectId && draft.page.startsWith("session:"));
     const item = await request(next => agentApi.createSession({ studyId: projectId, title: "新对话", memoryMode: "confirm_first", reuseEmpty }, next), signal);
+    if (signal.aborted || !canWrite() || current.current.activeProjectId !== projectId || current.current.activeSessionId
+      || item.studyId !== projectId) throw abortError();
+    // Only the request that created this session may adopt it before publication.
+    onCreated?.(item.sessionId);
     dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, sessionLoading: false, sessionError: "", sessionFailure: undefined, researchCardsLoading: false, sessions: [...current.current.sessions.filter(old => old.sessionId !== item.sessionId), item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
     indexFlight.current?.additions.set(item.sessionId, item);
     const query = new URLSearchParams(); if (item.studyId) query.set("project", item.studyId); query.set("session", item.sessionId);

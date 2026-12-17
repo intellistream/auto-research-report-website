@@ -33,18 +33,19 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
   const [controller, setController] = useState(() => new AbortController());
   const version = useRef(0);
   const pausedRef = useRef(paused); pausedRef.current = paused;
-  // Pause reads without discarding the last authorized history or its view signal.
-  useLayoutEffect(() => { if (paused) version.current++; }, [paused]);
+  const initialRead = useRef({ complete: false, pending: false, resume: false });
+  const activeController = useRef(controller);
   const refresh = useCallback(async (signal: AbortSignal) => {
     if (!enabled || pausedRef.current || !sid || !projectId || signal.aborted) return;
     const token = ++version.current;
+    initialRead.current.pending = !initialRead.current.complete;
     let cursor: string | null = null;
     const rows: ResearchItem[] = [];
     try {
       let active = false;
       do {
         const page: HistoryPage = await api.researchTurns(sid, cursor, { projectId, signal, onInvalidated: notice => {
-          if (!signal.aborted && notice.reason !== "not_found") invalidate(notice);
+          if (!signal.aborted && version.current === token && !pausedRef.current && notice.reason !== "not_found") invalidate(notice);
         } });
         if (signal.aborted || pausedRef.current || version.current !== token) return;
         rows.push(...page.items);
@@ -53,18 +54,31 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
       } while (cursor);
       const revisions = new Map(rows.map(row => [row.runId, row.revision]));
       setItems(old => mergeTurns(rows, old.filter(i => (revisions.get(i.runId) ?? Infinity) < i.revision)));
+      initialRead.current = { complete: true, pending: false, resume: false };
       allow(active);
       select(prev => prev && rows.some(i => i.runId === prev.runId) ? prev : undefined);
     } catch {
       if (!signal.aborted && version.current === token) { setItems([]); allow(false); select(undefined); }
-    }
+    } finally { if (version.current === token) initialRead.current.pending = false; }
   }, [api, projectId, sid, enabled, invalidate]);
   useLayoutEffect(() => {
     const request = new AbortController();
+    activeController.current = request; initialRead.current = { complete: false, pending: false, resume: false };
     setController(request); setItems([]); allow(false); select(undefined); focus("");
     void refresh(request.signal);
     return () => request.abort();
   }, [scope, refresh]);
+  // Keep loaded history stable, but recover an interrupted initial read exactly
+  // once per authorized resume. Never replay a preview, confirmation or task.
+  useLayoutEffect(() => {
+    if (paused) {
+      if (!initialRead.current.complete && initialRead.current.pending) initialRead.current.resume = true;
+      version.current++;
+    } else if (enabled && initialRead.current.resume) {
+      initialRead.current.resume = false;
+      void refresh(activeController.current.signal);
+    }
+  }, [paused, enabled, refresh]);
   const signal = controller.signal;
   const record = (view: SkillRunView) => {
     if (signal.aborted || view.sessionId !== sid || view.projectId !== projectId || view.workflowVersion !== "research-v2") return;

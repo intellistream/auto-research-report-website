@@ -19,7 +19,7 @@ type Options = {
   draft: AgentWorkspaceState["composer"]; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean;
   routineRevalidating?: boolean; sessionExpiresAt?: string; loginGeneration?: number;
-  ensureSession: (signal: AbortSignal) => Promise<string>;
+  ensureSession: (signal: AbortSignal, onCreated?: (id: string) => void) => Promise<string>;
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
   onInvalidated: (notice: SkillRunInvalidation) => void;
   onChooseFiles: () => void;
@@ -33,6 +33,9 @@ type Start = {
   payload: Parameters<WorkbenchSkillRunsApi["confirmAndStartSkillRun"]>[2];
 };
 const aborted = () => new DOMException("Aborted", "AbortError");
+function authorizationIdentity({ authzEpoch, auth }: Pick<Options, "authzEpoch" | "auth">) {
+  return JSON.stringify([authzEpoch.replace(/(:[^:]+):\d+:\d+$/, "$1"), auth.currentAuthEpoch?.() ?? auth.getCsrfToken()]);
+}
 function composerSnapshot(draft: Options["draft"], evidenceIds: string[]) {
   const references = draft.references.map(ref => JSON.stringify([ref.kind, ref.id, ref.fileId, ref.parseVersion, ref.locationId, ref.page,
     ref.reportId, ref.reportVersion, ref.jsonPointer, ref.sectionId, ref.nodeId, ref.noteId, ref.dailyReportId, ref.studyId, ref.anchor]));
@@ -70,7 +73,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   const citationRequested = useRef<number | null>(null);
   const citationDenied = useRef(false);
   // The host appends UI generation/context counters to the permission identity.
-  const authIdentity = JSON.stringify([authzEpoch.replace(/(:[^:]+):\d+:\d+$/, "$1"), auth.currentAuthEpoch?.() ?? auth.getCsrfToken()]);
+  const authIdentity = authorizationIdentity(options);
   const [citationEvidence, setCitationEvidence] = useState<{ scope: string; session: string; evidence: ProjectEvidenceItem[] }>();
   const legacyRuns = useRef<Record<string, Record<string, string[]>>>({});
   const busy = useRef(false), loadVersion = useRef(0);
@@ -85,6 +88,17 @@ export function useWorkbenchNatureSkills(options: Options) {
   const currentScope = useRef(scope); currentScope.current = scope;
   const draftSnapshot = composerSnapshot(options.draft, evidenceIds);
   const currentDraft = useRef(draftSnapshot); currentDraft.current = draftSnapshot;
+  const createdSession = useRef<{ id: string; scope: string; draft: string; identity: string; token: ReturnType<typeof guard.capture> } | undefined>(undefined);
+  const previousSession = useRef(sessionId), sessionGeneration = useRef(0);
+  if (previousSession.current !== sessionId) {
+    const own = createdSession.current;
+    const adoption = previousSession.current === null && own?.id === sessionId && own.scope === scope
+      && own.draft === draftSnapshot && own.identity === authIdentity && own.token.isCurrent() && available && options.canWrite;
+    if (!adoption) sessionGeneration.current++;
+    previousSession.current = sessionId; createdSession.current = undefined;
+  }
+  // Advance for every real session switch, with one explicit, request-owned creation handoff.
+  const sessionBoundary = sessionGeneration.current;
   const clients = useMemo(() => {
     const runs = new WorkbenchSkillRunsApi(auth);
     // Panels also call this client directly; keep their new reads/writes paused.
@@ -102,7 +116,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   }, [auth]);
 
   const reset = useCallback((all = false) => {
-    matrixRequested.current = false; focusReport(false);
+    createdSession.current = undefined; matrixRequested.current = false; focusReport(false);
     guard.advance(); loadVersion.current++; busy.current = false; loadingScope.current = null;
     citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
     for (const client of Object.values(clients)) client.clear();
@@ -177,8 +191,8 @@ export function useWorkbenchNatureSkills(options: Options) {
   useLayoutEffect(() => {
     citationGuard.advance(); citationRequested.current = null;
     return () => { citationGuard.advance(); };
-  }, [scope, sessionId, available, clients, citationGuard, authIdentity]);
-  useLayoutEffect(() => { setCitationEvidence(undefined); }, [scope, sessionId, viewAvailable, clients, authIdentity]);
+  }, [scope, sessionBoundary, available, clients, citationGuard, authIdentity]);
+  useLayoutEffect(() => { setCitationEvidence(undefined); }, [scope, sessionBoundary, viewAvailable, clients, authIdentity]);
   const loadCitationEvidence = useCallback(async () => {
     const id = projectId, session = sessionId, capturedScope = scope, token = citationGuard.capture();
     if (!id || !session || capturedScope !== currentScope.current || latest.current.sessionId !== session || !latest.current.available
@@ -209,14 +223,14 @@ export function useWorkbenchNatureSkills(options: Options) {
   useLayoutEffect(() => {
     guard.advance(); busy.current = false; setPreparing(false); setLoading(false); loadingScope.current = null;
     return () => { guard.advance(); };
-  }, [scope, sessionId, available, authIdentity, clients, guard]);
+  }, [scope, sessionBoundary, available, authIdentity, clients, guard]);
   useLayoutEffect(() => () => { for (const client of Object.values(clients)) client.clear(); },
-    [scope, sessionId, viewAvailable, authIdentity, clients]);
-  useLayoutEffect(() => { setRepair(undefined); setEvidenceIds([]); setData(undefined); }, [scope, sessionId, viewAvailable, authIdentity, clients]);
-  useLayoutEffect(() => { setComparison(undefined); }, [scope, sessionId, viewAvailable, authIdentity]);
+    [scope, sessionBoundary, viewAvailable, authIdentity, clients]);
+  useLayoutEffect(() => { setRepair(undefined); setEvidenceIds([]); setData(undefined); }, [scope, sessionBoundary, viewAvailable, authIdentity, clients]);
+  useLayoutEffect(() => { setComparison(undefined); }, [scope, sessionBoundary, viewAvailable, authIdentity]);
   const previous = viewAvailable && comparison?.scope === scope && comparison.session === sessionId ? comparison.lines : undefined;
   // Opening a report or changing project does not imply access to research collections.
-  useEffect(() => { setPending(undefined); setTab("当前成果"); setError(""); busy.current = false; setPreparing(false); loadingScope.current = null; }, [scope, sessionId, viewAvailable, authIdentity]);
+  useEffect(() => { setPending(undefined); setTab("当前成果"); setError(""); busy.current = false; setPreparing(false); loadingScope.current = null; }, [scope, sessionBoundary, viewAvailable, authIdentity]);
 
   useLayoutEffect(() => {
     if ((pending && (pending.draft !== draftSnapshot || pending.session !== sessionId || pending.scope !== scope))
@@ -248,7 +262,13 @@ export function useWorkbenchNatureSkills(options: Options) {
     try {
       const files = selectedFiles(references, excludedFileIds);
       const preview = await scopedRequest(async signal => {
-        const id = await latest.current.ensureSession(signal);
+        const id = await latest.current.ensureSession(signal, id => {
+          if (attempt.session !== null || signal.aborted || !token.isCurrent() || currentScope.current !== scope
+            || currentDraft.current !== attempt.draft || latest.current.sessionId !== null || !latest.current.available
+            || !latest.current.canWrite || authorizationIdentity(latest.current) !== authIdentity
+            || latest.current.sessionExpiresAt !== undefined && !(Date.parse(latest.current.sessionExpiresAt) > Date.now())) throw aborted();
+          createdSession.current = { id, scope, draft: attempt.draft, identity: authIdentity, token };
+        });
         targetSession = attempt.session = id;
         if (bindId) await clients.files.bind(bindId, { scope: "study", studyId: projectId }, signal);
         if (signal.aborted || currentScope.current !== scope || currentDraft.current !== attempt.draft || !latest.current.canWrite) throw aborted();
