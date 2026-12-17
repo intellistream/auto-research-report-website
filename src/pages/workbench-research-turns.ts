@@ -24,7 +24,7 @@ export function mergeTurns(items: ResearchItem[], updates: ResearchItem[]) {
 }
 
 export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, projectId: string | null, sid: string | null,
-  enabled: boolean, invalidate: (notice: SkillRunInvalidation) => void) {
+  enabled: boolean, invalidate: (notice: SkillRunInvalidation) => void, paused = false) {
   const [items, setItems] = useState<ResearchItem[]>([]);
   const [writable, allow] = useState(false);
   const [target, select] = useState<ResearchReference>();
@@ -32,8 +32,11 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
   const [epoch, bump] = useState(0);
   const [controller, setController] = useState(() => new AbortController());
   const version = useRef(0);
+  const pausedRef = useRef(paused); pausedRef.current = paused;
+  // Pause reads without discarding the last authorized history or its view signal.
+  useLayoutEffect(() => { if (paused) version.current++; }, [paused]);
   const refresh = useCallback(async (signal: AbortSignal) => {
-    if (!enabled || !sid || !projectId || signal.aborted) return;
+    if (!enabled || pausedRef.current || !sid || !projectId || signal.aborted) return;
     const token = ++version.current;
     let cursor: string | null = null;
     const rows: ResearchItem[] = [];
@@ -43,7 +46,7 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
         const page: HistoryPage = await api.researchTurns(sid, cursor, { projectId, signal, onInvalidated: notice => {
           if (!signal.aborted && notice.reason !== "not_found") invalidate(notice);
         } });
-        if (signal.aborted || version.current !== token) return;
+        if (signal.aborted || pausedRef.current || version.current !== token) return;
         rows.push(...page.items);
         active = page.writable;
         cursor = page.cursor;
@@ -74,7 +77,7 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
         nextAction: view.state === "running" || view.state === "queued" ? "cancel" : "read" }]);
     });
   };
-  return { items, writable, target, select, record, focused, focus, epoch,
+  return { items, writable: writable && enabled && !paused, target, select, record, focused, focus, epoch,
     options: { signal, projectId: projectId ?? undefined, onInvalidated: invalidate },
     reload: () => refresh(signal),
     async accepted(id: string) { await refresh(signal); if (!signal.aborted) { focus(id); bump(n => n+1); } },

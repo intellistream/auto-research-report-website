@@ -18,6 +18,7 @@ type Options = {
   catalog: LocalFileRecord[];
   draft: AgentWorkspaceState["composer"]; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean;
+  routineRevalidating?: boolean; sessionExpiresAt?: string; loginGeneration?: number;
   ensureSession: (signal: AbortSignal) => Promise<string>;
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
   onInvalidated: (notice: SkillRunInvalidation) => void;
@@ -42,7 +43,16 @@ function composerSnapshot(draft: Options["draft"], evidenceIds: string[]) {
 /** All private bodies stay in React memory and are stamped with their requesting scope. */
 export function useWorkbenchNatureSkills(options: Options) {
   const latest = useRef(options); latest.current = options;
-  const { projectId, sessionId, authzEpoch, auth, available } = options;
+  const { projectId, sessionId, authzEpoch, auth } = options;
+  const [expiryTick, tickExpiry] = useState(0);
+  const unexpired = options.sessionExpiresAt === undefined || Date.parse(options.sessionExpiresAt) > Date.now();
+  const available = options.available && unexpired;
+  useEffect(() => {
+    if (!options.sessionExpiresAt || !unexpired) return;
+    const timer = setTimeout(() => tickExpiry(n => n + 1),
+      Math.min(2_147_483_647, Math.max(0, Date.parse(options.sessionExpiresAt) - Date.now())));
+    return () => clearTimeout(timer);
+  }, [options.sessionExpiresAt, unexpired, expiryTick]);
   const [revocationEpoch, setRevocationEpoch] = useState(0);
   const [data, setData] = useState<ResearchArtifactsData>();
   const [repair, setRepair] = useState<Attempt & { fileId: string }>();
@@ -65,12 +75,31 @@ export function useWorkbenchNatureSkills(options: Options) {
   const legacyRuns = useRef<Record<string, Record<string, string[]>>>({});
   const busy = useRef(false), loadVersion = useRef(0);
   const loadingScope = useRef<string | null>(null);
-  const scope = JSON.stringify([projectId, authzEpoch, revocationEpoch]);
+  const scope = JSON.stringify([projectId, authzEpoch, revocationEpoch, options.loginGeneration]);
+  const viewIdentity = JSON.stringify([scope, sessionId, authIdentity, options.canWrite]);
+  const authorizedView = useRef<string | undefined>(undefined);
+  // Only an already authorized, identical view can survive a routine check.
+  // This is a display lease, never permission to issue a new request.
+  const viewAvailable = available || !!(options.routineRevalidating && unexpired && authorizedView.current === viewIdentity);
+  useLayoutEffect(() => { authorizedView.current = viewAvailable ? viewIdentity : undefined; }, [viewAvailable, viewIdentity]);
   const currentScope = useRef(scope); currentScope.current = scope;
   const draftSnapshot = composerSnapshot(options.draft, evidenceIds);
   const currentDraft = useRef(draftSnapshot); currentDraft.current = draftSnapshot;
-  const clients = useMemo(() => ({ evidence: new WorkbenchProjectEvidenceApi(auth), judgments: new WorkbenchProjectJudgmentsApi(auth),
-    library: new LibraryPreviewApi(auth), files: new WorkbenchLocalFilesApi(auth), runs: new WorkbenchSkillRunsApi(auth) }), [auth]);
+  const clients = useMemo(() => {
+    const runs = new WorkbenchSkillRunsApi(auth);
+    // Panels also call this client directly; keep their new reads/writes paused.
+    const gatedRuns = new Proxy(runs, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function" || key === "clear") return typeof value === "function" ? value.bind(target) : value;
+      return (...args: unknown[]) => {
+        if (!latest.current.available || latest.current.sessionExpiresAt !== undefined
+          && !(Date.parse(latest.current.sessionExpiresAt) > Date.now())) return Promise.reject(aborted());
+        return value.apply(target, args);
+      };
+    } });
+    return { evidence: new WorkbenchProjectEvidenceApi(auth), judgments: new WorkbenchProjectJudgmentsApi(auth),
+    library: new LibraryPreviewApi(auth), files: new WorkbenchLocalFilesApi(auth), runs: gatedRuns };
+  }, [auth]);
 
   const reset = useCallback((all = false) => {
     matrixRequested.current = false; focusReport(false);
@@ -87,10 +116,11 @@ export function useWorkbenchNatureSkills(options: Options) {
     reset(); setCounts({});
     latest.current.onInvalidated(notice);
   }, [reset]);
-  const feed = useResearchTurns(clients.runs, scope, projectId, sessionId, available, invalidate);
+  const feed = useResearchTurns(clients.runs, scope, projectId, sessionId, viewAvailable, invalidate, !available);
   const scopedRequest = useCallback(async <T,>(work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const capturedScope = currentScope.current, token = guard.capture();
-    const check = () => { if (!token.isCurrent() || capturedScope !== currentScope.current || !latest.current.available) throw aborted(); };
+    const check = () => { if (!token.isCurrent() || capturedScope !== currentScope.current || !latest.current.available
+      || latest.current.sessionExpiresAt !== undefined && !(Date.parse(latest.current.sessionExpiresAt) > Date.now())) throw aborted(); };
     check();
     const result = await latest.current.request(async signal => {
       try { return { value: await work(signal) }; }
@@ -145,9 +175,10 @@ export function useWorkbenchNatureSkills(options: Options) {
   }, [clients, scopedRequest, invalidate]);
   useLayoutEffect(() => { citationDenied.current = false; }, [projectId, sessionId, auth, authIdentity, options.canWrite]);
   useLayoutEffect(() => {
-    citationGuard.advance(); citationRequested.current = null; setCitationEvidence(undefined);
+    citationGuard.advance(); citationRequested.current = null;
     return () => { citationGuard.advance(); };
   }, [scope, sessionId, available, clients, citationGuard, authIdentity]);
+  useLayoutEffect(() => { setCitationEvidence(undefined); }, [scope, sessionId, viewAvailable, clients, authIdentity]);
   const loadCitationEvidence = useCallback(async () => {
     const id = projectId, session = sessionId, capturedScope = scope, token = citationGuard.capture();
     if (!id || !session || capturedScope !== currentScope.current || latest.current.sessionId !== session || !latest.current.available
@@ -176,32 +207,34 @@ export function useWorkbenchNatureSkills(options: Options) {
     }
   }, [scope, projectId, sessionId, citationGuard, clients, invalidate, authIdentity]);
   useLayoutEffect(() => {
-    guard.advance();
-    setRepair(undefined); setEvidenceIds([]); setData(undefined);
-    return () => { guard.advance(); for (const client of Object.values(clients)) client.clear(); };
-  }, [scope, available, clients, guard]);
-  useLayoutEffect(() => { setComparison(undefined); }, [scope, sessionId, available]);
-  const previous = available && comparison?.scope === scope && comparison.session === sessionId ? comparison.lines : undefined;
+    guard.advance(); busy.current = false; setPreparing(false); setLoading(false); loadingScope.current = null;
+    return () => { guard.advance(); };
+  }, [scope, sessionId, available, authIdentity, clients, guard]);
+  useLayoutEffect(() => () => { for (const client of Object.values(clients)) client.clear(); },
+    [scope, sessionId, viewAvailable, authIdentity, clients]);
+  useLayoutEffect(() => { setRepair(undefined); setEvidenceIds([]); setData(undefined); }, [scope, sessionId, viewAvailable, authIdentity, clients]);
+  useLayoutEffect(() => { setComparison(undefined); }, [scope, sessionId, viewAvailable, authIdentity]);
+  const previous = viewAvailable && comparison?.scope === scope && comparison.session === sessionId ? comparison.lines : undefined;
   // Opening a report or changing project does not imply access to research collections.
-  useEffect(() => { setPending(undefined); setTab("当前成果"); setError(""); busy.current = false; setPreparing(false); loadingScope.current = null; }, [scope, available]);
+  useEffect(() => { setPending(undefined); setTab("当前成果"); setError(""); busy.current = false; setPreparing(false); loadingScope.current = null; }, [scope, sessionId, viewAvailable, authIdentity]);
 
   useLayoutEffect(() => {
     if ((pending && (pending.draft !== draftSnapshot || pending.session !== sessionId || pending.scope !== scope))
-      || (repair && (repair.draft !== draftSnapshot || repair.session !== sessionId || repair.scope !== scope)) || !available || !options.canWrite) {
+      || (repair && (repair.draft !== draftSnapshot || repair.session !== sessionId || repair.scope !== scope)) || !viewAvailable || !options.canWrite) {
       setRepair(undefined);
       setPending(undefined);
       setRetry(undefined);
       if (pending || repair) setError("问题或材料已变更，旧确认卡已失效，请重新核对");
     }
-  }, [pending, repair, draftSnapshot, scope, sessionId, available, options.canWrite]);
-  const matches = available && data?.projectId === projectId && data.authzEpoch === authzEpoch && data.revocationEpoch === revocationEpoch;
-  const citationMatches = available && citationEvidence?.scope === scope && citationEvidence.session === sessionId;
+  }, [pending, repair, draftSnapshot, scope, sessionId, viewAvailable, authIdentity, options.canWrite]);
+  const matches = viewAvailable && data?.projectId === projectId && data.authzEpoch === authzEpoch && data.revocationEpoch === revocationEpoch;
+  const citationMatches = viewAvailable && citationEvidence?.scope === scope && citationEvidence.session === sessionId;
   const runIds = [...(projectId && sessionId ? legacyRuns.current[projectId]?.[sessionId] ?? [] : []), ...feed.items.map(i => i.runId)];
   const visible: ResearchArtifactsData = { projectId: projectId ?? "", authzEpoch, revocationEpoch,
     evidence: matches ? data.evidence : citationMatches ? citationEvidence.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : [], runIds };
 
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = [], bindId?: string) {
-    if (busy.current || !latest.current.canWrite || !available || scope !== currentScope.current) return;
+    if (busy.current || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
     if (!projectId) { setError("请先在左侧选择或新建所属项目"); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
     const attempt = { session: sessionId, scope, draft: draftSnapshot, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
@@ -210,6 +243,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       setError("请先引用已解析的文献或勾选项目证据。"); options.onChooseFiles(); return;
     }
     busy.current = true; setPreparing(true);
+    const token = guard.capture();
     let targetSession = sessionId;
     try {
       const files = selectedFiles(references, excludedFileIds);
@@ -247,7 +281,7 @@ export function useWorkbenchNatureSkills(options: Options) {
         }
       }
       invalidate({ reason: "not_found" });
-    } finally { if (scope === currentScope.current) { busy.current = false; setPreparing(false); } }
+    } finally { if (token.isCurrent() && scope === currentScope.current) { busy.current = false; setPreparing(false); } }
   }
 
   async function loadMatrix() {
@@ -300,7 +334,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     },
     renderEvidenceTools: () => projectId && <>
       {visible.evidence.map(item => <label key={item.id}><input type="checkbox" checked={evidenceIds.includes(item.id)}
-        disabled={preparing || !options.canWrite} onChange={event => {
+        disabled={preparing || !options.canWrite || !available} onChange={event => {
           setPending(undefined); setRepair(undefined);
           setEvidenceIds(event.target.checked ? [...evidenceIds, item.id] : evidenceIds.filter(id => id !== item.id));
         }} />本次引用 {item.sourceKey} · {item.pinnedRevision}</label>)}
@@ -348,13 +382,13 @@ export function useWorkbenchNatureSkills(options: Options) {
       } else throw error;
     } finally { if (token.isCurrent() && scope === currentScope.current) { busy.current = false; setPreparing(false); } }
   }
-  const manifestCard = !available || !options.canWrite ? null : retry && retry.projectId === projectId && retry.sessionId === sessionId ? <section aria-label="材料确认清单">
+  const manifestCard = !viewAvailable || !options.canWrite ? null : retry && retry.projectId === projectId && retry.sessionId === sessionId ? <section aria-label="材料确认清单">
     <p role="alert">确认结果尚未返回，请检查网络。重试仅核对并提交原确认，不重复建任务。</p>
-    <button type="button" disabled={preparing || !options.canWrite} onClick={() => void start(retry)}>重试原确认</button>
+    <button type="button" disabled={preparing || !options.canWrite || !available} onClick={() => void start(retry)}>重试原确认</button>
   </section> : repair && repair.scope === scope && repair.session === sessionId && repair.draft === draftSnapshot ? <section role="alert" className="wb-nature-confirmation">
     <p>该文件目前仅绑定在当前对话，是否加入当前项目并重新检查？</p>
     <strong>{repair.references.find(ref => ref.fileId === repair.fileId)?.label}</strong>
-    <button type="button" disabled={preparing || !options.canWrite} onClick={() => void prepare(repair.skill, repair.query, repair.references, repair.excludedFileIds, repair.fileId)}>加入本项目并重新检查</button>
+    <button type="button" disabled={preparing || !options.canWrite || !available} onClick={() => void prepare(repair.skill, repair.query, repair.references, repair.excludedFileIds, repair.fileId)}>加入本项目并重新检查</button>
     <button type="button" onClick={() => { setRepair(undefined); options.onRemoveFile(repair.fileId); }}>移除此文件</button>
   </section> : pending && pending.scope === scope && pending.session === sessionId && pending.draft === draftSnapshot && pending.preview.view.projectId === projectId && <div className="wb-nature-confirmation">
     <WorkbenchMaterialManifestCard skill={NATURE_SKILLS[pending.skill].label} evidence={visible.evidence} previous={previous} preview={pending.preview} view={pending.preview.view} disabled={!options.canWrite || !available}
@@ -369,7 +403,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   </div>;
   const showReport = useCallback(() => { focusReport(true); setTab("当前成果"); }, []);
   const researchTurns = feed.items.map(item => <WorkbenchResearchTurn key={scope + item.runId} item={item}
-    feed={feed} canWrite={options.canWrite} api={clients.runs} open={() => {
+    feed={feed} canWrite={options.canWrite && available} api={clients.runs} open={() => {
       setTab("当前成果"); focusReport(false); latest.current.onStarted();
     }} />);
   return { researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: manifestCard || (previous && <ScopeComparison previous={previous} />), preparing,
