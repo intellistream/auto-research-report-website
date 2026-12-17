@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import atlas from "../../data/group-research/research-atlas.v1.json";
+import stageNames from "../inference-stages.json";
 import OverviewPage from "./OverviewPage";
 import type { IndexedPR } from "../pages/InferenceMap";
 import type { FlowIndex } from "../pages/chapter-intros";
@@ -229,6 +230,9 @@ describe("integrated inference overview", () => {
     const { map } = show();
     expect(map.querySelector('[role="tab"]')).toBeNull();
     expect(map.querySelectorAll(".mx-row")).toHaveLength(8);
+    const stages = Array.from(map.querySelectorAll<HTMLButtonElement>(".mx-row .mx-node"));
+    expect(stages.map(node => [node.dataset.stage, node.getAttribute("aria-label")])).toEqual(Object.entries(stageNames));
+    expect(stages.map(node => node.textContent)).toEqual(Object.values(stageNames));
     expect(map.querySelectorAll(".mx-dist")).toHaveLength(8);
     expect(map.querySelectorAll(".mx-volume button")).toHaveLength(14);
     expect(map.querySelectorAll(".mx-cell")).toHaveLength(8 * 14);
