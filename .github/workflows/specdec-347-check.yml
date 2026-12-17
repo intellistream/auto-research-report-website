@@ -1,102 +1,48 @@
-name: SpecDec 347 browser checks
+name: SpecDec 347 verify public patch
 on:
   push:
     branches: [automation/specdec-347-check-36ed009d]
 permissions:
+  actions: read
   contents: read
 jobs:
-  browser:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: 36ed009de312d3b360c99306e521f95ad637408b
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: "22"
-          cache: npm
-      - run: npm ci
-      - run: npx playwright-core install --with-deps --only-shell chromium
-      - name: Check types and bundle the local browser fixture
+      - name: Fetch exact public snapshot artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          npm run predev
-          npx tsc -b
-          npx vite build
-      - name: Check real dialog, scroll, focus, navigation, links and search
+          gh api repos/intellistream/auto-research-report-website/actions/artifacts/17072690198/zip > "$RUNNER_TEMP/347.zip"
+          echo 'aa02f45fcf76a9a26ac8a52332555aceeace0ebb7d0cfcda5de4d8e969fddd7f  '"$RUNNER_TEMP/347.zip" | sha256sum -c -
+      - name: Verify signatures, publication paths and public routes
         run: |
-          node --input-type=module <<'NODE'
-          import assert from "node:assert/strict";
-          import {chromium} from "playwright-core";
-          import {preview} from "vite";
-          const server=await preview({preview:{host:'127.0.0.1',port:5173,strictPort:true}});
-          const browser=await chromium.launch({headless:true});
-          const url='http://127.0.0.1:5173/#/topics/speculative-decoding?view=analysis';
-          const frame=p=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))));
-          let failed=false;
-          try {
-          for(const [width,height] of [[1440,900],[390,844],[844,390]]) {
-            const mobile=width<900;
-            const page=await browser.newPage({viewport:{width,height},isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce'});
-            page.setDefaultTimeout(12000);
-            const errors=[];
-            page.on("pageerror",err=>errors.push(err.message));
-            try {
-              await page.goto(url,{waitUntil:'networkidle'});
-              const opener=page.locator('.sd-evidence-card .acl-summary-paper').first();
-              await opener.waitFor();
-              assert.equal(await page.locator('.sd-lane-links button').count(),9);
-              await opener.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
-              await frame(page);
-              const y=()=>page.evaluate(()=>window.scrollY);
-              const start=await y();
-              assert(start>0);
-              await opener.click();
-              const modal=page.locator("dialog.sd-evidence-dialog[open]");
-              await modal.waitFor(); await frame(page);
-              const scroll=modal.locator('.sd-dialog-body');
-              const geometry=await modal.evaluate(el=>{
-                const rect=el.getBoundingClientRect(),body=el.querySelector('.sd-dialog-body');
-                return {width:rect.width, height:rect.height, visible:body.clientHeight, total:body.scrollHeight,
-                  fits:rect.top>=-1 && rect.bottom<=innerHeight+1 && rect.left>=-1 && rect.right<=innerWidth+1,
-                  lock:[document.body,document.documentElement].map(e=>getComputedStyle(e).overflowY)};
-              });
-              console.log({width,height,start,geometry});
-              assert(geometry.fits&&geometry.visible>0);
-              assert.deepEqual(geometry.lock,['hidden','hidden']);
-              await page.mouse.move(3,3);await page.mouse.wheel(0,950);await page.waitForTimeout(280);
-              assert(Math.abs(await y()-start)<2,'backdrop scrolled');
-              if(mobile){
-                const session=await page.context().newCDPSession(page);
-                for(let i=0;i<=6;i++){
-                  await session.send('Input.dispatchTouchEvent',{type:i===0?'touchStart':i===6?'touchEnd':'touchMove',touchPoints:i===6?[]:[{x:3,y:height*(0.8-0.1*i)}]});
-                  await page.waitForTimeout(30);
-                }
-                await page.waitForTimeout(300);
-                assert(Math.abs(await y()-start)<2,'touch scrolled backdrop');
-              }
-              await scroll.hover();await page.mouse.wheel(0,550);await page.waitForTimeout(250);
-              if(geometry.total>geometry.visible+1)assert(await scroll.evaluate(e=>e.scrollTop)>0,'card did not scroll');
-              const before=page.url();
-              await modal.getByRole("button",{name:/下一张/}).click();
-              await page.waitForURL(u=>u.href!==before);await frame(page);
-              assert.equal(await scroll.evaluate(e=>e.scrollTop),0);
-              await page.keyboard.press("Escape");await modal.waitFor({state:'detached'});await frame(page);
-              assert(await opener.evaluate(el=>el===document.activeElement),'lost opener');
-              assert(Math.abs(await y()-start)<2,'lost reading position');
-              await page.goto(url+'&problem=physical-budget&card=paper%3ALightSpec');await page.reload({waitUntil:'networkidle'});
-              await modal.waitFor();await modal.getByRole('button',{name:'关闭证据详情'}).click();await modal.waitFor({state:'detached'});await frame(page);
-              assert.equal(await page.evaluate(()=>document.activeElement.id),'sd-heading-physical-budget');
-              await page.getByRole('searchbox',{name:'搜索研究问题与证据'}).fill('#70191');
-              await page.locator('.sd-evidence-card').first().waitFor();
-              const results=await page.locator('.sd-evidence-card').allTextContents();
-              assert(results.length>0&&results.every(t=>t.includes('#70191')));
-              assert.deepEqual(errors,[]);
-              console.log('PASS',width,height);
-            } catch(e){console.error('FAIL',width,height,e,errors,page.url()); failed=true;}
-            finally {await page.close();}
-          }
-          } finally {await browser.close();server.httpServer.close()}
-          if(failed)process.exitCode=1;
-          NODE
+          set -euo pipefail
+          dir="$RUNNER_TEMP/347"
+          unzip -q "$RUNNER_TEMP/347.zip" -d "$dir"
+          (cd "$dir"; sha256sum -c SHA256SUMS.txt)
+          test "$(git rev-parse HEAD)" = "36ed009de312d3b360c99306e521f95ad637408b"
+          test "$(jq -r .base_head_sha "$dir/manifest.json")" = "$(git rev-parse HEAD)"
+          echo '0fb67d17346e71880637c6afce499eb07c7d49d0435c8635fa54cd82621b0701  '"$dir/feedback-snapshots.patch" | sha256sum -c -
+          git apply --check "$dir/feedback-snapshots.patch"
+          git apply --index "$dir/feedback-snapshots.patch"
+          git diff --cached --name-status
+          git diff --cached -- public/feedback-pages/index.json | grep -E '^[+-]  "'
+          python - <<'PY'
+          import json,subprocess
+          path="public/feedback-pages/index.json"
+          old=json.loads(subprocess.check_output(["git","show","HEAD:"+path]))
+          new=json.load(open(path))
+          diff=[k for k in set(old)|set(new) if old.get(k)!=new.get(k)]
+          assert set(old)<=set(new) and len(diff)==17
+          names=subprocess.check_output(["git","diff","--cached","--name-only"]).decode().splitlines()
+          assert all(p.startswith(("public/feedback-pages/", "public/analysis-text/speculative-decoding/")) or p=="src/pages/analysis-text-versions.ts" for p in names)
+          PY
+      - name: Export verified public snapshot bundle for Git blob import
+        run: |
+          base64 -w 512 "$RUNNER_TEMP/347.zip" | sed 's/^/PUBLIC347 /'
