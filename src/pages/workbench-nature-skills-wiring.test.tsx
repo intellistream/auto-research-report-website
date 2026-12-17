@@ -825,6 +825,146 @@ function delayedConfirmation() {
     resume: (response = json(login)) => act(async () => { revalidate(response); }) };
 }
 
+it.each(["headers", "body"])("bounds the confirmation network deadline through stalled %s", async phase => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  await checkedWorkspace(); await prepare();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const draft = input().value, op = delayedConfirmation();
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  if (phase === "body") {
+    const stream = new ReadableStream<Uint8Array>({ start(controller) {
+      body = controller; body.enqueue(new TextEncoder().encode("{"));
+    } });
+    await op.reply(new Response(stream, { status: 202, headers: { "Content-Type": "application/json" } }));
+    expect(stream.locked).toBe(true);
+  }
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); window.dispatchEvent(new Event("focus")); });
+  await op.resume();
+  await act(async () => { await vi.advanceTimersByTimeAsync(14_999); });
+  expect(op.signal.aborted).toBe(false);
+  expect(input().disabled).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(op.signal.aborted).toBe(true);
+  expect(input().disabled).toBe(false);
+  expect(screen.getByText(/暂时无法核实结果/)).toBeTruthy();
+  if (phase === "headers") await op.reply();
+  else await act(async () => { body.enqueue(new TextEncoder().encode(JSON.stringify(run).slice(1))); body.close(); });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(input().value).toBe(draft);
+  expect(op.reads).toBe(0);
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(posts(confirmPath)).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  expect(posts("/turns")).toHaveLength(0);
+});
+
+it("stops the confirmation network deadline before waiting for authorization", async () => {
+  const hook = materialHook(); await hook.prepare();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const op = delayedConfirmation();
+  await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+  hook.rerender({ ...hook.initial, available: false, routineRevalidating: true });
+  await op.reply();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  hook.rerender(hook.initial);
+  await act(async () => {});
+  expect(hook.initial.onStarted).toHaveBeenCalledTimes(1);
+  expect(op.reads).toBe(1);
+  expect(posts(confirmPath)).toHaveLength(1);
+});
+
+async function failConfirmation() {
+  interceptor = path => path.endsWith(confirmPath) ? Promise.reject(new TypeError("offline")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  const button = await screen.findByRole("button", { name: "重试原确认" });
+  interceptor = undefined;
+  return button;
+}
+
+it.each(["credentials", "question", "unchanged"])("binds the redacted retry to the original %s", async change => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  await checkedWorkspace(); await prepare();
+  const button = await failConfirmation();
+  expect(document.body.textContent).not.toContain("paper.pdf");
+  const first = posts(confirmPath)[0][1]!.body;
+  let resume!: (response: Response) => void;
+  interceptor = path => path === "/api/session" ? new Promise(resolve => { resume = resolve; }) : undefined;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  fireEvent.click(button);
+  expect(posts(confirmPath)).toHaveLength(1);
+  await act(async () => { resume(json(change === "credentials" ? { ...login, csrf_token: "rotated-test-value" } : login)); });
+  if (change === "question") fireEvent.change(input(), { target: { value: "请改为分析另一个实验" } });
+  fireEvent.click(button);
+  if (change === "unchanged") {
+    await waitFor(() => expect(posts(confirmPath)).toHaveLength(2));
+    expect(posts(confirmPath)[1][1]!.body).toBe(first);
+  } else {
+    expect(posts(confirmPath)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "重试原确认" })).toBeNull();
+    expect(screen.getByText(/先查看研究任务记录/)).toBeTruthy();
+  }
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+});
+
+it.each(["login", "material", "scope", "authorization", "expiry"])("retires an old retry permanently after %s changes", async change => {
+  const hook = materialHook(); await hook.prepare();
+  const button = await failConfirmation();
+  const next = { ...hook.initial, draft: structuredClone(hook.initial.draft) };
+  if (change === "login") next.loginGeneration++;
+  if (change === "material") next.draft.references[0].parseVersion = "parse-v2";
+  if (change === "scope") next.sessionId = "s2";
+  if (change === "authorization") next.authzEpoch = "owner-A:2";
+  if (change === "expiry") next.sessionExpiresAt = "2000-01-01T00:00:00Z";
+  hook.rerender(next);
+  expect(screen.queryByRole("button", { name: "重试原确认" })).toBeNull();
+  hook.rerender(hook.initial);
+  fireEvent.click(button);
+  expect(screen.queryByRole("button", { name: "重试原确认" })).toBeNull();
+  expect(posts(confirmPath)).toHaveLength(1);
+});
+
+it("releases a timed-out confirmation even during a pending authorization check", async () => {
+  const hook = materialHook(); await hook.prepare();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const op = delayedConfirmation();
+  hook.rerender({ ...hook.initial, available: false, routineRevalidating: true });
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(hook.nature.preparing).toBe(false);
+  expect(hook.nature.notice).toMatch(/先查看研究任务记录/);
+  hook.rerender(hook.initial);
+  await op.reply();
+  await hook.prepare();
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  expect(posts(confirmPath)).toHaveLength(1);
+});
+
+it("drops a pending confirmation and its deadline on unmount", async () => {
+  const hook = materialHook(); await hook.prepare();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const op = delayedConfirmation();
+  cleanup();
+  await op.reply();
+  expect(op.signal.aborted).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  expect(op.reads).toBe(0);
+});
+
+it("does not offer a third write when the explicit retry also has no response", async () => {
+  const hook = materialHook(); await hook.prepare();
+  const button = await failConfirmation();
+  interceptor = path => path.endsWith(confirmPath) ? Promise.reject(new TypeError("offline")) : undefined;
+  await act(async () => { fireEvent.click(button); });
+  expect(hook.nature.notice).toMatch(/先查看研究任务记录/);
+  expect(screen.queryByRole("button", { name: "重试原确认" })).toBeNull();
+  await hook.prepare();
+  expect(posts(confirmPath)).toHaveLength(2);
+  expect(posts(confirmPath)[1][1]!.body).toBe(posts(confirmPath)[0][1]!.body);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+});
+
 it.each(["stable", "before", "during", "after"])("consumes one confirmation receipt %s session validation", async timing => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   await checkedWorkspace();

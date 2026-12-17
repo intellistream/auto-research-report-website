@@ -21,7 +21,7 @@ type Options = {
   routineRevalidating?: boolean; sessionExpiresAt?: string; loginGeneration?: number;
   ensureSession: (signal: AbortSignal, onCreated?: (id: string) => void) => Promise<string>;
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
-  onInvalidated: (notice: SkillRunInvalidation) => void;
+  onInvalidated: (notice: SkillRunInvalidation) => void | "references_hidden";
   onChooseFiles: () => void;
   onRemoveFile: (id: string) => void;
   onStarted: () => void;
@@ -32,6 +32,9 @@ type Start = {
   sessionId: string; projectId: string; manifestId: string;
   payload: Parameters<WorkbenchSkillRunsApi["confirmAndStartSkillRun"]>[2];
 };
+// Match WorkbenchApi's write budget. This waits for queue acceptance, not execution.
+const CONFIRMATION_TIMEOUT_MS = 30_000;
+type Retry = Start & { identity: string; login: Options["loginGeneration"]; draft: string };
 const aborted = () => new DOMException("Aborted", "AbortError");
 function authorizationIdentity({ authzEpoch, auth }: Pick<Options, "authzEpoch" | "auth">) {
   return JSON.stringify([authzEpoch.replace(/(:[^:]+):\d+:\d+$/, "$1"), auth.currentAuthEpoch?.() ?? auth.getCsrfToken()]);
@@ -60,7 +63,7 @@ export function useWorkbenchNatureSkills(options: Options) {
   const [data, setData] = useState<ResearchArtifactsData>();
   const [repair, setRepair] = useState<Attempt & { fileId: string }>();
   const [evidenceIds, setEvidenceIds] = useState<string[]>([]);
-  const [retry, setRetry] = useState<Start>();
+  const [retry, setRetry] = useState<Retry>();
   const [comparison, setComparison] = useState<{ scope: string; session: string; lines: ScopeLine[] }>();
   const [pending, setPending] = useState<Pending>();
   const [loading, setLoading] = useState(false), [preparing, setPreparing] = useState(false);
@@ -135,7 +138,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     const id = latest.current.projectId;
     if (id) { delete legacyRuns.current[id]; }
     reset(); setCounts({});
-    latest.current.onInvalidated(notice);
+    return latest.current.onInvalidated(notice);
   }, [reset]);
   const feed = useResearchTurns(clients.runs, scope, projectId, sessionId, viewAvailable, invalidate, !available);
   const scopedRequest = useCallback(async <T,>(work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
@@ -264,6 +267,16 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (pending || repair) setError("问题或材料已变更，旧确认卡已失效，请重新核对");
     }
   }, [pending, repair, draftSnapshot, scope, sessionId, viewAvailable, authIdentity, options.canWrite]);
+  // A transient failure deliberately hides private references. Only the exact
+  // resulting composer may reuse the original immutable manifest CAS and key.
+  const retryMatches = !!retry && retry.identity === authIdentity && retry.login === options.loginGeneration
+    && retry.projectId === projectId && retry.sessionId === sessionId && retry.draft === draftSnapshot;
+  useLayoutEffect(() => {
+    if (retry && (!retryMatches || !viewAvailable || !options.canWrite)) {
+      setRetry(undefined);
+      if (retry.projectId === projectId && retry.sessionId === sessionId) setUnknownConfirmation(true);
+    }
+  }, [retry, retryMatches, viewAvailable, options.canWrite, projectId, sessionId]);
   const matches = viewAvailable && data?.projectId === projectId && data.authzEpoch === authzEpoch && data.revocationEpoch === revocationEpoch;
   const citationMatches = viewAvailable && citationEvidence?.scope === scope && citationEvidence.session === sessionId;
   const runIds = [...(projectId && sessionId ? legacyRuns.current[projectId]?.[sessionId] ?? [] : []), ...feed.items.map(i => i.runId)];
@@ -271,7 +284,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     evidence: matches ? data.evidence : citationMatches ? citationEvidence.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : [], runIds };
 
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = [], bindId?: string) {
-    if (busy.current || unknownConfirmation || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
+    if (busy.current || retry || unknownConfirmation || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
     if (!projectId) { setError("请先在左侧选择或新建所属项目"); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
     const attempt = { session: sessionId, scope, draft: draftSnapshot, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
@@ -393,6 +406,8 @@ export function useWorkbenchNatureSkills(options: Options) {
   };
   async function start(input: Start) {
     if (busy.current || !latest.current.available || !latest.current.canWrite || scope !== currentScope.current
+      || retry && (!retryMatches || retry !== input || retry.draft !== currentDraft.current
+        || retry.identity !== authorizationIdentity(latest.current) || retry.login !== latest.current.loginGeneration)
       || pending && pending.draft !== currentDraft.current
       || input.sessionId !== latest.current.sessionId || input.projectId !== latest.current.projectId) return;
     const token = confirmationGuard.capture();
@@ -411,9 +426,16 @@ export function useWorkbenchNatureSkills(options: Options) {
       resumeConfirmation.current = wake;
       token.signal.addEventListener("abort", wake, { once: true });
     });
+    const deadline = new AbortController();
+    const send = async () => {
+      const timer = setTimeout(() => deadline.abort(), CONFIRMATION_TIMEOUT_MS);
+      try {
+        return await clients.runs.confirmAndStartSkillRun(input.sessionId, input.manifestId, input.payload,
+          { projectId: input.projectId, epoch: token, signal: deadline.signal, onInvalidated: invalidate });
+      } finally { clearTimeout(timer); }
+    };
     try {
-      const run = await clients.runs.confirmAndStartSkillRun(input.sessionId, input.manifestId, input.payload,
-        { projectId: input.projectId, epoch: token, onInvalidated: invalidate });
+      const run = await send();
       while (current() && !latest.current.available) await waitForAuthorization();
       if (!current()) return;
       if (run.workflowVersion === "research-v2") {
@@ -424,15 +446,22 @@ export function useWorkbenchNatureSkills(options: Options) {
       }
       setComparison(undefined); focusReport(false); setEvidenceIds([]); setRetry(undefined); setPending(undefined); setTab("当前成果"); latest.current.onStarted();
     } catch (error) {
+      // A local timeout says nothing about server execution. Don't wait for
+      // validation to release the busy lock, or offer another submit button.
+      if (deadline.signal.aborted && current()) {
+        setPending(undefined); setRetry(undefined); setUnknownConfirmation(true); return;
+      }
       while (current() && !latest.current.available) await waitForAuthorization();
       if (!current()) return;
       if (isAgentAbortError(error) || error instanceof AgentApiError && error.code === "invalid_response") {
         setPending(undefined); setRetry(undefined); setUnknownConfirmation(true); return;
       }
       if (error instanceof AgentApiError && (error.status === 0 || error.status >= 500 && error.code !== "stage_executor_unavailable")) {
-        // Keep only the original CAS and idempotency tuple. The server gates
-        // the explicit retry again, even for a previously accepted request.
-        invalidate({ reason: "not_found" }); setRetry(input); return;
+        if (retry) { setRetry(undefined); setUnknownConfirmation(true); return; }
+        const hidden = invalidate({ reason: "not_found" }) === "references_hidden";
+        const draft = hidden ? { text: options.draft.text, selectedSkill: options.draft.selectedSkill, references: [] } : options.draft;
+        setRetry({ ...input, identity: authIdentity, login: options.loginGeneration, draft: composerSnapshot(draft, []) });
+        return;
       }
       if (error instanceof AgentApiError && error.status === 409 && error.code === "version_conflict"
         && pending && pending.session === latest.current.sessionId && pending.draft === currentDraft.current) {
@@ -446,7 +475,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (token.isCurrent()) { confirming.current = false; busy.current = false; setPreparing(false); }
     }
   }
-  const manifestCard = !viewAvailable || !options.canWrite ? null : retry && retry.projectId === projectId && retry.sessionId === sessionId ? <section aria-label="材料确认清单">
+  const manifestCard = !viewAvailable || !options.canWrite ? null : retry && retryMatches ? <section aria-label="材料确认清单">
     <p role="alert">确认结果尚未返回，请检查网络。重试仅核对并提交原确认，可能启动尚未创建的任务。请先查看研究任务记录。</p>
     <button type="button" disabled={preparing || !options.canWrite || !available} onClick={() => void start(retry)}>重试原确认</button>
   </section> : repair && repair.scope === scope && repair.session === sessionId && repair.draft === draftSnapshot ? <section role="alert" className="wb-nature-confirmation">

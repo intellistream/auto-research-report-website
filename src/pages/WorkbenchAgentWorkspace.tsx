@@ -218,6 +218,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       dispatch({ type: "READER", patch: createInitialAgentWorkspaceState().reader });
       if (question) dispatch({ type: "COMPOSER", patch: question });
       navigateContext(id, recheckSession || undefined); setComposerNotice(uncertain ? "暂时无法核对材料权限，已隐藏相关内容。请重新选择材料。" : "来源或访问已撤销，已清除项目正文、运行态和草稿。");
+      if (question) return "references_hidden" as const;
     },
   });
   const resetNature = nature.reset;
