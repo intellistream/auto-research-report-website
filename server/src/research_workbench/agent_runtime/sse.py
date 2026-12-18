@@ -1595,17 +1595,32 @@ class StreamCoordinator:
                 snapshot, connection_id, fence, renew=renew
             )
 
+        def private_read(worker, snapshot):
+            with worker.kb_store.connection(snapshot.owner_user_id) as db:
+                private = db.execute(
+                    "SELECT state FROM agent_turns WHERE turn_id=?", (snapshot.turn_id,)
+                ).fetchone()
+                return private[0] if private else None, worker.streams.metadata_high(
+                    db, snapshot.turn_id
+                )
+
         try:
             while not superseded.is_set():
+                # Settlement may commit the private state before appending its
+                # terminal event. Sample the producer before this poll's reads.
+                settling = state.task and not state.task.done()
 
                 def page_read(worker, snapshot):
                     if not authorized(worker, snapshot, renew=True):
                         return None
-                    return worker.journal.page(snapshot.owner_user_id, snapshot.turn_id, after)
+                    page = worker.journal.page(snapshot.owner_user_id, snapshot.turn_id, after)
+                    private, high = private_read(worker, snapshot)
+                    return page, private, high
 
-                page = await read(page_read)
-                if page is None or state.revoked_event.is_set() or superseded.is_set():
+                poll = await read(page_read)
+                if poll is None or state.revoked_event.is_set() or superseded.is_set():
                     return
+                page, private, high = poll
                 # The full window was authorized before headers. Recheck bounds
                 # and gaps here; frame() reauthorizes the actual content at yield.
                 for event in page:
@@ -1648,20 +1663,9 @@ class StreamCoordinator:
                     last_ping = monotonic()
                     yield b": ping\n\n"
 
-                def private_read(worker, snapshot):
-                    with worker.kb_store.connection(snapshot.owner_user_id) as db:
-                        private = db.execute(
-                            "SELECT state FROM agent_turns WHERE turn_id=?", (snapshot.turn_id,)
-                        ).fetchone()
-                        return private[0] if private else None, worker.streams.metadata_high(
-                            db, snapshot.turn_id
-                        )
-
-                # Settlement commits terminal state before it appends turn.completed.
-                # Sample the producer *before* the read so a concurrent append
-                # cannot be mistaken for an exhausted replay.
-                settling = state.task and not state.task.done()
-                private, high = await read(private_read)
+                # Page and terminal metadata share one thread-owned private
+                # pool. This metadata only decides EOF; each frame still gets
+                # its own live authorization/provenance check above.
                 if settling and private in TERMINAL_STATES and high <= after:
                     await asyncio.wait((state.task,), timeout=self.tick)
                     continue
@@ -1671,7 +1675,10 @@ class StreamCoordinator:
                     # A terminal event may have been appended while a heartbeat
                     # yield was suspended. Re-read before deciding to close.
                     if private in TERMINAL_STATES and high <= after:
-                        return
+                        settling = state.task and not state.task.done()
+                        private, high = await read(private_read)
+                        if private in TERMINAL_STATES and high <= after and not settling:
+                            return
                     continue
                 # A takeover/revocation wakes the old iterator without waiting for
                 # the heartbeat. Short ticks also support an externally moved clock.

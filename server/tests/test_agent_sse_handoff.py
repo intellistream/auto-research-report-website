@@ -566,7 +566,7 @@ def test_terminal_commit_after_stale_running_read_is_not_lost(memory_store, monk
     async def work(worker, state, function, **options):
         nonlocal committed
         result = function(service, state)
-        if function.__name__ == "private_read" and not committed:
+        if function.__name__ == "page_read" and not committed:
             committed = True
             with store.transaction(OWNER) as connection:
                 connection.execute("UPDATE agent_turns SET state='failed'")
@@ -588,5 +588,78 @@ def test_terminal_commit_after_stale_running_read_is_not_lost(memory_store, monk
         assert committed and len(records) == 1
         assert b"turn.completed" in records[0] and b'"failed"' in records[0]
         service.streams.disconnect.assert_awaited_once()
+
+    asyncio.run(check())
+
+
+def test_empty_poll_reuses_worker_before_late_terminal_append(memory_store, monkeypatch):
+    from research_workbench.agent_runtime import context_work
+
+    store, db = memory_store
+    service = stream_service(store, db)
+    calls, committed = [], False
+
+    async def work(worker, state, function, **options):
+        nonlocal committed
+        calls.append(function.__name__)
+        result = function(service, state)
+        if function.__name__ == "authorized" and not committed:
+            committed = True
+            with store.transaction(OWNER) as connection:
+                connection.execute("UPDATE agent_turns SET state='failed'")
+                connection.execute(
+                    "INSERT INTO agent_turn_events VALUES('turn',1,'turn.completed',?)",
+                    (json.dumps(dict(status="failed")),),
+                )
+            state.terminal = True
+        return result
+
+    monkeypatch.setattr(context_work, "context_work", work)
+
+    async def check():
+        state = TurnRuntimeState("turn", OWNER, "session", 1)
+        records = [
+            record
+            async for record in service.streams.stream(state, "connection", 1, asyncio.Event(), 0)
+        ]
+        assert len(records) == 1 and b'"failed"' in records[0]
+        # One empty poll + its fresh lease check, then the terminal poll/frame.
+        # A separate private-state work item would reopen another private pool.
+        assert len(calls) == 4 and calls.count("page_read") == 2
+        assert calls.count("frame_read") == 1
+
+    asyncio.run(check())
+
+
+def test_terminal_append_during_heartbeat_is_drained_before_eof(memory_store, monkeypatch):
+    from itertools import chain, repeat
+
+    from research_workbench.agent_runtime import context_work, sse
+
+    store, db = memory_store
+    db.execute("UPDATE agent_turns SET state='failed'")
+    service = stream_service(store, db)
+    times = chain([0], repeat(100))
+    monkeypatch.setattr(sse, "monotonic", lambda: next(times))
+
+    async def work(worker, state, function, **options):
+        return function(service, state)
+
+    monkeypatch.setattr(context_work, "context_work", work)
+
+    async def check():
+        state = TurnRuntimeState("turn", OWNER, "session", 1)
+        stream = service.streams.stream(state, "connection", 1, asyncio.Event(), 0)
+        try:
+            assert await anext(stream) == b": ping\n\n"
+            with store.transaction(OWNER) as connection:
+                connection.execute(
+                    "INSERT INTO agent_turn_events VALUES('turn',1,'turn.completed',?)",
+                    (json.dumps(dict(status="failed")),),
+                )
+            assert b'"failed"' in await anext(stream)
+            assert await anext(stream, None) is None
+        finally:
+            await stream.aclose()
 
     asyncio.run(check())
