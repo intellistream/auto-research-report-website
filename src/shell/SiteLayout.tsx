@@ -12,7 +12,6 @@ import {
   Moon,
   Search,
   Sun,
-  Users,
   X,
 } from "lucide-react";
 import { clearHomeQuestion } from "../pages/research-prefill";
@@ -244,10 +243,6 @@ export default function SiteLayout({
               <Search size={15} aria-hidden />
               研究查询
             </NavLink>
-            <NavLink to="/contributors">
-              <Users size={15} aria-hidden />
-              贡献者
-            </NavLink>
             <InferenceLabLink />
           </nav>
 
@@ -308,10 +303,6 @@ export default function SiteLayout({
             <NavLink className="primary-research" to="/research">
               <Search size={16} aria-hidden />
               研究查询
-            </NavLink>
-            <NavLink to="/contributors">
-              <Users size={16} aria-hidden />
-              贡献者
             </NavLink>
             <InferenceLabLink />
           </nav>
@@ -375,9 +366,6 @@ export default function SiteLayout({
                 <li>
                   <Link to="/group-mods">组内 MOD</Link>
                 </li>
-                <li>
-                  <Link to="/contributors">项目贡献者</Link>
-                </li>
               </ul>
             </div>
             <div>
@@ -406,6 +394,9 @@ export default function SiteLayout({
                   <a href="https://github.com/vllm-project/vllm-ascend" target="_blank" rel="noopener noreferrer">
                     vLLM Ascend GitHub <ArrowUpRight size={13} aria-hidden />
                   </a>
+                </li>
+                <li>
+                  <Link to="/contributors">贡献者</Link>
                 </li>
               </ul>
             </div>
