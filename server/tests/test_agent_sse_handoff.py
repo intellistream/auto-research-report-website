@@ -421,6 +421,133 @@ def stream_service(store, db):
     return service
 
 
+@pytest.fixture
+def reconciliation_service(memory_store):
+    from contextlib import closing
+
+    from research_workbench.agent_runtime.sse import EventJournal
+    from research_workbench.agent_storage.writer_metrics import writer_transaction
+
+    store, db = memory_store
+    db.executescript(
+        "CREATE TABLE agent_tool_calls(call_id TEXT PRIMARY KEY,output_json TEXT);"
+        "INSERT INTO agent_tool_calls VALUES('turn:runtime','{}');"
+    )
+    service = stream_service(store, db)
+    service.clock = lambda: 100
+    service.journal.metadata = EventJournal.metadata
+
+    def update_metadata(owner, turn, **values):
+        with store.transaction(owner) as connection:
+            meta = EventJournal.metadata(connection, turn) | values
+            connection.execute(
+                "UPDATE agent_tool_calls SET output_json=? WHERE call_id=?",
+                (json.dumps(meta), turn + ":runtime"),
+            )
+            return meta
+
+    service.journal.update_metadata = update_metadata
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as control:
+        control.row_factory = sqlite3.Row
+        control.executescript(
+            "CREATE TABLE wb_agent_stream_leases(turn_id TEXT,lease_until REAL,fence INTEGER);"
+            "INSERT INTO wb_agent_stream_leases VALUES('turn',200,1);"
+        )
+
+        @contextmanager
+        def transaction():
+            with writer_transaction(control):
+                yield control
+
+        service.control_store = SimpleNamespace(transaction=transaction)
+        yield store, service, control
+
+
+@pytest.mark.parametrize("monitor_ticks", [1, 3])
+def test_readonly_monitor_does_not_starve_started_frame(
+    reconciliation_service, memory_store, monkeypatch, monitor_ticks
+):
+    from research_workbench.agent_runtime import context_work
+
+    store, service, control = reconciliation_service
+    _, native = memory_store
+    metadata = service.journal.metadata
+
+    def locked_metadata(db, turn):
+        assert control.in_transaction and db.in_transaction
+        return metadata(db, turn)
+
+    service.journal.metadata = locked_metadata
+    with store.transaction(OWNER) as db:
+        db.execute(
+            "INSERT INTO agent_turn_events VALUES('turn',1,'turn.started',?)",
+            (json.dumps(dict(sessionId="session")),),
+        )
+    validations = invalidations = 0
+
+    async def work(worker, state, function, **options):
+        nonlocal validations, invalidations
+        result = function(service, state)
+        if function.__name__ == "frame_read":
+            validations += 1
+            validation, revision, _ = result
+            changes = native.total_changes
+            for _ in range(monitor_ticks):
+                assert service.streams._reconcile_storage(state) == (False, False)
+            assert native.total_changes == changes
+            invalidations += not validation.unchanged(revision)
+        # A monitor tick can finish between the worker read and loop handoff.
+        await asyncio.sleep(0)
+        return result
+
+    monkeypatch.setattr(context_work, "context_work", work)
+
+    async def check():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def answer():
+            entered.set()
+            await release.wait()
+
+        state = TurnRuntimeState("turn", OWNER, "session", 1)
+        state.fence = 1
+        state.task = asyncio.create_task(answer())
+        stream = service.streams.stream(state, "connection", 1, asyncio.Event(), 0)
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            try:
+                frame = await asyncio.wait_for(anext(stream), 0.5)
+            except TimeoutError:
+                pytest.fail(f"answer entered but no started frame: {validations=} {invalidations=}")
+            assert b"event: turn.started" in frame and not state.task.done()
+            assert validations == 1 and invalidations == 0
+        finally:
+            release.set()
+            await state.task
+            await stream.aclose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("lease_until,cancel", [(99, False), (84, True)])
+def test_monitor_metadata_write_still_invalidates_frame(
+    reconciliation_service, lease_until, cancel
+):
+    store, service, control = reconciliation_service
+    control.execute("UPDATE wb_agent_stream_leases SET lease_until=?", (lease_until,))
+    fence = store.validation_fence(OWNER)
+    revision = fence.snapshot()
+    state = TurnRuntimeState("turn", OWNER, "session", 1)
+    state.fence = 1
+    assert service.streams._reconcile_storage(state) == (cancel, cancel)
+    assert state.disconnect_deadline == lease_until + 15 and not state.allow_new_side_effects
+    assert not fence.unchanged(revision)
+    with store.connection(OWNER) as db:
+        meta = service.journal.metadata(db, "turn")
+        assert meta["disconnectDeadline"] == lease_until + 15 and meta["disconnectFence"] == 1
+        assert bool(meta.get("cancelRequested")) == cancel
+
+
 def test_revocation_between_worker_validation_and_yield_never_delivers_body(
     memory_store, monkeypatch
 ):
