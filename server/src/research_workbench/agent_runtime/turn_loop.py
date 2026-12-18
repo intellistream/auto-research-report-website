@@ -135,6 +135,12 @@ class LoopPolicy:
             raise ValueError("invalid loop policy")
 
 
+def _catalog_parts(query):
+    text = re.sub(r"\s+", " ", query).strip(" 。.!！？?；;")
+    page = re.fullmatch(r"(.+?) (?:第([0-9]{1,6})页|page ([0-9]{1,6}))", text, re.I)
+    return (page[1], int(page[2] or page[3])) if page else (text, 1)
+
+
 def _catalog(query):
     """Only enumerate a named material collection, never infer intent from list.
 
@@ -143,16 +149,16 @@ def _catalog(query):
     not a catalog, regardless of whether it says list, summarize or advantages.
     Unrecognized requests keep the normal synthesis path.
     """
-    text = re.sub(r"\s+", " ", query).strip(" 。.!！？?；;")
+    text, _ = _catalog_parts(query)
     scope = r"(?:(?:我的|本人(?:的)?|(?:当前|这个|本|此|该)?项目(?:中|内)?(?:的)?)[ ]*)*"
-    material = r"(?:资料|笔记|文件|报告|论文)"
+    material = r"(?:资料|文档|笔记|文件|报告|论文)"
     collection = rf"{scope}(?:(?:全部|所有|现有|已保存|已上传|已入库)(?:的)?[ ]*)?{material}(?:[ 、/和与及]*{material})*"
     chinese = (
         rf"(?:(?:请|请帮我|帮我|麻烦)[ ]*)?"
         rf"(?:(?:列出|列举|罗列|显示|展示|查看)[ ]*{collection}(?:的)?(?:清单|目录|列表|条目)?"
         rf"|{collection}(?:的)?(?:清单|目录|列表))"
     )
-    material_en = r"(?:documents?|notes?|files?|reports?|papers?)"
+    material_en = r"(?:materials?|documents?|notes?|files?|reports?|papers?)"
     collection_en = rf"{material_en}(?:\s*(?:,|/|and)\s*{material_en})*"
     project_en = r"(?:(?:this|the|current)\s+)?project(?:'s)?"
     english = (
@@ -162,6 +168,152 @@ def _catalog(query):
         rf"(?:\s+(?:list|catalog|directory|entries))?"
     )
     return re.fullmatch(chinese, text) is not None or re.fullmatch(english, text, re.I) is not None
+
+
+def _catalog_scope(query):
+    text, _ = _catalog_parts(query)
+    broad = re.search(r"资料|文档|文件|\b(?:materials?|documents?|files?)\b", text, re.I)
+    notes = re.search(r"笔记|\bnotes?\b", text, re.I)
+    reports = re.search(r"报告|论文|\b(?:reports?|papers?)\b", text, re.I)
+    return (
+        "notes"
+        if notes and not (broad or reports)
+        else "reports"
+        if reports and not (broad or notes)
+        else "all"
+    )
+
+
+def _project_catalog(context, query):
+    """One bounded metadata page, using the normal live source/node fences.
+
+    Each page visits at most 20 source identities and 100 nodes/source. No FTS,
+    tree cache or model is involved. Denied candidates consume their page slot;
+    neither an inaccessible source nor an oversized library creates an unbounded
+    scan. Continuations replay authorization against the current owner/project.
+    """
+    from .context_work import check_cancelled
+
+    runtime, state = context.runtime, context.state
+    service, loop = runtime.service, runtime.loop
+    base, page = _catalog_parts(query)
+    if not 1 <= page <= 1000:
+        raise fail("invalid_request")
+    size, scope = 20, _catalog_scope(query)
+    hits, citations, refs, lineage = [], [], set(), {}
+    node_scan_limited = False
+    with (
+        service.kb_store.connection(context.owner_user_id) as db,
+        service.control_store.connection() as control,
+    ):
+        service.authorize_state(state, write=True, db=control)
+        session = service.kb_store._session(db, context.session_id, writable=False)
+        project = session["study_id"]
+        if project is None:
+            return SkillOutput(
+                dict(mode="project_catalog", hits=[], clarification="请先选择项目再查看资料目录。")
+            )
+        settings = runtime.settings(context)
+        if control.execute(
+            "SELECT 1 FROM wb_research_tombstones WHERE kind='study' AND object_id=?",
+            (project,),
+        ).fetchone():
+            raise fail("not_found")
+        candidates = db.execute(
+            "SELECT s.* FROM kb_sources s WHERE s.state='ready' "
+            "AND s.source_type IN ('document','report','kb_node','local_file','note','notes') "
+            "AND (s.readable_until IS NULL OR s.readable_until>?) "
+            "AND (s.study_id=? OR (s.source_type='local_file' AND s.study_id IS NULL AND EXISTS "
+            "(SELECT 1 FROM local_file_bindings b WHERE b.file_id=s.source_id AND b.scope='study' AND b.target_id=?))) "
+            "ORDER BY s.source_key LIMIT ? OFFSET ?",
+            (service.clock(), project, project, size + 1, (page - 1) * size),
+        ).fetchall()
+        for source in candidates[:size]:
+            check_cancelled(state)
+            loop.boundary()
+            kind, key = source["source_type"], source["source_key"]
+            if (scope == "notes" and not settings["use_notes"]) or (
+                scope == "reports" and kind != "report"
+            ):
+                continue
+            if (
+                kind in {"report", "document", "kb_node"}
+                and scope != "notes"
+                and not settings["use_reports"]
+            ):
+                continue
+            if kind in {"note", "notes"} and not settings["use_notes"]:
+                continue
+            if kind == "local_file" and not any(settings.values()):
+                continue
+            try:
+                _, archived = service.verify_sources(state, (key,), db=db, control=control)
+            except AgentRuntimeError:
+                continue
+            if archived:
+                continue
+            nodes = db.execute(
+                "SELECT node_id FROM kb_nodes WHERE source_id=? "
+                "AND (study_id=? OR (study_id IS NULL AND ?='local_file')) "
+                "AND (session_id IS NULL OR session_id=?) "
+                "AND kind!='notes_wire_metadata' AND (?!='notes' OR note_id IS NOT NULL) "
+                "ORDER BY id LIMIT 101",
+                (key, project, kind, context.session_id, scope),
+            ).fetchall()
+            node_scan_limited |= len(nodes) > 100
+            chosen, own_refs, notes = None, set(), {}
+            for candidate in nodes[:100]:
+                check_cancelled(state)
+                loop.boundary()
+                row = db.execute(
+                    "SELECT * FROM kb_nodes WHERE node_id=?", (candidate[0],)
+                ).fetchone()
+                if row is None:
+                    continue
+                try:
+                    own, old = runtime.authorize_node(context, db, row, control=control)
+                except AgentRuntimeError:
+                    continue
+                if old:
+                    continue
+                chosen = chosen if chosen is not None else row
+                own_refs.update(own)
+                if row["note_id"] and row["retention_class"] == "user_note" and len(notes) < 3:
+                    notes[row["note_id"]] = row["body"][:240]
+            if chosen is None:
+                continue
+            title = (source["title"] or chosen["title"] or key)[:160]
+            text = title + "".join("\n笔记：" + note for note in notes.values())
+            hit = dict(
+                resourceId=chosen["node_id"],
+                sourceId=key,
+                sourceType=kind,
+                title=title,
+                text=text[:900],
+                sourceArchived=False,
+                noteIds=sorted(notes),
+                modelId="project_catalog",
+            )
+            hits.append(hit)
+            refs.update(own_refs)
+            lineage[hit["resourceId"]] = (tuple(sorted(own_refs)), ())
+            citations.append(dict(resourceId=hit["resourceId"]))
+    more = len(candidates) > size
+    data = runtime.bounded_items("hits", hits, limit=size, mode="project_catalog")
+    data.update(
+        page=page,
+        pageSize=size,
+        scannedSources=min(size, len(candidates)),
+        countScope="page",
+        hasMore=more,
+        nextPage=page + 1 if more and page < 1000 else None,
+        nextQuery=(f"{base} page {page + 1}" if base.isascii() else f"{base} 第{page + 1}页")
+        if more and page < 1000
+        else None,
+        nodeScanLimited=node_scan_limited,
+        truncated=bool(data["truncated"] or more or node_scan_limited),
+    )
+    return SkillOutput(data, tuple(sorted(refs)), tuple(citations), hit_sources=lineage)
 
 
 def _rows(output):
@@ -354,6 +506,10 @@ class _LoopSkills(SkillRuntime):
         return await self.loop.tool(self, state, name, arguments)
 
     async def kb_decision_search(self, context, query):
+        if _catalog(query):
+            if _retrieving.get():
+                return await context.run_sync(lambda ctx: _project_catalog(ctx, query))
+            return await _retrieve(self, context, query, only_kb=True)
         if _local_only.get():
             if any(
                 chip["kind"] in {"report", "section", "local_file"}
@@ -400,13 +556,7 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
         ]
     catalog = _catalog(query)
     if catalog:
-        # A project inventory enumerates owned material, not the public corpus.
-        plan["sources"] = [s for s in plan["sources"] if s["tool"] != "public_daily_search"]
-        for source in plan["sources"]:
-            if source["tool"] == "note_lookup":
-                # The existing bounded note reader already supports inventories.
-                # Enumeration wording is not a literal topic to search for.
-                source["arguments"]["query"] = ""
+        plan["sources"] = [dict(tool="kb_decision_search", arguments=dict(query=query))]
     enabled = {
         "kb_decision_search": any(settings.values()),
         "note_lookup": settings["use_notes"],
@@ -487,7 +637,11 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
             label=LABELS[source["tool"]],
             status="completed" if source["tool"] in pages else "disabled",
             **(
-                {"data": merge_search_results(pages[source["tool"]])}
+                {
+                    "data": pages[source["tool"]][0]
+                    if catalog
+                    else merge_search_results(pages[source["tool"]])
+                }
                 if source["tool"] in pages
                 else {}
             ),
@@ -514,20 +668,34 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
                 or citation.get("url") in urls - {None}
             ) and citation not in citations:
                 citations.append(citation)
+    summary = "自动选择（仅本人权限）：已按原词优先检索。"
+    if catalog:
+        page = next((source["data"] for source in sources if source.get("data")), {})
+        summary = page.get("clarification") or (
+            f"当前项目资料目录：本页 {len(page.get('hits', []))} 个授权来源；每页最多核验 20 个来源候选。"
+        )
+        if page.get("nextQuery"):
+            summary += " 继续查看请提问：" + page["nextQuery"] + "。"
+        if page.get("truncated"):
+            summary += " 本页受分页或节点核验上限限制，不代表全部资料；笔记仅展示预览。"
     data = dict(
         mode="auto_retrieval",
-        routingMode="unified_local_first",
+        routingMode="unified_project_catalog" if catalog else "unified_local_first",
         sources=sources,
         expandedQueries=expansions,
         modelPlanningFailed=failed,
         modelAnswerBlocked=False,
         clarification=plan["clarification"],
         warnings=plan["warnings"],
-        summary="自动选择（仅本人权限）：已按原词优先检索。",
+        summary=summary,
     )
     if only_kb:
         data = dict(
-            merge_search_results(pages.get("kb_decision_search", [dict(hits=[])])),
+            (
+                pages["kb_decision_search"][0]
+                if catalog and pages.get("kb_decision_search")
+                else merge_search_results(pages.get("kb_decision_search", [dict(hits=[])]))
+            ),
             routingMode=data["routingMode"],
             expandedQueries=expansions,
             modelPlanningFailed=failed,

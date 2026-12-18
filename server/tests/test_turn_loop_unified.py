@@ -949,3 +949,282 @@ def test_legacy_optional_memory_keeps_its_original_timeout(worlds, monkeypatch):
         world.request("GET", f"/api/agent/turns/{turn['turnId']}").json()["settlementState"]
         == "settled"
     )
+
+
+def _catalog_source(world, title, *, owner=matrix.OWNER, study=None, kind="report", nodes=1):
+    from uuid import uuid4
+
+    key = str(uuid4())
+    study = world.studies[owner]["id"] if study is None else study
+    world.kb.upsert_kb_source(
+        owner,
+        key,
+        source_type=kind,
+        title=title,
+        study_id=study,
+        readable_until=world.clock() + 86400,
+    )
+    for i in range(nodes):
+        world.kb.upsert_kb_node(
+            owner,
+            f"{key}:leaf:{i}",
+            key,
+            source_version=1,
+            level=3,
+            title=title,
+            body=f"{title} authorized engineering evidence, section {i}.",
+            study_id=study,
+        )
+    return key
+
+
+def _catalog_hits(response):
+    data = auto_data(response)
+    return [hit for source in data["sources"] for hit in source.get("data", {}).get("hits", [])]
+
+
+@pytest.mark.parametrize("configured", [False, True])
+@pytest.mark.parametrize("query", ["列举项目资料目录", "List my project documents"])
+def test_catalog_pure_document_project_is_not_a_topic_search(
+    worlds, monkeypatch, configured, query
+):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    world.runtime.answer_generator = None
+    source = _catalog_source(world, "UniqueAuthorizedProjectDocument")
+    _, lookup = run_turn(world, "UniqueAuthorizedProjectDocument", tool="kb_decision_search")
+    assert terminal(lookup) == "completed" and "UniqueAuthorizedProjectDocument" in lookup.text, (
+        lookup.text
+    )
+    client = (
+        install_model(world, lambda _: pytest.fail("catalog must not call a model"))
+        if configured
+        else None
+    )
+    try:
+        _, response = run_turn(world, query, tool="auto_retrieval")
+        assert terminal(response) == "completed", response.text
+        hits = _catalog_hits(response)
+        assert "UniqueAuthorizedProjectDocument" in response.text, (
+            "catalog loses an authorized document"
+        )
+        assert [hit["sourceId"] for hit in hits] == [source]
+        assert not world.rows("SELECT * FROM wb_agent_calls")
+    finally:
+        if client:
+            world.client.portal.call(client.aclose)
+
+
+@pytest.mark.parametrize(
+    "query,scope",
+    [
+        ("列举项目资料目录", "all"),
+        ("List my project materials", "all"),
+        ("列出我的项目笔记目录", "notes"),
+        ("List my project reports", "reports"),
+    ],
+)
+def test_catalog_mixed_sources_scope_and_deduplication(worlds, monkeypatch, query, scope):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    doc = _catalog_source(world, "OwnedDocument", kind="document", nodes=3)
+    report = _catalog_source(world, "OwnedReport", nodes=2)
+    annotated = _catalog_source(world, "AnnotatedDocument", kind="document", nodes=2)
+    note = world.kb.upsert_highlight_note(
+        matrix.OWNER,
+        source_app="catalog-v3",
+        external_note_id="mixed",
+        source_id=annotated,
+        version=1,
+        highlight_text="Authorized highlight",
+        note_markdown="UniqueProjectNote",
+    )
+    world.runtime.public_daily_provider = lambda _: pytest.fail(
+        "project catalog read public corpus"
+    )
+    client = install_model(world, lambda _: pytest.fail("catalog paid a model"))
+    try:
+        _, response = run_turn(world, query, tool="auto_retrieval")
+        assert terminal(response) == "completed", response.text
+        hits = _catalog_hits(response)
+        expected = (
+            {doc, report, annotated}
+            if scope == "all"
+            else {annotated}
+            if scope == "notes"
+            else {report}
+        )
+        assert [h["sourceId"] for h in hits] == sorted(expected)
+        assert len(hits) == len({h["sourceId"] for h in hits})
+        if scope != "reports":
+            assert "UniqueProjectNote" in response.text
+            assert note["note_id"] in next(h["noteIds"] for h in hits if h["sourceId"] == annotated)
+        assert not world.rows("SELECT * FROM wb_agent_calls")
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "other_project",
+        "other_user",
+        "deleted",
+        "blocked",
+        "summary_only",
+        "expired",
+        "source_tombstone",
+        "node_tombstone",
+        "control_tombstone",
+        "foreign_lineage",
+    ],
+)
+def test_catalog_source_visibility_is_rechecked(worlds, monkeypatch, change):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    own = _catalog_source(world, "VisibleOwnedDocument")
+    owner = matrix.OTHER if change == "other_user" else matrix.OWNER
+    denied = _catalog_source(world, CANARY, owner=owner)
+    with world.kb.transaction(owner) as db:
+        if change == "other_project":
+            db.execute(
+                "UPDATE kb_sources SET study_id='foreign-study' WHERE source_key=?", (denied,)
+            )
+            db.execute("UPDATE kb_nodes SET study_id='foreign-study' WHERE source_id=?", (denied,))
+        elif change in {"deleted", "blocked", "summary_only"}:
+            db.execute("UPDATE kb_sources SET state=? WHERE source_key=?", (change, denied))
+        elif change == "expired":
+            db.execute(
+                "UPDATE kb_sources SET readable_until=? WHERE source_key=?",
+                (world.clock() - 1, denied),
+            )
+        elif change in {"source_tombstone", "node_tombstone"}:
+            kind, identity = (
+                ("report", denied)
+                if change == "source_tombstone"
+                else ("kb_node", denied + ":leaf:0")
+            )
+            db.execute(
+                "INSERT INTO kb_tombstones VALUES(?,?,1,1,?)", (kind, identity, world.clock())
+            )
+        elif change == "foreign_lineage":
+            foreign = _catalog_source(world, "ForeignDependency", study="foreign-study")
+            db.execute(
+                "INSERT INTO agent_source_refs VALUES(?,'node',?)", (foreign, denied + ":leaf:0")
+            )
+    if change == "control_tombstone":
+        with world.control.transaction() as db:
+            db.execute(
+                "INSERT INTO wb_research_tombstones VALUES('report',?,?,?,?, 'deleted')",
+                (denied, matrix.OWNER, world.study["id"], world.clock()),
+            )
+    _, response = run_turn(world, "列举项目资料目录", tool="auto_retrieval")
+    assert terminal(response) == "completed", response.text
+    assert [hit["sourceId"] for hit in _catalog_hits(response)] == [own]
+    assert CANARY not in response.text and denied not in response.text
+    assert not world.rows("SELECT * FROM wb_agent_calls")
+
+
+def test_catalog_pages_are_stable_bounded_and_do_not_compact_to_three(worlds, monkeypatch):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    expected = {_catalog_source(world, f"OwnedDocument-{i:02}", nodes=2) for i in range(25)}
+    _, first = run_turn(world, "列举项目资料目录", tool="auto_retrieval")
+    data = auto_data(first)["sources"][0]["data"]
+    assert data["mode"] == "project_catalog" and data["pageSize"] == data["scannedSources"] == 20
+    assert (
+        data["hasMore"] and data["nextPage"] == 2 and data["nextQuery"] == "列举项目资料目录 第2页"
+    )
+    one = [h["sourceId"] for h in _catalog_hits(first)]
+    assert len(one) == 20 and one == sorted(expected)[:20]
+    _, second = run_turn(world, data["nextQuery"], tool="auto_retrieval")
+    two = [h["sourceId"] for h in _catalog_hits(second)]
+    assert two == sorted(expected)[20:] and not set(one) & set(two)
+    assert set(one + two) == expected
+    assert not auto_data(second)["sources"][0]["data"]["hasMore"]
+    _, repeat = run_turn(world, "列举项目资料目录", tool="auto_retrieval")
+    assert [h["sourceId"] for h in _catalog_hits(repeat)] == one
+    assert not world.rows("SELECT * FROM wb_agent_calls")
+
+
+@pytest.mark.parametrize("page", [0, 1001])
+def test_catalog_invalid_page_fails_without_model(worlds, monkeypatch, page):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds(agent_answer_generator=lambda **_: pytest.fail("invalid page paid a model"))
+    _, response = run_turn(world, f"列举项目资料目录 第{page}页", tool="auto_retrieval")
+    assert terminal(response) == "failed"
+    assert not world.rows("SELECT * FROM wb_agent_calls")
+
+
+def _catalog_file(world, *, bound=True, name="OwnedProjectFile.txt"):
+    from uuid import uuid4
+
+    from research_workbench.local_files.parsing import parse_content
+    from research_workbench.local_files.worker import LocalFileWorker
+
+    world.app.state.local_files_worker.stop()
+    service = world.app.state.local_files_service
+    raw = f"{name} real file evidence".encode()
+    worker = LocalFileWorker(
+        service, parser=lambda owner, job: dict(ok=True, result=parse_content(raw, "txt"))
+    )
+    response = world.request(
+        "POST",
+        "/api/agent/local-files",
+        params=dict(filename=name, studyId=world.study["id"]),
+        headers={"Idempotency-Key": str(uuid4()), "Content-Type": "text/plain"},
+        content=raw,
+    )
+    assert response.status_code == 202, response.text
+    identity = response.json()["file"]["fileId"]
+    assert worker.run_once()
+    detail = service.detail(matrix.OWNER, identity, study_id=world.study["id"])["file"]
+    assert detail["state"] == "ready"
+    if not bound:
+        with world.kb.transaction(matrix.OWNER) as db:
+            db.execute("DELETE FROM local_file_bindings WHERE file_id=?", (identity,))
+    return identity
+
+
+@pytest.mark.parametrize("change", ["visible", "unbound", "deleted", "excluded"])
+def test_catalog_real_uploaded_file_obeys_project_binding(worlds, monkeypatch, change):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    identity = _catalog_file(world, bound=change != "unbound")
+    if change == "deleted":
+        world.app.state.local_files_service.delete(matrix.OWNER, identity)
+    arguments = dict(tool="auto_retrieval")
+    if change == "excluded":
+        arguments["excludedFileIds"] = [identity]
+    client = install_model(world, lambda _: pytest.fail("file catalog paid a model"))
+    try:
+        _, response = run_turn(world, "List my project files", **arguments)
+        assert terminal(response) == "completed", response.text
+        hits = _catalog_hits(response)
+        assert ("OwnedProjectFile.txt" in response.text) == (change == "visible")
+        assert [h["sourceId"] for h in hits] == (
+            ["local_file:" + identity] if change == "visible" else []
+        )
+        assert not world.rows("SELECT * FROM wb_agent_calls")
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+def test_catalog_project_switches_and_no_project_are_not_bypassed(worlds, monkeypatch):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    _catalog_source(world, CANARY, kind="document")
+    world.control.upsert_project_settings(
+        matrix.OWNER,
+        world.study["id"],
+        use_reports=False,
+        use_notes=False,
+        use_global_memory=False,
+        use_public_daily=False,
+    )
+    _, hidden = run_turn(world, "列举项目资料目录", tool="auto_retrieval")
+    assert terminal(hidden) == "completed" and CANARY not in hidden.text
+    session = world.new_session(studyId=None)
+    _, unbound = run_turn(world, "列举项目资料目录", session=session, tool="auto_retrieval")
+    assert terminal(unbound) == "completed" and "请先选择项目" in unbound.text
+    assert CANARY not in unbound.text and not world.rows("SELECT * FROM wb_agent_calls")
