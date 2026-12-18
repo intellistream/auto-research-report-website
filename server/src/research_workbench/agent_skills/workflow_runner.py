@@ -131,6 +131,10 @@ class WorkflowRunner:
             if research:
                 stages = await asyncio.to_thread(self.store.paper_plan, identity, lease, stages)
             for index, spec in enumerate(stages):
+                # Completion of an input pass can move the durable cursor
+                # past unused supplementary calls, including across a restart.
+                if research and "_read_" in spec.stageKey and spec.stageKey != view.nextStage:
+                    continue
                 if spec.stageKey in view.completedStages:
                     continue
                 if (

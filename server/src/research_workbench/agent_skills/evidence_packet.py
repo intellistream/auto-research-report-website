@@ -654,6 +654,12 @@ def build(store, db, manifest, row, spec):
     )
     if not items:
         return [], None, spans, issues
+    if (
+        "requestBytes" in plan
+        and "_read_" in spec.stageKey
+        and not any(s["sid"] not in sent and s["text"] and s["kind"] != "axis" for s in items)
+    ):
+        return [], None, spans, issues
     items[0]["evidenceCoverage"] = directory_info
     if drafts:
         items[0]["priorDrafts"] = drafts

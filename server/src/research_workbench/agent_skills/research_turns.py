@@ -12,6 +12,7 @@ from . import evidence_packet as packets
 from . import stage_record
 from .artifact_store import iso
 from .output_verification import CAPACITY, LIMIT
+from .paper_dossier import require_final, require_turn_base
 from .paper_index import digest, index
 from .run_events import append_event
 from .workflow_specs import workflow
@@ -58,6 +59,7 @@ def create(store, actor, sid, body):
         cp = guard(row, True)
         if row["session_id"] != sid:
             raise fail(404, "not_found")
+        require_final(db, ref.runId, ref.artifactId, ref.revision)
         fingerprint = digest([sid, body.model_dump()])
         prior = db.execute(
             "SELECT * FROM agent_skill_runs WHERE request_key=?", (body.requestKey,)
@@ -70,8 +72,6 @@ def create(store, actor, sid, body):
         if store._request_key_used(db, body.requestKey):
             raise fail(409, "request_key_conflict")
         store._check_confirmation_key(db, body.requestKey)
-        if row["state"] != "completed" or ("turn" in cp and cp.get("accepted") != ref.artifactId):
-            raise fail(409, "draft_not_accepted")
         if body.intent in ("revise", "append_ablation") and ref.artifactId in cp.get(
             "successors", {}
         ):
@@ -231,6 +231,7 @@ def accept(store, actor, rid, body):
             "append_ablation",
         ):
             raise fail(409, "not_a_revision")
+        require_turn_base(db, cp)
         diff, base, text, parent = change(db, row, cp, store.clock())
         if cp.get("acceptKey") == body.requestKey and body.expectedRevision == base.revision:
             return dict(runId=rid, artifactId=cp["accepted"], revision=base.revision + 1)

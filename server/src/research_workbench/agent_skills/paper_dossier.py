@@ -9,10 +9,63 @@ from ..project_evidence.resolver import fail
 from .claim_checks import verified_fact
 from .evidence_packet import coverage, fully_read
 from .paper_index import VERSION, digest, index
+from .workflow_specs import WORKFLOWS
 
 
 def reject():
     raise fail(409, "source_unavailable")
+
+
+def require_final(db, run, aid, revision):
+    """Authorize the exact durable output, never a cumulative draft cursor."""
+    row = db.execute(
+        "SELECT r.skill_key,r.checkpoint_json,a.kind FROM agent_skill_runs r "
+        "JOIN agent_skill_artifacts a ON a.run_id=r.run_id "
+        "WHERE r.run_id=? AND r.state='completed' AND r.workflow_version='research-v2' "
+        "AND a.artifact_id=? AND a.revision=? AND a.state='ready' "
+        "AND json_extract(a.body_json,'$.state')='ready' "
+        "AND json_extract(a.body_json,'$.id')=a.artifact_id "
+        "AND json_extract(a.body_json,'$.revision')=a.revision "
+        "AND json_extract(a.body_json,'$.runId')=r.run_id "
+        "AND json_extract(a.body_json,'$.kind')=a.kind",
+        (run, aid, revision),
+    ).fetchone()
+    if not row:
+        raise fail(409, "draft_not_accepted")
+    skill, raw, kind = row
+    cp = json.loads(raw)
+    if "turn" in cp:
+        turn = cp["turn"]
+        if (
+            cp.get("accepted") == aid
+            and turn["kind"] == kind
+            and turn["intent"] in ("revise", "append_ablation")
+            and revision == turn["ref"]["revision"] + 1
+        ):
+            return
+        raise fail(409, "draft_not_accepted")
+    # Legacy plans published only their terminal stage. In particular the
+    # last partial note might be a supplementary fragment, never promote it.
+    stages = WORKFLOWS[skill]
+    role = stages[-1]
+    if skill == "paper_reading" and kind == "reading_note" and "requestBytes" in cp["paper"]:
+        role = stages[1]
+    if (
+        kind != role.requiredOutputKind
+        or not db.execute(
+            "SELECT 1 FROM research_stage_record WHERE run_id=? AND artifact_id=? AND stage=? AND part=-2",
+            (run, aid, role.stageKey),
+        ).fetchone()
+    ):
+        raise fail(409, "draft_not_accepted")
+
+
+def require_turn_base(db, cp):
+    ref = cp["turn"]["ref"]
+    edge = [ref["runId"], ref["artifactId"], ref["revision"]]
+    if cp["parents"] != [edge]:
+        raise fail(409, "draft_not_accepted")
+    require_final(db, *edge)
 
 
 def validate(store, db, control, identity, row, manifest):
@@ -152,6 +205,7 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
     # parent SIDs to this call's cursor or label it as a new full reading.
     scoped = spans
     if "turn" in cp:
+        require_turn_base(db, cp)
         target = cp["turn"]["spanIds"]
         if not target or packet["spanIds"] != target or len(cp["parents"]) != 1:
             reject()

@@ -28,7 +28,7 @@ from .output_verification import CAPACITY, LIMIT
 from .run_events import REPLAY_SECONDS, append_event, decode_event
 from .run_revocation import revoke_runs
 from .workflow_runner import StageExecutionError
-from .workflow_specs import workflow
+from .workflow_specs import WORKFLOWS, workflow
 
 
 def iso(value):
@@ -171,6 +171,11 @@ class ArtifactStore(MaterialManifestStore):
                     receipt.reason = (
                         "定点重读 · " if "turn" in checkpoint else ""
                     ) + packets.summary(stats)
+                    if (
+                        checkpoint.get("packetGap") == "oversize_group"
+                        and stats["sentBlocks"] < stats["readableBlocks"]
+                    ):
+                        receipt.reason += " · 剩余证据组无法在单包预算内继续拆分"
         return SkillRunView(
             id=row["run_id"],
             projectId=row["study_id"],
@@ -693,6 +698,16 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "stage_order_conflict")
             if self._unknown(db, lease.run_id):
                 raise fail(409, "billing_reconciliation_required")
+            if "_read_" in spec.stageKey and "requestBytes" in checkpoint.get("paper", {}):
+                # No attempt, reservation or dispatch for replay-only packets.
+                if not packets.build(self, db, manifest, row, spec)[0]:
+                    checkpoint.update(
+                        errorCode="packet_budget_exhausted",
+                        nextStage=None,
+                        packetGap="oversize_group",
+                    )
+                    self._terminal(db, lease, "partial", checkpoint)
+                    return None
             attempt = db.execute(
                 "SELECT COALESCE(MAX(attempt),0)+1 FROM agent_skill_stage_attempts WHERE run_id=? AND workflow_version=? AND stage=?",
                 (lease.run_id, row["workflow_version"], spec.stageKey),
@@ -1052,6 +1067,12 @@ class ArtifactStore(MaterialManifestStore):
                 )
                 checkpoint["coverage"] = stats
                 complete = not any(s["sentBlocks"] < s["readableBlocks"] for s in stats.values())
+                if (
+                    complete
+                    and "_read_" in (next_stage or "")
+                    and "requestBytes" in checkpoint["paper"]
+                ):
+                    next_stage = WORKFLOWS[row["skill_key"]][1].stageKey
                 if (
                     not complete
                     and next_stage in ("causal_chain_reading", "ppt_outline_synthesis")

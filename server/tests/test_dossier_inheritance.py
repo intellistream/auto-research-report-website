@@ -45,13 +45,23 @@ def start(runs, paper, key="0", skill="paper_reading"):
     return lib.wf.get(runs, response.json()).json()
 
 
+def reading_body(go, stage, other="核对"):
+    if stage != "causal_chain_reading":
+        return other
+    sid = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"][0]["sid"]
+    return (
+        "## 背景与核心问题\n固定内存下如何区分缓存碎片与调度等待造成的性能损失？\n"
+        + nature.body(stage).replace("## 实验与证据对照", f"[{sid}]\n## 实验与证据对照")
+    )
+
+
 def mock(go):
     def respond(key):
         span = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"][0]
         claim = dict(role="fact", statement="We evaluate throughput", spanIds=[span["sid"]])
         hypothesis = claim | dict(role="hypothesis", statement="test prediction")
         return nature.response(
-            nature.body(key)
+            reading_body(go, key, nature.body(key))
             + "\n```research\n"
             + json.dumps(dict(claims=[claim, hypothesis]))
             + "\n```"
@@ -131,7 +141,12 @@ def test_repaired_fact_crosses_skills_then_revocation_erases_four_tables(
         data = dict(claims=[dict(role="fact", statement=quote, spanIds=[span["sid"]])])
         encoded = json.dumps(data) + ("}" if extra == "brace" else "")
         return nature.response(
-            "已核对 [" + span["sid"] + "]\n```research\n" + encoded + "\n```\n尾随说明。"
+            reading_body(go, key, "已核对")
+            + " ["
+            + span["sid"]
+            + "]\n```research\n"
+            + encoded
+            + "\n```\n尾随说明。"
         )
 
     go.failure = respond
@@ -292,7 +307,8 @@ def test_opposing_facts_are_preserved_in_second_skill(runs, paper, go, enabled, 
         span = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"][0]
         claims = [dict(role="fact", statement=t, spanIds=[span["sid"]]) for t in (first, second)]
         return nature.response(
-            "results ["
+            reading_body(go, key, "results")
+            + " ["
             + span["sid"]
             + "]\n```research\n"
             + json.dumps(dict(claims=claims))
@@ -488,7 +504,9 @@ def run_claims(runs, paper, go, statements, key):
     def respond(stage):
         span = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"][0]
         claims = [dict(role="fact", statement=t, spanIds=[span["sid"]]) for t in statements]
-        return nature.response("核对\n```research\n" + json.dumps(dict(claims=claims)) + "\n```")
+        return nature.response(
+            reading_body(go, stage) + "\n```research\n" + json.dumps(dict(claims=claims)) + "\n```"
+        )
 
     go.failure = respond
     preview = lib.post(runs, [paper], requestKey="p" + key).json()
@@ -636,7 +654,9 @@ def test_recheck_all_fact_channels(case, runs, env, paper, go, enabled):
         ]
         if wrapped:
             claims.extend([claims[0] | dict(spanIds=ids), claims[1] | dict(spanIds=ids[-1:])])
-        return nature.response("核对\n```research\n" + json.dumps(dict(claims=claims)) + "\n```")
+        return nature.response(
+            reading_body(go, stage) + "\n```research\n" + json.dumps(dict(claims=claims)) + "\n```"
+        )
 
     def run(key, skill):
         preview = lib.post(runs, [paper], requestKey="p" + key).json()
@@ -704,7 +724,9 @@ def test_pre_link_index_digest_still_rechecks_live_sentence(
         items = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
         tail = next(s for s in items if s["paragraph"] == 2)
         claim = dict(role="fact", statement="improvement was observed.", spanIds=[tail["sid"]])
-        return nature.response("核对\n```research\n" + json.dumps(dict(claims=[claim])) + "\n```")
+        return nature.response(
+            reading_body(go, stage) + "\n```research\n" + json.dumps(dict(claims=[claim])) + "\n```"
+        )
 
     with monkeypatch.context() as context:
         context.setattr(paper_index, "scan", legacy)
@@ -846,7 +868,9 @@ def test_review3_only_grounded_facts_survive(
             claims.append(dict(role="fact", statement=text, conditions=c, spanIds=refs))
             if valid:
                 expected.append((refs, text, c))
-        return nature.response("核对\n```research\n" + json.dumps(dict(claims=claims)) + "\n```")
+        return nature.response(
+            reading_body(go, stage) + "\n```research\n" + json.dumps(dict(claims=claims)) + "\n```"
+        )
 
     def run(key, skill_key):
         preview = lib.post(runs, [paper], requestKey="p" + key).json()

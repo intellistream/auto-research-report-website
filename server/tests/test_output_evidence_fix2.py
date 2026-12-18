@@ -34,7 +34,11 @@ def test_fix2_polluted_tail_cannot_persist_even_a_valid_first_fact(
             claims=[dict(role="fact", statement="We evaluate throughput", spanIds=[excerpt["sid"]])]
         )
         return nature.response(
-            "Readable body.\n```research\n" + json.dumps(data) + "\n```\n" + tail
+            fx.reading_body(go, key, "Readable body.")
+            + "\n```research\n"
+            + json.dumps(data)
+            + "\n```\n"
+            + tail
         )
 
     go.failure = respond
@@ -92,7 +96,11 @@ def test_fix2_plain_trailing_prose_and_python_keep_verified_fact(runs, paper, go
             claims=[dict(role="fact", statement="We evaluate throughput", spanIds=[excerpt["sid"]])]
         )
         return nature.response(
-            "Readable body.\n```research\n" + json.dumps(data) + "\n```\n" + tail
+            fx.reading_body(go, key, "Readable body.")
+            + "\n```research\n"
+            + json.dumps(data)
+            + "\n```\n"
+            + tail
         )
 
     go.failure = respond
@@ -239,7 +247,9 @@ def test_fix2_resume_applies_current_cap_without_mutating_plan(
             db.execute("SELECT checkpoint_json FROM agent_skill_runs").fetchone()[0]
         )["paper"]
     monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", str(cap))
-    go.failure = lambda key: nature.response("Readable result using current authorized evidence.")
+    go.failure = lambda key: nature.response(
+        fx.reading_body(go, key, "Readable result using current authorized evidence.")
+    )
     response = fx.lib.pins.call(
         runs,
         "POST",

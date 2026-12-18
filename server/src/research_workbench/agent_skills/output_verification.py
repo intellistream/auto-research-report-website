@@ -367,6 +367,44 @@ def locate(identity, atom, sources):
     )
 
 
+def complete_reading(markdown, spans):
+    """Check visible prose, not the research appendix, metadata or code examples."""
+    visible = text_nodes(markdown)
+    headings = list(_H2.finditer(visible))
+    required = STAGE_PROMPTS["causal_chain_reading"].headings
+    intros = ("背景", "核心问题", "背景与核心问题", "背景和核心问题")
+    bodies, titles = set(), []
+    grounded = False
+    for n, heading in enumerate(headings):
+        title = (heading[1] or heading[2] or "").strip()
+        if title not in (*intros, *required):
+            continue
+        end = headings[n + 1].start() if n + 1 < len(headings) else len(visible)
+        section = re.sub(r"(?m)^ {0,3}#{3,6} .*?$", "", visible[heading.end() : end])
+        refs = re.findall(r"\[([0-9a-f]{16})\]", section)
+        prose = _substantive_body(re.sub(r"\[[^\]\n]*\]", "", section))
+        prose = re.sub(
+            r"(?:暂无|暂缺|待定|不详|略同|同上|待补充|待核实|未提供|暂无数据|待查|未知)+", "", prose
+        )
+        if (
+            len(prose) < (12 if title in intros[2:] else 8)
+            or len(set(prose)) < 5
+            or prose in bodies
+        ):
+            return False
+        titles.append(title)
+        bodies.add(prose)
+        if title in required[:2] and any(
+            sid in spans and spans[sid]["text"].strip() for sid in refs
+        ):
+            grounded = True
+    return grounded and tuple(titles) in (
+        (*intros[:2], *required),
+        (intros[2], *required),
+        (intros[3], *required),
+    )
+
+
 def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     research = getattr(stage, "workflowVersion", "") == "research-v2"
     recovery, appendix_codes = None, []

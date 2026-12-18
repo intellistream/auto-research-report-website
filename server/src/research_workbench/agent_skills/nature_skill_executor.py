@@ -25,7 +25,7 @@ from ..agent_runtime.sse import AgentRuntimeError
 from .claim_checks import extract, research_block
 from .evidence_packet import context_fits, frozen_spec
 from .nature_skill_prompts import build_prompt, normalize_output
-from .output_verification import LIMIT, verify
+from .output_verification import LIMIT, complete_reading, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
 
 
@@ -163,6 +163,7 @@ class NatureSkillExecutor:
         previous_receipts = ()
         if self.config.base_url not in ZDR_BASE_URLS or self.config.model not in ZDR_MODELS:
             raise StageExecutionError("stage_admission_denied", cost_units=0)
+        require_reading = False
         if stage.workflowVersion == "research-v2":
 
             def frozen():
@@ -170,9 +171,14 @@ class NatureSkillExecutor:
                     if not values:
                         raise StageExecutionError("source_revoked", cost_units=0)
                     plan = json.loads(values[2]["checkpoint_json"])["paper"]
-                    return replace(stage, stage=frozen_spec(stage.stage, plan))
+                    return replace(
+                        stage, stage=frozen_spec(stage.stage, plan)
+                    ), "requestBytes" in plan
 
-            stage = await asyncio.to_thread(frozen)
+            stage, new_plan = await asyncio.to_thread(frozen)
+            require_reading = (
+                new_plan and stage.stage.stageKey == "causal_chain_reading" and not stage.stage.turn
+            )
         context = build_prompt(stage)
         remaining = (stage.deadline - monotonic()) if stage.deadline else stage.stage.timeoutSeconds
         if remaining <= 0:
@@ -433,6 +439,9 @@ class NatureSkillExecutor:
                 if not raw.strip() and finish == "stop":
                     finish = "empty_output"
 
+                if require_reading and finish == "stop" and not complete_reading(raw, spans):
+                    finish = "stage_output_invalid"
+
                 def citation(match):
                     s = spans.get(match[1])
                     if not s:
@@ -450,24 +459,7 @@ class NatureSkillExecutor:
                 elapsed=int((monotonic() - start) * 1000),
                 chars=chars,
             )
-            if (
-                finish == "stop"
-                and stage.workflowVersion == "research-v2"
-                and stage.stage.stageKey == "causal_chain_reading"
-                and not stage.stage.turn
-                and context.materials
-                and context.materials[0].get("priorDrafts")
-                and (
-                    len(context.materials[0]["priorDrafts"]) > 1
-                    or re.search(r"(?m)^#{2,3} +(新增证据|缺口更新|仍需回查)", markdown)
-                )
-                and (
-                    not cited
-                    or not diag["located"]
-                    or any(c["code"] == "heading_missing" for c in diag["codes"])
-                )
-            ):
-                # A delta cannot become the primary note, even with full coverage.
+            if require_reading and diag["finish"] == "stop" and not diag["located"]:
                 diag.update(finish="stage_output_invalid", nextAction="retry")
             for code in warnings:
                 diag["codes"].append(dict(code=code, count=1))

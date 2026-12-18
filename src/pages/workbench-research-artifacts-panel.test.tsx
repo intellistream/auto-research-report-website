@@ -54,11 +54,11 @@ const panelProps = (api: WorkbenchSkillRunsApi): WorkbenchResearchArtifactsPanel
 const standalone = (api: WorkbenchSkillRunsApi) => <WorkbenchSkillRunPanel projectId="p1" authzEpoch={1} runIds={["run-A"]} api={api} canWrite />;
 const clickSkillTab = () => fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
 
-function citationProps() {
+function citationProps(state: "ready" | "partial" = "ready") {
   const source = { ...data.evidence[0], id: "authorized", sourceKey: "local_file:paper", pinnedRevision: "v1" };
   const anchor = { fileId: "paper", parseVersion: "v1", locationId: "page-123", location: { kind: "pdf" as const, page: 123 } };
-  const output = { ...artifact, evidenceIds: [source.id], markdown: "## 真实正文\n结果[材料:authorized p.123]，重复[材料:authorized p.123]。未知[材料:other p.123] [sid]。" };
-  const run = { ...completed, workflowVersion: "research-v2", artifacts: [partial.artifacts[0]] };
+  const output = { ...artifact, state, evidenceIds: [source.id], markdown: "## 真实正文\n结果[材料:authorized p.123]，重复[材料:authorized p.123]。未知[材料:other p.123] [sid]。" };
+  const run = { ...completed, workflowVersion: "research-v2", artifacts: [{ ...partial.artifacts[0], state }] };
   const feed = { items: [{ runId: run.id, projectId: "p1", sessionId: "s1", state: "completed", anchors: { [artifact.id]: [anchor] } }],
     options: { signal: new AbortController().signal }, reload: vi.fn(), record: vi.fn(), writable: true,
     focus: vi.fn(), select: vi.fn() } as unknown as ResearchFeed;
@@ -78,6 +78,22 @@ it("wires each body citation to the same authorized PDF page as the original men
   expect(screen.getByRole("link", { name: "PPTX" }).getAttribute("href")).toContain("format=pptx");
   rerender(<WorkbenchSkillRunPanel {...props} evidence={[]}/>);
   expect(container.querySelector(".wb-research-markdown button.wb-citation")).toBeNull();
+});
+
+it("keeps completed-run drafts read-only until the same revision is published", async () => {
+  const props = citationProps("partial");
+  render(<WorkbenchSkillRunPanel {...props}/>);
+  await screen.findByRole("heading", { name: "真实正文" });
+  expect(screen.getByRole("link", { name: "MD" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "PPTX" })).toBeNull();
+  expect(screen.queryByText("引用段落")).toBeNull();
+  const fresh = { ...artifact, state: "ready" as const, markdown: "## 已发布的正文" };
+  props.mock.setRun({ ...props.run, revision: props.run.revision + 1, artifacts: [{ ...props.run.artifacts[0], state: "ready" }] });
+  vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue(fresh);
+  fireEvent.click(screen.getByRole("button", { name: "重新读取运行状态" }));
+  await screen.findByRole("heading", { name: "已发布的正文" });
+  expect(screen.getByRole("link", { name: "PPTX" })).toBeTruthy();
+  expect(screen.getByText("引用段落")).toBeTruthy();
 });
 
 it.each(["foreignEvidence", "foreignHistory", "staleVersion", "missingArtifactGrant", "revoked", "aborted"])("never binds citations with %s", async kind => {

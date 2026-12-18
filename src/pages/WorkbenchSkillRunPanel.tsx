@@ -73,8 +73,7 @@ const stateLabels: Record<SkillRunView["state"], string> = {
 const artifactLabels: Record<SkillArtifact["kind"], string> = {
   reading_note: "精读笔记", ppt_outline: "组会 PPT 大纲", review: "审稿诊断", route_card: "问题路线卡", experiment_plan: "实验设计", research_report: "研究报告",
 };
-// Revisions are per kind. Only the last workflow step is marked ready,
-// so the completed reading note can still be partial when the PPT is ready.
+// Revisions and publication state are per artifact kind.
 export function groupSkillOutputs(run: SkillRunView) {
   const reading = run.skillKey === "paper_reading";
   const outputs = run.artifacts.filter(item => item.state !== "revoked").sort((a, b) =>
@@ -109,7 +108,8 @@ function ResearchTools({ artifact, run, feed, onQuote, onOriginal, canWrite }: P
   const [open, setOpen] = useState(false);
   const path = "/api/agent/skill-runs/" + encodeURIComponent(artifact.runId) + "/artifacts/" + encodeURIComponent(artifact.id) + "/export?revision=" + artifact.revision;
   const anchors = item?.projectId === run.projectId && item.sessionId === run.sessionId && item.state !== "revoked" ? item.anchors?.[artifact.id] ?? [] : [];
-  const complete = run.state === "completed";
+  const complete = run.state === "completed" && artifact.state === "ready"
+    && (!item?.intent || item.accepted === artifact.id);
   return <>
     {complete && feed?.writable && canWrite && item?.state === "completed" && (!item.intent || item.accepted === artifact.id) &&
       <details onToggle={e => setOpen(e.currentTarget.open)}><summary>引用段落</summary><nav>{open && artifact.markdown.split(/\r?\n/).map((line, i) => line.trim() &&
@@ -355,7 +355,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
     const reading = new Set<string>();
     async function loadArtifact(runId: string, id: string) {
       const revision = artifactIndexes.current[id]?.revision;
-      const key = id + "/" + revision + "/" + currentRuns.current[runId]?.revision;
+      const state = artifactIndexes.current[id]?.state;
+      const key = id + "/" + revision + "/" + state + "/" + currentRuns.current[runId]?.revision;
       if (reading.has(key)) return;
       reading.add(key);
       try {
@@ -376,7 +377,8 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         }
         if (Array.from(artifact.markdown).length !== expected) throw new Error("Incomplete artifact");
         const index = artifactIndexes.current[id];
-        if (!index || index.runId !== runId || index.state === "revoked" || artifact.revision < index.revision) return;
+        if (!index || index.runId !== runId || index.state === "revoked" || artifact.revision < index.revision
+          || (artifact.revision === index.revision && artifact.state !== index.state)) return;
         if (v) setChecks(old => ({ ...old, [id]: v }));
         setReadErrors(old => ({ ...old, [id]: 0 }));
         setArtifacts(previous => {
@@ -384,7 +386,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
           return { ...previous, [id]: artifact };
         });
       } catch (error) {
-        if (active() && !isAgentAbortError(error) && artifactIndexes.current[id]?.revision === revision) {
+        if (active() && !isAgentAbortError(error) && artifactIndexes.current[id]?.revision === revision && artifactIndexes.current[id]?.state === state) {
           // Wait for an explicit read retry or a new snapshot before trying again.
           setArtifacts(old => {
             const remaining = { ...old };
@@ -456,7 +458,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
       const missing = view.artifacts.filter(index => {
         const loaded = loadedArtifacts.current[index.id];
         return index.state !== "revoked" && (!loaded || loaded.runId !== view.id
-          || loaded.revision < index.revision || artifactUnavailable(loaded));
+          || loaded.revision < index.revision || (loaded.revision === index.revision && loaded.state !== index.state) || artifactUnavailable(loaded));
       });
       for (const index of missing) void loadArtifact(view.id, index.id);
     }
@@ -609,6 +611,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         const resumable = ["partial", "failed"].includes(run.state) && run.skillKey !== "deep_research" && run.errorCode !== "store_failed"
           && (!v2 || (item?.revision === run.revision && ["retry","confirm_cost","continue"].includes(item.nextAction)));
         const outputs = run.artifacts.filter(index => artifacts[index.id]?.revision >= index.revision
+          && (artifacts[index.id].revision > index.revision || artifacts[index.id].state === index.state)
           && !readErrors[index.id]).map(index => artifacts[index.id]);
         const { primary, main, history } = groupSkillOutputs({ ...run, artifacts: run.artifacts.map(index => {
           const loaded = artifacts[index.id];
@@ -618,7 +621,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         const selectedReady = outputs.some(item => item.id === selectedId);
         const historicalSelection = history.find(item => item.id === selectedId);
         function switchButton(item: SkillArtifactIndex, historical = false) {
-          const finishedNote = item.kind === "reading_note" && run.state === "completed";
+          const finishedNote = item.kind === "reading_note" && run.state === "completed" && (!v2 || item.state === "ready");
           const label = !outputs.some(output => output.id === item.id) ? "正文待读取" : historical ? artifactLabels[item.kind] + (item.state === "partial" ? " · 阶段草稿" : " · 历史版")
             : item.kind === "ppt_outline" ? artifactLabels[item.kind]
             : finishedNote ? "精读最终报告" : item.state === "ready" ? "最终报告" : "阶段草稿";

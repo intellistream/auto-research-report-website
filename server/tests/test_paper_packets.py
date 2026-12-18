@@ -361,7 +361,11 @@ def test_old_8192_plan_survives_new_defaults_and_paid_retry(paper, runs, env, mo
     assert diag["recovery"]["retryRequired"] and diag["nextAction"] == "retry"
     with env.kb.connection(lib.OWNER) as db:
         assert not db.execute("SELECT 1 FROM research_dossier").fetchone()
-    go.failure = lambda key: nature.response("有条件的分析仍需结合注入的原文核验。")
+    from test_dossier_inheritance import reading_body
+
+    go.failure = lambda key: nature.response(
+        reading_body(go, key, "有条件的分析仍需结合注入的原文核验。")
+    )
     response = lib.pins.call(
         runs,
         "POST",

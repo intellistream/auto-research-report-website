@@ -12,6 +12,7 @@ import test_dossier_inheritance as fx
 from fastapi import HTTPException
 
 from research_workbench.agent_skills import evidence_packet as packets
+from research_workbench.agent_skills.output_verification import complete_reading
 
 env, evidence, manifests, runs, no_network, paper, go, enabled = (
     fx.env,
@@ -62,7 +63,7 @@ def answer(go, key):
     elif key == "causal_chain_reading":
         text = (
             "## 背景\n基础精读发现吞吐受到混合请求长度和到达时间的影响。\n## 核心问题\n如何兼顾尾延迟和吞吐？\n"
-            + fx.nature.body(key)
+            + fx.nature.body(key).replace("## 实验与证据对照", f"[{sid}]\n## 实验与证据对照")
         )
         for heading in ["硬件与负载", "SLO 条件", "对照基线", "实验结果", "复现方案"]:
             text += f"\n### {heading}\n{heading}需要在 A100 固定负载和延迟 SLO 下对照测量吞吐，尚缺具体阈值。 [{sid}]"
@@ -209,12 +210,21 @@ def test_dense_reading(runs, env, paper, go, enabled):
     )
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["revision"] == note["revision"] + 1
+    revised = accepted.json()
+    assert (
+        export(
+            runs, revision, {"id": revised["artifactId"], "revision": revised["revision"]}, "pptx"
+        ).status_code
+        == 200
+    )
     assert go.model_calls == 0
 
 
 @pytest.mark.parametrize("pages,extra", [(1, 0), (5, 1)])
 def test_short_and_one_extra(runs, env, paper, go, enabled, pages, extra):
     populate(env, paper, pages, 88)
+    if extra:
+        set_limit(runs, 100000)
     go.failure = lambda key: answer(go, key)
     maximum, run = run_skill(runs, paper, "paper_reading")
     assert maximum == len(go.calls) == 3 + extra
@@ -242,10 +252,7 @@ def test_delta_rejected(runs, env, paper, go, enabled):
 def test_exhausted_document(runs, env, paper, go, enabled):
     populate(env, paper, 19, 88)
     limit = 32768
-    executor = runs.runner.executor
-    executor.config = replace(executor.config, max_request_bytes=limit)
-    runs.runs.paper_request_bytes = limit
-    runs.manifests.packet_config = executor.config
+    set_limit(runs, limit)
     go.failure = lambda key: answer(go, key)
     maximum, run = run_skill(runs, paper, "paper_reading")
     assert maximum == 3 + packets.MAX_EXTRA
@@ -259,6 +266,13 @@ def test_exhausted_document(runs, env, paper, go, enabled):
     assert response.status_code == 409 and "pptx_requires_completed" in response.text
 
 
+def set_limit(runs, limit):
+    executor = runs.runner.executor
+    executor.config = replace(executor.config, max_request_bytes=limit)
+    runs.runs.paper_request_bytes = limit
+    runs.manifests.packet_config = executor.config
+
+
 def test_limits():
     raw = "Batch throughput and latency. " * 100
     assert packets.token_bound(raw) < len(raw.encode())
@@ -270,3 +284,233 @@ def test_limits():
             assert planned[extra + 1 :] == list(stages[1:])
         with pytest.raises(HTTPException, match="invalid_packet_plan"):
             packets.schedule(stages, packets.MAX_EXTRA + 1)
+
+
+@pytest.mark.parametrize("pages", [1, 5])
+def test_completed_draft_is_read_only(runs, env, paper, go, enabled, pages):
+    populate(env, paper, pages, 88)
+    if pages == 5:
+        set_limit(runs, 100000)
+    go.failure = lambda key: answer(go, key)
+    _, run = run_skill(runs, paper, "paper_reading")
+    assert run["state"] == "completed"
+    draft = next(
+        a
+        for a in run["artifacts"]
+        if a["kind"] == "reading_note" and a["revision"] == (1 if pages == 1 else 2)
+    )
+    assert draft["state"] == "partial"
+    assert export(runs, run, draft, "md").status_code == 200
+    assert export(runs, run, draft, "pptx").status_code == 409
+    assert all(
+        export(runs, run, a, "pptx").status_code == 200
+        for a in run["artifacts"]
+        if a["state"] == "ready"
+    )
+    with env.kb.connection(fx.OWNER) as db:
+        body = json.loads(
+            db.execute(
+                "SELECT body_json FROM research_dossier WHERE id=?", (draft["id"],)
+            ).fetchone()[0]
+        )
+        assert len(body["sent"]) == pages * 88
+
+    def revise(a):
+        return call(
+            runs,
+            "POST",
+            f"/api/agent/sessions/{run['sessionId']}/research-turns",
+            json=dict(
+                ref=dict(runId=run["id"], artifactId=a["id"], revision=a["revision"], blockId="b1"),
+                query="调整实验条件",
+                requestKey="rev-" + a["id"],
+                expectedRevision=a["revision"],
+                intent="revise",
+            ),
+        )
+
+    count = len(go.calls)
+    refused = revise(draft)
+    assert refused.status_code == 409 and "draft_not_accepted" in refused.text
+    assert len(go.calls) == count
+    note = next(
+        a for a in run["artifacts"] if a["kind"] == "reading_note" and a["state"] == "ready"
+    )
+    proposal = revise(note).json()
+    rid = proposal["id"]
+    assert fx.lib.wf.get(runs, proposal).json()["state"] == "completed"
+    # Simulate a persisted proposal issued against a history fragment before upgrade.
+    with env.kb.transaction(fx.OWNER) as db:
+        cp = json.loads(
+            db.execute(
+                "SELECT checkpoint_json FROM agent_skill_runs WHERE run_id=?", (rid,)
+            ).fetchone()[0]
+        )
+        cp["turn"]["ref"].update(artifactId=draft["id"], revision=draft["revision"])
+        cp["parents"] = [[run["id"], draft["id"], draft["revision"]]]
+        db.execute(
+            "UPDATE research_parent SET parent_artifact=?,parent_revision=? WHERE child_run=?",
+            (draft["id"], draft["revision"], rid),
+        )
+        db.execute(
+            "UPDATE agent_skill_runs SET checkpoint_json=? WHERE run_id=?", (json.dumps(cp), rid)
+        )
+    result = call(
+        runs,
+        "POST",
+        f"/api/agent/research-turns/{rid}/accept",
+        json=dict(requestKey="accept-old", expectedRevision=draft["revision"]),
+    )
+    assert result.status_code == 409 and "draft_not_accepted" in result.text
+
+
+@pytest.mark.parametrize("pages", [1, 5])
+def test_delta_with_real_locator_and_appendix_is_not_final(runs, env, paper, go, enabled, pages):
+    populate(env, paper, pages, 88)
+    if pages == 5:
+        set_limit(runs, 100000)
+
+    def respond(key):
+        if key != "causal_chain_reading":
+            return answer(go, key)
+        sid = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"][0]["sid"]
+        text = "### 本轮补充\n仅补一条" if pages == 1 else "### 新增证据\n只补一条"
+        if pages == 5:
+            text += "".join(f"\n## {title}\n无" for title in fx.nature.STAGE_PROMPTS[key].headings)
+        return fx.nature.response(
+            text
+            + f" [{sid}]\n```research\n"
+            + json.dumps(
+                dict(claims=[dict(role="fact", statement="We evaluate throughput", spanIds=[sid])])
+            )
+            + "\n```"
+        )
+
+    go.failure = respond
+    _, run = run_skill(runs, paper, "paper_reading")
+    assert run["errorCode"] == "stage_output_invalid" and run["state"] != "completed"
+    assert go.calls[-1] == "causal_chain_reading" and len(go.calls) == (2 if pages == 1 else 3)
+    assert all(a["state"] == "partial" for a in run["artifacts"])
+
+
+@pytest.mark.parametrize("char", ["汉", '"', "\\"])
+@pytest.mark.parametrize("other_source", [False, True])
+def test_unsplittable_never_replays_paid_input(runs, env, paper, go, enabled, char, other_source):
+    set_limit(runs, 12000)
+    files = [paper]
+    short = "Small readable evidence on throughput."
+    if other_source:
+        with env.kb.transaction(fx.OWNER) as db:
+            db.execute("UPDATE local_file_locations SET node_id='held-node' WHERE node_id='node'")
+            db.execute("UPDATE local_files SET sha256=?", ("b" * 64,))
+        fid, info = fx.lib.pins.local_source(env)
+        files.append(dict(fileId=fid, parseVersion=info["pinnedRevision"]))
+        with env.kb.transaction(fx.OWNER) as db:
+            db.execute(
+                "UPDATE local_file_bindings SET scope='study',target_id=? WHERE file_id=?",
+                (env.studies[fx.OWNER], fid),
+            )
+            db.execute(
+                "UPDATE local_file_versions SET coverage_json=? WHERE file_id=?",
+                (json.dumps(dict(totalPages=1, usablePages=[1])), fid),
+            )
+            db.execute(
+                "UPDATE local_file_locations SET node_id='other-node' WHERE file_id=?", (fid,)
+            )
+            db.execute("UPDATE local_file_locations SET node_id='node' WHERE node_id='held-node'")
+            db.execute(
+                "INSERT INTO kb_nodes(node_id,source_id,level,kind,title,body,retention_class,created_at,updated_at) VALUES('other-node',?,3,'paragraph','paragraph',?,'source_excerpt',1,1)",
+                (info["sourceKey"], short),
+            )
+    with env.kb.transaction(fx.OWNER) as db:
+        db.execute(
+            "UPDATE kb_nodes SET body=? WHERE node_id='node'",
+            (char * 4000 + ("" if other_source else "\n" + short),),
+        )
+    go.failure = lambda key: fx.nature.response("材料有待核验。")
+    preview = fx.lib.post(runs, files)
+    assert preview.status_code == 201, preview.text
+    initial = fx.lib.confirm(runs, preview.json(), workflowVersion="research-v2").json()
+    run = fx.lib.wf.get(runs, initial).json()
+    assert (run["state"], run["errorCode"], run["nextStage"]) == (
+        "partial",
+        "packet_budget_exhausted",
+        None,
+    ), run
+    assert any("无法在单包预算内继续拆分" in (r["reason"] or "") for r in run["receipts"])
+    assert go.calls == ["ingest_evidence"]
+    assert len(fx.nature.calls(runs)) == len(fx.nature.attempts(runs)) == 1
+
+
+def test_extra_skipped_after_coverage(runs, env, paper, go, enabled):
+    populate(env, paper, 5, 88)
+    go.failure = lambda key: answer(go, key)
+    maximum, run = run_skill(runs, paper, "paper_reading")
+    assert maximum > len(go.calls) == 3
+    assert run["state"] == "completed"
+    assert (
+        go.calls
+        == run["completedStages"]
+        == ["ingest_evidence", "causal_chain_reading", "ppt_outline_synthesis"]
+    )
+
+
+def test_splittable_large_table_keeps_advancing(runs, env, paper, go, enabled):
+    set_limit(runs, 24000)
+    with env.kb.transaction(fx.OWNER) as db:
+        db.execute(
+            "UPDATE kb_nodes SET body=? WHERE node_id='node'",
+            ("Table 1: fixed load\nmodel|rate\n" + "\n".join(f"M{i}|{i}" for i in range(100)),),
+        )
+    go.failure = lambda key: answer(go, key)
+    _, run = run_skill(runs, paper, "paper_reading")
+    assert run["state"] == "completed", run
+    seen = set()
+    assert len(go.calls) > 3
+    for payload in go.payloads[:-2]:
+        rows = {
+            s["sid"]
+            for s in json.loads(payload["messages"][1]["content"])["authorizedExcerpts"]
+            if s["kind"] == "table"
+        }
+        assert rows - seen
+        seen.update(rows)
+    assert len(seen) == 100
+
+
+def test_reading_sections_need_distinct_prose_and_evidence():
+    sid = "0123456789abcdef"
+    spans = {sid: {"text": "Fixed load."}}
+    text = (
+        "## 背景与核心问题\n长短请求混合时怎样降低尾延迟？\n"
+        f"## 机制因果链\n分块调度缩短排队时间。 [{sid}]\n"
+        "## 实验与证据对照\n固定负载下比较吞吐。\n"
+        "## 反证与未知\n缺少峰值流量下的结果。\n"
+        "## 阅读限制\n未披露显存容量，无法复算。"
+    )
+    assert complete_reading(text, spans)
+    assert not complete_reading(text, {})
+    for empty in ("无", "暂无数据，待补充", "固定负载下比较吞吐。"):
+        assert not complete_reading(text.replace("分块调度缩短排队时间。", empty), spans)
+
+
+def test_legacy_only_publishes_ready_terminal(runs, env, paper, go, enabled, monkeypatch):
+    freeze = packets.freeze
+
+    def legacy(*args):
+        plan, spans = freeze(*args)
+        del plan["requestBytes"]
+        return plan, spans
+
+    monkeypatch.setattr(packets, "freeze", legacy)
+    populate(env, paper, 1, 10)
+    go.failure = (
+        lambda key: fx.nature.response("旧计划的阶段记录。")
+        if key == "causal_chain_reading"
+        else answer(go, key)
+    )
+    _, run = run_skill(runs, paper, "paper_reading")
+    assert run["state"] == "completed"
+    for item in run["artifacts"]:
+        expected = 200 if item["kind"] == "ppt_outline" else 409
+        assert export(runs, run, item, "pptx").status_code == expected

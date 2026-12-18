@@ -193,6 +193,8 @@ def build_skill_run_router(
                 _, text = turns.document(db, row, aid, revision, store.clock())
                 if format == "pptx" and row["state"] != "completed":
                     raise fail(409, "pptx_requires_completed")
+                if format == "pptx":
+                    paper_dossier.require_final(db, rid, aid, revision)
                 return ("全稿数字、引文及幻灯片待重新核验\n\n" if cp.get("recheck") else "") + text
 
         source = await asyncio.to_thread(check)
