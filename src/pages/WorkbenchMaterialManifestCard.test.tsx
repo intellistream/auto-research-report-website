@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchMaterialManifestCard, type WorkbenchMaterialManifestCardProps } from "./WorkbenchMaterialManifestCard";
@@ -12,6 +11,26 @@ function props(): WorkbenchMaterialManifestCardProps {
 }
 
 describe("material confirmation card", () => {
+  it("separates scoped pages, planned reads, actual coverage and visual gaps", () => {
+    const input = props(), manifest = input.view.manifest!;
+    const m = manifest.materials.find(item => item.sourceKey === "local_file:private-pdf")!;
+    manifest.mode = "local_skill";
+    input.preview = { workflowVersion: "research-v2", view: input.view, manifestId: input.view.id,
+      revision: 1, scopeDigest: manifest.digest, estimatedMaxCalls: 5, expiresAt: 1, files: [{
+        fileId: "private-pdf", filename: "paper.pdf", parseVersion: m.pinnedRevision, totalPages: 19, textPages: 18,
+        selectedRanges: [[3, 8]], locationId: m.locator.locationId, estimatedPages: [3, 5], visualPendingPages: [6, 8], unreadablePages: [8]
+      }] };
+    const receipt = input.view.receipts.find(r => r.evidenceId === m.evidenceId)!;
+    receipt.status = "consumed";
+    receipt.reason = "程序扫描 5 页 · 实际已读 2 页（3/8 块） · 模型引用 1 页 · 人工复核 0 页 · 全文已读";
+    render(<WorkbenchMaterialManifestCard {...input} />);
+    expect(screen.getByText(/已授权 6 页/)).toBeTruthy();
+    expect(screen.getByText(/预计读取 第 3、5/)).toBeTruthy();
+    expect(screen.getByText(/图表待复核.*6、8/)).toBeTruthy();
+    expect(screen.getByText(/^程序扫描 5 页.*模型引用 1 页.*人工复核 0 页/)).toBeTruthy();
+    expect(screen.queryAllByText(/全文已读/)).toHaveLength(0);
+    expect(screen.getAllByText(/仅核对文字层/).length).toBeGreaterThan(1);
+  });
   it("separates public and private fixed materials and states Phase 1 honestly", () => {
     const input = props(); render(<WorkbenchMaterialManifestCard {...input} />);
     const publicGroup = screen.getByRole("region", { name: "公开资料" });
@@ -83,17 +102,6 @@ describe("material confirmation card", () => {
     expect(screen.getByRole("alert").textContent).toContain("没有可读取的正文");
     expect(screen.getByText(/等待授权分析，尚未消费/)).toBeTruthy();
     expect(screen.queryByText("本次仅检索公开资料，以下私有材料未传输、未消费")).toBeNull();
-  });
-  it("keeps 375px layout single-column and wraps long fixed identifiers", () => {
-    const css = readFileSync("src/pages/workbench-material-manifest.css", "utf8");
-    expect(css).toMatch(/@media \(max-width: 600px\)[\s\S]*grid-template-columns: minmax\(0, 1fr\)/);
-    expect(css).toContain("overflow-wrap: anywhere");
-    expect(css).toContain("max-width: 100%");
-    const input = props(); input.view.manifest!.materials[1].sourceKey = "local_file:" + "a".repeat(180);
-    render(<div style={{ width: 375 }}><WorkbenchMaterialManifestCard {...input} /></div>);
-    expect(screen.getByText(input.view.manifest!.materials[1].sourceKey)).toBeTruthy();
-    // jsdom does not implement layout; the real 375px browser check is recorded
-    // separately in the development report, rather than asserting fake widths.
   });
 });
 

@@ -1,6 +1,3 @@
-import problems12 from "./aclgraph-data/problems-1-2.json";
-import problems34 from "./aclgraph-data/problems-3-4.json";
-import problems56 from "./aclgraph-data/problems-5-6.json";
 import { DEFINITION_LABELS } from "./analysis-text";
 
 export type AclGraphBadgeTone = "green" | "blue" | "orange" | "indigo" | "gold" | "teal" | "gray";
@@ -45,6 +42,26 @@ export type AclGraphPaperEffectsAndLimits = {
   limitations: string;
   engineeringApplicability: string;
 };
+export type ReadingNote = { finding: string; limit: string; evidenceRefIds: string[] };
+export type CardReading = {
+  question: string;
+  nodes: Record<string, string | readonly [string, string]>;
+  before: string;
+  after: string;
+  boundary: string;
+  evidenceRefIds?: string[];
+  notes?: Record<string, ReadingNote>;
+};
+export type CandidateReading = {
+  question: string;
+  entry: string;
+  annotations: Record<string, string>;
+  observations: {
+    text: string;
+    sources: { cardId: string; refIds: string[] }[];
+    sourceRefIds: string[];
+  }[];
+};
 export type AclGraphPaperCard = {
   id: string;
   kind: "paper";
@@ -60,6 +77,7 @@ export type AclGraphPaperCard = {
   citationCount?: number;
   readDepth: AclGraphReadDepth;
   summaryLine: string;
+  reading?: CardReading;
   problem: AclGraphPaperProblem;
   method: AclGraphPaperMethod;
   effectsAndLimits: AclGraphPaperEffectsAndLimits;
@@ -82,6 +100,7 @@ export type AclGraphPrCard = {
   ascendEvidence: string;
   hardwareDependency: string;
   summaryLine: string;
+  reading?: CardReading;
   problem: string;
   optimization: string;
   effectsAndLimits: AclGraphPrEffectsAndLimits;
@@ -99,6 +118,10 @@ export type AclGraphProblem = {
   gap: AclGraphProblemGap;
   definition?: AclGraphProblemDefinition;
   assessment?: AclGraphAssessment;
+  reading?: {
+    backgrounds: Record<string, { lead: string; detail: string }>;
+    candidate?: CandidateReading;
+  };
   papers: AclGraphPaperCard[];
   prs: AclGraphPrCard[];
 };
@@ -222,6 +245,56 @@ export function validateAclGraphProblems(problems: unknown): string[] {
     if (value === undefined && optional) return;
     if (typeof value !== "string" || !safeAnalysisUrl(value)) fail(path, "expected an HTTP(S) URL without credentials");
   }
+  function ids(value: unknown, path: string, required = true) {
+    const seen = new Set<string>();
+    array(value, path, required).forEach(id => unique(id, seen, path));
+  }
+  function readingCard(value: unknown, path: string) {
+    const reading = object(value, path);
+    strings(reading, ["question", "before", "after", "boundary"], path);
+    for (const [id, node] of Object.entries(object(reading.nodes, path + ".nodes"))) {
+      const key = path + ".nodes." + id;
+      if (!Array.isArray(node)) string(node, key);
+      else {
+        if (node.length !== 2) fail(key, "expected two states");
+        node.forEach(detail => string(detail, key));
+      }
+    }
+    if (reading.evidenceRefIds !== undefined) ids(reading.evidenceRefIds, path + ".evidenceRefIds");
+    if (reading.notes === undefined) return;
+    for (const [id, note] of Object.entries(object(reading.notes, path + ".notes"))) {
+      const key = path + ".notes." + id;
+      const row = object(note, key);
+      strings(row, ["finding", "limit"], key);
+      ids(row.evidenceRefIds, key + ".evidenceRefIds");
+    }
+  }
+  function readingProblem(value: unknown, path: string) {
+    const reading = object(value, path);
+    for (const [id, item] of Object.entries(object(reading.backgrounds, path + ".backgrounds"))) {
+      const key = path + ".backgrounds." + id;
+      strings(object(item, key), ["lead", "detail"], key);
+    }
+    if (reading.candidate === undefined) return;
+    const candidate = object(reading.candidate, path + ".candidate");
+    strings(candidate, ["question", "entry"], path + ".candidate");
+    for (const field of ["inference", "validation", "stopCondition"]) {
+      if (field in candidate) fail(`${path}.candidate.${field}`, `use assessment.${field} instead`);
+    }
+    const labels = object(candidate.annotations, path + ".candidate.annotations");
+    strings(labels, Object.keys(labels), path + ".candidate.annotations");
+    array(candidate.observations, path + ".candidate.observations", true).forEach((item, i) => {
+      const key = path + ".candidate.observations." + i;
+      const point = object(item, key);
+      string(point.text, key + ".text");
+      ids(point.sourceRefIds, key + ".sourceRefIds", false);
+      array(point.sources, key + ".sources", true).forEach((entry, j) => {
+        const source = object(entry, key + ".sources." + j);
+        string(source.cardId, key + ".cardId");
+        ids(source.refIds, key + ".refIds");
+      });
+    });
+  }
   function evidence(value: unknown, path: string) {
     const refs = new Set<string>();
     array(value, path, true).forEach((item, i) => {
@@ -245,6 +318,7 @@ export function validateAclGraphProblems(problems: unknown): string[] {
     unique(row.id, cardIds, `${path}.id`);
     oneOf(row.kind, [kind], `${path}.kind`);
     strings(row, ["title", "summaryLine"], path);
+    if (row.reading !== undefined) readingCard(row.reading, path + ".reading");
     evidence(row.evidenceRefs, `${path}.evidenceRefs`);
     const effects = object(row.effectsAndLimits, `${path}.effectsAndLimits`);
     strings(effects, ["experimentalConditions", "limitations"], `${path}.effectsAndLimits`);
@@ -297,6 +371,7 @@ export function validateAclGraphProblems(problems: unknown): string[] {
   array(problems, "problems").forEach((value, i) => {
     const path = `problems[${i}]`;
     const row = object(value, path);
+    if (row.reading !== undefined) readingProblem(row.reading, path + ".reading");
     unique(row.id, problemIds, `${path}.id`);
     unique(row.slug, slugs, `${path}.slug`);
     if (typeof row.slug === "string" && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(row.slug)) fail(`${path}.slug`, "expected a lowercase URL slug");
@@ -330,16 +405,10 @@ export function loadProblems(chunks: readonly unknown[]): readonly AclGraphProbl
   return Object.freeze((problems as AclGraphProblem[]).sort((a, b) => a.index - b.index));
 }
 
-export const ACLGRAPH_PROBLEMS: readonly AclGraphProblem[] = loadProblems([problems12, problems34, problems56]);
 export type AclGraphModalEntry = { problem: AclGraphProblem; card: AclGraphCard; globalIndex: number; problemCardIndex: number };
 
-export function getAclGraphProblems(): readonly AclGraphProblem[] { return ACLGRAPH_PROBLEMS; }
-export function getAclGraphProblemById(id: string): AclGraphProblem | undefined {
-  return ACLGRAPH_PROBLEMS.find(problem => problem.id === id);
-}
-
 /** Stable order: problem.index, then papers, then PRs. Both indices are zero-based. */
-export function getAclGraphCardEntries(problems: readonly AclGraphProblem[] = ACLGRAPH_PROBLEMS): AclGraphModalEntry[] {
+export function getAclGraphCardEntries(problems: readonly AclGraphProblem[]): AclGraphModalEntry[] {
   const entries: AclGraphModalEntry[] = [];
   for (const problem of [...problems].sort((a, b) => a.index - b.index)) {
     const cards: AclGraphCard[] = [...problem.papers, ...problem.prs];
@@ -348,12 +417,12 @@ export function getAclGraphCardEntries(problems: readonly AclGraphProblem[] = AC
   return entries;
 }
 
-export function findAclGraphCardById(cardId: string, problems: readonly AclGraphProblem[] = ACLGRAPH_PROBLEMS): AclGraphModalEntry | undefined {
+export function findAclGraphCardById(cardId: string, problems: readonly AclGraphProblem[]): AclGraphModalEntry | undefined {
   return getAclGraphCardEntries(problems).find(entry => entry.card.id === cardId);
 }
 
 /** No wrap at either boundary. Pass [problem] for a scoped sequence, or use withinProblem on the global sequence. */
-export function getAdjacentAclGraphCards(cardId: string, problems: readonly AclGraphProblem[] = ACLGRAPH_PROBLEMS) {
+export function getAdjacentAclGraphCards(cardId: string, problems: readonly AclGraphProblem[]) {
   const entries = getAclGraphCardEntries(problems);
   const index = entries.findIndex(entry => entry.card.id === cardId);
   const current = index < 0 ? undefined : entries[index];
@@ -376,7 +445,7 @@ export function getAclGraphRepositoryCounts(problems: readonly AclGraphProblem[]
   return counts;
 }
 
-export function getAclGraphAnalysisStats(problems: readonly AclGraphProblem[] = ACLGRAPH_PROBLEMS) {
+export function getAclGraphAnalysisStats(problems: readonly AclGraphProblem[]) {
   const cards = getAclGraphCardEntries(problems).map(entry => entry.card);
   const papers = cards.filter((card): card is AclGraphPaperCard => card.kind === "paper");
   const prs = cards.filter((card): card is AclGraphPrCard => card.kind === "pr");

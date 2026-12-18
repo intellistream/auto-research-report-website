@@ -39,6 +39,9 @@ CONFIG_KEYS = {
     "WORKBENCH_ENGINE_TIMEOUT_SECONDS",
     "WORKBENCH_ENGINE_STREAM_TIMEOUT_SECONDS",
     "WORKBENCH_RESEARCH_STRICT_ARTIFACT_VERIFICATION",
+    "WORKBENCH_RESEARCH_V2",
+    "WORKBENCH_STAGE_VERIFICATION",
+    "WORKBENCH_RESEARCH_REUSE",
     "WORKBENCH_AGENT_ENABLED",
     "WORKBENCH_AGENT_HEARTBEAT_SECONDS",
     "WORKBENCH_AGENT_DISCONNECT_GRACE_SECONDS",
@@ -179,6 +182,13 @@ def load_configuration(path):
         )
     ):
         raise ValueError("unsupported configuration")
+    for key in (
+        "WORKBENCH_RESEARCH_V2",
+        "WORKBENCH_STAGE_VERIFICATION",
+        "WORKBENCH_RESEARCH_REUSE",
+    ):
+        if key in config and config[key] not in {"0", "1"}:
+            raise ValueError(f"{key} must be 0 or 1")
     if not config.get("WORKBENCH_WEB_DIR"):
         raise ValueError("an explicit reviewed workbench web artifact is required")
     return config
@@ -191,6 +201,22 @@ def runtime_environment(settings):
         for key, value in os.environ.items()
         if key in {"PATH", "HOME", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"}
     }
+    executor = os.environ.get("WB_CHAT_EXECUTOR", "python")
+    interpreter = os.environ.get("WB_SAGE_EXECUTION_PYTHON")
+    if executor not in {"python", "sage"}:
+        raise ValueError("invalid WB_CHAT_EXECUTOR")
+    if executor == "sage":
+        if not (
+            interpreter
+            and os.path.isabs(interpreter)
+            and os.path.isfile(interpreter)
+            and os.access(interpreter, os.X_OK)
+        ):
+            raise ValueError("invalid WB_SAGE_EXECUTION_PYTHON")
+        environment["WB_SAGE_EXECUTION_PYTHON"] = interpreter
+    elif interpreter is not None:
+        raise ValueError("WB_SAGE_EXECUTION_PYTHON requires sage")
+    environment["WB_CHAT_EXECUTOR"] = executor
     environment.update(settings)
     environment["PYTHONUNBUFFERED"] = "1"
     return environment

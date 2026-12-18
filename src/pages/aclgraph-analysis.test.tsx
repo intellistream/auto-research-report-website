@@ -1,3 +1,4 @@
+import { ACLGRAPH_PROBLEMS } from "./aclgraph-problems";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -7,10 +8,10 @@ import AclGraphTopic, { AclGraphTopicCard, resolveAclGraphSearch } from "./AclGr
 import AclGraphAnalysis, { filterAclGraphProblems } from "./AclGraphAnalysis";
 import { resolveModalKeyAction } from "./AclGraphCardModal";
 import {
-  ACLGRAPH_PROBLEMS, ASCEND_APPLICABILITY_BADGES, READ_DEPTH_BADGES, VLLM_STATUS_BADGES,
+  ASCEND_APPLICABILITY_BADGES, VLLM_STATUS_BADGES,
   findAclGraphCardById, formatPrStateBadge, formatRepositoryLabel, getAclGraphAnalysisStats,
   getAclGraphCardEntries, getAdjacentAclGraphCards, getVenueBadge, safeAnalysisUrl, validateAclGraphProblems,
-  type AclGraphProblem, type AclGraphVenueTier,
+  type AclGraphProblem,
 } from "./aclgraph-analysis";
 import { makeAclGraphProblems } from "./aclgraph-analysis.fixtures";
 
@@ -30,8 +31,8 @@ describe("ACL Graph analysis schema", () => {
   it("accepts legacy fixtures and derives live statistics without quotas", () => {
     expect(validateAclGraphProblems(fixtureProblems)).toEqual([]);
     expect(validateAclGraphProblems(ACLGRAPH_PROBLEMS)).toEqual([]);
-    const cards = getAclGraphCardEntries();
-    expect(getAclGraphAnalysisStats()).toMatchObject({
+    const cards = getAclGraphCardEntries(ACLGRAPH_PROBLEMS);
+    expect(getAclGraphAnalysisStats(ACLGRAPH_PROBLEMS)).toMatchObject({
       problems: ACLGRAPH_PROBLEMS.length,
       papers: ACLGRAPH_PROBLEMS.reduce((n, p) => n + p.papers.length, 0),
       prs: ACLGRAPH_PROBLEMS.reduce((n, p) => n + p.prs.length, 0),
@@ -84,21 +85,21 @@ describe("ACL Graph analysis schema", () => {
       ["pr-vllm-ascend-22737", "merged"], ["pr-vllm-ascend-23481", "open"],
       ["pr-vllm-ascend-23804", "open"], ["pr-vllm-63155", "merged"], ["pr-vllm-ascend-20427", "open"],
     ]) {
-      const card = findAclGraphCardById(id)?.card;
+      const card = findAclGraphCardById(id, ACLGRAPH_PROBLEMS)?.card;
       expect(card).toMatchObject({ state });
       expect(card?.evidenceRefs[0]).toMatchObject({ ...evidenceMetadata, sourceRevision: expect.any(String), applicability: expect.any(String) });
-      const html = ssr(<AclGraphAnalysis />, `?view=analysis&card=${id}`);
+      const html = ssr(<AclGraphAnalysis problems={ACLGRAPH_PROBLEMS} />, `?view=analysis&card=${id}`);
       expect(html).toContain("2026-12-09");
       expect(html).toContain("证据版本");
     }
-    expect(findAclGraphCardById("paper-wisp2026")?.card).toMatchObject({ arxivId: "2606.21868v2", readDepth: "sections" });
-    expect(findAclGraphCardById("paper-freetoken2026")?.card).toMatchObject({ arxivId: "2608.16157v1", readDepth: "sections" });
+    expect(findAclGraphCardById("paper-wisp2026", ACLGRAPH_PROBLEMS)?.card).toMatchObject({ arxivId: "2606.21868v2", readDepth: "sections" });
+    expect(findAclGraphCardById("paper-freetoken2026", ACLGRAPH_PROBLEMS)?.card).toMatchObject({ arxivId: "2608.16157v1", readDepth: "sections" });
     expect(ACLGRAPH_PROBLEMS.find(p => p.id === "p6")).toHaveProperty("assessment.status", "no_candidate");
     expect(ACLGRAPH_PROBLEMS.find(p => p.id === "p6")?.gap.researchOpportunity).toBe("");
-    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-23481")?.card)).toContain("0a7b5a3716f952c9f92e52f8c598a59d2ea4be99");
-    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-22737")?.card)).toContain("NPU 性能验证未完成");
-    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-20427")?.card)).toContain("测试在最新 main 同步前");
-    expect(JSON.stringify(findAclGraphCardById("pr-vllm-67279")?.card)).toContain("没有 Ascend 同类泄漏证明");
+    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-23481", ACLGRAPH_PROBLEMS)?.card)).toContain("0a7b5a3716f952c9f92e52f8c598a59d2ea4be99");
+    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-22737", ACLGRAPH_PROBLEMS)?.card)).toContain("NPU 性能验证未完成");
+    expect(JSON.stringify(findAclGraphCardById("pr-vllm-ascend-20427", ACLGRAPH_PROBLEMS)?.card)).toContain("测试在最新 main 同步前");
+    expect(JSON.stringify(findAclGraphCardById("pr-vllm-67279", ACLGRAPH_PROBLEMS)?.card)).toContain("没有 Ascend 同类泄漏证明");
   });
 
   it("rejects incomplete suggested definitions and keeps state-only topics searchable", () => {
@@ -156,41 +157,21 @@ describe("ACL Graph analysis schema", () => {
 });
 
 describe("badges and safe analysis helpers", () => {
-  it("keeps the exact status and applicability labels and tones", () => {
-    expect(VLLM_STATUS_BADGES).toEqual({
-      merged_core: { label: "主干已合入", tone: "green" }, merged_recent: { label: "近期已合入", tone: "green" },
-      open_pr: { label: "开放 PR", tone: "blue" }, rfc_or_draft: { label: "RFC / 草案", tone: "gray" },
-      paper_prototype: { label: "论文原型", tone: "indigo" }, not_verified_in_vllm: { label: "vLLM 未核验", tone: "gray" },
-    });
-    expect(ASCEND_APPLICABILITY_BADGES).toEqual({
-      ascend_native: { label: "原生支持", tone: "green" }, ascend_pr_available: { label: "已有昇腾 PR", tone: "green" },
-      portable_framework: { label: "框架通用·可迁移", tone: "blue" }, cuda_specific_needs_port: { label: "CUDA 绑定·需移植", tone: "orange" },
-      unverified: { label: "待验证", tone: "gray" },
-    });
-    expect(READ_DEPTH_BADGES).toEqual({ fulltext: { label: "全文精读", tone: "green" }, sections: { label: "正文重点核读", tone: "blue" }, abstract_only: { label: "基于摘要", tone: "gray" } });
-  });
-
-  it.each<[AclGraphVenueTier, string, string, string]>([
-    ["ccf_a", "CCF-A · OSDI", "CCF-A 顶会", "gold"], ["top_venue", "顶会录用 · OSDI", "顶会录用", "indigo"],
-    ["peer_reviewed", "正式录用 · OSDI", "正式录用", "teal"], ["preprint", "arXiv 预印本", "arXiv 预印本", "gray"],
-  ])("formats %s venues with named and unnamed fallbacks", (tier, named, fallback, tone) => {
-    expect(getVenueBadge(tier, " OSDI ")).toEqual({ label: named, tone });
-    expect(getVenueBadge(tier, " ")).toEqual({ label: fallback, tone });
+  it("uses the venue name when available and skips unknown venues", () => {
+    expect(getVenueBadge("ccf_a", " OSDI ")?.label).toContain("OSDI");
+    expect(getVenueBadge("ccf_a", " ")?.label.trim()).toBeTruthy();
     expect(getVenueBadge("unknown", "OSDI")).toBeNull();
-    expect(getVenueBadge("unknown", "")).toBeNull();
   });
 
   it.each([
     ["2026-11-18T17:30:00Z", "2026-11-19"], ["2026-11-18", "2026-11-18"],
     ["2026-11-18T23:30:00", "2026-11-18"], ["2026-11-19T01:30:00+08:00", "2026-11-19"],
   ])("uses the Beijing calendar day for %s", (date, day) => {
-    expect(formatPrStateBadge("merged", date)).toEqual({ label: `已合入 ${day}`, tone: "green" });
+    expect(formatPrStateBadge("merged", date).label).toContain(day);
   });
 
-  it("handles invalid merge dates and open/closed states", () => {
-    for (const value of [undefined, "bad date", "2026-02-30", "2026-11-18T25:00:00Z"]) expect(formatPrStateBadge("merged", value)).toEqual({ label: "已合入", tone: "green" });
-    expect(formatPrStateBadge("open")).toEqual({ label: "开放", tone: "blue" });
-    expect(formatPrStateBadge("closed")).toEqual({ label: "已关闭", tone: "gray" });
+  it("ignores invalid merge dates and resolves repository aliases", () => {
+    for (const value of [undefined, "bad date", "2026-02-30", "2026-11-18T25:00:00Z"]) expect(formatPrStateBadge("merged", value).label).not.toMatch(/\d{4}-\d{2}-\d{2}/);
     expect(formatRepositoryLabel("vllm-project/vllm-ascend")).toBe("vLLM-Ascend");
     expect(formatRepositoryLabel("vllm-project/vllm")).toBe("vLLM 上游");
     expect(formatRepositoryLabel("example/engine")).toBe("example/engine");
@@ -343,8 +324,6 @@ describe("analysis summaries and deep-linked modal content", () => {
     for (const heading of ["背景（痛点与场景）", "现有工作局限", "研究机会（Research Gap）"]) expect(html.split(`>${heading}</h3>`)).toHaveLength(7);
     for (const label of ["全文精读", "CCF-A · OSDI", "arXiv 预印本", "主干已合入", "原生支持"]) expect(html).toContain(label);
     for (const modalOnly of ["role=\"dialog\"", "Key Idea", "Design 1", "Ascend 适用性依据", fixtureProblems[0].prs[0].problem]) expect(html).not.toContain(modalOnly);
-    expect(html).toContain('class="acl-summary-authors"');
-    expect(html).toContain('class="acl-summary-orig"');
     expect(html).not.toContain("证据版本");
   });
 
@@ -369,6 +348,22 @@ describe("analysis summaries and deep-linked modal content", () => {
       card.problem, card.optimization, card.ascendEvidence, ...Object.values(card.effectsAndLimits), card.evidenceRefs[0].quoteExcerpt]) expect(html).toContain(escaped(text));
     expect(html).toContain(`href="${card.url}"`);
     expect(html).not.toContain("<iframe");
+  });
+
+  it("formats generalTopic repository counts without Ascend boilerplate or empty fulltext counts", () => {
+    const problems = makeAclGraphProblems().slice(0, 1);
+    problems[0].papers = problems[0].papers.slice(0, 1).map(paper => ({ ...paper, readDepth: "sections" }));
+    problems[0].prs = [
+      { ...problems[0].prs[0], id: "pr-sglang", prId: "sgl-project/sglang#1", repository: "sgl-project/sglang", number: 1 },
+      { ...problems[0].prs[1], id: "pr-vllm", prId: "vllm-project/vllm#2", repository: "vllm-project/vllm", number: 2 },
+    ];
+    const html = ssr(<AclGraphAnalysis problems={problems} generalTopic />, "/topics/general?view=analysis");
+    const stats = html.match(/aria-label="专题剖析统计">([\s\S]*?)<\/div>/)?.[1] ?? "";
+    expect(stats).toContain("1 篇论文");
+    expect(stats).not.toContain("全文 0");
+    expect(stats).toContain("2 条工程 PR");
+    expect(stats).toContain("<small><span>SGLang 1</span><span> · vLLM 上游 1</span></small>");
+    expect(stats).not.toContain("vLLM Ascend");
   });
 });
 

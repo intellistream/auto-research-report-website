@@ -155,6 +155,9 @@ def require_agent_member(request: Request) -> CurrentMember:
 
     Turn creation and content writes must additionally require a writing role.
     """
+    from ..request_timing import dependency_started
+
+    dependency_started()
     member = require_member(request)
     if member.role not in {"viewer", "researcher", "maintainer", "admin"}:
         raise AuthError(403, "forbidden", "当前角色无权访问个人 Agent。")
@@ -303,7 +306,9 @@ class AuthService:
                 403, "read_only_account", "当前账号仅供浏览验收，不能修改数据或启动任务。"
             )
 
-    async def _failure(self, request, code, return_to, login=None, *, clear_session=False):
+    async def _failure(
+        self, request, code, return_to, login=None, *, clear_session=False, diagnostic_id=None
+    ):
         self._check_rate_limit("invalid_callback", self._client_key(request))
         response = RedirectResponse(
             safe_return_to(return_to, self.config.login_return_path), status_code=303
@@ -311,7 +316,13 @@ class AuthService:
         self._set_cookie(
             response,
             "notice",
-            await asyncio.to_thread(self.store.notice, code, login, self.config.notice_seconds),
+            await asyncio.to_thread(
+                self.store.notice,
+                code,
+                login,
+                self.config.notice_seconds,
+                diagnostic_id=diagnostic_id,
+            ),
             self.config.notice_seconds,
         )
         self._clear_cookie(response, "oauth")
@@ -433,8 +444,10 @@ class AuthService:
                 identity = await self.github.identity_from_code(codes[0], verifier)
                 if not isinstance(identity, GitHubIdentity):
                     raise GitHubUnavailable()
-            except GitHubUnavailable:
-                return await self._failure(request, "github_unavailable", return_to)
+            except GitHubUnavailable as error:
+                return await self._failure(
+                    request, "github_unavailable", return_to, diagnostic_id=error.diagnostic_id
+                )
             try:
                 token = await asyncio.to_thread(
                     self.store.create_session,
@@ -464,7 +477,7 @@ class AuthService:
             if notice:
                 value = await asyncio.to_thread(self.store.consume_notice, notice)
                 if value:
-                    code, login = value
+                    code, login = value.code, value.github_login
                     messages = {
                         "oauth_failed": (401, "本次登录未完成，请重新登录。"),
                         "github_unavailable": (503, "GitHub 登录暂不可用，请稍后重试。"),
@@ -473,6 +486,8 @@ class AuthService:
                     }
                     status, message = messages[code]
                     detail = {"code": code, "message": message}
+                    if value.diagnostic_id:
+                        detail["diagnosticId"] = value.diagnostic_id
                     if login:
                         detail["github_login"] = login
                     response = JSONResponse({"detail": detail}, status_code=status)
@@ -538,18 +553,27 @@ class AuthService:
                 return response
             return await self._local_response(token)
 
+        async def revoke_session(request, member, **options):
+            async def revoke():
+                return await asyncio.to_thread(
+                    self.store.revoke, cookie(request, self._name("session")), **options
+                )
+
+            runtime = getattr(self.store, "interactive", None)
+            if runtime is not None:
+                return await runtime.mutate(member.user_id, "logout", revoke)
+            return await revoke()
+
         @router.post("/api/session/logout", status_code=204)
         async def logout(request: Request, member: CurrentMember = Depends(require_member)):
-            await asyncio.to_thread(self.store.revoke, cookie(request, self._name("session")))
+            await revoke_session(request, member)
             response = Response(status_code=204)
             self._clear_cookie(response, "session")
             return response
 
         @router.post("/api/session/logout-all", status_code=204)
         async def logout_all(request: Request, member: CurrentMember = Depends(require_member)):
-            await asyncio.to_thread(
-                self.store.revoke, cookie(request, self._name("session")), all_sessions=True
-            )
+            await revoke_session(request, member, all_sessions=True)
             response = Response(status_code=204)
             self._clear_cookie(response, "session")
             return response

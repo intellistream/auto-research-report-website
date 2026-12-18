@@ -129,16 +129,37 @@ LIFECYCLE_EVENTS = frozenset(
         "stream_handshake_rejected",
         "stream_handshake_accepted",
         "turn_started",
+        "executor_ready",
+        "first_token",
         "disconnect",
         "grace_expired",
         "terminal_settlement",
     }
 )
 LIFECYCLE_REASONS = frozenset(SAFE_ERROR_MESSAGES) | {"csrf_rejected", "origin_mismatch"}
+LIFECYCLE_TIMINGS = (
+    "auth_ms",
+    "state_read_ms",
+    "lock_wait_ms",
+    "reconcile_ms",
+    "lease_tx_ms",
+    "handshake_total_ms",
+    "executor_ready_ms",
+    "first_token_ms",
+)
 
 
 def _lifecycle_payload(
-    event, *, at, turn_id=None, request_id=None, reason=None, status=None, duration_ms=None
+    event,
+    *,
+    at,
+    turn_id=None,
+    request_id=None,
+    reason=None,
+    status=None,
+    duration_ms=None,
+    timings=None,
+    executor_kind=None,
 ):
     if not isinstance(event, str) or event not in LIFECYCLE_EVENTS:
         return
@@ -166,28 +187,50 @@ def _lifecycle_payload(
         data["status"] = status
     if type(duration_ms) in (int, float) and math.isfinite(duration_ms) and duration_ms >= 0:
         data["duration_ms"] = round(duration_ms, 3)
+    if isinstance(timings, dict):
+        for key in LIFECYCLE_TIMINGS:
+            value = timings.get(key)
+            if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+                data[key] = round(value, 3)
+    if isinstance(executor_kind, str) and executor_kind in {"python", "sage"}:
+        data["executor_kind"] = executor_kind
     return data
 
 
 def observe_lifecycle(
-    event, *, at, turn_id=None, request_id=None, reason=None, status=None, duration_ms=None
+    event,
+    *,
+    at,
+    turn_id=None,
+    request_id=None,
+    reason=None,
+    status=None,
+    duration_ms=None,
+    timings=None,
+    executor_kind=None,
 ):
     """Closed schema: never accept request objects, arbitrary fields or exception text.
 
     Callers may supply a turn identity only after verifying its owner. Request
     identities are generated on the server, never copied from HTTP headers.
     """
-    data = _lifecycle_payload(
-        event,
-        at=at,
-        turn_id=turn_id,
-        request_id=request_id,
-        reason=reason,
-        status=status,
-        duration_ms=duration_ms,
-    )
-    if data is not None:
-        LIFECYCLE_LOG.info("agent_lifecycle %s", json_line(data))
+    try:
+        data = _lifecycle_payload(
+            event,
+            at=at,
+            turn_id=turn_id,
+            request_id=request_id,
+            reason=reason,
+            status=status,
+            duration_ms=duration_ms,
+            timings=timings,
+            executor_kind=executor_kind,
+        )
+        if data is not None:
+            LIFECYCLE_LOG.info("agent_lifecycle %s", json_line(data))
+    except Exception:
+        # Observation must never change business results or cancellation semantics.
+        pass
 
 
 class LifecycleFormatter(logging.Formatter):
@@ -201,6 +244,7 @@ class LifecycleFormatter(logging.Formatter):
             safe = _lifecycle_payload(
                 data.get("event"),
                 at=datetime.fromisoformat(data["at"]).timestamp(),
+                timings={key: data.get(key) for key in LIFECYCLE_TIMINGS},
                 **{
                     key: data.get(key)
                     for key in (
@@ -209,12 +253,13 @@ class LifecycleFormatter(logging.Formatter):
                         "reason",
                         "status",
                         "duration_ms",
+                        "executor_kind",
                     )
                 },
             )
             if safe is not None:
                 return "agent_lifecycle " + json_line(safe)
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        except Exception:
             pass
         # No message interpolation or traceback formatting on any error path.
         return "agent_lifecycle internal_error"
@@ -948,6 +993,8 @@ class TurnRuntimeState:
     retained_source_ids: set[str] = field(default_factory=set)
     references: list[dict] = field(default_factory=list)
     public_sources: dict[str, dict] = field(default_factory=dict)
+    execution_began: float | None = None
+    first_token_observed: bool = False
 
 
 class StreamHandle(NamedTuple):
@@ -1060,6 +1107,70 @@ class CancellableSSEResponse(Response):
                         task.cancel()
                 await asyncio.gather(send_task, aborted, return_exceptions=True)
 
+        async def interactive_stream(runtime):
+            from .interactive_adapter import ExecutionError
+            from .interactive_gateway import RevokedError
+
+            async def produce(write):
+                if not await authorized():
+                    raise RevokedError("authorization changed")
+
+                async def journal():
+                    # Do not start retrieval or billable work before the isolated
+                    # interpreter has successfully loaded the plan and provider.
+                    if not await authorized():
+                        raise RevokedError("authorization changed")
+                    if not state.terminal:
+                        service.start_turn(state)
+                    async for record in handle.iterator:
+                        yield record
+
+                async def deliver(frame):
+                    nonlocal pending_frame
+                    pending_frame = frame
+                    if not await authorized():
+                        raise RevokedError("authorization changed")
+                    await write(frame)
+                    if frame.startswith(b"id: "):
+                        state.delivery_window.acknowledge(
+                            int(frame.split(b"\n", 1)[0].rsplit(b":", 1)[1])
+                        )
+                    pending_frame = None
+
+                from contextlib import aclosing
+
+                if state.execution_began is None:
+                    state.execution_began = monotonic()
+
+                def ready(elapsed_ms):
+                    observe_lifecycle(
+                        "executor_ready",
+                        at=service.clock(),
+                        turn_id=state.turn_id,
+                        executor_kind=runtime.adapter.config.executor,
+                        timings={"executor_ready_ms": elapsed_ms},
+                    )
+
+                async with aclosing(journal()) as records:
+
+                    async def native(send):
+                        async for frame in records:
+                            await send(frame)
+
+                    await runtime.adapter.run(native, deliver, frames=records, on_ready=ready)
+
+            async def transport(frame):
+                if abort.is_set() or state.revoked_event.is_set() or handle.superseded.is_set():
+                    raise RevokedError("stream closed")
+                await send({"type": "http.response.body", "body": frame, "more_body": True})
+
+            try:
+                await runtime.gate.run(
+                    state.owner_user_id, state.session_id, handle.connection_id, produce, transport
+                )
+            except (ExecutionError, RevokedError, OSError, AgentRuntimeError):
+                abort.set()
+
         watchers = [asyncio.create_task(watch_authority()), asyncio.create_task(watch_disconnect())]
         producer = None
         aborted = asyncio.create_task(abort.wait())
@@ -1068,6 +1179,15 @@ class CancellableSSEResponse(Response):
             if not await guarded_send(
                 {"type": "http.response.start", "status": 200, "headers": self.raw_headers}
             ):
+                return
+            runtime = getattr(service, "interactive", None)
+            if runtime is not None:
+                producer = asyncio.create_task(interactive_stream(runtime))
+                await asyncio.wait((producer, aborted), return_when=asyncio.FIRST_COMPLETED)
+                if producer.cancelled():
+                    abort.set()
+                elif producer.done():
+                    producer.result()
                 return
             while not abort.is_set():
                 producer = asyncio.create_task(anext(handle.iterator))
@@ -1092,8 +1212,22 @@ class CancellableSSEResponse(Response):
             for task in [*watchers, aborted, producer]:
                 if task is not None and not task.done():
                     task.cancel()
+            # Stop the live generator concurrently with child reaping. A
+            # superseded response must leave the replacement connection alone.
+            upstream = None
+            if (
+                getattr(service, "interactive", None)
+                and abort.is_set()
+                and not handle.superseded.is_set()
+                and not state.terminal
+                and state.task
+                and not state.task.done()
+            ):
+                upstream = state.task
+                if not upstream.cancelling():
+                    upstream.cancel()
             await asyncio.gather(
-                *(task for task in [*watchers, aborted, producer] if task is not None),
+                *(task for task in [*watchers, aborted, producer, upstream] if task is not None),
                 return_exceptions=True,
             )
             await handle.aclose()
@@ -1282,11 +1416,23 @@ class StreamCoordinator:
         # above prevents any subsequent connection from reviving this execution.
         return cancel, grace_expired
 
-    async def connect(self, state, *, auth_session_hash, last_event_id=None):
+    async def connect(self, state, *, auth_session_hash, last_event_id=None, timings=None):
         service = self.service
-        async with state.lock:
-            await self._reconcile_locked(state)
+        began = monotonic()
+        try:
+            await state.lock.acquire()
+        finally:
+            if timings is not None:
+                timings["lock_wait_ms"] = (monotonic() - began) * 1000
+        try:
+            began = monotonic()
+            try:
+                await self._reconcile_locked(state)
+            finally:
+                if timings is not None:
+                    timings["reconcile_ms"] = (monotonic() - began) * 1000
             connection_id = str(uuid4())
+            began = monotonic()
             try:
                 if getattr(state, "local_context_turn", False):
                     from .context_work import context_work
@@ -1321,6 +1467,10 @@ class StreamCoordinator:
                         ):
                             task.cancel()
                 raise
+            finally:
+                if timings is not None:
+                    # Includes worker admission, replay validation and lease/metadata IO.
+                    timings["lease_tx_ms"] = (monotonic() - began) * 1000
             # Expired leases are retained as durable fence high-water marks.
             fence = lease["fence"]
             state.superseded_event.set()
@@ -1332,7 +1482,15 @@ class StreamCoordinator:
             state.disconnect_monotonic_deadline = None
             state.allow_new_side_effects = not state.terminal and not state.cancelled
             state.connected.set()
-            if not state.terminal:
+            if hasattr(service, "interactive"):
+                from .interactive import JournalWindow
+
+                if not hasattr(state, "delivery_window"):
+                    state.delivery_window = JournalWindow(
+                        service.interactive.adapter.config.max_in_flight
+                    )
+                state.delivery_window.acknowledge(after)
+            elif not state.terminal:
                 service.start_turn(state)
             return StreamHandle(
                 self.stream(state, connection_id, fence, superseded, after),
@@ -1341,6 +1499,8 @@ class StreamCoordinator:
                 auth_session_hash,
                 superseded,
             )
+        finally:
+            state.lock.release()
 
     def _prepare_connection(self, state, auth_session_hash, last_event_id, connection_id):
         service = self.service
@@ -1487,7 +1647,14 @@ class StreamCoordinator:
                             db, snapshot.turn_id
                         )
 
+                # Settlement commits terminal state before it appends turn.completed.
+                # Sample the producer *before* the read so a concurrent append
+                # cannot be mistaken for an exhausted replay.
+                settling = hasattr(service, "interactive") and state.task and not state.task.done()
                 private, high = await read(private_read)
+                if settling and private in TERMINAL_STATES and high <= after:
+                    await asyncio.wait((state.task,), timeout=self.tick)
+                    continue
                 if private in TERMINAL_STATES:
                     state.terminal = True
                 if state.terminal and not page:
@@ -1516,7 +1683,9 @@ class StreamCoordinator:
                 await service.cancel_turn(state.turn_id)
             # Revocation never gets an explanatory content frame.
         finally:
-            await self.disconnect(state, connection_id, fence)
+            # A prefetching adapter still owns pending writes after iterator EOF.
+            if not hasattr(service, "interactive"):
+                await self.disconnect(state, connection_id, fence)
 
     async def disconnect(self, state, connection_id, fence):
         service = self.service

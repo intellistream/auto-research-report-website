@@ -33,6 +33,9 @@ export type LifecycleMap = {
   effect: Pair<string>;
   measurement?: { paired?: true; label: string; value: Pair<string>; condition: string };
   boundary: string;
+  takeaway?: string;
+  shortBoundary?: string;
+  conditions?: string;
 };
 
 // Schematic topology only. Results, conditions and claims are supplied by JSON.

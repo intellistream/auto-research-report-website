@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import TopicDetailLayout from "./TopicDetailLayout";
 import AclGraphAnalysis from "./AclGraphAnalysis";
-import { resolveAclGraphSearch } from "./AclGraphTopic";
+import { resolveAclGraphSearch } from "./analysis-search";
 import { formatRepositoryLabel, getAclGraphAnalysisStats, getAclGraphRepositoryCounts } from "./aclgraph-analysis";
 import { DISTRIBUTED_PARALLEL_PROBLEMS as problems, DISTRIBUTED_PARALLEL_PATH as path, PARALLEL_DOC_URL } from "./distributed-parallel";
 import DistributedParallelGuide from "./DistributedParallelGuide";

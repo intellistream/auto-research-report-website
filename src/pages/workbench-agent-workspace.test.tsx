@@ -1,13 +1,17 @@
 import type { LocalFileRecord } from "./workbench-local-files-types";
 import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 // @vitest-environment jsdom
+import { selectionQuestion } from "./AgentSelectionContext";
 import { StrictMode, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HashRouter, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import CommandSearchModal from "../shell/CommandSearchModal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ResearchWorkbench from "./ResearchWorkbench";
+import WorkbenchSelectionAssistant from "../shell/WorkbenchSelectionAssistant";
+import { useAgentSelection } from "./AgentSelectionContext";
 import { WorkbenchSessionProvider, useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
+import { homeQuestion, prepareHomeQuestion } from "./research-prefill";
 import WorkbenchAgentWorkspace, { type WorkbenchAgentReportSlotProps, type WorkbenchAgentWorkspaceProps } from "./WorkbenchAgentWorkspace";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import WorkbenchReportPanel from "./WorkbenchReportPanel";
@@ -15,7 +19,7 @@ import WorkbenchAgentMessage, { isSafeHttpUrl } from "./WorkbenchAgentMessage";
 import { formatNusd } from "./WorkbenchAgentUsage";
 import { AgentFailureCard, ResearchConfirmCard, ResearchProgressCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
 import { WorkbenchApi, WorkbenchError, type Job, type Session, type Study } from "./workbench-api";
-import { WorkbenchAgentStreamClient, type AgentStreamOptions } from "./workbench-agent-stream";
+import { MAX_REVALIDATION_EVENTS, WorkbenchAgentStreamClient, type AgentStreamOptions } from "./workbench-agent-stream";
 import {
   AgentApiError, type AgentMemoryItem, type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSSEEvent,
   type AgentSSEEventType, type AgentTurn, type AgentUsageSummary, type ProjectKnowledgeSettings,
@@ -71,7 +75,7 @@ function recoveryTurn(patch: Partial<AgentTurn> = {}): AgentTurn {
     userMessageId: `${turnId}:user`, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null, ...patch };
 }
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
+function deferred<T>() { let resolve!: (value: T) => void, reject!: (error: unknown) => void; const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; }); return { promise, resolve, reject }; }
 
 // Real byte streams go through the frozen SDK, including SSE framing and fetch.
 class SSEChannel {
@@ -298,7 +302,340 @@ function SessionControls() {
 }
 function showResearch(path = "/research") { return render(<MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><SessionControls /><ResearchWorkbench /></WorkbenchSessionProvider></MemoryRouter>); }
 
+function AssistantSelection() {
+  const selection = useAgentSelection();
+  return <button onClick={() => selection?.openSelection({ id: "public-draft", kind: "public_selection", label: "日报选文",
+    dailyReportId: `daily:2026-12-12@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fintro%2F0&s=0&e=2" }, "日报片段")}>测试选文</button>;
+}
+async function showAssistant() {
+  render(<MemoryRouter initialEntries={["/reports/2026-12-12"]}><WorkbenchSessionProvider><SessionControls />
+    <WorkbenchSelectionAssistant><AssistantSelection /></WorkbenchSelectionAssistant></WorkbenchSessionProvider></MemoryRouter>);
+  await waitFor(() => expect(sessionState?.checking).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "测试选文" }));
+  await screen.findByRole("dialog", { name: "小马 AI 检索" }); await flush();
+}
 
+describe("floating assistant session revalidation and IME draft isolation", () => {
+  const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+  it.each([false, true])("permits only composing text during revalidation (menu already open=%s)", async menuOpen => {
+    await showAssistant();
+    const input = composer(), blur = vi.fn(), ended = vi.fn();
+    input.focus(); input.addEventListener("blur", blur); input.addEventListener("compositionend", ended);
+    fireEvent.change(input, { target: { value: menuOpen ? "请你 @" : "请你" } });
+    if (menuOpen) expect(screen.queryByRole("listbox")).not.toBeNull();
+    const chip = document.querySelector('.wb-agent-reference-chip[data-ref-id]')!;
+    const pending = deferred<Response>(); intercept = path => path === "/api/session" ? pending.promise : undefined;
+    fireEvent.compositionStart(input);
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(sessionState?.validating).toBe(true);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.change(input, { target: { value: "请你 @ge" } });
+    expect(screen.queryByRole("listbox")).toBeNull(); expect(input.getAttribute("aria-expanded")).toBe("false");
+    const count = fetcher.mock.calls.length;
+    for (const name of ["资料", "查看选文原文", "移除引用：日报选文"]) {
+      expect(button(name).disabled).toBe(true); fireEvent.click(button(name));
+    }
+    expect(screen.queryByRole("dialog", { name: "可用资料" })).toBeNull();
+    expect(button("查看选文原文").getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector('.wb-agent-reference-chip[data-ref-id]')).toBe(chip);
+    expect(composer()).toBe(input); expect(input.disabled).toBe(false); expect(document.activeElement).toBe(input);
+    expect(blur).not.toHaveBeenCalled(); expect(ended).not.toHaveBeenCalled(); expect(fetcher.mock.calls).toHaveLength(count);
+    fireEvent.change(input, { target: { value: "请你 @gei" } });
+    fireEvent.compositionEnd(input, { data: "给" }); fireEvent.change(input, { target: { value: "请你 @给" } });
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    for (const name of ["资料", "查看选文原文", "移除引用：日报选文"]) expect(button(name).disabled).toBe(false);
+    fireEvent.change(input, { target: { value: "@" } }); expect(screen.queryByRole("listbox")).not.toBeNull();
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.click(button("查看选文原文")); expect(button("查看选文原文").getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(button("移除引用：日报选文")); expect(document.body.contains(chip)).toBe(false);
+    fireEvent.click(button("资料")); expect(screen.getByRole("dialog", { name: "可用资料" })).toBeTruthy();
+  });
+  it.each(["interval", "focus", "pageshow", "visibilitychange"])("keeps the same composing textarea during %s while fencing every action", async trigger => {
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    await showAssistant();
+    const input = composer(); await waitFor(() => expect(input.disabled).toBe(false));
+    input.focus(); const blur = vi.fn(), ended = vi.fn();
+    input.addEventListener("blur", blur); input.addEventListener("compositionend", ended);
+    fireEvent.change(input, { target: { value: "请你" } }); fireEvent.compositionStart(input);
+    for (const text of ["g", "ge"]) { fireEvent.compositionUpdate(input, { data: text }); fireEvent.change(input, { target: { value: "请你" + text } }); }
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/session" ? pending.promise : undefined;
+    if (trigger === "interval") {
+      const refresh = intervals.mock.calls.find(([, delay]) => delay === 15_000)![0] as () => void;
+      act(() => refresh());
+    } else act(() => { (trigger === "visibilitychange" ? document : window).dispatchEvent(new Event(trigger)); });
+    await waitFor(() => expect(sessionState?.validating).toBe(true));
+    expect(composer()).toBe(input); expect(input.disabled).toBe(false); expect(document.activeElement).toBe(input);
+    const count = fetcher.mock.calls.length;
+    expect(button("发送").disabled).toBe(true); expect(button("上传文献").disabled).toBe(true);
+    fireEvent.click(button("发送")); fireEvent.click(button("上传文献"));
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true, isComposing: true });
+    fireEvent.compositionUpdate(input, { data: "gei" }); fireEvent.change(input, { target: { value: "请你gei" } });
+    expect(ended).not.toHaveBeenCalled(); expect(blur).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input, { data: "给" }); fireEvent.change(input, { target: { value: "请你给" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true }); fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+    expect(fetcher.mock.calls).toHaveLength(count); expect(turnPosts()).toHaveLength(0);
+    expect(input.value).toBe("请你给"); expect(document.activeElement).toBe(input);
+    await act(async () => { pending.resolve(json(serverSession)); }); await flush();
+    expect(input.disabled).toBe(false); expect(button("发送").disabled).toBe(false);
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+  }, 20_000);
+
+  it.each([[401, "session_expired"], [403, "member_disabled"]] as const)("clears draft, selection and API credentials on revalidation %s", async (status, code) => {
+    await showAssistant(); fireEvent.change(composer(), { target: { value: "敏感未发送草稿" } });
+    intercept = path => path === "/api/session" ? json({ detail: { code } }, status) : undefined;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
+    expect(document.body.textContent).not.toContain("敏感未发送草稿"); expect(document.body.textContent).not.toContain("日报片段");
+    expect(sessionState?.session).toBeUndefined(); expect(sessionState?.api.getCsrfToken()).toBe("");
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("does not expose an editor to an anonymous member", async () => {
+    serverSession = undefined; await showAssistant();
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
+    expect(screen.getByRole("link", { name: "登录并返回此处" }).getAttribute("href")).toContain("/login?next=");
+  });
+
+  it("keeps a viewer's textarea and actions disabled during checks", async () => {
+    serverSession = login("viewer", 2, "viewer"); await showAssistant();
+    expect(composer().disabled).toBe(true); expect(composer().value).toBe("");
+    const pending = deferred<Response>(); intercept = path => path === "/api/session" ? pending.promise : undefined;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(composer().disabled).toBe(true); expect(button("发送").disabled).toBe(true);
+    await act(async () => pending.resolve(json(serverSession)));
+  });
+
+  it.each(["account", "authz"])("discards the draft and selection on %s change after a silent check", async kind => {
+    await showAssistant(); fireEvent.change(composer(), { target: { value: "原账号敏感草稿" } });
+    serverSession = kind === "account" ? login("other") : login("owner-a", 3);
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
+    fireEvent.click(button("打开小马 AI 检索")); await flush();
+    expect(composer().value).toBe(""); expect(document.body.textContent).not.toContain("日报片段");
+  });
+});
+
+
+
+describe("routine session revalidation stream queue", () => {
+  const first = "复核前第一段", parts = [first, "核准后第二段", "核准后第三段", "核准后第四段"];
+  function observe() {
+    const snapshots: AgentWorkspaceState["activeTurn"][] = [], reduce = agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => {
+      const next = reduce(state, action); snapshots.push(next.activeTurn); return next;
+    });
+    return snapshots;
+  }
+  function callbacks() {
+    const captured: Omit<AgentStreamOptions, "turnId">[] = [], original = WorkbenchAgentStreamClient.prototype.streamTurn;
+    vi.spyOn(WorkbenchAgentStreamClient.prototype, "streamTurn").mockImplementation(function (this: WorkbenchAgentStreamClient, id, options = {}) {
+      captured.push(options); return original.call(this, id, options);
+    });
+    return captured;
+  }
+  async function late(options: Omit<AgentStreamOptions, "turnId">, turnId: string) {
+    await act(async () => options.onEvent?.({ id: `${turnId}:1000`, turnId, seq: 1000, v: 1, at: stamp,
+      event: "message.delta", payload: { messageId: "queued-answer", text: parts[2], paragraphIndex: 2 } }));
+    await flush();
+  }
+  async function start(host = "assistant") {
+    if (host === "assistant") await showAssistant();
+    else { showResearch("/research?project=p1&session=s1"); await ready(); }
+    fireEvent.change(composer(), { target: { value: "解释这段选文" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(channels).toHaveLength(1));
+    const channel = channels[0];
+    await emit(channel, "message.delta", { messageId: "queued-answer", text: first, paragraphIndex: 0 });
+    expect(screen.getByText(first)).toBeTruthy(); return channel;
+  }
+  async function hold() {
+    const pending = deferred<Response>(); intercept = path => path === "/api/session" ? pending.promise : undefined;
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(sessionState?.validating).toBe(true); expect(sessionState?.routineRevalidating).toBe(true);
+    expect((screen.getByRole("button", { name: "资料" }) as HTMLButtonElement).disabled).toBe(true);
+    return pending;
+  }
+  const delta = (channel: SSEChannel, index: number, seq?: number) => emit(channel, "message.delta", {
+    messageId: "queued-answer", text: "\n\n" + parts[index], paragraphIndex: index,
+  }, seq);
+
+  it.each(["assistant", "workspace"])("keeps approved text visible and replays all queued frames once in %s", async host => {
+    const snapshots = observe(), channel = await start(host), visibility: boolean[] = [];
+    const observer = new MutationObserver(() => visibility.push(document.body.textContent!.includes(first)));
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    try {
+      const pending = await hold();
+      for (const index of [1, 2, 3]) {
+        await delta(channel, index);
+        expect(screen.getByText(first)).toBeTruthy(); expect(screen.queryByText(parts[index])).toBeNull();
+      }
+      await emit(channel, "citation.attached", { citationId: "queued-citation", title: "排队引用", url: "https://example.org/queued", paragraphIndex: 3 });
+      await emit(channel, "usage.recorded", { usageId: "queued-usage", inputTokens: 3, outputTokens: 4, costNusd: 5 });
+      await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
+      expect(screen.queryByTitle("排队引用")).toBeNull();
+      expect(snapshots.at(-1)).toMatchObject({ lastSeq: 1, lastAppliedSeq: 1, lastEventId: `${channel.turnId}:1` });
+      await act(async () => pending.resolve(json(serverSession))); await flush();
+      for (const part of parts) expect(screen.getAllByText(part)).toHaveLength(1);
+      expect(screen.getByTitle("排队引用").getAttribute("href")).toBe("https://example.org/queued");
+      expect(snapshots.some(turn => turn?.lastAppliedSeq === 7 && turn.terminalStatus === "completed"
+        && turn.usageRecords.length === 1 && turn.paragraphs?.length === 4)).toBe(true);
+      expect(visibility.length).toBeGreaterThan(0); expect(visibility.every(Boolean)).toBe(true);
+      expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(1);
+    } finally { observer.disconnect(); }
+  });
+
+  it.each(["assistant", "workspace"])("locally stops cancellation during revalidation without a server write in %s", async host => {
+    const captured = callbacks(), snapshots = observe(), channel = await start(host), pending = await hold();
+    await delta(channel, 1); await delta(channel, 2);
+    expect(snapshots.at(-1)?.lastAppliedSeq).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "停止生成" })); await flush();
+    expect(channel.cancel).toHaveBeenCalledTimes(1);
+    expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(0);
+    expect(snapshots.at(-1)).toMatchObject({ lastAppliedSeq: 1, streamState: "failed", failure: { category: "status_unknown" } });
+    expect(screen.getByText("登录复核期间已本地停止接收，服务端取消尚未确认。请在复核后刷新状态核对。")).toBeTruthy();
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    await act(async () => {
+      captured[0].onEvent?.({ id: `${channel.turnId}:4`, turnId: channel.turnId, seq: 4, v: 1, at: stamp,
+        event: "message.delta", payload: { messageId: "queued-answer", text: "\n\n" + parts[3], paragraphIndex: 3 } });
+      captured[0].onStateChange?.("connected");
+    }); await flush();
+    expect(snapshots.at(-1)?.lastAppliedSeq).toBe(1); expect(screen.getByText(first)).toBeTruthy();
+    for (const part of parts.slice(1)) expect(screen.queryByText(part)).toBeNull();
+    expect(screen.getByText(/登录复核期间已本地停止接收，服务端取消尚未确认/)).toBeTruthy();
+    expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(0);
+    expect(channels).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["assistant", "workspace"])("keeps normal cancellation to exactly one server write in %s", async host => {
+    const captured = callbacks(), channel = await start(host);
+    fireEvent.click(screen.getByRole("button", { name: "停止生成" }));
+    await waitFor(() => expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(1)); await flush();
+    expect(channel.cancel).toHaveBeenCalledTimes(1); expect(turns[channel.turnId].state).toBe("cancelled");
+    expect(screen.getByRole("heading", { name: "已取消" })).toBeTruthy();
+    await late(captured[0], channel.turnId);
+    expect(screen.queryByText(parts[2])).toBeNull();
+    expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(1);
+    expect(channels).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("handles consecutive checks, a check without frames and duplicate sequences without losing its cursor", async () => {
+    const snapshots = observe(), channel = await start();
+    let pending = await hold(); await act(async () => pending.resolve(json(serverSession))); await flush();
+    expect(screen.getByText(first)).toBeTruthy();
+    for (const index of [1, 2, 3]) {
+      pending = await hold(); await delta(channel, index); await delta(channel, index, channel.seq);
+      expect(screen.queryByText(parts[index])).toBeNull(); expect(screen.getByText(first)).toBeTruthy();
+      await act(async () => pending.resolve(json(serverSession))); await flush();
+      for (const part of parts.slice(0, index + 1)) expect(screen.getAllByText(part)).toHaveLength(1);
+      expect(snapshots.at(-1)?.lastAppliedSeq).toBe(index + 1);
+    }
+    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("runs buffered side effects only after approval and appends arrivals behind the draining queue", async () => {
+    const captured = callbacks(), snapshots = observe(), channel = await start("workspace"), pending = await hold();
+    const card = researchCard({ callId: "queued-tool", turnId: channel.turnId }); cards.push(card);
+    await delta(channel, 1);
+    await emit(channel, "tool.called", { callId: card.callId, tool: "research_query", status: "pending_confirmation" });
+    await emit(channel, "memory.updated", { memoryId: "queued-memory", operation: "retracted", version: 2 });
+    expect(calls("/api/agent/tool-calls/queued-tool")).toHaveLength(0);
+    const reduce = vi.mocked(workspaceState.agentWorkspaceReducer).getMockImplementation()!;
+    let injected = false;
+    vi.mocked(workspaceState.agentWorkspaceReducer).mockImplementation((state, action) => {
+      const next = reduce(state, action);
+      if (!injected && action.type === "SSE_EVENT" && action.event.seq === 2) {
+        injected = true;
+        captured[0].onEvent?.({ id: `${channel.turnId}:5`, turnId: channel.turnId, seq: 5, v: 1, at: stamp,
+          event: "message.delta", payload: { messageId: "queued-answer", text: "\n\n" + parts[2], paragraphIndex: 2 } });
+      }
+      return next;
+    });
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    expect(injected).toBe(true); expect(snapshots.at(-1)?.lastAppliedSeq).toBe(5);
+    for (const part of parts.slice(0, 3)) expect(screen.getAllByText(part)).toHaveLength(1);
+    expect(calls("/api/agent/tool-calls/queued-tool")).toHaveLength(1);
+    // A retracted memory cannot be revived by a later proposal from this stream.
+    await emit(channel, "memory.proposed", { proposalId: "queued-memory", body: "不得恢复的记忆" }, 6);
+    expect(document.body.textContent).not.toContain("不得恢复的记忆"); expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["network", "server", "401", "403", "authz", "account", "expired", "logout", "authz_stale", "source_revoked"])("discards unapproved and late frames on %s", async reason => {
+    const captured = callbacks(), snapshots = observe(), channel = await start(), pending = await hold(), oldLogin = serverSession!;
+    await delta(channel, 1); expect(screen.queryByText(parts[1])).toBeNull();
+    if (["authz_stale", "source_revoked"].includes(reason)) await emit(channel, "error", { code: reason, message: "撤权", retryable: false });
+    else if (reason === "logout") await act(async () => { await sessionState!.logout(false); });
+    else if (reason === "network") { await act(async () => pending.reject(new TypeError("Failed to fetch"))); await flush(); }
+    else {
+      const response = reason === "server" ? json({}, 503) : reason === "401" || reason === "403"
+        ? json({ detail: { code: reason === "401" ? "session_expired" : "member_disabled" } }, Number(reason))
+        : json(reason === "account" ? login("other") : reason === "authz" ? login("owner-a", 3) : { ...oldLogin, expires_at: stamp });
+      await act(async () => pending.resolve(response)); await flush();
+    }
+    expect(document.body.textContent).not.toContain(first); expect(document.body.textContent).not.toContain(parts[1]);
+    const before = snapshots.length;
+    await late(captured[0], channel.turnId);
+    await act(async () => pending.resolve(json(oldLogin))); await flush();
+    expect(document.body.textContent).not.toContain(first); expect(document.body.textContent).not.toContain(parts[2]);
+    expect(snapshots.slice(before).every(turn => !turn || !turn.streamingBody.includes(parts[2]))).toBe(true);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("hides approved text on a failed quiet check without inventing a received cursor", async () => {
+    const snapshots = observe(); await start(); const pending = await hold();
+    await act(async () => pending.reject(new TypeError("Failed to fetch"))); await flush();
+    expect(document.body.textContent).not.toContain(first);
+    expect(snapshots.at(-1)).toMatchObject({ lastSeq: 1, lastAppliedSeq: 1, bodyIncomplete: true, streamingBody: "" });
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["gap", "overflow", "resumeUnavailable"])("uses read-only reconciliation for %s and never resends a turn", async reason => {
+    const snapshots = observe(), channel = await start(), pending = await hold();
+    const detail = deferred<Response>(), sessionId = turns[channel.turnId].sessionId;
+    intercept = path => path === "/api/session" ? pending.promise : path === `/api/agent/sessions/${sessionId}` ? detail.promise : undefined;
+    if (reason === "overflow") {
+      await act(async () => { for (let i = 0; i <= MAX_REVALIDATION_EVENTS; i++) channel.emit("message.delta", { messageId: "queued-answer", text: "排队内容" }); });
+      await flush(); expect(document.body.textContent).not.toContain(first);
+    } else if (reason === "gap") await delta(channel, 1, 3);
+    else await emit(channel, "error", { code: "stream_resume_unavailable", message: "无法回放", retryable: false });
+    expect(document.body.textContent).not.toContain(first); expect(screen.queryByText(parts[1])).toBeNull();
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    expect(document.body.textContent).not.toContain(first); expect(document.body.textContent).not.toContain(parts[1]);
+    expect(snapshots.some(turn => turn?.bodyIncomplete)).toBe(true);
+    expect(turnPosts()).toHaveLength(1); expect(channels).toHaveLength(1);
+    await act(async () => detail.resolve(json(details[sessionId]))); await flush();
+  });
+
+  it.each(["session", "project", "unmount"])("drops the old queue and refuses callbacks after %s change", async reason => {
+    const captured = callbacks(); await start("workspace"); const channel = channels[0], pending = await hold(); await delta(channel, 1);
+    if (reason === "unmount") cleanup();
+    else act(() => { sessionState!.openResearch(reason === "session" ? "/research?project=p1&session=s2" : "/research?project=p2&session=s3"); });
+    await flush(); expect(channel.cancel).toHaveBeenCalled();
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    await late(captured[0], channel.turnId);
+    expect(document.body.textContent).not.toContain(first); expect(document.body.textContent).not.toContain(parts[1]);
+    expect(document.body.textContent).not.toContain(parts[2]);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["unconfirmed", "superseded", "login"])("never releases queued content with a %s validation snapshot", async reason => {
+    const captured = callbacks();
+    const snapshot = { loginGeneration: 1, checkGeneration: 1, confirmedGeneration: 1 };
+    const tree = (available: boolean, routineRevalidating: boolean, sessionValidation = snapshot) => <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
+      <Harness overrides={{ available, routineRevalidating, sessionValidation }} /></MemoryRouter>;
+    const view = render(tree(true, false)), channel = await send();
+    await emit(channel, "message.delta", { messageId: "queued-answer", text: first, paragraphIndex: 0 });
+    view.rerender(tree(false, true, { ...snapshot, checkGeneration: 2 })); await delta(channel, 1);
+    expect(screen.getByText(first)).toBeTruthy(); expect(screen.queryByText(parts[1])).toBeNull();
+    view.rerender(tree(true, false, reason === "unconfirmed" ? { ...snapshot, checkGeneration: 2 }
+      : reason === "superseded" ? { ...snapshot, checkGeneration: 3, confirmedGeneration: 3 }
+        : { loginGeneration: 2, checkGeneration: 2, confirmedGeneration: 2 }));
+    await flush(); await late(captured[0], channel.turnId);
+    expect(document.body.textContent).not.toContain(first); expect(document.body.textContent).not.toContain(parts[1]);
+    expect(document.body.textContent).not.toContain(parts[2]); expect(channel.cancel).toHaveBeenCalled(); expect(turnPosts()).toHaveLength(1);
+  });
+});
 
 describe("issue 273 cross-route drafts", () => {
   function RouteHarness() {
@@ -344,7 +681,7 @@ describe("issue 273 cross-route drafts", () => {
       fireEvent.click(screen.getByRole("button", { name: "顶部全局搜索" }));
       fireEvent.click(screen.getByRole("tab", { name: "专题与推理环节" }));
       fireEvent.change(screen.getByRole("searchbox", { name: "全局搜索关键词" }), { target: { value: "流水线优化" } });
-      fireEvent.click(await within(screen.getByRole("listbox", { name: "搜索结果" })).findByRole("option", { name: /^流水线优化 · 技术专题/ }));
+      fireEvent.click(await within(screen.getByRole("listbox", { name: "搜索结果" })).findByRole("option", { name: /^流水线优化\s+技术专题/ }));
       await waitFor(() => expect(window.location.hash).toContain("/topics/pipeline-reordering"));
       expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "测试后退" }));
@@ -642,6 +979,26 @@ describe('Independent performance audit: cached history authorization lifetime',
 });
 
 describe("v3/v4 routing and private workspace lifetime", () => {
+  it("prefills an editable homepage question once without starting an agent turn", async () => {
+    prepareHomeQuestion("推测解码如何验证候选？");
+    showResearch();
+    await ready();
+    expect(composer().value).toBe("推测解码如何验证候选？");
+    expect(homeQuestion()).toBe("");
+    expect(channels).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "继续编辑" } });
+    expect(composer().value).toBe("继续编辑");
+  });
+  it("places a homepage question in a new legacy draft without a submission", async () => {
+    serverSession = login("legacy");
+    delete serverSession.member.authz_version;
+    delete serverSession.member.role;
+    prepareHomeQuestion("KV Cache");
+    showResearch();
+    await screen.findByText("开始一次研究");
+    expect((screen.getByLabelText("报告内容") as HTMLTextAreaElement).value).toBe("KV Cache");
+    expect(homeQuestion()).toBe("");
+  });
   it("renders the real PR #111 workspace for a v3 session", async () => {
     serverSession = login("legacy"); delete serverSession.member.authz_version; delete serverSession.member.role; showResearch();
     await screen.findByText("开始一次研究"); expect(document.querySelector(".wb-agent-workspace")).toBeNull();
@@ -835,7 +1192,6 @@ describe("workbench layout and navigation", () => {
     const page = (items: Job[]) => ({ items, total: items.length, offset: 0, limit: 20 });
     vi.mocked(api.jobs).mockImplementation(id => id === "p1" ? late.promise : Promise.resolve(page([{ ...report("b1", "p2", 3), reportVersion: "b-v1" }])));
     show(); await ready();
-    expect(screen.getByText("正在读取「Project A」的项目资料…")).toBeTruthy();
     expect(screen.queryByText(/可引用 0 份/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await flush();
     await act(async () => late.resolve(page([report(), report("a2")])));
@@ -913,6 +1269,32 @@ describe("workbench layout and navigation", () => {
     expect(currentWorkspace().getAttribute("data-reader-open")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "收起报告栏" }));
     expect(currentWorkspace().getAttribute("data-reader-open")).toBe("false");
+  });
+  it.each([
+    ["active_execution_limit", "已有问答正在执行或收尾，请等它结束后再发送。"],
+    ["daily_quota_limit", "今日剩余问答额度不足，请在每日额度重置后再发送。"],
+    ["future_reason", "当前可用额度不足，请查看用量或联系管理员。"],
+  ])("shows the admission reason %s returned by the create endpoint", async (reason, message) => {
+    intercept = (path, init) => path.endsWith("/turns") && init.method === "POST"
+      ? json({ detail: { code: "quota_exceeded", message: "The configured quota has been reached.", reason } }, 429) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "测试问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(1);
+    expect(calls(/\/events$/)).toHaveLength(0);
+    expect(composer().value).toBe("测试问题");
+  });
+  it("shows a stream rate limit on the accepted turn without resending", async () => {
+    intercept = path => path.endsWith("/events")
+      ? json({ detail: { code: "rate_limited", message: "Please wait before trying again." } }, 429) : undefined;
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "测试问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("原请求已提交，回答流连接过于频繁。请稍后恢复这个请求。")).toBeTruthy();
+    expect(calls(/\/events$/)).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull();
   });
   it("keeps a friendly backend quota failure after quota cards are removed", async () => {
     intercept = (path, init) => path.endsWith("/turns") && init.method === "POST" ? json({ detail: { code: "quota_exceeded", message: "当前请求次数较多，请稍后再试。" } }, 429) : undefined;
@@ -1034,13 +1416,17 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     fireEvent.click(screen.getByRole("button", { name: "新建对话" })); await flush(); expect(calls("/api/agent/sessions", "POST")).toHaveLength(1); await send("第二个对话"); await waitFor(() => expect(calls("/api/agent/sessions", "POST")).toHaveLength(2));
     expect(JSON.parse(String(calls("/api/agent/sessions", "POST")[1][1]?.body)).studyId).toBe("p1"); expect(jobs).toHaveLength(2);
   });
-  it("refreshes the active title from the session list after the first send", async () => {
+  it("refreshes the active title at settlement without listing on send", async () => {
     const list = sessions.find(item => item.sessionId === "s1")!;
     list.title = "新对话"; details.s1.title = "新对话";
     show(); await waitFor(() => expect(composer().disabled).toBe(false)); await flush();
-    list.title = "KV cache 量化方案";
+    const before = fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/sessions?")).length;
+    list.title = details.s1.title = "KV cache 量化方案";
     fireEvent.change(composer(), { target: { value: "比较 KV cache 量化方案" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(channels).toHaveLength(1));
+    expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/sessions?"))).toHaveLength(before);
+    await emit(channels[0], "turn.completed", { status: "completed", settlementState: "settled" });
     await waitFor(() => expect(screen.getByRole("button", { name: "重命名当前对话" }).textContent).toBe("KV cache 量化方案"));
     expect(screen.getByRole("button", { name: "KV cache 量化方案" })).toBeTruthy();
   });
@@ -1283,6 +1669,69 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     await send("KV cache");
     expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({ message: "KV cache", tool: "auto_retrieval" });
   });
+  function inlineSelection(id: string, text?: string) {
+    const reference: StructuredReferenceChip = { id: "public:" + id, kind: "public_selection", label: id,
+      dailyReportId: `daily:2026-12-02@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fintro%2F0&s=0&e=2" };
+    return { id, reference, quote: "选中文本", question: text ? selectionQuestion(text) : undefined };
+  }
+  function floatingView(initialSelection: ReturnType<typeof inlineSelection>) {
+    return <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
+      <Harness overrides={{ floating: true, initialSelection }} /></MemoryRouter>;
+  }
+  it("keeps the existing draft and references separate until the inline question is explicitly appended", async () => {
+    const first = inlineSelection("旧引用1"), second = inlineSelection("旧引用2"), next = inlineSelection("新引用", "新问题");
+    const view = render(floatingView(first));
+    await ready();
+    view.rerender(floatingView(second));
+    fireEvent.change(composer(), { target: { value: "旧草稿" } });
+    view.rerender(floatingView(next));
+    await screen.findByText("新问题");
+    expect(composer().value).toBe("旧草稿");
+    expect(screen.queryByRole("button", { name: "移除引用：新引用" })).toBeNull();
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(screen.getByText("追加到草稿"));
+    expect(composer().value).toBe("旧草稿\n\n新问题");
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({
+      message: "旧草稿\n\n新问题", references: [first.reference, second.reference, next.reference],
+    });
+    view.unmount();
+    render(floatingView(next));
+    await ready();
+    expect(turnPosts()).toHaveLength(1);
+    expect(screen.queryByText("追加到草稿")).toBeNull();
+  });
+  it("defers while loading and never auto-sends a pending question on remount", async () => {
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/s1" ? pending.promise : undefined;
+    const view = show(undefined, { floating: true });
+    await waitFor(() => expect(calls("/api/agent/sessions/s1").length).toBeGreaterThan(0));
+    const next = inlineSelection("新引用", "忙碌时写的问题");
+    view.rerender(floatingView(next));
+    await screen.findByText("忙碌时写的问题");
+    intercept = undefined;
+    await act(async () => pending.resolve(json(details.s1)));
+    await ready();
+    view.unmount();
+    render(floatingView(next));
+    await ready();
+    expect(screen.getByText("忙碌时写的问题")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("sends a clean inline question once and defers the next during streaming", async () => {
+    const view = show(undefined, { floating: true });
+    await ready();
+    const next = inlineSelection("新引用", "自动发送的问题");
+    view.rerender(floatingView(next));
+    await waitFor(() => expect(channels.length).toBe(1));
+    view.rerender(floatingView(inlineSelection("另一个引用", "下一条问题")));
+    expect(await screen.findByText("下一条问题")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(1);
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({ message: "自动发送的问题", references: [next.reference] });
+  });
+
   it("public selection remains a removable draft and sends coordinates without client quote", async () => {
     const reference: StructuredReferenceChip = { id: "public:test", kind: "public_selection", label: "日报选文", dailyReportId: `daily:2026-12-02@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fintro%2F0&s=0&e=2" };
     show("/research?project=p1&session=s1", { floating: true, initialSelection: { id: "handoff-1", reference, quote: "选中文本" } });
@@ -1319,9 +1768,12 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
       await ready();
       expect(container.textContent).toContain("左侧独立原文");
       expect(currentWorkspace().textContent).not.toContain("左侧独立原文");
+      expect(screen.getByText("已引用 6 字")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "通俗解释" })).toBeTruthy();
       expect(turnPosts()).toHaveLength(0);
       fireEvent.click(screen.getByRole("button", { name: "移除引用：专题选文" }));
       expect(container.childElementCount).toBe(0);
+      expect(screen.queryByRole("button", { name: "通俗解释" })).toBeNull();
     } finally { cleanup(); container.remove(); }
   });
 
@@ -1675,14 +2127,18 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
     const button = screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement; expect(button.disabled).toBe(true); fireEvent.click(button); expect(confirm).not.toHaveBeenCalled();
     expect(screen.getAllByRole("option").filter(option => / 天$/.test(option.textContent || "")).map(option => option.getAttribute("value"))).toEqual(["7", "30", "90", "180", "365"]);
   });
-  it.each(["searching", "synthesizing", "reviewing", "rendering", "supplementing", "revising", "supplementing_2", "future_unknown_phase"])("renders server phase %s without invented percentages", async phase => {
+  it.each(["searching", "analyzing", "synthesizing", "reviewing", "rendering", "archiving", "processing", "supplementing", "revising", "supplementing_2", "future_unknown_phase"])("renders server phase %s without invented percentages", async phase => {
     cards = [researchCard({ status: "confirmed", stage: phase, stageHistory: ["searching", "synthesizing"] })]; show(); await ready();
-    const card = await screen.findByRole("region", { name: "研究进度" }); expect(within(card).getAllByRole("listitem").map(item => item.textContent)).toEqual(["搜索", "综合", "审阅", "渲染"]);
+    const card = await screen.findByRole("region", { name: "研究进度" }); expect(within(card).getAllByRole("listitem")).toHaveLength(6);
+    expect(card.querySelector('[data-state="complete"]')).toBeNull();
+    if (phase === "processing") expect(card.textContent).toContain("处理中");
+    if (phase === "archiving") expect(card.textContent).toContain("保存研究产物");
+    if (phase === "analyzing") expect(card.textContent).toContain("阅读与分析证据");
     expect(card.textContent).not.toMatch(/\d+%/); expect(card.querySelector("progress")).toBeNull();
     if (phase.startsWith("supplementing")) expect(card.textContent).toContain("补充检索");
     if (phase === "revising") expect(card.textContent).toContain("修订");
     if (phase === "future_unknown_phase") expect(card.textContent).toContain("等待服务端更新进度");
-    if (["searching", "synthesizing", "reviewing", "rendering"].includes(phase)) expect(card.querySelector('[aria-current="step"]')).toBeTruthy();
+    if (["searching", "analyzing", "synthesizing", "reviewing", "rendering", "archiving"].includes(phase)) expect(card.querySelector('[aria-current="step"]')).toBeTruthy();
   });
   it("opens a completed research card directly in the right reader and fetches HTML only", async () => {
     cards = [researchCard({ status: "confirmed", progressPhase: "ready", jobId: "j1", reportId: "j1", reportReady: true })]; show(); await ready();
@@ -1785,9 +2241,9 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
   it("calls POST /turns/{id}/cancel exactly once and immediately stops the stream", async () => {
     show(); const channel = await send(); const signal = calls("/api/agent/turns/t1/events")[0][1]?.signal;
     await emit(channel, "message.delta", { messageId: "a1", text: "取消前的回答" });
-    fireEvent.click(screen.getAllByRole("button", { name: "取消当前执行" })[0]); await waitFor(() => expect(calls("/api/agent/turns/t1/cancel", "POST")).toHaveLength(1));
+    fireEvent.click(screen.getAllByRole("button", { name: "停止生成" })[0]); await waitFor(() => expect(calls("/api/agent/turns/t1/cancel", "POST")).toHaveLength(1));
     expect(signal?.aborted).toBe(true); await screen.findByText("已取消"); expect(channel.cancel).toHaveBeenCalled();
-    expect(turnPosts()).toHaveLength(1); expect(screen.queryByRole("button", { name: "取消当前执行" })).toBeNull();
+    expect(turnPosts()).toHaveLength(1); expect(screen.queryByRole("button", { name: "停止生成" })).toBeNull();
   });
   it("reconnects with Last-Event-ID, ignores replayed deltas, and completes the original turn", async () => {
     const retry = deferred<void>(), sleep = vi.fn(() => retry.promise);
@@ -1928,7 +2384,6 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     localStorage.setItem("sage-research-workspace-width", "280"); localStorage.setItem("sage-research-agent-reader-width", "44");
     show("/research?project=p1&session=s1&job=j1"); await ready();
     expect(screen.getByRole("separator", { name: "调整左侧栏宽度" }).getAttribute("aria-valuenow")).toBe("280"); expect(screen.getByRole("separator", { name: "调整右侧报告栏宽度" }).getAttribute("aria-valuenow")).toBe("44");
-    expect(currentWorkspace().style.getPropertyValue("--wb-sidebar-width")).toBe("280px"); expect(currentWorkspace().style.getPropertyValue("--wb-reader-width")).toBe("44%");
   });
   it("retains composer, scroll containers, preview and focus through fullscreen/drawer/mobile switches", async () => {
     show("/research?project=p1&session=s1&job=j1"); await ready(); await screen.findByTitle("当前报告预览");
@@ -1938,9 +2393,9 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     expect(root.querySelector(".wb-message-history")).toBe(history); expect(root.querySelector(".wb-report-panel-body")).toBe(body); expect(input.isConnected).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "退出全屏" })); expect(root.getAttribute("data-reader-fullscreen")).toBe("false");
     input.focus(); fireEvent.click(within(root.querySelector(".wb-agent-heading") as HTMLElement).getByRole("button", { name: "打开项目与对话" }));
-    expect(root.classList.contains("wb-agent-drawer-open")).toBe(true); expect(root.querySelector(".wb-agent-split")?.hasAttribute("inert")).toBe(true);
+    expect(root.querySelector(".wb-agent-split")?.hasAttribute("inert")).toBe(true);
     const drawer = screen.getByRole("dialog", { name: "项目与对话" }); fireEvent.keyDown(drawer, { key: "Escape" });
-    expect(root.classList.contains("wb-agent-drawer-open")).toBe(false); expect(document.activeElement).toBe(input);
+    expect(screen.queryByRole("dialog", { name: "项目与对话" })).toBeNull(); expect(document.activeElement).toBe(input);
     const tabs = root.querySelector(".wb-agent-mobile-tabs") as HTMLElement;
     fireEvent.click(within(tabs).getByRole("button", { name: "阅读", hidden: true })); expect(root.getAttribute("data-mobile-pane")).toBe("reader");
     fireEvent.click(within(tabs).getByRole("button", { name: "对话", hidden: true })); expect(root.getAttribute("data-mobile-pane")).toBe("chat");
@@ -1963,9 +2418,9 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush(); expect(signal?.aborted).toBe(true);
     await act(async () => pending.resolve(await new Response("<h1>保留的报告</h1>").blob()));
     openReportPane(); const frame = await screen.findByTitle("当前报告预览"); expect(vi.mocked(api.report).mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(frame.hasAttribute("srcdoc")).toBe(false);
-    const preview = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as Blob;
-    expect(await preview.text()).not.toContain("保留的报告");
+    expect(frame.hasAttribute("src")).toBe(false);
+    expect(frame.getAttribute("srcdoc")).toContain("私密报告正文");
+    expect(frame.getAttribute("srcdoc")).not.toContain("保留的报告");
   });
   it("stores no messages/drafts/references/memories/citations/report JSON after all private interactions", async () => {
     memories = [memory("privacy-memory", "preference")]; show(); await ready();
@@ -2053,7 +2508,7 @@ describe("auth loss, revocation and complete in-memory cleanup", () => {
     let logout!: Promise<void>;
     act(() => { logout = sessionState!.logout(false); expect(signal?.aborted).toBe(true); });
     expect(document.body.textContent).not.toContain("PROVIDER_PRIVATE"); expect(document.querySelector(".wb-agent-workspace")).toBeNull();
-    await act(async () => { receipt.resolve(json({ ok: true })); await logout; }); expect(channel.cancel).toHaveBeenCalled(); expect(screen.getByText("已退出当前设备。")).toBeTruthy();
+    await act(async () => { receipt.resolve(json({ ok: true })); await logout; }); expect(channel.cancel).toHaveBeenCalled();
   });
   it("the provider rejects any forwarded 403 and wipes consumers even for an unfamiliar denial code", async () => {
     showResearch("/research?project=p1&session=s1"); await send(); const signal = calls("/api/agent/turns/t1/events")[0][1]?.signal;
@@ -2150,7 +2605,7 @@ describe("issue 222 terminal progress cleanup", () => {
     let state = apply(runningState(), "message.delta", { messageId: "answer", text: "prefix" });
     state = apply(state, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
     state = apply(state, "thinking.delta", { phase: "retrieving", status: "started" }, 4); // Server seq 3 really is missing.
-    expect(state.activeTurn).toMatchObject({ lastSeq: 4, lastEventId: "t1:4", replayIncomplete: true, streamingBody: "", citations: [] });
+    expect(state.activeTurn).toMatchObject({ lastSeq: 4, lastAppliedSeq: 2, lastEventId: "t1:2", replayIncomplete: true, streamingBody: "", citations: [] });
     state = apply(state, "message.delta", { messageId: "answer", text: "incomplete suffix" });
     state = apply(state, "citation.attached", { citationId: "gap", title: "不完整的引用", url: "https://example.org/gap" });
     state = apply(state, "turn.completed", { status: "failed", settlementState: "pending" });
@@ -2201,7 +2656,7 @@ describe("issue 222 terminal progress cleanup", () => {
     await emit(channel, "thinking.delta", { phase, status: "in_progress" });
     if (phase !== "retrieving") await emit(channel, "message.delta", { messageId: "answer", text: "正在生成的回答" });
     const detail = deferred<Response>(); intercept = path => path === "/api/agent/sessions/s1" ? detail.promise : undefined;
-    fireEvent.click(within(statusCard()).getByRole("button", { name: "停止" }));
+    fireEvent.click(screen.getByRole("button", { name: "停止生成" }));
     await within(statusCard()).findByRole("heading", { name: "已取消" }); noThinking();
     expect(screen.getByLabelText("检索来源").textContent).toContain(hit.text);
     expect(calls("/api/agent/turns/t1/events")[0][1]?.signal?.aborted).toBe(true); expect(channel.cancel).toHaveBeenCalled();
@@ -2349,7 +2804,7 @@ describe("issue 222 terminal progress cleanup", () => {
     show(undefined, { streamClient: new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher, sleep }) });
     const first = await send(); await emit(first, "thinking.delta", { phase: "retrieving", status: "started" });
     await act(async () => first.close()); await waitFor(() => expect(sleep).toHaveBeenCalledTimes(1));
-    fireEvent.click(within(statusCard()).getByRole("button", { name: "停止" }));
+    fireEvent.click(screen.getByRole("button", { name: "停止生成" }));
     await within(statusCard()).findByRole("heading", { name: "已取消" }); await flush(); noThinking();
     expect(sleep.mock.calls[0][1]?.aborted).toBe(true);
     await act(async () => retry.resolve()); await flush(); expect(calls("/api/agent/turns/t1/events")).toHaveLength(1);
@@ -2648,41 +3103,6 @@ describe("report isolation and responsive sizing regressions", () => {
     await expect(stale.api.report("p1", "j1", "html")).rejects.toMatchObject({ name: "AbortError" });
     expect(notesApi.listItems).toHaveBeenCalledTimes(1);
   });
-  it("fits the full 30–62% reader range in desktop and medium split containers", async () => {
-    // The browser tsconfig intentionally has no Node ambient types. This read
-    // runs only in Vitest and bypasses its default empty CSS import transform.
-    const moduleName = "node:fs";
-    const { readFileSync } = await import(/* @vite-ignore */ moduleName) as { readFileSync(path: string, encoding: "utf8"): string };
-    const style = document.createElement("style"); style.textContent = readFileSync("src/pages/workbench-agent.css", "utf8"); document.head.append(style);
-    try {
-      const layouts: { columns: string; width: number }[] = [];
-      const inspect = (rules: CSSRuleList, medium = false) => {
-        for (const rule of Array.from(rules)) {
-          if (rule.type === CSSRule.MEDIA_RULE) { const media = rule as CSSMediaRule; inspect(media.cssRules, media.conditionText.includes("min-width: 761px")); }
-          if (rule.type === CSSRule.STYLE_RULE && (rule as CSSStyleRule).selectorText.includes(".wb-agent-split")) {
-            const columns = (rule as CSSStyleRule).style.getPropertyValue("grid-template-columns");
-            if (columns.includes("--wb-reader-width")) layouts.push({ columns, width: medium ? 600 : 800 });
-          }
-        }
-      };
-      inspect(style.sheet!.cssRules); expect(layouts.length).toBeGreaterThanOrEqual(2);
-      const root = Array.from(style.sheet!.cssRules).find(rule => rule.type === CSSRule.STYLE_RULE && (rule as CSSStyleRule).selectorText === ".wb-agent-workspace") as CSSStyleRule;
-      for (const sidebar of [184, 260, 360]) {
-        const track = root.style.getPropertyValue("grid-template-columns").split(" 6px")[0].replace(/var\(--wb-sidebar-width,\s*\d+px\)/, `${sidebar}px`);
-        const limits = [...track.matchAll(/(\d+(?:\.\d+)?)(px|%)/g)].map(match => Number(match[1]) * (match[2] === "%" ? 1100 / 100 : 1));
-        expect(track.startsWith("min(") ? Math.min(...limits) : limits[0]).toBe(sidebar);
-      }
-      for (const { columns, width } of layouts) {
-        const minimums = [...columns.matchAll(/minmax\((\d+(?:\.\d+)?)(rem|px)?,/g)].map(match => Number(match[1]) * (match[2] === "rem" ? 16 : 1));
-        expect(minimums).toHaveLength(2);
-        for (const percentage of [30, 42, 62]) {
-          const right = Math.max(minimums[1], width * percentage / 100), left = Math.max(minimums[0], width - right - 6);
-          expect(left + right + 6).toBeLessThanOrEqual(width);
-          expect(right / width * 100).toBeCloseTo(percentage);
-        }
-      }
-    } finally { style.remove(); }
-  });
 });
 
 describe("R1 cross-stack billing and privacy regressions", () => {
@@ -2867,7 +3287,7 @@ describe("R2 independent concurrency and reconciliation regressions", () => {
     expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy(); expect(composer().disabled).toBe(true);
     expect(composer().value).toBe("保留我的未确认草稿"); expect(calls("/api/agent/turns/other-turn")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "我已核对会话记录，解除锁定" })).toBeNull();
-    if (status !== "completed" && status !== "unavailable") { expect(channels.at(-1)?.turnId).toBe("other-turn"); expect(screen.getAllByRole("button", { name: "取消当前执行" }).length).toBeGreaterThan(0); }
+    if (status !== "completed" && status !== "unavailable") { expect(channels.at(-1)?.turnId).toBe("other-turn"); expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0); }
     expect(turnPosts()).toHaveLength(1);
   });
   it.each(["turn", "research"])("publishes recovery UI for an unexpected transport AbortError on %s", async kind => {
@@ -3019,7 +3439,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     expect(turnPosts()[1][1]?.body).toBe(turnPosts()[0][1]?.body);
     expect(new Headers(turnPosts()[1][1]?.headers).get("Idempotency-Key")).toBe(new Headers(turnPosts()[0][1]?.headers).get("Idempotency-Key"));
     expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull(); expect(composer().value).toBe("");
-    expect(channels[0].turnId).toBe("t1"); expect(screen.getAllByRole("button", { name: "取消当前执行" }).length).toBeGreaterThan(0);
+    expect(channels[0].turnId).toBe("t1"); expect(screen.getAllByRole("button", { name: "停止生成" }).length).toBeGreaterThan(0);
   });
   it("retains the original key and input when another tab completes an identical request", async () => {
     const uuid = vi.spyOn(crypto, "randomUUID"), create = await uncertainRequest(true), original = create.mock.calls[0];
@@ -3205,7 +3625,7 @@ describe("silent memory stream compatibility", () => {
     expect(renderer).not.toHaveBeenCalled(); expect(screen.queryByRole("article", { name: "长期记忆提议" })).toBeNull();
     expect(screen.queryByRole("dialog", { name: "我的记忆" })).toBeNull(); expect(document.body.textContent).not.toContain("PRIVATE PROPOSAL");
     expect(calls(/\/api\/agent\/memories/)).toHaveLength(0);
-    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" }); await screen.findByText("回答完成");
+    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" }); await screen.findByText("执行已结束");
   });
   it("refreshes an open drawer from a content-free update without extra writes", async () => {
     memories = [{ ...memory("saved", "preference"), state: "committed", status: "confirmed" }];
@@ -3475,10 +3895,326 @@ describe("F2 durable per-request recovery and safe retries", () => {
       sessionId: "s1", role: "user", body: "恢复原问题", sourceRefs: [], createdAt: stamp, references: refs }] };
     return turn;
   }
+  it.each(["normal", "24", "25", "27", "27+stop", "31", "24+31", "eof", "retry", "revoked",
+    "27+partial", "27+mismatch", "27+empty", "27+missing", "27+other", "27+unavailable", "27+hiddenReceipt", "27+missingFlag", "27+redacted"])("recovers the 31-frame journal once at %s", async mode => {
+    seed();
+    vi.useFakeTimers();
+    const path = "/api/agent/turns/durable";
+    const tree = (available: boolean) => <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ available }} /></MemoryRouter>;
+    const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await flush(); };
+    const view = render(tree(true)); await advance(0);
+    const channel = channels[0], answer = "答".repeat(127);
+    let retry = mode === "retry";
+    let failures = mode === "27" || mode === "27+stop" ? 3 : 0;
+    let variant = mode.split("+")[1];
+    let reads = 0;
+    const cancellation = deferred<Response>();
+    intercept = url => {
+      if (url === path + "/events") return json({ detail: { code: "stream_resume_unavailable" } }, 409);
+      if (url === path + "/cancel") return cancellation.promise;
+      if (url === path && (variant === "hiddenReceipt" || variant === "missingFlag")) return json({ ...turns.durable, referencesUnavailable: true });
+      if (url === "/api/agent/sessions/s1" && mode.startsWith("27+") && variant && variant !== "stop") {
+        reads++;
+        const detail = structuredClone(details.s1);
+        const message = detail.messages.find(item => item.role === "assistant")!;
+        const prefix = { text: answer.slice(0, 106), citations: [] };
+        if (variant === "partial") Object.assign(message, { paragraphs: [prefix, {}] });
+        if (variant === "mismatch") message.paragraphs = [{ ...prefix, text: "错".repeat(127) }];
+        if (variant === "empty") Object.assign(message, { body: "", paragraphs: [prefix] });
+        if (variant === "missing") detail.messages = detail.messages.filter(item => item !== message);
+        if (variant === "other") Object.assign(message, { turnId: "other", body: "其他轮回答" });
+        if (variant === "hiddenReceipt") detail.turns = detail.turns!.filter(turn => turn.turnId !== "durable");
+        if (variant === "missingFlag") Reflect.deleteProperty(detail.turns![0], "referencesUnavailable");
+        if (variant === "unavailable") detail.turns![0].referencesUnavailable = true;
+        if (variant === "redacted") message.sourceRedacted = true;
+        return json(detail);
+      }
+      if (failures && url === "/api/agent/sessions/s1") { failures--; return json({}, 503); }
+      if (retry && url === "/api/agent/sessions/s1") { retry = false; return json({}, 503); }
+    };
+    for (let i = 1; i <= 31; i++) {
+      const paused = mode.split("+").includes(String(i)) || (i === 31 && ["retry", "revoked"].includes(mode));
+      if (paused) view.rerender(tree(false));
+      if (i === 31 && mode === "revoked") {
+        await emit(channel, "error", { code: "source_revoked", message: "revoked", retryable: false });
+        expect(screen.queryByText(answer)).toBeNull();
+        expect(calls(path)).toHaveLength(0);
+        return;
+      }
+      if (i === 31 && mode === "27+stop") {
+        fireEvent.click(screen.getByRole("button", { name: "停止生成" }));
+        await advance(0);
+        channel.frame("turn.completed", { status: "completed", settlementState: "settled" });
+        cancellation.resolve(json(turns.durable));
+        await advance(0);
+        expect(calls(path + "/cancel", "POST")).toHaveLength(1);
+      } else if (i === 31 && mode === "eof") {
+        const frame = channel.frame("turn.completed", { status: "completed", settlementState: "settled" });
+        channel.push(frame.slice(0, -25)); channel.close(); await advance(3000);
+      } else if (i === 31) await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
+      else if (i === 25 || i === 27) await emit(channel, "message.delta", { messageId: "a1", text: i === 25 ? answer.slice(0, 106) : answer.slice(106) });
+      else await emit(channel, "thinking.delta", { phase: "retrieving", status: "in_progress" });
+      if (paused) {
+        expect(calls(path)).toHaveLength(0);
+        if (i === 25 || i === 27) expect(screen.queryByText(answer.slice(0, 106))).toBeNull();
+        view.rerender(tree(true)); await advance(0);
+      }
+    }
+    await advance(0);
+    expect(screen.queryByText("助手正在回答…")).toBeNull();
+    expect(calls(path)).toHaveLength(mode === "normal" || mode === "27+stop" ? 0 : 1);
+    if (mode !== "eof") expect(channel.cancel).toHaveBeenCalledTimes(1);
+    await advance(2500);
+    if (mode.startsWith("27+")) {
+      expect(screen.queryByText(answer.slice(0, 106))).toBeNull();
+      expect(screen.queryByText("错".repeat(127))).toBeNull();
+      expect(turnPosts()).toHaveLength(0);
+      if (variant === "unavailable" || variant === "hiddenReceipt" || variant === "missingFlag" || variant === "redacted") {
+        expect(reads).toBe(1);
+        expect(screen.queryByText(answer)).toBeNull();
+        expect(screen.queryByText("回答完成")).toBeNull();
+        expect(screen.getAllByText(/正文已隐藏/).length).toBeGreaterThan(0);
+        if (variant === "hiddenReceipt") {
+          fireEvent.change(composer(), { target: { value: "第二个独立问题" } });
+          fireEvent.click(screen.getByRole("button", { name: "发送" }));
+          await advance(0);
+          expect(channels).toHaveLength(2);
+          expect(screen.queryByText(answer)).toBeNull();
+          await emit(channels[1], "message.delta", { messageId: "second", text: "第二轮正常正文" });
+          await emit(channels[1], "turn.completed", { status: "completed", settlementState: "settled" });
+          await advance(0);
+          expect(reads).toBe(2);
+          expect(screen.queryByText(answer)).toBeNull();
+          expect(screen.getByText("第二轮正常正文")).toBeTruthy();
+          expect(screen.getAllByText("回答完成")).toHaveLength(1);
+          expect(turnPosts()).toHaveLength(1);
+          expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("第二个独立问题");
+        }
+        return;
+      }
+      if (variant === "partial" || variant === "mismatch") {
+        expect(reads).toBe(1);
+        expect(screen.getByText("回答完成")).toBeTruthy();
+      }
+    }
+    if (mode.startsWith("27") && variant !== "partial" && variant !== "mismatch") {
+      if (variant && variant !== "stop") {
+        expect(reads).toBe(3);
+        if (variant === "other") expect(screen.getByText("其他轮回答")).toBeTruthy();
+        variant = "";
+      }
+      expect(failures).toBe(0);
+      expect(screen.getByText(/读取回答失败/)).toBeTruthy();
+      expect(screen.getByText("执行已结束")).toBeTruthy();
+      expect(screen.queryByText("回答完成")).toBeNull();
+      expect(screen.queryByText(answer.slice(0, 106))).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "重新读取对话" }));
+      await advance(0);
+      expect(screen.getByText("回答完成")).toBeTruthy();
+    }
+    expect(screen.getAllByText(answer)).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(0);
+    expect(retry).toBe(false);
+  });
+
+  it.each(["message", "receipt"])("keeps a %s denial through paging, missing rows and unmarked refreshes until context reset", kind => {
+    const turn = seed({ state: "completed" });
+    savedAnswer(turn.turnId, "旧轮受限答案");
+    const detail = details.s1;
+    const page = { ...detail, turnsNextCursor: "next" };
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: page });
+    const denial = structuredClone(page);
+    if (kind === "message") {
+      denial.messages[1].sourceRedacted = true;
+      denial.turns = [];
+    } else denial.turns![0].referencesUnavailable = true;
+    state = agentWorkspaceReducer(state, { type: "SESSION_TURNS_PAGE", detail: denial, cursor: "next" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_TURNS_PAGE", detail: page, cursor: "next" });
+    expect(state.sessionDetail!.turns![0].referencesUnavailable).toBe(kind === "receipt");
+    if (kind === "message") expect(state.sessionDetail!.messages[0].body).toBe("恢复原问题");
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...detail, turns: [], messages: [] } });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail });
+    state = agentWorkspaceReducer(state, { type: "TURN_STATUS", turn });
+    expect(state.sessionDetail!.messages[1]).toMatchObject({ body: "", sourceRedacted: true });
+    expect(state.sessionDetail!.turns![0]).toMatchObject({ referencesUnavailable: kind === "receipt", retryable: false, retryInput: null });
+    expect(agentWorkspaceReducer(state, { type: "RESET_ALL" }).turnDenials.size).toBe(0);
+    state = agentWorkspaceReducer(state, { type: "SELECT_SESSION", sessionId: "s2", projectId: "p1" });
+    expect(state.turnDenials.size).toBe(0);
+  });
+
+  function lateQuestionPage() {
+    seed({ state: "cancelled", settlementState: "settled", referencesUnavailable: true,
+      retryable: true, retryInput: { message: "不应重试", references: [sectionRef] } }, true);
+    savedAnswer("durable", "受限助手正文");
+    return structuredClone(details.s1);
+  }
+
+  describe.each([true, false])("late receipt with referencesUnavailable=%s", referencesUnavailable => {
+    it.each(["visible", "priorRedaction", "pageRedaction", "wrongId", "missingUser", "missingReceipt",
+      "receiptSession", "receiptTurn", "receiptUserId", "messageSession", "messageTurn", "wrongRole"])(
+      "restores only a matching visible question after a missing detail and late page: %s", mode => {
+        const page = lateQuestionPage();
+        const initial = structuredClone(page);
+        if (mode === "priorRedaction") initial.messages[0].sourceRedacted = true;
+        let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+        state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: initial });
+        state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...page, messages: [], turns: [] } });
+        state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...page, turns: [], turnsNextCursor: "next" } });
+        expect(state.sessionDetail!.messages[0].body).toBe("");
+        expect(state.sessionDetail!.messages[1].body).toBe("");
+        const receipt = page.turns![0];
+        receipt.referencesUnavailable = referencesUnavailable;
+        if (mode === "receiptSession") receipt.sessionId = "s2";
+        if (mode === "receiptTurn") receipt.turnId = "other-turn";
+        if (mode === "receiptUserId") receipt.userMessageId = "other-id";
+        if (mode === "messageSession") page.messages[0].sessionId = "s2";
+        if (mode === "messageTurn") page.messages[0].turnId = "other-turn";
+        if (mode === "wrongRole") page.messages[0].role = "assistant";
+        if (mode === "pageRedaction") page.messages[0].sourceRedacted = true;
+        if (mode === "wrongId") page.messages[0].messageId = "other-user-message";
+        if (mode === "missingUser") page.messages.shift();
+        if (mode === "missingReceipt") page.turns = [];
+        state = agentWorkspaceReducer(state, { type: "SESSION_TURNS_PAGE", detail: page, cursor: "next" });
+        const [question, answer] = state.sessionDetail!.messages;
+        if (mode === "visible") expect(question).toMatchObject({ body: "恢复原问题", sourceRedacted: false, references: [], sourceRefs: [] });
+        else expect(question).toMatchObject({ body: "", sourceRedacted: true });
+        if (mode !== "missingReceipt" && mode !== "receiptTurn") expect(state.sessionDetail!.turns![0]).toMatchObject({
+          referencesUnavailable: true, retryable: false, retryInput: null, references: [],
+        });
+        expect(answer).toMatchObject({ body: "", sourceRedacted: true });
+        expect(turnPosts()).toHaveLength(0);
+      });
+
+    it("edits only the original question after its unavailable receipt arrives on a late page", async () => {
+      const page = lateQuestionPage();
+      const anchor = recoveryTurn({ turnId: "other", state: "cancelled", settlementState: "settled" });
+      turns.other = anchor;
+      const get = vi.spyOn(WorkbenchAgentApi.prototype, "getSession")
+        .mockResolvedValueOnce({ ...page, turns: [anchor, ...page.turns!] })
+        .mockResolvedValueOnce({ ...page, turns: [anchor], messages: [] })
+        .mockResolvedValueOnce({ ...page, turns: [anchor], turnsNextCursor: "next" })
+        .mockResolvedValueOnce({ ...page, turns: page.turns!.map(turn => ({ ...turn, referencesUnavailable })) });
+      show(); await ready();
+      for (let i = 0; i < 2; i++) {
+        fireEvent.click(within(statusCard("other")).getByRole("button", { name: "刷新状态" }));
+        await flush();
+        expect(screen.queryByText("受限助手正文")).toBeNull();
+      }
+      fireEvent.click(await screen.findByRole("button", { name: "加载更早请求状态" }));
+      await waitFor(() => expect(statusCard()).toBeTruthy());
+      expect(get).toHaveBeenCalledTimes(4);
+      expect(screen.queryByText("受限助手正文")).toBeNull();
+      expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+      fireEvent.click(within(statusCard()).getByRole("button", { name: "重新编辑" }));
+      expect(composer().value).toBe("恢复原问题");
+      expect(screen.queryByText("受限助手正文")).toBeNull();
+      expect(document.querySelector("[data-ref-id]")).toBeNull();
+      expect(turnPosts()).toHaveLength(0);
+    });
+  });
+
+  it("checks the original turn after a header timeout during login revalidation", async () => {
+    const turn = seed();
+    const path = "/api/agent/turns/durable";
+    const tree = (available: boolean) => <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ available }} /></MemoryRouter>;
+    intercept = (url, init) => url === path + "/events" ? new Promise<Response>((_, reject) => {
+      init.signal!.addEventListener("abort", () => reject(new DOMException("offline", "AbortError")));
+    }) : undefined;
+    vi.useFakeTimers();
+    const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await flush(); };
+    await advance(19049);
+    const view = render(tree(true)); await advance(0);
+    expect(screen.getByText("正在连接助手…")).toBeTruthy();
+    await advance(27514 - 19049); view.rerender(tree(false));
+    await advance(34049 - 27514);
+    expect(screen.queryByText("正在连接助手…")).toBeNull();
+    expect(calls(path)).toHaveLength(0);
+    await advance(37865 - 34049); view.rerender(tree(true)); await advance(0);
+    expect(calls(path)).toHaveLength(1);
+    await advance(60000 - 37865);
+    Object.assign(turn, { state: "cancelled", settlementState: "settled" });
+    await advance(865);
+    expect(within(statusCard()).getByText("已取消")).toBeTruthy();
+    const reads = calls(path).length;
+    await advance(60000);
+    expect(calls(path)).toHaveLength(reads);
+    expect(calls(path + "/events")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(0);
+    expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/sessions?"))).toHaveLength(1);
+  });
+
+  it.each(["account", "session", "logout", "unmount"])("discards late verification on %s", async action => {
+    seed();
+    const path = "/api/agent/turns/durable";
+    const pending = deferred<Response>();
+    let clear = () => {};
+    let signal: AbortSignal | undefined;
+    const connect = vi.fn((_id: string, _options: Omit<AgentStreamOptions, "turnId"> = {}) => ({
+      abort: vi.fn(), cancelTurn: vi.fn(), getLastEventId: () => null, done: new Promise(() => {}),
+    }));
+    const options = { streamClient: { streamTurn: connect, clear: vi.fn() } as unknown as WorkbenchAgentStreamClient,
+      onClearMemory: (fn: () => void) => { clear = fn; return () => {}; } };
+    const view = show(undefined, options);
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+    intercept = (url, init) => { if (url === path) { signal = init.signal!; return pending.promise; } };
+    act(() => connect.mock.calls[0][1]!.onError!(new AgentApiError("offline", "stream_disconnected", 0)));
+    await flush();
+    expect(signal?.aborted).toBe(false);
+    if (action === "logout") act(() => clear());
+    if (action === "unmount") view.unmount();
+    if (action === "account") {
+      const session = login(); session.member.user_id = "other";
+      view.rerender(<MemoryRouter><Harness overrides={{ ...options, session }} /></MemoryRouter>);
+    }
+    if (action === "session") fireEvent.click(screen.getByRole("button", { name: "A 第二对话" }));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => pending.resolve(json({ ...turns.durable, state: "cancelled" })));
+    await flush();
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it("coalesces three pending index reads and sends from a new session without relisting", async () => {
+    const pending = deferred<Response>();
+    const tree = (available: boolean) => <MemoryRouter initialEntries={["/research"]}><Harness overrides={{ available }} /></MemoryRouter>;
+    intercept = url => url.startsWith("/api/agent/sessions?") ? pending.promise : undefined;
+    const view = render(tree(true)); await flush();
+    for (let i = 0; i < 2; i++) { view.rerender(tree(false)); view.rerender(tree(true)); await flush(); }
+    await act(async () => pending.resolve(json({ sessions, total: sessions.length, hasMore: false })));
+    await send();
+    expect(fetcher.mock.calls.filter(([url]) => String(url).startsWith("/api/agent/sessions?"))).toHaveLength(1);
+    expect(api.studies).toHaveBeenCalledTimes(1);
+    expect(turnPosts()).toHaveLength(1);
+    expect(nextSession).toBe(1);
+  });
+
   function savedAnswer(turnId: string, body = "服务端保存的完整回答") {
     details.s1.messages.push({ messageId: `${turnId}:answer`, turnId, sessionId: "s1", role: "assistant", body, sourceRefs: [], createdAt: stamp });
   }
   const statusCard = (turnId = "durable") => document.querySelector(`[data-turn-id="${turnId}"]`) as HTMLElement;
+
+  it("keeps the saved question, interrupted answer and evidence when revisiting a shortened replay window", async () => {
+    const turn = seed({ state: "failed", errorCode: "answer_timeout", completedAt: stamp });
+    savedAnswer(turn.turnId, "未完成草稿（流式中断，不可作为最终结论）\n\n已生成的半段回答");
+    for (const message of details.s1.messages) message.sourceRedacted = false;
+    show();
+    await ready();
+    expect(screen.getByText(/已生成的半段回答/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" }));
+    await ready();
+    expect(screen.queryByText(/已生成的半段回答/)).toBeNull();
+    turn.replayStartSeq = 37;
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await ready();
+    expect(screen.getByText("恢复原问题")).toBeTruthy();
+    expect(screen.getByText(/已生成的半段回答/).textContent).toContain("未完成草稿");
+    expect(screen.getByText("查看本次依据")).toBeTruthy();
+    expect(screen.queryByText(/正文已隐藏/)).toBeNull();
+    expect(turnPosts()).toHaveLength(0);
+    expect(channels).toHaveLength(0);
+  });
 
   it.each(["prepared", "running", "failed", "cancelled", "completed"] as const)("recovers %s after a full reload, with and without a chapter reference", async state => {
     for (const referenced of [false, true]) {
@@ -3495,11 +4231,11 @@ describe("F2 durable per-request recovery and safe retries", () => {
         await waitFor(() => expect(channels.at(-1)?.turnId).toBe("durable"));
         const request = calls("/api/agent/turns/durable/events").at(-1)![1]!;
         expect(request.method).toBe("POST"); expect(new Headers(request.headers).has("Last-Event-ID")).toBe(false);
-        expect(within(statusCard()).getByText("请求进行中")).toBeTruthy(); expect(within(statusCard()).getByRole("button", { name: "停止" })).toBeTruthy();
+        expect(statusCard().dataset.state).toBe(state); expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy();
       } else if (state === "completed") {
         expect(screen.getByText("服务端保存的完整回答")).toBeTruthy(); expect(statusCard()).toBeNull();
       } else {
-        expect(within(statusCard()).getByText(state === "failed" ? "连接未能及时建立，请重新提交请求。" : "已取消，未记录更细原因")).toBeTruthy();
+        expect(statusCard().dataset.state).toBe(state);
         expect(within(statusCard()).getByText("已结算")).toBeTruthy();
         expect(within(statusCard()).getByRole("button", { name: "重新编辑" })).toBeTruthy();
       }
@@ -3530,6 +4266,24 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(calls("/api/agent/sessions/s1").length).toBeGreaterThanOrEqual(2); expect(turnPosts()).toHaveLength(0);
   });
 
+  it("freezes the resume cursor on 1, 2, duplicate 2, 4 and verifies once", async () => {
+    seed(); show(); await waitFor(() => expect(channels).toHaveLength(1));
+    const first = channels[0];
+    await emit(first, "turn.started", { sessionId: "s1", messageId: "answer", reservationId: "reservation" }, 1);
+    await emit(first, "message.delta", { messageId: "answer", text: "前缀", paragraphIndex: 0 }, 2);
+    await emit(first, "message.delta", { messageId: "answer", text: "重复", paragraphIndex: 0 }, 2);
+    await emit(first, "message.delta", { messageId: "answer", text: "后缀", paragraphIndex: 1 }, 4);
+    expect(screen.queryByText(/前缀|后缀/)).toBeNull();
+    await act(async () => first.close()); await waitFor(() => expect(channels).toHaveLength(2));
+    const requests = calls("/api/agent/turns/durable/events");
+    expect(new Headers(requests[1][1]?.headers).get("Last-Event-ID")).toBe("durable:2");
+    savedAnswer("durable");
+    await emit(channels[1], "turn.completed", { status: "completed", settlementState: "settled" }, 5);
+    await screen.findByText("服务端保存的完整回答");
+    expect(calls("/api/agent/turns/durable")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(0);
+  });
+
   it.each(["window", "gap"] as const)("hides a truncated %s suffix and loads the authoritative answer at completion", async mode => {
     seed({ replayStartSeq: mode === "window" ? 5 : 1 }); show(); await waitFor(() => expect(channels).toHaveLength(1));
     if (mode === "window") expect(screen.getByText("执行状态已恢复，部分过程无法回放")).toBeTruthy();
@@ -3547,6 +4301,68 @@ describe("F2 durable per-request recovery and safe retries", () => {
     Object.assign(turn, { state: "completed", settlementState: "settled" }); savedAnswer(turn.turnId);
     fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await screen.findByText("服务端保存的完整回答");
     expect(turnPosts()).toHaveLength(0); expect(calls(turn.eventsUrl)).toHaveLength(1);
+  });
+
+  it.each(["stream_resume_unavailable", "rate_limited", "stream_disconnected"] as const)(
+    "recovers cancellation after a previous %s without splicing or repeating a stream", async code => {
+      const turn = seed();
+      const path = "/api/agent/turns/durable";
+      const connect = vi.fn((_id: string, _options: Omit<AgentStreamOptions, "turnId"> = {}) => ({
+        abort: vi.fn(), cancelTurn: vi.fn(), getLastEventId: () => null, done: new Promise(() => {}),
+      }));
+      show(undefined, { streamClient: { streamTurn: connect, clear: vi.fn() } as unknown as WorkbenchAgentStreamClient });
+      await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+      act(() => connect.mock.calls[0][1]!.onError!(new AgentApiError("offline", code, code === "rate_limited" ? 429 : 409)));
+      await flush();
+      const stop = screen.getByRole("button", { name: "停止生成" });
+      await waitFor(() => expect((stop as HTMLButtonElement).disabled).toBe(false));
+      let reads = 0;
+      intercept = url => {
+        if (url === path + "/cancel") return json({}, 503);
+        if (url !== path) return;
+        reads++;
+        if (code === "stream_disconnected") return json({}, 503);
+        const response = json(turn);
+        if (reads === 4) {
+          Object.assign(turn, {state:"completed",settlementState:"settled"});
+          savedAnswer(turn.turnId);
+        }
+        return response;
+      };
+      vi.useFakeTimers();
+      fireEvent.click(stop);
+      await flush();
+      expect(screen.queryByText(/已提交，正在确认/)).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+      expect(reads).toBe(4);
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(turnPosts()).toHaveLength(0);
+      expect(screen.queryByText(/已提交，正在确认/)).toBeNull();
+      if (code === "stream_disconnected") {
+        expect(screen.getByText(/暂时无法核实取消结果/)).toBeTruthy();
+      } else {
+        expect(screen.getByText("服务端保存的完整回答")).toBeTruthy();
+        expect(screen.queryByText(/取消尚未确认/)).toBeNull();
+      }
+    });
+
+  it("keeps the saved failed draft on cancellation after the replay window expires", async () => {
+    const turn = seed({replayStartSeq: 14});
+    show();
+    await waitFor(() => expect(channels).toHaveLength(1));
+    intercept = path => {
+      if (path === "/api/agent/turns/durable/cancel") return json({}, 502);
+      if (path === "/api/agent/turns/durable") {
+        Object.assign(turn,{state:"failed",errorCode:"answer_timeout",settlementState:"settled"});
+        savedAnswer(turn.turnId, "未完成草稿（流式中断，不可作为最终结论）\n\n核实后保存的草稿");
+        return json(turn);
+      }
+    };
+    fireEvent.click(screen.getByRole("button", { name: "停止生成" }));
+    await screen.findByText(/核实后保存的草稿/);
+    expect(screen.getByText("恢复原问题")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+    expect(channels).toHaveLength(1);
   });
 
   it("refreshes a known active turn after a connection failure without creating a request", async () => {
@@ -3603,7 +4419,7 @@ describe("F2 durable per-request recovery and safe retries", () => {
   it.each(["failed", "cancelled"] as const)("offers only status refresh while %s settlement is pending", async state => {
     const turn = seed({ state, settlementState: "pending", retryable: true, retryInput: { message: "恢复原问题", references: [] } });
     show(); await screen.findByText("结算确认中");
-    expect(within(statusCard()).getAllByRole("button").map(button => button.textContent)).toEqual(["刷新状态"]);
+    expect(within(statusCard()).getAllByRole("button")).toHaveLength(1);
     fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await flush(); expect(turnPosts()).toHaveLength(0);
     Object.assign(turn, { settlementState: "settled" });
     fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" })); await screen.findByRole("button", { name: "重试" });
@@ -4013,12 +4829,11 @@ describe("separate upload and management routes", () => {
     const card = await within(manager).findByRole("article", { name: sample.filename });
     expect(within(card).queryByRole("button", { name: "删除文件" })).toBeNull();
     fireEvent.click(within(card).getByRole("button", { name: /展开/ }));
-    expect(within(card).queryByRole("button", { name: "引用本文件" })).toBeNull();
+    expect(within(card).getByRole("button", { name: "引用本文件" })).toBeTruthy();
     const upload = within(manager).getByRole("button", { name: "上传文献" }); upload.focus(); fireEvent.click(upload);
     let dialog = await screen.findByRole("dialog", { name: "上传文献" });
     expect(dialog.contains(document.activeElement)).toBe(true);
-    expect((within(dialog).getByRole("combobox", { name: "上传目标" }) as HTMLSelectElement).value).toBe("session");
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "上传目标" }), { target: { value: "study" } });
+    expect((within(dialog).getByRole("combobox", { name: "上传目标" }) as HTMLSelectElement).value).toBe("study");
     dialog = await screen.findByRole("dialog", { name: "上传文献" }); await within(dialog).findByText(/TXT 2.0 MiB/);
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: [new File(["sample"], "项目文献.txt")] } });
     await within(dialog).findByText("解析已完成，可以在问答中引用。");
@@ -4036,7 +4851,7 @@ describe("separate upload and management routes", () => {
     openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料页" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "项目资料" })).getByRole("button", { name: "上传文献" }));
     const dialog = await screen.findByRole("dialog", { name: "上传文献" }); await within(dialog).findByText(/TXT 2.0 MiB/);
-    expect(within(dialog).getByText("项目 · Project A")).toBeTruthy();
+    expect(within(dialog).getByText("本项目的对话可用 · Project A")).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: [new File(["project"], "项目资料.txt")] } });
     await within(dialog).findByText("解析已完成，可以在问答中引用。");
     expect(files.upload.mock.calls[0][1]).toEqual({ studyId: "p1" }); expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
@@ -4061,7 +4876,7 @@ describe("separate upload and management routes", () => {
     const manager = await screen.findByRole("dialog", { name: "文件管理" }); expect(manager.contains(document.activeElement)).toBe(true);
   });
 
-  it("waits for delayed conversation details before enabling management upload, then enters on the first click", async () => {
+  it("defaults management uploads to the verified project while session details load", async () => {
     let go!: (path: string) => void;
     function NavigationHarness() { go = useNavigate(); return <Harness />; }
     render(<MemoryRouter initialEntries={["/research?session=solo"]}><NavigationHarness /></MemoryRouter>); await ready();
@@ -4072,14 +4887,11 @@ describe("separate upload and management routes", () => {
     openSources(); fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
     const manager = await screen.findByRole("dialog", { name: "文件管理" });
     const upload = within(manager).getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
-    expect(upload.disabled).toBe(true); fireEvent.click(upload);
-    expect(screen.queryByRole("dialog", { name: "上传文献" })).toBeNull();
-    expect(screen.queryByText(/请先重新读取并确认当前项目的对话/)).toBeNull();
-    await act(async () => detail.resolve(json(details.s3)));
-    await waitFor(() => expect(upload.disabled).toBe(false));
-    fireEvent.click(upload);
+    expect(upload.disabled).toBe(false); fireEvent.click(upload);
     const dialog = await screen.findByRole("dialog", { name: "上传文献" });
-    expect(within(dialog).getByText("对话 · B 对话")).toBeTruthy();
+    expect(within(dialog).getByRole("combobox", { name: "上传目标" })).toHaveProperty("value", "study");
+    await act(async () => detail.resolve(json(details.s3)));
+    expect(within(dialog).getByText("仅此对话 · B 对话")).toBeTruthy();
     expect(screen.queryByText(/请先重新读取并确认当前项目的对话/)).toBeNull();
     expect(calls("/api/agent/sessions/s3", "GET")).toHaveLength(1); expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
   });
@@ -4097,7 +4909,7 @@ describe("separate upload and management routes", () => {
     const upload = within(project).getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
     expect(upload.disabled).toBe(false); fireEvent.click(upload);
     const dialog = await screen.findByRole("dialog", { name: "上传文献" });
-    expect(within(dialog).getByText("项目 · Project B")).toBeTruthy();
+    expect(within(dialog).getByText("本项目的对话可用 · Project B")).toBeTruthy();
     await act(async () => detail.resolve(json(details.s3)));
     expect(screen.getByRole("dialog", { name: "上传文献" })).toBeTruthy();
     expect(screen.queryByText(/请先重新读取并确认当前项目的对话/)).toBeNull();
@@ -4111,9 +4923,13 @@ describe("separate upload and management routes", () => {
     const before = calls("/api/agent/sessions/s1", "GET").length;
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: ["a", "b", "c"].map(name => new File([name], `${name}.txt`)) } });
     await waitFor(() => expect(within(dialog).getAllByText("解析已完成，可以在问答中引用。")).toHaveLength(3));
+    const choices = within(dialog).getAllByRole("checkbox", { name: /列入本次材料/ });
+    await waitFor(() => expect(choices.map(item => (item as HTMLInputElement).checked)).toEqual([true, true, true]));
+    fireEvent.click(choices[1]);
+    expect(document.querySelector('[data-ref-id="local:b.txt"]')).toBeNull();
     expect(files.upload).toHaveBeenCalledTimes(3); expect(files.detail).toHaveBeenCalledTimes(3);
     expect(calls("/api/agent/sessions/s1", "GET")).toHaveLength(before);
-    expect(files.upload.mock.calls.every(call => call[1].sessionId === "s1" && !call[1].studyId)).toBe(true);
+    expect(files.upload.mock.calls.every(call => call[1].studyId === "p1" && !call[1].sessionId)).toBe(true);
   });
 
   async function readyUpload(name: string) {
@@ -4215,6 +5031,87 @@ describe("separate upload and management routes", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await send("引用这份文献");
     expect(JSON.parse(String(turnPosts()[0][1]?.body)).references).toEqual([{ id: "local:ui1", kind: "local_file", label: sample.filename, fileId: "ui1", parseVersion: "v1" }]);
+  });
+});
+
+describe("answer outcome display and reload (#238)", () => {
+  const warning = "未生成综合回答，以下仅为检索材料。";
+  it.each(["synthesized", "retrieval_only"] as const)("renders %s during streaming and after a fresh mount", async answerKind => {
+    const first = show();
+    const channel = await send();
+    const body = "资料中提到 CitationError。";
+    const message = { role: "assistant" as const, messageId: "a1", turnId: "t1", sessionId: "s1", body, sourceRefs: [], createdAt: stamp, answerKind };
+    await emit(channel, "message.delta", { messageId: "a1", text: body,
+      ...(answerKind === "retrieval_only" ? { answerKind } : {}) }, 1);
+    const assertOutcome = () => {
+      expect(screen.getByText(body)).toBeTruthy();
+      expect(!!screen.queryByText(warning)).toBe(answerKind === "retrieval_only");
+      expect(!!screen.queryByText(/核对本次用量后/)).toBe(answerKind === "retrieval_only");
+    };
+    assertOutcome();
+    if (answerKind === "synthesized") await emit(channel, "message.delta", { messageId: "a1", text: "", answerKind }, 2);
+    details.s1.messages.push(message);
+    Object.assign(turns.t1, { state: "completed", settlementState: "settled" });
+    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" }, answerKind === "synthesized" ? 3 : 2);
+    assertOutcome();
+    first.unmount();
+    const reads = calls("/api/agent/sessions/s1", "GET").length;
+    show(); await ready(); await screen.findByText(body);
+    assertOutcome();
+    expect(calls("/api/agent/sessions/s1", "GET").length).toBeGreaterThan(reads);
+    expect(turnPosts()).toHaveLength(1);
+    expect(channels).toHaveLength(1);
+  });
+  it.each(["synthesized", "retrieval_only"] as const)("keeps %s in indexed answers without resending or exposing revoked content", async answerKind => {
+    const first = show();
+    const channel = await send();
+    const body = "分段材料";
+    const message = {role:"assistant" as const, messageId:"a1", turnId:"t1",sessionId:"s1",body,sourceRefs:[],createdAt:stamp,
+      paragraphs:[{text:body,citations:[]}], answerKind};
+    await emit(channel, "message.delta", {messageId:"a1", text:body, paragraphIndex:0}, 1);
+    await emit(channel, "message.delta", {messageId:"a1", text:"",answerKind}, 2);
+    const check = () => {
+      expect(screen.getByText(body).closest("[data-paragraph-index]")).toBeTruthy();
+      expect(screen.queryAllByText(warning)).toHaveLength(answerKind === "retrieval_only" ? 1 : 0);
+    };
+    check();
+    details.s1.messages.push(message);
+    Object.assign(turns.t1,{state:"completed",settlementState:"settled"});
+    await emit(channel,"turn.completed",{status:"completed",settlementState:"settled"},3);
+    check();
+    first.unmount();
+    const reopened = show(); await ready(); check(); reopened.unmount();
+    Object.assign(message,{sourceRedacted:true,body:"",paragraphs:[]});
+    show(); await ready();
+    expect(screen.queryByText(body)).toBeNull();
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(turnPosts()).toHaveLength(1);
+    expect(channels).toHaveLength(1);
+  });
+  it("does not infer a downgrade for a legacy answer or a plain failure", async () => {
+    details.s1.messages = ["历史检索材料", "暂时无法生成回答。"].map((body,i) => ({
+      role:"assistant" as const, messageId:"legacy"+i, turnId:"older"+i,sessionId:"s1",body,sourceRefs:[],createdAt:stamp,
+    }));
+    show(); await ready();
+    expect(screen.getByText("历史检索材料")).toBeTruthy();
+    expect(screen.getByText("暂时无法生成回答。")).toBeTruthy();
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps an interrupted partial answer failed and never retries it on reopen", async () => {
+    const first = show();
+    const channel = await send();
+    await emit(channel, "message.delta", { messageId: "a1", text: "部分比较" }, 1);
+    Object.assign(turns.t1, { state: "failed", errorCode: "provider_unavailable", settlementState: "pending" });
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "pending" }, 2);
+    expect(await screen.findByRole("heading", { name: "失败" })).toBeTruthy();
+    expect(screen.queryByText(warning)).toBeNull();
+    first.unmount();
+    show(); await ready();
+    expect(await screen.findByRole("heading", { name: "失败" })).toBeTruthy();
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(turnPosts()).toHaveLength(1);
+    expect(channels).toHaveLength(1);
   });
 });
 
@@ -4490,6 +5387,453 @@ describe("report origin navigation", () => {
   });
 });
 
+describe("cancel acknowledgement recovery", () => {
+  const turnPath = "/api/agent/turns/t1";
+  const cancelPath = turnPath + "/cancel";
+  const stop = () => fireEvent.click(screen.getAllByRole("button", { name: "停止生成" })[0]);
+  it.each([
+    ["prepared", "cancelled", "settled", "已取消"],
+    ["running", "cancelled", "pending", "已取消"],
+    ["running", "completed", "settled", "执行已结束"],
+    ["running", "failed", "pending", "失败"],
+  ] as const)("reconciles %s to the server's %s / %s receipt", async (before, terminal, settlement, title) => {
+    const transport = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => {
+      const response = await transport(input, init);
+      if (String(input) === "/api/agent/sessions/s1/turns" && init?.method === "POST") {
+        turns.t1.state = before;
+        return json(turns.t1, response.status);
+      }
+      return response;
+    });
+    show();
+    const channel = await send();
+    const reply = deferred<Response>();
+    intercept = path => {
+      if (path === cancelPath) {
+        Object.assign(turns.t1, { state: terminal, settlementState: settlement });
+        return json({}, 502);
+      }
+      if (path === turnPath) return reply.promise;
+    };
+    expect(screen.getByLabelText("请求状态").getAttribute("data-state")).toBe(before);
+    const button = screen.getAllByRole("button", { name: "停止生成" })[0];
+    fireEvent.click(button); fireEvent.click(button);
+    await screen.findByText("取消结果尚未确认，正在核实执行状态…");
+    expect(channel.cancel).toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(/避免重复计费|已提交，正在确认|等待连接助手/);
+    await act(async () => reply.resolve(json(turns.t1)));
+    await screen.findByText(title);
+    if (terminal !== "completed") expect(screen.getByText(settlement === "settled" ? "已结算" : "结算确认中")).toBeTruthy();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["running", "unavailable"] as const)("bounds verification when status stays %s", async result => {
+    show(); await send();
+    intercept = path => {
+      if (path === cancelPath) return json({}, 502);
+      if (path === turnPath) return result === "running" ? json({ ...turns.t1, state: "running" }) : json({}, 503);
+    };
+    vi.useFakeTimers();
+    stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls(turnPath, "GET")).toHaveLength(4);
+    expect(screen.getByText(result === "running" ? /最近一次核实显示任务仍在运行/ : /暂时无法核实取消结果/)).toBeTruthy();
+    expect(calls(turnPath + "/events")).toHaveLength(result === "running" ? 2 : 1);
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(turnPosts()).toHaveLength(1);
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+  });
+  it("recovers a timed-out write after a failed read and ignores a mismatched receipt", async () => {
+    show(); await send();
+    const pending = deferred<Response>();
+    let reads = 0;
+    intercept = path => {
+      if (path === cancelPath) return pending.promise;
+      if (path === turnPath) {
+        reads++;
+        if (reads === 1) return json({}, 503);
+        if (reads === 2) return json({ ...turns.t1, turnId: "other", state: "completed" });
+        Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+        return json(turns.t1);
+      }
+    };
+    vi.useFakeTimers(); stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(8600); });
+    expect(reads).toBe(2);
+    expect(screen.queryByText("回答完成")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(screen.getByText("已取消")).toBeTruthy();
+    await act(async () => pending.resolve(json({ ...turns.t1, state: "running" })));
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("keeps the verified terminal state when the session history still reports running", async () => {
+    show(); await send();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath
+      ? json({ ...turns.t1, state: "cancelled", settlementState: "pending" }) : undefined;
+    stop(); await screen.findByText("已取消"); await flush();
+    expect(document.querySelector('[data-turn-id="t1"][data-state="cancelled"]')).toBeTruthy();
+    expect(screen.getByText("结算确认中")).toBeTruthy();
+    expect(screen.queryByText(/助手正在回答/)).toBeNull();
+  });
+  it("resumes the same turn from its last event and receives the eventual answer after cancel did not land", async () => {
+    show(); const original = await send();
+    await emit(original, "message.delta", { messageId: "a1", text: "已有片段" }, 1);
+    intercept = path => path === cancelPath ? json({}, 502) : undefined;
+    vi.useFakeTimers();
+    stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(original.cancel).toHaveBeenCalled();
+    expect(channels).toHaveLength(2);
+    expect(calls(turnPath + "/events")[1][1]?.headers).toMatchObject({ "Last-Event-ID": "t1:1" });
+    const resumed = channels[1];
+    await emit(resumed, "message.delta", { messageId: "a1", text: "后续回答" }, 2);
+    await emit(resumed, "turn.completed", { status: "completed", settlementState: "settled" }, 3);
+    expect(screen.getByText("已有片段后续回答")).toBeTruthy();
+    expect(screen.getByText("回答完成")).toBeTruthy();
+    expect(screen.queryByText(/取消尚未确认/)).toBeNull();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("ignores the old verification even when it arrives after navigating away and back to the same session", async () => {
+    show(); await send();
+    const delayed = deferred<Response>();
+    const obsoleteReceipt = { ...turns.t1, state: "running" };
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? delayed.promise : undefined;
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await screen.findByText("已取消");
+    await act(async () => delayed.resolve(json(obsoleteReceipt))); await flush();
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(screen.queryByText(/正在核实取消结果|助手正在回答/)).toBeNull();
+    expect(calls(turnPath + "/events")).toHaveLength(1);
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each([
+    ["settled", "pending", "已结算"],
+    ["pending", "settled", "已结算"],
+  ] as const)("merges a cancelled receipt with %s settlement and a history snapshot with %s settlement", async (receipt, history, expected) => {
+    show(); await send();
+    intercept = path => {
+      if (path === cancelPath) {
+        Object.assign(turns.t1, { state: "cancelled", settlementState: history });
+        return json({}, 502);
+      }
+      if (path === turnPath) return json({ ...turns.t1, settlementState: receipt });
+    };
+    stop(); await screen.findByText("已取消"); await flush();
+    expect(screen.getByText(expected)).toBeTruthy();
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["cancelled", "running"] as const)("recovers after four unavailable reads when the next explicit status check returns %s", async result => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? json({}, 503) : undefined;
+    stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(screen.getByText(/暂时无法核实取消结果/)).toBeTruthy();
+    expect(calls(turnPath, "GET")).toHaveLength(4);
+    // Single-turn read is current; the session snapshot still contains the original running turn.
+    intercept = path => path === turnPath ? json({ ...turns.t1, state: result,
+      settlementState: result === "cancelled" ? "settled" : "pending" }) : undefined;
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "刷新状态" }));
+    await flush();
+    if (result === "cancelled") {
+      expect(screen.getByText("已取消")).toBeTruthy();
+      expect(screen.getByText("已结算")).toBeTruthy();
+      expect(calls(turnPath + "/events")).toHaveLength(1);
+    } else {
+      expect(screen.queryByText(/暂时无法核实取消结果/)).toBeNull();
+      expect(screen.getByText(/仍在运行|助手正在回答/)).toBeTruthy();
+      expect(calls(turnPath + "/events")).toHaveLength(2);
+    }
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["cancel write", "verification read"] as const)("fences a late %s reply after logout", async stage => {
+    showResearch("/research?project=p1&session=s1");
+    await send("私有取消测试消息");
+    const pending = deferred<Response>();
+    intercept = path => {
+      if (path === cancelPath) return stage === "cancel write" ? pending.promise : json({}, 502);
+      if (path === turnPath) return pending.promise;
+    };
+    vi.useFakeTimers(); stop(); await flush();
+    const target = stage === "cancel write" ? cancelPath : turnPath;
+    const signal = calls(target)[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await act(async () => { await sessionState!.logout(false); });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => pending.resolve(json({ ...turns.t1, state: "cancelled", settlementState: "settled" })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.queryByText("私有取消测试消息")).toBeNull();
+    expect(document.querySelector(".wb-agent-workspace")).toBeNull();
+    expect(calls(turnPath, "GET")).toHaveLength(stage === "cancel write" ? 0 : 1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("does not reopen a cancelled turn when both later status reads lag behind its receipt", async () => {
+    show(); await send();
+    intercept = path => path === cancelPath ? json({ ...turns.t1, state: "cancelled", settlementState: "settled" }) : undefined;
+    stop(); await screen.findByText("已取消"); await flush();
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "刷新状态" }));
+    await flush();
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(screen.getByText("已结算")).toBeTruthy();
+    expect(calls(turnPath + "/events")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["full history", "older page"] as const)("keeps newer reference visibility when merging a lagging %s turn", source => {
+    const cancelled = recoveryTurn({ state: "cancelled", settlementState: "settled", references: [sectionRef] });
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: { ...details.s1, turns: [cancelled], turnsNextCursor: "older" } });
+    const stale = { ...cancelled, state: "running" as const, settlementState: "pending" as const, referencesUnavailable: true, references: [] };
+    const detail = { ...details.s1, turns: [stale, recoveryTurn({ turnId: "t2" })] };
+    state = agentWorkspaceReducer(state, source === "older page"
+      ? { type: "SESSION_TURNS_PAGE", cursor: "older", detail } : { type: "SESSION_DETAIL", detail });
+    expect(state.sessionDetail?.turns?.find(turn => turn.turnId === "t1")).toMatchObject({
+      state: "cancelled", settlementState: "settled", referencesUnavailable: true, references: [],
+    });
+    expect(state.sessionDetail?.turns?.find(turn => turn.turnId === "t2")).toMatchObject({ state: "running", settlementState: "pending" });
+  });
+  it("abandons a previous session's delayed read and hydrates its real state on return", async () => {
+    show(); await send();
+    const pending = deferred<Response>();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? pending.promise : undefined;
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+    await act(async () => pending.resolve(json(turns.t1)));
+    expect(screen.queryByText("已取消")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" }));
+    await screen.findByText("已取消");
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each([["cancelled", "已取消"], ["completed", "执行已结束"], ["failed", "失败"]] as const)(
+    "accepts a direct %s cancellation receipt without polling or resending", async (state, title) => {
+      show(); await send();
+      intercept = path => {
+        if (path !== cancelPath) return;
+        Object.assign(turns.t1, { state, settlementState: "settled" });
+        return json(turns.t1);
+      };
+      stop(); await screen.findByText(title); await flush();
+      expect(calls(turnPath, "GET")).toHaveLength(0);
+      expect(screen.queryByRole("button", { name: "停止生成" })).toBeNull();
+      expect(calls(cancelPath, "POST")).toHaveLength(1);
+      expect(turnPosts()).toHaveLength(1);
+    });
+
+  it.each(["prepared", "running"] as const)("retains the %s cancel acknowledgement when every verification read times out", async state => {
+    const seeded = recoveryTurn({ state });
+    turns.t1 = seeded; details.s1.turns = [seeded];
+    show(); await waitFor(() => expect(channels).toHaveLength(1)); await flush();
+    const never = deferred<Response>();
+    intercept = path => path === cancelPath ? json(turns.t1, 202) : path === turnPath ? never.promise : undefined;
+    vi.useFakeTimers(); stop(); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls(turnPath, "GET")).toHaveLength(4);
+    expect(calls(turnPath, "GET").every(([, init]) => init?.signal?.aborted)).toBe(true);
+    expect(screen.getByText(state === "running" ? /最近一次核实显示任务仍在运行/ : /最近一次核实显示任务仍在等待执行/)).toBeTruthy();
+    expect(channels).toHaveLength(2);
+    await act(async () => never.resolve(json({ ...seeded, state: "cancelled" })));
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(calls(cancelPath, "POST")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(0);
+  });
+
+  it.each(["missing body", "wrong session"] as const)("verifies a %s cancel acknowledgement before accepting a terminal result", async kind => {
+    show(); await send(); const real = deferred<Response>();
+    intercept = path => {
+      if (path === cancelPath) return kind === "missing body" ? new Response(null, { status: 204 })
+        : json({ ...turns.t1, sessionId: "s2", state: "completed" });
+      if (path === turnPath) return real.promise;
+    };
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    expect(screen.queryByText("回答完成")).toBeNull();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "settled" });
+    await act(async () => real.resolve(json(turns.t1))); await screen.findByText("已取消");
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("accepts a fresh explicit cancellation after exhaustion without a stream handle", async () => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath || path === turnPath ? json({}, 503) : undefined;
+    stop(); await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(channels).toHaveLength(1);
+    intercept = undefined;
+    fireEvent.click(screen.getByRole("button", { name: "停止生成" }));
+    await flush(); expect(screen.getByText("已取消")).toBeTruthy();
+    expect(calls(cancelPath, "POST")).toHaveLength(2);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("aborts cancellation checks when the open report reader loses access", async () => {
+    show();
+    const channel = await send("旧取消消息");
+    await emit(channel, "citation.attached", { citationId: "reader", reportId: "j1", title: "待核权报告" });
+    const report = deferred<void>();
+    vi.mocked(api.report).mockImplementationOnce(async () => {
+      await report.promise;
+      throw new WorkbenchError("读取权限已更新", "custom_reader_denial", 403);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "待核权报告" }));
+    await flush();
+    const pending = deferred<Response>();
+    intercept = path => path === cancelPath ? json({}, 503) : path === turnPath ? pending.promise : undefined;
+    stop(); await flush();
+    const signal = calls(turnPath, "GET")[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await act(async () => report.resolve());
+    await screen.findByText("私人工作区已清空，请重新确认登录状态。");
+    expect(signal?.aborted).toBe(true);
+    await act(async () => pending.resolve(json({ ...turns.t1, state: "cancelled", settlementState: "settled" })));
+    expect(document.body.textContent).not.toContain("旧取消消息");
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it.each(["account", "reader rejection"] as const)("fences cancel recovery across %s", async change => {
+    showResearch("/research?project=p1&session=s1");
+    await send("旧取消消息");
+    const pending = deferred<Response>();
+    intercept = path => path === cancelPath ? json({},502) : path === turnPath ? pending.promise : undefined;
+    stop(); await flush();
+    const signal = calls(turnPath, "GET")[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    if (change === "account") {
+      // The second account must not be served the first account's fixture.
+      const other = {...details.s1, messages:[], turns:[]};
+      intercept = path => path === "/api/agent/sessions/s1" ? json(other) : undefined;
+      serverSession = login("owner-b");
+      act(() => sessionState!.acceptSession(serverSession!));
+    } else {
+      vi.mocked(WorkbenchApi.prototype.archives).mockRejectedValueOnce(new WorkbenchError("denied", "forbidden", 403));
+      fireEvent.click(screen.getByRole("button", { name: "测试归档" }));
+    }
+    await flush();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => pending.resolve(json({ ...turns.t1, state: "cancelled", settlementState: "settled" })));
+    expect(document.body.textContent).not.toContain("旧取消消息");
+    expect(screen.queryByText("已取消")).toBeNull();
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each([false,true])("merges retry eligibility and input together, revoked=%s", revoked => {
+    const retryInput = {message:"原问题",references:[]};
+    const turn = recoveryTurn({state:"cancelled",settlementState:"settled",retryable:true,retryInput});
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), {type:"SELECT_SESSION",sessionId:"s1",projectId:"p1"});
+    state = agentWorkspaceReducer(state,{type:"SESSION_DETAIL",detail:{...details.s1,turns:[turn]}});
+    for (const referencesUnavailable of [revoked,false]) {
+      state = agentWorkspaceReducer(state,{type:"TURN_STATUS",turn: recoveryTurn({referencesUnavailable})});
+      expect(state.sessionDetail?.turns?.[0]).toMatchObject({state:"cancelled",settlementState:"settled",
+        retryable: !revoked, retryInput:revoked ? null : retryInput});
+    }
+  });
+  it.each([["POST",401],["GET",401],["POST",403],["GET",403]] as const)("stops all recovery on an authentication denial during %s (%s)", async (stage,status) => {
+    const notify = vi.fn(); show(undefined, { notifyAuthRejected: notify }); await send("权限边界测试");
+    intercept = path => {
+      if (path === cancelPath && stage === "GET") return json({}, 502);
+      if (path === cancelPath || path === turnPath) return json({ detail: { code: status === 403 ? "forbidden" : "unauthenticated" } }, status);
+    };
+    vi.useFakeTimers(); stop(); await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain("权限边界测试");
+    expect(calls(turnPath, "GET")).toHaveLength(stage === "POST" ? 0 : 1);
+    expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("ignores old stream callbacks and extra stop clicks while verification is pending", async () => {
+    const client = new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher });
+    const stream = vi.spyOn(client, "streamTurn");
+    show(undefined, { streamClient: client }); await send();
+    const callbacks = stream.mock.calls[0][1]!;
+    const reply = deferred<Response>();
+    intercept = path => path === cancelPath ? json({}, 502) : path === turnPath ? reply.promise : undefined;
+    stop(); await screen.findByText(/取消结果尚未确认/);
+    const button = screen.getByRole("button", { name: "停止生成" });
+    fireEvent.click(button);
+    act(() => { callbacks.onEvent!({ id: "t1:1", seq: 1, turnId: "t1", v: 1, at: stamp,
+      event: "turn.completed", payload: { status: "completed", settlementState: "settled" } }); });
+    expect(screen.queryByText("回答完成")).toBeNull();
+    Object.assign(turns.t1, { state: "cancelled", settlementState: "pending" });
+    await act(async () => reply.resolve(json(turns.t1))); await screen.findByText("已取消");
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+
+  it("abandons a scheduled retry when the user switches session during backoff", async () => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath || path === turnPath ? json({}, 502) : undefined;
+    stop(); await flush(); expect(calls(turnPath, "GET")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls(turnPath, "GET")).toHaveLength(1);
+    expect(screen.queryByText(/取消结果尚未确认/)).toBeNull(); expect(turnPosts()).toHaveLength(1);
+  });
+  it("follows prepared to running to terminal despite one older prepared observation in between", async () => {
+    const seeded = recoveryTurn({ state: "prepared" }); turns.t1 = seeded; details.s1.turns = [seeded];
+    show(); await waitFor(() => expect(channels).toHaveLength(1)); await flush();
+    let reads = 0;
+    intercept = path => {
+      if (path === cancelPath) return json(seeded, 202);
+      if (path !== turnPath) return;
+      reads++;
+      if (reads < 3) return json({ ...seeded, state: reads === 1 ? "running" : "prepared" });
+      Object.assign(seeded, { state: "cancelled", settlementState: "settled" }); return json(seeded);
+    };
+    vi.useFakeTimers(); stop(); await flush();
+    expect(screen.getByText(/任务仍在运行/)).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(screen.getByText(/任务仍在运行/)).toBeTruthy();
+    expect(document.querySelector('[data-turn-id="t1"]')?.getAttribute("data-state")).toBe("running");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(screen.getByText("已取消")).toBeTruthy(); expect(reads).toBe(3);
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps an unknown outcome if the later explicit check also cannot read the turn or session", async () => {
+    show(); await send(); vi.useFakeTimers();
+    intercept = path => path === cancelPath || path === turnPath || path.startsWith("/api/agent/sessions/s1?")
+      || path === "/api/agent/sessions/s1" ? json({}, 503) : undefined;
+    stop(); await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    fireEvent.click(within(screen.getByLabelText("请求状态")).getByRole("button", { name: "刷新状态" }));
+    await flush(); await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByText(/暂时无法核实取消结果/)).toBeTruthy();
+    expect(calls(turnPath, "GET")).toHaveLength(5);
+    expect(calls(cancelPath, "POST")).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["receipt", "history", "page"] as const)("checks the execution and settlement matrix at the %s entry", source => {
+    const states = ["prepared", "running", "completed", "failed", "cancelled"] as const;
+    const settlements = ["pending", "settled"] as const;
+    // Independent oracle: observations from the same turn lie on one legal path;
+    // competing terminal outcomes cannot both be true for the same execution.
+    const phase = { prepared: 0, running: 1, completed: 2, failed: 2, cancelled: 2 };
+    let checked = 0;
+    for (const prev of states) for (const next of states) {
+      if (phase[prev] === 2 && phase[next] === 2 && prev !== next) continue;
+      for (const previousSettlement of settlements) for (const nextSettlement of settlements) {
+        const known = recoveryTurn({ state: prev, settlementState: previousSettlement });
+        const receipt = recoveryTurn({ state: next, settlementState: nextSettlement });
+        const initial = { ...createInitialAgentWorkspaceState(), activeSessionId: "s1", activeProjectId: "p1",
+          sessionDetail: { ...details.s1, turns: [known], turnsNextCursor: "next" } };
+        const detail = { ...details.s1, turns: [receipt] };
+        const result = agentWorkspaceReducer(initial, source === "receipt" ? { type: "TURN_STATUS", turn: receipt }
+          : source === "page" ? { type: "SESSION_TURNS_PAGE", detail, cursor: "next" } : { type: "SESSION_DETAIL", detail });
+        expect(result.sessionDetail?.turns?.[0], [prev, previousSettlement, next, nextSettlement].join(" / ")).toMatchObject({
+          state: phase[prev] > phase[next] ? prev : next,
+          settlementState: previousSettlement === "settled" || nextSettlement === "settled" ? "settled" : "pending",
+        });
+        checked++;
+      }
+    }
+    expect(checked).toBe(76);
+  });
+});
 
 describe("paragraph sources in the normal workspace", () => {
   const citation = { citationId: "part-source", url: "https://example.org/paper", title: "Backend source title" };

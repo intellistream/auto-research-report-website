@@ -15,6 +15,7 @@ from time import time
 from uuid import uuid4
 
 from ..archive_contract import ARCHIVE_SCHEMA_VERSION, require_archive_schema
+from ..interactive_writes import fenced
 from .catalog import CatalogStoreMixin
 from .common import _day, _field, _hash, _iso, _json, _reset
 from .config import ResearchConfig
@@ -647,7 +648,10 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         self._page(limit, offset)
         if not isinstance(search, str) or len(search) > 120:
             raise ResearchError("invalid_input", "搜索条件过长。", 422)
-        with self._connection() as conn:
+        with self._connection() as conn, conn:
+            # Pin count, page and payload reads to one WAL snapshot without a writer lock.
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
             owner = _field(self._member(conn, user), "user_id")
             # SQL filters owner and visibility before returning any row to the caller.
             predicate = """NOT EXISTS (SELECT 1 FROM wb_research_independent_roots z WHERE z.study_id=wb_research_studies.id) AND owner_user_id=? AND instr(lower(name),lower(?))>0 AND
@@ -689,6 +693,11 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             self._audit(conn, owner, "study.update", study_id)
             return self._study_payload(conn, self._study(conn, owner, study_id))
 
+    @fenced(
+        lambda store, user, *args, **kwargs: _field(user, "user_id")
+        if not isinstance(user, str)
+        else user
+    )
     def delete_study(self, user, study_id):
         with self._connection(write=True) as conn:
             owner = _field(self._member(conn, user), "user_id")
@@ -943,6 +952,11 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             )
         return tuple(result)
 
+    @fenced(
+        lambda store, user, *args, **kwargs: _field(user, "user_id")
+        if not isinstance(user, str)
+        else user
+    )
     def delete_job(self, user, study_id, job_id):
         with self._connection(write=True) as conn:
             owner = _field(self._member(conn, user), "user_id")

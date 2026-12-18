@@ -74,7 +74,7 @@ function identifier(value: unknown): string {
   return value;
 }
 export class WorkbenchError extends Error {
-  constructor(message: string, readonly code = "unavailable", readonly status = 0, readonly uncertain = false, readonly account?: string) { super(message); }
+  constructor(message: string, readonly code = "unavailable", readonly status = 0, readonly uncertain = false, readonly account?: string, readonly diagnosticId?: string) { super(message); }
 }
 export class TimeoutError extends WorkbenchError {
   constructor(message: string, uncertain = false) { super(message, "timeout", 0, uncertain); this.name = "TimeoutError"; }
@@ -181,7 +181,7 @@ export function parseJob(value: unknown, studyId: string): Job {
     || !Number.isInteger(data.number) || !str(data.createdAt) || !str(data.query)
     || ![7, 30, 90, 180, 365].includes(data.days)) throw new WorkbenchError(unavailable, "invalid_response");
   const id = identifier(data.id);
-  const stages = ["searching", "supplementing_1", "supplementing_2", "synthesizing", "reviewing", "revising", "rendering"];
+  const stages = ["searching", "supplementing_1", "supplementing_2", "synthesizing", "reviewing", "revising", "rendering", "processing", "planning", "analyzing", "supplementing", "summarizing", "verifying", "archiving"];
   const catalogQuality = parseCatalogQuality(data.quality);
   const reportVersion = str(data.reportVersion);
   const job: Job = { id, studyId, status: data.status, number: data.number, createdAt: data.createdAt,
@@ -327,7 +327,7 @@ export class WorkbenchApi {
   hasCsrf(): boolean { return !!this.csrf; }
   getCsrfToken(): string { return this.csrf; }
   feedback<T>(route: string, method = "GET", body?: unknown, key?: string, query?: URLSearchParams, signal?: AbortSignal): Promise<T> {
-    if (!/^(access|receipt|review\/stats|review\/ai-jobs(?:\/[a-f0-9-]{36}(?:\/(?:evaluation|reconcile|improvement(?:\/(?:approve|export))?))?)?|review\/batches(?:\/[a-f0-9-]{36})?|(?:review\/)?items(?:\/[a-f0-9-]{36}(?:\/(?:withdraw|decisions))?)?)$/.test(route)) {
+    if (!/^(access|receipt|topic-comments|review\/stats|review\/ai-jobs(?:\/[a-f0-9-]{36}(?:\/(?:evaluation|reconcile|improvement(?:\/(?:approve|export))?))?)?|review\/batches(?:\/[a-f0-9-]{36})?|(?:review\/)?items(?:\/[a-f0-9-]{36}(?:\/(?:withdraw|decisions))?)?)$/.test(route)) {
       throw new Error("反馈接口路径无效。");
     }
     const params = query?.toString();
@@ -400,7 +400,9 @@ export class WorkbenchApi {
         const rejectedBeforeAcceptance = response.status === 503 && detail.code === "not_ready" && method === "POST"
           && (path.startsWith("/api/research/studies/") || path.startsWith("/api/research/conversations/")) && (path.endsWith("/jobs") || path.endsWith("/retry"));
         const error = new WorkbenchError(str(detail.message).slice(0, 500) || unavailable, str(detail.code) || "request_failed", response.status,
-          write && response.status >= 500 && !rejectedBeforeAcceptance, str(detail.github_login) || undefined);
+          write && response.status >= 500 && !rejectedBeforeAcceptance, str(detail.github_login) || undefined,
+          path === "/api/session" && response.status === 503 && detail.code === "github_unavailable"
+            && typeof detail.diagnosticId === "string" && /^[A-Za-z0-9_-]{4,32}$/.test(detail.diagnosticId) ? detail.diagnosticId : undefined);
         if (path !== "/api/session" && (response.status === 401 || (response.status === 403 && (path.startsWith("/api/admin/") || /disabled|inactive|not_approved|not_admitted|not_allowed|membership/.test(error.code))))) {
           this.onSessionRejected?.(error);
         }

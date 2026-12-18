@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useRef, useState } from "react";
 import ContentFeedbackImprovement from "./ContentFeedbackImprovement";
 import type { WorkbenchApi } from "./workbench-api";
@@ -12,7 +13,7 @@ type Advice = { status: "suggested"; requiresHumanApproval: true; model: string;
   component: "none" | "prompt" | "configuration" | "content"; proposedChange: string; validationPlan: string;
 }[] };
 const levels = { low: "低", medium: "中", high: "高", unknown: "尚不能确定" };
-const verdicts = { supported: "有依据", unsupported: "缺乏支持", needs_evidence: "需要补充证据" };
+const verdicts = { supported: "有依据", unsupported: "缺乏支持", needs_evidence: "资料不足" };
 const components = { none: "暂无", prompt: "生成提示词", configuration: "生成配置", content: "内容" };
 
 export default function ContentFeedbackAI({ api, inspect, refreshKey = 0 }: {
@@ -82,7 +83,7 @@ export default function ContentFeedbackAI({ api, inspect, refreshKey = 0 }: {
         <option value="">全部</option>{Object.entries(states).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label><button type="button" disabled={busy} onClick={reload}>重新核对任务</button></div>
       {error && <p role="alert">{error}</p>}
-      {!page && !error && <p role="status">正在读取周期任务…</p>}
+      {!page && !error && <LoadingSkeleton layout="inline" label="正在读取周期任务…" />}
       {page?.total === 0 && <p>暂无符合条件的周期任务。此处为空不表示周期调度已启用。</p>}
       <ul className="feedback-rows">{page?.items.map(item => <li key={item.id}><button type="button" className="feedback-row"
         aria-pressed={selected === item.id} disabled={busy} onClick={() => { clear(); setSelected(item.id); setRefresh(n => n + 1); }}>

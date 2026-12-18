@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useRef, useState } from "react";
 import { FileText, RefreshCw } from "lucide-react";
 import { errorMessage, type WorkbenchApi, type OwnerReport } from "./workbench-api";
@@ -53,7 +54,7 @@ export default function WorkbenchReportOverview({ api, available, conversationId
     <section className="wb-overview" aria-label="本人报告总览">
       <header className="wb-conversation-heading"><div><span className="wb-meta">全部项目与独立对话</span><h2>报告总览</h2></div><button className="wb-icon-button" aria-label="刷新报告总览" onClick={() => setTick(value => value + 1)}><RefreshCw size={17} aria-hidden="true" /></button></header>
       <div className="wb-overview-body"><p className="wb-meta">直接阅读本人在线报告 · 已载入 {visible.length} 份{cursor ? "，还有更多" : ""}</p>
-        {loading && <Notice>正在读取本人报告…</Notice>}{error && <Notice error>{error}<button onClick={() => setTick(value => value + 1)}>重新读取报告总览</button></Notice>}
+        {loading && <LoadingSkeleton layout="inline" label="正在读取本人报告…" />}{error && <Notice error>{error}<button onClick={() => setTick(value => value + 1)}>重新读取报告总览</button></Notice>}
         {!loading && !error && !visible.length && <div className="wb-conversation-empty"><FileText size={26} aria-hidden="true" /><h3>暂无在线报告</h3><p>报告生成后会出现在这里。</p></div>}
         <ul className="wb-report-overview-list">{visible.map(job => {
           const labels = qualityLabels({ ...job, reviewOutcome: job.quality?.reviewOutcome ?? job.reviewOutcome, synthesisOutcome: job.quality?.synthesisOutcome ?? job.synthesisOutcome });

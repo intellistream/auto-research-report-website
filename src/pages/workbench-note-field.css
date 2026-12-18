@@ -1,0 +1,91 @@
+.wb-note-field {
+  min-width: 0;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  overflow: hidden;
+  container-type: inline-size;
+}
+.wb-note-field:focus-within { border-color: var(--brand-primary); box-shadow: 0 0 0 2px var(--brand-ring); }
+.wb-note-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-default);
+}
+.wb-note-field .wb-note-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  min-width: 0;
+  width: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+.wb-note-field .wb-note-tools button:hover:enabled,
+.wb-note-field .wb-note-tools button[aria-pressed=true] { color: var(--brand-primary); background: var(--brand-soft); }
+.wb-note-tools button:disabled { cursor: default; opacity: .4; }
+.wb-note-tools button:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: -2px; }
+.wb-note-input .tiptap, .wb-note-input .tiptap:focus-visible {
+  padding: 10px 12px;
+  min-height: 112px;
+  outline: none;
+  cursor: text;
+  white-space: pre-wrap;
+  color: var(--ink-primary);
+}
+.wb-note-input[data-empty=true] .tiptap > p:only-child:has(> br:only-child)::before {
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--ink-secondary);
+  content: "记录你的想法，支持 Markdown…";
+}
+.wb-note-input .tiptap > :first-child { margin-top: 0; }
+.wb-note-input .tiptap > :last-child { margin-bottom: 0; }
+.wb-note-input li > p { margin: 0; }
+.wb-note-input .tiptap p { font-size: inherit; }
+.wb-note-input .tiptap, .wb-note-saved { max-height: 35dvh; overflow-y: auto; }
+.wb-note-saved { padding: 0 2px 12px; margin-bottom: 8px; border-bottom: 1px solid var(--border-default); }
+.public-notes-note.wb-note-markdown, .wb-note-markdown { overflow-wrap: anywhere; white-space: normal; font-size: 14px; line-height: 1.65; }
+.wb-note-markdown :is(p, ul, ol, blockquote, pre, h1, h2, h3, h4, h5, h6) {
+  font-size: inherit; margin: .45em 0; line-height: inherit;
+}
+.wb-note-markdown :is(h1,h2,h3) { font-size: 1.1em; }
+.wb-note-markdown :is(p,li) { white-space: pre-wrap; }
+.wb-note-markdown :is(ul,ol) { padding-left: 1.5em; }
+.wb-note-markdown ul { list-style: disc; }
+.wb-note-markdown ol { list-style: decimal; }
+.wb-note-markdown li { display: list-item; padding: 0; margin: 0; }
+.wb-note-markdown li::marker { color: var(--brand-primary); }
+.wb-note-markdown strong { font-weight: 700; }
+.wb-note-markdown u { text-underline-offset: .2em; }
+.wb-note-markdown a { color: var(--brand-primary); text-decoration: underline; }
+.wb-note-markdown blockquote { display: block; padding-left: .7em; border-left: 3px solid var(--brand-primary); }
+.wb-note-markdown code { padding: .08em .28em; border-radius: 4px; background: var(--bg-muted); font-size: .92em; }
+.wb-note-markdown pre, .wb-note-markdown .note-table { overflow-x: auto; }
+.wb-note-markdown pre { padding: 8px; border-radius: 6px; background: var(--bg-muted); }
+.wb-note-markdown table { border-collapse: collapse; }
+.wb-note-markdown :is(th,td) { padding: 3px 7px; border: 1px solid var(--border-default); }
+.wb-note-markdown > :first-child { margin-top: 0; }
+.wb-note-markdown > :last-child { margin-bottom: 0; }
+@media (pointer: coarse) {
+  .wb-note-field .wb-note-tools button { min-height: 42px; flex-grow: 1; }
+  .wb-note-input .tiptap { font-size: 16px; }
+}
+@container (max-width: 315px) {
+  .wb-note-tools { gap: 0; padding: 3px; }
+}
+
+.wb-note-field .wb-note-tools .wb-note-mode { width: auto; padding: 0 8px; color: var(--brand-primary); }
+.wb-note-field .wb-note-tools span { margin-left: auto; padding-right: 8px; font-size: 12px; color: var(--ink-secondary); }
+.wb-note-field .wb-note-original { padding: 10px 12px; max-height: 36vh; overflow: auto; }
+.wb-note-field textarea.wb-note-original { display: block; width: 100%; border: 0; resize: vertical; font: 14px/1.6 monospace; }
+.wb-note-field [hidden] { display: none; }

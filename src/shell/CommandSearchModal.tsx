@@ -1,17 +1,24 @@
+import stageNames from "../inference-stages.json";
+import { navigationTerm, normalizeTerms } from "../navigation-terms";
+import { ACLGRAPH_PROBLEMS } from "../pages/aclgraph-problems";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ArrowUpRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
+import { ArrowRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { useModSearchIndex } from "../features/group-mods/search";
+import { useFullModSearchIndex } from "../features/group-mods/full-mod-search";
 import { searchMods } from "../features/group-mods/selectors";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { TopicIndex } from "../pages/TopicPages";
 import { uniquePRs } from "../pages/ReportTrends";
 import { useJson, type Catalog } from "../pages/report-preview-data";
-import { ACLGRAPH_PROBLEMS, formatRepositoryLabel, getAclGraphAnalysisStats, getAclGraphCardEntries, type AclGraphProblem } from "../pages/aclgraph-analysis";
+import { formatRepositoryLabel, getAclGraphAnalysisStats, getAclGraphCardEntries, type AclGraphProblem } from "../pages/aclgraph-analysis";
 import { rsiAnalysisPath, rsiProblems } from "../pages/rsi-analysis";
 import { DISTRIBUTED_PARALLEL_PROBLEMS, DISTRIBUTED_PARALLEL_PATH } from "../pages/distributed-parallel";
 
-const normalizePRSearch = (value: string) => value.toLowerCase().replace(/[-_\u2010-\u2015]+/g, " ").replace(/\s+/g, " ").trim();
+import { topicsInDisplayOrder } from "../pages/topic-order";
+import { matchingReadings, researchCategories, researchOrder } from "../pages/kv-research-reading";
+import { KV_DESCRIPTION, KV_PATH, KV_PROBLEMS, kvAnalysisLink, kvReadingPath } from "../pages/kv-reuse";
+
+const normalizePRSearch = (value: string) => normalizeTerms(value).replace(/[-_\u2010-\u2015]+/g, " ").replace(/\s+/g, " ").trim();
 
 const pipelineTopicSearchEntry = {
   id: "pipeline-reordering", title: "流水线优化",
@@ -22,28 +29,29 @@ const rsiCards = getAclGraphCardEntries(rsiProblems);
 const topicKeywords: Record<string, string> = {
   "pipeline-reordering": "pipeline optimization reordering 流水线重排 overlap async scheduling DBO microbatch NanoFlow Opara FlashOverlap CloudMatrix384 StreamEP StreamInfer 跨设备执行 主机与设备协同 设备内算子间 TTFT TPOT 流水空泡 64145 66052 63483 19716 19909 66465",
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
-  "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
+  "speculative-decoding": "speculative decoding 投机解码 推测解码 草稿 验证 EAGLE MTP DFlash",
   "distributed-parallel-optimization": "distributed parallel optimization data parallelism tensor parallelism pipeline parallelism expert parallelism context parallelism sequence parallelism DP TP PP EP CP PCP DCP AllReduce AllGather ReduceScatter AllToAll 数据并行 专家并行 专家热点 分布式并行计算优化 跨卡 跨节点 拓扑 通信",
   "kv-quantization": "KV 量化 KV 缓存量化 KV cache quantization",
   "kv-eviction": "KV驱逐 KV 驱逐 KV eviction prefix cache preemption retraction 前缀驱逐 抢占 回撤",
+  "kv-reuse": "KV cache prefix caching APC KV 复用 KV 缓存复用 KV复用 前缀复用 片段复用",
   "operator-optimization": "kernel optimization 算子融合 访存 OPset Persistent MatMul GEMM SwiGLU Triton Ascend 矩阵乘 冗余清零 Hydragen FlashAttention Flash Attention 共享前缀 级联注意力 HBM",
   rsi: "recursive self-improvement self-evolving inference systems 推理引擎 递归自优化 热更新 算子优化 kernel optimization",
-  "pd-disaggregation": "PD分离 P/D 分离 PD混部 Prefill Decode Disaggregation 解耦 多轮增量 轮中交接 跨D接力 Memory Plane AMPD PPD FluidPD Libra Cronus DepthPivot FlowPrefill TaiChi STAR",
+  "pd-disaggregation": "PD分离 PD 分离 P/D 分离 PD混部 Prefill Decode Disaggregation 解耦 多轮增量 轮中交接 跨D接力 Memory Plane AMPD PPD FluidPD Libra Cronus DepthPivot FlowPrefill TaiChi STAR",
   "sparse-kv": "sparse KV DeepSeek-V4-Flash CSA DSA ECHO HiSparse LeanSparse Agent 工具窗口 Top-k",
 };
 
 const stageCatalog = [
-  { key: "startup", label: "模型准备", en: "Startup & Model Loading", desc: "权重加载、量化初始化、图捕获预热" },
-  { key: "scheduling", label: "请求调度", en: "Request Scheduling", desc: "连续批处理、队列准入、多模态预算" },
-  { key: "prefill", label: "输入处理", en: "Prefill", desc: "并行编码提示词、建立 KV 缓存与首 token" },
-  { key: "pd_transfer", label: "P/D 缓存交接", en: "KV Disaggregation", desc: "分离部署下跨节点 KV 缓存推拉传输" },
-  { key: "decode", label: "循环生成", en: "Autoregressive Decode", desc: "复用 KV 缓存逐词元生成、融合 MoE/注意力" },
-  { key: "speculative", label: "推测解码", en: "Speculative Decoding", desc: "草稿模型采样与目标模型并行验证" },
-  { key: "output_return", label: "输出返回", en: "Streaming Output", desc: "增量解码、工具调用解析与流式返回" },
-  { key: "resource_reclaim", label: "资源回收与缓存保留", en: "Reclaim & Prefix Reuse", desc: "释放请求占用、保留前缀缓存供后续复用" },
+  { key: "startup", label: stageNames.startup, en: "Startup & Model Loading", desc: "权重加载、量化初始化、图捕获预热" },
+  { key: "scheduling", label: stageNames.scheduling, en: "Request Scheduling", desc: "连续批处理、请求排队、多模态预算" },
+  { key: "prefill", label: stageNames.prefill, en: "Prefill", desc: "并行编码提示词、建立 KV 缓存与首 token" },
+  { key: "pd_transfer", label: stageNames.pd_transfer, en: "KV Disaggregation", desc: "分离部署下跨节点 KV 缓存推拉传输" },
+  { key: "decode", label: stageNames.decode, en: "Autoregressive Decode", desc: "复用 KV 缓存逐词元生成、融合 MoE/注意力" },
+  { key: "speculative", label: stageNames.speculative, en: "Speculative Decoding", desc: "草稿模型采样与目标模型并行验证" },
+  { key: "output_return", label: stageNames.output_return, en: "Streaming Output", desc: "增量解码、工具调用解析与流式返回" },
+  { key: "resource_reclaim", label: stageNames.resource_reclaim, en: "Reclaim & Prefix Reuse", desc: "释放请求占用、保留前缀缓存供后续复用" },
 ] as const;
 
-const stageLabels: Record<string, string> = Object.fromEntries(stageCatalog.map((s) => [s.key, s.label]));
+const stageLabels: Record<string, string> = stageNames;
 
 type SearchCategory = "all" | "pr" | "report" | "topic" | "mod";
 
@@ -68,6 +76,8 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
   aclProblems: readonly AclGraphProblem[];
 }): SearchResultItem[] {
   const needle = query.trim().toLowerCase().replace(/^#\s*/, "");
+  const normalizedNeedle = normalizeTerms(needle);
+  const matchesTerm = (value: string) => !needle || value.toLowerCase().includes(needle) || normalizeTerms(value).includes(normalizedNeedle);
   const list: SearchResultItem[] = [];
 
   // 1. Topics & Stages
@@ -94,11 +104,13 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         description: "大模型推理多设备协同：并行配置、集合通信、流水线与专家负载、长上下文分片。",
       },
       { id: "rsi", title: "推理引擎自进化（RSI）", description: "算子搜索、引擎演化、在线更新与独立验收。" },
+      { id: "kv-reuse", title: "KV 复用", description: KV_DESCRIPTION },
       { id: "operator-optimization", title: "算子优化", description: "OPset 的矩阵清零与门控融合、Hydragen 的共享前缀和 FlashAttention 的分块计算。" },
     ];
     const topicsWithPipeline = searchTopics.some(t => t.id === pipelineTopicSearchEntry.id)
       ? searchTopics : [...searchTopics, pipelineTopicSearchEntry];
-    for (const t of topicsWithPipeline) {
+    for (const topic of topicsInDisplayOrder(topicsWithPipeline)) {
+      const t = { ...topic, title: navigationTerm(topic.title) };
       if (t.id === "rsi" && needle) {
         for (const { problem, card } of rsiCards) {
           if (card.kind !== "paper") continue;
@@ -189,12 +201,43 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         }
         continue;
       }
+      if (t.id === "kv-reuse" && needle) {
+        const matchTopic = matchesTerm(`${t.title} ${t.description} ${topicKeywords[t.id]}`);
+        for (const [view, label] of [["guide", "导引"], ["analysis", "专题剖析"]] as const) {
+          if (!matchTopic && !("kv复用" + label).includes(needle.replace(/\s+/g, ""))) continue;
+          list.push({ id: "topic-kv-" + view, kind: "topic", title: t.title + " · " + label,
+            subtitle: view === "guide" ? t.description : "四类研究问题、六个案例与论文和工程证据",
+            badge: label, badgeTone: "topic", to: KV_PATH + (view === "analysis" ? "?view=analysis" : "") });
+        }
+        for (const key of researchOrder) {
+          const chapter = researchCategories[key];
+          if (chapter.category.includes(needle)) {
+            list.push({ id: "topic-kv-category-" + key, kind: "topic", title: t.title + " · " + chapter.category,
+              subtitle: chapter.question, badge: "研究问题", badgeTone: "topic",
+              to: KV_PATH + "?view=analysis&category=" + key });
+          }
+        }
+        for (const { paper: [name, venue, year, focus] } of matchingReadings(needle)) {
+          list.push({ id: "kv-reading-" + name, kind: "topic", title: name + " · " + venue + " " + year,
+            subtitle: focus, badge: "代表论文", badgeTone: "topic", to: kvReadingPath(name) });
+        }
+        for (const problem of KV_PROBLEMS) {
+          const terms = [problem.title, problem.shortTitle, problem.id, ...problem.papers.map(p => p.title),
+            ...problem.prs.flatMap(pr => [String(pr.number), pr.displayTitle])];
+          if (terms.join(" ").toLowerCase().includes(needle)) {
+            list.push({ id: "topic-kv-" + problem.id, kind: "topic", title: t.title + " · " + problem.shortTitle,
+              subtitle: problem.title, badge: "核心问题", badgeTone: "topic",
+              to: kvAnalysisLink(problem.id) });
+          }
+        }
+        continue;
+      }
       const hay = `${t.title} ${t.description} ${topicKeywords[t.id] ?? ""}`.toLowerCase();
-      if (!needle || hay.includes(needle)) {
+      if (matchesTerm(hay)) {
         list.push({
           id: `topic-${t.id}`,
           kind: "topic",
-          title: `${t.title} · 技术专题`,
+          title: t.title,
           subtitle: t.description,
           badge: "技术专题",
           badgeTone: "topic",
@@ -205,7 +248,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
 
     for (const stage of stageCatalog) {
       const hay = `${stage.label} ${stage.en} ${stage.desc} ${stage.key}`.toLowerCase();
-      if (!needle || hay.includes(needle)) {
+      if (matchesTerm(hay)) {
         list.push({
           id: `stage-${stage.key}`,
           kind: "stage",
@@ -221,7 +264,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
 
   if (category === "all" || category === "mod") {
     for (const m of searchMods(mods, query).slice(0, category === "mod" ? 40 : 5)) {
-      list.push({id:"mod-"+m.componentId,kind:"mod",title:m.displayName,subtitle:m.problemSummary,badge:m.eligibilityLabel,badgeTone:"topic",to:"/group-mods/"+m.componentId});
+      list.push({id:"mod-"+m.componentId,kind:"mod",title:m.displayName,subtitle:m.problemSummary,badge:m.eligibilityLabel,badgeTone:"topic",to:m.href ?? "/group-mods/"+m.componentId});
     }
   }
 
@@ -287,7 +330,27 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
     }
   }
 
-  return list;
+  if (!normalizedNeedle) return list;
+  function score(item: SearchResultItem) {
+    const title = normalizeTerms(item.title);
+    if (item.kind === "pr" && item.badge?.endsWith("#" + needle)) return 5;
+    if (title === normalizedNeedle) return 4;
+    if (title.split(" · ")[0] === normalizedNeedle) return 3;
+    return title.includes(normalizedNeedle) ? 2 : 1;
+  }
+  // Promote a single relevant chapter per topic without losing deep links.
+  const sorted = list.sort((a, b) => score(b) - score(a));
+  if (category !== "all") return sorted;
+  const seen = new Set<string>();
+  const extra: SearchResultItem[] = [];
+  const first = sorted.filter(item => {
+    if (item.kind !== "topic") return true;
+    const path = item.to.split(/[?#]/)[0];
+    if (seen.has(path)) { extra.push(item); return false; }
+    seen.add(path);
+    return true;
+  });
+  return first.concat(extra);
 }
 
 export interface CommandSearchModalProps {
@@ -299,19 +362,21 @@ export interface CommandSearchModalProps {
 }
 
 export default function CommandSearchModal({ open, onClose, days, catalog, initialQuery = "" }: CommandSearchModalProps) {
-  const fallbackCatalog = useJson<Catalog>(open && !catalog ? "catalog.json" : undefined);
+  const [attempts, setAttempts] = useState({ report: 0, mod: 0, pr: 0, topic: 0 });
+  const fallbackCatalog = useJson<Catalog>(open && !catalog ? "catalog.json" : undefined, { attempt: attempts.report });
   const resolvedCatalog = catalog || fallbackCatalog?.data;
   const resolvedDays = days.length ? days : Object.keys(resolvedCatalog?.days || {}).sort().reverse();
-  const modIndex = useModSearchIndex(open);
+  const modIndex = useFullModSearchIndex(open, attempts.mod);
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState<SearchCategory>("all");
+  const [keyboard, setKeyboard] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
 
-  const flowResult = useJson<FlowIndex>(open ? "flow-index.json" : undefined);
-  const topicResult = useJson<TopicIndex>(open ? "topics.json" : undefined);
+  const flowResult = useJson<FlowIndex>(open ? "flow-index.json" : undefined, { attempt: attempts.pr });
+  const topicResult = useJson<TopicIndex>(open ? "topics.json" : undefined, { attempt: attempts.topic });
 
   useEffect(() => {
     if (!open) return;
@@ -357,6 +422,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
 
   function handleKeyDown(event: ReactKeyboardEvent) {
     if (!results.length) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") setKeyboard(true);
     if (event.key === "ArrowDown") {
       event.preventDefault();
       const next = (activeIndex + 1) % results.length;
@@ -375,6 +441,23 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   }
 
   if (!open) return null;
+  const incomplete = ([
+    { key: "pr", label: "日报 PR", ready: flowResult?.data, error: flowResult?.error },
+    { key: "report", label: "日报期次", ready: resolvedCatalog || days.length, error: fallbackCatalog?.error },
+    { key: "topic", label: "技术专题", ready: topicResult?.data, error: topicResult?.error },
+    { key: "mod", label: "组内 MOD", ready: modIndex.data, error: modIndex.error },
+  ] as const).filter(item => (category === "all" || category === item.key) && !item.ready);
+  const loading = incomplete.filter(item => !item.error);
+  const failed = incomplete.filter(item => item.error);
+  const partialHint = category === "pr" ? "专题 PR 仍可检索。" : "已加载的结果可直接打开。";
+  function retry() {
+    setAttempts(current => {
+      const next = { ...current };
+      for (const item of failed) next[item.key]++;
+      return next;
+    });
+    inputRef.current?.focus();
+  }
 
   return (
     <div className="cmd-backdrop" role="presentation" onClick={onClose}>
@@ -398,12 +481,12 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
             autoComplete="off"
           />
           {query && (
-            <button type="button" className="cmd-clear-btn" aria-label="清空输入" onClick={() => setQuery("")}>
+            <button type="button" className="cmd-clear-btn" aria-label="清空输入" onClick={() => { setQuery(""); inputRef.current?.focus(); }}>
               <X size={15} />
             </button>
           )}
           <button type="button" className="cmd-esc-btn" onClick={onClose}>
-            ESC
+            关闭
           </button>
         </div>
 
@@ -430,12 +513,16 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
           ))}
         </div>
 
-        {category === "mod" && modIndex.error && <p className="cmd-empty" role="alert">{modIndex.error}；其他检索仍可使用。</p>}
-        {category === "pr" && !flowResult?.data && <p className="cmd-empty" role={flowResult?.error ? "alert" : "status"}>
-          {flowResult?.error ? "日报 PR 索引暂不可用；仍可检索已加载的专题 PR。" : "正在载入日报 PR 索引；专题 PR 可正常检索。"}
+        {loading.length > 0 && <p className="cmd-index-note" role="status">
+          正在载入{loading.map(item => item.label).join("、")}索引… {partialHint}
         </p>}
+        {failed.length > 0 && <p className="cmd-index-note" role="alert">
+          {failed.map(item => item.label).join("、")}索引暂不可用。{!loading.length && partialHint}
+          <button type="button" onClick={retry}>重试</button>
+        </p>}
+        {!incomplete.length && category === "pr" && <p className="cmd-index-note">日报与专题合并统计，按仓库和 PR 编号去重。</p>}
         <div className="cmd-results" ref={listRef} role="listbox" aria-label="搜索结果">
-          {results.length === 0 ? (
+          {results.length === 0 && !incomplete.length ? (
             <div className="cmd-empty">
               <p>未找到与 “{query}” 匹配的条目</p>
               <small>可尝试搜索 PR 编号（如 66324）、算子名称（如 FlashAttn / MoE / KV）或日期。</small>
@@ -473,14 +560,14 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
                     </span>
                     <small>{item.subtitle}</small>
                   </span>
-                  <ArrowUpRight size={15} className="cmd-item-arrow" aria-hidden />
+                  <ArrowRight size={15} className="cmd-item-arrow" aria-hidden />
                 </button>
               );
             })
           )}
         </div>
 
-        <footer className="cmd-footer">
+        {keyboard && <footer className="cmd-footer">
           <span>
             <kbd>↑</kbd> <kbd>↓</kbd> 选择
           </span>
@@ -490,10 +577,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
           <span>
             <kbd>Esc</kbd> 关闭
           </span>
-          <span className="cmd-footer-brand">
-            <Layers size={13} aria-hidden /> SAGE 推理研报索引
-          </span>
-        </footer>
+        </footer>}
       </div>
     </div>
   );

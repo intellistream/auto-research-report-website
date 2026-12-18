@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useRef, useState } from "react";
 import type { WorkbenchApi } from "./workbench-api";
 type Draft = { job: string; version: number; status: "not_created" | "draft" | "approved"; guidance: string; hypothesis: string; taskId: string; baselineVersion: string };
@@ -43,7 +44,7 @@ export default function ContentFeedbackImprovement({ api, job }: {api: Workbench
     {open && <>
       <p>审核人可将建议整理为指定生成任务的指导。保存后需单独批准；批准和导出不会运行生成器或发布网站。</p>
       {error && <p role="alert">{error}</p>}
-      {!draft && !error && <p role="status">正在读取草案…</p>}
+      {!draft && !error && <LoadingSkeleton layout="inline" label="正在读取草案…" />}
       {draft && <form className="feedback-form" onSubmit={e=>{e.preventDefault();void act("save");}}>
         <p>状态：{dirty ? "有未保存修改" : draft.status === "approved" ? "已批准，未发布" : draft.status === "draft" ? "待批准" : "尚未保存"}</p>
         <fieldset disabled={busy}>

@@ -18,7 +18,7 @@ export function feedbackLookupPage(v: unknown): FeedbackLookupPage | undefined {
   }
   return { items, filteredTotal: v.filteredTotal, scannedItems: v.scannedItems, hasMore: v.hasMore, nextOffset: v.nextOffset as number | null, lookup: a as unknown as FeedbackLookupPage["lookup"] };
 }
-const labels: Record<string, string> = { active: "有效", withdrawn: "已撤回", helpful: "有帮助", problem: "存在问题", pending: "待审核", needs_evidence: "待补充证据", accepted: "已采纳", declined: "未采纳" };
+const labels: Record<string, string> = { active: "有效", withdrawn: "已撤回", helpful: "有帮助", problem: "存在问题", pending: "待审核", needs_evidence: "资料不足", accepted: "已采纳", declined: "未采纳" };
 export function FeedbackLookupCard({ page, disabled, onNext }: { page: FeedbackLookupPage; disabled?: boolean; onNext?: () => void }) {
   return <section className="wb-agent-note-results" aria-label="本人反馈查询结果">
     <p>筛选范围共 {page.filteredTotal} 条；本次扫描 {page.scannedItems} 条，匹配 {page.items.length} 条。总数未按关键词或单条 ID 过滤。</p>

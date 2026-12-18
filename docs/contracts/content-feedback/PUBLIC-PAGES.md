@@ -10,6 +10,8 @@
 
 定位链接打开固定版本摘录。无法匹配动态状态或重复内容时显示原因，不伪造核验通过；若可核验页面标题，用户可以明确选择改为整页反馈。私有工作台、账号、私有笔记及聊天不进入公开快照。
 
+ACL Graph 专题剖析沿用研究判断正文的划线与笔记锚点。机制图、单项工作对照和研究机会的辅助解读区暂不支持正文笔记，整页反馈仅支持能匹配快照的内容。
+
 ## 组件分工与复用边界
 
 - `PublicContentSelection` 统一负责布局、选文预览、淡入淡出、核验、复制定位和功能操作区。
@@ -21,11 +23,13 @@
 
 网站拥有当前发布清单 `public/feedback-pages/index.json`、按 SHA-256 存放的 JSON 原文及 PNG 图像。发布工具用未登录的本地 Chromium 渲染本站，遍历公共阅读路由、报告版本、MOD 快照、周报和证据弹窗。仅从本次构建的本地服务取材料，涵盖正文、标题、表格、图注和可选择的图中文字。资料不从提交者的浏览器导出。
 
-1. 更新公开阅读内容或排版后，在网站仓库根目录运行 `npm ci`。Windows 默认使用本机 Edge。其他系统可使用 `npx playwright-core install chromium` 安装匹配版本，或用 `FEEDBACK_CHROMIUM` 指定本机 Chromium 可执行文件。
-2. 新增专题时，把使用稳定 ID 的专题加入 `public/word-reports/topics.json`。修改现有专题时，更新该专题实际读取的正文、组件或数据。运行 `npm run prepare:feedback`，它会依次生成专题剖析原文、公共页面快照，再校验发布结果。
+1. 提交快照时使用 x86-64 Linux 或 WSL，在仓库根目录运行 `npm ci`。首次运行需安装 curl、dpkg、fontconfig 和 Chromium 的系统依赖（`npx playwright-core install --with-deps --only-shell chromium`）。
+2. 新增专题时，把使用稳定 ID 的专题加入 `public/word-reports/topics.json`。修改现有专题时，更新该专题实际读取的正文、组件或数据。和日报导入流程一样，运行 `npm run prepare:feedback:linux` 生成专题剖析原文、公共页面快照并校验发布结果。
 3. 一起提交编辑内容、更新的索引与发布记录，以及新生成的原文和图片文件。保留旧文件，以便已有反馈回跳。发布记录 `public/feedback-pages/release.json` 将阅读器输入与当前索引的 SHA-256 关联。索引和发布记录分两次原子替换，中途退出导致两者不匹配时，构建会失败。
 4. 运行 `npm run build` 或正常的工作台构建。构建会检查阅读器输入、专题及日报目录、当前索引和引用的原文、图像哈希。在同一路由只改一个句子，漏生成快照也会使构建失败。网站的已审核日报导入工作流会在内容变化时生成快照，并与日报放进同一发布补丁。独立热更新的内容仍需同步到网站发布单元。
 5. 分别用普通成员、只读成员和指定审核账号验收。用实际工作台验证提交、回执、本人明细、审核统计、撤回或删除。静态镜像可复用定位并引导到工作台。
+
+发布命令使用锁文件指定的 Playwright Chromium Headless Shell，忽略 `FEEDBACK_CHROMIUM`。它在临时目录校验并解包 Noto CJK 20220127，只让截图进程使用这套字体。可用 `FEEDBACK_FONT_DEB` 指向已下载的同一份 deb 包，仍会校验 SHA-256。更新浏览器或字体版本时，请把基线变化单独提交，并检查未改动页面的图像差异。跨平台的 `npm run prepare:feedback` 仍可用于本地预览（Windows 默认使用 Edge），其字体和浏览器可能不同。
 
 已发布且带完整 SHA-256 `version` 或 `snapshot` 的 URL，在页面内容不变时保持原快照映射。发布器核对旧索引与回执、旧原文与图像的实际哈希，并重新抓取这些 URL（即使当前导航不再链接它们）。它要求实际加载的原文组件提供与请求匹配的 `data-public-reader-kind`、`data-public-reader-id`、`data-public-reader-version`；加载提示、错误页或另一版本不能代替成功加载的原文。
 
@@ -36,6 +40,80 @@
 组内 MOD 目录明确标为 `withdrawn: true` 的版本及其合法别名遵循已有撤回流程：校验目录和旧归档后，不再抓取或收录对应的当前映射，日志记录路由、旧 hash 与撤回原因。历史 JSON/PNG 文件仍保留。目录缺项、加载失败或身份不符不能冒充正式撤回。
 
 若上次发布中断导致索引与回执不配对，先从同一已审核提交恢复 `index.json` 和 `release.json`（保留全部归档文件），再重新运行发布工具；不要手工重签不完整的清单。
+
+### 没有本机 Linux 环境时生成正式补丁
+
+macOS / Windows 开发者不必在本机重现 Linux 字体和浏览器环境。将内容改动先推到原分支后，请具备本仓库写权限的维护者在 Actions 的 **Prepare feedback snapshots** 中手动运行工作流。它只在 `ubuntu-latest` 的 x86-64 Linux 上运行正式的 `npm run prepare:feedback:linux`，不推送分支、不改 PR，也不部署网站；仓库令牌只有 `contents: read`，同仓 PR 和 fork PR 都通过本仓库的 `refs/pull/<编号>/head` 获取提交。
+
+从可信的 `main` 工作流发起，`pr_number` 和 `ref` 必须且只能填写一项。PR 填纯数字，`ref` 填同仓分支短名（例如 `snapshot-staging/pr-308`）或完整 SHA。**按 PR 或分支运行时必须填写已审核的 `expected_head_sha`（40 位小写十六进制提交 SHA）。** 只有 `ref` 本身为完整提交 SHA 时可省略，若填写则两者必须一致。检出的提交不符时，任务会在安装依赖前停止。安装依赖及构建会执行目标提交中的脚本，维护者应先检查目标代码。
+
+使用 GitHub CLI 时，把示例中的编号和 SHA 换成已核对的值；这里的 `--ref main` 选择工作流版本，输入 `ref` 才选择待生成快照的分支：
+
+```bash
+gh workflow run 'prepare-feedback-snapshots.yml' \
+  --repo 'intellistream/auto-research-report-website' --ref 'main' \
+  -f 'pr_number=293' -f 'expected_head_sha=<已核对的40位小写SHA>'
+# 若按同仓分支运行，使用 -f 'ref=snapshot-staging/pr-308' 替换 pr_number 参数。
+```
+
+在 Actions 页面确认本次手动运行成功，从摘要取运行 ID、制品名和基准 SHA。不同目标可以同时生成，不能直接下载“最新一次”运行的制品。工作流会校验发布清单、运行公开反馈回归、TypeScript 检查及网站构建，并保护目标提交的既有历史归档；当 `main` 是目标祖先时，也保护 `main` 中的历史文件。出现非快照文件改动会报错，只有指定的公开快照和剖析版本文件会进入补丁。有变化时，还会在基准提交的独立工作区实际应用补丁，再运行发布校验。
+
+打包前和暂存后都会核对路径与内容。只有 `index.json`、`release.json` 和 `src/pages/analysis-text-versions.ts` 可修改。新增文件限于 `public/feedback-pages/documents` 的 JSON、`public/feedback-pages/media` 的 PNG，以及 `public/analysis-text` 下 `aclgraph`、`inference-diagnosis`、`speculative-decoding` 三个专题的 JSON，文件名必须与实际字节的 SHA-256 一致。快照目录中即使是 Git 忽略的临时文件也会导致打包失败。
+
+在原分支的干净仓库根目录使用 Bash（Windows 可用 Git Bash）。将运行 ID、制品名和基准 SHA 替换为本次摘要中的值，整段执行。任何一步失败都应先排查原因，切勿跳过检查继续执行。
+
+```bash
+(
+  set -euo pipefail
+  artifact_dir="$(mktemp -d "${TMPDIR:-/tmp}/feedback-snapshots.XXXXXXXX")"
+  trap 'rm -rf -- "$artifact_dir"' EXIT
+  gh run download '<运行ID>' --repo 'intellistream/auto-research-report-website' --name '<摘要中的feedback-snapshots制品名>' --dir "$artifact_dir"
+  (
+    cd "$artifact_dir"
+    if command -v sha256sum >/dev/null; then
+      sha256sum -c SHA256SUMS.txt
+    else
+      shasum -a 256 -c SHA256SUMS.txt
+    fi
+  )
+  changes="$(git status --porcelain)"
+  test -z "$changes" || { echo '工作区不干净，停止应用' >&2; exit 1; }
+  head="$(git rev-parse HEAD)"
+  test "$head" = '<基准SHA>' || { echo 'HEAD 与摘要基准不符，停止应用' >&2; exit 1; }
+  cat "$artifact_dir/manifest.json"
+  has_changes="$(node -e '
+    const manifest = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    if (manifest.base_head_sha !== process.argv[2] || typeof manifest.has_changes !== "boolean")
+      throw Error("清单基准或变更标记不正确");
+    console.log(manifest.has_changes);
+  ' "$artifact_dir/manifest.json" "$head")"
+  if test "$has_changes" = false; then
+    echo '没有快照变化，无需应用或提交'
+    exit 0
+  fi
+  git apply --check "$artifact_dir/feedback-snapshots.patch"
+  git apply "$artifact_dir/feedback-snapshots.patch"
+  node scripts/check-public-pages.mjs
+)
+```
+
+仅当上一步成功且有变化时，先核对清单、文件列表和差异，再暂存并检查所有新增文件：
+
+```bash
+git status --short
+git diff --stat
+git add -- public/feedback-pages public/analysis-text src/pages/analysis-text-versions.ts
+git diff --cached --stat
+git diff --cached
+```
+
+人工确认暂存内容和原分支无误后，另行提交并推送：
+
+```bash
+git commit -m '更新公开阅读快照' && git push
+```
+
+制品保留 7 天，包含二进制 `feedback-snapshots.patch`、`manifest.json` 和 `SHA256SUMS.txt`。清单记录目标、目标与 `main` 的精确 SHA、补丁和发布输入/索引摘要、文件与路由变化数及运行链接。`has_changes: false` 时补丁为空，无需应用或提交。目标分支在生成后移动了，就重新生成并填写新的预期 SHA；不要强行套用旧补丁，也不要改写旧归档或回执绕过校验。
 
 ## 新专题与改稿的回归验收
 

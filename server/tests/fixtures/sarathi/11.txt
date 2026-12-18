@@ -1,0 +1,145 @@
+Model
+Attention
+GPU
+Memory
+Mechanism
+Configuration
+Total (per-GPU)
+Mistral-7B
+GQA-SW
+1 A100
+80GB (80GB)
+Yi-34B
+GQA
+2 A100s (TP2)
+160GB (80GB)
+LLaMA2-70B
+GQA
+8 A40s (TP4-PP2)
+384GB (48GB)
+Falcon-180B
+GQA
+4 A100s×2 nodes (TP4-PP2)
+640GB (80GB)
+Table 1: Models and GPU configurations (GQA: grouped-
+query attention, SW: sliding window).
+Dataset
+Prompt Tokens
+Output Tokens
+Median
+P90
+Std.
+Median
+P90
+Std.
+openchat_sharegpt4
+1730
+5696
+2088
+415
+834
+101
+arxiv_summarization
+7059
+12985
+3638
+208
+371
+265
+Table 2: Datasets used for evaluation.
+scheduling policies, chunked prefills, pipeline parallelism and
+an extensive telemetry system. We use NCCL [15] for both
+pipeline and tensor parallel communication. Source code for
+the project is available at https://github.com/microsoft/sarathi-
+serve.
+5
+Evaluation
+We evaluate Sarathi-Serve on a variety of popular models and
+GPU configurations (see Table 1) and two datasets (see Ta-
+ble 2). We consider vLLM and Orca as baseline because they
+represent the state-of-the-art for LLM inference. Our evalua-
+tion seeks to answer the following questions:
+1. What is the maximum load a model replica can serve under
+specific Service Level Objective (SLO) constraints with
+different inference serving systems (§5.1) and how does
+this load vary with varying SLO constraints (§5.2)?
+2. How does Sarathi-Serve perform under various deploy-
+ments such as TP and PP? (§5.3)
+3. What is the overhead of chunked-prefills? (§5.4.1)
+4. What is the effect of each of chunked-prefills and stall-free
+batching in isolation as opposed to using them in tandem?
+(§5.4.2)
+Models and Environment: We evaluate Sarathi-Serve across
+four different models Mistral-7B [51], Yi-34B [24], LLaMA2-
+70B [66] and Falcon-180B [31] – these models are among
+Model relaxed SLO
+strict SLO
+P99 TBT (s) P99 TBT (s)
+Mistral-7B
+0.5
+0.1
+Yi-34B
+1
+0.2
+LLaMA2-70B
+5
+1
+Falcon-180B
+5
+1
+Table 3: SLOs for different model configurations.
+the best in their model size categories. We use two different
+server configurations. For all models except LLaMA2-70B we
+use Azure NC96ads v4 VMs, each equipped with 4 NVIDIA
+80GB A100 GPUs, connected with pairwise NVLINK. The
+machines are connected with a 100 Gbps ethernet connec-
+tion. For LLaMA2-70B, we use a server with eight pairwise
+connected NVIDIA 48GB A40 GPUs. We run Yi-34B in a 2-
+way tensor parallel configuration (TP-2), and LLaMA2-70B
+and Falcon-180B in a hybrid parallel configuration with four
+tensor parallel workers and two pipeline stages for (TP4-PP2).
+Workloads: In order to emulate the real-world serv-
+ing scenarios, we generate traces by using the request
+length characteristics from the openchat_sharegpt4 [68] and
+arxiv_summarization [36] datasets (Table 2). The open-
+chat_sharegpt4 trace contains user-shared conversations with
+ChatGPT-4 [6]. A conversation may contain multiple rounds
+of interactions between the user and chatbot. Each such inter-
+action round is performed as a separate request to the system.
+This multi-round nature leads to high relative variance in
+the prompt lengths. In contrast, arxiv_summarization is a
+collection of scientific publications and their summaries (ab-
+stracts) on arXiv.org [3]. This dataset contains longer prompts
+and lower variance in the number of output tokens, and is
+representative of LLM workloads such as Microsoft M365
+Copilot [14] and Google Duet AI [10] etc. The request arrival
+times are generated using Poisson distribution. We filter out-
+liers of these datasets by removing requests with total length
+more than 8192 and 16384 tokens, respectively.
+Metrics: We focus on the median value for the TTFT since
+this metric is obtained only once per user request and on the
+99th percentile (P99) for TBT values since every decode token
+results in a TBT latency value.
+5.1
+Capacity Evaluation
+We evaluate Sarathi-Serve, Orca and vLLM on all four models
+and both datasets under two different latency configurations:
+relaxed and strict. Similar to Patel et al. [58], to account for
+the intrinsic performance limitations of a model and hardware
+pair, we define the SLO on P99 TBT to be equal to 5× and
+25× the execution time of a decode iteration for a request
+(with prefill length of 4k and 32 batch size) running without
+any prefill interference for the strict and relaxed settings,
+respectively. Table 3 shows a summary of the absolute SLO
+thresholds. Note that the strict SLO represents the latency
+target desired for interactive applications like chatbots. On
+the other hand, the relaxed configuration is exemplary of
+systems where the complete sequence of output tokens should
+be generated within a predictable time limit but the TBT
+constraints on individual tokens is not very strict. For all load
+experiments, we ensure that the maximum load is sustainable,
+i.e., the queuing delay does not blow up (we use a limit of 2
+seconds on median scheduling delay).
+Figure 10 and Figure 11 show the results of our capacity
+126    18th USENIX Symposium on Operating Systems Design and Implementation
+USENIX Association

@@ -3,10 +3,10 @@ import { ArrowDown, ArrowLeft, ArrowRight, Pause, Play, RotateCcw } from "lucide
 import { Link } from "react-router-dom";
 import { KV_EVICTION_SOURCES as source } from "./kv-eviction-data";
 
-type Engine = "vllm" | "sglang";
-type Scenario = "prefill" | "decode";
-type Block = "active" | "prefix" | "empty" | "new";
-type Slot = { owner: string; kind: Block };
+export type Engine = "vllm" | "sglang";
+export type Scenario = "prefill" | "decode";
+export type Block = "active" | "prefix" | "empty" | "new";
+export type Slot = { owner: string; kind: Block };
 
 const engineLabels = { vllm: "vLLM", sglang: "SGLang" };
 const blockLabels = { active: "运行中引用", prefix: "可驱逐前缀", empty: "空闲", new: "本轮新分配" };
@@ -14,7 +14,7 @@ const scenarioLabels = { prefill: "新请求准备 Prefill", decode: "运行中�
 const stepLabels = ["进入调度", "检查容量", "分配决策", "执行结果"];
 const lastStep = stepLabels.length - 1;
 
-function simulate(engine: Engine, scenario: Scenario, free: number, prefix: number) {
+export function planEviction(engine: Engine, scenario: Scenario, free: number, prefix: number) {
   const prefill = scenario === "prefill";
   const sglang = engine === "sglang";
   const needed = prefill ? 3 : 2;
@@ -22,9 +22,14 @@ function simulate(engine: Engine, scenario: Scenario, free: number, prefix: numb
   const waiting = prefill && available < needed;
   const displaced = !prefill && available < needed;
   const runnable = waiting ? 0 : displaced ? 1 : needed;
-  const evicted = waiting ? 0 : sglang
-    ? Math.min(prefix, Math.max(0, needed - free))
-    : Math.max(0, runnable - free);
+  const evicted = waiting ? 0 : Math.min(prefix, Math.max(0, (sglang ? needed : runnable) - free));
+  return { needed, available, waiting, displaced, runnable, evicted };
+}
+
+export function simulate(engine: Engine, scenario: Scenario, free: number, prefix: number) {
+  const prefill = scenario === "prefill";
+  const sglang = engine === "sglang";
+  const { needed, available, waiting, displaced, runnable, evicted } = planEviction(engine, scenario, free, prefix);
 
   const original: Slot[] = [
     { owner: "A", kind: "active" }, { owner: "A", kind: "active" },
@@ -36,8 +41,8 @@ function simulate(engine: Engine, scenario: Scenario, free: number, prefix: numb
   const prefixSlots = original.flatMap((slot, index) => slot.kind === "prefix" ? [index] : []).slice(0, evicted);
   const emptySlots = original.flatMap((slot, index) => slot.kind === "empty" ? [index] : []);
   const releasedSlots = displaced ? [2, 3] : [];
-  // For this example vLLM first schedules A and considers B last. The slots
-  // discarded for SGLang's batch-wide check can exceed the final batch demand.
+  // In this two-request example vLLM schedules A first and preempts B on failure,
+  // while SGLang checks batch capacity up front and separates reclaim from allocation.
   const assigned = [...emptySlots, ...prefixSlots, ...releasedSlots].slice(0, runnable);
   const reclaimed = original.map((slot, index): Slot => prefixSlots.includes(index) || releasedSlots.includes(index)
     ? { owner: "·", kind: "empty" } : slot);
@@ -49,7 +54,7 @@ function simulate(engine: Engine, scenario: Scenario, free: number, prefix: numb
 
   const action = displaced ? (sglang ? "回撤 B" : "抢占 B") : waiting ? "C 留在等待队列" : evicted ? "驱逐闲置前缀" : "使用空闲空间";
   const prefixAction = sglang ? `先从前缀树驱逐 ${evicted} 格，再分配空出的槽位。` : `分配时从空闲块队列取块，移除 ${evicted} 格旧前缀的哈希映射。`;
-  const decision = waiting ? `本例的准入预算未通过，C 继续排队。运行中的 A、B 保留已有 KV。`
+  const decision = waiting ? `剩余空间不够，C 继续排队。运行中的 A、B 保留已有 KV。`
     : displaced ? (sglang
       ? `${evicted ? `容量检查先驱逐 ${evicted} 格前缀，` : "没有可驱逐前缀，"}整批仍放不下。回撤 B 后，重查只剩 A 的批次。`
       : `${available ? "A 先拿到槽位，随后 B 分配失败。" : "A 的下一步分配失败。"}调度器抢占队尾的 B 并释放其 KV 引用。`)
@@ -57,14 +62,14 @@ function simulate(engine: Engine, scenario: Scenario, free: number, prefix: numb
 
   return [
     { label: prefill ? "请求进入等待队列" : "运行批次继续推进", detail: prefill
-      ? "C 到达后先入队。开始计算前，调度器要为它做前缀匹配与准入判断。"
+      ? "C 到达后先入队。开始计算前，调度器要先匹配前缀，再判断能否开始运行。"
       : "A、B 都在生成。两者的下一轮都跨过页边界，各自需要一个新槽位。", slots: original },
     { label: "估算下一步 KV", detail: prefill
       ? `C 的 Prefill 需要 ${needed} 格。当前有 ${free} 格空闲和 ${prefix} 格可驱逐前缀，共 ${available} 格可用。`
       : `A、B 共需 ${needed} 格，当前有 ${available} 格可用。${sglang ? "SGLang 按批次检查容量。" : "vLLM 逐个为运行请求分配。"}`, slots: original },
     { label: action, detail: decision, slots: sglang ? reclaimed : allocated },
     { label: waiting ? "等待后续调度" : "提交模型计算", detail: waiting
-      ? "这一轮没有 C 的 prefill。等容量释放后，再发起准入与分配。"
+      ? "这一轮没有 C 的 prefill。等容量释放后，再尝试调度并分配空间。"
       : displaced ? "A 继续 Decode，B 重新排队。B 恢复时可以重用仍可命中的前缀，缺失部分需要重算。"
       : prefill ? "C 取得本轮所需 KV 槽位，开始 Prefill。若未来请求还需要已经驱逐的前缀，就要重新计算。"
       : "A、B 拿到新槽位并一起进入下一轮 Decode。", slots: allocated },
@@ -193,20 +198,35 @@ export default function KvEvictionGuide() {
       <h2 id="kv-engine-heading">两个引擎在哪一步做决定？</h2>
       <div className="kv-engine-grid">
         <article><h3>vLLM</h3>
-          <ol><li><strong>准入新请求。</strong> 调度等待队列时匹配前缀，检查输入和本轮容量。常规等待分支分配失败会停止该轮的等待队列准入。</li>
+          <ol><li><strong>接收新请求。</strong> 调度等待队列时匹配前缀，检查输入和本轮容量。常规等待分支分配失败后，这一轮不再从队列中取新请求。</li>
           <li><strong>分配 GPU 块。</strong> 无引用且带前缀哈希的块也在空闲队列。分配取到这样的块时才移除旧哈希。被命中的空闲前缀会增加引用并移出队列。</li>
           <li><strong>推进运行请求。</strong> 运行分支若分配失败，可以抢占运行请求并释放其块引用；被抢占者重新排队。</li></ol>
-          <div className="topic-section-links"><a href={source.vllmArrival}>请求入队 ↗</a><a href={source.vllmWaiting}>等待分支 ↗</a><a href={source.vllmPool}>块池分配 ↗</a><a href={source.vllmTouch}>前缀引用 ↗</a><a href={source.vllmPreempt}>抢占与归队 ↗</a></div>
+          <div className="topic-section-links">
+            <a href={source.vllmArrival} target="_blank" rel="noopener noreferrer">请求入队 ↗</a>
+            <a href={source.vllmWaiting} target="_blank" rel="noopener noreferrer">等待分支 ↗</a>
+            <a href={source.vllmPool} target="_blank" rel="noopener noreferrer">块池分配 ↗</a>
+            <a href={source.vllmTouch} target="_blank" rel="noopener noreferrer">前缀引用 ↗</a>
+            <a href={source.vllmPreempt} target="_blank" rel="noopener noreferrer">抢占与归队 ↗</a>
+          </div>
         </article>
         <article><h3>SGLang</h3>
-          <ol><li><strong>准入新请求。</strong> Prefill 先过预算判定；通过后，扩展分配路径在需要时从前缀缓存腾空间，再向分配器取槽位。</li>
+          <ol><li><strong>接收新请求。</strong> Prefill 先过预算判定；通过后，扩展分配路径在需要时从前缀缓存腾空间，再向分配器取槽位。</li>
           <li><strong>检查下一轮 Decode。</strong> 常规路径估算下一步新增容量，容量检查会按需要驱逐前缀。页内余量足够时，新增 token 未必需要分配新页。</li>
           <li><strong>回撤运行请求。</strong> 容量检查仍失败时可触发 <code>retract_decode()</code>，释放选中请求的 KV，缩小批次后复查，再为剩余请求准备 Decode。</li></ol>
-          <div className="topic-section-links"><a href={source.sglangArrival}>请求入队 ↗</a><a href={source.sglangAdmission}>Prefill 准入 ↗</a><a href={source.sglangExtend}>扩展分配 ↗</a><a href={source.sglangCapacity}>Decode 容量检查 ↗</a><a href={source.sglangRetract}>回撤逻辑 ↗</a></div>
+          <div className="topic-section-links">
+            <a href={source.sglangArrival} target="_blank" rel="noopener noreferrer">请求入队 ↗</a>
+            <a href={source.sglangAdmission} target="_blank" rel="noopener noreferrer">Prefill 调度 ↗</a>
+            <a href={source.sglangExtend} target="_blank" rel="noopener noreferrer">扩展分配 ↗</a>
+            <a href={source.sglangCapacity} target="_blank" rel="noopener noreferrer">Decode 容量检查 ↗</a>
+            <a href={source.sglangRetract} target="_blank" rel="noopener noreferrer">回撤逻辑 ↗</a>
+          </div>
         </article>
       </div>
       <p className="kv-scope">源码核对于 2026 年 12 月 6 日，覆盖单实例、启用前缀缓存的常规 GPU 路径。优先级抢占、滑窗回收、分层卸载和 P/D 分离有各自的条件。开启异步调度时，为下一轮准备空间可以和前一轮 GPU 计算重叠。</p>
-      <div className="topic-section-links"><a href={source.vllmCommit}>vLLM e634a0d ↗</a><a href={source.sglangCommit}>SGLang 5bd6a3d ↗</a></div>
+      <div className="topic-section-links">
+        <a href={source.vllmCommit} target="_blank" rel="noopener noreferrer">vLLM e634a0d ↗</a>
+        <a href={source.sglangCommit} target="_blank" rel="noopener noreferrer">SGLang 5bd6a3d ↗</a>
+      </div>
     </section>
     <div className="kv-guide-links"><Link to="?view=analysis">进入专题剖析 <ArrowDown size={16} aria-hidden="true" /></Link></div>
   </div>;

@@ -26,6 +26,26 @@ async function openReport() {
     } : null
   };
   renderObservatory(graph, catalog);
+  const diagnosis = document.querySelector("#anomaly-decisions");
+  if (diagnosis && !diagnosis.textContent.trim()) {
+    diagnosis.hidden = true;
+    document.querySelector('a[href="#anomaly-decisions"]')?.remove();
+  }
+  const panels = graph.paper_panels?.panels ?? [];
+  if (panels.length) {
+    const available = panels.filter(panel => panel.status === "observed").length;
+    const summary = document.querySelector("#plot-summary");
+    summary.hidden = false;
+    summary.append("可查看 " + available + " / " + panels.length + " 张图");
+    const action = document.createElement("a");
+    action.href = available ? "#paper-panels" : "#data-import";
+    action.textContent = available ? "查看分布与趋势 ↓" : "查看缺失字段";
+    if (!available) action.onclick = event => {
+      event.preventDefault();
+      document.querySelector("#data-audit-button").click();
+    };
+    summary.append(action);
+  }
   document.querySelector("#load-status").remove();
 }
 
@@ -35,5 +55,8 @@ openReport().catch(error => {
   status.textContent = "负载分析未能打开。" + error.message;
   const link = document.createElement("a");
   link.href = "./index.html"; link.textContent = " 返回负载分析首页";
-  status.append(link);
+  const retry = document.createElement("button");
+  retry.textContent = "重试";
+  retry.onclick = () => location.reload();
+  status.append(retry, link);
 });

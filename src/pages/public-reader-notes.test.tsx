@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import archived from "../../public/word-reports/2026-12-09/0d2e3327157c7430a30f35b95fe0c2ed2ed22a829106be14a575df36c003fe95/report.json";
+import december13 from "../../public/word-reports/2026-12-13/37178dd0b1a025faacb42bcc833542da450e45b68d02dee59cd8cba71589a8dc/report.json";
 import frozen from "../../public/feedback-pages/documents/86c6b70c66a8177dc6350c77f1e4e025a81761ee0a505b6bffa465bc7454e10f.json";
 import DailyReportReader from "./DailyReportReader";
 import { PinnedPublicPage } from "./PageContentFeedback";
@@ -19,6 +20,56 @@ beforeEach(() => {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it("removes the two vLLM-only chapters under Ascend and restores a filtered V7 deep link", async () => {
+  const report = december13 as Report;
+  const version = { sha256: report.sha256, path: "unused", counts: report.counts };
+  const catalog = { schemaVersion: 1 as const, days: { [report.day]: { current: report.sha256, versions: [version] } } };
+  const scrolled: string[] = [];
+  const originalScroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function () { scrolled.push(this.id); };
+  try {
+    const { container } = render(<MemoryRouter initialEntries={["/reports/2026-12-13?section=V7"]}>
+      <DailyReportReader catalog={catalog} days={[report.day]} day={report.day} version={version} result={{ data: report }}/>
+    </MemoryRouter>);
+    const title = container.querySelector("#V7 h4")?.textContent;
+    expect(title).toBeTruthy();
+    expect([...container.querySelectorAll(".reader-group-heading")].some(node => node.textContent === title)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Ascend (6)" }));
+    expect(container.querySelector(".reader-toc a")?.getAttribute("href")).toContain("readerSource=ascend");
+    expect(container.querySelector(".reader-toc a[href*='section=pd_transfer']")).toBeNull();
+    expect(container.querySelector(".reader-toc a[href*='section=speculative']")).toBeNull();
+    expect(container.querySelector(".reader-toc a[href*='section=decode'] .toc-count")?.textContent).toBe("5");
+    expect(document.getElementById("V7")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选并跳转" }));
+    expect(document.getElementById("V7")).toBeTruthy();
+    await vi.waitFor(() => expect(scrolled).toContain("V7"));
+  } finally {
+    Element.prototype.scrollIntoView = originalScroll;
+  }
+});
+
+it("keeps filtered chapter links and counts in sync without renumbering chapter pointers", () => {
+  const version = { sha256: original.sha256, path: "unused", counts: original.counts };
+  const catalog = { schemaVersion: 1 as const, days: { [original.day]: { current: original.sha256, versions: [version] } } };
+  const { container } = render(<MemoryRouter><DailyReportReader catalog={catalog} days={[original.day]}
+    day={original.day} version={version} result={{ data: original }}/></MemoryRouter>);
+  const links = () => [...container.querySelectorAll(".reader-toc-wrap a")];
+  expect(links()).toHaveLength(original.sections.length);
+  fireEvent.click(screen.getByRole("button", { name: /^Ascend \(/ }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "在本期正文中检索" }), { target: { value: "A1" } });
+  expect(links().length).toBeLessThan(original.sections.length);
+  expect(container.querySelectorAll(".reader-entry-card").length).toBeGreaterThan(0);
+  for (const link of links()) {
+    const key = new URL(link.getAttribute("href")!, "https://example.org").searchParams.get("section")!;
+    const chapter = document.getElementById(key)!;
+    expect(chapter).toBeTruthy();
+    expect(Number(link.querySelector(".toc-count")?.textContent || 0)).toBe(chapter.querySelectorAll(".reader-entry-card").length);
+    expect(Number(link.querySelector(".toc-index")?.textContent)).toBe(original.sections.findIndex(s => s.key === key) + 1);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "重置" }));
+  expect(links()).toHaveLength(original.sections.length);
+});
 
 it.each(contract.cases)("matches the shared policy and public projection: $id", row => {
   expect(isInternalReview(row.text)).toBe(row.internal);

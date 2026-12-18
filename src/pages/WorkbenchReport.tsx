@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useCallback, type ReactNode } from "react";
 import { ResearchProgress } from "./ResearchQuery";
 import type { WorkbenchApi, Job } from "./workbench-api";
@@ -43,7 +44,7 @@ export default function WorkbenchReport({ api, job, available, readReport, enfor
       : <WorkbenchReportFiles id={job.reportId ?? job.id} formats={fileFormats} readFile={readFile} readableUntil={readableUntil} enforceDeadline={enforceDeadline} readAllowed={readAllowed} available={available} actions={actions} previewEnabled={false} />}
     {effectiveDeleted ? <Notice>报告已删除，内容不可再读。</Notice>
       : effectiveArchived ? <Notice>{archivedReportNotice}</Notice>
-      : dualView.structuredLoading ? <Notice>正在按需加载结构化报告正文…</Notice>
+      : dualView.structuredLoading ? <LoadingSkeleton layout="section" label="正在按需加载结构化报告正文…" />
       : dualView.structuredError ? <Notice error>{dualView.structuredError}<button type="button" onClick={dualView.onRetryStructured}>重试加载结构化报告</button></Notice>
       : dualView.structuredReport ? <WorkbenchStructuredReport
           report={dualView.structuredReport}

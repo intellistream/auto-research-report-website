@@ -477,6 +477,19 @@ class ResumeSkillRun(StrictContract):
     requestKey: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[!-~]+$")]
 
 
+class ResearchReference(StrictContract):
+    runId: Id
+    artifactId: Id
+    revision: Revision
+    blockId: str = Field(pattern=r"^b[1-9][0-9]{0,6}$")
+
+
+class ResearchTurnInput(ResumeSkillRun):
+    ref: ResearchReference
+    intent: Literal["ask", "challenge", "revise", "append_ablation"]
+    query: str = Field(min_length=1, max_length=4000)
+
+
 class CancelSkillRun(StrictContract):
     expectedRevision: Revision
 
@@ -597,6 +610,8 @@ CONTRACT_MODELS = (
     SkillArtifact,
     CreateSkillRun,
     ResumeSkillRun,
+    ResearchReference,
+    ResearchTurnInput,
     CancelSkillRun,
     SkillArtifactIndex,
     SkillRunView,

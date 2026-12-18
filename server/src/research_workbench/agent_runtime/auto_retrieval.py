@@ -9,12 +9,54 @@ LABELS = {
     "note_lookup": "本人笔记",
     "feedback_lookup": "本人反馈",
 }
+
+
+def _zh(*names):
+    """Allow horizontal spacing only inside a known source name."""
+    return "(?:" + "|".join(r"[ \t]*".join(name) for name in names) + ")"
+
+
+_OWNER = _zh("我的", "本人的", "本人")
 ALIASES = {
-    "public_daily_search": r"公开资料|网站资料|日报|专题|论文|public|papers?",
-    "note_lookup": r"笔记|评论|批注|notes?|comments?",
-    "feedback_lookup": r"反馈|评价|feedback",
-    "kb_decision_search": r"我的报告|本人报告|研究报告|知识库|my reports?|knowledge base",
+    "public_daily_search": _zh("公开资料", "网站资料", "日报", "专题", "论文") + r"|public|papers?",
+    "note_lookup": _zh("笔记", "评论", "批注")
+    + rf"|{_OWNER}[ \t]*"
+    + _zh("划线摘录", "划线", "高亮标注", "高亮")
+    + r"|notes?|comments?",
+    "feedback_lookup": _zh("反馈", "评价") + r"|feedback",
+    "kb_decision_search": _zh("我的报告", "本人报告", "研究报告", "知识库")
+    + r"|my reports?|knowledge base",
 }
+
+
+def names_selection(query):
+    return bool(re.search(r"选文|所选|选中|selection", query, re.I))
+
+
+def direct_selection(query):
+    # Accept only self-contained transformations. Extra clauses fall back to retrieval.
+    text = re.sub(r"\s+", "", query).strip("。！？?!").lower()
+    if re.search(
+        r"对比|比较|查证|验证|核实|检索|搜索|查找|查询|再查|外部|来源|笔记|知识库|论文|"
+        r"上文|前文|历史|之前|刚才|上一|最新|扩展|延伸|结合|继续|追问|@|"
+        r"compare|verify|search|lookup|notes?|papers?|history|previous|latest|external",
+        text,
+    ):
+        return False
+    target = r"(?:这(?:一)?段(?:选文|话|文字|原文|内容|文本|优化)?|这句话|这个(?:改动|补丁|优化)|(?:所选|选中(?:的)?)(?:内容|文本|段落|文字)|选文|原文)"
+    style = r"(?:(?:请|帮我|用[一二两三四五\d]+句话|用(?:大白话|通俗(?:易懂)?(?:的话|语言)?)|通俗(?:易懂)?(?:地)?|简单(?:地)?|简要|直接|只|一下)){0,5}"
+    action = r"(?:解释|解读|概括|总结|改写|翻译|翻译成(?:中文|英文|英语|汉语)|说明)"
+    subject = rf"{target}(?:(?:提到|涉及|描述)的(?:改动|补丁|优化))?"
+    question = r"(?:讲了什么|说了什么|做了什么优化|解决了什么(?:问题|痛点)(?:或(?:问题|痛点))?|(?:的)?(?:核心)?(?:思路|原理|机制)是什么|为什么(?:要)?(?:这么|这样)(?:改|做))"
+    questions = rf"{question}(?:(?:[、，,；;？?]|以及|和|还有)?{question})?"
+    return bool(
+        re.fullmatch(
+            rf"{style}(?:{action}(?:一下)?(?:{target})?(?:做了什么优化|是什么意思|的意思|的要点|成中文|成英文)?|(?:把|将)?{target}{style}{action}(?:一下)?|{target}是什么意思)"
+            rf"|{style}(?:{action}(?:一下)?{subject}{questions}|{subject}{questions}|{questions}|(?:怎么|如何)理解{target}|为什么(?:要)?(?:这么|这样)(?:改|做){target})"
+            r"|(?:please)?(?:explain|summarize|rewrite|paraphrase|translate)(?:this|the)?(?:selection|passage|paragraph|text|excerpt)?(?:insimpleterms|intoenglish|intochinese)?",
+            text,
+        )
+    )
 
 
 def keywords(query):
@@ -53,17 +95,93 @@ def keywords(query):
     return " ".join(re.findall(r"[\w]+", text))[:512]
 
 
+# Match a list of source names, not arbitrary text after a negative verb.
+_SPACE = r"[ \t]*"
+_VERB = r"查看|查找|查询|看|查|搜索|参考|使用|结合|翻阅|翻|阅读|读|检索|引用|用"
+# Exclude lexical compounds on either side, independently of preceding adverbs.
+_STANDALONE_BIE = r"(?<![分特个区识鉴判辨告离辞久临类级性国派组系科门宗职种型差有无相话道惜送赠阔永诀])别(?![致样人处的])"
+_NEGATION = rf"(?:不要|无需|不用|禁止|勿|{_STANDALONE_BIE}|不)"
+_BEFORE_SOURCE = re.compile(
+    rf"(?:(?:排除|{_NEGATION}){_SPACE}(?:再{_SPACE})?(?:{_VERB})?{_SPACE}"
+    r"|(?:exclude|without|do not search)[ \t]+)\Z",
+    re.I,
+)
+_AFTER_SOURCE = re.compile(
+    rf"{_SPACE}(?:(?:也|都|均|一律|先|暂时){_SPACE})*{_NEGATION}{_SPACE}"
+    rf"(?:再{_SPACE})?(?:{_VERB}|$)"
+)
+_SOURCE = re.compile(
+    rf"(?:(?:{_OWNER}|my\b){_SPACE})?"
+    + "(?:"
+    + "|".join(f"(?P<{tool}>{pattern})" for tool, pattern in ALIASES.items())
+    + ")",
+    re.I,
+)
+_JOIN = re.compile(rf"{_SPACE}(?:、|以及|或者|和|与|及|或|and|or){_SPACE}|[ \t]+", re.I)
+_SENTENCE = re.compile(r"(?<=[\r\n。；;！!？?])")
+# A new imperative can start without a comma, e.g. “别看日报，笔记只看知识库”.
+_CLAUSE = re.compile(r"[,，]|(?=但要|只要|仅查|只看|改查|而看)")
+
+
+def _source_groups(clause):
+    """Collect complete coordinated subjects before inspecting their predicates."""
+    group = set()
+    start = end = 0
+    for source in _SOURCE.finditer(clause):
+        if group and not _JOIN.fullmatch(clause, end, source.start()):
+            yield start, end, group
+            group = set()
+        if not group:
+            start = source.start()
+        group.add(source.lastgroup)
+        end = source.end()
+    if group:
+        yield start, end, group
+
+
+def _source_commands(clause):
+    """Bind negatives to their objects before interpreting subject predicates."""
+    groups = list(_source_groups(clause))
+    prefixes = []
+    previous = 0
+    for start, end, _ in groups:
+        prefixes.append(_BEFORE_SOURCE.search(clause, previous, start))
+        previous = end
+
+    for i, (start, end, tools) in enumerate(groups):
+        # In “公开资料别查笔记”, 别查 belongs to 笔记. A separate earlier
+        # predicate (“公开资料也别查 不要看笔记”) still negates its subject.
+        following = prefixes[i + 1] if i + 1 < len(groups) else None
+        suffix = _AFTER_SOURCE.match(clause, end)
+        postposed = suffix is not None and (following is None or suffix.end() <= following.start())
+        yield tools, start == 0 and end == len(clause), prefixes[i] is not None or postposed
+
+
+def _source_intent(intent):
+    requested, excluded = set(), set()
+    for sentence in _SENTENCE.split(intent):
+        inherit = False
+        # Keep a question mark as a predicate, so “我的笔记？” is not a bare item.
+        for part in _CLAUSE.split(sentence.rstrip("\r\n。；;！!")):
+            clause = part.strip(" \t")
+            negative = False
+            for tools, bare, denied in _source_commands(clause):
+                negative = denied or (bare and inherit)
+                (excluded if negative else requested).update(tools)
+            inherit = negative
+    # Exclusions win over repeated mentions and zero-hit fallback.
+    return (
+        [tool for tool in ALIASES if tool in requested and tool not in excluded],
+        [tool for tool in ALIASES if tool in excluded],
+    )
+
+
 def plan_retrieval(query, selected_text=""):
     if not isinstance(query, str) or not query.strip() or len(query) > 32000:
         raise ValueError("invalid query")
-    planned, excluded, warnings = [], [], []
+    warnings = []
     intent = re.sub(r'[“「"]([^”」"]*)[”」"]', " ", query)
-    for tool, pattern in ALIASES.items():
-        negative = rf"(?:不要|不查|不看|不检索|排除|不用|exclude\s+|without\s+|do not search\s+)(?:我的|本人|my\s+)?(?:{pattern})"
-        if re.search(negative, intent, re.I):
-            excluded.append(tool)
-        elif re.search(pattern, intent, re.I):
-            planned.append(tool)
+    planned, excluded = _source_intent(intent)
     if re.search(
         r"^(?:请帮我|帮我|请|现在|立即|please\s+)?(?:删除|撤回|修改|发布|提交反馈|新增笔记|创建|生成.{0,8}报告|(?:delete|withdraw|edit|publish|create)\b)",
         intent,
@@ -88,6 +206,7 @@ def plan_retrieval(query, selected_text=""):
             warnings=[],
             clarification="请说明要继续查询的主题或来源，或把对应结果作为引用加入问题。",
         )
+    explicit_notes = "note_lookup" in planned
     if not planned:
         planned = ["kb_decision_search", "public_daily_search", "note_lookup"]
     planned = [tool for tool in planned if tool not in excluded]
@@ -133,6 +252,7 @@ def plan_retrieval(query, selected_text=""):
     return dict(
         mode="rules_v1",
         sources=sources,
+        explicit_notes=explicit_notes,
         excluded=excluded,
         warnings=warnings,
         clarification=""

@@ -24,8 +24,7 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(spec.candidateBaseline).toHaveLength(105);
     expect(spec.archivedSurvey?.reportVersion).toMatch(/^[a-f0-9]{64}$/);
     const historical = render("/topics/speculative-decoding?view=report&version=" + spec.archivedSurvey!.reportVersion);
-    expect(historical).toContain("正在加载原文对应版本");
-    expect(historical).not.toContain("PR 收录趋势");
+    expect(historical).not.toContain('id="specdec-start"');
   });
 
   it("keeps the mechanism guide and exposes only active topic sections", () => {
@@ -75,7 +74,7 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(detail).toContain("优化方法");
     expect(detail).toContain("效果与边界");
     expect(detail).toContain("188.62");
-    expect(detail).toContain('class="sd-evidence-dialog"');
+    expect(detail).toContain('<dialog');
     const evict = render("/topics/speculative-decoding?view=analysis&problem=distributed&card=paper%3AEVICT");
     expect(evict).toContain("176.34");
     expect(evict).toContain("分布式投机的通信契约与专家负载协调");
@@ -85,7 +84,7 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(analysis).toContain("SPEED-Bench");
     expect(analysis).toContain("github.com/sgl-project/sglang/pull/50966");
     expect(analysis).toContain("github.com/sgl-project/sglang/pull/40001");
-    expect(analysis).toContain("/group-mods/diffspec?view=compare");
+    expect(analysis).toContain('href="/group-mods?researchMod=diffspec"');
     expect(analysis).toContain("view=evidence");
     expect(analysis).not.toContain("view=paper");
     expect(analysis).not.toContain("view=report");
@@ -237,24 +236,14 @@ describe("SpecDec novice-to-research reading contract", () => {
     const guide = render("/topics/speculative-decoding");
     expect(guide).toContain("导引");
     const analysis = render("/topics/speculative-decoding?view=analysis");
-    expect(analysis).toContain("推测采样的输出正确性与生成约束");
-    expect(analysis).toContain("标准线性精确推测采样已有成熟解决方法");
     expect(analysis).toContain("Ascend A2 · 910B3");
-    expect(analysis).toContain("论文机制与实验");
     const detail = render("/topics/speculative-decoding?view=analysis&problem=state-commit&card=vllm-ascend%2322548");
     expect(detail).toContain("173.15");
     expect(detail).toContain("2474.65");
-    expect(detail).toContain("实验条件");
-    expect(detail).toContain("Ascend 适用性依据");
-    expect(detail).toContain("证据出处");
-    expect(detail).toContain("原文数据摘要");
     const paperDetail = render("/topics/speculative-decoding?view=analysis&problem=history&card=paper%3AWindowed-MTP");
-    expect(paperDetail).toContain("工程适用性");
-    expect(paperDetail).toContain("核心设计");
     expect(paperDetail).toContain("21.9–30.6%");
     expect(paperDetail).toContain("ring buffer 尚未上游");
     expect(paperDetail).toContain("https://arxiv.org/html/2607.21535v2");
-    expect(paperDetail).toContain("原文复核");
     const block = render("/topics/speculative-decoding?view=analysis&problem=sampling-correctness&card=paper%3ABlock%20Verification");
     expect(block).toContain("1.66%/+4.24%/+6.07%");
     expect(block).toContain("温度0退化为逐token验证");

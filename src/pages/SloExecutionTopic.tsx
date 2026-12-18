@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import type { Topic } from "./TopicPages";
 import TopicDetailLayout from "./TopicDetailLayout";
 import AclGraphAnalysis from "./AclGraphAnalysis";
-import { resolveAclGraphSearch } from "./AclGraphTopic";
+import { resolveAclGraphSearch } from "./analysis-search";
 import { getAclGraphAnalysisStats, loadProblems } from "./aclgraph-analysis";
 import material from "../../topics/slo-inference-execution/problems.json";
 import SloProblemEvidence from "./SloProblemEvidence";

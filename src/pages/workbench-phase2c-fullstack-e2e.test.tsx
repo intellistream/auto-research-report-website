@@ -119,7 +119,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
       checking: false, validating: false, checkError: "", session: { authenticated: true },
     }));
     await screen.findByText("已定位到该版本的原文");
-    fireEvent.click(screen.getByRole("button", { name: "展开选文面板" }));
+    fireEvent.click(screen.getByRole("button", { name: "问 AI" }));
     fireEvent.click(screen.getByRole("button", { name: "放入AI助手" }));
     const dialog = await screen.findByRole("dialog", { name: "小马 AI 检索" });
     fireEvent.click(within(dialog).getByRole("button", { name: "查看选文原文" }));
@@ -142,6 +142,38 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(reference).not.toHaveProperty("quote");
     expect(within(dialog).getAllByRole("link").some(link => link.getAttribute("href")?.includes("selection="))).toBe(true);
   });
+  it("keeps retrieval-only material and its sources after remount without resending (#238)", async () => {
+    const { agent } = clients();
+    const session = await agent.createSession({ studyId: v4.studyId, title: "Answer outcome #238" });
+    const route = `/research?project=${v4.studyId}&session=${session.sessionId}`;
+    const first = mountWorkbench(route);
+    await readyAgent(LIVE_UI_TIMEOUT);
+    fireEvent.change(composer(), { target: { value: "@检索公开资料 重复" } });
+    await click("发送");
+
+    const warning = "未生成综合回答，以下仅为检索材料。";
+    await screen.findByText(warning, {}, { timeout: 15000 });
+    const history = await waitFor(async () => {
+      const detail = await agent.getSession(session.sessionId);
+      expect(detail.turns?.[0]?.state).toBe("completed");
+      expect(detail.messages.find(item => item.role === "assistant")?.answerKind).toBe("retrieval_only");
+      return detail;
+    }, { timeout: 15000 });
+    const saved = history.messages.find(item => item.role === "assistant")!;
+    expect(saved.body).toContain("重复");
+    expect(saved.citations?.length).toBeGreaterThan(0);
+    const subscriptions = jar.requests(/\/events$/, "POST").length;
+    first.unmount();
+    mountWorkbench(route);
+    await readyAgent(LIVE_UI_TIMEOUT);
+    const label = await screen.findByText(warning);
+    const card = label.closest("article")!;
+    expect(card.getAttribute("data-message-id")).toBe(saved.messageId);
+    expect(card.textContent).toContain(saved.body);
+    expect(within(card).getAllByRole("link").length).toBeGreaterThan(0);
+    expect(jar.requests(/\/turns$/, "POST")).toHaveLength(1);
+    expect(jar.requests(/\/events$/, "POST")).toHaveLength(subscriptions);
+  }, 30000);
   it("hands a precise private selection to the floating workspace and completes authenticated HTTP/SSE without sending client quote text", async () => {
     const mounted = mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`, true);
     await readyAgent(); await screen.findByRole("article", { name: "结构化报告" });
@@ -221,7 +253,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     await waitFor(() => expect(jar.requests(/\/turns$/, "POST").at(-1)?.status).toBe(201), { timeout: LIVE_UI_TIMEOUT });
     const sent = jar.requests(/\/turns$/, "POST").at(-1)!;
     expect(sent.path).not.toContain(parked.sessionId);
-    await screen.findByText("回答完成", {}, { timeout: 15000 });
+    await screen.findByText("检索材料已返回", { selector: '[role="status"]' }, { timeout: 15000 });
     fireEvent.click(parkedLink);
     await readyAgent(LIVE_UI_TIMEOUT);
     expect(screen.getByTestId("phase2c-location").textContent).toContain(parked.sessionId);
@@ -242,9 +274,8 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     await screen.findByRole("article", { name: "结构化报告" }); expect(jar.requests(/\/report\.json$/)).toHaveLength(1);
     await click("查看原版");
     const iframe = await screen.findByTitle("当前报告预览"); expect(iframe.getAttribute("sandbox")).toBe("allow-popups allow-popups-to-escape-sandbox");
-    expect(iframe.hasAttribute("srcdoc")).toBe(false); expect(iframe.getAttribute("src")).toMatch(/^blob:/);
-    const preview = vi.mocked(URL.createObjectURL).mock.calls.at(-1)![0] as Blob;
-    expect(await preview.text()).toContain("qzreportexcerptprivatebytes");
+    expect(iframe.hasAttribute("src")).toBe(false);
+    expect(iframe.getAttribute("srcdoc")).toContain("qzreportexcerptprivatebytes");
     expect(jar.requests(/\/report\.json$/)).toHaveLength(1); expect(jar.requests(/\/report\.html$/)[0]).toMatchObject({ status: 200, hasCookie: true });
     await click("阅读与笔记"); await screen.findByRole("article", { name: "结构化报告" });
     expect(document.querySelector(`[data-report-pointer="${NESTED_BLOCK}"]`)?.textContent).toContain(NESTED_TEXT); expect(jar.requests(/\/report\.json$/)).toHaveLength(1);
@@ -408,7 +439,10 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(jar.requests(/\/turns$/, "POST")).toHaveLength(0);
     expect(composer().value).toBe(prompt); await click("发送");
     const created = () => jar.requests(/\/turns$/, "POST")[0];
-    await waitFor(() => expect(created()?.status).toBe(201), { timeout: LIVE_UI_TIMEOUT });
+    // The record exists at dispatch; status is set only after real HTTP headers arrive.
+    await waitFor(() => expect(created()?.status, created()
+      ? "POST /turns was dispatched; waiting for its HTTP 201 response"
+      : "POST /turns was not dispatched").toBe(201), { timeout: LIVE_UI_TIMEOUT });
     expect(JSON.parse(created().body!)).toMatchObject({
       tool: example === "summary" ? "decompose_report" : "compare_reports", arguments: {},
       references: selected.map(reportId => ({ reportId, reportVersion: v4.reportVersions[reportId], studyId: v4.studyId })),

@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from ..auth.security import check_csrf, cookie, fingerprint
+from ..request_timing import measure, observe, record
 from .engine import DEFAULT_SETTINGS, AgentRuntimeService, requested_skill
 from .ledger import member_field, validate_idempotency_key
 from .session_service import turns_query
@@ -88,6 +89,13 @@ class AgentRuntimeASGI:
 
 
 class AgentRoute(APIRoute):
+    async def handle(self, scope, receive, send):
+        if self.path.endswith("/{turn_id}/events"):
+            return await observe("events", super().handle, scope, receive, send)
+        if self.path.endswith("/sessions") and scope["method"] == "GET":
+            return await observe("sessions", super().handle, scope, receive, send)
+        return await super().handle(scope, receive, send)
+
     def get_route_handler(self):
         handler = super().get_route_handler()
 
@@ -95,46 +103,75 @@ class AgentRoute(APIRoute):
             handshake = self.path == "/api/agent/turns/{turn_id}/events"
             began = monotonic()
             code = "internal_error"
+            response = None
+            cancelled = False
             if handshake:
                 request.state.agent_observation_id = str(uuid4())
-            try:
-                if any(key.lower() in _FORBIDDEN_QUERY for key in request.query_params):
-                    raise fail("invalid_request")
-                response = await handler(request)
-            except AgentRuntimeError as exc:
-                code = exc.code
-                response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
-            except HTTPException as exc:
-                code = {
-                    400: "invalid_request",
-                    401: "unauthenticated",
-                    403: "forbidden",
-                    404: "not_found",
-                }.get(exc.status_code, "internal_error")
-                if isinstance(exc.detail, dict) and exc.detail.get("code") in ERROR_STATUS:
-                    code = exc.detail["code"]
-                safe = fail(code)
-                response = JSONResponse({"detail": safe.detail}, status_code=safe.status_code)
-            except Exception:
-                safe = fail("internal_error")
-                response = JSONResponse({"detail": safe.detail}, status_code=500)
-            if handshake:
-                rejected = response.status_code >= 400
-                observe_lifecycle(
-                    "stream_handshake_rejected" if rejected else "stream_handshake_accepted",
-                    at=time(),
-                    request_id=request.state.agent_observation_id,
-                    # This field is set only after service.state verifies ownership.
-                    turn_id=getattr(request.state, "agent_observed_turn", None),
-                    reason=(getattr(request.state, "agent_handshake_reason", None) or code)
-                    if rejected
-                    else None,
-                    status="rejected" if rejected else "accepted",
-                    duration_ms=(monotonic() - began) * 1000,
+                request.state.agent_handshake_began = began
+                request.state.agent_handshake_timings = dict(
+                    auth_ms=0, state_read_ms=0, lock_wait_ms=0, reconcile_ms=0, lease_tx_ms=0
                 )
-            for key, value in _HTTP_HEADERS.items():
-                response.headers.setdefault(key, value)
-            return response
+            try:
+                try:
+                    if any(key.lower() in _FORBIDDEN_QUERY for key in request.query_params):
+                        raise fail("invalid_request")
+                    response = await handler(request)
+                except AgentRuntimeError as exc:
+                    code = exc.code
+                    response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+                except HTTPException as exc:
+                    code = {
+                        400: "invalid_request",
+                        401: "unauthenticated",
+                        403: "forbidden",
+                        404: "not_found",
+                    }.get(exc.status_code, "internal_error")
+                    if isinstance(exc.detail, dict) and exc.detail.get("code") in ERROR_STATUS:
+                        code = exc.detail["code"]
+                    safe = fail(code)
+                    response = JSONResponse({"detail": safe.detail}, status_code=safe.status_code)
+                except Exception:
+                    safe = fail("internal_error")
+                    response = JSONResponse({"detail": safe.detail}, status_code=500)
+                for key, value in _HTTP_HEADERS.items():
+                    response.headers.setdefault(key, value)
+                return response
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            finally:
+                if handshake:
+                    try:
+                        elapsed_ms = (monotonic() - began) * 1000
+                        timings = request.state.agent_handshake_timings
+                        auth_began = getattr(request.state, "agent_auth_began", None)
+                        if auth_began is not None and not getattr(
+                            request.state, "agent_auth_finished", False
+                        ):
+                            timings["auth_ms"] = (monotonic() - auth_began) * 1000
+                        timings["handshake_total_ms"] = elapsed_ms
+                        rejected = response is None or response.status_code >= 400
+                        observe_lifecycle(
+                            "stream_handshake_rejected"
+                            if rejected
+                            else "stream_handshake_accepted",
+                            at=time(),
+                            request_id=request.state.agent_observation_id,
+                            # Set only after load_state verifies ownership.
+                            turn_id=getattr(request.state, "agent_observed_turn", None),
+                            reason=(getattr(request.state, "agent_handshake_reason", None) or code)
+                            if rejected and not cancelled
+                            else None,
+                            status="cancelled"
+                            if cancelled
+                            else "rejected"
+                            if rejected
+                            else "accepted",
+                            duration_ms=elapsed_ms,
+                            timings=timings,
+                        )
+                    except Exception:
+                        pass  # Neither a response nor cancellation may be replaced by logging.
 
         return protected
 
@@ -229,6 +266,7 @@ def build_agent_runtime_router(
     router = APIRouter(prefix="/api/agent", route_class=AgentRoute)
     router.service = service
 
+    @measure("auth_db_ms")
     def authenticate(request, member, *, write=False, stream=False):
         owner = member_field(member, "user_id")
         if not isinstance(owner, str):
@@ -307,7 +345,7 @@ def build_agent_runtime_router(
         scope["state"] = dict(scope.get("state", {}))
         return Request(scope)
 
-    async def authenticate_async(request, member, *, stream=False, session_id=None):
+    async def authenticate_async(request, member, *, stream=False, session_id=None, write=False):
         from .context_work import context_work
         from .sse import TurnRuntimeState
 
@@ -315,7 +353,7 @@ def build_agent_runtime_router(
         pending = TurnRuntimeState("authentication", member_field(member, "user_id"), "", 0)
 
         def check(worker, snapshot):
-            result = authenticate(detached, member, stream=stream)
+            result = authenticate(detached, member, stream=stream, write=write)
             if session_id is not None:
                 worker.session(result[0], session_id)
                 authenticate(detached, member, write=True)
@@ -334,10 +372,20 @@ def build_agent_runtime_router(
 
     @router.post("/sessions", status_code=201)
     async def create_session(request: Request, member=Depends(member_dependency)):
-        owner, epoch, session_hash = authenticate(request, member, write=True)
+        owner, epoch, session_hash = await authenticate_async(request, member, write=True)
         body = await strict_body(
             request, {"title", "studyId", "memoryMode", "consentVersion", "reuseEmpty"}
         )
+        from .context_work import context_work
+        from .sse import TurnRuntimeState
+
+        pending = TurnRuntimeState("create", owner, "", epoch)
+        return await context_work(
+            service, pending, insert_session, owner, epoch, session_hash, body, content=False
+        )
+
+    def insert_session(service, snapshot, owner, epoch, session_hash, body):
+        kb_store = service.kb_store
         title = text_field(body.get("title", ""), maximum=200, minimum=0)
         reuse_empty = body.get("reuseEmpty", False)
         if type(reuse_empty) is not bool:
@@ -399,10 +447,21 @@ def build_agent_runtime_router(
 
     @router.get("/sessions")
     async def sessions(request: Request, member=Depends(member_dependency)):
-        owner, _, _ = authenticate(request, member)
-        result = service.sessions.list(owner, request.query_params)
-        authenticate(request, member)
-        return result
+        from .context_work import context_work
+        from .sse import TurnRuntimeState
+
+        detached = detached_request(request)
+        pending = TurnRuntimeState("index", member_field(member, "user_id"), "", 0)
+
+        def read(worker, snapshot):
+            owner, _, _ = authenticate(detached, member)
+            with measure("list_ms"):
+                result = worker.sessions.list(owner, detached.query_params)
+            record("session_count", len(result["sessions"]))
+            authenticate(detached, member)
+            return result
+
+        return await context_work(service, pending, read, content=False, index=True)
 
     @router.patch("/sessions/{session_id}")
     async def rename_session(session_id: str, request: Request, member=Depends(member_dependency)):
@@ -416,21 +475,48 @@ def build_agent_runtime_router(
 
     @router.patch("/sessions/{session_id}/project")
     async def move_session(session_id: str, request: Request, member=Depends(member_dependency)):
-        owner, _, _ = authenticate(request, member)
-        if request.query_params:
-            raise fail("invalid_request")
-        service.session(owner, session_id)
-        _, epoch, session_hash = authenticate(request, member, write=True)
+        if hasattr(service, "interactive"):
+            owner, epoch, session_hash = await authenticate_async(
+                request, member, session_id=session_id
+            )
+            if request.query_params:
+                raise fail("invalid_request")
+        else:
+            owner, _, _ = authenticate(request, member)
+            if request.query_params:
+                raise fail("invalid_request")
+            service.session(owner, session_id)
+            _, epoch, session_hash = authenticate(request, member, write=True)
         body = await strict_body(request, {"studyId", "expectedStudyId"}, {"studyId"})
         expected = (
             {"expected_study_id": body["expectedStudyId"]} if "expectedStudyId" in body else {}
         )
-        return service.sessions.move(
-            owner, session_id, body["studyId"], epoch, session_hash, **expected
-        )
+
+        def move():
+            return service.sessions.move(
+                owner, session_id, body["studyId"], epoch, session_hash, **expected
+            )
+
+        if hasattr(service, "interactive"):
+            return await service.interactive.mutate(
+                owner, "move_session", lambda: asyncio.to_thread(move)
+            )
+        return move()
 
     @router.delete("/sessions/{session_id}")
     async def delete_session(session_id: str, request: Request, member=Depends(member_dependency)):
+        if hasattr(service, "interactive"):
+            owner, epoch, session_hash = await authenticate_async(
+                request, member, session_id=session_id
+            )
+            if request.query_params:
+                raise fail("invalid_request")
+            await strict_body(request, set(), optional=True)
+            return await service.interactive.mutate(
+                owner,
+                "delete_session",
+                lambda: service.sessions.delete(owner, session_id, epoch, session_hash),
+            )
         owner, _, _ = authenticate(request, member)
         if request.query_params:
             raise fail("invalid_request")
@@ -465,107 +551,65 @@ def build_agent_runtime_router(
             raise fail("invalid_request")
         if "tool" in body:
             service.skills.registry.resolve(body["tool"], body.get("arguments", {}))
-        if isinstance(body.get("references"), list) and any(
+        local = isinstance(body.get("references"), list) and any(
             isinstance(chip, dict) and chip.get("kind") == "local_file"
             for chip in body["references"]
-        ):
-            check_budget = getattr(service.answer_generator, "check_budget", None)
-            if check_budget is not None:
-                check_budget(body["message"])
-            from .context_work import context_work
-            from .engine import SkillContext
-            from .sse import TurnRuntimeState
+        )
+        check_budget = getattr(service.answer_generator, "check_budget", None)
+        if local and check_budget is not None:
+            check_budget(body["message"])
+        from .context_work import context_work
+        from .engine import SkillContext
+        from .sse import TurnRuntimeState
 
-            detached = detached_request(request)
-            pending = TurnRuntimeState("pending", owner, session_id, epoch)
+        detached = detached_request(request)
+        pending = TurnRuntimeState("pending", owner, session_id, epoch)
 
-            def reserve_local(worker, snapshot):
+        def reserve_local(worker, snapshot):
+            if local or hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
-                normalized = dict(body)
+            normalized = dict(body)
+            if "references" in normalized:
                 normalized["references"] = worker.references.resolve(
-                    owner, normalized["references"], context=SkillContext(worker.skills, snapshot)
+                    owner,
+                    normalized["references"],
+                    context=SkillContext(worker.skills, snapshot),
                 )
-                if "excludedFileIds" in normalized:
-                    from ..local_files.retrieval import validate_exclusions
+            if "excludedFileIds" in normalized:
+                from ..local_files.retrieval import validate_exclusions
 
-                    normalized["excludedFileIds"] = validate_exclusions(
-                        worker,
-                        owner,
-                        session_id,
-                        normalized["excludedFileIds"],
-                        normalized["references"],
-                    )
-                try:
-                    versions = worker.references.snapshot_arguments(
-                        owner, normalized.get("tool"), normalized.get("arguments", {})
-                    )
-                except AgentRuntimeError:
-                    versions = None
-                if normalized.get("tool") in {"research_query", "research_query_draft"}:
-                    arguments = normalized.get("arguments", {})
-                    for project_key in ("projectId", "studyId"):
-                        if project_key in arguments and arguments[project_key] is not None:
-                            if not isinstance(arguments[project_key], str):
-                                raise fail("invalid_request")
-                            worker.project_settings(owner, arguments[project_key])
-                return worker.ledger.reserve_turn(
+                normalized["excludedFileIds"] = validate_exclusions(
+                    worker,
                     owner,
                     session_id,
-                    normalized,
-                    idempotency_key=key,
-                    authz_version=epoch,
-                    report_argument_versions=versions,
+                    normalized["excludedFileIds"],
+                    normalized.get("references", []),
                 )
+            try:
+                versions = worker.references.snapshot_arguments(
+                    owner, normalized.get("tool"), normalized.get("arguments", {})
+                )
+            except AgentRuntimeError:
+                versions = None
+            if normalized.get("tool") in {"research_query", "research_query_draft"}:
+                arguments = normalized.get("arguments", {})
+                for project_key in ("projectId", "studyId"):
+                    if project_key in arguments and arguments[project_key] is not None:
+                        if not isinstance(arguments[project_key], str):
+                            raise fail("invalid_request")
+                        worker.project_settings(owner, arguments[project_key])
+            if not local and not hasattr(service, "interactive"):
+                authenticate(detached, member, write=True)
+            return worker.ledger.reserve_turn(
+                owner,
+                session_id,
+                normalized,
+                idempotency_key=key,
+                authz_version=epoch,
+                report_argument_versions=versions,
+            )
 
-            row = await context_work(service, pending, reserve_local)
-            return dict(
-                turnId=row["turn_id"],
-                sessionId=session_id,
-                state=row["state"],
-                eventsUrl=f"/api/agent/turns/{row['turn_id']}/events",
-                reservationId=row["turn_id"],
-                requestedSkill=requested_skill(body),
-            )
-        if "references" in body:
-            from .engine import SkillContext
-            from .sse import TurnRuntimeState
-
-            reference_context = SkillContext(
-                service.skills, TurnRuntimeState("pending", owner, session_id, epoch)
-            )
-            body["references"] = service.references.resolve(
-                owner, body["references"], context=reference_context
-            )
-        if "excludedFileIds" in body:
-            from ..local_files.retrieval import validate_exclusions
-
-            body["excludedFileIds"] = validate_exclusions(
-                service, owner, session_id, body["excludedFileIds"], body.get("references", [])
-            )
-        try:
-            report_versions = service.references.snapshot_arguments(
-                owner, body.get("tool"), body.get("arguments", {})
-            )
-        except AgentRuntimeError:
-            # Keep tool validation failures on the existing execution path.
-            # Without a complete snapshot this turn can never be auto-retried.
-            report_versions = None
-        if body.get("tool") in {"research_query", "research_query_draft"}:
-            arguments = body.get("arguments", {})
-            for project_key in ("projectId", "studyId"):
-                if project_key in arguments and arguments[project_key] is not None:
-                    if not isinstance(arguments[project_key], str):
-                        raise fail("invalid_request")
-                    service.project_settings(owner, arguments[project_key])
-        authenticate(request, member, write=True)
-        row = service.ledger.reserve_turn(
-            owner,
-            session_id,
-            body,
-            idempotency_key=key,
-            authz_version=epoch,
-            report_argument_versions=report_versions,
-        )
+        row = await context_work(service, pending, reserve_local)
         return dict(
             turnId=row["turn_id"],
             sessionId=session_id,
@@ -596,24 +640,54 @@ def build_agent_runtime_router(
         authenticate(request, member)
         return JSONResponse(turn_sources(service, owner, turn_id))
 
+    async def begin_member_auth(request: Request):
+        request.state.agent_auth_began = monotonic()
+
+    async def stream_member(_=Depends(begin_member_auth), member=Depends(member_dependency)):
+        return member
+
     @router.get("/turns/{turn_id}/events")
     @router.post("/turns/{turn_id}/events")
-    async def events(turn_id: str, request: Request, member=Depends(member_dependency)):
-        owner, _, session_hash = await authenticate_async(request, member, stream=True)
+    async def events(turn_id: str, request: Request, member=Depends(stream_member)):
+        timings = request.state.agent_handshake_timings
+        try:
+            owner, _, session_hash = await authenticate_async(request, member, stream=True)
+        finally:
+            timings["auth_ms"] = (monotonic() - request.state.agent_auth_began) * 1000
+            request.state.agent_auth_finished = True
         if request.method == "POST":
             await strict_body(request, set(), optional=True)
-        state = await service.load_state(owner, turn_id)
+        began = monotonic()
+        try:
+            state = await service.load_state(owner, turn_id)
+        finally:
+            timings["state_read_ms"] = (monotonic() - began) * 1000
         request.state.agent_observed_turn = state.turn_id
         headers = request.headers.getlist("last-event-id")
         if len(headers) > 1:
             raise fail("stream_resume_unavailable")
         handle = await service.streams.connect(
-            state, auth_session_hash=session_hash, last_event_id=headers[0] if headers else None
+            state,
+            auth_session_hash=session_hash,
+            last_event_id=headers[0] if headers else None,
+            timings=timings,
         )
         return CancellableSSEResponse(service.streams, state, handle)
 
     @router.post("/turns/{turn_id}/cancel")
     async def cancel(turn_id: str, request: Request, member=Depends(member_dependency)):
+        if hasattr(service, "interactive"):
+            owner, _, _ = await authenticate_async(request, member)
+            await service.load_state(owner, turn_id)
+            await strict_body(request, set(), optional=True)
+            detached = detached_request(request)
+            changed = await service.cancel_turn(
+                turn_id, authorize=lambda: authenticate(detached, member, write=True)
+            )
+            return JSONResponse(
+                await asyncio.to_thread(service.turn_payload, owner, turn_id),
+                status_code=202 if changed else 200,
+            )
         owner, _, _ = authenticate(request, member)
         service.state(owner, turn_id)
         authenticate(request, member, write=True)
@@ -638,12 +712,27 @@ def build_agent_runtime_router(
 
     @router.patch("/projects/{study_id}/settings")
     async def update_settings(study_id: str, request: Request, member=Depends(member_dependency)):
-        owner, _, _ = authenticate(request, member)
-        service.project_settings(owner, study_id)
-        _, epoch, session_hash = authenticate(request, member, write=True)
+        if hasattr(service, "interactive"):
+            owner, epoch, session_hash = await authenticate_async(request, member)
+            await asyncio.to_thread(service.project_settings, owner, study_id)
+        else:
+            owner, _, _ = authenticate(request, member)
+            service.project_settings(owner, study_id)
+            _, epoch, session_hash = authenticate(request, member, write=True)
         body = await strict_body(request, set(DEFAULT_SETTINGS))
         if not body or any(type(value) is not bool for value in body.values()):
             raise fail("invalid_request")
+        if hasattr(service, "interactive"):
+            return await service.interactive.mutate(
+                owner,
+                "settings",
+                lambda: asyncio.to_thread(
+                    save_settings, owner, epoch, session_hash, study_id, body
+                ),
+            )
+        return save_settings(owner, epoch, session_hash, study_id, body)
+
+    def save_settings(owner, epoch, session_hash, study_id, body):
         with control_store.transaction() as control:
             service.ledger.authorize(
                 owner, epoch, write=True, auth_session_hash=session_hash, db=control

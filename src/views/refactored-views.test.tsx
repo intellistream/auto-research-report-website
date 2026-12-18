@@ -20,7 +20,7 @@ const report = sampleReport as unknown as Report;
 const days = Object.keys(catalog.days).sort().reverse();
 
 describe("refactored website views", () => {
-  it("renders the redesigned overview hero, executive KPI cards, lifecycle explorer, and spotlight", () => {
+  it("renders the inference overview and guide before the archive without the issue cover", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/"]}>
         <SiteLayout catalog={catalog} days={days} wide>
@@ -31,17 +31,38 @@ describe("refactored website views", () => {
 
     expect(html).toContain("推理性能研报");
     expect(html).toContain(days[0]);
-    expect(html).toContain("累计工程 PR（去重）");
-    expect(html).toContain("沿着推理流程，查看社区改动");
-    expect(html).toContain("显示完整连线");
+    expect(html).not.toContain("overview-hero");
+    expect(html).not.toContain("阅读本期");
+    expect(html).toContain("流程详解");
+    expect(html.indexOf("推理优化全景")).toBeLessThan(html.indexOf("近期研究动态"));
+    expect(html).toContain("累计去重 PR");
+    expect(html).toContain("推理流程");
+    expect(html).toContain("完整连线");
+    expect(html).toContain("社区 PR 趋势");
+    expect(html).toContain("累计方向占比");
+    expect(html).not.toContain("overview-kpi-grid");
     expect(html).not.toContain("展开完整推理生命周期连线全图");
     expect(html).toContain("ACL Graph：昇腾推理图执行");
     expect(html).toContain("核心推理技术专题");
+    expect(html).toContain('href="/reports/latest"');
+    expect(html).toContain('href="/topics/kv-reuse"');
+    expect(html).toContain('href="/topics/pd-disaggregation"');
+    expect(html).toContain('href="/group-mods?view=research-community"');
+    expect(html).toContain("你想研究什么？");
+    expect(html.match(/class="research-day"/g)).toHaveLength(4);
+    const leads = topics.topics.find(t => t.id === "speculative-decoding")!.entries.length;
+    expect(html).toContain(`社区线索 ${leads} 条`);
+    expect(html).toContain('href="/topics/speculative-decoding?view=analysis"');
+    expect(html).toContain('href="/topics/speculative-decoding?view=evidence"');
+    expect(html).not.toContain("图回放（105 PR）");
     expect(html).toContain("分布式推理控制面：调度、KV 与实例池");
     expect(html).toContain('href="/topics/distributed-inference-control-plane"');
-    expect(html).toContain("导引 · 专题剖析");
-    for (const stale of ["学术综述", "动态报告", "11 PR"]) expect(html).not.toContain(stale);
-    expect(html).toContain("近期日报速览");
+    expect(html).toContain('href="/topics/aclgraph"');
+    // The daily matrix can legitimately have a cell with 11 PRs.
+    const spotlight = html.slice(html.indexOf("核心推理技术专题"));
+    expect(spotlight).not.toContain("11 PR");
+    for (const stale of ["学术综述", "动态报告"]) expect(html).not.toContain(stale);
+    expect(html).toContain("近期研究动态");
   });
 
   it("groups archive issues by month and exposes cross-issue search & stage filtering", () => {
@@ -51,11 +72,8 @@ describe("refactored website views", () => {
       </MemoryRouter>,
     );
 
-    expect(html).toContain("日报档案");
-    expect(html).toContain("累计发布期次");
-    expect(html).toContain("2026 年 11 月");
-    expect(html).toContain("2026 年 10 月");
-    expect(html).toContain("历史 Word 原件归档 ZIP");
+    for (const day of days) expect(html).toContain(`href="/reports/${day}"`);
+    expect(html.indexOf(days[0])).toBeLessThan(html.indexOf(days.at(-1)!));
   });
 
   it("parses engineering entry anatomy (问题 / 方法 / 边界 / 原始来源) cleanly in the report reader", () => {
@@ -82,9 +100,6 @@ describe("refactored website views", () => {
 
     expect(html).toContain(report.title);
     expect(html).toContain("一 本日归纳");
-    expect(html).toContain("anatomy-tag tone-problem");
-    expect(html).toContain("anatomy-tag tone-method");
-    expect(html).toContain("anatomy-tag tone-effect");
     expect(html).toContain("原始来源");
     expect(html).toContain("vLLM #61788");
   });

@@ -10,7 +10,9 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
-from .models import AuthError, CurrentMember
+from ..interactive_writes import fenced
+from ..request_timing import measure
+from .models import AuthError, AuthNotice, CurrentMember, safe_diagnostic_id
 from .security import fingerprint
 
 Pathish = str | os.PathLike[str]
@@ -693,7 +695,7 @@ class AuthStore:
                 raise AuthError(401, "session_expired", "登录已过期，请重新登录。")
             return member, session
 
-        with self.connection() as connection:
+        with measure("auth_db_ms"), self.connection() as connection:
             # A read snapshot keeps member and session checks consistent without a writer lock.
             connection.execute("BEGIN")
             now = self.clock()
@@ -701,7 +703,7 @@ class AuthStore:
             if not touch or (effective_interval > 0 and now - session[1] < effective_interval):
                 return member, min(session[2], session[1] + idle_seconds)
 
-        with self.transaction() as connection:
+        with measure("touch_last_seen_ms"), self.transaction() as connection:
             # Recheck after acquiring the lock: revocation/expiry can race the initial read.
             now = self.clock()
             member, session = read_session(connection, now)
@@ -827,6 +829,7 @@ class AuthStore:
                 "next_offset": offset + limit if len(rows) > limit else None,
             }
 
+    @fenced(lambda store, actor, user_id, *args, **kwargs: user_id)
     def update_member(self, actor, user_id, changes, *, actor_authz_version=None):
         with self.transaction() as connection:
             self._admin(connection, actor, actor_authz_version)
@@ -953,7 +956,7 @@ class AuthStore:
                 ).fetchone()
             )
 
-    def notice(self, code, login, seconds):
+    def notice(self, code, login, seconds, *, diagnostic_id=None):
         if code not in {
             "oauth_failed",
             "member_not_allowed",
@@ -961,6 +964,13 @@ class AuthStore:
             "github_unavailable",
         }:
             code, login = "oauth_failed", None
+        # The nullable payload slot is unused for github_unavailable (no identity
+        # was obtained). Tag it by code, keeping ALL FOUR columns unchanged:
+        # older releases use INSERT ... VALUES(?,?,?,?) and strict schema checks.
+        # They can still read/write these notices on rollback; their GitHub
+        # unavailable message ignores github_login. Never put identity data here.
+        if code == "github_unavailable":
+            login = safe_diagnostic_id(diagnostic_id)
         token = secrets.token_urlsafe(32)
         with self.transaction() as connection:
             connection.execute("DELETE FROM wb_auth_notices WHERE expires_at<=?", (self.clock(),))
@@ -980,7 +990,12 @@ class AuthStore:
             connection.execute(
                 "DELETE FROM wb_auth_notices WHERE token_hash=?", (fingerprint(token),)
             )
-            return row
+            if row is None:
+                return None
+            code, payload = row
+            if code == "github_unavailable":
+                return AuthNotice(code, diagnostic_id=safe_diagnostic_id(payload))
+            return AuthNotice(code, github_login=payload)
 
 
 class _RecoveryAuthStore(AuthStore):

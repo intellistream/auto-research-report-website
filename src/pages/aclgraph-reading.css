@@ -9,10 +9,8 @@
   --reading-warm: #fff2dd;
   --reading-warning: #783d10;
   --reading-warning-rule: #c38844;
-  width: min(100%, 58rem);
   min-width: 0;
   overflow-wrap: anywhere;
-  margin-inline: auto;
   color: var(--reading-ink);
   line-height: 1.65;
 }

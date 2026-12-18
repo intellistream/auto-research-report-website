@@ -65,6 +65,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
             limits: { singleFileBytes: { pdf: 1000000, txt: 1000000, md: 1000000, html: 1000000 }, accountBytes: 10000000, accountFiles: 100 },
             usage: { bytes: 0, files: 0 }, remaining: { bytes: 10000000, files: 100 },
           });
+          if (pathname.endsWith("/research-turns")) return json(response, { items: [], cursor: null, writable: true });
           if (pathname.endsWith("/research-cards")) return json(response, { sessionId: "s1", cards: [] });
           if (pathname === "/api/agent/usage") return json(response, {
             track1: { charged: 0, dailyGenerationLimit: 10, active: 0, activeJobLimit: 2, resetsAt: "2099-01-01T00:00:00Z" },
@@ -74,8 +75,11 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
           if (pathname.endsWith("/evidence")) return json(response, { items: researchArtifactsFixture.evidence, nextCursor: null });
           if (pathname.endsWith("/judgments")) return json(response, { items: researchArtifactsFixture.judgments, nextCursor: null });
           if (pathname.endsWith("/mechanism-matrix")) return json(response, { items: researchArtifactsFixture.matrix });
-          if (pathname.endsWith("/material-manifests")) return json(response, {
-            ...readableManifestFixture, manifest: { ...readableManifestFixture.manifest!, query: body.query, mode: body.mode },
+          if (pathname.endsWith("/research-materials/preview")) return json(response, {
+            view: { ...readableManifestFixture, manifest: { ...readableManifestFixture.manifest!, query: body.query } },
+            manifestId: readableManifestFixture.id, revision: 1, scopeDigest: readableManifestFixture.manifest!.digest, estimatedMaxCalls: 3, expiresAt: 1234567890,
+            files: [{ fileId: "private-pdf", filename: "paper.pdf", parseVersion: "parse-v1", locationId: "private-location-3",
+              totalPages: 19, textPages: 19, selectedRanges: [[3,3]], estimatedPages: [3], visualPendingPages: [5], unreadablePages: [] }],
           }, 201);
           if (pathname.endsWith("/confirm-and-start") && method === "POST") {
             run = { ...structuredClone(skillRunPartialFixture), skillKey: body.skillKey, manifestId: readableManifestFixture.id }; return json(response, run, 202);
@@ -95,6 +99,7 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
             response.write(wire.slice(0, 23)); response.end(wire.slice(23));
             return;
           }
+          if (pathname.includes("/verification")) return json(response, null);
           if (pathname.includes("/artifacts/")) return json(response, skillRunArtifactFixture);
           if (pathname.includes("/skill-runs/")) return json(response, run);
           unexpected.push(`${method} ${pathname}`); return json(response, { error: "unmocked route" }, 500);
@@ -168,7 +173,6 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       expect(response!.headers()["content-security-policy"]).toBe(csp);
       if (route === "/research") {
         await page.locator("main .wb-login .wb-actions a").first().waitFor();
-        expect(await page.locator("main").innerText()).not.toContain("正在打开研究查询…");
         expect(calls.some(call => call.path === "/api/session")).toBe(true);
       } else if (route === "/topics") await page.getByRole("heading", { name: "技术专题", exact: true }).waitFor();
       else await page.locator(".reader-v3 .reader-title-block").waitFor();
@@ -185,12 +189,15 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       await page.getByRole("button", { name: "会话 p1", exact: true }).waitFor();
       const input = page.getByRole("textbox", { name: "消息", exact: true });
       await input.fill(`@${skill.label} 分析这篇论文的机制与实验`);
+      await page.getByRole("tab", { name: "项目资料", exact: true }).click();
+      for (const item of researchArtifactsFixture.evidence) await page.getByRole("checkbox", { name: "本次引用 " + item.sourceKey, exact: false }).check();
+      await page.getByRole("tab", { name: "当前成果", exact: true }).click();
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await page.getByRole("region", { name: "材料确认清单", exact: true }).waitFor();
       expect(calls.filter(call => call.path.endsWith("/confirm-and-start"))).toHaveLength(0);
-      const manifest = calls.find(call => call.path.endsWith("/material-manifests"))!;
-      expect(manifest.body).toMatchObject({ mode: "local_skill", projectId: "p1" });
-      expect(manifest.body.selections).toHaveLength(3);
+      const manifest = calls.find(call => call.path.endsWith("/research-materials/preview"))!;
+      expect(manifest.body).toMatchObject({ files: [], projectId: "p1" });
+      expect(manifest.body.evidenceIds).toHaveLength(3);
       await page.getByRole("button", { name: "确认并开始分析", exact: true }).click();
       await page.getByRole("heading", { name: "合成精读笔记" }).waitFor();
       await page.getByText(skillRunArtifactFixture.markdown.split("\n")[1], { exact: true }).waitFor();
@@ -205,16 +212,16 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
         if (name === "项目资料") expect(await page.getByLabel("项目 p1 证据条数").innerText()).toBe("3");
         if (name === "项目资料") {
           await page.getByRole("button", { name: "对照矩阵", exact: true }).click();
-          await page.getByRole("region", { name: "机制对照矩阵", exact: true }).waitFor();
-          expect(await page.locator("[data-relation='supports']").count()).toBe(1);
-          expect(await page.locator("[data-relation='unknown']").count()).toBe(1);
+          const matrix = page.getByRole("region", { name: "机制对照矩阵", exact: true });
+          await expect.poll(() => matrix.locator("[data-relation='supports']").count()).toBe(1);
+          expect(await matrix.locator("[data-relation='unknown']").count()).toBe(1);
           await page.getByRole("button", { name: "对照矩阵", exact: true }).click();
           expect(await page.locator(".wb-canvas > div").count()).toBe(6);
           await page.getByRole("button", { name: "修订", exact: true }).click();
           expect(await page.getByRole("textbox", { name: "判断内容", exact: true }).inputValue()).toBe(researchArtifactsFixture.judgments[0].claim);
         }
       }
-      for (const suffix of ["/evidence", "/judgments", "/mechanism-matrix", "/material-manifests", "/confirm-and-start", "/events", "/artifacts/reading-A"]) {
+      for (const suffix of ["/evidence", "/judgments", "/mechanism-matrix", "/research-materials/preview", "/confirm-and-start", "/events", "/artifacts/reading-A"]) {
         expect(calls.some(call => call.path.endsWith(suffix)), suffix).toBe(true);
       }
       expect(calls.some(call => call.path.endsWith("/turns"))).toBe(false);
@@ -223,6 +230,154 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
     } catch (error) {
       await page.screenshot({ path: path.join(evidenceDir, `failure-${key}.png`) });
       throw error;
+    } finally { await context.close(); }
+  }, 30_000);
+
+  const workflows = [
+    ["paper_reading", "reading_note", ["ingest_evidence", "causal_chain_reading", "ppt_outline_synthesis"]],
+    ["problem_definition", "route_card", ["boundary_extraction", "limitation_wall_analysis", "route_card_drafting"]],
+    ["method_design", "experiment_plan", ["falsification_hypothesis", "minimal_experiment_plan"]],
+    ["review_diagnosis", "review", ["claim_evidence_audit", "weakness_and_rebuttal_diagnosis"]],
+  ] as const;
+  it.each(workflows)("reads the latest %s report under strict CSP", async (key, kind, stages) => {
+    loggedIn = true;
+    const { page, context, clean } = await observedPage();
+    const errors: string[] = [];
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    const reading = key === "paper_reading";
+    const revision = reading ? 2 : stages.length;
+    const artifacts = stages.map((stage, i) => ({
+      id: stage, kind: stage === "ppt_outline_synthesis" ? "ppt_outline" as const : kind,
+      revision: stage === "ppt_outline_synthesis" ? 1 : i + 1,
+      state: i === stages.length - 1 ? "ready" as const : "partial" as const,
+    })).sort((a, b) => a.kind.localeCompare(b.kind));
+    const snapshot = { ...skillRunPartialFixture, workflowVersion: "research-v2", skillKey: key, state: "completed", revision: 10,
+      phase: stages.at(-1), nextStage: null, errorCode: null, completedStages: stages, artifacts };
+    const paragraph = "将请求按上下文长度分桶，在相同显存预算下重放到达序列。长输入占用连续计算窗口，短请求只能排队等待。分块预填充缩短了单次阻塞时间，但也增加了调度开销。";
+    const report = [
+      "# 长上下文推理中的调度与尾延迟", "## 一、核心发现", paragraph,
+      "### 因果链与证据", "长输入集中到达 → 预填充阻塞解码 → 尾延迟升高 [材料 1 · p. 8]",
+      "## 二、实验对照", "下表仅为合成示例，延迟单位为毫秒。",
+      "|策略|并发数|输入长度|输出长度|显存占用|首字延迟|逐字延迟|排队时间|吞吐量|命中率|批次大小|尾延迟|",
+      "|" + "---|".repeat(12), "|固定批次|32|8192|512|68 GB|410|31|190|860|41%|16|790|",
+      "|分块预填充|32|8192|512|66 GB|360|28|130|892|43%|16|610|",
+      "### 复现实验", "计算相对降幅 Δ = (T₀ − T₁) / T₀。", "```python", "delta = (base - chunked) / base", "```",
+      "## 三、适用边界", ...Array<string>(25).fill(paragraph), "## 四、反证条件", paragraph,
+    ].join("\n");
+    try {
+      let redacted = false;
+      let started = false;
+      await page.route("**/research-turns", route => route.fulfill({ json: {
+        items: started && !redacted ? [{ ...snapshot, runId: snapshot.id, artifactRefs: artifacts, createdAt: 1, summary: "分析长上下文", nextAction: "read" }] : [],
+        cursor: null, writable: true,
+      } }));
+      await page.route("**/confirm-and-start", route => { started = true; return route.fulfill({ status: 202, json: snapshot }); });
+      await page.route("**/skill-runs/**", route => {
+        const url = route.request().url();
+        if (url.endsWith("/events")) return route.fulfill({ contentType: "text/event-stream",
+          body: encodeSkillRunEvent(skillRunEventFixture("run.terminal", { state: "completed", nextStage: null, errorCode: null }, 10, 10)) });
+        if (url.includes("/verification")) return route.fulfill({ contentType: "application/json", body: "null" });
+        const index = artifacts.find(item => url.endsWith("/artifacts/" + item.id));
+        return route.fulfill({ json: index ? { ...skillRunArtifactFixture, ...index,
+          markdown: index.kind === kind && index.revision === revision ? report : "# " + index.id } : redacted ? { ...snapshot, sourceRedacted: true } : snapshot });
+      });
+      await page.goto(origin + "/#/research?project=p1&session=s1");
+      await page.getByRole("button", { name: "会话 p1", exact: true }).waitFor();
+      await page.getByRole("textbox", { name: "消息" }).fill("@" + NATURE_SKILLS[key].label + " 分析长上下文推理的调度瓶颈");
+      await page.getByRole("tab", { name: "项目资料", exact: true }).click();
+      for (const item of researchArtifactsFixture.evidence) await page.getByRole("checkbox", { name: "本次引用 " + item.sourceKey, exact: false }).check();
+      await page.getByRole("tab", { name: "当前成果", exact: true }).click();
+      await page.getByRole("button", { name: "发送", exact: true }).click();
+      await page.getByRole("button", { name: "确认并开始分析" }).click();
+      const body = page.locator(".wb-skill-artifact:visible .wb-research-markdown");
+      await body.getByText("长上下文推理中的调度与尾延迟").waitFor();
+      await page.getByText("分析长上下文", {exact:true}).waitFor();
+      expect(await page.locator(".wb-agent-welcome").count()).toBe(0);
+      expect(await page.locator(".wb-research-turn").count()).toBe(1);
+      if (reading) {
+        await page.locator(".wb-skill-artifact:visible").getByText("引用段落",{exact:true}).click();
+        await page.getByRole("button",{name:/^3 · 将请求/}).click();
+        await page.getByText("引用 v2 · 第 3 行").waitFor();
+        await page.getByText("取消引用").click();
+      }
+      const history = page.locator(".wb-output-switch details");
+      await history.locator("summary").click();
+      await history.getByRole("button", { name: /阶段草稿 v1/ }).click();
+      await body.getByText(stages[0]).waitFor();
+      await history.locator("summary").click();
+      await page.getByRole("button", { name: /最终报告/ }).click();
+      await body.getByText("长上下文推理中的调度与尾延迟").waitFor();
+      if (reading) {
+        for (const width of [1280, 1440]) {
+          await page.setViewportSize({ width, height: width * 5 / 8 });
+          for (const mode of ["default", "focus", "full"]) {
+            if (mode === "focus") await page.getByRole("button", { name: "阅读优先" }).click();
+            if (mode === "full") await page.getByRole("button", { name: "全屏阅读" }).click();
+            const metrics = await body.evaluate(el => {
+              const pane = el.closest(".wb-agent-reader")!.getBoundingClientRect();
+              const top = el.getBoundingClientRect().top - pane.top;
+              const input = document.querySelector<HTMLTextAreaElement>(".wb-agent-main textarea")!;
+              return { width: pane.width, height: pane.height, top, visible: pane.height - top,
+                input: input.getBoundingClientRect().width, overflow: document.documentElement.scrollWidth - innerWidth };
+            });
+            results.push({ width, mode, metrics });
+            expect(await body.evaluate(el => {
+              const panel = el.closest(".wb-research-tabpanel")!;
+              return Math.max(panel.scrollWidth - panel.clientWidth, el.scrollWidth - el.clientWidth);
+            })).toBe(0);
+            expect(metrics.top).toBeLessThanOrEqual(215);
+            expect(metrics.overflow).toBe(0);
+            if (mode !== "full") {
+              expect(metrics.input).toBeGreaterThan(380);
+              expect(await page.getByRole("textbox", { name: "消息" }).isEditable()).toBe(true);
+            }
+            const capture = (label: string) => page.screenshot({ path: path.join(evidenceDir, label + ".png") });
+            if (width === 1280 && mode === "default") await capture("reader-default");
+            if (width === 1280 && mode === "focus") {
+              await page.getByText("章节目录", { exact: true }).click();
+              await capture("reader-focus");
+              await page.getByText("章节目录", { exact: true }).click();
+            }
+            if (width === 1440 && mode === "full") {
+              await capture("reader-full");
+              await page.getByText("章节目录", { exact: true }).click();
+              await page.getByRole("button", { name: "二、实验对照" }).click();
+              const table = body.locator(".wb-paper-table");
+              await page.waitForFunction(() => {
+                const heading = document.querySelectorAll(".wb-skill-artifact:not([hidden]) [data-section]")[2];
+                const panel = heading.closest(".wb-research-tabpanel")!;
+                return Math.abs(heading.getBoundingClientRect().top - panel.getBoundingClientRect().top) < 2;
+              });
+              expect(await table.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+              await table.evaluate(el => el.scrollTo({ left: el.scrollWidth, behavior: "instant" }));
+              expect(await table.evaluate(el => Math.abs(el.scrollWidth - el.clientWidth - el.scrollLeft))).toBeLessThan(1);
+              await capture("reader-table");
+            }
+          }
+          await page.getByRole("button", { name: "退出全屏" }).click();
+          await page.getByRole("button", { name: "均衡三栏" }).click();
+        }
+      }
+      if (reading) {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        results.push({ width: 390, overflow });
+        expect(overflow).toBe(0);
+        await page.setViewportSize({ width: 1440, height: 900 });
+        // Leave both the outline and the old revision mounted during a same-revision revocation.
+        await page.getByText("章节目录", { exact: true }).click();
+        await history.locator("summary").click();
+        const start = Date.now();
+        redacted = true;
+        await page.locator(".wb-skill-artifact").first().waitFor({ state: "detached", timeout: 5_000 });
+        const remaining = await page.locator("body").textContent();
+        for (const fragment of ["长上下文推理中的调度与尾延迟", "复现实验", "ppt_outline_synthesis", "ingest_evidence", "private-pdf"]) {
+          expect(remaining).not.toContain(fragment);
+        }
+        results.push({ name: "same revision revocation", elapsedMs: Date.now() - start });
+      }
+      expect(errors).toEqual([]);
+      await clean("reader " + key);
     } finally { await context.close(); }
   }, 30_000);
 });

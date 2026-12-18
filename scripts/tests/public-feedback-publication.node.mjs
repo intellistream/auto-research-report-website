@@ -209,7 +209,8 @@ test("historical reuse distinguishes rendering noise, real content updates and i
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("real publisher preserves pixels-only archives, accepts live content, and rejects incomplete sources", { timeout: 300000 }, async t => {
+// The serial publication scenarios can exceed five minutes on CI. Keep the 90s limit per command.
+test("real publisher preserves pixels-only archives, accepts live content, and rejects incomplete sources", { timeout: 480000 }, async t => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "feedback-topic-test-")));
   let server, browser;
   async function write(path, value) {
@@ -229,7 +230,11 @@ test("real publisher preserves pixels-only archives, accepts live content, and r
     return JSON.parse(await readFile(join(dir, "public/feedback-pages/index.json"), "utf8"))[route];
   }
   try {
-    for (const path of ["src", "schemas", "public", "topics", "workloads", "data/group-research/inference-stage-mapping.v1.json", "index.html", "vite.config.ts", "package-lock.json", "package.json"])
+    for (const path of [
+      "src", "schemas", "public", "topics", "workloads", "index.html", "vite.config.ts", "package-lock.json", "package.json",
+      "data/group-research/inference-stage-mapping.v1.json", "data/group-research/research-atlas.v1.json",
+      "data/group-research/research-audit.v3.json", "data/group-research/research-comparisons.v1.json",
+    ])
       await cp(join(root, path), join(dir, path), { recursive: true,
         filter: path => !path.endsWith("feedback-pages") });
     await symlink(join(root, "node_modules"), join(dir, "node_modules"), "junction");

@@ -7,11 +7,12 @@ import type { NoteLookupPage } from "./agent-note-results";
 import type { Study } from "./workbench-api";
 import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
 import { THINKING_PHASE_LABELS, RESEARCH_DAYS, researchReportAvailability, normalizeResearchQuery, validResearchQuery, type AgentFailureRecord, type LocalResearchDraft } from "./workbench-agent-state";
+import { dateText } from "./workbench-ui";
 import { parseResearchQuality, researchQualityCopy, researchReasonLabel, researchRequirementLabel, researchTitle } from "./workbench-quality";
 
 export function ThinkingPhaseCard({ phase, status }: { phase: AgentThinkingPhase; status?: AgentThinkingStatus }) {
   if (!Object.hasOwn(THINKING_PHASE_LABELS, phase)) return null;
-  return <details className="wb-agent-thinking-card"><summary role="status">{THINKING_PHASE_LABELS[phase]}{status === "completed" ? " · 已完成" : "…"}</summary></details>;
+  return <div className="wb-agent-thinking-card assistant-thinking" role="status">{THINKING_PHASE_LABELS[phase]}{status === "completed" ? " · 已完成" : "…"}</div>;
 }
 export function RetrievalTraceCard({ hits, sourceArchived, summary, onOpenReport, onOpenLocalFile }: {
   hits?: RetrievalTraceHit[]; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; sourceArchived?: boolean; summary?: string; onOpenReport?: (id: string, sectionId?: string) => void;
@@ -91,7 +92,7 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
     </div>
   </section>;
 }
-const progressLabels: Record<string, string> = { queued: "排队中", searching: "搜索", synthesizing: "综合", supplementing: "补充检索", reviewing: "审阅", revising: "修订", rendering: "渲染", ready: "研究文件已生成", archived: "已归档", failed: "执行失败", deleted: "已删除", confirming: "正在确认研究状态", confirmed: "已确认，等待调度", rejected: "已取消研究草稿", expired: "确认已过期" };
+const progressLabels: Record<string, string> = { queued: "排队中", processing: "处理中", planning: "制定研究计划", analyzing: "阅读与分析证据", archiving: "保存研究产物", searching: "搜索", synthesizing: "综合", supplementing: "补充检索", reviewing: "审阅", revising: "修订", rendering: "渲染", ready: "研究文件已生成", archived: "已归档", failed: "执行失败", deleted: "已删除", confirming: "正在确认研究状态", confirmed: "已确认，等待调度", rejected: "已取消研究草稿", expired: "确认已过期" };
 export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: ResearchCard; onOpenReport: (id: string) => void; onRefresh?: () => void }) {
   const { phase: reportedPhase, archived, deleted, complete, readableId } = researchReportAvailability(card);
   const phase = /^supplementing(?:_\d+)?$/.test(reportedPhase) ? "supplementing" : reportedPhase;
@@ -102,6 +103,7 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
     <AgentSkillBadge skill={card.toolName} />
     {title !== card.query && <details><summary>完整原提问</summary><p style={{ overflowWrap: "anywhere" }}>{card.query}</p></details>}
     <p role="status">{archived ? "已归档" : deleted ? "已删除" : complete ? copy.status : Object.hasOwn(progressLabels, phase) ? progressLabels[phase] : "等待服务端更新进度"}</p>
+    {card.jobStatus === "running" && typeof card.job?.updatedAt === "string" && Number.isFinite(Date.parse(card.job.updatedAt)) && <p className="wb-agent-meta">最近更新：{dateText(card.job.updatedAt)}</p>}
     {complete && <div aria-label="研究质量">
       <p>{copy.description}</p>
       {quality.bodyProduced === false && <p>本次未形成有证据支持的实质正文。</p>}
@@ -109,8 +111,8 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
       {quality.reasonCodes.length > 0 && <div aria-label="研究限制与停止原因"><strong>研究限制与停止原因</strong><ul>{quality.reasonCodes.map(code => <li key={code}>{researchReasonLabel(code)}</li>)}</ul></div>}
       {Object.keys(quality.evidence).length > 0 && <p className="wb-agent-meta">检索到论文 {quality.evidence.papersRetrieved} 篇 · 已核查阅读 {quality.evidence.papersRead} 篇 · 直接来源 {quality.evidence.directSources} 项 · 间接参考 {quality.evidence.relatedSources} 项</p>}
     </div>}
-    <ol className="wb-agent-progress-stages">{["searching", "synthesizing", "reviewing", "rendering"].map(stage => <li className="wb-agent-progress-stage" key={stage}
-      aria-current={phase === stage ? "step" : undefined} data-state={card.stageHistory?.includes(stage) && phase !== stage ? "complete" : "pending"}>{progressLabels[stage]}</li>)}</ol>
+    <ol className="wb-agent-progress-stages">{["searching", "analyzing", "synthesizing", "reviewing", "rendering", "archiving"].map(stage => <li className="wb-agent-progress-stage" key={stage}
+      aria-current={phase === stage ? "step" : undefined} data-state={card.stageHistory?.includes(stage) && phase !== stage ? "visited" : "pending"}>{progressLabels[stage]}{card.stageHistory?.includes(stage) && phase !== stage && <span>曾进入</span>}</li>)}</ol>
     <div className="wb-agent-progress-badges">{(phase === "supplementing" || phase === "revising") && <span className="wb-agent-revision-badge">{progressLabels[phase]}</span>}
       {(card.reportArchived || phase === "archived") && <span className="wb-agent-archived-badge">原文已归档</span>}</div>
     {(card.errorCode || card.lastErrorCode) && <><p role="alert">报告生成暂时失败，请刷新查看任务状态。</p><details><summary>诊断详情</summary>{card.errorCode || card.lastErrorCode}</details></>}
@@ -131,12 +133,13 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
 }
 export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRetrySupersede, onRetryUncertainTurn, disabled }: { failure: AgentFailureRecord; onResend?: () => void; onRefresh?: () => void; onDismiss?: () => void; onRetrySupersede?: () => void; onRetryUncertainTurn?: () => void; disabled?: boolean }) {
   const titles = { not_sent: "未提交，可重试", status_unknown: "已提交，正在确认", execution_failed: "失败", quota_exceeded: "达到使用上限" };
-  const message = failure.category === "status_unknown" ? "已提交，正在确认状态。请先刷新查看结果，避免重复提交。" : failure.category === "quota_exceeded" ? "当前请求次数较多，请稍后再试。" : /[\u3400-\u9fff]/.test(failure.message) ? failure.message : "请求未能完成，请稍后重试。";
+  const message = failure.category === "status_unknown" && failure.code === "rate_limited"
+    ? "原请求已提交，回答流连接过于频繁。请稍后恢复这个请求。"
+    : failure.category === "status_unknown" ? "已提交，正在确认状态。请先刷新查看结果，避免重复提交。" : /[\u3400-\u9fff]/.test(failure.message) ? failure.message : "请求未能完成，请稍后重试。";
   return <section role="alert" className="wb-agent-failure-card" data-category={failure.category} data-failure-key={failure.key}><h3>{titles[failure.category]}</h3><p>{message}</p>
     <AgentSkillBadge skill={failure.requestedSkill} />
     {failure.category === "status_unknown" && <p>请求可能已被执行。请勿盲目重新发送，以免重复执行或重复计费；请先刷新查看状态。</p>}
     {failure.category === "not_sent" && <p>请求尚未进入执行，可明确重新发送。</p>}
-    {failure.code === "site_budget_exhausted" ? <p>全站试用额度暂不可用，请稍后重试或联系管理员</p> : failure.category === "quota_exceeded" && <p>请稍后再试，或联系管理员。</p>}
     {failure.traceId && <details className="wb-agent-meta"><summary>诊断详情</summary><p>追踪编号：{failure.traceId}</p><p>{failure.code}</p></details>}
     {failure.retryAfterSeconds !== undefined && <p>建议等待 {failure.retryAfterSeconds} 秒后再操作。</p>}
     {failure.category !== "status_unknown" && failure.canResendDraft && onResend && <button disabled={disabled} onClick={onResend}>{failure.category === "not_sent" ? "重新发送" : "明确重试"}</button>}

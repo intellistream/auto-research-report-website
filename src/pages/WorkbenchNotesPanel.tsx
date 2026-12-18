@@ -1,3 +1,5 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
+import { NoteBody } from "./WorkbenchNoteField";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   AgentApiError, isAgentAbortError, isAgentAuthLoss, type AgentRole, type NoteColor, type NotesChangedEvent,
@@ -450,7 +452,7 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
     <h3>笔记</h3>
     {quota && <Notice>本人笔记 {quota.used} / {quota.limit} 条{quota.remaining === 0 ? " · 已达上限，可编辑或删除已有笔记，删除后可新增。" : ""}</Notice>}
     {!effectiveArchived && !structuredReport && <>
-      {props.structureState === "loading" && <Notice>正在加载报告章节，加载完成后可保存章节笔记并跳转原文。</Notice>}
+      {props.structureState === "loading" && <LoadingSkeleton layout="inline" label="正在加载报告章节，加载完成后可保存章节笔记并跳转原文。" />}
       {props.structureState === "failed" && <Notice error>报告章节加载失败。请重试加载，正在编辑的内容会保留。
         {props.onRetryStructure && <button type="button" onClick={props.onRetryStructure}>重试加载结构化报告</button>}</Notice>}
       {props.structureState === "missing" && <Notice>本报告没有结构化章节，笔记位置只能选择整份报告。</Notice>}
@@ -464,7 +466,7 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
       {canWrite && <button type="button" disabled={!notesApi || busy || loading || !!editor} onClick={beginCreate}>新建笔记</button>}
       {notesApi && !conflict && <button type="button" disabled={busy || loading} onClick={() => { void refreshLatest(); }}>刷新最新笔记</button>}
     </div>
-    {loading && <Notice>正在加载笔记…</Notice>}
+    {loading && <LoadingSkeleton layout="inline" label="正在加载笔记…" />}
     {error && <Notice error>{error}</Notice>}
     {conflict && <Notice error><p>{conflict}</p><button type="button" disabled={busy || loading}
       onClick={() => { void refreshLatest(); }}>刷新最新笔记</button></Notice>}
@@ -498,7 +500,7 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
             : "原文位置已变化或版本不匹配，保留笔记内容但不猜测高亮位置。"}</p>}
           {note.highlightText && <blockquote>{note.highlightText}</blockquote>}
         </>}
-        {note.noteMarkdown && <p>{note.noteMarkdown}</p>}
+        {note.noteMarkdown && <NoteBody text={note.noteMarkdown} />}
         {note.tags.length > 0 && <ul className="wb-note-tags" aria-label="标签">{note.tags.map((tag, index) => <li key={`${index}:${tag}`}>{tag}</li>)}</ul>}
         <small>创建：{dateText(note.createdAt)} · 更新：{dateText(note.updatedAt)}</small>
         <div className="wb-note-actions">

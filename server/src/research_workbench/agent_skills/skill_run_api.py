@@ -4,7 +4,7 @@ import asyncio
 import re
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -15,10 +15,13 @@ from ..project_evidence.resolver import EvidenceResolver, fail
 from ..research_contracts import (
     CancelSkillRun,
     CreateSkillRun,
+    ResearchTurnInput,
     ResumeSkillRun,
     SkillArtifact,
     SkillRunView,
 )
+from . import paper_dossier, slide_export
+from . import research_turns as turns
 from .artifact_store import ArtifactStore
 from .material_manifest_api import ConfirmManifest
 from .workflow_runner import WorkflowRunner
@@ -26,7 +29,7 @@ from .workflow_runner import WorkflowRunner
 
 class ConfirmAndStart(ConfirmManifest):
     skillKey: Literal["paper_reading", "problem_definition", "method_design", "review_diagnosis"]
-    workflowVersion: Literal["v1"]
+    workflowVersion: Literal["v1", "research-v2"]
 
 
 class SkillStartResolution(BaseModel):
@@ -53,6 +56,7 @@ def build_skill_run_router(
         clock=clock,
     )
     store = ArtifactStore(runtime_router, research_store, resolver, clock=clock)
+    store.paper_window = getattr(getattr(executor, "config", None), "context_window_tokens", 128000)
     runner = WorkflowRunner(store, executor, timeouts=timeouts)
     router = APIRouter(prefix="/api/agent", route_class=EvidenceRoute)
     router.service, router.runner = store, runner
@@ -132,6 +136,120 @@ def build_skill_run_router(
             background.add_task(runner.execute, actor, result.id)
         return result
 
+    @router.get("/sessions/{sid}/research-turns")
+    async def history(
+        sid: str, request: Request, cursor: str = "", member=Depends(member_dependency)
+    ):
+        parameters(request, {"cursor"})
+        return await asyncio.to_thread(
+            turns.history, store, await identity(request, member), sid, cursor
+        )
+
+    @router.post("/sessions/{sid}/research-turns", status_code=202)
+    async def follow(
+        sid: str, request: Request, background: BackgroundTasks, member=Depends(member_dependency)
+    ):
+        actor = await identity(request, member, write=True)
+        if runner.executor is None and not defer_execution:
+            raise fail(503, "stage_executor_unavailable")
+        rid, created = await asyncio.to_thread(
+            turns.create, store, actor, sid, await body(request, ResearchTurnInput)
+        )
+        result = await asyncio.to_thread(store.get_run, actor, rid)
+        if result.state == "revoked":
+            raise fail(409, "source_revoked")
+        if created and runner.executor is not None:
+            background.add_task(runner.execute, actor, rid)
+        return result
+
+    @router.post("/research-turns/{rid}/accept")
+    async def accept(rid: str, request: Request, member=Depends(member_dependency)):
+        return await asyncio.to_thread(
+            turns.accept,
+            store,
+            await identity(request, member, write=True),
+            rid,
+            await body(request, ResumeSkillRun),
+        )
+
+    @router.get("/skill-runs/{rid}/artifacts/{aid}/export")
+    async def export(
+        rid: str,
+        aid: str,
+        revision: int,
+        format: Literal["md", "pptx"],
+        request: Request,
+        member=Depends(member_dependency),
+    ):
+        parameters(request, {"format", "revision"})
+        actor = await identity(request, member)
+
+        def check():
+            with store.access(actor, rid) as (db, _, row, _):
+                cp = turns.guard(row)
+                _, text = turns.document(db, row, aid, revision, store.clock())
+                if format == "pptx" and row["state"] != "completed":
+                    raise fail(409, "pptx_requires_completed")
+                return ("全稿数字、引文及幻灯片待重新核验\n\n" if cp.get("recheck") else "") + text
+
+        source = await asyncio.to_thread(check)
+        try:
+            data = (
+                source.encode()
+                if format == "md"
+                else await asyncio.to_thread(slide_export.generate, source)
+            )
+        except RuntimeError as exc:
+            code = str(exc)
+            raise fail(
+                504 if code == "export_timeout" else 503,
+                code if code in {"export_timeout", "export_busy"} else "export_unavailable",
+            ) from None
+        except ValueError:
+            raise fail(422, "pptx_invalid_content") from None
+        except OSError:
+            raise fail(503, "export_unavailable") from None
+
+        def verify():
+            if check() != source:
+                raise fail(409, "revision_conflict")
+
+        await asyncio.to_thread(verify)
+
+        async def chunks():
+            for offset in range(0, len(data), 65536):
+                try:
+                    await asyncio.to_thread(verify)
+                except HTTPException:
+                    return
+                yield data[offset : offset + 65536]
+
+        return StreamingResponse(
+            chunks(),
+            headers={
+                "Content-Type": "text/markdown; charset=utf-8"
+                if format == "md"
+                else "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "Content-Disposition": f'attachment; filename="research-v{revision}.{format}"',
+                "Content-Length": str(len(data)),
+            },
+        )
+
+    @router.get("/projects/{project}/paper-dossiers/{aid}")
+    async def dossier(
+        project: str,
+        aid: str,
+        revision: int,
+        request: Request,
+        response: Response,
+        member=Depends(member_dependency),
+    ):
+        parameters(request, {"revision"})
+        response.headers["Cache-Control"] = "no-store"
+        return await asyncio.to_thread(
+            paper_dossier.read, store, await identity(request, member), project, aid, revision
+        )
+
     @router.get("/skill-runs/{runId}", response_model=SkillRunView)
     async def get(runId: str, request: Request, member=Depends(member_dependency)):
         parameters(request, set())
@@ -159,11 +277,38 @@ def build_skill_run_router(
 
     @router.get("/skill-runs/{runId}/artifacts/{artifactId}", response_model=SkillArtifact)
     async def artifact(
-        runId: str, artifactId: str, request: Request, member=Depends(member_dependency)
+        runId: str,
+        artifactId: str,
+        request: Request,
+        response: Response,
+        member=Depends(member_dependency),
     ):
         parameters(request, set())
+        result, length = await asyncio.to_thread(
+            store.get_artifact, await identity(request, member), runId, artifactId, with_length=True
+        )
+        response.headers["X-Artifact-Chars"] = str(length)
+        return result
+
+    @router.get("/skill-runs/{runId}/verification")
+    @router.get("/skill-runs/{runId}/stage-content")
+    async def verification(
+        runId: str,
+        request: Request,
+        artifactId: str | None = None,
+        attempt: int | None = None,
+        stage: str | None = None,
+        member=Depends(member_dependency),
+    ):
+        parameters(request, {"artifactId", "attempt", "stage"})
         return await asyncio.to_thread(
-            store.get_artifact, await identity(request, member), runId, artifactId
+            store.get_verification,
+            await identity(request, member),
+            runId,
+            artifactId,
+            attempt,
+            stage,
+            request.url.path.endswith("/stage-content"),
         )
 
     @router.get("/skill-runs/{runId}/events")

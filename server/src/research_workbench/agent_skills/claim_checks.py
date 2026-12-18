@@ -1,0 +1,489 @@
+"""Conservative extractive checks. Never infer a denominator or missing cost."""
+
+import json
+import re
+import unicodedata
+from decimal import Decimal, localcontext
+from graphlib import CycleError, TopologicalSorter
+
+FIELDS = "model task dataset baseline metric percentile SLO hardware parallelism unit value".split()
+ROW_ROLES = {k.casefold(): k for k in FIELDS[:-2]}
+
+
+def amount(value):
+    if not re.fullmatch(r"\d{1,12}(?:\.\d{1,12})?", str(value)):
+        raise ValueError
+    return Decimal(str(value))
+
+
+def budget(plan):
+    unknown = dict(status="unknown", executable=False)
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 110
+            total = amount(plan["total"])
+            once = amount(plan["once"])
+            minutes, caps, reduce = Decimal(0), Decimal(0), []
+            for i, row in enumerate(plan["rows"]):
+                cards, warm, sample, reps, count, cap = (
+                    amount(row[k])
+                    for k in ("cards", "warmup", "measurement", "repeats", "configs", "cap")
+                )
+                if not sample or any(not n or n != int(n) for n in (cards, reps, count)):
+                    return unknown
+                cost = cards * (warm + sample) * reps * count
+                minutes += cost
+                caps += cap
+                if cost > cap * 60:
+                    reduce.append(i + 1)
+            if not plan["rows"]:
+                return unknown
+            over = bool(reduce or minutes + once * 60 > total * 60 or caps + once > total)
+            return dict(
+                status="budget_exceeded" if over else "within_budget",
+                gpuHours=str((minutes + once * 60) / 60),
+                caps=str(caps),
+                reduceRows=reduce or (list(range(1, len(plan["rows"]) + 1)) if over else []),
+                executable=not over,
+            )
+    except (ValueError, TypeError, KeyError):
+        return unknown
+
+
+_BOUNDARY = re.compile(r"(?<=[。！？；;])|(?<=[.!?])\s+")
+_CLAUSE = re.compile(r"[,，]|\b(?:and|while|whereas|vs\.?|versus|compared\s+(?:to|with))\b", re.I)
+_MISSING = re.compile(
+    r"\b(?:no|not|never|without|omitted|excluded|absent|missing|unavailable|failed|oom|n/a)\b"
+    r"|未评估|未测|缺失|缺席|没有|未能|不支持",
+    re.I,
+)
+# An unlabeled extract is evidence only for roles with recognizable syntax.
+# Unknown vocabularies stay locators until the schema can distinguish them.
+_NUMBER = r"\d+(?:\.\d+)?"
+_ROLES = {
+    "model": rf"(?:[a-z][\w.-]*-)?{_NUMBER}[bmk]|(?:llama|qwen|opt|yi|mistral|gemma|gpt|bert)(?:[-. ]?{_NUMBER})?",
+    "task": r"chat|summari[sz]ation|translation|generation|completion|qa|question answering|classification|reasoning|coding|对话|摘要|翻译|问答",
+    "dataset": r"[\w.-]+(?:bench|dataset|corpus)|sharegpt|wikitext(?:-\d+)?|gsm8k|mmlu|squad|cnn/dailymail|c4",
+    "baseline": r"vllm|mii|orca|tgi|sglang|deepspeed(?:-mii)?|(?:trt|tensorrt)-llm|(?:huggingface|hf|pytorch|transformers)|baseline(?:[- ]?\w+)?",
+    "metric": r"tightening|throughput|goodput|latency|ttft|tpot|itl|accuracy|speedup|attainment|slo attainment|吞吐量|时延|加速比",
+    "percentile": r"p(?:100|[1-9]\d?(?:\.\d+)?)|median|mean|avg|tail",
+    "SLO": rf"(?:slo\s*[:=]?\s*)?(?:tightening|{_NUMBER}\s*%|(?:<=|>=|[<>≤≥])?\s*{_NUMBER}\s*(?:ms|µs|s))",
+    "hardware": r"(?:nvidia\s+)?(?:[ahbl]\d{2,3}[a-z]?|v100|rtx\s?\d{4}|mi\d{3}[a-z]?)(?:[- ]\d+gb)?",
+    "parallelism": r"(?:tp|pp|dp|ep)[1-9]\d*",
+    "unit": r"×|x|%|ms|µs|us|s|(?:tokens?|requests?|req)/s|qps|rps|gpu·h",
+    "value": rf"[+−–-]?{_NUMBER}",
+}
+_RESULT = rf"{_ROLES['value']}\s*(?:{_ROLES['unit']})"
+_SEPARATORS = frozenset(",;:()[]{}\"'，；：（）【】“”‘’")
+
+
+def _separators(text):
+    # A relation, qualifier or unknown punctuation cannot be discarded even
+    # when separated from the measurement by whitespace or brackets.
+    return all(
+        ch.isspace() or (unicodedata.category(ch) != "Sm" and ch in _SEPARATORS) for ch in text
+    )
+
+
+def _bind(text, roles, c, *, result=False):
+    """Match distinct intervals on the original text without deleting tokens."""
+    intervals = []
+    alternatives = {}
+    for role in roles:
+        pattern = r"(?<![\w.])" + re.escape(c[role]) + r"(?!\w)"
+        hits = list(re.finditer(pattern, text, re.I if role in ("model", "baseline") else 0))
+        if len(hits) != 1:
+            return False
+        intervals.append(hits[0].span())
+        alternatives[role] = {
+            other
+            for other in roles
+            if other != role and re.fullmatch(_ROLES[other], hits[0].group(), re.I)
+        }
+        if result and re.fullmatch(_RESULT, hits[0].group(), re.I):
+            alternatives[role].add("result")
+    if result:
+        hits = [
+            m.span()
+            for m in re.finditer(_point(c), text)
+            if not any(a <= m.start() and m.end() <= b for a, b in intervals)
+        ]
+        if len(hits) != 1:
+            return False
+        intervals.extend(hits)
+        # Prose shares one assignment graph. A table cell is bound separately
+        # with no condition roles, so its measurement cannot swap with a header.
+        start, stop = hits[0]
+        alternatives["result"] = {
+            role for role in roles if re.fullmatch(_ROLES[role], text[start:stop], re.I)
+        }
+    end = 0
+    for a, b in sorted(intervals):
+        if a < end or not _separators(text[end:a]):
+            return False
+        end = b
+    if not _separators(text[end:].removesuffix(".")):
+        return False
+    # Each token already has a distinct role. A second complete matching
+    # exists exactly when some tokens can rotate roles around a cycle.
+    try:
+        TopologicalSorter(alternatives).prepare()
+    except CycleError:
+        return False
+    return True
+
+
+def _point(c):
+    return r"(?<![\w.])" + re.escape(c["value"]) + r"\s*" + re.escape(c["unit"]) + r"(?![\w/])"
+
+
+def _bound_value(sentence, statement, c):
+    # A preceding explicitly unmeasured group can be excluded. Parallel
+    # groups sharing a single result have no unique denominator.
+    # A comma immediately introducing the exact point is a tuple delimiter.
+    clauses = _CLAUSE.split(re.sub(r"[,，](?=\s*" + _point(c) + ")", " ", sentence))
+    target = clauses[-1].strip()
+    if any(not _MISSING.search(x) for x in clauses[:-1]) or _MISSING.search(target):
+        return False
+    if not _bind(target, FIELDS[:-2], c, result=True):
+        return False
+    return statement in (sentence, sentence.rstrip(".。;；")) or (
+        len(clauses) == 1 and re.fullmatch(_point(c), statement) is not None
+    )
+
+
+def _table_match(span, statement, c):
+    headers = span["headers"]
+    row = span["row"]
+    if any(len(h) != len(span["cells"]) + 1 for h in headers):
+        return False
+    labels = {h[0].strip().casefold() for h in headers if h[0].strip()}
+    if len(labels) != 1 or (role := ROW_ROLES.get(next(iter(labels)))) is None:
+        return False
+    if row.casefold() != c[role].casefold():
+        return False
+    matches = 0
+    for i, cell in enumerate(span["cells"], 1):
+        column = " ".join(h[i] for h in headers)
+        if not _bind(column, set(ROW_ROLES.values()) - {role}, c) or not _bind(
+            cell, (), c, result=True
+        ):
+            continue
+        # Rendering is used only to compare the quote after structural binding.
+        if statement == f"{row} {column} {cell}" or re.fullmatch(_point(c), statement):
+            matches += 1
+    return matches == 1
+
+
+def _sentences(lines):
+    """Only yield sentences whose exact set of physical lines was cited."""
+    parts = [[x.strip() for x in _BOUNDARY.split(s["text"]) if x.strip()] for s in lines]
+    if any(not p for p in parts):
+        return
+    if len(lines) == 1:
+        start = int("continuesFrom" in lines[0])
+        end = len(parts[0]) - int("continuesTo" in lines[0])
+        yield from parts[0][start:end]
+        return
+    if (
+        len(parts[0]) == 1
+        and "continuesFrom" in lines[0]
+        or len(parts[-1]) == 1
+        and "continuesTo" in lines[-1]
+        or any(len(p) != 1 for p in parts[1:-1])
+    ):
+        return
+    yield _join_lines([parts[0][-1], *(p[0] for p in parts[1:])])
+
+
+def _join_lines(lines):
+    text = "\n".join(lines)
+    return re.sub(r"(?<=[\u3400-\u9fff])\n(?=[\u3400-\u9fff])", "", text).replace("\n", " ")
+
+
+def _supported(ids, spans, statement, c):
+    if not ids or not all(i in spans for i in ids):
+        return False
+    lines = [spans[i] for i in ids]
+    if any(
+        s.get("needsCheck")
+        or s["kind"] in {"axis", "locator_only", "caption", "table_header", "heading"}
+        for s in lines
+    ):
+        return False
+    if any(
+        lines[i].get("continuesTo") != ids[i + 1] or lines[i + 1].get("continuesFrom") != ids[i]
+        for i in range(len(ids) - 1)
+    ):
+        return False
+    statement = statement.strip()
+    if len(lines) > 1:
+        statement = _join_lines([line.strip() for line in statement.splitlines()])
+    if not statement or re.search(r"单调|monoton", statement, re.I):
+        return False
+    numeric = bool(re.search(r"\d", statement) or c.get("value"))
+    if any(k not in _ROLES or not re.fullmatch(_ROLES[k], v, re.I) for k, v in c.items()):
+        return False
+    if numeric and set(c) != set(FIELDS):
+        return False
+    span = lines[0]
+    if span["kind"] == "table":
+        if not span.get("headers") or not span.get("cells"):
+            return False
+        return numeric and _table_match(span, statement, c)
+    candidates = _sentences(lines)
+    if numeric:
+        return sum(_bound_value(x, statement, c) for x in candidates) == 1
+    return (
+        sum(
+            statement in (x, x.rstrip(".。;；")) and all(v.strip() and v in x for v in c.values())
+            for x in candidates
+        )
+        == 1
+    )
+
+
+def verified_fact(claim, spans):
+    """Revalidate historical support before either projection or reuse."""
+    ids = claim["spanIds"]
+    return claim["status"] == "supported" and _supported(
+        ids, spans, claim["statement"], claim["conditions"]
+    )
+
+
+def check(proposal, spans, revision):
+    statement = proposal.get("statement")
+    ids = proposal.get("spanIds", [])
+    counter = proposal.get("counterSpanIds", [])
+    c = proposal.get("conditions", {})
+    if not (
+        isinstance(statement, str)
+        and 0 < len(statement) <= 1000
+        and isinstance(c, dict)
+        and all(isinstance(v, str) and len(v) <= 160 for v in c.values())
+        and set(c) <= set(FIELDS)
+        and all(
+            isinstance(a, list)
+            and len(a) <= 16
+            and all(isinstance(i, str) and i in spans for i in a)
+            for a in (ids, counter)
+        )
+    ):
+        return None
+    role = proposal.get("role")
+    if role not in ("fact", "hypothesis", "attack", "mechanism", "limitation"):
+        return None
+    supported = _supported(ids, spans, statement, c)
+    status = "supported" if supported and not counter else "unverified"
+    if role == "hypothesis":
+        status = "inference"
+    if role == "attack":
+        # Only exact extracts in the same experimental setting can be paired.
+        paired = [
+            sid
+            for sid in counter
+            if c and all(v in spans[sid]["text"] for k, v in c.items() if k != "value")
+        ]
+        status = "disputed" if not supported or paired or counter else "needs_review"
+    if "ci" in proposal and role not in ("hypothesis", "attack"):
+        try:
+            if not isinstance(proposal["ci"], list):
+                return None
+            lo, hi = map(Decimal, map(str, proposal["ci"]))
+            if not lo.is_finite() or not hi.is_finite() or lo > hi or lo <= 0 <= hi:
+                status = "insufficient"
+        except (ArithmeticError, ValueError, TypeError):
+            status = "unverified"
+    return dict(
+        pairedCounterSpanIds=paired if role == "attack" else [],
+        statement=statement,
+        spanIds=ids,
+        counterSpanIds=counter,
+        conditions=c,
+        role=role,
+        status=status,
+        originRevision=revision,
+    )
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate research key")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(value):
+    raise ValueError("non-JSON constant")
+
+
+def _research_tail(raw, start):
+    """Inspect only root object keys, including a key without its colon/value."""
+    opener = re.compile(r"[^\S\r\n]*\{").match(raw, start)
+    if not opener:
+        return False, start
+    pos = opener.end()
+    stack, key = ["{"], True
+    decoder = json.JSONDecoder()
+    fields = {"claims", "budget", "spanids", "counterspanids", "statement", "conditions"}
+    while pos < len(raw):
+        char = raw[pos]
+        if char == '"':
+            try:
+                value, end = decoder.raw_decode(raw, pos)
+            except (ValueError, RecursionError):
+                return (
+                    len(stack) == 1 and key and raw[pos + 1 :].strip().casefold() in fields
+                ), len(raw)
+            if len(stack) == 1 and key:
+                if value.casefold() in fields:
+                    return True, end
+                key = False
+            pos = end
+            continue
+        if char in "{[":
+            stack.append(char)
+        elif char in "}]":
+            stack.pop()
+            if not stack:
+                # A plain object may prefix another root object on this line.
+                # Do not search strings/nested values or cross a line boundary.
+                opener = re.compile(r"[^\S\r\n]*\{").match(raw, pos + 1)
+                if not opener:
+                    return False, pos + 1
+                stack, key = ["{"], True
+                pos = opener.end()
+                continue
+        elif char == "," and len(stack) == 1:
+            key = True
+        pos += 1
+    return False, pos
+
+
+def research_block(raw):
+    """Quarantine every research fence, including unfinished provider drafts.
+
+    Decode exactly one closed object. The only repair allowed is one redundant
+    closing brace after a completely decoded object; no keys/values are invented.
+    Ordinary prose after the closing fence is preserved. Offsets refer to raw.
+    """
+    fence = None
+    start = content = offset = 0
+    blocks = []
+    pollution = None
+    object_end = 0
+    abnormal = False
+    for line in raw.splitlines(keepends=True):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n)?$", line)
+        if fence:
+            if (
+                marker
+                and marker[1][0] == fence[0]
+                and len(marker[1]) >= fence[1]
+                and not marker[2].strip()
+            ):
+                if fence[2]:
+                    blocks.append((start, offset + len(line), raw[content:offset], True))
+                fence = None
+        elif marker and (marker[1][0] != "`" or "`" not in marker[2]):
+            info = marker[2].strip().casefold()
+            research = bool(re.match(r"research\b", info))
+            if research and blocks:
+                pollution = offset
+                break
+            abnormal |= research and info != "research"
+            fence = (marker[1][0], len(marker[1]), research)
+            start, content = offset, offset + len(line)
+        elif blocks and offset >= object_end:
+            # A second raw research object is not ordinary trailing prose.
+            # Strip the contaminated suffix in full; never salvage its facts.
+            polluted, object_end = _research_tail(raw, offset)
+            if polluted:
+                pollution = offset
+                break
+        offset += len(line)
+    if pollution is None and fence and fence[2]:
+        blocks.append((start, len(raw), raw[content:], False))
+    if not blocks:
+        return raw, {}, [], None
+    ranges = [(a, b) for a, b, _, _ in blocks]
+    if pollution is not None:
+        ranges.append((pollution, len(raw)))
+    pieces, cursor = [], 0
+    for a, b in ranges:
+        pieces.append(raw[cursor:a])
+        cursor = b
+    pieces.append(raw[cursor:])
+    body = "".join(pieces).rstrip()
+    recovery = dict(appendixStart=blocks[0][0], quarantinedChars=sum(b - a for a, b in ranges))
+    codes, data = [], {}
+    if pollution is not None:
+        codes.append("research_json_ambiguous")
+    elif abnormal:
+        codes.append("research_json_invalid")
+    elif not blocks[0][3]:
+        codes.append("research_json_incomplete")
+    else:
+        try:
+            text = blocks[0][2].strip()
+            decoder = json.JSONDecoder(
+                parse_float=str, parse_constant=_invalid_constant, object_pairs_hook=_unique_object
+            )
+            data, end = decoder.raw_decode(text)
+            remainder = text[end:].strip()
+            if not isinstance(data, dict) or remainder not in ("", "}"):
+                raise ValueError("invalid research object")
+            if remainder:
+                codes.append("research_json_repaired")
+        except (ValueError, RecursionError):
+            data = {}
+            codes.append("research_json_invalid")
+    recovery["retryRequired"] = any(c != "research_json_repaired" for c in codes)
+    return body, data, codes, recovery
+
+
+def extract(raw, spans, skill, revision, single, warnings=None):
+    """Only strictly decoded, individually rechecked proposals enter the dossier."""
+    body, data, codes, _ = research_block(raw)
+    if warnings is None:
+        warnings = []
+    warnings.extend(codes)
+    claims = []
+    items = data.get("claims")
+    for p in items[:100] if isinstance(items, list) else []:
+        claim = check(p, spans, revision) if isinstance(p, dict) else None
+        if claim:
+            claims.append(dict(id=f"{revision}-{len(claims) + 1}", **claim))
+    if not body.strip():
+        return "", []
+    if any(c["status"] == "unverified" for c in claims):
+        warnings.append("condition_mismatch")
+        body += "\n\n待核对：有提议无法与同一段原文及实验条件唯一匹配。"
+    if any(c["status"] == "insufficient" for c in claims):
+        body += "\n\n置信区间不足以支持方向性结论。"
+    if skill == "method_design":
+        result = budget(data.get("budget"))
+        if not result["executable"]:
+            warnings.append(
+                "budget_exceeded" if result["status"] == "budget_exceeded" else "budget_unknown"
+            )
+            body = re.sub(r"可执行|executable", "待复核", body, flags=re.I)
+        label = {
+            "unknown": "信息不足，待复核",
+            "budget_exceeded": "超出预算，待缩减",
+            "within_budget": "在预算内",
+        }[result["status"]]
+        body += "\n\n预算核对：" + label
+        if "gpuHours" in result:
+            body += f"；合计 {result['gpuHours']} GPU·h"
+        if result.get("reduceRows"):
+            body += "；需缩减第 " + "、".join(map(str, result["reduceRows"])) + " 行"
+    if skill == "problem_definition" and single:
+        body += "\n\n仅与文中工作比较，未做外部查新"
+    if skill == "review_diagnosis":
+        body = "争议与待澄清（指控须人工确认）\n\n" + re.sub(
+            r"major|重大缺陷", "待澄清", body, flags=re.I
+        )
+    return body, claims

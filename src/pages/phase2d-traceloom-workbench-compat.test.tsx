@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // Node Web Crypto supplies jsdom's missing browser primitive.
 import { webcrypto } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { resolve, sep } from "node:path";
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,19 +21,21 @@ configure({ asyncUtilTimeout: 3000 });
 
 // Public HTTP responses come exclusively from the repository. No deployed files,
 // React components, hooks, SDKs, validators or session providers are mocked.
-const publicFiles = import.meta.glob<string>("../../public/**/*.{json,svg}", { eager: true, query: "?raw", import: "default" });
+// Load requested fixtures on demand. Transforming the entire publication archive
+// into JS strings at startup exhausted memory on small CI workers.
+const publicRoot = resolve("public");
 function publicText(path: string) {
-  const text = publicFiles[`../../public/${path}`];
-  if (text === undefined) throw new Error(`Missing repo-local public fixture: ${path}`);
-  return text;
+  const file = resolve(publicRoot, path);
+  if (!file.startsWith(publicRoot + sep) || !/\.(json|svg)$/.test(file)) throw new Error(`Invalid public fixture: ${path}`);
+  return readFile(file, "utf8");
 }
 const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-const topics = JSON.parse(publicText("word-reports/topics.json")) as TopicIndex;
-const catalog = JSON.parse(publicText("word-reports/catalog.json")) as Catalog;
+const topics = JSON.parse(await publicText("word-reports/topics.json")) as TopicIndex;
+const catalog = JSON.parse(await publicText("word-reports/catalog.json")) as Catalog;
 const latestDay = Object.keys(catalog.days).sort().reverse()[0];
 const latestVersion = catalog.days[latestDay].versions.find(row => row.sha256 === catalog.days[latestDay].current)!;
-const dailyReport = JSON.parse(publicText(`word-reports/${latestVersion.path}`)) as Report;
-const groupIndex = JSON.parse(publicText("group-research/index.json")) as GroupIndex;
+const dailyReport = JSON.parse(await publicText(`word-reports/${latestVersion.path}`)) as Report;
+const groupIndex = JSON.parse(await publicText("group-research/index.json")) as GroupIndex;
 const figures = ["online-diagnosis.svg", "timing-boundaries.svg", "workload-baseline.svg", "workload-optimization.svg"];
 const topicHeadings = {
   "inference-diagnosis": "推理优化定位",
@@ -97,9 +101,16 @@ function mount(path: string) {
 }
 const mainNav = () => within(screen.getByRole("navigation", { name: "主导航" }));
 async function followNav(name: string) { fireEvent.click(mainNav().getByRole("link", { name })); await settle(); }
-function accountMenu() {
-  const menus = screen.getAllByLabelText("账号菜单 researcher").filter(element => !element.closest("[hidden]"));
-  return menus.find(element => element.closest(".wb-agent-sidebar-footer")) || menus[0];
+async function traceLoomLink() {
+  const search = await screen.findByRole("textbox", { name: "检索 MOD" });
+  fireEvent.change(search, { target: { value: "TraceLoom" } });
+  const card = await screen.findByRole("article", { name: "TraceLoom 推理时间线分析" });
+  fireEvent.click(within(card).getByText("TraceLoom 推理时间线分析"));
+  return within(card).findByRole("link", { name: "查看完整说明与依据" });
+}
+function openAccountMenu() {
+  fireEvent.click(screen.getByLabelText("账号菜单 researcher"));
+  return within(screen.getByRole("navigation", { name: "账号操作" }));
 }
 async function readyWorkbench(withReport = true) {
   await screen.findByRole("region", { name: "个人 Agent 研究工作区" });
@@ -162,16 +173,18 @@ beforeEach(async () => {
     const url = new URL(String(input), "http://fixture.test"), path = url.pathname, method = init.method ?? "GET";
     const body = init.body ? JSON.parse(String(init.body)) : {};
     // Serve only the actual published index and content-addressed documents.
+    if (method === "GET" && path === "/api/feedback/v1/topic-comments" && url.searchParams.has("source"))
+      return json({ items: [], next: null });
     // Other feedback endpoints still reach the unexpected-request assertion.
     if (method === "GET" && /^\/feedback-pages\/(?:index\.json|documents\/[a-f0-9]{64}\.json)$/.test(path)) {
-      const bytes = publicText(path.slice(1));
+      const bytes = await publicText(path.slice(1));
       const response = new Response(bytes, { headers: { "Content-Type": "application/json" } });
       // Native Blob buffers share Node WebCrypto's realm; keep real SHA-256 verification.
       response.arrayBuffer = () => new FetchBlob([bytes]).arrayBuffer();
       return response;
     }
     if (/^\/(word-reports|group-research|topic-assets|data|evidence)\//.test(path)) {
-      return new Response(publicText(path.slice(1)), { headers: { "Content-Type": path.endsWith(".json") ? "application/json" : "text/plain" } });
+      return new Response(await publicText(path.slice(1)), { headers: { "Content-Type": path.endsWith(".json") ? "application/json" : "text/plain" } });
     }
     if (path === "/api/agent/local-files") return json({ files: [], total: 0, limit: 100, offset: 0 });
     if (path === "/api/agent/local-files/limits") return json({ limits: { singleFileBytes: { pdf: 20971520, txt: 2097152, md: 2097152, html: 2097152 }, accountBytes: 209715200, accountFiles: 100 }, usage: { bytes: 0, files: 0 }, remaining: { bytes: 209715200, files: 100 } });
@@ -201,6 +214,8 @@ beforeEach(async () => {
     if (path === "/api/agent/sessions") return json({ sessions: details.map(({ messages: _messages, ...row }) => row), hasMore: false });
     if (path === "/api/agent/sessions/s1") return json(details[0]);
     if (path === "/api/agent/sessions/s1/research-cards") return json({ sessionId: "s1", cards: [] });
+    if (method === "GET" && path === "/api/agent/sessions/s1/research-turns" && !url.search)
+      return json({ items: [], cursor: null, writable: false });
     if (path === "/api/agent/memories") return json({ items: memories, limit: 100, offset: 0, hasMore: false });
     if (path === "/api/agent/memories/m1" && method === "PATCH") {
       memories = memories.map(row => ({ ...row, body: body.body, version: row.version + 1 })); return json(memories[0]);
@@ -252,10 +267,10 @@ afterEach(async () => {
 });
 
 describe("Phase 2D repo-local TraceLoom parity", () => {
-  it("keeps the published topics and valid nonempty SVG figures", () => {
+  it("keeps the published topics and valid nonempty SVG figures", async () => {
     expect(topics.topics.map(row => row.id)).toEqual(expect.arrayContaining(topicIds));
     for (const name of figures) {
-      const svg = publicText(`topic-assets/inference-diagnosis/${name}`);
+      const svg = await publicText(`topic-assets/inference-diagnosis/${name}`);
       const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
       expect(svg.trim().length).toBeGreaterThan(100); expect(parsed.querySelector("parsererror")).toBeNull();
       expect(parsed.documentElement.localName).toBe("svg"); expect(parsed.documentElement.namespaceURI).toBe("http://www.w3.org/2000/svg");
@@ -264,7 +279,7 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
   it("resolves and validates the indexed TraceLoom bundle using its real hashes and schema", async () => {
     validateIndex(groupIndex);
     const row = groupIndex.snapshots.find(item => item.snapshotId === groupIndex.currentSnapshotId)!;
-    const bundle = await decodeBundle(publicText(`group-research/${row.bundlePath}`), groupIndex, row.snapshotId);
+    const bundle = await decodeBundle(await publicText(`group-research/${row.bundlePath}`), groupIndex, row.snapshotId);
     expect(bundle.payload.mods.find(item => item.id === "mod:vllm-hust:traceloom"))
       .toMatchObject({ displayName: "TraceLoom 推理时间线分析", componentId: "traceloom" });
   });
@@ -277,6 +292,19 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
 });
 
 describe("Phase 2D real DocxPreview public deep links", () => {
+  it("returns from questions and sources to the current MOD directory", async () => {
+    mount("/group-mods?view=community&team=other");
+    await screen.findByRole("heading", {name: "MOD 与社区对照", level: 1});
+    expect(calls("/word-reports/catalog.json")).toHaveLength(0);
+    for (const name of ["后续研究问题", "来源与口径"]) {
+      fireEvent.click(await screen.findByRole("link", {name}));
+      await screen.findByRole("heading", {name, level: 1});
+      fireEvent.click(screen.getByRole("link", {name: "返回 MOD 目录与筛选"}));
+      await screen.findByRole("heading", {name: "MOD 与社区对照", level: 1});
+      expect(screen.getByTestId("phase2d-location").textContent).toContain("view=research-community");
+      expect(screen.getByTestId("phase2d-location").textContent).toContain("team=other");
+    }
+  });
   it("opens the topic directory and waits for each destination to render", async () => {
     const app = mount("/topics");
     await screen.findByRole("heading", { name: "推理优化定位" }, { timeout: 5000 });
@@ -285,8 +313,9 @@ describe("Phase 2D real DocxPreview public deep links", () => {
     }
     for (const [id, title] of Object.entries(topicHeadings)) {
       await app.go(`/topics/${id}`);
-      // Suspense can keep the previous page's heading mounted while the detail bundle loads.
-      await waitFor(() => expect(document.querySelector(".topic-page h1")?.textContent?.trim()).toBe(title), { timeout: 5000 });
+      // The first cold detail import can leave the directory mounted in Suspense.
+      // Allow for that import within the same 15 s budget for the whole journey.
+      await waitFor(() => expect(document.querySelector(".topic-page h1")?.textContent?.trim()).toBe(title), { timeout: 10000 });
       expect(document.body.textContent).not.toMatch(/没有找到该专题|格式不受支持/);
     }
   }, 15000);
@@ -316,27 +345,30 @@ describe("Phase 2D real DocxPreview public deep links", () => {
   it.each(["/group-mods", "/group-mods/traceloom"])("opens TraceLoom MOD details from %s", async path => {
     mount(path);
     if (path === "/group-mods") {
-      fireEvent.click(await screen.findByRole("link", { name: /TraceLoom 推理时间线分析/ }));
+      fireEvent.click(await traceLoomLink());
     }
     await screen.findByRole("heading", { name: "TraceLoom 推理时间线分析", level: 1 });
-    expect(screen.getByTestId("phase2d-location").textContent).toContain("/group-mods/traceloom");
+    const url = new URL(screen.getByTestId("phase2d-location").textContent!, "http://fixture.test");
+    expect(url.pathname).toBe("/group-mods");
+    expect(url.searchParams.get("researchMod")).toBe("traceloom");
+    if (path === "/group-mods") expect(url.searchParams.get("search")).toBe("TraceLoom");
     expect(screen.queryByRole("alert")).toBeNull();
   });
   it.each(["/reports", "/reports/latest", `/reports/${latestDay}`])("opens daily archive/reader at %s", async path => {
     mount(path);
     if (path === "/reports") {
       await screen.findByRole("heading", { name: "日报档案", level: 1 });
-      expect(document.querySelector(`a[href='/reports/${latestDay}']`)).toBeTruthy();
-      fireEvent.click(mainNav().getByRole("link", { name: "研报阅读" }));
+      await waitFor(() => expect(document.querySelector(`a[href='/reports/${latestDay}']`)).toBeTruthy());
+      fireEvent.click(document.querySelector(`a[href="/reports/${latestDay}"]`)!);
     }
     await screen.findByRole("heading", { name: dailyReport.title, level: 1 });
     expect(calls(`/word-reports/${latestVersion.path}`).length).toBeGreaterThan(0);
     expect(screen.queryByRole("alert")).toBeNull();
   });
-  it.each([["/", "推理性能研报"], ["/contributors", "贡献者"], ["/login", "登录"], ["/register", "创建账号"]])("opens %s through the production shell", async (path, heading) => {
+  it.each([["/", "推理优化全景"], ["/contributors", "贡献者"], ["/login", "登录"], ["/register", "创建账号"]])("opens %s through the production shell", async (path, heading) => {
     session = undefined; mount(path);
     await screen.findByRole("heading", { name: heading, level: 1 });
-    expect(mainNav().getByRole("link", { name: "研报阅读" }).getAttribute("href")).toBe("/reports/latest");
+    expect(mainNav().getByRole("link", { name: "日报档案" }).getAttribute("href")).toBe("/reports");
   });
 });
 
@@ -357,6 +389,7 @@ describe("Phase 2D authenticated three-column Personal Agent compatibility", () 
   it("reads, creates, edits and deletes private notes and confirms/undoes proposed memory over real SDK HTTP", async () => {
     mount(research); await readyWorkbench();
     expect(screen.getByText("PRIVATE_SESSION_MESSAGE")).toBeTruthy();
+    expect(calls("/api/agent/sessions/s1/research-turns")).toHaveLength(1);
     expect(calls(job.report.json)).toHaveLength(1);
     await structured(); expect(calls(job.report.json)).toHaveLength(1); await openNotes();
     await click("正文", "tab");
@@ -393,7 +426,7 @@ describe("Phase 2D authenticated three-column Personal Agent compatibility", () 
   });
   it.each(["/research/archives", research])("opens archives from %s and returns to the research context", async path => {
     mount(path);
-    if (path === research) { await readyWorkbench(); fireEvent.click(accountMenu()); fireEvent.click(within(document.querySelector(".wb-agent-sidebar-footer") as HTMLElement).getByRole("link", { name: "已归档报告" })); }
+    if (path === research) { await readyWorkbench(); fireEvent.click(openAccountMenu().getByRole("link", { name: "已归档报告" })); }
     await screen.findByRole("heading", { name: "已归档报告", level: 1 });
     await screen.findByText("Archived Phase 2D project");
     fireEvent.click(screen.getByRole("link", { name: "返回我的研究" })); await readyWorkbench(path === research);
@@ -417,10 +450,10 @@ describe("Phase 2D public/private route round trips and session revocation", () 
     await screen.findByRole("heading", { name: "推理优化定位", level: 1 });
     await app.go(research); await readyWorkbench(); await structured(); await openNotes();
     const drawer = await openMemory(); fireEvent.click(within(drawer).getByRole("button", { name: "关闭我的记忆" })); await settle();
-    await followNav("组内 MOD"); await screen.findByRole("link", { name: /TraceLoom 推理时间线分析/ });
+    await followNav("组内 MOD"); await traceLoomLink();
     await followNav("日报档案"); await screen.findByRole("heading", { name: "日报档案", level: 1 });
     await app.go(diagnosis); await screen.findByRole("combobox", { name: "选择推理场景" });
-    await followNav("研究查询"); await readyWorkbench(false);
+    await followNav("研究助手"); await readyWorkbench(false);
     fireEvent.click(document.querySelector<HTMLButtonElement>(".wb-agent-session-link")!); await settle();
     await app.go(research); await readyWorkbench(); await structured(); await openNotes(); await openMemory();
     expect(notes).toHaveLength(1); expect(memories[0].state).toBe("committed");
@@ -429,8 +462,7 @@ describe("Phase 2D public/private route round trips and session revocation", () 
     const app = mount(research); await readyWorkbench(); await structured(); await openNotes();
     if (mode === "logout") {
       await openMemory(); await click("关闭我的记忆");
-      fireEvent.click(accountMenu());
-      fireEvent.click(within(accountMenu().parentElement as HTMLElement).getByRole("button", { name: "退出当前设备" })); await settle(); assertWrite("/api/session/logout", "POST");
+      fireEvent.click(openAccountMenu().getByRole("button", { name: "退出当前设备" })); await settle(); assertWrite("/api/session/logout", "POST");
     } else {
       rejectNotes = true; await click("刷新最新笔记");
       expect(calls("/api/notes/v1/items").length).toBeGreaterThan(1);
@@ -444,7 +476,7 @@ describe("Phase 2D public/private route round trips and session revocation", () 
     await followNav("日报档案"); await screen.findByRole("heading", { name: "日报档案", level: 1 });
     await app.go(`${diagnosis}?view=analysis`);
     await screen.findByRole("heading", { name: "从负载与环境出发，用证据定位瓶颈并验证优化" });
-    await followNav("研究查询"); await screen.findByRole("link", { name: "前往登录" });
+    await followNav("研究助手"); await screen.findByRole("link", { name: "前往登录" });
     expect(screen.queryByRole("region", { name: "个人 Agent 研究工作区" })).toBeNull();
   });
 });

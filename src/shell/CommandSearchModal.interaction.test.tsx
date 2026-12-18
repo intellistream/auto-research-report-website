@@ -10,7 +10,7 @@ vi.mock("../pages/report-preview-data", async importOriginal => ({
   ...await importOriginal<typeof import("../pages/report-preview-data")>(),
   useJson: (path?: string) => path === "flow-index.json" ? request.flow : undefined,
 }));
-vi.mock("../features/group-mods/search", () => ({ useModSearchIndex: () => ({ data: { modSearchIndex: [] } }) }));
+vi.mock("../features/group-mods/full-mod-search", () => ({ useFullModSearchIndex: () => ({ data: { modSearchIndex: [] } }) }));
 
 function Location() {
   const location = useLocation();
@@ -34,6 +34,35 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("command search with partial PR indexes", () => {
+  it("does not declare a miss in All while loading and populates the same query once ready", () => {
+    const { input, rerender, onClose } = show();
+    fireEvent.click(screen.getByRole("tab", { name: "全部" }));
+    fireEvent.change(input, { target: { value: "#73426" } });
+    expect(screen.queryByText(/未找到与/)).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("日报 PR");
+    request.flow = { data: { schemaVersion: 1, entries: [{
+      workId: "github:vllm-project/vllm#73426", number: "V7", title: "ZAYA1.5",
+      day: "2026-12-13", version: "version", stage: "speculative",
+    }] } };
+    rerender(<MemoryRouter initialEntries={["/topics"]}>
+      <CommandSearchModal open onClose={onClose} days={[]} /><Location />
+    </MemoryRouter>);
+    expect(screen.getByRole("option").textContent).toContain("#73426");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByTestId("location").textContent).toContain("section=V7");
+  });
+
+  it("offers a retry on error and only reports a miss after a completed search", () => {
+    request.flow = { error: "HTTP 503" };
+    const { input } = show();
+    fireEvent.change(input, { target: { value: "no-matching-pr-138" } });
+    expect(screen.queryByText(/未找到与/)).toBeNull();
+    request.flow = { data: { schemaVersion: 1, entries: [] } };
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByText(/未找到与/).textContent).toContain("no-matching-pr-138");
+  });
+
   it.each(["loading", "failed"])("keeps a visible local PR selectable with the keyboard while the daily index is %s", state => {
     if (state === "failed") request.flow = { error: "HTTP 503" };
     const { input, onClose } = show();

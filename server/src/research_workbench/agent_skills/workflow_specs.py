@@ -4,6 +4,7 @@ Timeout overrides are server configuration, never client input. Execution is
 adapter-injected: the control plane does not import a model or an engine SDK.
 """
 
+import os
 from dataclasses import dataclass, replace
 
 WORKFLOW_VERSION = "v1"
@@ -18,11 +19,13 @@ class StageSpec:
     requiredOutputKind: str
     maxBoundedLoops: int
     billable: bool
+    max_output_tokens: int
+    turn: str = ""
 
 
 def _stages(*pairs):
     return tuple(
-        StageSpec(key, index, 60.0, 20_000, kind, 1, True)
+        StageSpec(key, index, 220.0, 20_000, kind, 1, True, 12288)
         for index, (key, kind) in enumerate(pairs, start=1)
     )
 
@@ -49,15 +52,42 @@ WORKFLOWS = {
 }
 
 
-def workflow(skill, version, *, timeouts=None, request_budget=120.0, persist_margin=5.0):
-    if version != WORKFLOW_VERSION or skill not in WORKFLOWS:
+def request_budget_seconds():
+    # Three 220s stages plus 30s for admission, storage and lease transitions.
+    # Supplementary reads use the runner's existing bounded continuation path.
+    return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "690"))
+
+
+def output_cap():
+    cap = int(os.getenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16384"))
+    if not 64 <= cap <= 16384:
+        raise ValueError("invalid Nature token cap")
+    return cap
+
+
+def workflow(skill, version, *, timeouts=None, request_budget=None, persist_margin=5.0):
+    if version not in (WORKFLOW_VERSION, "research-v2") or skill not in WORKFLOWS:
         raise ValueError("unsupported_workflow")
+    if request_budget is None:
+        request_budget = request_budget_seconds()
+    cap = output_cap()
     if not 1 <= persist_margin < request_budget <= 3600:
         raise ValueError("invalid workflow request budget")
     stages = []
     for spec in WORKFLOWS[skill]:
-        timeout = (timeouts or {}).get(spec.stageKey, spec.timeoutSeconds)
+        timeout = (timeouts or {}).get(
+            spec.stageKey, float(os.getenv("NATURE_SKILL_STAGE_TIMEOUT_S", spec.timeoutSeconds))
+        )
+        tokens = int(
+            os.getenv(
+                f"NATURE_SKILL_{spec.stageKey.upper()}_MAX_OUTPUT_TOKENS", spec.max_output_tokens
+            )
+        )
+        if not 64 <= tokens <= 16384:
+            raise ValueError("invalid stage output budget")
         if type(timeout) not in (float, int) or not 0 < timeout <= request_budget - persist_margin:
             raise ValueError("stage timeout must leave persistence headroom")
-        stages.append(replace(spec, timeoutSeconds=float(timeout)))
+        stages.append(
+            replace(spec, timeoutSeconds=float(timeout), max_output_tokens=min(cap, tokens))
+        )
     return tuple(stages)

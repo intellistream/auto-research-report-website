@@ -114,7 +114,9 @@ def _current(conn: sqlite3.Connection) -> int:
     return rows[0][1]
 
 
-def ensure_research_schema(conn: sqlite3.Connection, *, version=RESEARCH_SCHEMA_VERSION) -> None:
+def ensure_research_schema(
+    conn: sqlite3.Connection, *, version=RESEARCH_SCHEMA_VERSION, stage_records=True, dossiers=True
+) -> None:
     """Install all eight tables and the marker atomically; reopening stays read-only.
 
     foreign_keys is connection-local and cannot be enabled inside a transaction.
@@ -128,7 +130,14 @@ def ensure_research_schema(conn: sqlite3.Connection, *, version=RESEARCH_SCHEMA_
     conn.execute("PRAGMA foreign_keys = ON")
     if conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
         raise ValueError("research migration requires foreign key enforcement")
-    if _current(conn) == version:
+    extend = version == 2 and stage_records
+    if _current(conn) == version and (
+        not extend
+        or conn.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('research_stage_record','research_parent','research_dossier')"
+        ).fetchone()[0]
+        == (3 if dossiers else 1)
+    ):
         return
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -145,6 +154,30 @@ def ensure_research_schema(conn: sqlite3.Connection, *, version=RESEARCH_SCHEMA_
         if version == 2 and current < 2:
             for statement in V2_DDL:
                 conn.execute(statement)
+        if extend:
+            conn.execute("""CREATE TABLE IF NOT EXISTS research_stage_record (
+                run_id TEXT NOT NULL REFERENCES agent_skill_runs(run_id) ON DELETE CASCADE,
+                stage TEXT NOT NULL, attempt INTEGER NOT NULL, part INTEGER NOT NULL,
+                artifact_id TEXT REFERENCES agent_skill_artifacts(artifact_id) ON DELETE CASCADE,
+                record_kind TEXT NOT NULL CHECK(record_kind IN
+                  ('verification','partial_draft','content_part','call_cursor')),
+                body_json TEXT NOT NULL, readable_until REAL NOT NULL,
+                PRIMARY KEY(run_id,stage,attempt,part))""")
+        if version == 2 and dossiers:
+            conn.execute("""CREATE TABLE IF NOT EXISTS research_dossier (
+                id TEXT NOT NULL, revision INTEGER NOT NULL, project_id TEXT NOT NULL,
+                run_id TEXT NOT NULL REFERENCES agent_skill_runs(run_id) ON DELETE CASCADE,
+                key_digest TEXT NOT NULL, body_json TEXT NOT NULL, readable_until REAL NOT NULL,
+                PRIMARY KEY(id,revision))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS research_parent (
+                child_run TEXT NOT NULL REFERENCES agent_skill_runs(run_id) ON DELETE CASCADE,
+                parent_run TEXT NOT NULL REFERENCES agent_skill_runs(run_id),
+                parent_artifact TEXT NOT NULL REFERENCES agent_skill_artifacts(artifact_id),
+                parent_revision INTEGER NOT NULL, CHECK(child_run<>parent_run),
+                PRIMARY KEY(child_run,parent_run,parent_artifact,parent_revision))""")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS research_parent_reverse ON research_parent(parent_run)"
+            )
         conn.commit()
     except BaseException:
         conn.rollback()

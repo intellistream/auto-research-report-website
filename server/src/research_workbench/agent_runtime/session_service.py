@@ -23,12 +23,13 @@ from ..agent_storage.cold_retention import (
     _references,
     _stage_archive,
     _write_intent,
+    iter_cold_session,
     load_cold_session,
 )
 from ..agent_storage.user_kb_store import _regular_file
 from ..retrieval.tree_builder import build_search_text
 from .reference_contract import uuid_id
-from .sse import fail, utc_iso
+from .sse import AgentRuntimeError, fail, utc_iso
 from .workers import optional_attribute
 
 _DELETE_INTENT = "@session-v1:delete:"
@@ -189,7 +190,7 @@ class SessionService:
                 f"SELECT session_id FROM agent_sessions WHERE {where} ORDER BY last_active_at DESC,session_id LIMIT ? OFFSET ?",
                 (*args, query["limit"], query["offset"]),
             ).fetchall()
-        sessions = [self.summary(owner, row[0]) for row in rows]
+        sessions = self._summaries(owner, [row[0] for row in rows])
         # The original no-filter empty response is a frozen v2B client contract.
         if not params and total == 0:
             return dict(sessions=[])
@@ -200,6 +201,133 @@ class SessionService:
             offset=query["offset"],
             hasMore=query["offset"] + len(sessions) < total,
         )
+
+    def _checked_page(self, owner, ids, marks):
+        """Fresh replay gates on both sides of the page, including cold reads."""
+        runtime = self.runtime
+        with runtime.kb_store.connection(owner) as db:
+            rows = {
+                r["session_id"]: dict(r)
+                for r in db.execute(
+                    f"""SELECT * FROM agent_sessions s WHERE session_id IN ({marks})
+                AND deleted_at IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM kb_tombstones WHERE source_type='session'
+                    AND source_id IN (s.session_id,'session:'||s.session_id)
+                    AND permanently_blocked=1)""",
+                    ids,
+                )
+            }
+            sources = {sid: {} for sid in ids}
+            for ref in db.execute(
+                f"""SELECT r.target_id,r.source_id,s.source_version,s.state,s.updated_at,
+                    s.study_id,s.readable_until,s.source_type,s.source_id,
+                    EXISTS(SELECT 1 FROM kb_tombstones t WHERE t.permanently_blocked=1
+                        AND (t.source_id=r.source_id OR
+                            (t.source_type=s.source_type AND t.source_id=s.source_id)))
+                    FROM agent_source_refs r LEFT JOIN kb_sources s ON s.source_key=r.source_id
+                    WHERE r.target_type='session' AND r.target_id IN ({marks})""",
+                ids,
+            ):
+                sources[ref[0]][ref[1]] = tuple(ref)[2:]
+        if len(rows) != len(ids):
+            raise fail("not_found")
+        policies = {}
+        projects = {row["study_id"] for row in rows.values() if row["study_id"]}
+        with runtime.control_store.connection() as control:
+            runtime.ledger.authorize(owner, db=control)
+            if projects:
+                placeholders = ",".join("?" for _ in projects)
+                found = control.execute(
+                    f"""SELECT s.id,p.* FROM wb_research_studies s
+                    LEFT JOIN wb_project_settings p ON p.study_id=s.id AND p.owner_user_id=s.owner_user_id
+                    WHERE s.owner_user_id=? AND s.id IN ({placeholders})
+                    AND NOT EXISTS (SELECT 1 FROM wb_research_tombstones
+                        WHERE kind='study' AND object_id=s.id)""",
+                    (owner, *projects),
+                ).fetchall()
+                if len(found) != len(projects):
+                    raise fail("not_found")
+                policies = {row[0]: tuple(row)[1:] for row in found}
+        return rows, policies, sources
+
+    def _summaries(self, owner, ids, *, retry=True, hidden=frozenset()):
+        from ..agent_storage.session_titles import summarize_title
+
+        if not ids:
+            return []
+        marks = ",".join("?" for _ in ids)
+        rows, policies, refs = self._checked_page(owner, ids, marks)
+        # Keep raw rows separate from derived and redacted titles.
+        titles = {sid: row["title"] for sid, row in rows.items()}
+        hidden = set(hidden)
+        runtime = self.runtime
+        with runtime.kb_store.connection(owner) as db:
+            counts = dict(
+                db.execute(
+                    f"""SELECT session_id,count(*) FROM agent_messages
+                WHERE session_id IN ({marks}) GROUP BY session_id""",
+                    ids,
+                )
+            )
+            pending = [
+                sid
+                for sid, row in rows.items()
+                if row.get("title_origin") == "pending" and row["archived_at"] is None
+            ]
+            if pending:
+                placeholders = ",".join("?" for _ in pending)
+                for sid, body in db.execute(
+                    f"""SELECT s.session_id, (SELECT body FROM agent_messages m
+                    WHERE m.session_id=s.session_id AND role='user' AND trim(body)<>''
+                    ORDER BY created_at,message_id LIMIT 1) FROM agent_sessions s
+                    WHERE session_id IN ({placeholders})""",
+                    pending,
+                ):
+                    if body:
+                        titles[sid] = summarize_title(body)
+        for sid, row in rows.items():
+            if row["archived_at"] is not None:
+                with iter_cold_session(
+                    runtime.kb_store, owner, sid, now=runtime.clock()
+                ) as records:
+                    counts[sid] = sum(r["table"] == "agent_messages" for r in records)
+        # Validate each distinct source graph under its live session policy.
+        # A failure redacts only that session, never its neighbours.
+        if any(refs.values()):
+            with (
+                runtime.kb_store.connection(owner) as db,
+                runtime.control_store.connection() as control,
+            ):
+                for sid, keys in refs.items():
+                    if keys:
+                        try:
+                            runtime.journal.verify_sources(
+                                owner, keys, session_id=sid, db=db, control=control
+                            )
+                        except AgentRuntimeError:
+                            hidden.add(sid)
+        final, current_policies, current_refs = self._checked_page(owner, ids, marks)
+        if any(final[sid]["study_id"] != rows[sid]["study_id"] for sid in ids):
+            raise fail("not_found")
+        for sid, row in rows.items():
+            study = row["study_id"]
+            if (refs[sid] or current_refs[sid]) and policies.get(study) != current_policies.get(
+                study
+            ):
+                hidden.add(sid)
+            if refs[sid].keys() - current_refs[sid].keys():
+                # A removed link can no longer prove the original title safe.
+                hidden.add(sid)
+        if rows != final or refs != current_refs:
+            if not retry:
+                raise fail("state_conflict")
+            return self._summaries(owner, ids, retry=False, hidden=hidden)
+        return [
+            session_payload(
+                dict(rows[sid], title="" if sid in hidden else titles[sid]), counts.get(sid, 0)
+            )
+            for sid in ids
+        ]
 
     def summary(self, owner, session_id):
         return self.runtime.session_detail(owner, session_id, include_messages=False)
@@ -383,6 +511,41 @@ class SessionService:
                 return self.summary(owner, session_id)
 
     async def delete(self, owner, session_id, epoch, session_hash):
+        service = self.runtime
+        if hasattr(service, "interactive"):
+            tasks, targets = await asyncio.to_thread(
+                self._delete, owner, session_id, epoch, session_hash
+            )
+        else:
+            tasks, targets = self._delete(owner, session_id, epoch, session_hash)
+        # A new local stream may have entered while the first provider task was
+        # draining. The durable deletion now prevents further admission; drain
+        # that final set without trying to reopen the deleted session.
+        late_tasks = tasks
+        affected_sessions = {identity for kind, identity in targets if kind == "session"}
+        for state in list(service.states.values()):
+            if state.owner_user_id != owner or state.session_id not in affected_sessions:
+                continue
+            if not state.terminal:
+                state.terminal = state.cancelled = True
+            state.allow_new_side_effects = False
+            state.revoked_event.set()
+            state.superseded_event.set()
+            state.cancel_event.set()
+            state.thread_cancel_event.set()
+            state.connected.set()
+            for task in (state.task, state.monitor, state.watcher):
+                if task is not None and task is not asyncio.current_task():
+                    if not task.done():
+                        task.cancel()
+                    late_tasks.append(task)
+        if late_tasks:
+            await asyncio.gather(*late_tasks, return_exceptions=True)
+        if hasattr(service, "interactive"):
+            return await asyncio.to_thread(self._settle_delete, owner, session_id, targets)
+        return self._settle_delete(owner, session_id, targets)
+
+    def _delete(self, owner, session_id, epoch, session_hash):
         service, tasks = self.runtime, []
         with service.control_store.transaction() as control:
             service.ledger.authorize(
@@ -465,7 +628,8 @@ class SessionService:
                         (now, session_id),
                     )
                     _save_intent(db, _DELETE_INTENT + session_id, intent, now)
-                    self._cancel_states(owner, targets, tasks)
+                    if not hasattr(service, "interactive"):
+                        self._cancel_states(owner, targets, tasks)
                     # Retire the old derived summary sources now as well. Native
                     # cold recovery must not mistake a denied summary source for
                     # deletion of all independent records in its live session.
@@ -474,7 +638,8 @@ class SessionService:
                     )
                     intent.update(sourceKeys=sorted(source_keys), targets=sorted(targets))
                     _save_intent(db, _DELETE_INTENT + session_id, intent, now)
-                    self._cancel_states(owner, targets, tasks)
+                    if not hasattr(service, "interactive"):
+                        self._cancel_states(owner, targets, tasks)
                     # The target is being erased in full, so its SQL rewrite must
                     # never be replayed after its archive pointer is cleared.
                     db.execute(
@@ -497,11 +662,13 @@ class SessionService:
                     # Include every write committed since the prepare snapshot,
                     # retaining its edges even after native archive recovery.
                     source_keys, targets = self._provenance(db, session_id, archives, intent=intent)
-                    self._cancel_states(owner, targets, tasks)
+                    if not hasattr(service, "interactive"):
+                        self._cancel_states(owner, targets, tasks)
                     source_keys, targets = self._erase_closure(
                         db, session_id, now, archives, source_keys, targets
                     )
-                    self._cancel_states(owner, targets, tasks)
+                    if not hasattr(service, "interactive"):
+                        self._cancel_states(owner, targets, tasks)
                     db.execute(
                         "UPDATE agent_sessions SET deleted_at=?,title='',summary='',notepad_json='{}',cold_storage_key=NULL,cold_sha256=NULL WHERE session_id=?",
                         (now, session_id),
@@ -524,29 +691,10 @@ class SessionService:
                 # secure_delete removes old cells; checkpoint also discards their
                 # previous WAL images before reporting completed erasure.
                 private.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        # A new local stream may have entered while the first provider task was
-        # draining. The durable deletion now prevents further admission; drain
-        # that final set without trying to reopen the deleted session.
-        late_tasks = tasks
-        affected_sessions = {identity for kind, identity in targets if kind == "session"}
-        for state in list(service.states.values()):
-            if state.owner_user_id != owner or state.session_id not in affected_sessions:
-                continue
-            if not state.terminal:
-                state.terminal = state.cancelled = True
-            state.allow_new_side_effects = False
-            state.revoked_event.set()
-            state.superseded_event.set()
-            state.cancel_event.set()
-            state.thread_cancel_event.set()
-            state.connected.set()
-            for task in (state.task, state.monitor, state.watcher):
-                if task is not None and task is not asyncio.current_task():
-                    if not task.done():
-                        task.cancel()
-                    late_tasks.append(task)
-        if late_tasks:
-            await asyncio.gather(*late_tasks, return_exceptions=True)
+        return tasks, targets
+
+    def _settle_delete(self, owner, session_id, targets):
+        service = self.runtime
         service.ledger.settle_deleted_session(owner, session_id)
         with service.kb_store.connection(owner) as db:
             cancelled = {

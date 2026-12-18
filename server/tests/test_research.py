@@ -921,3 +921,31 @@ def test_repeated_same_engine_revision_does_not_fabricate_new_progress_time(env)
     for _ in range(3):
         env.tick()
     assert env.store.get_job("A", study["id"], job["id"])["updatedAt"] == before
+
+
+def test_study_page_uses_one_wal_snapshot(env, monkeypatch):
+    from contextlib import contextmanager
+
+    initial = {env.study()["id"] for _ in range(20)}
+    connection = env.store._connection
+    inserted = []
+
+    @contextmanager
+    def interleave(*, write=False):
+        with connection(write=write) as db:
+
+            def insert_before_page(sql):
+                if sql.startswith("SELECT * FROM wb_research_studies WHERE NOT EXISTS"):
+                    env.clock[0] += 1
+                    inserted.append(env.study()["id"])
+
+            if not write:
+                db.set_trace_callback(insert_before_page)
+            yield db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.store, "_connection", interleave)
+        page = env.store.list_studies("A")
+    assert len(inserted) == 1 and page["total"] == 20
+    assert {item["id"] for item in page["studies"]} == initial
+    assert env.store.list_studies("A")["total"] == 21

@@ -26,7 +26,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
 from time import sleep, time
-from typing import TypedDict
+from typing import Literal, TypedDict
 from uuid import uuid4
 
 from .. import archive_contract
@@ -99,6 +99,12 @@ class ControlStoreError(ValueError):
     def __init__(self, code, status_code=400):
         self.code, self.status_code = code, status_code
         super().__init__(code)
+
+
+class TurnAdmissionLimit(ControlStoreError):
+    def __init__(self, reason: Literal["daily_quota_limit", "active_execution_limit"]):
+        super().__init__("quota_exceeded", 429)
+        self.reason = reason
 
 
 class IdempotencyConflictError(ControlStoreError):
@@ -1428,6 +1434,9 @@ class ControlPlaneStore:
 
     @contextmanager
     def connection(self):
+        from ..request_timing import record
+
+        record("control_entries", 1)
         with _open_control(self.database_path) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
@@ -1710,9 +1719,10 @@ class ControlPlaneStore:
                 usage["turns"] + 1 > meta["daily_turn_limit"]
                 or usage["tokens"] + reserved_tokens > meta["daily_token_limit"]
                 or usage["cost_nusd"] + reserved_cost_nusd > meta["daily_cost_nusd_limit"]
-                or active >= meta["execution_limit"]
             ):
-                raise ControlStoreError("quota_exceeded", 429)
+                raise TurnAdmissionLimit("daily_quota_limit")
+            if active >= meta["execution_limit"]:
+                raise TurnAdmissionLimit("active_execution_limit")
             db.execute(
                 "INSERT INTO wb_agent_usage_ledger(turn_id,owner_user_id,session_id,idempotency_digest,request_digest,authz_version,utc_day,state,reserved_tokens,reserved_cost_nusd,price_version,created_at) VALUES(?,?,?,?,?,?,?,'reserved',?,?,?,?)",
                 (
@@ -1940,6 +1950,22 @@ class ControlPlaneStore:
                     "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
                 ).fetchone()
             )
+
+    def release_unsent_nature(self, db, call_id):
+        # Same writer as the trusted proof and site refund. Keep calls for audit.
+        db.execute(
+            """UPDATE wb_agent_usage_ledger SET charged_turn=0,state='released',
+            actual_tokens=0,actual_cost_nusd=0,settled_at=?
+            WHERE state='running' AND turn_id='nature-skill:'||idempotency_digest
+            AND length(idempotency_digest)=64
+            AND turn_id=(SELECT turn_id FROM wb_agent_calls WHERE call_id=?)
+            AND NOT EXISTS (SELECT 1 FROM wb_agent_calls c
+                WHERE c.turn_id=wb_agent_usage_ledger.turn_id AND
+                (state!='not_started' OR input_tokens OR output_tokens OR cached_tokens OR cost_nusd
+                OR NOT EXISTS (SELECT 1 FROM wb_runtime_meta WHERE key='nature_unsent:'||c.call_id)))
+            AND COALESCE(actual_tokens,0)=0 AND COALESCE(actual_cost_nusd,0)=0""",
+            (self.clock(), call_id),
+        )
 
     def release_unstarted_turn(self, turn_id):
         with self.transaction() as db:

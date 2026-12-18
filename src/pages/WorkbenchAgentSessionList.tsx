@@ -1,9 +1,9 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useRef, useState, type DragEvent } from "react";
 import { BookOpen, ChevronDown, ChevronRight, Folder, Library, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import type { MemberRole, Study } from "./workbench-api";
 import type { AgentSession } from "./workbench-agent-contracts";
 import type { AgentWorkspaceState } from "./workbench-agent-state";
-import WorkbenchAccount from "../shell/WorkbenchAccount";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
 import WorkbenchAgentMenu from "./WorkbenchAgentMenu";
 
@@ -83,7 +83,7 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
       <button className="wb-agent-icon-button" aria-label="我的记忆" title="我的记忆" onClick={props.onMemory}><Library size={19} aria-hidden="true" /></button>
     </div>
     <div className="wb-agent-sidebar-content" hidden={props.collapsed}>
-      <header className="wb-agent-sidebar-heading"><div><h2 className="wb-agent-title">研究工作台</h2>{readonly && <span className="wb-agent-viewer-badge">只读访客</span>}</div>
+      <header className="wb-agent-sidebar-heading"><div><h2 className="wb-agent-title">研究助手</h2>{readonly && <span className="wb-agent-viewer-badge">只读访客</span>}</div>
         <button className="wb-agent-icon-button" aria-label={state.drawerOpen ? "关闭项目栏" : "折叠侧栏"} title={state.drawerOpen ? "关闭项目栏" : "折叠侧栏"} onClick={state.drawerOpen ? props.onCloseDrawer : props.onToggleSidebar}><PanelLeftClose size={18} aria-hidden="true" /></button></header>
       <div className="wb-agent-sidebar-tools"><div className="wb-agent-new-actions"><button className="wb-agent-primary" disabled={writeDisabled} onClick={() => props.onNewSession(state.activeProjectId)}><Plus size={17} aria-hidden="true" />新建对话</button>
         <WorkbenchAgentMenu label="选择新对话的项目" icon={<ChevronDown size={16} aria-hidden="true" />}>
@@ -93,13 +93,12 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
         <div className="wb-agent-search"><Search size={15} aria-hidden="true" /><input type="search" aria-label="搜索项目和对话名称" placeholder="搜索项目和对话名称" value={state.searchQuery} onChange={event => props.onSearch(event.target.value)} /></div>
       </div>
       <div className="wb-agent-sidebar-scroll">
-        {(state.projectsLoading || state.sessionsLoading) && <p role="status">正在读取项目与对话…</p>}
+        {(state.projectsLoading || state.sessionsLoading) && <LoadingSkeleton layout="inline" label="正在读取项目与对话…" />}
         {state.projectsError && <p role="alert">{state.projectsError}</p>}{state.sessionsError && <p role="alert">{state.sessionsError}</p>}
         <div className="wb-agent-project-group"><h3 className="wb-agent-group-title">项目</h3><button className="wb-agent-icon-button" aria-label="新建项目" title="新建项目" disabled={writeDisabled} onClick={() => edit("create", "", "")}><Plus size={16} aria-hidden="true" /></button></div><ul className="wb-agent-project-tree" aria-label="项目与对话">{state.projects.map(projectRow)}</ul>
-        {!state.projects.length && !state.projectsLoading && <p className="wb-agent-list-empty">创建项目，整理你的研究。</p>}
         <section className="wb-agent-standalone" data-drop-target={dropTarget === "standalone"} onDragOver={event => over(event, null)} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropTarget(null); }} onDrop={event => drop(event, null)}><h3 className="wb-agent-group-title">未归入项目</h3>{sessions(state.sessions.filter(item => item.studyId === null))}</section>
       </div>
-      <footer className="wb-agent-sidebar-footer"><button onClick={props.onMemory}><Library size={18} aria-hidden="true" />我的记忆<ChevronRight size={15} aria-hidden="true" /></button><WorkbenchAccount /></footer>
+      <footer className="wb-agent-sidebar-footer"><button onClick={props.onMemory}><Library size={18} aria-hidden="true" />我的记忆<ChevronRight size={15} aria-hidden="true" /></button></footer>
     </div>
     {editing && <WorkbenchAgentDialog title={editing.kind === "create" ? "新建项目" : editLabel} onClose={() => setEditing(null)}>
       <form onSubmit={event => { event.preventDefault(); if (!name.trim() || writeDisabled) return;

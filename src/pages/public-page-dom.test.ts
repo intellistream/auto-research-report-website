@@ -30,6 +30,16 @@ it("keeps public evidence views distinct and excludes private routes", () => {
   expect(publicPageRoute("#/topics/aclgraph?problem=p1&view=analysis&card=A&utm_source=x")).toBe(
     "/topics/aclgraph?view=analysis&card=A&problem=p1",
   );
+  const kv = "/topics/kv-quantization?view=analysis";
+  expect(publicPageRoute(kv + "&problem=paged-layout")).toBe(kv + "&problem=paged-layout");
+  expect(publicPageRoute("#/topics/kv-quantization?bits=2#kv-quality")).toBe("/topics/kv-quantization");
+  expect(publicPageRoute("#/topics/kv-quantization#kv-error")).toBe("/topics/kv-quantization");
+  expect(publicPageRoute(kv + "&problem=model-quality#kv-ruler")).toBe(kv + "&problem=model-quality");
+  const results = kv + "&panel=materials&kind=pr&q=GSM8K";
+  expect(publicPageRoute(results)).toBe(kv + "&panel=materials");
+  expect(publicPageRoute(results + "&problem=serving-benefit&card=pr-hust-693")).toBe(
+    kv + "&card=pr-hust-693&problem=serving-benefit",
+  );
   const pipeline = "/topics/pipeline-reordering?view=analysis&problem=operator-state";
   expect(publicPageRoute(pipeline)).toBe(pipeline);
   for (const p of [
@@ -55,4 +65,13 @@ it("selects a read-only SVG through its hit-testing layer", () => {
   const target = document.querySelector("span")!;
   expect(feedbackGraphicAt(target, new MouseEvent("pointerup", { clientX: 12, clientY: 20 }))).toBe(svg);
   expect(feedbackGraphicAt(target, new MouseEvent("pointerup", { clientX: 200, clientY: 200 }))).toBeNull();
+});
+
+it("keeps MOD research documents distinct from the directory and archived views", () => {
+  expect(publicPageRoute("#/group-mods?view=research-community&researchMod=bidkv&section=compare&search=BidKV&team=ours")).toBe(
+    "/group-mods?researchMod=bidkv&section=compare",
+  );
+  expect(publicPageRoute("#/group-mods?researchMod=bidkv")).toBe("/group-mods?researchMod=bidkv");
+  const archived = "/group-mods?snapshot=" + "a".repeat(64);
+  expect(publicPageRoute(archived)).toBe(archived);
 });

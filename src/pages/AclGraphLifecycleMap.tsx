@@ -1,7 +1,8 @@
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Archive, Check, ChevronDown, ChevronRight, CircleDot, Database, Fingerprint, GitBranch, HardDrive, Layers, Network, Power, ScanLine, Server, Workflow, Wrench } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import type { EvidenceContext } from "./aclgraph-lifecycle-brief";
-import { type AclGraphCard } from "./aclgraph-analysis";
+import type { AclGraphCard, AclGraphEvidenceRef } from "./aclgraph-analysis";
+import { selectReadingEvidence } from "./aclgraph-readings/evidence";
 import { type LifecycleMap, type MapTone } from "./aclgraph-lifecycle-maps";
 import type { ReadingModel, ResearchThread } from "./aclgraph-readings/types";
 import "./aclgraph-lifecycle-map.css";
@@ -98,8 +99,7 @@ function ObjectGraph({ map, snapshot }: { map: LifecycleMap; snapshot: Snapshot 
         </div>
         <strong>{object.title}</strong>
         <div className="acl-runtime-detail">
-          {typeof object.detail === "string" ? <span>{object.detail}</span> : object.detail.map((detail, index) =>
-            <span key={index} data-visible={snapshot === index} aria-hidden={snapshot !== index}>{detail}</span>)}
+          <span>{snapshotLabel(object.detail, snapshot)}</span>
         </div>
       </div>)}
     </div>;
@@ -129,10 +129,16 @@ function LifecycleComparison({ map, snapshot, setSnapshot }: {
         </div> : <strong>{map.measurement.value[snapshot]}</strong>}
         <small>{map.measurement.condition}</small>
       </div>}
-      <div className="acl-object-effect"><strong><ScanLine size={14} aria-hidden="true" />{map.states[snapshot]} · 结果</strong><p>{map.effect[snapshot]}</p></div>
+      <div className="acl-object-effect"><strong><ScanLine size={14} aria-hidden="true" />{map.states[snapshot]} · 结果</strong><p>{snapshot === 1 && map.takeaway ? map.takeaway : map.effect[snapshot]}</p></div>
     </div>
 
-    <p className="acl-figure-boundary"><strong>证据边界</strong><span>{map.boundary}</span></p>
+    <p className="acl-figure-boundary"><strong>证据边界</strong><span>{map.shortBoundary ?? map.boundary}</span></p>
+    <details className="acl-source-details">
+      <summary>材料中的结果与实验条件 <ChevronDown size={14} aria-hidden="true" /></summary>
+      <p><strong>结果</strong>{map.effect[1]}</p>
+      <p><strong>条件</strong>{map.conditions}</p>
+      <p><strong>限制</strong>{map.boundary}</p>
+    </details>
   </div>;
 }
 
@@ -195,18 +201,52 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
   const [object, setObject] = useState<string>();
   const [source, setSource] = useState(model.defaultSource);
   const [view, setView] = useState<"system" | "work">("system");
-  const [path, setPath] = useState<ResearchThread>();
+  const [location, setLocation] = useState<{
+    thread: ResearchThread;
+    origin: { edge: string; source: string; object?: string; view: typeof view; fromDiscussion: boolean };
+  }>();
+  const path = location?.thread;
+  const returnTarget = useRef<"discussion" | "story" | null>(null);
+  const discussionButton = useRef<HTMLButtonElement>(null);
+  const storyButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (path || !returnTarget.current) return;
+    const target = returnTarget.current === "discussion" ? discussionButton.current : storyButton.current;
+    returnTarget.current = null;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  }, [path]);
+  function exitLocation() {
+    if (!location) return;
+    const { origin } = location;
+    setEdge(origin.edge);
+    setSource(origin.source);
+    setObject(origin.object);
+    setView(origin.view);
+    returnTarget.current = origin.fromDiscussion ? "discussion" : "story";
+    setLocation(undefined);
+  }
   const [snapshots, setSnapshots] = useState<Record<string, Snapshot>>({});
   const titleRef = useRef<HTMLHeadingElement>(null);
   const linkedPath = researchPaths.find(item => item.annotations[edge]);
+  const entryRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!location) return;
+    // The board only exists after switching out of the single-work view.
+    const compact = window.matchMedia?.("(max-width: 720px)")?.matches;
+    const target = compact ? entryRef.current : titleRef.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: compact ? "center" : "start" });
+  }, [location]);
   function locate(next: ResearchThread, selectedEdge: string, material?: string) {
     setView("system");
     setObject(undefined);
-    setPath(next);
+    setLocation({ thread: next, origin: location?.origin ?? { edge, source, object, view, fromDiscussion: !material } });
     setEdge(selectedEdge);
-    if (material) setSource(material);
-    titleRef.current?.focus({ preventScroll: true });
-    titleRef.current?.scrollIntoView({ block: "start" });
+    const matches = systemRelations[selectedEdge].sourceIds;
+    const preferred = material ?? next.sourceIds.find(id => systemEvidence[id]?.primary === selectedEdge)
+      ?? next.sourceIds.find(id => matches.includes(id));
+    if (preferred) setSource(preferred);
   }
   const relation = systemRelations[edge];
   const catalog = cards.filter(card => systemEvidence[card.id]).map(card => {
@@ -215,7 +255,8 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
     return { cardId: card.id, name, card, detail };
   });
   const related = catalog.filter(map => systemEvidence[map.cardId].notes[edge]);
-  const current = related.find(map => map.cardId === source) ?? related[0];
+  const current = related.find(map => map.cardId === source && (!path || path.sourceIds.includes(source)))
+    ?? related.find(map => path?.sourceIds.includes(map.cardId)) ?? related[0];
   const placement = current && systemEvidence[current.cardId];
   const card = current?.card;
   const adjacent = (id: string, node: string) => systemRelations[id].from === node || systemRelations[id].to === node;
@@ -223,14 +264,14 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
   const paths = path ? relationIds.filter(id => path.annotations[id]) : object ? relationIds.filter(id => adjacent(id, object)) : relationIds.filter(id => placement?.notes[id]);
   const objectMaterials = object ? catalog.filter(item => paths.some(id => systemEvidence[item.cardId].notes[id])) : [];
   const selectMaterial = (id: string) => {
-    setPath(undefined);
+    setLocation(undefined);
     setSource(id);
     setObject(undefined);
     setEdge(systemEvidence[id].primary);
   };
   const selectObject = (id: string) => {
     const attached = relationIds.filter(key => adjacent(key, id));
-    setPath(undefined);
+    setLocation(undefined);
     setObject(id);
     setEdge(attached.includes(edge) ? edge : attached.find(key => placement?.notes[key]) ?? attached[0]);
   };
@@ -258,19 +299,19 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
       snapshot={snapshots[current.cardId] ?? 0}
       setSnapshot={value => setSnapshots(previous => ({ ...previous, [current.cardId]: value }))} /> : <>
     {path && <div className="acl-path-caption"><strong>研究机会</strong><span>{path.label}</span>
-      <button type="button" onClick={() => setPath(undefined)}>退出定位</button></div>}
+      <button type="button" onClick={exitLocation}>退出定位</button></div>}
     <div className="acl-system-board" role="group" data-rows={Math.max(...objectIds.map(id => systemObjects[id].y))} aria-label={model.id === "p5" ? "实例生命周期对象与关系" : model.title}>
       {objectIds.map(id => {
         const node = systemObjects[id];
         const Icon = glyphs[id as keyof typeof glyphs] ?? Network;
-        const incoming = path && paths.find(key => systemRelations[key].to === id);
+        const incoming = path ? paths.filter(key => systemRelations[key].to === id) : [];
         return <button type="button" key={id} className="acl-system-node" data-node={id}
           data-traced={paths.some(key => adjacent(key, id))} data-endpoint={relation.from === id || relation.to === id} aria-label={node.title} aria-pressed={object === id}
           onClick={() => selectObject(id)} style={{gridColumn: node.x, gridRow: node.y}}>
           <Icon size={17} aria-hidden="true" /><strong className="acl-node-name">{node.title}</strong>
           <strong className="acl-node-compact">{id === "context" ? "进程状态" : id === "close" ? "关闭入口" : node.title}</strong>
           <small>{node.detail}</small>
-          {incoming && <span className="acl-path-note">{systemRelations[incoming].verb} · {path?.annotations[incoming]}</span>}
+          {incoming.map(key => <span key={key} className="acl-path-note">{systemRelations[key].verb} · {path?.annotations[key]}</span>)}
         </button>;
       })}
       {relationIds.map(id => {
@@ -278,9 +319,9 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
         const a = systemObjects[link.from], b = systemObjects[link.to];
         const vertical = a.x === b.x;
         const Arrow = vertical ? (a.y < b.y ? ArrowDown : ArrowUp) : (a.x < b.x ? ArrowRight : ArrowLeft);
-        return <button type="button" key={id} data-relation={id} className="acl-system-edge" data-linked={paths.includes(id)}
+        return <button type="button" key={id} ref={id === edge ? entryRef : undefined} data-relation={id} className="acl-system-edge" data-linked={paths.includes(id)}
           data-vertical={vertical} aria-pressed={id === edge} aria-label={[a.title, link.verb, b.title, path?.annotations[id]].filter(Boolean).join(" · ")}
-          onClick={() => {setEdge(id); setObject(undefined); if (!path?.annotations[id]) setPath(undefined);}}
+          onClick={() => {setEdge(id); setObject(undefined); if (!path?.annotations[id]) setLocation(undefined);}}
           style={{gridColumn: (a.x + b.x) / 2, gridRow: (a.y + b.y) / 2}}>
           <span>{link.verb}</span><Arrow size={17} aria-hidden="true" />
         </button>;
@@ -304,13 +345,21 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
           <h4>问题背景</h4>
           <p className="acl-background-lead">{relation.background.lead}</p>
           <p>{relation.background.detail}</p>
+          {related.length > 1 && <RelatedWorks items={related.filter(item => item !== current)} select={id => {
+            if (!path?.sourceIds.includes(id)) setLocation(undefined);
+            setSource(id);
+          }} />}
         </section>
         <section className="acl-progress-column">
           {current && note && <>
             <h4 className="acl-progress-title">现有工作<span>{placement.kind}</span></h4>
             <strong className="acl-story-source">{current.name}</strong>
-            <p>{note.finding}</p><small>材料整体摘要；只定位当前关系，不表示完整系统已验证。</small>
-            <ul>{card?.evidenceRefs.filter(ref => note.evidenceRefIds.includes(ref.refId)).map(ref => <li key={ref.refId}><a href={ref.sourceUrl ?? card.url} target="_blank" rel="noopener noreferrer">{ref.section}</a> · {ref.quoteExcerpt}</li>)}</ul>
+            <p>{note.finding}</p>
+            {card && <details className="acl-source-details" key={card.id + edge}>
+              <summary>本处证据 · {note.evidenceRefIds.length} <ChevronDown size={14} aria-hidden="true" /></summary>
+              {selectReadingEvidence(card, note.evidenceRefIds).map(ref =>
+                <SourceExcerpt key={ref.refId} evidence={ref} fallback={card.url} />)}
+            </details>}
           </>}
           <div className="acl-relation-limit"><h4>{note ? "适用边界" : "证据缺口"}</h4>
             <p>{note?.limit ?? (edge === "drain" ? "排空是通用正确性约束；本题暂无直接证据，不独立列为研究机会。" : "此处只表示机制约束，本题暂无直接材料；不能据此判断领域尚未解决。")}</p>
@@ -321,31 +370,78 @@ export default function AclGraphLifecycleMap({ model, cards, openCard, heading }
               openCard(card, { label: systemObjects[relation.from].title + " → " + systemObjects[relation.to].title,
                 claim: note?.finding ?? card.summaryLine });
             }}>工作详情 <ChevronRight size={15} aria-hidden="true" /></button>}
-          {related.length > 1 && <RelatedWorks items={related.filter(item => item !== current)} select={setSource} />}
         </section>
-        {relation.future && <section className="acl-story-future"><h4>编辑综合 · 待验证</h4><p>{relation.future}</p>
-          {linkedPath && <button type="button" className="acl-locate-path" onClick={() => locate(linkedPath, edge)}>在系统图中定位</button>}
-          {relation.experiment && <details key={edge}><summary>验证条件</summary><p>{relation.experiment}</p></details>}
+        {relation.future && <section className="acl-story-future"><h4>研究机会 <span>待验证</span></h4><p>{relation.future}</p>
+          {linkedPath && <p className="acl-relation-focus">本环节关注 · {linkedPath.annotations[edge]}</p>}
+          {linkedPath && !path && <button ref={storyButton} type="button" className="acl-locate-path" onClick={() => locate(linkedPath, edge, current?.cardId)}>在系统图中定位</button>}
+          {relation.experiment && <details key={edge}><summary>验证条件 <ChevronDown size={14} aria-hidden="true" /></summary><p>{relation.experiment}</p></details>}
         </section>}
       </div>
     </section>
   </figure>
   <section className="acl-reading-section acl-research-discussion" aria-labelledby={`acl-research-discussion-${model.id}`}>
-    <h3 id={`acl-research-discussion-${model.id}`} className="acl-section-heading">研究机会 · {researchPaths.length}</h3>
-    {!researchPaths.length && <p>{model.assessment?.reason ?? "暂无明确研究候选。"}</p>}
+    <h3 id={`acl-research-discussion-${model.id}`} className="acl-section-heading">研究机会</h3>
+    {!researchPaths.length && <div className="acl-no-candidate">
+      <strong>{model.assessment?.status === "existing_solution" ? "已有方案" : "暂无明确候选"}</strong>
+      <p>{model.assessment?.reason ?? "暂无明确研究候选。"}</p>
+    </div>}
     <div className="acl-discussion-grid">
       {researchPaths.map(opportunity => <article key={opportunity.entry}>
-        <h4>{opportunity.question}</h4>
-        <ul className="acl-reading-points">{opportunity.evidence.map(point => <li key={point}>{point}</li>)}</ul>
-        <p className="acl-discussion-inference">{opportunity.inference}</p>
-        <p>来源：{opportunity.sourceIds.map(id => cards.find(card => card.id === id)?.title).join("；")}。证据：{opportunity.evidenceRefIds.join("、")}</p>
-        <button type="button" className="acl-locate-path"
-          aria-label={`在机制图中定位：${opportunity.question}`}
-          onClick={() => locate(opportunity, opportunity.entry, opportunity.sourceIds[0])}>
-          <Network size={15} aria-hidden="true" />在机制图中定位
-        </button>
+        <header>
+          <h4>{opportunity.question}</h4>
+          <button ref={discussionButton} type="button" className="acl-locate-path"
+            aria-label={`在机制图中定位：${opportunity.question}`}
+            onClick={() => locate(opportunity, opportunity.entry)}>
+            <Network size={15} aria-hidden="true" />在机制图中定位
+          </button>
+        </header>
+        <section className="acl-observations">
+          <h5>从材料中看到什么</h5>
+          {opportunity.observations.map(point => {
+            const sources = point.sources.flatMap(source => {
+              const item = catalog.find(work => work.cardId === source.cardId);
+              return item ? [{ ...item, refs: selectReadingEvidence(item.card, source.refIds) }] : [];
+            });
+            const supplemental = model.assessment?.sourceRefs?.filter(ref => point.sourceRefIds.includes(ref.refId)) ?? [];
+            const count = sources.reduce((sum, item) => sum + item.refs.length, supplemental.length);
+            return <div className="acl-observation" key={point.text}>
+              <p>{point.text}</p>
+              <div className="acl-observation-links">
+                {sources.map(item => <button key={item.cardId} type="button" aria-haspopup="dialog"
+                  onClick={event => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    openCard(item.card, { label: opportunity.question, claim: point.text });
+                  }}>{item.name}<ChevronRight size={13} aria-hidden="true" /></button>)}
+              </div>
+              <details className="acl-source-details">
+                <summary>{supplemental.length ? "材料与补充依据" : "材料依据"} · {count} <ChevronDown size={14} aria-hidden="true" /></summary>
+                {sources.map(item => <div key={item.cardId}>
+                  <strong>{item.name}</strong>
+                  {item.refs.map(ref => <SourceExcerpt key={ref.refId} evidence={ref} fallback={item.card.url} />)}
+                </div>)}
+                {supplemental.map(ref => <SourceExcerpt key={ref.refId} evidence={ref} />)}
+              </details>
+            </div>;
+          })}
+        </section>
+        <section className="acl-hypothesis">
+          <h5>编辑推断 · 待验证</h5>
+          <p>{model.assessment?.inference}</p>
+          <h5>怎样验证</h5>
+          <p>{model.assessment?.validation}</p>
+          <h5>何时停止</h5>
+          <p>{model.assessment?.stopCondition}</p>
+        </section>
       </article>)}
     </div>
   </section>
   </>;
+}
+
+function SourceExcerpt({ evidence, fallback }: { evidence: AclGraphEvidenceRef; fallback?: string }) {
+  if (evidence.refId.startsWith("card:")) {
+    return <p><strong>卡片解读 · {evidence.section}</strong> {evidence.quoteExcerpt}</p>;
+  }
+  const url = evidence.sourceUrl ?? fallback;
+  return <p>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{evidence.section}</a> : evidence.section} · {evidence.quoteExcerpt}</p>;
 }

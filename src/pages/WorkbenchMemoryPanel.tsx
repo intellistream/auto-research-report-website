@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import {
   AgentApiError, isAgentAbortError, isAgentAuthLoss, type AgentMemoryItem, type AgentMemoryState,
@@ -422,7 +423,7 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
         <button type="button" disabled={disabled || loading} onClick={() => { void loadMemories(); }}>刷新记忆</button>
         {hasFilters && <button type="button" disabled={disabled} onClick={resetFilters}>重置全部筛选</button>}
       </div>
-      {loading && <Notice>正在加载长期记忆…</Notice>}
+      {loading && <LoadingSkeleton layout="inline" label="正在加载长期记忆…" />}
       {!loading && !error && listLoaded && <p role="status">{hasFilters ? "匹配" : "共"} {visibleItems.length} 条记忆</p>}
       {visibleItems.map(item => <article key={item.memoryId} className="wb-memory-card" aria-label="个人私有记忆">
         <span className="wb-source-chip">{item.kind === "research_finding" || item.memoryType === "conclusion" ? "研究结论" : "偏好与环境"}</span>

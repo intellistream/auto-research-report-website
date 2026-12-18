@@ -108,7 +108,26 @@
             ],
             "sourceUrl": "https://www.usenix.org/conference/osdi25/presentation/zhu-kan"
           }
-        ]
+        ],
+        "reading": {
+          "question": "拆小批次后，哪些操作值得重叠？",
+          "nodes": {
+            "input": "微批缩短了单次任务的粒度",
+            "dependency": "同时执行的算子可能争用同一资源",
+            "actor": [
+              "拆成微批后仍然串行执行",
+              "按资源干扰选择可并行的微批操作"
+            ],
+            "observer": "对照仅拆批与启用重叠的整轮吞吐。"
+          },
+          "before": "论文消融中，单独拆批反而降速。",
+          "boundary": "负载不充足时可重叠空间变小。离线吞吐不能替代低请求率下的延迟。",
+          "after": "按资源干扰选择拆批与流水顺序，让计算、访存和通信相互覆盖。",
+          "evidenceRefIds": [
+            "card:method",
+            "ev-nanoflow-2"
+          ]
+        }
       },
       {
         "id": "paper-kamath2025pod",
@@ -194,7 +213,27 @@
             ],
             "sourceUrl": "https://doi.org/10.1145/3676641.3715996"
           }
-        ]
+        ],
+        "reading": {
+          "question": "为什么把预填充和解码放到两条流上还不够？",
+          "nodes": {
+            "input": "预填充更依赖计算",
+            "dependency": "解码更依赖访存，两者都要获得线程块执行位",
+            "actor": [
+              "多流提交两个内核，共驻留取决于设备调度",
+              "在一个内核里按 SM 调度两类线程块"
+            ],
+            "observer": "测量混合负载下的请求吞吐。"
+          },
+          "before": "相互补充的工作也可能先后执行。",
+          "boundary": "两类任务须同时充足。单侧占优或注意力占比较小时，收益会缩小。",
+          "after": "预填充与解码注意力共用一个内核，线程块到达 SM 后再绑定任务。",
+          "evidenceRefIds": [
+            "card:method",
+            "ev-pod-1",
+            "ev-pod-2"
+          ]
+        }
       },
       {
         "id": "paper-chen2025opara",
@@ -277,7 +316,27 @@
             ],
             "sourceUrl": "https://doi.org/10.1109/TC.2024.3475589"
           }
-        ]
+        ],
+        "reading": {
+          "question": "独立算子的发射顺序会怎样拖慢图？",
+          "nodes": {
+            "input": "不同流上的任务可以并行",
+            "dependency": "计算密集和访存密集算子可互补",
+            "actor": [
+              "按默认顺序捕获算子",
+              "按资源需求交错排布独立算子，再捕获重放"
+            ],
+            "observer": "比较不同发射顺序和批量的执行时间。"
+          },
+          "before": "先发任务可能占满资源，后发任务排队。",
+          "boundary": "单设备实验。大批量下单算子资源占用变大，额外并行还可能增加峰值显存。",
+          "after": "交错安排多流发射，减少相互阻塞。",
+          "evidenceRefIds": [
+            "card:method",
+            "ev-opara-1",
+            "ev-opara-2"
+          ]
+        }
       },
       {
         "id": "paper-zhao2023autograph",
@@ -359,7 +418,26 @@
             ],
             "sourceUrl": "https://doi.org/10.1609/aaai.v37i9.26343"
           }
-        ]
+        ],
+        "reading": {
+          "question": "一处融合怎样改变整张图的并行机会？",
+          "nodes": {
+            "input": "局部替换会重写依赖关系",
+            "dependency": "相邻分支原本可能同时执行",
+            "actor": [
+              "先做局部替换再安排多流",
+              "结合拓扑替换与并行调度，捕获候选并实测"
+            ],
+            "observer": "用实际重放时间复核关键路径估算。"
+          },
+          "before": "局部提速可能使独立分支串行。",
+          "boundary": "搜索与候选捕获是离线成本。换形状或 GPU 需要重新准备。",
+          "after": "联合筛选图替换与调度方案，再用设备测量检验候选。",
+          "evidenceRefIds": [
+            "card:method",
+            "ev-autograph-3"
+          ]
+        }
       }
     ],
     "prs": [
@@ -404,7 +482,27 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/19716"
           }
-        ]
+        ],
+        "reading": {
+          "question": "投影提前发射，什么时候反而会慢？",
+          "nodes": {
+            "input": "投影可在分发结束前启动",
+            "dependency": "计算和分发共享设备资源",
+            "actor": [
+              "分发结束后再做投影",
+              "把 WKV 投影提前到分发窗口内"
+            ],
+            "observer": "同时记录投影耗时与下游等待。"
+          },
+          "before": "分发后才启动投影，消费者还要等投影完成。",
+          "boundary": "默认关闭的提案，仅面向序列并行且 TP 大于 1 的配置。后续基线波动，稳定收益待核实。",
+          "after": "提案让投影与分发重叠，争用也可能拖慢投影本身。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-pr-19716-2",
+            "ev-pr-19716-1"
+          ]
+        }
       },
       {
         "id": "pr-vllm-ascend-19909",
@@ -449,7 +547,27 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/19909"
           }
-        ]
+        ],
+        "reading": {
+          "question": "一个小打包任务需要占满设备并行资源吗？",
+          "nodes": {
+            "input": "小形状打包只处理少量词元",
+            "dependency": "捕获时确定打包的并行规模",
+            "actor": [
+              "打包照常使用高并行度",
+              "按捕获容量限制小规模打包并发，大形状保留完整并行度"
+            ],
+            "observer": "计量打包与注意力共同执行的耗时。"
+          },
+          "before": "注意力可能和小任务争抢执行资源。",
+          "boundary": "开放提案。950DT 上 8 词元合成算子组合耗时由 22.91 降至 12.87 µs，不能代表多卡服务时延。",
+          "after": "提案按捕获容量限制小规模打包的并发，减少与 FlashMLA 注意力的向量资源争用。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-pr-19909-1",
+            "ev-pr-19909-2"
+          ]
+        }
       },
       {
         "id": "pr-vllm-63483",
@@ -497,7 +615,27 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm/pull/63483"
           }
-        ]
+        ],
+        "reading": {
+          "question": "跨微批重叠全归约与计算，服务吞吐如何变化？",
+          "nodes": {
+            "input": "纯张量并行下按阈值判断是否切分",
+            "dependency": "未切分步保留原图和融合",
+            "actor": [
+              "同一微批顺序推进计算与全归约",
+              "超阈值步退出图，交替推进两个微批的计算与通信"
+            ],
+            "observer": "分并发档对照服务吞吐和首词延迟。"
+          },
+          "before": "通信等待落在关键路径上。",
+          "boundary": "切分步走无图路径。收益随并发变化，不能解释为图内重叠本身的加速。",
+          "after": "超过阈值时切成两个微批交替推进。切分步走无图路径，未切分步保留原图和融合。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-pr-63483-1",
+            "ev-pr-63483-2"
+          ]
+        }
       },
       {
         "id": "pr-vllm-66812",
@@ -545,7 +683,27 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm/pull/66812"
           }
-        ]
+        ],
+        "reading": {
+          "question": "融合后的服务收益，有多少来自更大的 KV？",
+          "nodes": {
+            "input": "原有路径分别执行专家工作",
+            "dependency": "工作区与 KV 共用设备预算",
+            "actor": [
+              "按默认预算运行，释放的工作区可以转给 KV",
+              "把各方案的每引擎 KV 固定为相同容量再比较"
+            ],
+            "observer": "在默认与等 KV 配置下分别计量完成吞吐。"
+          },
+          "before": "默认配置同时改变计算与可用容量。",
+          "boundary": "主体性能点多为单次。分离工作区与内核贡献仍需同容量、同负载的重复对照。",
+          "after": "工作区减少后，必须区分算子本身的收益和可用 KV 增加的收益。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-pr-66812-1",
+            "ev-pr-66812-2"
+          ]
+        }
       }
     ],
     "definition": {
@@ -592,6 +750,120 @@
           "applicability": "固定 vLLM 源码；未验证与 Ascend pin 的兼容组合"
         }
       ]
+    },
+    "reading": {
+      "backgrounds": {
+        "schedule": {
+          "lead": "融合或拆批会改变可并行的区域。",
+          "detail": "同一算子变快后，整条路径仍可能因并行机会减少而变慢。"
+        },
+        "share": {
+          "lead": "处于不同流的工作仍会争用硬件。",
+          "detail": "先发射的线程块可能挡住下一项工作。"
+        },
+        "arrive": {
+          "lead": "提前发射只在消费者能更早开始时兑现。",
+          "detail": "重叠可能隐藏通信，也可能拖慢投影。"
+        },
+        "capacity": {
+          "lead": "融合改变临时工作区的大小。",
+          "detail": "自动 KV 定容可能把节省的显存转成更多并发。"
+        },
+        "finish": {
+          "lead": "一个步骤缩短未必增加达标请求数。",
+          "detail": "排队、微批切换和无图回退也计入请求时延。"
+        }
+      },
+      "candidate": {
+        "question": "同一资源预算下，哪些单项加速组合后反而会变慢？",
+        "entry": "schedule",
+        "annotations": {
+          "schedule": "选择组合顺序",
+          "share": "并发争用",
+          "arrive": "消费者等待",
+          "capacity": "可用 KV 容量",
+          "finish": "服务净收益"
+        },
+        "observations": [
+          {
+            "text": "拆批和融合会改变可并行的分支，发射顺序和线程块调度则影响算子能否同时执行。",
+            "sources": [
+              {
+                "cardId": "paper-zhu2025nanoflow",
+                "refIds": [
+                  "card:method"
+                ]
+              },
+              {
+                "cardId": "paper-kamath2025pod",
+                "refIds": [
+                  "ev-pod-1",
+                  "ev-pod-2"
+                ]
+              },
+              {
+                "cardId": "paper-chen2025opara",
+                "refIds": [
+                  "card:method",
+                  "ev-opara-2"
+                ]
+              },
+              {
+                "cardId": "paper-zhao2023autograph",
+                "refIds": [
+                  "card:method",
+                  "ev-autograph-3"
+                ]
+              }
+            ],
+            "sourceRefIds": []
+          },
+          {
+            "text": "两项提案分别让 WKV 投影与分发重叠、限制小规模打包与 FlashMLA 的向量资源争用。平台还限制可用图模式和捕获尺寸。",
+            "sources": [
+              {
+                "cardId": "pr-vllm-ascend-19716",
+                "refIds": [
+                  "card:optimization",
+                  "ev-pr-19716-2"
+                ]
+              },
+              {
+                "cardId": "pr-vllm-ascend-19909",
+                "refIds": [
+                  "card:optimization",
+                  "ev-pr-19909-1"
+                ]
+              }
+            ],
+            "sourceRefIds": [
+              "code-0",
+              "code-modes"
+            ]
+          },
+          {
+            "text": "#63483 的切分步退出图，未切分步保留原图和融合。#66812 缩小工作区后，可用 KV 容量也会变化。两者都要单独核对服务收益。",
+            "sources": [
+              {
+                "cardId": "pr-vllm-63483",
+                "refIds": [
+                  "card:optimization",
+                  "ev-pr-63483-1",
+                  "ev-pr-63483-2"
+                ]
+              },
+              {
+                "cardId": "pr-vllm-66812",
+                "refIds": [
+                  "ev-pr-66812-1",
+                  "ev-pr-66812-2"
+                ]
+              }
+            ],
+            "sourceRefIds": []
+          }
+        ]
+      }
     }
   },
   {
@@ -700,7 +972,25 @@
             ],
             "sourceUrl": "https://arxiv.org/abs/2504.19519v2"
           }
-        ]
+        ],
+        "reading": {
+          "question": "一组矩阵块完成后，通信何时可以启动？",
+          "nodes": {
+            "input": "部分结果可先于其余块完成",
+            "dependency": "可逆重排维持跨卡数据对应关系",
+            "actor": [
+              "整轮计算结束后启动通信",
+              "按组发送完成信号，接收方依对应关系消费"
+            ],
+            "observer": "比较重排开销与计算通信总时延。"
+          },
+          "before": "通信等待最晚完成的块。",
+          "boundary": "分组过细会增加重排成本，部分设备与分解基线对照出现退化。",
+          "after": "消费者按分组就绪信号推进，重排后仍可恢复原数据顺序。",
+          "evidenceRefIds": [
+            "card:design:分组完成计数（Group-wise Tile Counting）"
+          ]
+        }
       },
       {
         "id": "paper-aimuyo2025flashmoe",
@@ -784,7 +1074,26 @@
             ],
             "sourceUrl": "https://arxiv.org/abs/2506.04667v3"
           }
-        ]
+        ],
+        "reading": {
+          "question": "本地计算需要填充，线上也要传填充行吗？",
+          "nodes": {
+            "input": "发送方知道各词元路由",
+            "dependency": "到达后按就绪状态触发计算",
+            "actor": [
+              "按阶段完成整个专家批次",
+              "传真实词元，在本地补齐计算形状并流水执行"
+            ],
+            "observer": "观察每层耗时与实际传输行数。"
+          },
+          "before": "等待与无效传输占用执行窗口。",
+          "boundary": "这是单节点单层前向，精度配置存在差别，不能外推整模型服务。",
+          "after": "设备常驻任务依据就绪信号交替推进专家计算和通信。",
+          "evidenceRefIds": [
+            "card:design:单边完成通知（One-Sided Completion Signaling）",
+            "fm-local-padding"
+          ]
+        }
       },
       {
         "id": "paper-zhu2025megascaleinfer",
@@ -884,7 +1193,25 @@
             ],
             "sourceUrl": "https://arxiv.org/abs/2504.02263v4"
           }
-        ]
+        ],
+        "reading": {
+          "question": "拆开注意力与专家后，谁让下一批专家有活可做？",
+          "nodes": {
+            "input": "多个注意力副本共同供应专家",
+            "dependency": "发送和计算可以使用不同微批",
+            "actor": [
+              "同一微批等待传输再执行专家",
+              "交替传输与计算，汇聚多个注意力端的词元"
+            ],
+            "observer": "区分纯解码吞吐与单微批时延。"
+          },
+          "before": "空闲时间取决于两端的速度差。",
+          "boundary": "覆盖通信不缩短同一微批的逐词元时延，追求满负载还可能增加等待。",
+          "after": "多个注意力副本向专家侧汇聚请求，改变专家批次大小。",
+          "evidenceRefIds": [
+            "card:design:乒乓微批流水线（Ping-Pong Pipeline Parallelism）"
+          ]
+        }
       },
       {
         "id": "paper-zuo2025cloudmatrix384",
@@ -1014,7 +1341,25 @@
             ],
             "sourceUrl": "https://arxiv.org/abs/2506.12708v3"
           }
-        ]
+        ],
+        "reading": {
+          "question": "专家分发长度变化时，静态接收缓冲怎样交接？",
+          "nodes": {
+            "input": "不同专家收到的真实词元数不同",
+            "dependency": "完成信号记录数据是否到齐",
+            "actor": [
+              "派发与计算沿阶段边界衔接",
+              "利用对等互联、静态缓冲和完成通知穿插两条流"
+            ],
+            "observer": "记录派发耗时和带宽，区分理想投影。"
+          },
+          "before": "接收端需要等到数据可见才能消费。",
+          "boundary": "超节点通信微基准、默认服务实测和理想均衡投影是不同口径。",
+          "after": "静态缓冲与完成信号约束跨资源池交付。",
+          "evidenceRefIds": [
+            "card:design:静态缓冲与完成信号（Static Buffers and Completion Signals）"
+          ]
+        }
       }
     ],
     "prs": [
@@ -1058,7 +1403,26 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20242"
           }
-        ]
+        ],
+        "reading": {
+          "question": "图填充的词元会不会挤到同一个专家？",
+          "nodes": {
+            "input": "桶容量可能大于真实请求数",
+            "dependency": "重放前须发布本轮真实行状态",
+            "actor": [
+              "将填充行也送入专家路由",
+              "用本轮有效行屏蔽填充，修正草稿输入"
+            ],
+            "observer": "测量最慢卡的专家计算及汇合等待。"
+          },
+          "before": "无效行可集中到热点专家，其他卡等待。",
+          "boundary": "测试中的草稿接受率接近零，性能对照主要反映填充与路由负载。",
+          "after": "有效行状态已刷新时，MC2 将有效行掩码与通信掩码取交集，过滤图填充。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-pr-20242-1"
+          ]
+        }
       },
       {
         "id": "pr-vllm-ascend-22200",
@@ -1104,7 +1468,26 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22200"
           }
-        ]
+        ],
+        "reading": {
+          "question": "没有真实请求的卡为什么也必须参加这次通信？",
+          "nodes": {
+            "input": "细粒度词嵌入 TP 组内有活跃请求",
+            "dependency": "其他 rank 可能只持有占位批次",
+            "actor": [
+              "占位批次跳过本轮嵌入通信",
+              "让同组空闲方也执行所需通信"
+            ],
+            "observer": "检查同组各方能否返回并正确生成。"
+          },
+          "before": "部分 rank 等待缺席的参与者，设备可能超时。",
+          "boundary": "验证支持挂起修复。额外通信对吞吐和尾延迟的影响尚未测量。",
+          "after": "细粒度词嵌入 TP 同组的空闲参与方也要执行必需的集合通信，避免其他成员挂起。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-pr-22200-2"
+          ]
+        }
       },
       {
         "id": "pr-vllm-66465",
@@ -1144,7 +1527,26 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm/pull/66465"
           }
-        ]
+        ],
+        "reading": {
+          "question": "相邻流水段的图桶不同时，线上该传多少行？",
+          "nodes": {
+            "input": "线上边界由真实词元数决定",
+            "dependency": "接收端按自身图模式安排填充",
+            "actor": [
+              "发送端和接收端隐含使用同一填充尺寸",
+              "只交换真实行，由接收端适配自身图桶"
+            ],
+            "observer": "比较跨段张量尺寸及生成输出。"
+          },
+          "before": "图模式不同时，中间张量尺寸可能失配。",
+          "boundary": "只适用于流水阶段之间的传输。同一集合通信内仍须匹配，服务性能收益尚无数据。",
+          "after": "只交换真实行，接收端可按本地图桶执行。",
+          "evidenceRefIds": [
+            "card:optimization",
+            "ev-pr-66465-1"
+          ]
+        }
       },
       {
         "id": "pr-vllm-66799",
@@ -1200,7 +1602,25 @@
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm/pull/66799"
           }
-        ]
+        ],
+        "reading": {
+          "question": "词元路由能否先跳过 DP 与图桶的填充？",
+          "nodes": {
+            "input": "数据并行和图捕获均可能引入填充",
+            "dependency": "调度器掌握本轮真实行边界",
+            "actor": [
+              "填充行继续经过专家路径",
+              "在适用的分组路由中，默认屏蔽 DP 和图填充行"
+            ],
+            "observer": "按桶中填充比例对照专家计算与吞吐。"
+          },
+          "before": "多做的行会占据专家计算和通信资源。",
+          "boundary": "汇聚后行数超出本地掩码覆盖范围时不屏蔽。ROCm 融合路径仍需显式启用，部分桶存在退化。",
+          "after": "在适用的分组路由中，跳过 DP 和图填充行，减少无效专家计算。",
+          "evidenceRefIds": [
+            "card:optimization"
+          ]
+        }
       }
     ],
     "definition": {
@@ -1247,6 +1667,118 @@
           "applicability": "截至 2026-12-09 的 PR 正文与固定 head，未由本棒复现"
         }
       ]
+    },
+    "reading": {
+      "backgrounds": {
+        "mask": {
+          "lead": "填充行可占图槽位，却没有真实的专家任务。",
+          "detail": "填充行若携带相同输入，可能集中路由到同一批专家。"
+        },
+        "wire": {
+          "lead": "发送方与接收方必须约定线上有效行。",
+          "detail": "本地捕获容量可不同，直接交换整桶可能失配。"
+        },
+        "join": {
+          "lead": "集合操作要求组内成员按约定参与。",
+          "detail": "细粒度词嵌入 TP 组里，空闲参与方提前返回可能让其他成员一直等待。"
+        },
+        "publish": {
+          "lead": "远端缓冲被写入后还要发布完成信号。",
+          "detail": "分组过大增加等待，过小则增加协议和重排成本。"
+        },
+        "launch": {
+          "lead": "消费者只能处理已到达的真实数据。",
+          "detail": "慢卡、热专家和迟到微批都会延长等待。"
+        },
+        "layout": {
+          "lead": "本地执行可以有自己的对齐要求。",
+          "detail": "接收的有效行须放入正确的本地槽位。"
+        }
+      },
+      "candidate": {
+        "question": "修复填充和空闲参与问题后，多卡还要互相等多久？",
+        "entry": "join",
+        "annotations": {
+          "mask": "屏蔽无效行",
+          "wire": "只传真实行",
+          "join": "同组调用匹配",
+          "publish": "数据就绪",
+          "launch": "启动本地计划"
+        },
+        "observations": [
+          {
+            "text": "适用的专家路由可以跳过填充行。细粒度词嵌入 TP 同组仍需匹配集合通信，空闲方也要参与。",
+            "sources": [
+              {
+                "cardId": "pr-vllm-ascend-20242",
+                "refIds": [
+                  "card:optimization",
+                  "ev-pr-20242-1"
+                ]
+              },
+              {
+                "cardId": "pr-vllm-66799",
+                "refIds": [
+                  "card:optimization"
+                ]
+              },
+              {
+                "cardId": "pr-vllm-ascend-22200",
+                "refIds": [
+                  "card:optimization",
+                  "ev-pr-22200-2"
+                ]
+              }
+            ],
+            "sourceRefIds": []
+          },
+          {
+            "text": "流水阶段之间可只传真实词元行，各阶段独立填充。单卡卸载和双节点 eager 的验证不能直接推到多卡图重放。",
+            "sources": [
+              {
+                "cardId": "pr-vllm-66465",
+                "refIds": [
+                  "ev-pr-66465-1"
+                ]
+              }
+            ],
+            "sourceRefIds": [
+              "code-0",
+              "pr-21256"
+            ]
+          },
+          {
+            "text": "FlashOverlap 按组通知通信，FlashMoE 和 CloudMatrix384 用完成信号触发后续工作，MegaScale-Infer 则用交替微批衔接跨节点传输与计算。",
+            "sources": [
+              {
+                "cardId": "paper-hong2026flashoverlap",
+                "refIds": [
+                  "card:design:分组完成计数（Group-wise Tile Counting）"
+                ]
+              },
+              {
+                "cardId": "paper-aimuyo2025flashmoe",
+                "refIds": [
+                  "card:design:单边完成通知（One-Sided Completion Signaling）"
+                ]
+              },
+              {
+                "cardId": "paper-zhu2025megascaleinfer",
+                "refIds": [
+                  "card:design:乒乓微批流水线（Ping-Pong Pipeline Parallelism）"
+                ]
+              },
+              {
+                "cardId": "paper-zuo2025cloudmatrix384",
+                "refIds": [
+                  "card:design:静态缓冲与完成信号（Static Buffers and Completion Signals）"
+                ]
+              }
+            ],
+            "sourceRefIds": []
+          }
+        ]
+      }
     }
   }
 ]

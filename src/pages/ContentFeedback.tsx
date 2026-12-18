@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
@@ -174,7 +175,7 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
           : <div><p>{confirm === "delete" ? "删除将清除这条反馈的原文副本、说明和旧版本。" : "撤回后仅在本人历史中保留，审核和统计将排除本条反馈。"}</p>
           <button disabled={busy} onClick={() => changeState(confirm)}>确认{confirm === "delete" ? "删除" : "撤回"}</button> <button onClick={() => setConfirm("")}>取消</button></div>}</>}
     </article>}
-    {!error && ((id && !detail) || (!id && !page)) && <p role="status">正在加载反馈…</p>}
+    {!error && ((id && !detail) || (!id && !page)) && <LoadingSkeleton layout="section" label="正在加载反馈…" />}
   </section>;
 }
 

@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useState } from "react";
 import type { Topic } from "./TopicPages";
 import TopicResearchReport from "./TopicResearchReport";
@@ -14,7 +15,7 @@ export default function PublicTopicVersion({ topic, version }: { topic: Topic; v
       .catch(() => { if (!controller.signal.aborted) setResult({ key, error: "该固定版本暂不可用，未切换到其他版本。" }); });
     return () => controller.abort();
   }, [key, topic.id, version]);
-  if (result?.key !== key) return <p role="status">正在加载原文对应版本…</p>;
+  if (result?.key !== key) return <LoadingSkeleton layout="page" label="正在加载原文对应版本…" />;
   if (!result.report) return <p role="alert">{result.error}</p>;
   const historicalTopic = topic.archivedSurvey?.reportVersion === version
     ? { ...topic, report: result.report, survey: topic.archivedSurvey }

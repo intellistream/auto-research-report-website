@@ -236,7 +236,7 @@ describe("member workbench interactions using controlled fixtures", () => {
   });
   it("revokes the selected device session and clears private UI on logout", async () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.click(screen.getByLabelText(/账号菜单 @/)); fireEvent.click(screen.getByRole("button", { name: "退出所有设备" }));
-    await screen.findByText("已退出所有设备。"); expect(screen.queryByText("第一份报告问题")).toBeNull(); expect(fetcher.mock.calls.some(([path, o]) => path === "/api/session/logout-all" && o.headers["X-CSRF-Token"] === "controlled-csrf")).toBe(true);
+    await screen.findByRole("link", { name: "使用 GitHub 账号登录" }); expect(screen.queryByText("第一份报告问题")).toBeNull(); expect(fetcher.mock.calls.some(([path, o]) => path === "/api/session/logout-all" && o.headers["X-CSRF-Token"] === "controlled-csrf")).toBe(true);
   });
   it("deletes one terminal report only after confirming its scope", async () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.click(within(screen.getByTestId("job-j1")).getByLabelText("生成记录 #1 更多操作")); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "删除这份报告" }));
@@ -266,8 +266,8 @@ describe("independent management navigation and header account", () => {
   it("puts the only account control in the global header and removes the redundant workspace tabs", async () => {
     session.member.is_admin = true; show(); await screen.findByText("第二份报告问题");
     const trigger = screen.getByLabelText("账号菜单 @controlled-a");
-    expect(trigger.closest(".site-header-actions")).toBeTruthy(); expect(document.querySelectorAll(".wb-header-account")).toHaveLength(1);
-    expect(screen.queryByRole("navigation", { name: "工作台" })).toBeNull(); expect(screen.queryByText("账号与退出")).toBeNull();
+    expect(trigger.closest("header")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "工作台" })).toBeNull();
     fireEvent.click(trigger); expect(screen.getByRole("link", { name: "我的研究" })).toBeTruthy(); expect(screen.getByRole("link", { name: "管理后台" })).toBeTruthy();
     fireEvent.keyDown(trigger, { key: "Escape" }); expect(trigger.closest("details")?.open).toBe(false);
   });
@@ -339,13 +339,13 @@ describe("independent management navigation and header account", () => {
     show("/research/admin"); await screen.findByText(/当前账号没有管理权限/);
     fireEvent.click(screen.getByLabelText(/账号菜单 @/)); expect(screen.queryByRole("link", { name: "管理后台" })).toBeNull();
     expect(fetcher.mock.calls.some(([path]) => path.startsWith("/api/admin/"))).toBe(false);
-    fireEvent.click(screen.getByRole("link", { name: "返回我的研究" })); await screen.findByRole("heading", { name: "研究查询", level: 1 });
+    fireEvent.click(screen.getByRole("link", { name: "返回我的研究" })); await screen.findByRole("heading", { name: "研究助手", level: 1 });
   });
   it("returns from management to the selected report, retaining its reader and scroll position", async () => {
     session.member.is_admin = true; show("/research?study=s1&job=j1"); await screen.findByTitle("当前报告预览");
     Object.defineProperty(window, "scrollY", { configurable: true, value: 627 });
     fireEvent.click(screen.getByLabelText(/账号菜单 @/)); fireEvent.click(screen.getByRole("link", { name: "管理后台" }));
-    await screen.findByRole("heading", { name: "管理后台", level: 1 }); expect(screen.queryByRole("heading", { name: "研究查询", level: 1 })).toBeNull();
+    await screen.findByRole("heading", { name: "管理后台", level: 1 }); expect(screen.queryByRole("heading", { name: "研究助手", level: 1 })).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "返回我的研究" })); await screen.findByRole("heading", { name: "第一份报告问题" });
     await waitFor(() => expect(window.scrollTo).toHaveBeenCalledWith(0, 627));
   });
@@ -373,7 +373,7 @@ describe("independent management navigation and header account", () => {
     expect(fetcher.mock.calls.filter(([path, opts]) => opts.method === "PATCH").map(([path]) => path)).toEqual(["/api/admin/members/member-b"]);
   });
   it("does not request a private session or share account identity in the public build", async () => {
-    vi.stubEnv("VITE_WORKBENCH_MODE", ""); show("/research"); await within(screen.getByRole("region", { name: "研究查询" })).findByText("登录暂不可用，请联系管理员。");
+    vi.stubEnv("VITE_WORKBENCH_MODE", ""); show("/research"); await within(screen.getByRole("region", { name: "研究助手" })).findByText("登录暂不可用，请联系管理员。");
     expect(fetcher.mock.calls.some(([path]) => path === "/api/session")).toBe(false); expect(screen.queryByLabelText(/账号菜单 @/)).toBeNull();
   });
 });
@@ -382,12 +382,11 @@ describe("automatic session checks and failure-only retry", () => {
   const checks = () => fetcher.mock.calls.filter(([path]) => path === "/api/session").length;
   it("shows unified login, registration and GitHub actions after a normal anonymous result", async () => {
     sessionStatus = 401; show("/research"); await screen.findByRole("link", { name: "使用 GitHub 账号登录" });
-    const gate = screen.getByRole("region", { name: "研究查询" });
+    const gate = screen.getByRole("region", { name: "研究助手" });
     expect(within(gate).queryByRole("button")).toBeNull(); expect(within(gate).getAllByRole("link")).toHaveLength(3);
     expect(within(gate).getByRole("link", { name: "前往登录" }).getAttribute("href")).toBe("/login?next=%2Fresearch");
     expect(within(gate).getByRole("link", { name: "注册新账号" }).getAttribute("href")).toBe("/register?next=%2Fresearch");
     expect(screen.queryByText("重新检查登录状态")).toBeNull(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
-    expect(screen.getByText("开放注册，注册后即可开始研究。支持用户名和密码登录，也可使用 GitHub 账号登录。")).toBeTruthy();
     expect(screen.getByRole("link", { name: "登录" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("仍可公开浏览");
   });
@@ -398,7 +397,7 @@ describe("automatic session checks and failure-only retry", () => {
     hook = (path) => path === "/api/session" ? new Promise((done) => { resolve = done; }) : undefined;
     fireEvent(window, new Event("focus")); fireEvent(document, new Event("visibilitychange")); fireEvent(window, new Event("pageshow"));
     await waitFor(() => expect(checks()).toBe(before + 1));
-    expect(screen.queryByText("正在确认登录状态…")).toBeNull(); expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
+    expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
     await act(async () => { resolve(json(session)); });
     expect(checks()).toBe(before + 1); expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "使用 GitHub 账号登录" })).toBeNull();
@@ -471,12 +470,12 @@ describe("automatic session checks and failure-only retry", () => {
     hook = (path) => path === "/api/session" ? new Promise((done) => { resolve = done; }) : undefined;
     fireEvent(window, new Event("focus")); await waitFor(() => expect(checks()).toBe(2));
     fireEvent.click(screen.getByLabelText(/账号菜单 @/)); fireEvent.click(screen.getByRole("button", { name: all ? "退出所有设备" : "退出当前设备" }));
-    const notice = all ? "已退出所有设备。" : "已退出当前设备。"; await screen.findByText(notice);
+    await screen.findByRole("link", { name: "使用 GitHub 账号登录" });
     await act(async () => { resolve(json(session)); });
-    expect(screen.getByText(notice)).toBeTruthy(); expect(screen.queryByText("第一份报告问题")).toBeNull();
+    expect(screen.queryByText("第一份报告问题")).toBeNull();
     expect(screen.queryByDisplayValue("退出后应移除的草稿")).toBeNull(); expect(screen.queryByLabelText(/账号菜单 @/)).toBeNull();
     hook = undefined; await act(async () => { fireEvent(window, new Event("focus")); }); expect(checks()).toBe(3);
-    expect(screen.getByText(notice)).toBeTruthy(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.getByRole("link", { name: "使用 GitHub 账号登录" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
   });
 
   it("ignores a successful check arriving after a protected request rejects the session", async () => {
@@ -583,7 +582,9 @@ describe("compact report cards and factual quality", () => {
     show(); await screen.findByText("第二份报告问题");
     const first = screen.getByLabelText("生成记录 #1 更多操作"), second = screen.getByLabelText("生成记录 #2 更多操作");
     fireEvent.click(first); expect(first.closest("details")?.open).toBe(true);
-    fireEvent.pointerDown(second); fireEvent.click(second); expect(first.closest("details")?.open).toBe(false);
+    fireEvent.pointerDown(second); expect(first.closest("details")?.open).toBe(false);
+    fireEvent.click(second); expect(first.closest("details")?.open).toBe(false);
+    expect(second.closest("details")?.open).toBe(true);
     fireEvent.keyDown(second, { key: "Escape" }); expect(second.closest("details")?.open).toBe(false);
     jobs.reverse(); fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await waitFor(() => expect(screen.getAllByRole("button", { name: "查看报告" })).toHaveLength(2));
     fireEvent.click(screen.getByLabelText("生成记录 #1 更多操作")); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "删除这份报告" }));

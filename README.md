@@ -2,7 +2,7 @@
 
 本仓库用于 WMASTER123 的公开内容反馈开发，起点为 KazzeMaru 网站代码。查看[反馈开发计划与进展](docs/contracts/content-feedback/PLAN.md)和[接口与联调说明](docs/contracts/content-feedback/README.md)。
 
-主站：[社区研报与研究工作台](https://workbench.sage.org.ai/)。最新日报、技术专题和研究查询请使用此入口。
+主站：[社区研报与研究工作台](https://workbench.sage.org.ai/)。最新日报、技术专题和研究助手请使用此入口。
 
 [GitHub Pages 公开档案镜像](https://lab.sage.org.ai/auto-research-report-website/)继续保留，用于公开内容浏览。
 
@@ -45,9 +45,9 @@ npm run dev
 
 展示数据来自 [负载与 MOD 证据仓](https://github.com/intellistream/llm-workload-mod-evidence/tree/aba5b7de8c2056dd9b42c275cb22cbc3f2d8f095)。`public/workload-data/catalog.json` 记录已导入的批次、版本与结果摘要。需要更新数据时，运行 `python scripts/import-workload-bundles.py <原仓检出目录>`；常规构建直接使用仓内数据。原站源端接入、任务派发和私有日志读取依赖采集端，本页只提供已导入观测的浏览与下载。
 
-### 研究查询
+### 研究助手
 
-公开站的“研究查询”进入固定 HTTPS 工作台；工作台在同一个网站后端提供页面、
+公开站的“研究助手”进入固定 HTTPS 工作台；工作台在同一个网站后端提供页面、
 GitHub 回调和浏览器 API。管理员开通后，成员登录即可新建多项本人研究，在同一研究中
 多次生成报告并保留旧报告。退出、停用和所有格式读取均由网站后端校验；普通成员路由
 始终校验本人归属。Archive v3 仅通过显式、审计的管理员只读路由提供未删除研究记录及
@@ -69,7 +69,7 @@ Personal Agent 的私人对话与记忆不在此监督范围内。旧匿名任�
 `VITE_PUBLIC_SELECTION_PREVIEW=true` 可在 `VITE_WORKBENCH_MODE=public` 下独立开启选文界面，无需部署后端。
 支持已接入的日报正文和固定版本专题报告：选取同一段内的文字、展示选文、复制固定版本定位链接、重新打开链接回放选区。
 保留右侧面板、窄屏入口和淡入淡出效果；核验按钮禁用并提示预览状态，不开启登录会话、后台核验或私域保存。
-研究查询的私人报告及尚未接入的专题导引不在该开关覆盖范围内。真正的工作台仍使用 `VITE_WORKBENCH_MODE=enabled`，其核验流程不受预览开关影响。
+研究助手的私人报告及尚未接入的专题导引不在该开关覆盖范围内。真正的工作台仍使用 `VITE_WORKBENCH_MODE=enabled`，其核验流程不受预览开关影响。
 
 GitHub Pages：开发 fork `KazzeMaru/auto-research-report-website` 默认开启选文预览，合并到 `main` 后自动构建部署。
 组员直接访问 `https://kazzemaru.github.io/auto-research-report-website/#/reports/latest`，无需下载代码、安装依赖或运行本地服务。
@@ -296,17 +296,27 @@ ACL Graph 的问题路线、证据判断与研究反馈由 [`topics/aclgraph/sur
 
 ## 已知范围
 
-本版支持统计首页、阅读与归档、下载、显式导入日报和研究查询。浏览器 UI 检查与上游交接说明见上游仓库的 `docs/website-preview.md`。
+本版支持统计首页、阅读与归档、下载、显式导入日报和研究助手。浏览器 UI 检查与上游交接说明见上游仓库的 `docs/website-preview.md`。
 
 ## 组内 MOD 与社区进展对照
 
-导航“组内 MOD”（/#/group-mods）读取独立的冻结数据，不依赖日报目录加载成功。可按环节、类型、名称/问题/维护者/PR 编号、对照状态筛选；目录优先展示有据关联，直接露出具体仓库、PR 编号、准确中文释义和机制差异，再进入完整对照。技术专题及首页环节提供回链，全站搜索包含 MOD。
+当前目录 `/#/group-mods` 以 `research-atlas.v1.json` 为准。原有 83 项包含 SuperLoad 和下述 17 项官网线索。新增昇腾 FIA 共享前缀解码后共 84 项，按研究方向、团队、登记状态和社区对照筛选。FIA 仅有仓库声明，导师和团队归属未确认，结果限单卡离线回放。`research-topics.ts` 连接具体问题或章节，`researchMod` 打开当前详情。
 
-首份数据取材于 2026-11-26 的官网公开发布链：website 1a4dd5a8959627bb4d74f14fb51599a32314e2a9，benchmark publication 5b536e91f2e864bc0235832bd6c58ed8cd771d5e，visibility policy 9574380a21e9d62eb157da16be755692ce60b24a。主统计为 38 个 MOD（27 运行时、1 连接器、10 工具）；4 项外部参照、11 项待核查、29 项当前目录中的排除项不计入。方案本地审计另保留 1 项旧目录退役条目，不将它补回当前公共目录。
+逐项对照见 `research-audit.v3.json`，单项复核日期优先于批次日期，较长的对照表见 `research-comparisons.v1.json`。运行 `npm run build:community-corpus` 后用 `node scripts/screen-research-atlas.mjs` 重建候选摘要，自动命中不代表已建立对照。
 
-资格按公开投影中的 component.id、正式 MOD kind、implemented/implemented_restricted 生命周期、组内归属判定；性能标签不能覆盖生命周期。仅名称相似不构成有依据关系，维护者不自动等于项目负责人。8 条有依据的方法/边界对照、2 条候选，覆盖 7 个 MOD（其中 6 个有依据对照）；其余 31 个明确标为尚未完成社区方法对照。当前为 6 个后续研究假设和 1 个附属验证待办，均未运行实验，迁移收益均未验证。
+### 历史资格快照
 
-主界面围绕具体 MOD—PR 对照：直接显示双方进展、关联依据、同维度机制差异、固定版本代码位置及对组内研究的意义。候选线索收在次要位置，不计有据对照。后续研究以 purpose=research 记录，必须有 supported 的具体 PR 和完整推理依据；purpose=verification 可独立于 PR，放入附属验证待办。Core 窗口级生效核查不再关联 #21191。
+带 `snapshot` 的链接按指定版本展示旧目录，支持推理环节、技术专题和类型筛选。历史快照和当前研究目录的纳入标准不同，数量不能相加。
+
+2026-12-13 核对官网公开投影中的 84 项组件，按组件 ID、正式分类、实现状态、归属和公开范围纳入 39 个组内 MOD（27 运行时、2 连接器、10 工具）。新增 SuperLoad。官网另有 4 项外部参照、11 项资格待核验和 30 项排除项。具体发布版本和哈希见 data/group-research/sources.lock.json。
+
+目录单列 18 项线索，含上述 11 项资格待核验、排除项中的 4 项 pending 和 2 项 research，以及仅有组织仓库 MOD_METADATA.json 声明的昇腾 FIA 共享前缀解码。仓库补充项在 curation.json 的 repositoryCandidates 中固定来源提交。官网收录同 ID 或同仓库时停止补充。维护者与指导教师分别显示。性能记录保留原始适用条件，不能替代实现资格。
+
+已实现项目在 curation.json 的 projectCoverage 中维护专题，其他项目使用 previewTopics。每项至少关联一个已发布专题，并说明具体执行问题。专题关联独立于推理环节统计和社区 PR 对照。
+
+社区核查沿用既有记录（11 条有依据对照、2 条候选、1 条未支持，8 个研究假设和 1 个验证待办）。检索配置已更新到 39 项。新增检索配置不代表已经完成社区对照或复现实验。
+
+快照详情围绕具体 MOD—PR 对照：直接显示双方进展、关联依据、同维度机制差异、固定版本代码位置及对组内研究的意义。候选线索收在次要位置，不计有据对照。后续研究以 purpose=research 记录，必须有 supported 的具体 PR 和完整推理依据；purpose=verification 可独立于 PR，放入附属验证待办。Core 窗口级生效核查不再关联 #21191。
 
 版本与记录收进来源与口径；旧 /group-mods/changes 和 view=history 链接继续有合理落点。导入、文字和研究假设修订不当作已完成的技术进展。环节占比仍按所看版本的全部 MOD—环节关联次数计算，同一 MOD 可跨多个环节。
 

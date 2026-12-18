@@ -4,14 +4,17 @@ import { createComposerDraftStore, type ComposerDraftStore } from "./workbench-c
 import { WorkbenchApi, WorkbenchError, isAbort, type Session } from "./workbench-api";
 import { adminLocation, researchPath, type ResearchContext } from "./workbench-navigation";
 
+export type SessionValidationSnapshot = { loginGeneration: number; checkGeneration: number; confirmedGeneration: number };
 export type WorkbenchSessionState = {
   api: WorkbenchApi; session?: Session; checking: boolean; validating: boolean; message: string; checkError: string; connection: string;
+  routineRevalidating: boolean; sessionValidation: SessionValidationSnapshot;
   logoutRetry: boolean | null; checkSession: () => Promise<void>; logout: (all: boolean) => Promise<void>;
   research: ResearchContext; rememberResearch: () => ResearchContext; openResearch: (path: string) => void;
   acceptSession: (next: Session) => void;
   loginLocal: (username: string, password: string) => Promise<Session>;
   registerLocal: (username: string, password: string, displayName?: string) => Promise<Session>;
   cancelLocalAuth: () => void;
+  loginDiagnosticId?: string; clearLoginResult: () => void;
   /** Forward authentication denials from Agent/Notes requests or SSE transports. */
   notifyAuthRejected?: (error: WorkbenchError) => void;
   /** Synchronously abort streams and clear private memory before React rerenders. */
@@ -58,12 +61,18 @@ function EnabledSession({ children }: { children: ReactNode }) {
   const [api] = useState(() => new WorkbenchApi());
   const [session, setSession] = useState<Session>();
   const [checking, setChecking] = useState(true), [validating, setValidating] = useState(false);
+  const checkGeneration = useRef(0);
+  const [validation, setValidation] = useState({ checkGeneration: 0, confirmedGeneration: 0 });
   const [message, setMessage] = useState(""), [checkError, setCheckError] = useState("");
+  const [loginDiagnosticId, setLoginDiagnosticId] = useState<string>();
   const [logoutRetry, setLogoutRetry] = useState<boolean | null>(null);
   const logoutPending = useRef(false), logoutNeedsServerCheck = useRef(false), loginResult = useRef("");
   const current = useRef<Session | undefined>(undefined);
   const flight = useRef<Promise<void> | null>(null), generation = useRef(0);
   const signingOut = useRef(false), alive = useRef(true);
+  const clearLoginResult = useCallback(() => {
+    loginResult.current = ""; setMessage(""); setLoginDiagnosticId(undefined);
+  }, []);
   const authOp = useRef(0), authAbort = useRef<AbortController | null>(null);
   const clearListeners = useRef(new Set<() => void>());
   const [composerDraftStore] = useState(createComposerDraftStore);
@@ -82,15 +91,18 @@ function EnabledSession({ children }: { children: ReactNode }) {
   }, [api]);
   const acceptSession = useCallback((next: Session) => {
     generation.current++; api.cancelPending(); flight.current = null;
+    const check = ++checkGeneration.current;
+    setValidation({ checkGeneration: check, confirmedGeneration: check });
     if (current.current && (current.current.member.user_id !== next.member.user_id
       || current.current.member.authz_version !== next.member.authz_version)) clearMemory();
-    loginResult.current = ""; logoutPending.current = false; signingOut.current = false;
+    clearLoginResult(); logoutPending.current = false; signingOut.current = false;
     setMessage(""); setCheckError(""); setLogoutRetry(null); setChecking(false); setValidating(false);
     api.adoptSession(next); current.current = next; setSession(next);
-  }, [api, clearMemory]);
+  }, [api, clearMemory, clearLoginResult]);
   const authenticateLocal = useCallback(async (request: (signal: AbortSignal) => Promise<Session>) => {
     cancelLocalAuth();
     if (!alive.current || signingOut.current || logoutPending.current) throw new DOMException("Aborted", "AbortError");
+    clearLoginResult();
     const controller = new AbortController(), op = ++authOp.current;
     authAbort.current = controller;
     // Invalidate anonymous checks before local auth can publish new credentials.
@@ -100,7 +112,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
       if (!alive.current || op !== authOp.current || controller.signal.aborted || signingOut.current || logoutPending.current) throw new DOMException("Aborted", "AbortError");
       acceptSession(next); return next;
     } finally { if (authAbort.current === controller) authAbort.current = null; }
-  }, [acceptSession, cancelLocalAuth]);
+  }, [acceptSession, cancelLocalAuth, clearLoginResult]);
   const loginLocal = useCallback((username: string, password: string) => authenticateLocal(signal => api.localLogin(username, password, signal)), [api, authenticateLocal]);
   const registerLocal = useCallback((username: string, password: string, displayName?: string) => authenticateLocal(signal => api.localRegister(username, password, displayName, signal)), [api, authenticateLocal]);
   const reject = useCallback((error: WorkbenchError) => {
@@ -112,7 +124,10 @@ function EnabledSession({ children }: { children: ReactNode }) {
     clearMemory();
     setSession(undefined); setChecking(false); setValidating(false); setCheckError("");
     const notice = businessMessage(error) || (hadSession && anonymousCodes.has(error.code) ? "登录会话已失效，请重新登录。" : "");
-    if (notice) loginResult.current = notice;
+    if (notice) {
+      loginResult.current = notice;
+      setLoginDiagnosticId(error.code === "github_unavailable" ? error.diagnosticId : undefined);
+    }
     // T01 notices are consumed once; a later ordinary anonymous check must not erase one.
     setMessage(loginResult.current);
   }, [api, clearMemory, cancelLocalAuth]);
@@ -125,6 +140,8 @@ function EnabledSession({ children }: { children: ReactNode }) {
     if (!alive.current || signingOut.current || logoutPending.current) return Promise.resolve();
     if (flight.current) return flight.current;
     const expected = generation.current, expectedAuthOp = authOp.current, expectedApiAuthEpoch = api.currentAuthEpoch();
+    const check = ++checkGeneration.current;
+    setValidation(old => ({ ...old, checkGeneration: check }));
     setValidating(true);
     const request = Promise.resolve().then(async () => {
       try {
@@ -132,7 +149,8 @@ function EnabledSession({ children }: { children: ReactNode }) {
         if (!alive.current || expected !== generation.current || expectedAuthOp !== authOp.current || expectedApiAuthEpoch !== api.currentAuthEpoch()) return;
         if (current.current && (current.current.member.user_id !== next.member.user_id
           || current.current.member.authz_version !== next.member.authz_version)) clearMemory();
-        loginResult.current = ""; current.current = next; setSession(next); setMessage(""); setCheckError("");
+        clearLoginResult(); current.current = next; setSession(next); setCheckError("");
+        setValidation({ checkGeneration: check, confirmedGeneration: check });
       } catch (error) {
         if (!alive.current || expected !== generation.current || expectedAuthOp !== authOp.current || expectedApiAuthEpoch !== api.currentAuthEpoch() || isAbort(error)) return;
         if (!current.current && authAbort.current !== null && error instanceof WorkbenchError && error.status === 401 && anonymousCodes.has(error.code)) return;
@@ -153,7 +171,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
     });
     flight.current = request;
     return request;
-  }, [api, reject, clearMemory]);
+  }, [api, reject, clearMemory, clearLoginResult]);
   useEffect(() => {
     alive.current = true; api.onSessionRejected = reject; void checkSession();
     const refresh = () => { if (!document.hidden) void checkSession(); };
@@ -172,11 +190,10 @@ function EnabledSession({ children }: { children: ReactNode }) {
     cancelLocalAuth();
     const hadSessionOrCsrf = !!current.current || api.hasCsrf();
     if (hadInFlightAuth) logoutNeedsServerCheck.current = true;
-    generation.current++; flight.current = null; api.cancelPending(); loginResult.current = "";
+    generation.current++; flight.current = null; api.cancelPending(); clearLoginResult();
     signingOut.current = true; logoutPending.current = true; current.current = undefined;
     clearMemory();
     setSession(undefined); setChecking(true); setValidating(false); setLogoutRetry(null); setCheckError("");
-    let logoutRequested = false;
     try {
       let needsRevocation = hadSessionOrCsrf;
       if (!hadSessionOrCsrf && logoutNeedsServerCheck.current) {
@@ -186,18 +203,23 @@ function EnabledSession({ children }: { children: ReactNode }) {
           if (!(error instanceof WorkbenchError && error.status === 401 && (anonymousCodes.has(error.code) || expiredCodes.has(error.code)))) throw error;
         }
       }
-      if (needsRevocation) { logoutRequested = true; await api.logout(all); }
+      let revoked = false;
+      if (needsRevocation) {
+        try { await api.logout(all); revoked = true; }
+        catch (error) {
+          // A 401 on revocation also confirms there is no current session.
+          if (!(error instanceof WorkbenchError && error.status === 401)) throw error;
+        }
+      }
       if (!alive.current) return;
       logoutPending.current = false; logoutNeedsServerCheck.current = false; api.clear();
-      loginResult.current = all ? "已退出所有设备。" : "已退出当前设备。"; setMessage(loginResult.current);
-    } catch (error) {
-      if (!alive.current) return;
-      if (!(logoutRequested && error instanceof WorkbenchError && error.status === 401)) {
-        setMessage("退出请求尚未确认，页面中的私人内容已清除。请重试退出以确认会话撤销。"); setLogoutRetry(all);
-      } else {
-        logoutPending.current = false; logoutNeedsServerCheck.current = false; api.clear();
-        loginResult.current = "登录会话已失效，请重新登录。"; setMessage(loginResult.current);
+      if (all && !revoked) {
+        loginResult.current = "当前会话已失效，其他设备可能仍在线。请重新登录后再次退出所有设备。";
+        setMessage(loginResult.current);
       }
+    } catch {
+      if (!alive.current) return;
+      setMessage("退出请求尚未确认，页面中的私人内容已清除。请重试退出以确认会话撤销。"); setLogoutRetry(all);
     } finally { if (alive.current) setChecking(false); signingOut.current = false; }
   }
 
@@ -223,5 +245,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
     if (locationRef.current.pathname !== adminLocation) navigate(next);
   };
   const connection = session && checkError ? `${checkError} 已暂停新的操作，已接收的生成继续。` : "";
-  return <Context.Provider value={{ api, session, checking, validating, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch, acceptSession, loginLocal, registerLocal, cancelLocalAuth, notifyAuthRejected, onClearMemory, composerDraftStore }}>{children}</Context.Provider>;
+  const routineRevalidating = !!session?.authenticated && !checking && validating && !checkError && Date.parse(session.expires_at) > Date.now();
+  const sessionValidation = { loginGeneration: generation.current, ...validation };
+  return <Context.Provider value={{ api, session, checking, validating, routineRevalidating, sessionValidation, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch, acceptSession, loginLocal, registerLocal, cancelLocalAuth, notifyAuthRejected, onClearMemory, composerDraftStore, loginDiagnosticId, clearLoginResult }}>{children}</Context.Provider>;
 }
