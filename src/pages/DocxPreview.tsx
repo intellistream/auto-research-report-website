@@ -82,7 +82,7 @@ export default function DocxPreview() {
   const day = requestedDay === "latest" ? days[0] : requestedDay;
   const title = sourceRoute ? "固定版本原文" : authRoute ? (pathname === "/login" ? "登录" : "注册")
     : feedbackRoute ? "内容反馈" : workloadRoute ? "负载分析" : groupRoute ? "组内 MOD"
-    : pathname === "/contributors" ? "贡献者" : workbenchRoute ? "研究查询" : "推理性能研报";
+    : pathname === "/contributors" ? "贡献者" : workbenchRoute ? "研究助手" : "推理性能研报";
   const fallback = topicRoute ? <TopicSkeleton directory={topicDirectoryRoute} />
     : archive ? <ArchiveSkeleton />
     : daily ? <DailySkeleton day={day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : undefined} days={days} />

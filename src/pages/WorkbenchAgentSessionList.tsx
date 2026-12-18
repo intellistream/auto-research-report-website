@@ -84,7 +84,7 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
       <button className="wb-agent-icon-button" aria-label="我的记忆" title="我的记忆" onClick={props.onMemory}><Library size={19} aria-hidden="true" /></button>
     </div>
     <div className="wb-agent-sidebar-content" hidden={props.collapsed}>
-      <header className="wb-agent-sidebar-heading"><div><h2 className="wb-agent-title">研究工作台</h2>{readonly && <span className="wb-agent-viewer-badge">只读访客</span>}</div>
+      <header className="wb-agent-sidebar-heading"><div><h2 className="wb-agent-title">研究助手</h2>{readonly && <span className="wb-agent-viewer-badge">只读访客</span>}</div>
         <button className="wb-agent-icon-button" aria-label={state.drawerOpen ? "关闭项目栏" : "折叠侧栏"} title={state.drawerOpen ? "关闭项目栏" : "折叠侧栏"} onClick={state.drawerOpen ? props.onCloseDrawer : props.onToggleSidebar}><PanelLeftClose size={18} aria-hidden="true" /></button></header>
       <div className="wb-agent-sidebar-tools"><div className="wb-agent-new-actions"><button className="wb-agent-primary" disabled={writeDisabled} onClick={() => props.onNewSession(state.activeProjectId)}><Plus size={17} aria-hidden="true" />新建对话</button>
         <WorkbenchAgentMenu label="选择新对话的项目" icon={<ChevronDown size={16} aria-hidden="true" />}>

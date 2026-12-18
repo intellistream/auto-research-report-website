@@ -10,6 +10,7 @@ import {
   Github,
   Menu,
   Moon,
+  MessageSquare,
   Search,
   Sun,
   X,
@@ -73,7 +74,7 @@ export default function SiteLayout({
     const params = new URLSearchParams(search);
     const day = pathname.match(/^\/reports\/\d{4}-(\d{2})-(\d{2})$/);
     const views: Record<string,string> = { analysis: "专题剖析", evidence: "PR 与趋势", report: "研究报告" };
-    const titles: Record<string,string> = { "/reports": "日报档案", "/topics": "技术专题", "/contributors": "贡献者", "/research": "研究查询", "/login": "登录", "/register": "注册" };
+    const titles: Record<string,string> = { "/reports": "日报档案", "/topics": "技术专题", "/contributors": "贡献者", "/research": "研究助手", "/login": "登录", "/register": "注册" };
     const update = () => {
       let title = titles[pathname];
       if (day) title = Number(day[1]) + " 月 " + Number(day[2]) + " 日日报";
@@ -239,8 +240,8 @@ export default function SiteLayout({
             <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
             <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
             <NavLink className="primary-research" to="/research">
-              <Search size={15} aria-hidden />
-              研究查询
+              <MessageSquare size={15} aria-hidden />
+              研究助手
             </NavLink>
             <InferenceLabLink />
           </nav>
@@ -299,8 +300,8 @@ export default function SiteLayout({
             <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
             <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
             <NavLink className="primary-research" to="/research">
-              <Search size={16} aria-hidden />
-              研究查询
+              <MessageSquare size={16} aria-hidden />
+              研究助手
             </NavLink>
             <InferenceLabLink />
           </nav>

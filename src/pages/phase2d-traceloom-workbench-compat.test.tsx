@@ -453,7 +453,7 @@ describe("Phase 2D public/private route round trips and session revocation", () 
     await followNav("组内 MOD"); await traceLoomLink();
     await followNav("日报档案"); await screen.findByRole("heading", { name: "日报档案", level: 1 });
     await app.go(diagnosis); await screen.findByRole("combobox", { name: "选择推理场景" });
-    await followNav("研究查询"); await readyWorkbench(false);
+    await followNav("研究助手"); await readyWorkbench(false);
     fireEvent.click(document.querySelector<HTMLButtonElement>(".wb-agent-session-link")!); await settle();
     await app.go(research); await readyWorkbench(); await structured(); await openNotes(); await openMemory();
     expect(notes).toHaveLength(1); expect(memories[0].state).toBe("committed");
@@ -477,7 +477,7 @@ describe("Phase 2D public/private route round trips and session revocation", () 
     await followNav("日报档案"); await screen.findByRole("heading", { name: "日报档案", level: 1 });
     await app.go(`${diagnosis}?view=analysis`);
     await screen.findByRole("heading", { name: "从负载与环境出发，用证据定位瓶颈并验证优化" });
-    await followNav("研究查询"); await screen.findByRole("link", { name: "前往登录" });
+    await followNav("研究助手"); await screen.findByRole("link", { name: "前往登录" });
     expect(screen.queryByRole("region", { name: "个人 Agent 研究工作区" })).toBeNull();
   });
 });

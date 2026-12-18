@@ -40,7 +40,7 @@ it.each(["public", "enabled"])("links both navigation menus to the external infe
     expect(link.getAttribute("href")).toBe("https://ws.sage.org.ai/");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
-    expect(nav.getByRole("link", { name: "研究查询" }).getAttribute("href")).toBe("/research");
+    expect(nav.getByRole("link", { name: "研究助手" }).getAttribute("href")).toBe("/research");
   }
 });
 

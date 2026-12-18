@@ -23,7 +23,7 @@ export default function ResearchWorkbench() {
   const question = !admin && !archives && !location.search ? homeQuestion() : "";
   const safeNext = safeNextPath(location.pathname + location.search);
   if (!session) return <section className="workbench wb-login" aria-labelledby="wb-title">
-    <header><h1 id="wb-title">{admin ? "管理后台" : archives ? "已归档报告" : "研究查询"}</h1>
+    <header><h1 id="wb-title">{admin ? "管理后台" : archives ? "已归档报告" : "研究助手"}</h1>
       {admin && <p>仅管理员可访问</p>}</header>
     {question && <div className="wb-incoming-question"><p>{question}</p></div>}
     {checking ? <LoadingSkeleton layout="page" label="正在确认登录状态…" /> : <>

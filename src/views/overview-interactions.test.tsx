@@ -122,7 +122,7 @@ afterEach(() => {
 describe("integrated inference overview", () => {
   it("distinguishes the homepage research prompt from the table search", () => {
     const { map } = show();
-    const ask = screen.getByRole("searchbox", { name: "研究问题" });
+    const ask = screen.getByRole("textbox", { name: "研究问题" });
     fireEvent.change(ask, { target: { value: "KV Cache" } });
     fireEvent.click(compactNode(map, "decode"));
     expect((ask as HTMLInputElement).value).toBe("KV Cache");
