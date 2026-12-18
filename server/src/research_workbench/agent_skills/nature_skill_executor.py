@@ -23,7 +23,7 @@ from ..agent_runtime.answer_llm import (
 )
 from ..agent_runtime.sse import AgentRuntimeError
 from .claim_checks import extract, research_block
-from .evidence_packet import context_fits, frozen_spec
+from .evidence_packet import REQUEST_BYTES, context_fits, frozen_spec
 from .nature_skill_prompts import build_prompt, normalize_output
 from .output_verification import LIMIT, complete_reading, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
@@ -36,7 +36,7 @@ class NatureSkillExecutor:
     def __init__(self, store, config, *, client_factory=OpenAICompatibleAnswerLLMClient):
         self.verification = os.getenv("WORKBENCH_STAGE_VERIFICATION") == "1"
         store.paper_window = config.context_window_tokens
-        store.paper_request_bytes = config.max_request_bytes
+        store.paper_request_bytes = getattr(config, "max_request_bytes", REQUEST_BYTES)
         self.store, self.config, self.client_factory = store, config, client_factory
 
     def _prepare(self, stage, encoded, config):
