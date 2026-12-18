@@ -34,6 +34,7 @@ from research_workbench.agent_runtime.sse import (
     StreamCoordinator,
     TurnRuntimeState,
 )
+from research_workbench.agent_storage import user_kb_store as kb_module
 from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.agent_storage.user_kb_store import (
     KB_DDL,
@@ -949,3 +950,434 @@ def test_real_pool_timer_close_preserves_full_sync_and_zero_threads(real_pool_en
     with env.store.connection(OWNER) as db:
         assert not db.in_transaction
         assert db.execute("PRAGMA synchronous").fetchone()[0] == 1
+
+
+OTHER = "44444444-4444-4444-8444-444444444444"
+
+
+class CanonicalConnectionPool(PortableConnectionPool):
+    """Production file layout, 10s waits, and unchanged acquire/return logic."""
+
+    def _open(self, owner):
+        root = self.data_dir / "private-agents" / owner
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / "agent_kb.sqlite3"
+        initialized = path.exists()
+        db = sqlite3.connect(
+            path, isolation_level=None, check_same_thread=False, factory=_FencedConnection
+        )
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("PRAGMA busy_timeout=10000")
+        if not initialized:
+            db.executescript(KB_DDL)
+            db.execute("INSERT INTO agent_kb_meta VALUES(1,?,1,1,0)", (owner,))
+            db.execute(
+                "INSERT INTO agent_sessions(session_id,title,created_at,last_active_at) VALUES(?,?,?,?)",
+                (SESSION, "committed state", NOW, NOW),
+            )
+            db.execute("INSERT INTO agent_turns VALUES(?,?,'running',?,NULL)", (RUN, SESSION, NOW))
+        for path in root.iterdir():
+            if path.name.startswith("agent_kb.sqlite3"):
+                path.chmod(0o600)
+        info = (root / "agent_kb.sqlite3").stat()
+        return _Entry(db, os.open(root, os.O_RDONLY), (info.st_dev, info.st_ino), None)
+
+
+@pytest.fixture
+def canonical_env(tmp_path, request):
+    pools = []
+
+    def store_factory(*, capacity=32, path=tmp_path):
+        pool = CanonicalConnectionPool(path, max_connections=capacity)
+        pools.append(pool)
+        return UserKBStore(path, pool=pool, clock=lambda: NOW)
+
+    store = store_factory(capacity=getattr(request, "param", 32))
+    journal = EventJournal(store, clock=lambda: NOW)
+    writer = ReliableEventWriter(
+        journal,
+        OWNER,
+        RUN,
+        fence_epoch=1,
+        lease_until=NOW + 60,
+        event_batch="on",
+        batch_seconds=0.001,
+    )
+    yield SimpleNamespace(
+        store=store,
+        pool=store.pool,
+        journal=journal,
+        writer=writer,
+        path=tmp_path,
+        store_factory=store_factory,
+    )
+    writer.close()
+    assert not writer._timers
+    for pool in pools:
+        pool.close_all()
+    assert not getattr(kb_module._checkout_state, "pools", {})
+    assert not getattr(kb_module._checkout_state, "paths", {})
+
+
+def start_contended_timer(env, monkeypatch, *, allow_attempt=None):
+    allowed, running, entered, attempted = (threading.Event() for _ in range(4))
+    native_timer, original = threading.Timer, env.journal.writer_transaction
+
+    def timer_factory(interval, function):
+        def gated():
+            running.set()
+            assert allowed.wait(2)
+            function()
+
+        return native_timer(interval, gated)
+
+    @contextmanager
+    def observe(*args, **kwargs):
+        timer_thread = threading.current_thread() is not threading.main_thread()
+        if timer_thread:
+            entered.set()  # This callback already owns the writer lock.
+            if allow_attempt is not None:
+                assert allow_attempt.wait(2)
+        try:
+            with original(*args, **kwargs) as db:
+                yield db
+        finally:
+            if timer_thread:
+                attempted.set()  # Resource attempt returned while caller still holds it.
+
+    monkeypatch.setattr(threading, "Timer", timer_factory)
+    monkeypatch.setattr(env.journal, "writer_transaction", observe)
+    env.writer.append("message.delta", dict(text=CANARY))
+    timer = env.writer._timer
+    assert running.wait(1)
+    return allowed, entered, attempted, timer
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "append",
+        "flush",
+        "flush_before_paid_send",
+        "send_paid",
+        "emit_terminal",
+        "close",
+    ],
+)
+@pytest.mark.parametrize(
+    "canonical_env,scope",
+    [
+        (32, "same_owner_read"),
+        (32, "same_owner_tx"),
+        (1, "other_owner_full"),
+        (32, "cross_pool_read"),
+        (32, "cross_pool_tx_commit"),
+        (32, "cross_pool_tx_rollback"),
+    ],
+    indirect=["canonical_env"],
+)
+def test_v3_all_checkout_dependencies_reject_and_recover(canonical_env, monkeypatch, scope, action):
+    env, calls = canonical_env, []
+    env.writer.append_barrier("turn.started", dict(sessionId=SESSION))
+    allow_attempt = threading.Event()
+    allowed, entered, attempted, timer = start_contended_timer(
+        env, monkeypatch, allow_attempt=allow_attempt
+    )
+    caller_store = env.store_factory() if scope.startswith("cross_pool") else env.store
+    caller_owner = OTHER if scope == "other_owner_full" else OWNER
+    transaction = "tx" in scope
+    assert env.pool.acquire_timeout == 10
+    try:
+        with caller_store.connection(caller_owner) as db:
+            assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 10000
+            if transaction:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("UPDATE agent_sessions SET title='caller uncommitted'")
+            with caller_store.pool.acquire(caller_owner):
+                # Nested raw checkout must retain both pool and file registrations.
+                allowed.set()
+                assert entered.wait(1)
+                started = monotonic()
+                with pytest.raises(EventWriterError, match="^connection_scope_conflict$") as caught:
+                    pool_action(env.writer, action, calls)
+                assert monotonic() - started < 0.1
+                assert CANARY not in "".join(traceback.format_exception(caught.value))
+                assert calls == [] and not env.writer._failed and not env.writer._closed
+                assert len(env.writer._pending) == 1
+                assert db.in_transaction is transaction
+                if scope != "cross_pool_read":
+                    allow_attempt.set()  # Only after the refusal: prove it preceded writer-lock acquisition.
+                    assert attempted.wait(1)  # Timer cannot acquire this occupied resource.
+                    assert timer.is_alive() and not env.writer._failed
+                    assert len(env.writer._pending) == 1
+            if transaction:
+                assert (
+                    db.execute("SELECT title FROM agent_sessions").fetchone()[0]
+                    == "caller uncommitted"
+                )
+                if scope == "cross_pool_tx_commit":
+                    db.commit()
+                else:
+                    db.rollback()
+    finally:
+        allowed.set()
+        allow_attempt.set()
+    timer.join(2)
+    assert not timer.is_alive() and not env.writer._failed
+    assert env.writer.pending_count == 0
+    stored = rows(env)
+    assert [row["seq"] for row in stored] == [1, 2]
+    assert json.loads(stored[1]["payload_json"])["text"] == CANARY
+    with env.store.connection(OWNER) as db:
+        expected_title = (
+            "caller uncommitted" if scope == "cross_pool_tx_commit" else "committed state"
+        )
+        assert db.execute("SELECT title FROM agent_sessions").fetchone()[0] == expected_title
+        assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 10000
+        assert db.execute("PRAGMA synchronous").fetchone()[0] == 1
+    pool_action(env.writer, action, calls)
+    env.writer.close()
+    stored = rows(env)
+    assert [row["seq"] for row in stored] == list(range(1, len(stored) + 1))
+    assert len(stored) == (3 if action in {"append", "emit_terminal"} else 2)
+    assert sum(row["event_type"] == "turn.completed" for row in stored) == int(
+        action == "emit_terminal"
+    )
+    assert len(calls) == int(action == "send_paid")
+    assert env.writer._timer is None and env.writer._timers == set()
+
+
+@pytest.mark.parametrize("capacity", [1, 32])
+def test_v3_same_pool_any_owner_contract_is_capacity_independent(canonical_env, capacity):
+    env = canonical_env
+    # An independent pool uses its own public capacity parameter; no scheduler mutation.
+    store = env.store_factory(capacity=capacity)
+    writer = ReliableEventWriter(
+        EventJournal(store, clock=lambda: NOW),
+        OWNER,
+        RUN,
+        fence_epoch=2,
+        lease_until=NOW + 60,
+    )
+    try:
+        with store.connection(OTHER):
+            with pytest.raises(EventWriterError, match="^connection_scope_conflict$"):
+                writer.flush_before_paid_send()
+        assert writer.flush_before_paid_send().fence == 2
+    finally:
+        writer.close()
+        # Old fence was intentionally replaced; close the old instance fail-closed
+        # without leaving a cleanup error for the fixture.
+        with pytest.raises(EventWriterError):
+            env.writer.flush()
+
+
+def test_v3_tls_nested_cross_pool_exception_cleanup_and_path_alias(canonical_env):
+    env = canonical_env
+    alias_dir = env.path / "alias-parent"
+    alias_dir.mkdir()
+    alias_store = env.store_factory(path=alias_dir / "..")
+    path = kb_module.private_db_path(env.path, OWNER)
+    assert kb_module.private_db_path(alias_store.data_dir, OWNER) == path == env.writer._db_path
+    with pytest.raises(RuntimeError, match="caller abort"):
+        with env.store.connection(OWNER):
+            assert kb_module._checkout_state.pools[id(env.pool)] == 1
+            assert kb_module._checkout_state.paths[path] == 1
+            with alias_store.pool.acquire(OWNER):
+                assert kb_module._checkout_state.pools[id(alias_store.pool)] == 1
+                assert kb_module._checkout_state.paths[path] == 2
+                with alias_store.connection(OWNER):
+                    assert kb_module._checkout_state.pools[id(alias_store.pool)] == 2
+                    assert kb_module._checkout_state.paths[path] == 3
+                    with pytest.raises(EventWriterError, match="^connection_scope_conflict$"):
+                        env.writer.flush()
+                assert kb_module._checkout_state.paths[path] == 2
+            assert kb_module._checkout_state.paths[path] == 1
+            raise RuntimeError("caller abort")
+    assert not getattr(kb_module._checkout_state, "pools", {})
+    assert not getattr(kb_module._checkout_state, "paths", {})
+    assert not kb_module.private_checkout_conflict(env.pool, path)
+    assert env.writer.flush_before_paid_send().last_durable_seq == 0
+
+
+def test_v3_tls_is_thread_local_and_cleans_exception_exit(canonical_env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    env, entered, leave = canonical_env, threading.Barrier(3), threading.Event()
+
+    def checkout(owner):
+        path = kb_module.private_db_path(env.path, owner)
+        try:
+            with env.pool.acquire(owner), env.pool.acquire(owner):
+                assert kb_module._checkout_state.pools[id(env.pool)] == 2
+                assert kb_module._checkout_state.paths[path] == 2
+                entered.wait(2)
+                assert leave.wait(2)
+                raise RuntimeError("thread scope exit")
+        except RuntimeError:
+            pass
+        return not getattr(kb_module._checkout_state, "pools", {}) and not getattr(
+            kb_module._checkout_state, "paths", {}
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        tasks = [threads.submit(checkout, owner) for owner in (OWNER, OTHER)]
+        try:
+            entered.wait(2)
+            assert not kb_module.private_checkout_conflict(env.pool, env.writer._db_path)
+            assert not getattr(kb_module._checkout_state, "pools", {})
+        finally:
+            leave.set()
+        assert all(task.result(2) for task in tasks)
+
+
+def test_v3_native_sqlite_lock_defers_timer_without_poison(canonical_env, monkeypatch):
+    env = canonical_env
+    allowed, entered, attempted, timer = start_contended_timer(env, monkeypatch)
+    with sqlite3.connect(env.writer._db_path, isolation_level=None) as native:
+        native.execute("PRAGMA busy_timeout=10000")
+        native.execute("BEGIN IMMEDIATE")
+        native.execute("UPDATE agent_sessions SET title='native caller'")
+        allowed.set()
+        assert entered.wait(1) and attempted.wait(1)
+        started = monotonic()
+        assert env.writer.pending_count == 1
+        assert monotonic() - started < 0.1
+        assert not env.writer._failed and not env.writer._closed and timer.is_alive()
+        assert env.writer._timers == {timer}
+        assert env.writer.barrier_state() is None
+        native.commit()
+    timer.join(2)
+    env.writer.close()
+    assert not timer.is_alive() and env.writer._timers == set()
+    assert [row["seq"] for row in rows(env)] == [1]
+    with env.store.connection(OWNER) as db:
+        assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 10000
+        assert db.execute("PRAGMA synchronous").fetchone()[0] == 1
+        assert db.execute("SELECT title FROM agent_sessions").fetchone()[0] == "native caller"
+
+
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED])
+def test_v3_timer_retries_only_confirmed_busy_rollback(canonical_env, monkeypatch, code):
+    env, confirmed, resume = canonical_env, threading.Event(), threading.Event()
+    env.writer.append_barrier("turn.started", dict(sessionId=SESSION))
+    original, rollback_check = env.journal._append_event, env.writer._rolled_back
+    failed = False
+
+    def busy_once(*args, **kwargs):
+        nonlocal failed
+        result = original(*args, **kwargs)
+        if not failed:
+            failed = True
+            error = sqlite3.OperationalError(CANARY)
+            error.sqlite_errorcode = code
+            raise error
+        return result
+
+    def confirm(record):
+        result = rollback_check(record)
+        assert result
+        confirmed.set()
+        assert resume.wait(2)
+        return result
+
+    monkeypatch.setattr(env.journal, "_append_event", busy_once)
+    monkeypatch.setattr(env.writer, "_rolled_back", confirm)
+    env.writer.append("message.delta", dict(text="retryable batch"))
+    timer = env.writer._timer
+    try:
+        assert confirmed.wait(1)
+        assert not env.writer._failed and len(env.writer._pending) == 1
+        with sqlite3.connect(env.writer._db_path) as db:
+            assert db.execute("SELECT seq FROM agent_turn_events").fetchall() == [(1,)]
+    finally:
+        resume.set()
+    timer.join(2)
+    env.writer.close()
+    assert not timer.is_alive() and env.writer._timers == set()
+    assert [row["seq"] for row in rows(env)] == [1, 2]
+
+
+def test_v3_scope_probe_never_takes_pool_condition(canonical_env):
+    env, held, release = canonical_env, threading.Event(), threading.Event()
+
+    def hold_condition():
+        with env.pool._condition:
+            held.set()
+            assert release.wait(2)
+
+    with env.store.connection(OWNER):
+        thread = threading.Thread(target=hold_condition)
+        thread.start()
+        try:
+            assert held.wait(1)
+            started = monotonic()
+            with pytest.raises(EventWriterError, match="^connection_scope_conflict$"):
+                env.writer.flush()
+            assert monotonic() - started < 0.1
+        finally:
+            release.set()
+    thread.join(1)
+    assert not thread.is_alive() and not env.writer._failed
+    assert env.writer.flush_before_paid_send().last_durable_seq == 0
+
+
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR])
+def test_v3_timer_real_storage_errors_still_fail_closed(canonical_env, monkeypatch, caplog, code):
+    env = canonical_env
+    ready, release = threading.Event(), threading.Event()
+    env.writer.append_barrier("turn.started", dict(sessionId=SESSION))
+    original = env.journal._append_event
+
+    def fail(*args, **kwargs):
+        original(*args, **kwargs)
+        ready.set()
+        assert release.wait(2)
+        error = sqlite3.OperationalError(CANARY)
+        error.sqlite_errorcode = code
+        raise error
+
+    monkeypatch.setattr(env.journal, "_append_event", fail)
+    env.writer.append("message.delta", dict(text=CANARY))
+    timer = env.writer._timer
+    try:
+        assert ready.wait(1)
+    finally:
+        release.set()
+    timer.join(2)
+    assert not timer.is_alive() and env.writer._failed and env.writer.pending_count == 0
+    with pytest.raises(EventWriterError, match="^writer_failed$"):
+        env.writer.send_paid(lambda ack: pytest.fail("must never send after storage failure"))
+    assert [row["seq"] for row in rows(env)] == [1]
+    assert CANARY not in caplog.text
+    with env.store.connection(OWNER) as db:
+        assert not db.in_transaction and db.execute("PRAGMA synchronous").fetchone()[0] == 1
+        assert db.execute("PRAGMA busy_timeout").fetchone()[0] == 10000
+
+
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_FULL])
+@pytest.mark.parametrize("action", ["flush_before_paid_send", "send_paid", "emit_terminal"])
+def test_v3_foreground_write_failure_never_uses_timer_retry(
+    canonical_env, monkeypatch, code, action
+):
+    env, calls = canonical_env, []
+    env.writer.batch_seconds = 60
+    env.writer.append_barrier("turn.started", dict(sessionId=SESSION))
+    env.writer.append("message.delta", dict(text=CANARY))
+    original = env.journal._append_event
+
+    def fail(*args, **kwargs):
+        original(*args, **kwargs)
+        error = sqlite3.OperationalError(CANARY)
+        error.sqlite_errorcode = code
+        raise error
+
+    monkeypatch.setattr(env.journal, "_append_event", fail)
+    with pytest.raises(EventWriterError, match="^storage_failed$") as caught:
+        pool_action(env.writer, action, calls)
+    assert calls == [] and env.writer._failed and env.writer.pending_count == 0
+    assert [row["seq"] for row in rows(env)] == [1]
+    assert CANARY not in "".join(traceback.format_exception(caught.value))

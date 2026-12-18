@@ -13,15 +13,21 @@ import inspect
 import json
 import math
 import os
+import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from time import monotonic
 from typing import TypeVar
 from uuid import uuid4
 
-from ..agent_storage.user_kb_store import UserKBConnectionPool
+from ..agent_storage.optional_work import bounded_work
+from ..agent_storage.user_kb_store import (
+    ConnectionPoolExhaustedError,
+    private_checkout_conflict,
+    private_db_path,
+)
 from .sse import TERMINAL_STATES, EventJournal, encode_sse_frame, json_line, validate_event
 
 _T = TypeVar("_T")
@@ -53,6 +59,19 @@ class EventWriterError(RuntimeError):
     def __init__(self, code: str):
         self.code = code if isinstance(code, str) and code in _ERRORS else "storage_failed"
         super().__init__(self.code)
+
+
+class _TimerContention(Exception):
+    """No write committed; retain the buffer for a later resource attempt."""
+
+
+def _resource_busy(exc):
+    code = getattr(exc, "sqlite_errorcode", None)
+    return isinstance(exc, ConnectionPoolExhaustedError) or (
+        isinstance(exc, sqlite3.Error)
+        and type(code) is int
+        and code & 0xFF in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+    )
 
 
 @dataclass(frozen=True)
@@ -148,8 +167,9 @@ class ReliableEventWriter:
     remote process died. lease_until uses journal.clock() wall-clock seconds.
     Timers use monotonic scheduling and borrow guarded handles on their own thread.
     Call close() on cancellation; an error poisons the writer and discards its buffer.
-    All instance operations must run outside a same-owner pool checkout, including
-    a nontransactional connection. Scope conflicts reject before the writer lock,
+    All instance operations must run outside any checkout in this pool, and any
+    pool's checkout of this private DB file, including nontransactional scopes.
+    Scope conflicts reject before the writer lock using thread-local reads only,
     without changing its buffer or failure state. close() also cannot be reentered
     from a writer operation/callback: it joins timers only after all locks return.
     """
@@ -189,6 +209,7 @@ class ReliableEventWriter:
         ):
             raise EventWriterError("invalid_config")
         self.journal, self.owner, self.run_id = journal, owner, run_id
+        self._db_path = private_db_path(journal.kb_store.pool.data_dir, owner)
         self._reject_checkout()
         self.fence_epoch, self.attempt, self.turn_or_stage_id = fence_epoch, attempt, stage
         self.event_batch, self.batch_size, self.batch_seconds = mode, batch_size, batch_seconds
@@ -197,6 +218,7 @@ class ReliableEventWriter:
         self._operation_depth = threading.local()
         self._pending: list[dict] = []
         self._timer: threading.Timer | None = None
+        self._timer_stop: threading.Event | None = None
         self._timers: set[threading.Timer] = set()
         self._timer_generation = 0
         self._pending_since: float | None = None
@@ -233,22 +255,8 @@ class ReliableEventWriter:
             raise EventWriterError("storage_failed") from None
 
     def _reject_checkout(self) -> None:
-        # The production pool is exclusive across threads and reentrant within
-        # one thread. Inspect ownership under its condition, release that guard,
-        # and only then acquire the writer lock. Never await a writer while this
-        # thread owns the connection its timer may need. Custom test stores need
-        # not expose production pool bookkeeping.
-        pool = self.journal.kb_store.pool
-        if isinstance(pool, UserKBConnectionPool):
-            with pool._condition:
-                entry = pool._entries.get(self.owner)
-                held = (
-                    entry is not None
-                    and entry.in_use > 0
-                    and entry.thread_id == threading.get_ident()
-                )
-            if held:
-                raise EventWriterError("connection_scope_conflict")
+        if private_checkout_conflict(self.journal.kb_store.pool, self._db_path):
+            raise EventWriterError("connection_scope_conflict")
 
     @contextmanager
     def _operation(self):
@@ -307,6 +315,9 @@ class ReliableEventWriter:
 
     def _cancel_timer(self) -> None:
         self._timer_generation += 1
+        if self._timer_stop is not None:
+            self._timer_stop.set()
+            self._timer_stop = None
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -322,19 +333,30 @@ class ReliableEventWriter:
             return
         self._timer_generation += 1
         generation = self._timer_generation
+        stopped = threading.Event()
 
         def expired():
-            with self._operation():
-                if generation != self._timer_generation or self._closed or not self._pending:
+            while not stopped.is_set():
+                with self._operation():
+                    if generation != self._timer_generation or self._closed or not self._pending:
+                        return
+                    try:
+                        self._flush_locked("batch_time", background=True)
+                        return
+                    except _TimerContention:
+                        # A failed nonblocking resource acquisition is not a
+                        # storage failure. No ACK, no lost buffer, no new thread.
+                        pass
+                    except EventWriterError:
+                        # Actual write/lease/fence errors still fail closed.
+                        return
+                # Wait only with no writer lock or connection. close/foreground
+                # flush cancels this wait and joins the same tracked Timer.
+                if stopped.wait(max(0.01, self.batch_seconds)):
                     return
-                self._timer = None
-                try:
-                    self._flush_locked("batch_time")
-                except EventWriterError:
-                    # No raw exceptions/logs escape the timer. Future calls fail closed.
-                    pass
 
         self._timer = threading.Timer(self.batch_seconds, expired)
+        self._timer_stop = stopped
         self._timer.daemon = True
         self._timers = {timer for timer in self._timers if timer.is_alive()}
         self._timers.add(self._timer)
@@ -449,12 +471,38 @@ class ReliableEventWriter:
                 self._schedule()
             return tuple(item["seq"] for item in staged)
 
-    def _flush_locked(self, reason: str, *, closing=False) -> DurableAck:
-        self._ready()
-        self._cancel_timer()
+    def _rolled_back(self, before_record):
+        # A BUSY/LOCKED after BEGIN may be retried only with positive evidence
+        # that the journal's transaction rolled back. Never retry an uncertain
+        # COMMIT/cleanup outcome or treat arbitrary write errors as contention.
         try:
-            with self.journal.writer_transaction(self.owner, durable=True) as db:
+            with bounded_work(float("inf")), self.journal.kb_store.connection(self.owner) as db:
+                meta = self.journal.metadata(db, self.run_id)
+                return (
+                    not db.in_transaction
+                    and meta.get("eventWriter") == before_record
+                    and self._high(db, meta) == self._last_durable_seq
+                )
+        except Exception:
+            return False
+
+    def _flush_locked(self, reason: str, *, closing=False, background=False) -> DurableAck:
+        self._ready()
+        if not background:
+            self._cancel_timer()
+        entered = False
+        before_record = None
+        try:
+            # Optional-work mode makes pool acquisition and SQLite busy waits
+            # nonblocking, restoring PRAGMAs on exit. A non-None infinite deadline
+            # selects zero resource wait without interrupting a valid batch.
+            with (
+                bounded_work(float("inf")) if background else nullcontext(),
+                self.journal.writer_transaction(self.owner, durable=True) as db,
+            ):
+                entered = True
                 meta, record = self._guard(db)
+                before_record = record
                 if self._high(db, meta) != self._last_durable_seq:
                     raise EventWriterError("sequence_conflict")
                 if self._pending:
@@ -488,11 +536,19 @@ class ReliableEventWriter:
             self._pending.clear()
             self._pending_since = None
             self._closed = record["closed"]
+            if background:
+                self._cancel_timer()
             return ack
         except EventWriterError:
             self._poison()
             raise
         except BaseException as exc:
+            if (
+                background
+                and _resource_busy(exc)
+                and (not entered or before_record is not None and self._rolled_back(before_record))
+            ):
+                raise _TimerContention from None
             self._poison()
             if not isinstance(exc, Exception):
                 raise
