@@ -1,11 +1,10 @@
 // Node-only test harness. Keep process/filesystem APIs outside the browser TS build.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile } from "node:fs/promises";
-import { readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const agentStyles = readFileSync(resolve("src/pages/workbench-agent.css"), "utf8");
 const environment = () => ({ ...process.env, PYTHONPATH: resolve("server/src"), PYTHONUNBUFFERED: "1" });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 

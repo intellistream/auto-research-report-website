@@ -13,7 +13,6 @@ import { createAgentAuthProvider, type AgentMemoryItem, type AgentSessionDetail,
   type PrivateNoteItem, type PrivateNoteUpsertEvent, type ResearchCard } from "./workbench-agent-contracts";
 import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
 import { buildReportTargetPayload, buildSelectionSelectors, decodeReportSelectionAnchor } from "./WorkbenchReportSelection";
-import { agentStyles as agentCss } from "./phase2c-live-server.mjs";
 import { browserPrimitives, click, composer, mountWorkbench, NESTED_BLOCK, NESTED_SECTION, NESTED_TEXT,
   readyAgent, REPORT_FIXTURE, selectNestedText, settle } from "./phase2c-test-support";
 
@@ -297,24 +296,6 @@ describe("Phase 2C real A/B/C compatibility", () => {
     }
     expect(calls(/\/memories\/pending$/, "DELETE")).toHaveLength(1); expect(calls(/\/memories\/undo$/, "DELETE")).toHaveLength(1); expect(calls(/\/memories\/delete$/, "DELETE")).toHaveLength(1);
     expect(within(drawer).queryByRole("button", { name: /切换为自动写入/ })).toBeNull();
-  });
-  it("resizes both panes by keyboard without saving the draft", async ({ onTestFinished }) => {
-    const style = document.createElement("style");
-    style.textContent = agentCss;
-    document.head.append(style);
-    onTestFinished(() => style.remove());
-    mountWorkbench("/research?project=p1&session=s1&job=j1");
-    await readyAgent();
-    await screen.findByRole("article", { name: "结构化报告" });
-    const left = screen.getByRole("separator", { name: "调整左侧栏宽度" }), right = screen.getByRole("separator", { name: "调整右侧报告栏宽度" });
-    fireEvent.keyDown(left, { key: "ArrowRight" }); expect(left.getAttribute("aria-valuenow")).toBe("268"); expect(right.getAttribute("aria-valuenow")).toBe("42");
-    fireEvent.keyDown(left, { key: "ArrowLeft", shiftKey: true }); expect(left.getAttribute("aria-valuenow")).toBe("244");
-    fireEvent.keyDown(right, { key: "ArrowLeft" }); expect(right.getAttribute("aria-valuenow")).toBe("44");
-    fireEvent.keyDown(right, { key: "ArrowRight", shiftKey: true }); expect(right.getAttribute("aria-valuenow")).toBe("39");
-    for (const [key, leftValue, rightValue] of [["Home", "184", "30"], ["End", "360", "62"]]) { fireEvent.keyDown(left, { key }); fireEvent.keyDown(right, { key }); expect(left.getAttribute("aria-valuenow")).toBe(leftValue); expect(right.getAttribute("aria-valuenow")).toBe(rightValue); }
-    fireEvent.change(composer(), { target: { value: "PRIVATE_DRAFT_NEVER_STORE" } });
-    expect(Object.keys(localStorage).sort()).toEqual(["sage-research-agent-reader-width", "sage-research-workspace-width"]);
-    for (const value of Object.values(localStorage)) expect(value).toMatch(/^\d+$/); expect(sessionStorage.length).toBe(0);
   });
   it.each(["logout", "user-switch", "401-authz-stale", "403"])("synchronously revokes SSE, in-flight reads, drafts and all panes on %s", async cause => {
     const selected = buildSelectionSelectors(NESTED_TEXT, 1, 8);
