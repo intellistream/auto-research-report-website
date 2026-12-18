@@ -18,6 +18,7 @@ import os
 import queue
 import re
 import secrets
+import selectors
 import shutil
 import signal
 import stat
@@ -95,9 +96,38 @@ class SyncError(ValueError):
     """Fixed, non-sensitive diagnostic code; never include raw subprocess errors."""
 
 
-def git_error_class(stderr):
+def git_error_class(stderr, *, proxy=""):
     """Classify bounded, private bytes into fixed labels; never return input."""
     text = bytes(stderr).lower()
+    proxy_status = re.search(
+        rb"(?:\bhttp(?:/1\.[01]|/2|/3)?(?: code)?\s+|\breturned error:\s*)407\b|\b407 proxy\b",
+        text,
+    )
+    proxy_target_failed = False
+    if proxy:
+        try:
+            parsed = urllib.parse.urlsplit(proxy)
+            host = (parsed.hostname or "").lower().encode("utf-8")
+            port = str(
+                parsed.port or (443 if parsed.scheme == "https" else 80)
+            ).encode()
+            # Match the configured endpoint, including the port boundary. A
+            # remote's refusal must not become a proxy failure merely because
+            # a proxy was configured. Neither endpoint nor stderr is returned.
+            targets = (host, b"[" + host + b"]") if b":" in host else (host,)
+            proxy_target_failed = bool(host) and any(
+                re.search(
+                    rb"failed to connect to "
+                    + re.escape(target)
+                    + rb" port "
+                    + port
+                    + rb"\b",
+                    text,
+                )
+                for target in targets
+            )
+        except ValueError:
+            pass  # Invalid URL ports must not replace the original Git error.
     for category, markers in (
         (
             "tls_certificate",
@@ -109,12 +139,14 @@ def git_error_class(stderr):
                 b"could not resolve proxy",
                 b"cannot connect proxy",
                 b"could not connect to proxy",
+                b"couldn't connect to proxy",
                 b"failed to connect to proxy",
+                b"connection refused by proxy",
+                b"proxy connection refused",
                 b"proxy connect",
                 b"proxy authentication",
                 b"connect tunnel failed",
                 b"from proxy after connect",
-                b"407",
             ),
         ),
         (
@@ -151,13 +183,17 @@ def git_error_class(stderr):
             ),
         ),
     ):
-        if any(marker in text for marker in markers):
+        if any(marker in text for marker in markers) or (
+            category == "proxy_connect" and (proxy_status or proxy_target_failed)
+        ):
             return category
     return "unclassified"
 
 
 class GitError(SyncError):
-    def __init__(self, arguments, code, stderr, *, timed_out, proxy_enabled, duration):
+    def __init__(
+        self, arguments, code, stderr, *, timed_out, proxy_enabled, duration, proxy=""
+    ):
         super().__init__("git_timeout" if timed_out else "git_failed")
         operation = arguments[2:3] if arguments[:1] == ["--git-dir"] else arguments[:1]
         operation = operation[0] if operation else "unknown"
@@ -166,7 +202,7 @@ class GitError(SyncError):
             "git_exit_code": code,
             "git_error_class": "network_timeout"
             if timed_out
-            else git_error_class(stderr),
+            else git_error_class(stderr, proxy=proxy if proxy_enabled else ""),
             "git_timed_out": timed_out,
             "git_proxy_enabled": proxy_enabled,
             "git_duration_seconds": round(max(0.0, duration), 3),
@@ -692,6 +728,7 @@ class Git:
     def process(self, arguments, *, batch=False, timeout_seconds=120):
         require(not self.stop.is_set(), "interrupted")
         started = time.monotonic()
+        deadline = started + timeout_seconds
         with subprocess.Popen(
             self.command(arguments),
             cwd=self.home,
@@ -723,9 +760,55 @@ class Git:
 
             def drain_stderr():
                 try:
-                    while chunk := process.stderr.read1(CHUNK):
-                        # Keep only the prefix, but ALWAYS drain the remainder.
-                        stderr.extend(chunk[: max(0, GIT_STDERR_BYTES - len(stderr))])
+                    with ExitStack() as stack:
+                        fd = process.stderr.fileno()
+                        if os.name == "posix":
+                            selector = stack.enter_context(selectors.DefaultSelector())
+                            selector.register(fd, selectors.EVENT_READ)
+                        else:
+                            # select() cannot poll Windows pipe handles. Peek
+                            # before reading, including on Python 3.11 where
+                            # os.set_blocking() does not support those pipes.
+                            import _winapi
+                            import msvcrt
+
+                            handle = msvcrt.get_osfhandle(fd)
+                        finish_deadline = deadline
+                        while True:
+                            now = time.monotonic()
+                            if process.poll() is not None:
+                                finish_deadline = min(finish_deadline, now + 0.1)
+                            remaining = finish_deadline - now
+                            if remaining <= 0:
+                                break
+                            if os.name == "posix":
+                                if not selector.select(min(0.01, remaining)):
+                                    continue
+                                size = CHUNK
+                            else:
+                                try:
+                                    size = min(CHUNK, _winapi.PeekNamedPipe(handle)[0])
+                                except OSError as error:
+                                    if error.winerror in (
+                                        109,
+                                        232,
+                                    ):  # Broken/closed pipe.
+                                        break
+                                    raise
+                                if not size:
+                                    time.sleep(min(0.01, remaining))
+                                    continue
+                            # Only this thread reads the fd. Read available
+                            # bytes directly, never hold a BufferedReader lock
+                            # while waiting for an escaped descendant's EOF.
+                            chunk = os.read(fd, size)
+                            if not chunk:
+                                break
+                            # Retain only the prefix; drain excess until EOF
+                            # or the shared/short post-exit deadline is reached.
+                            stderr.extend(
+                                chunk[: max(0, GIT_STDERR_BYTES - len(stderr))]
+                            )
                 except OSError:
                     kill()
 
@@ -754,6 +837,25 @@ class Git:
                     timer.join()
                 if reader.ident is not None:
                     reader.join()
+                if process.stdin is not None and not process.stdin.closed:
+                    try:
+                        try:
+                            process.stdin.close()
+                        finally:
+                            # BufferedWriter.close normally closes raw even
+                            # when flushing fails. Ensure no fd remains for a
+                            # second flush or a later ResourceWarning.
+                            if not process.stdin.closed:
+                                process.stdin.raw.close()
+                    except OSError:
+                        # close() flushes again after an EPIPE. Do not let
+                        # Popen.__exit__ replace the timeout/original failure.
+                        if not (
+                            expired.is_set()
+                            or failure is not None
+                            or process.returncode
+                        ):
+                            raise
             # Check the timer AFTER cleanup and BEFORE any exit-code/pipe error.
             if expired.is_set() or (
                 isinstance(failure, SyncError) and str(failure) == "git_failed"
@@ -765,6 +867,7 @@ class Git:
                     timed_out=expired.is_set(),
                     proxy_enabled=bool(self.env.get("HTTPS_PROXY")),
                     duration=time.monotonic() - started,
+                    proxy=self.env.get("HTTPS_PROXY", ""),
                 ) from None
             if failure is not None:
                 raise failure
