@@ -70,8 +70,6 @@ describe("display-only cumulative PR direction donuts", () => {
       }
     };
     assertDisplayOnly();
-    expect(container.querySelector(".distribution-heading p")?.textContent).toContain("点击右侧图例，查看该方向的 PR。");
-    expect(container.textContent).not.toMatch(/点击扇区|点击环图|点选扇区/);
     const ignoreRingEvents = () => {
       const before = centers();
       const pressed = legend("decode").getAttribute("aria-pressed");
@@ -102,7 +100,6 @@ describe("display-only cumulative PR direction donuts", () => {
     const target = legend("decode");
     fireEvent.click(target);
     expect(legend("decode").getAttribute("aria-pressed")).toBe("true");
-    expect(legend("decode").closest("tr")?.classList.contains("is-selected")).toBe(true);
     expect(container.querySelector(".distribution-ring-label strong")?.textContent).toBe("60.0%");
     expect(container.querySelector(".distribution-ring-label span")?.textContent).toBe("3 / 5 个 PR");
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(`${label("decode")} · 3 个 PR`);

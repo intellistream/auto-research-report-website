@@ -25,13 +25,13 @@ function renderReview(status?: SourceReview["status"]) {
 describe("entry source review results", () => {
   it("shows the correction evidence and the completed status", () => {
     const html = renderReview("corrected");
-    expect(html).not.toContain('class="entry-warn-chip"');
+    expect(html).not.toContain("未核实");
     expect(html).toContain("原表是预填充实测，未测解码提速。");
     expect(html).toContain('href="https://github.com/vllm-project/vllm/pull/123"');
   });
   it.each(["unverified", undefined] as const)("preserves the warning for %s entries", status => {
     const html = renderReview(status);
-    expect(html).toContain('class="entry-warn-chip"');
-    expect(html.includes('class="reader-source-review"')).toBe(!!status);
+    expect(html).toContain("未核实");
+    expect(html.includes("原表是预填充实测，未测解码提速。")).toBe(!!status);
   });
 });

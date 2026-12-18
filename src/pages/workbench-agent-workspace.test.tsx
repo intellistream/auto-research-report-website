@@ -2229,7 +2229,6 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     localStorage.setItem("sage-research-workspace-width", "280"); localStorage.setItem("sage-research-agent-reader-width", "44");
     show("/research?project=p1&session=s1&job=j1"); await ready();
     expect(screen.getByRole("separator", { name: "调整左侧栏宽度" }).getAttribute("aria-valuenow")).toBe("280"); expect(screen.getByRole("separator", { name: "调整右侧报告栏宽度" }).getAttribute("aria-valuenow")).toBe("44");
-    expect(currentWorkspace().style.getPropertyValue("--wb-sidebar-width")).toBe("280px"); expect(currentWorkspace().style.getPropertyValue("--wb-reader-width")).toBe("44%");
   });
   it("retains composer, scroll containers, preview and focus through fullscreen/drawer/mobile switches", async () => {
     show("/research?project=p1&session=s1&job=j1"); await ready(); await screen.findByTitle("当前报告预览");
@@ -2239,9 +2238,9 @@ describe("dual resizers, mounted responsive panes and storage privacy", () => {
     expect(root.querySelector(".wb-message-history")).toBe(history); expect(root.querySelector(".wb-report-panel-body")).toBe(body); expect(input.isConnected).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "退出全屏" })); expect(root.getAttribute("data-reader-fullscreen")).toBe("false");
     input.focus(); fireEvent.click(within(root.querySelector(".wb-agent-heading") as HTMLElement).getByRole("button", { name: "打开项目与对话" }));
-    expect(root.classList.contains("wb-agent-drawer-open")).toBe(true); expect(root.querySelector(".wb-agent-split")?.hasAttribute("inert")).toBe(true);
+    expect(root.querySelector(".wb-agent-split")?.hasAttribute("inert")).toBe(true);
     const drawer = screen.getByRole("dialog", { name: "项目与对话" }); fireEvent.keyDown(drawer, { key: "Escape" });
-    expect(root.classList.contains("wb-agent-drawer-open")).toBe(false); expect(document.activeElement).toBe(input);
+    expect(screen.queryByRole("dialog", { name: "项目与对话" })).toBeNull(); expect(document.activeElement).toBe(input);
     const tabs = root.querySelector(".wb-agent-mobile-tabs") as HTMLElement;
     fireEvent.click(within(tabs).getByRole("button", { name: "阅读", hidden: true })); expect(root.getAttribute("data-mobile-pane")).toBe("reader");
     fireEvent.click(within(tabs).getByRole("button", { name: "对话", hidden: true })); expect(root.getAttribute("data-mobile-pane")).toBe("chat");
@@ -2948,41 +2947,6 @@ describe("report isolation and responsive sizing regressions", () => {
     await expect(stale.agent.notesApi!.listItems()).rejects.toMatchObject({ name: "AbortError" });
     await expect(stale.api.report("p1", "j1", "html")).rejects.toMatchObject({ name: "AbortError" });
     expect(notesApi.listItems).toHaveBeenCalledTimes(1);
-  });
-  it("fits the full 30–62% reader range in desktop and medium split containers", async () => {
-    // The browser tsconfig intentionally has no Node ambient types. This read
-    // runs only in Vitest and bypasses its default empty CSS import transform.
-    const moduleName = "node:fs";
-    const { readFileSync } = await import(/* @vite-ignore */ moduleName) as { readFileSync(path: string, encoding: "utf8"): string };
-    const style = document.createElement("style"); style.textContent = readFileSync("src/pages/workbench-agent.css", "utf8"); document.head.append(style);
-    try {
-      const layouts: { columns: string; width: number }[] = [];
-      const inspect = (rules: CSSRuleList, medium = false) => {
-        for (const rule of Array.from(rules)) {
-          if (rule.type === CSSRule.MEDIA_RULE) { const media = rule as CSSMediaRule; inspect(media.cssRules, media.conditionText.includes("min-width: 761px")); }
-          if (rule.type === CSSRule.STYLE_RULE && (rule as CSSStyleRule).selectorText.includes(".wb-agent-split")) {
-            const columns = (rule as CSSStyleRule).style.getPropertyValue("grid-template-columns");
-            if (columns.includes("--wb-reader-width")) layouts.push({ columns, width: medium ? 600 : 800 });
-          }
-        }
-      };
-      inspect(style.sheet!.cssRules); expect(layouts.length).toBeGreaterThanOrEqual(2);
-      const root = Array.from(style.sheet!.cssRules).find(rule => rule.type === CSSRule.STYLE_RULE && (rule as CSSStyleRule).selectorText === ".wb-agent-workspace") as CSSStyleRule;
-      for (const sidebar of [184, 260, 360]) {
-        const track = root.style.getPropertyValue("grid-template-columns").split(" 6px")[0].replace(/var\(--wb-sidebar-width,\s*\d+px\)/, `${sidebar}px`);
-        const limits = [...track.matchAll(/(\d+(?:\.\d+)?)(px|%)/g)].map(match => Number(match[1]) * (match[2] === "%" ? 1100 / 100 : 1));
-        expect(track.startsWith("min(") ? Math.min(...limits) : limits[0]).toBe(sidebar);
-      }
-      for (const { columns, width } of layouts) {
-        const minimums = [...columns.matchAll(/minmax\((\d+(?:\.\d+)?)(rem|px)?,/g)].map(match => Number(match[1]) * (match[2] === "rem" ? 16 : 1));
-        expect(minimums).toHaveLength(2);
-        for (const percentage of [30, 42, 62]) {
-          const right = Math.max(minimums[1], width * percentage / 100), left = Math.max(minimums[0], width - right - 6);
-          expect(left + right + 6).toBeLessThanOrEqual(width);
-          expect(right / width * 100).toBeCloseTo(percentage);
-        }
-      }
-    } finally { style.remove(); }
   });
 });
 

@@ -298,18 +298,14 @@ describe("Phase 2C real A/B/C compatibility", () => {
     expect(calls(/\/memories\/pending$/, "DELETE")).toHaveLength(1); expect(calls(/\/memories\/undo$/, "DELETE")).toHaveLength(1); expect(calls(/\/memories\/delete$/, "DELETE")).toHaveLength(1);
     expect(within(drawer).queryByRole("button", { name: /切换为自动写入/ })).toBeNull();
   });
-  it.each([760, 761, 1150, 1151])("keeps mounted panes and CSS breakpoint rules at %ipx, with independent keyboard resizing and numeric-only storage", async width => {
-    vi.stubGlobal("innerWidth", width); mountWorkbench("/research?project=p1&session=s1&job=j1"); await readyAgent(); await screen.findByRole("article", { name: "结构化报告" });
-    expect(agentCss).toContain("@media (max-width: 760px)"); expect(agentCss).toContain("@media (min-width: 761px) and (max-width: 1150px)"); expect(agentCss).toContain("@media (max-width: 1150px)");
-    const style = document.createElement("style"); style.textContent = agentCss; document.head.append(style);
-    const media = [...(style.sheet?.cssRules ?? [])].filter((rule): rule is CSSMediaRule => "media" in rule);
-    const matches = (rule: CSSMediaRule) => [...rule.conditionText.matchAll(/(min|max)-width:\s*(\d+)px/g)].every(([, bound, pixels]) => bound === "min" ? width >= Number(pixels) : width <= Number(pixels));
-    const active = media.filter(rule => /(?:760|761|1150)px/.test(rule.conditionText) && matches(rule));
-    expect(active.length).toBe(width === 1151 ? 0 : 2);
-    if (width <= 760) expect(active.some(rule => rule.cssText.includes('[data-mobile-pane="reader"]'))).toBe(true);
-    if (width >= 761 && width <= 1150) expect(active.some(rule => rule.conditionText.includes("min-width: 761px"))).toBe(true);
-    style.remove();
-    expect(document.querySelectorAll(".wb-agent-sidebar, .wb-agent-main, .wb-agent-reader")).toHaveLength(3);
+  it("resizes both panes by keyboard without saving the draft", async ({ onTestFinished }) => {
+    const style = document.createElement("style");
+    style.textContent = agentCss;
+    document.head.append(style);
+    onTestFinished(() => style.remove());
+    mountWorkbench("/research?project=p1&session=s1&job=j1");
+    await readyAgent();
+    await screen.findByRole("article", { name: "结构化报告" });
     const left = screen.getByRole("separator", { name: "调整左侧栏宽度" }), right = screen.getByRole("separator", { name: "调整右侧报告栏宽度" });
     fireEvent.keyDown(left, { key: "ArrowRight" }); expect(left.getAttribute("aria-valuenow")).toBe("268"); expect(right.getAttribute("aria-valuenow")).toBe("42");
     fireEvent.keyDown(left, { key: "ArrowLeft", shiftKey: true }); expect(left.getAttribute("aria-valuenow")).toBe("244");

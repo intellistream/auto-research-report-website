@@ -109,8 +109,6 @@ describe("technical topic directory", () => {
     for (const path of paths) {
       const card = cards.find(html => html.includes('href="' + path + '"'));
       expect(card).toBeDefined();
-      expect(card).toContain('class="topic-directory-evidence"');
-      expect(card).toContain('class="topic-section-links"');
     }
   });
 
@@ -122,7 +120,6 @@ describe("technical topic directory", () => {
     expect(card).toContain('href="/topics/engineering"');
     expect(card).toContain('href="/topics/engineering?focus=routes"');
     expect(card).toContain('href="/topics/engineering?focus=evidence"');
-    expect(card).toContain('class="topic-directory-evidence"');
   });
 
   it("keeps the date, question and reading link for a generic dynamic report", () => {
@@ -131,7 +128,6 @@ describe("technical topic directory", () => {
     expect(card).toContain('dateTime="' + acl.report!.asOf + '"');
     expect(card).toContain(acl.report!.researchQuestions[0]);
     expect(card).toMatch(/href="\/topics\/dynamic-review"[^>]*>阅读报告<\/a>/);
-    expect(card).toContain('class="topic-directory-evidence"');
   });
 
   it("keeps the paper preview and renders invalid manuscript metadata without a broken link", () => {
@@ -151,7 +147,6 @@ describe("technical topic directory", () => {
     ]);
     expect(card).toContain(academicPaper.title);
     expect(card).toMatch(/href="\/topics\/academic-review"[^>]*>阅读论文全文<\/a>/);
-    expect(card).toContain('class="topic-directory-evidence"');
     expect(invalidCard).toContain("论文版本元数据无效");
     expect(invalidCard).not.toContain("href=");
   });

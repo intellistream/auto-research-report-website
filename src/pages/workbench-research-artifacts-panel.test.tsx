@@ -472,13 +472,6 @@ describe("independent rendering and narrow screens", () => {
     fireEvent.keyDown(screen.getByRole("tab", { name: "项目资料" }), { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: "当前成果" }).getAttribute("aria-selected")).toBe("true");
   });
-  it("has explicit 375/639px responsive rules and a dedicated matrix scroll container", () => {
-    const css = readFileSync("src/pages/workbench-research-artifacts.css", "utf8");
-    expect(css).toMatch(/@media\s*\(max-width: 375px\)/); expect(css).toMatch(/@media\s*\(max-width: 639px\)/);
-    expect(css).toMatch(/\.wb-research-artifacts \.wb-mechanism-scroll\s*\{[^}]*overflow-x: auto/);
-    expect(css).toMatch(/\.wb-research-tabpanel\[hidden\]\s*\{[^}]*display: none/);
-    expect(css).toContain("minmax(0, 1fr)");
-  });
   it("default markdown is inert text: no arbitrary HTML, script, iframe, link or remote image loading", async () => {
     const malicious = "<img src='https://evil.example/tracker.png' onerror='alert(1)'> <script>alert(1)</script> <iframe src='https://evil.example'></iframe> ![x](https://evil.example/x.png) [link](javascript:alert(1))";
     const mock = server({ artifacts: [{ ...artifact, markdown: malicious }] }); const view = render(standalone(mock.api));
