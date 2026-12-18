@@ -97,13 +97,26 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const [originTarget, setOriginTarget] = useState<{ sessionId: string; callId: string } | null>(null);
   const sidebarWidth = useAgentSidebarWidth(), readerWidth = useAgentReaderWidth();
   const params = useMemo(() => parseAgentResearchParams(props.researchSearch), [props.researchSearch]);
+  const missingActiveSession = useRef<{ id: string; projects: Set<string | null>; forget: () => void } | null>(null);
+  const confirmedSessionReads = useRef(new Map<string, number>());
   const dispatch = useCallback((action: AgentWorkspaceAction) => {
     if (cleared.current && action.type !== "RESET_ALL" && !(action.type === "PATCH" && action.patch.authClearedNotice)) return;
+    const missing = missingActiveSession.current;
+    if (missing && ((action.type === "SELECT_SESSION" && action.sessionId !== missing.id) || action.type === "SELECT_PROJECT" || action.type === "START_NEW_SESSION")) {
+      missingActiveSession.current = null;
+      missing.forget();
+    }
+    if ((action.type === "FORGET_DRAFTS" && missing && ("sessionId" in action ? action.sessionId === missing.id : missing.projects.has(action.projectId))) || action.type === "RESET_ALL" || action.type === "COMPOSER" || action.type === "MOVE_SESSION_DRAFT") missingActiveSession.current = null;
+    if (action.type === "RESET_ALL") confirmedSessionReads.current.clear();
     let next = agentWorkspaceReducer(current.current, action);
     if (["SELECT_SESSION", "SELECT_PROJECT"].includes(action.type) && next.activeSessionId) {
       const pending = pendingTurnOpRef.current.get(next.activeSessionId);
-      next = { ...next, pendingFailures: { ...(pending ? { [pending.failure.key]: pending.failure } : {}),
-        ...unresolvedBySessionRef.current.get(next.activeSessionId) } };
+      const failures = Object.fromEntries(Object.entries(unresolvedBySessionRef.current.get(next.activeSessionId) ?? {}).map(([key, failure]) =>
+        [key, failure.projectId === undefined && pending && failure.operationKind === "turn" && failure.key === pending.failure.key
+          ? { ...failure, projectId: pending.projectId } : failure]));
+      if (Object.keys(failures).length) unresolvedBySessionRef.current.set(next.activeSessionId, failures);
+      next = { ...next, pendingFailures: { ...(pending?.projectId === next.activeProjectId ? { [pending.failure.key]: pending.failure } : {}),
+        ...Object.fromEntries(Object.entries(failures).filter(([, failure]) => failure.projectId === undefined || failure.projectId === next.activeProjectId)) } };
     }
     if (action.type === "FORGET_DRAFTS") {
       const selected = current.current;
@@ -150,7 +163,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const unresolved = Object.fromEntries(Object.entries(next.pendingFailures)
         .filter(([, failure]) => failure.category === "status_unknown" || failure.operationKind === "research_supersede")
         .map(([key, failure]) => [key, failure.projectId === undefined ? { ...failure, projectId: next.activeProjectId } : failure]));
-      if (Object.keys(unresolved).length) unresolvedBySessionRef.current.set(next.activeSessionId, unresolved);
+      const retained = Object.fromEntries(Object.entries(unresolvedBySessionRef.current.get(next.activeSessionId) ?? {})
+        .filter(([, failure]) => failure.projectId !== undefined && failure.projectId !== next.activeProjectId));
+      const combined = { ...retained, ...unresolved };
+      if (Object.keys(combined).length) unresolvedBySessionRef.current.set(next.activeSessionId, combined);
       else unresolvedBySessionRef.current.delete(next.activeSessionId);
     }
     if (next.activeTurn) next = { ...next, activeTurn: { ...next.activeTurn, memoryProposals: next.activeTurn.memoryProposals.map(item =>
@@ -367,6 +383,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const unsubscribe = props.onClearMemory?.(wipeAllMemory);
     return () => {
       unsubscribe?.();
+      const missing = missingActiveSession.current;
+      missingActiveSession.current = null;
+      missing?.forget();
       // Save only at the normal route boundary, never during authorization cleanup.
       // A revoked lease cannot recreate a snapshot, even on a delayed unmount.
       if (!cleared.current && store && lease !== undefined) {
@@ -413,10 +432,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }, [request, agentApi, dispatch, showReadError]);
   const loadIndex = useCallback(async () => {
     if (cleared.current) return;
+    missingActiveSession.current = null;
     const version = ++readVersions.current.index;
     // An index can predate a locally created project or session. Only use it
     // to invalidate identities already known when the read began.
     const selected = current.current;
+    const confirmedAtStart = new Map(confirmedSessionReads.current);
     const draftProjects = new Set([selected.activeProjectId, ...selected.parkedDrafts.map(draft => draft.projectId),
       ...[...pendingNatureRef.current.values()].map(operation => operation.projectId),
       ...[...pendingTurnOpRef.current.values()].map(operation => operation.projectId),
@@ -447,17 +468,20 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     dispatch({ type: "PATCH", patch: { projectsLoading: true, sessionsLoading: true, projectsError: "", sessionsError: "" } });
     await Promise.all([
       request(async signal => {
-        const rows = new Map<string, Study>(); let offset = 0;
+        const rows = new Map<string, Study>(); let offset = 0, total: number | undefined, authoritative = true;
         for (;;) { const page = await api.studies(offset, "", signal); const before = rows.size;
-          page.items.forEach(item => rows.set(item.id, item)); offset += page.items.length;
           if (signal.aborted) throw abortError();
-        if (rows.size >= page.total) return [...rows.values()];
-        if (offset >= page.total || before === rows.size) throw new WorkbenchError("项目报告列表不完整，请重新加载。", "invalid_response");
-      }
-      }, undefined, false).then(projects => {
+          if (!Number.isSafeInteger(page.total) || page.total < 0 || (total !== undefined && page.total !== total)) authoritative = false;
+          if (total === undefined) total = page.total;
+          for (const item of page.items) { if (rows.has(item.id)) authoritative = false; rows.set(item.id, item); }
+          offset += page.items.length;
+          if (offset > total) authoritative = false;
+          if (!page.items.length || rows.size === before || offset >= total) return { projects: [...rows.values()], authoritative: authoritative && rows.size === total && offset === total };
+        }
+      }, undefined, false).then(({ projects, authoritative }) => {
         if (version !== readVersions.current.index) return;
         // The complete authoritative project index also covers deletion while off-route.
-        if (propsRef.current.composerDraftStore) {
+        if (authoritative && propsRef.current.composerDraftStore) {
           const owned = new Set(projects.map(project => project.id));
           for (const id of draftProjects) if (id && !owned.has(id)) dispatch({ type: "FORGET_DRAFTS", projectId: id });
         }
@@ -486,9 +510,26 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (authoritative && propsRef.current.composerDraftStore) {
           const owned = new Set(sessions.map(item => item.sessionId));
           for (const id of rememberedSessions) {
-            const before = rememberedMemory.get(id)!, now = sessionMemory(id);
-            if (id !== current.current.activeSessionId && !owned.has(id) && before.length === now.length && before.every((value, index) => value === now[index]))
-              dispatch({ type: "FORGET_DRAFTS", sessionId: id });
+            const before = rememberedMemory.get(id)!;
+            const forget = () => {
+              const now = sessionMemory(id);
+              // A successful detail read proves this session existed in this
+              // workspace lifetime. A conflicting list may predate a move;
+              // let the next detail read establish deletion instead.
+              if (version === readVersions.current.index && !confirmedSessionReads.current.has(id) && confirmedAtStart.get(id) === confirmedSessionReads.current.get(id) && before.length === now.length && before.every((value, index) => value === now[index]))
+                dispatch({ type: "FORGET_DRAFTS", sessionId: id });
+            };
+            if (!owned.has(id)) {
+              if (id === current.current.activeSessionId) {
+                const projects = new Set<string | null>([current.current.activeProjectId,
+                  ...current.current.parkedDrafts.filter(draft => draft.page === `session:${id}`).map(draft => draft.projectId),
+                  ...Object.values(current.current.researchComposerSources).filter(source => source.sessionId === id).map(source => source.projectId),
+                  ...Object.values(unresolvedBySessionRef.current.get(id) ?? {}).map(failure => failure.projectId ?? null),
+                  pendingTurnOpRef.current.get(id)?.projectId ?? null, pendingNatureRef.current.get(id)?.projectId ?? null]);
+                missingActiveSession.current = { id, projects, forget };
+              }
+              else forget();
+            }
           }
         }
         const detail = current.current.sessionDetail, summary = sessions.find(item => item.sessionId === detail?.sessionId);
@@ -540,14 +581,26 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!state.activeSessionId || state.activeSessionId !== current.current.activeSessionId || !props.available || cleared.current) return;
     const id = state.activeSessionId, controller = new AbortController();
     const pending = pendingTurnOpRef.current.get(id);
-    if (pending && !current.current.pendingFailures[pending.failure.key]) dispatch({ type: "SET_FAILURE", failure: pending.failure });
+    if (pending && pending.projectId === current.current.activeProjectId && !current.current.pendingFailures[pending.failure.key])
+      dispatch({ type: "SET_FAILURE", failure: pending.failure });
     // Locally created sessions already have an empty authoritative detail. Do not
     // race an initial GET against the first turn and overwrite its user message.
     if (current.current.sessionDetail?.sessionId === id) return;
     dispatch({ type: "PATCH", patch: { sessionLoading: true, sessionError: "", sessionFailure: undefined, researchCardsLoading: true, researchCardsError: "" } });
     void request(signal => agentApi.getSession(id, signal), controller.signal).then(async detail => {
       if (current.current.activeSessionId !== id) return;
-      if (params.projectId && detail.studyId !== params.projectId) throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
+      confirmedSessionReads.current.set(id, (confirmedSessionReads.current.get(id) ?? 0) + 1);
+      if (missingActiveSession.current?.id === id) missingActiveSession.current = null;
+      if (params.projectId && detail.studyId !== params.projectId) {
+        // Only recover the known moved-session case. An unrelated mismatched
+        // URL must not reveal or adopt another project's conversation.
+        const nature = pendingNatureRef.current.get(id), turn = pendingTurnOpRef.current.get(id);
+        const failures = Object.values(unresolvedBySessionRef.current.get(id) ?? {});
+        const recorded = nature?.projectId === params.projectId || turn?.projectId === params.projectId
+          || failures.some(failure => failure.projectId === params.projectId);
+        if (!recorded) throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
+        navigateContext(detail.studyId, id);
+      }
       if (current.current.activeProjectId !== detail.studyId) {
         const reader = current.current.reader;
         dispatch({ type: "SELECT_SESSION", sessionId: id, projectId: detail.studyId });
@@ -1038,15 +1091,27 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     focusComposer();
   }
 
+  function foreignPendingProject() {
+    const selected = current.current, id = selected.activeSessionId;
+    if (!id || selected.sessionDetail?.sessionId !== id || selected.sessionDetail.studyId !== selected.activeProjectId) return undefined;
+    const nature = pendingNatureRef.current.get(id), turn = pendingTurnOpRef.current.get(id);
+    if (nature && nature.projectId !== selected.activeProjectId) return nature.projectId;
+    if (turn && turn.projectId !== selected.activeProjectId) return turn.projectId;
+    const failure = Object.values(unresolvedBySessionRef.current.get(id) ?? {}).find(item => item.projectId !== undefined && item.projectId !== selected.activeProjectId);
+    return failure?.projectId;
+  }
   async function sendTurn(retryInput?: CreateAgentTurnInput, text?: string) {
     const selected = current.current, draft = text ?? selected.composer.text;
-    if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.has(selected.activeSessionId)) || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
+    if (foreignPendingProject() !== undefined) return;
+    if (!canWrite() || isTurnStreaming(selected.activeTurn) || hasActiveServerTurn() || turnUncertain() || (selected.activeSessionId && pendingNatureRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId) || selected.activeTurn?.failure?.category === "status_unknown" || (!retryInput && !draft.trim())) return;
     const natureRequest = !retryInput && !props.floating ? natureSkillRequest(draft, selected.composer.selectedSkill) : null;
     if (!retryInput && localFiles.uploading) { setComposerNotice("文件仍在传输中，请等待上传完成。"); return; }
     if (!retryInput && localFiles.files.some(file => file.state === "processing" && !file.parseVersion && !selected.composer.excludedFileIds?.includes(file.fileId))) {
       setComposerNotice("有文件正在处理，请选择“本轮略过”后发送，或等待入库。"); return;
     }
     if (natureRequest) {
+      const prior = selected.activeSessionId && pendingNatureRef.current.get(selected.activeSessionId);
+      if (prior && prior.projectId !== selected.activeProjectId) { setComposerNotice("原项目仍有待核实的科研请求，请返回原项目处理后再启动科研分析。"); return; }
       natureComposer.current = selected.composer;
       await nature.prepare(natureRequest.skill, natureRequest.query, selected.composer.references, selected.composer.excludedFileIds);
       return;
@@ -1091,7 +1156,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }
   async function retryUncertainTurn(sessionId: string) {
     const operation = pendingTurnOpRef.current.get(sessionId), selected = current.current;
-    if (!operation || selected.activeSessionId !== sessionId || selected.sessionDetail?.sessionId !== sessionId
+    if (!operation || operation.projectId !== selected.activeProjectId || selected.activeSessionId !== sessionId || selected.sessionDetail?.sessionId !== sessionId
       || selected.sessionDetail.studyId !== selected.activeProjectId || isTurnStreaming(selected.activeTurn)) return;
     await perform(async signal => {
       readVersions.current.detail++;
@@ -1123,7 +1188,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   function turnUncertain() {
     const selected = current.current;
     return Object.values(selected.pendingFailures).some(failure => failure.sessionId === selected.activeSessionId && failure.category === "status_unknown" && failure.operationKind === "turn")
-      || (!!selected.activeSessionId && pendingTurnOpRef.current.has(selected.activeSessionId));
+      || (!!selected.activeSessionId && pendingTurnOpRef.current.get(selected.activeSessionId)?.projectId === selected.activeProjectId);
   }
   function hasActiveServerTurn() { return current.current.sessionDetail?.turns?.some(turn => ["prepared", "running"].includes(turn.state)) === true; }
   async function retryTerminalTurn(turnId: string) {
@@ -1498,14 +1563,25 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     <button aria-pressed={readerOpen} onClick={() => dispatch({ type: "READER", patch: { mobilePane: "reader", open: true } })}>阅读</button>
     <button className="wb-agent-drawer-toggle" onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: true } })}>项目</button>
   </div>;
-  const uncertain = turnUncertain() || state.activeTurn?.failure?.category === "status_unknown" || reconciling;
+  const foreignProject = foreignPendingProject();
+  const uncertain = foreignProject !== undefined || turnUncertain() || state.activeTurn?.failure?.category === "status_unknown" || reconciling;
   const projectSettings = state.activeProjectId ? state.projectSettingsById[state.activeProjectId] ?? DEFAULT_PROJECT_SETTINGS : DEFAULT_PROJECT_SETTINGS;
   const exampleProject = state.projects.find(project => project.id === state.activeProjectId);
   const renameSession = (id: string, title: string) => perform(async signal => { const item = await request(next => agentApi.renameSession(id, title, next), signal); const detail = current.current.sessionDetail;
     dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === id ? item : old), ...(detail?.sessionId === id ? { sessionDetail: { ...detail, ...item } } : {}) } }); void loadIndex(); });
   async function moveSession(target: AgentSession, projectId: string | null, newProjectName?: string) {
-    if (!canWrite() || writeLock.current || turnUncertain() || pendingNatureRef.current.has(target.sessionId)
-      || pendingTurnOpRef.current.has(target.sessionId) || unresolvedBySessionRef.current.has(target.sessionId))
+    const selected = current.current;
+    const confirmed = selected.activeSessionId === target.sessionId && selected.sessionDetail?.sessionId === target.sessionId
+      && selected.sessionDetail.studyId === selected.activeProjectId;
+    const currentOwner = confirmed ? selected.activeProjectId : target.studyId;
+    const naturePending = pendingNatureRef.current.get(target.sessionId);
+    const foreignProject = confirmed ? foreignPendingProject() : undefined;
+    const localTurn = pendingTurnOpRef.current.get(target.sessionId);
+    const localFailures = Object.values(unresolvedBySessionRef.current.get(target.sessionId) ?? {}).some(failure => failure.projectId === undefined || failure.projectId === currentOwner);
+    const canReturn = confirmed && foreignProject !== undefined && projectId === foreignProject && !newProjectName
+      && !(naturePending && naturePending.projectId === currentOwner) && !(localTurn && localTurn.projectId === currentOwner) && !localFailures;
+    if (!canWrite() || writeLock.current || (!canReturn && (turnUncertain() || !!naturePending
+      || pendingTurnOpRef.current.has(target.sessionId) || unresolvedBySessionRef.current.has(target.sessionId))))
       throw new Error("请等待当前操作完成后再移动对话。");
     const epoch = generation.current, context = contextEpoch.current;
     writeLock.current = true; setBusy(true);
@@ -1522,15 +1598,19 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         dispatch({ type: "PATCH", patch: { projects: [...current.current.projects.filter(item => item.id !== project!.id), project] } });
       }
       const destination = project?.id ?? null;
-      if (destination === target.studyId) return;
-      const item = await request(signal => agentApi.moveSession(target.sessionId, destination, signal, target.studyId));
+      if (destination === currentOwner) return;
+      const item = await request(signal => agentApi.moveSession(target.sessionId, destination, signal, currentOwner));
       if (cleared.current || epoch !== generation.current || context !== contextEpoch.current) return;
       readVersions.current.index++;
+      confirmedSessionReads.current.set(item.sessionId, (confirmedSessionReads.current.get(item.sessionId) ?? 0) + 1);
       dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === item.sessionId ? item : old),
         collapsedProjectIds: new Set([...current.current.collapsedProjectIds].filter(id => id !== destination)) } });
       const active = current.current.activeSessionId === item.sessionId;
       if (active) contextChange();
-      dispatch({ type: "MOVE_SESSION_DRAFT", sessionId: item.sessionId, projectId: destination });
+      // A return for an unresolved request must restore the original project's
+      // snapshot, not move the current project's separate draft over it.
+      if (canReturn) dispatch({ type: "SELECT_SESSION", sessionId: item.sessionId, projectId: destination });
+      else dispatch({ type: "MOVE_SESSION_DRAFT", sessionId: item.sessionId, projectId: destination });
       if (active) {
         navigateContext(destination, item.sessionId);
         // Normally the new URL reloads the session. If it already names the
@@ -1655,6 +1735,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             {nature.notice ? <p role="alert">{nature.notice}</p> : !state.activeProjectId && !props.floating &&
               natureSkillRequest(state.composer.text, state.composer.selectedSkill) && <p role="status">请先在左侧选择或新建所属项目</p>}</div>
           <ComposerFiles {...fileProps} />
+          {foreignProject !== undefined && <p role="status">该会话在原项目仍有待核实的请求，请将会话移回原项目后核实。 <button type="button" onClick={() => {
+            const item = current.current.sessionDetail?.sessionId === current.current.activeSessionId
+              ? current.current.sessionDetail : current.current.sessions.find(session => session.sessionId === current.current.activeSessionId);
+            if (item) setMovingSession(item);
+          }}>移回原项目</button></p>}
           {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer composer={state.composer} memberRole={session.member.role} disabled={!props.available || busy || nature.preparing || nature.uncertain || state.sessionLoading || uncertain || !sessionReady}
           settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, parseVersion: file.parseVersion || undefined, label: file.filename }))}
           streaming={isTurnStreaming(state.activeTurn) || hasActiveServerTurn()} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}
@@ -1676,7 +1761,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     <div className="wb-agent-memory-drawer" ref={memoryDrawerRef} hidden={!state.memoryDrawerOpen} tabIndex={-1}>
       {state.memoryDrawerOpen && (props.renderMemoryPanel ? props.renderMemoryPanel(memoryPanelProps) : <WorkbenchMemoryPanel {...memoryPanelProps} />)}
     </div>
-    {movingSession && <WorkbenchSessionProjectDialog title={movingSession.title} projects={state.projects} currentProjectId={movingSession.studyId}
+    {movingSession && <WorkbenchSessionProjectDialog title={movingSession.title} projects={state.projects} currentProjectId={state.sessionDetail?.sessionId === movingSession.sessionId ? state.sessionDetail.studyId : movingSession.studyId}
       onMove={(projectId, newProjectName) => moveSession(movingSession, projectId, newProjectName)} onClose={() => setMovingSession(null)} />}
     <WorkbenchMaterialsMenu {...{ dialogs, state, session, projectSettings, updateSettings, setMovingSession }}
       available={props.available} disabled={busy || uncertain} />
