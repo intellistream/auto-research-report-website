@@ -136,6 +136,7 @@ export interface AgentWorkspaceState {
   activeTurn: AgentLiveTurn | null; pendingFailures: Record<string, AgentFailureRecord>; localDraftResearchCard?: LocalResearchDraft | null;
   composer: { excludedFileIds?: string[]; text: string; selectedSkill: ComposerSkill | null; references: StructuredReferenceChip[]; noteLookup?: NoteLookupArguments; feedbackLookup?: FeedbackLookupArguments };
   composerPage: string;
+  quarantinedSessions: ReadonlySet<string>;
   parkedDrafts: { projectId: string | null; page: string; composer: AgentWorkspaceState["composer"] }[];
   localDraftComposer?: AgentWorkspaceState["composer"];
   researchComposerSources: Record<string, { sessionId: string; projectId: string | null; snapshot: AgentWorkspaceState["composer"] }>;
@@ -149,7 +150,7 @@ export function createInitialAgentWorkspaceState(): AgentWorkspaceState {
     sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", activeProjectId: null, activeSessionId: null,
     turnDenials: new Map(), sessionDetail: null, sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
     usage: null, usageError: "", researchCards: [], researchCardsLoading: false, researchCardsError: "", activeTurn: null,
-    pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, composerPage: "project", parkedDrafts: [], researchComposerSources: {},
+    pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, composerPage: "project", quarantinedSessions: new Set(), parkedDrafts: [], researchComposerSources: {},
     reader: { open: false, fullscreen: false, mobilePane: "chat", tab: "original", loading: false, projectJobs: [], knownSections: [] },
     memoryDrawerOpen: false, drawerOpen: false,
   };
@@ -174,6 +175,7 @@ export type AgentWorkspaceAction =
   | { type: "SELECT_PROJECT"; projectId: string | null; legacyConversationId?: string }
   | { type: "SELECT_SESSION"; sessionId: string; projectId: string | null }
   | { type: "START_NEW_SESSION"; projectId: string | null }
+  | { type: "QUARANTINE_SESSION" | "VERIFY_SESSION"; sessionId: string }
   | { type: "MOVE_SESSION_DRAFT"; sessionId: string; projectId: string | null }
   | { type: "FORGET_DRAFTS"; projectId: string; preserveNatureIdentity?: true }
   | { type: "FORGET_DRAFTS"; sessionId: string }
@@ -194,16 +196,25 @@ export type AgentWorkspaceAction =
   | { type: "UPSERT_RESEARCH_CARD"; card: ResearchCard }
   | { type: "MEMORY_CHANGED"; memory: AgentMemoryItem };
 
+// Use the same coordinates whether a draft is active, parked, or saved on route exit.
+export function collectComposerDrafts(state: AgentWorkspaceState) {
+  if (!hasComposerDraft(state.composer)) return state.parkedDrafts;
+  const projectId = state.activeProjectId;
+  const page = state.activeSessionId ? `session:${state.activeSessionId}` : state.composerPage;
+  return [...state.parkedDrafts.filter(item => item.projectId !== projectId || item.page !== page),
+    { projectId, page, composer: state.composer }];
+}
+
+function restoreDraft(drafts: AgentWorkspaceState["parkedDrafts"], projectId: string | null, page: string, hidden: boolean) {
+  const draft = hidden ? undefined : drafts.find(item => item.projectId === projectId && item.page === page);
+  return { composer: draft?.composer ?? { text: "", references: [], selectedSkill: null },
+    parkedDrafts: draft ? drafts.filter(item => item !== draft) : drafts };
+}
+
 function selectContext(state: AgentWorkspaceState, projectId: string | null, sessionId: string | null, composerPage = "project"): AgentWorkspaceState {
-  // Only the active context's input is rendered. Park other drafts in this login's memory.
-  const departing = state.activeSessionId ? `session:${state.activeSessionId}` : state.composerPage;
   const arriving = sessionId ? `session:${sessionId}` : composerPage;
-  const parkedDrafts = [...state.parkedDrafts];
-  if (hasComposerDraft(state.composer)) {
-    parkedDrafts.push({ projectId: state.activeProjectId, page: departing, composer: state.composer });
-  }
-  const index = parkedDrafts.findIndex(draft => draft.projectId === projectId && draft.page === arriving);
-  const composer = index < 0 ? { text: "", references: [], selectedSkill: null } : parkedDrafts.splice(index, 1)[0].composer;
+  const { composer, parkedDrafts } = restoreDraft(collectComposerDrafts(state), projectId, arriving,
+    !!sessionId && state.quarantinedSessions.has(sessionId));
   return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
     turnDenials: sessionId === state.activeSessionId ? state.turnDenials : new Map(),
     sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, cancellation: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
@@ -509,6 +520,19 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "SELECT_PROJECT": return selectContext(state, action.projectId, null, action.legacyConversationId ? `legacy:${action.legacyConversationId}` : "project");
     case "SELECT_SESSION": return selectContext(state, action.projectId, action.sessionId);
     case "START_NEW_SESSION": return selectContext(state, action.projectId, null, "new");
+    case "QUARANTINE_SESSION": {
+      const quarantinedSessions = new Set(state.quarantinedSessions).add(action.sessionId);
+      if (state.activeSessionId !== action.sessionId) return { ...state, quarantinedSessions };
+      return { ...state, quarantinedSessions, parkedDrafts: collectComposerDrafts(state),
+        composer: { text: "", references: [], selectedSkill: null }, pendingFailures: {} };
+    }
+    case "VERIFY_SESSION": {
+      const quarantinedSessions = new Set(state.quarantinedSessions);
+      quarantinedSessions.delete(action.sessionId);
+      if (state.activeSessionId !== action.sessionId || hasComposerDraft(state.composer)) return { ...state, quarantinedSessions };
+      return { ...state, quarantinedSessions,
+        ...restoreDraft(state.parkedDrafts, state.activeProjectId, `session:${action.sessionId}`, false) };
+    }
     case "MOVE_SESSION_DRAFT": {
       const page = `session:${action.sessionId}`;
       const researchComposerSources = Object.fromEntries(Object.entries(state.researchComposerSources).map(([callId, source]) =>
@@ -522,7 +546,9 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     }
     case "FORGET_DRAFTS": {
       const active = "sessionId" in action ? state.activeSessionId === action.sessionId : state.activeProjectId === action.projectId;
-      return { ...state, ...(active ? { composer: { text: "", selectedSkill: null, references: [] },
+      const quarantinedSessions = new Set(state.quarantinedSessions);
+      if ("sessionId" in action) quarantinedSessions.delete(action.sessionId);
+      return { ...state, quarantinedSessions, ...(active ? { composer: { text: "", selectedSkill: null, references: [] },
         localDraftComposer: undefined, localDraftResearchCard: null, pendingFailures: {} } : {}),
         researchComposerSources: Object.fromEntries(Object.entries(state.researchComposerSources).filter(([, source]) =>
           "sessionId" in action ? source.sessionId !== action.sessionId : source.projectId !== action.projectId)),

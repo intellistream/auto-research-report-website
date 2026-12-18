@@ -1678,6 +1678,53 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     return <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
       <Harness overrides={{ floating: true, initialSelection }} /></MemoryRouter>;
   }
+  it.each(["switch", "verify", "reference"])("holds floating selections during an uncertain ordinary turn (%s)", async scenario => {
+    const view = render(floatingView(inlineSelection("原引用")));
+    await ready();
+    intercept = path => path.endsWith("/sessions/s1/turns") ? Promise.reject(new TypeError("lost receipt")) : undefined;
+    fireEvent.change(composer(), { target: { value: "原消息" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    const verify = await screen.findByRole("button", { name: "核实原请求" });
+    intercept = undefined;
+    const original = turnPosts()[0][1]!;
+    expect(JSON.parse(String(original.body))).toMatchObject({ message: "原消息", references: [inlineSelection("原引用").reference] });
+    const key = new Headers(original.headers).get("Idempotency-Key");
+    expect(key).toBeTruthy();
+    const next = inlineSelection("新引用", scenario === "reference" ? undefined : "新问题");
+    view.rerender(floatingView(next));
+    if (next.question) {
+      expect(next.question.status).toBe("pending");
+      expect(screen.getByText("追加到草稿")).toBeTruthy();
+      expect(screen.getByText("放弃新问题")).toBeTruthy();
+    } else {
+      expect(screen.getByRole("button", { name: "移除引用：新引用" })).toBeTruthy();
+      view.rerender(floatingView(inlineSelection("再一条引用")));
+    }
+    expect(turnPosts()).toHaveLength(1);
+    if (scenario === "switch") {
+      fireEvent.click(screen.getByRole("button", { name: "Project B" }));
+      await waitFor(() => expect(composer().value).toBe(""));
+    } else {
+      fireEvent.click(verify);
+      await waitFor(() => expect(channels).toHaveLength(1));
+    }
+    await flush();
+    if (next.question) {
+      expect(next.question.status).toBe("pending");
+      expect(screen.getByText("追加到草稿")).toBeTruthy();
+    } else {
+      expect(screen.getByRole("button", { name: "移除引用：新引用" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "移除引用：再一条引用" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "移除引用：原引用" })).toBeNull();
+      expect(composer().value).toBe("");
+    }
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(scenario === "switch" ? 1 : 2);
+    for (const [, init] of turnPosts()) {
+      expect(init?.body).toBe(original.body);
+      expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(key);
+    }
+  });
   it("keeps the existing draft and references separate until the inline question is explicitly appended", async () => {
     const first = inlineSelection("旧引用1"), second = inlineSelection("旧引用2"), next = inlineSelection("新引用", "新问题");
     const view = render(floatingView(first));

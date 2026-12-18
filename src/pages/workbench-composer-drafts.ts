@@ -17,6 +17,7 @@ export type PendingNatureOperation = {
 
 export type ComposerDraftSnapshot = {
   parkedDrafts: AgentWorkspaceState["parkedDrafts"];
+  quarantinedSessions?: ReadonlySet<string>;
   pendingTurns: Map<string, PendingTurnOperation>;
   unresolved: Map<string, Record<string, AgentFailureRecord>>;
   researchSources: AgentWorkspaceState["researchComposerSources"];
@@ -29,7 +30,20 @@ export function createComposerDraftStore() {
   let snapshot: ComposerDraftSnapshot | undefined;
   return {
     epoch: () => epoch,
-    read: (lease: number) => lease === epoch ? snapshot : undefined,
+    // Only claim() can transfer quarantined records to a workspace for a new
+    // detail check. A normal read must never publish their text or replay keys.
+    read: (lease: number): ComposerDraftSnapshot | undefined => {
+      if (lease !== epoch || !snapshot) return;
+      const hidden = snapshot.quarantinedSessions;
+      if (!hidden?.size) return snapshot;
+      const visible = <T,>(items: Map<string, T>) => new Map([...items].filter(([id]) => !hidden.has(id)));
+      return {
+        parkedDrafts: snapshot.parkedDrafts.filter(item => !item.page.startsWith("session:") || !hidden.has(item.page.slice(8))),
+        pendingTurns: visible(snapshot.pendingTurns), pendingNature: visible(snapshot.pendingNature),
+        unresolved: visible(snapshot.unresolved),
+        researchSources: Object.fromEntries(Object.entries(snapshot.researchSources).filter(([, source]) => !hidden.has(source.sessionId))),
+      };
+    },
     // The mounted workspace becomes the sole owner of private drafts. Advancing
     // the lease also prevents a previous mount from writing back an old copy.
     claim: () => {

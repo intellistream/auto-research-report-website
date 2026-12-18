@@ -27,6 +27,54 @@ from research_workbench.logging import MetadataOnlyFormatter
 env = harness.env
 
 
+def test_session_index_count_and_ids_share_wal_snapshot(env):
+    from research_workbench.agent_storage import UserKBStore
+
+    runtime = service(env)
+    ids = [env.kb.create_session(OWNER, now=env.clock.now + i) for i in range(100)]
+    writer = UserKBStore(env.kb.data_dir, clock=env.clock)
+    inserted = []
+
+    def insert_before_page(sql):
+        if sql.startswith("SELECT session_id FROM agent_sessions WHERE") and not inserted:
+            inserted.append(writer.create_session(OWNER, now=env.clock.now + 100))
+
+    try:
+        with env.kb.connection(OWNER) as db:
+            assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            db.set_trace_callback(insert_before_page)
+            try:
+                page = runtime.sessions.list(OWNER, QueryParams("limit=100"))
+            finally:
+                db.set_trace_callback(None)
+            assert not db.in_transaction
+            assert db.execute("PRAGMA query_only").fetchone()[0] == 0
+        assert len(inserted) == 1
+        assert page["total"] == 100 and not page["hasMore"]
+        assert [item["sessionId"] for item in page["sessions"]] == ids[::-1]
+        latest = runtime.sessions.list(OWNER, QueryParams("limit=100"))
+        assert latest["total"] == 101 and latest["hasMore"]
+        assert latest["sessions"][0]["sessionId"] == inserted[0]
+        tail = runtime.sessions.list(OWNER, QueryParams("offset=100"))
+        assert [item["sessionId"] for item in tail["sessions"]] == ids[:1]
+    finally:
+        writer.pool.close_all()
+
+
+def test_failed_session_snapshot_restores_pooled_connection(env):
+    with env.kb.connection(OWNER) as db:
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            with env.kb.read_snapshot(OWNER) as reader:
+                reader.execute("DELETE FROM agent_sessions WHERE 0")
+        assert not db.in_transaction
+        assert db.execute("PRAGMA query_only").fetchone()[0] == 0
+        with env.kb.transaction(OWNER):
+            with env.kb.read_snapshot(OWNER) as nested:
+                assert nested.execute("PRAGMA query_only").fetchone()[0] == 1
+            assert db.in_transaction
+            db.execute("DELETE FROM agent_sessions WHERE 0")
+
+
 @pytest.mark.parametrize("size", [28, 100])
 def test_page_matches_individual_summaries(env, monkeypatch, size):
     runtime = service(env)

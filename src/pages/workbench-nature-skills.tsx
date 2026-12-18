@@ -20,7 +20,7 @@ import type { PendingNatureOperation } from "./workbench-composer-drafts";
 type Options = {
   catalog: LocalFileRecord[];
   draft: AgentWorkspaceState["composer"]; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
-  available: boolean; canWrite: boolean;
+  available: boolean; canWrite: boolean; recoveryReady: boolean;
   routineRevalidating?: boolean; sessionExpiresAt?: string; loginGeneration?: number;
   ensureSession: (signal: AbortSignal, onCreated?: (id: string) => void) => Promise<string>;
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
@@ -425,6 +425,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       || pending && pending.draft !== currentDraft.current
       || input.sessionId !== latest.current.sessionId || input.projectId !== latest.current.projectId) return;
     const recovering = !!latest.current.pendingOperation || !!retry;
+    if (recovering && !latest.current.recoveryReady) return;
     if (!latest.current.onSubmitting(input)) return;
     if (input.resolveOnly) { setRetry(undefined); setPending(undefined); }
     const token = confirmationGuard.capture();
@@ -525,9 +526,10 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (token.isCurrent()) { confirming.current = false; busy.current = false; setPreparing(false); }
     }
   }
+  const recoveryDisabled = preparing || !options.canWrite || !available || !options.recoveryReady;
   const manifestCard = !viewAvailable || !options.canWrite ? null : retry && retryMatches ? <section aria-label="材料确认清单">
     <p role="alert">确认结果尚未返回，请检查网络。重试仅核对并提交原确认，可能启动尚未创建的任务。请先查看研究任务记录。</p>
-    <button type="button" disabled={preparing || !options.canWrite || !available} onClick={() => void start(retry)}>重试原确认</button>
+    <button type="button" disabled={recoveryDisabled} onClick={() => void start(retry)}>重试原确认</button>
   </section> : repair && repair.scope === scope && repair.session === sessionId && repair.draft === draftSnapshot ? <section role="alert" className="wb-nature-confirmation">
     <p>该文件目前仅绑定在当前对话，是否加入当前项目并重新检查？</p>
     <strong>{repair.references.find(ref => ref.fileId === repair.fileId)?.label}</strong>
@@ -556,12 +558,13 @@ export function useWorkbenchNatureSkills(options: Options) {
   }
   const recoveryCard = viewAvailable && outstanding && <div className="wb-nature-confirmation" role="status">
     <p>科研运行的启动回执尚未确认。核实不会启动或扣费；若未启动，将停用旧材料清单并保留草稿。</p>
-    <button type="button" disabled={preparing || !options.canWrite || !available}
+    {!options.recoveryReady && <p>正在核对会话详情和项目归属，确认后可操作。若加载失败，请刷新状态。</p>}
+    <button type="button" disabled={recoveryDisabled}
       onClick={() => recover({ ...outstanding, resolveOnly: true })}>
       {outstanding.resolveOnly ? "核实并处置原科研运行" : "核实原科研运行"}
     </button>
     {!outstanding.resolveOnly && outstanding.snapshot === options.draft && !retry && !pending && !unknownConfirmation &&
-      <button type="button" disabled={preparing || !options.canWrite || !available}
+      <button type="button" disabled={recoveryDisabled}
         onClick={() => recover(outstanding)}>沿用原确认继续启动</button>}
   </div>;
   const showReport = useCallback(() => { focusReport(true); setTab("当前成果"); }, []);

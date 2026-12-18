@@ -227,7 +227,7 @@ it("loads all citation evidence pages once and reuses them across tab visits", a
 
 function materialHook() {
   const initial = { catalog: [], draft: { text: "分析这篇论文", selectedSkill: "paper_reading", references: [selected.reference], excludedFileIds: ["skip-b", "skip-a"] } as AgentWorkspaceState["composer"],
-    auth: { getCsrfToken: () => "offline" }, projectId: "p1", sessionId: "s1", authzEpoch: "owner-A:1", available: true, canWrite: true, routineRevalidating: false, sessionExpiresAt: login.expires_at, loginGeneration: 1,
+    auth: { getCsrfToken: () => "offline" }, projectId: "p1", sessionId: "s1", authzEpoch: "owner-A:1", recoveryReady: true, available: true, canWrite: true, routineRevalidating: false, sessionExpiresAt: login.expires_at, loginGeneration: 1,
     ensureSession: async () => "s1", request: <T,>(work: (signal: AbortSignal) => Promise<T>) => work(new AbortController().signal),
     onInvalidated: vi.fn(), onChooseFiles: vi.fn(), onRemoveFile: vi.fn(), onOpenHistory: vi.fn(), onSubmitting: () => true, onSettled: vi.fn() };
   let nature!: ReturnType<typeof useWorkbenchNatureSkills>;
@@ -309,6 +309,15 @@ async function prepare(label = "精读论文", typed = false) {
   await screen.findByRole("region", { name: "材料确认清单" });
   expect(posts("/confirm-and-start")).toHaveLength(0);
 }
+// A restored confirmation can render before its session detail. Positive
+// recovery actions require an enabled button, including after route changes.
+async function readyRecoveryButton(name: string) {
+  return waitFor(() => {
+    const button = screen.getByRole("button", { name }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    return button;
+  });
+}
 async function confirm() {
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   await waitFor(() => expect(streams.length).toBeGreaterThan(0));
@@ -342,8 +351,9 @@ it.each([
   const store = createComposerDraftStore();
   store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1", composer: { text: "历史草稿", selectedSkill: null, references: [] } }], pendingTurns: new Map(), unresolved: new Map(), researchSources: {}, pendingNature: new Map() });
   let finish!: (response: Response) => void;
+  let confirm!: (response: Response) => void;
   interceptor = path => path === "/api/agent/sessions" ? new Promise<Response>(resolve => { finish = resolve; })
-    : path === "/api/agent/sessions/s1" ? new Promise<Response>(() => {}) : undefined;
+    : path === "/api/agent/sessions/s1" ? new Promise<Response>(resolve => { confirm = resolve; }) : undefined;
   function Switch() { const navigate = useNavigate(), location = useLocation(); return <><button onClick={() => navigate("/research?project=p2&session=s2")}>切换测试会话</button><button onClick={() => navigate(-1)}>返回测试会话</button><output data-testid="test-location">{location.search}</output><Harness overrides={{ composerDraftStore: store }} /></>; }
   const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
   await waitFor(() => expect(input().value).toBe("历史草稿"));
@@ -355,7 +365,12 @@ it.each([
   if (!listFirst) await resolve();
   fireEvent.click(screen.getByRole("button", { name: "返回测试会话" }));
   await waitFor(() => expect(screen.getByTestId("test-location").textContent).toContain("session=s1"));
-  await waitFor(() => expect(input().value).toBe(keep ? (edited ? "新编辑" : "历史草稿") : ""));
+  expect(input().value).toBe(exists ? "历史草稿" : "");
+  if (edited) {
+    // A late edit is retained, but must wait for the same detail check.
+    await act(async () => confirm(json({ ...sessions[0], messages: [], turns: [] })));
+    expect(input().value).toBe("新编辑");
+  }
   view.unmount();
   expect(store.read(store.epoch())?.parkedDrafts.find(draft => draft.page === "session:s1")?.composer.text).toBe(keep ? (edited ? "新编辑" : "历史草稿") : undefined);
 });
@@ -373,7 +388,7 @@ it("keeps the missing-session decision when a different project is removed", asy
     : path === "/api/agent/sessions/s1" ? new Promise<Response>(() => {}) : undefined;
   function Switch() { const navigate = useNavigate(); return <><button onClick={() => navigate("/research?project=p1")}>切换测试项目</button><Harness overrides={{ composerDraftStore: store }} /></>; }
   const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
-  await waitFor(() => expect(input().value).toBe("已删会话草稿"));
+  await waitFor(() => expect(input().value).toBe(""));
   await waitFor(() => expect(typeof finishProjects).toBe("function"));
   await act(async () => finishProjects({ items: [projects[0]], total: 1, offset: 0, limit: 20 }));
   fireEvent.click(screen.getByRole("button", { name: "切换测试项目" }));
@@ -419,7 +434,7 @@ it("clears a previously confirmed session draft when a later detail read returns
   expect(store.read(store.epoch())?.parkedDrafts.some(draft => draft.page === "session:s1")).toBe(false);
 });
 
-it("forgets a deleted session and its unresolved ordinary turn after a complete index", async () => {
+it("hides a missing session and its unresolved ordinary turn until detail is known", async () => {
   const store = createComposerDraftStore();
   const first = await mount(false, { composerDraftStore: store }, false);
   interceptor = path => path.endsWith("/sessions/s1/turns") ? Promise.reject(new TypeError("lost receipt")) : undefined;
@@ -499,6 +514,36 @@ it("keeps a new session and first turn when the older session index arrives", as
   expect(saved.parkedDrafts.find(d => d.page === "session:s3")?.composer.text).toBe("新建对话第一条");
 });
 
+it.each(["draft=new", "session=s1"].flatMap(route => [404, 410, 200, 503].map(status => ({ route, status }))))(
+  "checks missing project after parking $route and navigating back ($status)", async ({ route, status }) => {
+    const store = createComposerDraftStore();
+    const page = route === "draft=new" ? "new" : "session:s1";
+    const composer = { text: "gone-project-draft", references: [], selectedSkill: null };
+    store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page, composer },
+      { projectId: "p1", page: "project", composer: { ...composer, text: "sibling" } }],
+      pendingTurns: new Map(), unresolved: new Map(), pendingNature: new Map(), researchSources: {} });
+    vi.mocked(api.studies).mockResolvedValue({ items: [projects[1]], total: 1, offset: 0, limit: 20 });
+    let finish!: () => void;
+    vi.spyOn(api, "study").mockImplementation(() => new Promise((resolve, reject) => {
+      finish = () => status === 200 ? resolve(projects[0]) : reject(new WorkbenchError("gone", "not_found", status));
+    }));
+    function Switch() {
+      const navigate = useNavigate();
+      return <><button onClick={() => navigate(-1)}>后退到一</button><Harness overrides={{ composerDraftStore: store }} /></>;
+    }
+    const view = render(<MemoryRouter initialEntries={["/research?project=p1&" + route]}><Switch /></MemoryRouter>);
+    await waitFor(() => { expect(finish).toBeTypeOf("function"); expect(input().value).toBe(composer.text); });
+    fireEvent.click(screen.getByRole("button", { name: "项目 p2" }));
+    await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toContain("project=p2"));
+    await act(async () => finish());
+    fireEvent.click(screen.getByRole("button", { name: "后退到一" }));
+    await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toContain(route));
+    const gone = status === 404 || status === 410;
+    expect(input().value).toBe(gone ? "" : composer.text);
+    view.unmount();
+    expect(store.claim().snapshot!.parkedDrafts).toHaveLength(gone ? 0 : 2);
+  });
+
 it("keeps an edit made during a missing project detail check", async () => {
   const store = createComposerDraftStore();
   store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1",
@@ -557,12 +602,13 @@ it.each(["404", "410", "503", "cards", "usage"])("clears only a missing session 
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); });
   const deleted = scenario === "404" || scenario === "410";
   expect(reads).toBe(1);
-  expect(input().value).toBe(deleted ? "" : "s1-private");
-  expect(!!screen.queryByRole("button", { name: "核实原请求" })).toBe(!deleted);
+  const hidden = deleted || scenario === "503";
+  expect(input().value).toBe(hidden ? "" : "s1-private");
+  expect(!!screen.queryByRole("button", { name: "核实原请求" })).toBe(!hidden);
   view.unmount();
   const saved = store.read(store.epoch())!;
-  expect(saved.pendingTurns.get("s1")?.idempotencyKey).toBe(deleted ? undefined : key);
-  expect(saved.parkedDrafts.find(d => d.page === "session:s1")?.composer.text).toBe(deleted ? undefined : "s1-private");
+  expect(saved.pendingTurns.get("s1")?.idempotencyKey).toBe(hidden ? undefined : key);
+  expect(saved.parkedDrafts.find(d => d.page === "session:s1")?.composer.text).toBe(hidden ? undefined : "s1-private");
   expect(posts("/turns")).toHaveLength(1);
 });
 
@@ -593,24 +639,94 @@ it.each(["pending", "present", "gone", "503"])("rechecks a formerly visible sess
   expect(input().value).toBe("");
   if (result !== "pending") await act(async () => replies[1](result === "present"
     ? json({ ...sessions[0], messages: [], turns: [] }) : json({ detail: { code: "unavailable" } }, result === "gone" ? 404 : 503)));
-  const keep = result === "present" || result === "503";
+  const keep = result === "present";
   expect(input().value).toBe(keep ? "s1-private" : "");
   view.unmount();
   expect(store.read(store.epoch())!.parkedDrafts.find(d => d.page === "session:s1")?.composer.text).toBe(keep ? "s1-private" : undefined);
 });
 
+it.each([200, 503, 404, 410, "network", "logout"] as const)("quarantines s1 across a 100-to-101 index race and unmount (%s)", async result => {
+  const store = createComposerDraftStore();
+  const first = await mount(false, { composerDraftStore: store, initialSelection: undefined }, false);
+  interceptor = path => path.endsWith("/sessions/s1/turns") ? Promise.reject(new TypeError("lost")) : undefined;
+  fireEvent.change(input(), { target: { value: "s1-private" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await screen.findByRole("button", { name: "核实原请求" });
+  const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
+  expect(key).toBeTruthy();
+  first.unmount();
+  const rows = Array.from({ length: 100 }, (_, i) => ({ ...sessions[1], sessionId: "s" + (101 - i) }));
+  const replies: ((response: Response | Promise<Response>) => void)[] = [];
+  interceptor = path => {
+    if (path === "/api/agent/sessions") return replies.length
+      ? json({ sessions, total: 2, limit: 100, offset: 0, hasMore: false })
+      : json({ sessions: rows, total: 100, limit: 100, offset: 0, hasMore: false });
+    if (path === "/api/agent/sessions/s1") return new Promise(resolve => { replies.push(resolve); });
+  };
+  const open = (id: number) => render(<MemoryRouter initialEntries={[`/research?project=p${id}&session=s${id}`]}>
+    <Harness overrides={{ composerDraftStore: store }} /></MemoryRouter>);
+  const other = open(2);
+  await waitFor(() => expect(replies).toHaveLength(1));
+  other.unmount();
+  const hidden = () => {
+    const saved = store.read(store.epoch())!;
+    expect(saved.parkedDrafts).toHaveLength(0);
+    expect(saved.pendingTurns.has("s1")).toBe(false);
+    expect(saved.unresolved.has("s1")).toBe(false);
+  };
+  hidden();
+  if (result === "logout") store.clear();
+  const back = open(1);
+  await waitFor(() => expect(replies).toHaveLength(2));
+  expect(input().value).toBe("");
+  expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
+  const present = () => json({ ...sessions[0], messages: [], turns: [] });
+  await act(async () => {
+    replies[0](json({ detail: { code: "not_found" } }, 404)); // Previous mount cannot delete this lease.
+    replies[1](result === "network" ? Promise.reject(new TypeError("offline"))
+      : result === 200 || result === "logout" ? present() : json({ detail: { code: "unavailable" } }, result));
+  });
+  if (result !== 200) {
+    expect(input().value).toBe("");
+    back.unmount();
+    hidden();
+  }
+  if (result === 404 || result === 410 || result === "logout") {
+    const snapshot = store.claim().snapshot!;
+    expect(snapshot.parkedDrafts).toHaveLength(0);
+    expect(snapshot.pendingTurns.size + snapshot.unresolved.size).toBe(0);
+  } else {
+    const restored = result === 200 ? back : open(1);
+    if (result !== 200) {
+      await waitFor(() => expect(replies).toHaveLength(3));
+      expect(input().value).toBe("");
+      await act(async () => replies[2](present()));
+    }
+    await screen.findByRole("button", { name: "核实原请求" });
+    expect(input().value).toBe("s1-private");
+    restored.unmount();
+    const saved = store.read(store.epoch())!;
+    expect(saved.pendingTurns.get("s1")?.idempotencyKey).toBe(key);
+    expect(saved.unresolved.get("s1")?.["turn:s1"].idempotencyKey).toBe(key);
+    expect(saved.parkedDrafts[0].composer.text).toBe("s1-private");
+  }
+  expect(posts("/turns")).toHaveLength(1);
+});
+
 it("rechecks a moved v2 confirmation from the original tab without losing its sibling turn", async () => {
   const store = createComposerDraftStore();
-  let owner = "p1", checks = 0;
+  let owner = "p1", checks = 0, movedBack = false;
+  let releaseDetail!: (response: Response) => void;
   const study = vi.spyOn(api, "study").mockResolvedValue(projects[0]);
   const sibling = { ...sessions[1], studyId: "p1" };
   interceptor = (path, init) => {
     if (path === "/api/agent/sessions") return json({ sessions: [{ ...sessions[0], studyId: owner }, sibling], total: 2, hasMore: false });
     if (path.endsWith("/sessions/s2")) return json({ ...sibling, messages: [], turns: [] });
     if (path.endsWith("/sessions/s2/turns")) return Promise.reject(new TypeError("lost"));
+    if (path.endsWith("/sessions/s1") && movedBack) return new Promise(resolve => { releaseDetail = resolve; });
     if (path.endsWith("/sessions/s1")) return json({ ...sessions[0], studyId: owner, messages: [], turns: [] });
     if (path.endsWith("/sessions/s1/project") && init.method === "PATCH") {
-      owner = "p1"; return json(sessions[0]);
+      owner = "p1"; movedBack = true; return json(sessions[0]);
     }
     if (path.endsWith("/research-materials/preview")) return previewResponse(JSON.parse(String(init.body)), "m1", "research-v2");
     if (path.endsWith("/confirm-and-start")) return Promise.reject(new TypeError("lost"));
@@ -633,6 +749,7 @@ it("rechecks a moved v2 confirmation from the original tab without losing its si
   const original = posts("/confirm-and-start")[0][1]!.body;
   expect(JSON.parse(String(original))).toMatchObject({ workflowVersion: "research-v2", expectedRevision: 1,
     expectedDigest: readableManifestFixture.manifest!.digest, requestKey: expect.any(String) });
+  await waitFor(() => expect((screen.getByRole("button", { name: "核实原科研运行" }) as HTMLButtonElement).disabled).toBe(false));
   owner = "p2";
   fireEvent.click(screen.getByRole("button", { name: "核实原科研运行" }));
   fireEvent.click(await screen.findByRole("button", { name: "移回原项目" }));
@@ -643,7 +760,15 @@ it("rechecks a moved v2 confirmation from the original tab without losing its si
   await waitFor(() => expect(input().value).toBe(draft));
   expect(checks).toBe(1);
   expect(study).toHaveBeenCalledWith("p1", expect.any(AbortSignal));
-  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  const resolveButton = () => screen.getByRole("button", { name: "核实并处置原科研运行" }) as HTMLButtonElement;
+  await waitFor(() => expect(releaseDetail).toBeTypeOf("function"));
+  expect(resolveButton().disabled).toBe(true);
+  expect(screen.getByText(/正在核对会话详情和项目归属/)).toBeTruthy();
+  fireEvent.click(resolveButton());
+  await act(async () => releaseDetail(json({ ...sessions[0], messages: [], turns: [] })));
+  await waitFor(() => expect(resolveButton().disabled).toBe(false));
+  expect(posts("/resolve-start")).toHaveLength(1);
+  fireEvent.click(resolveButton());
   await waitFor(() => expect(input().disabled).toBe(false));
   expect(posts("/resolve-start").map(([, init]) => init?.body)).toEqual([original, original]);
   expect(posts("/confirm-and-start")).toHaveLength(1);
@@ -793,7 +918,7 @@ it("shows only a connection notice for a real no-response confirmation and prese
   expect(screen.queryByRole("button", { name: "重建确认卡" })).toBeNull();
   const first = JSON.parse(String(posts("/confirm-and-start")[0][1]?.body)); interceptor = undefined;
   expect(document.body.textContent).not.toContain("paper.pdf");
-  fireEvent.click(screen.getByRole("button", { name: "重试原确认" }));
+  fireEvent.click(await readyRecoveryButton("重试原确认"));
   await waitFor(() => expect(streams.length).toBeGreaterThan(0));
   expect(JSON.parse(String(posts("/confirm-and-start")[1][1]?.body))).toEqual(first); expect(posts("/turns")).toHaveLength(0);
 });
@@ -1057,11 +1182,11 @@ it("restores an unknown Nature operation across repeated route unmounts and expl
   expect(input().disabled).toBe(true); expect(posts("/confirm-and-start")).toHaveLength(1);
   interceptor = (path, init) => path.endsWith("/confirm-and-start") && init.method === "POST"
     ? json({ detail: { code: "stage_executor_unavailable" } }, 503) : undefined;
-  fireEvent.click(screen.getByRole("button", { name: "沿用原确认继续启动" }));
+  fireEvent.click(await readyRecoveryButton("沿用原确认继续启动"));
   await screen.findByText("科研执行器尚未接入，暂时无法启动或恢复。");
   expect(input().disabled).toBe(true); expect(posts("/confirm-and-start")[1][1]?.body).toBe(original);
   interceptor = undefined;
-  fireEvent.click(screen.getByRole("button", { name: "沿用原确认继续启动" }));
+  fireEvent.click(await readyRecoveryButton("沿用原确认继续启动"));
   await waitFor(() => expect(posts("/confirm-and-start")).toHaveLength(3));
   expect(posts("/confirm-and-start")[2][1]?.body).toBe(original);
   await waitFor(() => expect(input().value).toBe(""));
@@ -1077,17 +1202,17 @@ it.each(["same-mount", "route-return"] as const)("resolves a stale unknown Natur
   if (mode === "route-return") await leaveAndReturn();
   interceptor = path => path.endsWith("/confirm-and-start")
     ? json({ detail: { code: "manifest_rebuild_required", reason: "source_revision_changed", rebuildRequired: true } }, 409) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: mode === "same-mount" ? "重试原确认" : "沿用原确认继续启动" }));
+  fireEvent.click(await readyRecoveryButton(mode === "same-mount" ? "重试原确认" : "沿用原确认继续启动"));
   await screen.findByRole("button", { name: "核实并处置原科研运行" });
   expect(input().disabled).toBe(true);
   await leaveAndReturn();
   interceptor = path => path.endsWith("/resolve-start") ? Promise.reject(new TypeError("lost resolution")) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("核实并处置原科研运行"));
   await screen.findByText("连接中断，请重新读取持久状态。");
   expect(input().disabled).toBe(true);
   await leaveAndReturn();
   interceptor = path => path.endsWith("/resolve-start") ? json({ state: "not_started", run: null }) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("核实并处置原科研运行"));
   await waitFor(() => expect(input().disabled).toBe(false));
   expect(input().value).toBe(draft);
   expect(posts("/confirm-and-start")).toHaveLength(2);
@@ -1110,8 +1235,8 @@ it("recovers an already started Nature run after a stale replay and never starts
   interceptor = path => path.endsWith("/confirm-and-start")
     ? json({ detail: { code: "manifest_rebuild_required", reason: "source_revision_changed", rebuildRequired: true } }, 409)
     : path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "沿用原确认继续启动" }));
-  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("沿用原确认继续启动"));
+  fireEvent.click(await readyRecoveryButton("核实并处置原科研运行"));
   await waitFor(() => expect(input().value).toBe(""));
   expect(posts("/confirm-and-start")).toHaveLength(2);
   expect(posts("/resolve-start")).toHaveLength(1);
@@ -1154,12 +1279,12 @@ it.each(["same-mount", "route-return"] as const)("resolves quota rejection of an
   if (mode === "route-return") await leaveAndReturn();
   interceptor = path => path.endsWith("/confirm-and-start")
     ? json({ detail: { code: "quota_exceeded" } }, 409) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: mode === "same-mount" ? "重试原确认" : "沿用原确认继续启动" }));
+  fireEvent.click(await readyRecoveryButton(mode === "same-mount" ? "重试原确认" : "沿用原确认继续启动"));
   await screen.findByRole("button", { name: "核实并处置原科研运行" });
   expect(input().disabled).toBe(true);
   await leaveAndReturn();
   interceptor = path => path.endsWith("/resolve-start") ? json({ state: "not_started", run: null }) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("核实并处置原科研运行"));
   await waitFor(() => expect(input().disabled).toBe(false));
   expect(input().value).toBe(draft);
   expect(posts("/confirm-and-start").map(([, init]) => init?.body)).toEqual([original, original]);
@@ -1185,7 +1310,7 @@ it.each(["failed-get", "hanging-get", "immediate-navigation"] as const)("consume
     : path.endsWith("/resolve-start") ? json({ state: "started", run })
     : path.includes("/skill-runs/") ? mode === "hanging-get" ? new Promise<Response>(() => undefined)
       : Promise.reject(new TypeError("detail GET failed")) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "沿用原确认继续启动" }));
+  fireEvent.click(await readyRecoveryButton("沿用原确认继续启动"));
   await screen.findByRole("button", { name: "核实并处置原科研运行" });
   expect(input().disabled).toBe(true);
   await leaveAndReturn();
@@ -1193,7 +1318,7 @@ it.each(["failed-get", "hanging-get", "immediate-navigation"] as const)("consume
   // the subsequent detail transport is unavailable.
   fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
   await waitFor(() => expect(screen.getByLabelText("项目 p1 证据条数").textContent).toBe("3"));
-  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("核实并处置原科研运行"));
   await screen.findByText("来源或访问已撤销，已清除项目正文、运行态和草稿。");
   expect(store.read(store.epoch())).toBeUndefined();
   expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/skill-runs/"))).toHaveLength(0);
@@ -1221,8 +1346,8 @@ it("keeps the original identity locked when authoritative resolution rejects a g
   const original = posts("/confirm-and-start")[0][1]?.body;
   interceptor = path => path.endsWith("/confirm-and-start") || path.endsWith("/resolve-start")
     ? json({ detail: { code: "request_key_conflict" } }, 409) : undefined;
-  fireEvent.click(screen.getByRole("button", { name: "重试原确认" }));
-  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("重试原确认"));
+  fireEvent.click(await readyRecoveryButton("核实并处置原科研运行"));
   await screen.findByText(/运行版本或请求标识冲突/);
   expect(input().disabled).toBe(true);
   await leaveAndReturn();
@@ -1240,14 +1365,14 @@ it.each(["same-mount", "route-return"] as const)("checks an unknown receipt dire
   const original = posts("/confirm-and-start")[0][1]?.body;
   if (mode === "route-return") await leaveAndReturn();
   interceptor = path => path.endsWith("/resolve-start") ? Promise.reject(new TypeError("lost resolution")) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("核实原科研运行"));
   await screen.findByText("连接中断，请重新读取持久状态。");
   expect(screen.queryByRole("button", { name: "确认并开始分析" })).toBeNull();
   expect(screen.queryByRole("button", { name: "沿用原确认继续启动" })).toBeNull();
   expect(input().disabled).toBe(true);
   await leaveAndReturn();
   interceptor = path => path.endsWith("/resolve-start") ? json({ state: "not_started", run: null }) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "核实并处置原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("核实并处置原科研运行"));
   await waitFor(() => expect(input().disabled).toBe(false));
   expect(input().value).toBe(draft);
   expect(posts("/confirm-and-start")).toHaveLength(1);
@@ -1274,7 +1399,7 @@ it("purges revoked content without forgetting a different unresolved request in 
   run = { ...run, state: "revoked", sourceRedacted: true, errorCode: "source_revoked", completedStages: [],
     nextStage: null, artifacts: [], receipts: [] };
   interceptor = path => sameProject(path) ?? (path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined);
-  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("核实原科研运行"));
   await screen.findByText("来源或访问已撤销，已清除项目正文、运行态和草稿。");
   await leaveAndReturn();
   fireEvent.click(await screen.findByRole("button", { name: "同项目第二对话" }));
@@ -1283,7 +1408,7 @@ it("purges revoked content without forgetting a different unresolved request in 
   expect(input().value).toBe("");
   expect(document.body.textContent).not.toContain("OTHER PRIVATE DRAFT");
   interceptor = path => sameProject(path) ?? (path.endsWith("/resolve-start") ? json({ state: "not_started", run: null }) : undefined);
-  fireEvent.click(screen.getByRole("button", { name: "核实并处置原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("核实并处置原科研运行"));
   await waitFor(() => expect(input().disabled).toBe(false));
   expect(posts("/confirm-and-start")).toHaveLength(1);
   expect(posts("/resolve-start")).toHaveLength(2);
@@ -1336,7 +1461,7 @@ it.each([false, true])("keeps an unrelated project's ordinary turn key and lock 
   run = { ...run, state: "revoked", sourceRedacted: true, errorCode: "source_revoked", completedStages: [],
     nextStage: null, artifacts: [], receipts: [] };
   interceptor = path => path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("核实原科研运行"));
   await screen.findByText("来源或访问已撤销，已清除项目正文、运行态和草稿。");
   expect(store.read(store.epoch())).toBeUndefined();
   await leaveAndReturn(() => {
@@ -1393,7 +1518,7 @@ it("retains an independent session's draft and original key when a stale list as
   await leaveAndReturn();
   run = { ...run, state: "revoked", sourceRedacted: true, errorCode: "source_revoked", completedStages: [], nextStage: null, artifacts: [], receipts: [] };
   interceptor = path => path.endsWith("/resolve-start") ? json({ state: "started", run }) : undefined;
-  fireEvent.click(await screen.findByRole("button", { name: "核实原科研运行" }));
+  fireEvent.click(await readyRecoveryButton("核实原科研运行"));
   await screen.findByText("来源或访问已撤销，已清除项目正文、运行态和草稿。");
   await leaveAndReturn(() => {
     const saved = store.read(store.epoch())!;
@@ -1821,7 +1946,7 @@ it("stops the confirmation network deadline before waiting for authorization", a
 async function failConfirmation() {
   interceptor = path => path.endsWith(confirmPath) ? Promise.reject(new TypeError("offline")) : undefined;
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
-  const button = await screen.findByRole("button", { name: "重试原确认" });
+  const button = await readyRecoveryButton("重试原确认");
   interceptor = undefined;
   return button;
 }

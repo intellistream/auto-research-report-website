@@ -989,6 +989,25 @@ class UserKBStore:
         return self.pool.acquire(owner_user_id)
 
     @contextmanager
+    def read_snapshot(self, owner_user_id):
+        """Pin related reads after replay, without taking a writer lock."""
+        with self.connection(owner_user_id) as db:
+            # The pool allows reentry. Never commit a caller's transaction or
+            # leave query_only enabled for the next borrower.
+            query_only = db.execute("PRAGMA query_only").fetchone()[0]
+            db.execute("PRAGMA query_only=ON")
+            try:
+                if db.in_transaction:
+                    yield db
+                else:
+                    with db:
+                        db.execute("BEGIN")
+                        yield db
+            finally:
+                if not query_only:
+                    db.execute("PRAGMA query_only=OFF")
+
+    @contextmanager
     def existing_readonly_connection(self, owner_user_id):
         """Maintenance reads never create a private DB, migrate it or replay writes."""
         owner = validate_strict_user_id(owner_user_id)
