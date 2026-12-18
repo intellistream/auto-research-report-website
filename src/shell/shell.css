@@ -87,6 +87,10 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.site-header:has(.wb-header-account[open], .site-nav-mobile) {
+  z-index: 130;
+}
+
 .site-header-inner {
   display: flex;
   align-items: center;
