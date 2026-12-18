@@ -137,6 +137,7 @@ class _FencedConnection(sqlite3.Connection):
             for sql in ("PRAGMA data_version", "PRAGMA schema_version"):
                 cursor = self.execute(sql)
                 try:
+                    cursor.row_factory = None
                     version.append(cursor.fetchone()[0])
                 finally:
                     cursor.close()

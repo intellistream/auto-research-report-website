@@ -336,6 +336,18 @@ def test_raw_backup_into_retained_pool_target_invalidates_on_next_borrow(memory_
         source.close()
 
 
+def test_native_restore_probe_preserves_caller_row_factory(memory_store):
+    store, native = memory_store
+    native.row_factory = lambda cursor, row: {
+        column[0]: value for column, value in zip(cursor.description, row)
+    }
+    fence = store.validation_fence(OWNER)
+    revision = fence.snapshot()
+    with store.connection(OWNER) as db:
+        assert db.execute("SELECT live FROM evidence").fetchone() == {"live": 1}
+    assert fence.unchanged(revision)
+
+
 def test_raw_backup_on_connection_return_revalidates_pending_frame(memory_store, monkeypatch):
     from research_workbench.agent_runtime import context_work
 
