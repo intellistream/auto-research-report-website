@@ -24,6 +24,7 @@ from fastapi import HTTPException
 from starlette.responses import Response
 
 from ..agent_storage.history_refs import history_message, history_ref
+from ..agent_storage.writer_metrics import writer_transaction
 
 SAFE_ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
@@ -1430,7 +1431,13 @@ class StreamCoordinator:
             lease = control.execute(
                 "SELECT * FROM wb_agent_stream_leases WHERE turn_id=?", (state.turn_id,)
             ).fetchone()
-            with service.kb_store.transaction(state.owner_user_id) as db:
+            # Reserve the same private writer lock, but don't invalidate frames
+            # for a read-only monitor tick. Actual metadata writes still use the
+            # store's fenced transaction; the native handle also fences SQL writes.
+            with (
+                service.kb_store.connection(state.owner_user_id) as db,
+                writer_transaction(db),
+            ):
                 private = db.execute(
                     "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
                 ).fetchone()
