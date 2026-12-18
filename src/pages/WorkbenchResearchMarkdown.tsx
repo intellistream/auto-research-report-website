@@ -6,11 +6,17 @@ export type CitationContext = {
   onOriginal?: (anchor: LocalFileAnchor) => void;
 };
 
+function pageKey(text: string) {
+  const match = /^\[材料[:：]([\w.-]+) p\.(\d+)\]$/.exec(text);
+  return match && match[1] + ":" + match[2];
+}
+
 // Deliberately small dialect. No URL handling, HTML parsing or resource loading.
 function inline(text: string, context: CitationContext): ReactNode {
   return text.split(/(\[[^\]\n]{1,100}\]|→|\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i, parts) => {
     if (part === "→") return <b key={i} className="wb-arrow">{part}</b>;
-    if (parts[i - 1] === "" && parts[i - 2] === part && /^\[材料[:：][\w.-]+ p\.\d+\]$/.test(part)) return null;
+    const page = pageKey(part);
+    if (page && i >= 2 && parts[i - 1] === "" && pageKey(parts[i - 2]) === page) return null;
     const target = context.anchors?.get(part);
     if (target && /^\[材料[:：][^\]\n]+ p\.\d+\]$/.test(part) && context.onOriginal) return <button type="button" className="wb-citation" key={i}
       aria-label={target.label} onClick={() => context.onOriginal?.(target.anchor)}>{target.shortLabel ?? part}</button>;
@@ -31,9 +37,14 @@ export function renderSafeSkillMarkdown(markdown: string, context: CitationConte
     if (!line.trim()) continue;
     const heading = /^(#{1,3})\s+(.+)/.exec(line);
     const point = bullet.exec(line);
-    if (/^\s*```/.test(line)) {
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence && (fence[1][0] !== "`" || !fence[2].includes("`"))) {
       const start = i;
-      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) i++;
+      while (i < lines.length) {
+        const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[i]);
+        if (close && close[1].startsWith(fence[1])) break;
+        i++;
+      }
       blocks.push(<pre key={key}><code>{lines.slice(start, i++).join("\n")}</code></pre>);
     } else if (heading) {
       const Tag = heading[1].length === 3 ? "h5" : "h4";

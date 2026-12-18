@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken } from "./workbench-skill-runs-api";
 import { groupSkillOutputs, WorkbenchSkillRunPanel, waitForSkillRunReconnect } from "./WorkbenchSkillRunPanel";
 import { WorkbenchResearchArtifactsPanel, type WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
+import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
 import { WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
 import {
   encodeSkillRunEvent as encode, skillRunEventFixture as event, researchArtifactsFixture as data,
@@ -871,3 +872,44 @@ describe("retained drafts after SSE closes", () => {
     });
   });
 });
+
+
+const halfPage = "[材料:authorized p.123]";
+const fullPage = "[材料：authorized p.123]";
+function renderCitations(text: string) {
+  const { anchor, onOriginal } = citationProps();
+  const target = { anchor, label: "查看原文", shortLabel: "材料 1 · p.123" };
+  const anchors = new Map([[halfPage, target], [fullPage, target]]);
+  const { container } = render(<>{renderSafeSkillMarkdown(text, { anchors, onOriginal })}</>);
+  return { container, anchor, onOriginal };
+}
+
+it.each([
+  ["`", "`"],
+  ["```md\n", "\n```"],
+  ["~~~md\n", "\n~~~"],
+  ["  ~~~~md\n", "\n  ~~~~~"],
+])("keeps citation examples literal in %s code", (open, close) => {
+  const sample = halfPage + halfPage + fullPage;
+  const { container } = renderCitations(open + sample + close);
+  expect(container.querySelectorAll("button")).toHaveLength(0);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+});
+
+it("ignores shorter, mismatched and nonempty closing fences", () => {
+  const sample = "~~~\n````\n~~~~md\n" + halfPage + fullPage;
+  const { container } = renderCitations("~~~~\n" + sample + "\n~~~~~\n" + fullPage);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+});
+
+it.each([["", 1], [" ", 2], ["，", 2], ["另见", 2]] as const)(
+  "folds mixed-width colons only across an empty separator %s", (separator, count) => {
+    const { container, anchor, onOriginal } = renderCitations(halfPage + separator + fullPage + halfPage);
+    const buttons = container.querySelectorAll("button");
+    expect(buttons).toHaveLength(count);
+    expect(buttons[0].textContent).toBe("材料 1 · p.123");
+    fireEvent.click(buttons[0]);
+    expect(onOriginal).toHaveBeenCalledWith(anchor);
+  },
+);

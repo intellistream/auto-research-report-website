@@ -485,38 +485,84 @@ def _select(
     return items
 
 
-def _excerpt(text, limit):
+_GAP = re.compile(r"视觉待核|视觉另核|视觉未核|原文缺失|无法核对|缺页|未提取|未核实|图表待核")
+_GAP_NOTICE = "缺口说明存在省略"
+
+
+def _draft_lines(text):
+    # Split only lines with limitations. Keep page numbers and qualifiers
+    # together (never split at a comma or decimal point).
+    lines, gaps = [], {}
+    for line in text.splitlines():
+        if not _GAP.search(line):
+            lines.append(line)
+            continue
+        start = 0
+        for sentence in re.finditer(r"[^。！？]+[。！？]?", line):
+            if match := _GAP.search(sentence[0]):
+                if sentence.start() > start:
+                    lines.append(line[start : sentence.start()])
+                gaps[len(lines)] = match
+                lines.append(sentence[0])
+                start = sentence.end()
+        if start < len(line):
+            lines.append(line[start:])
+    return lines, gaps
+
+
+def _gap_cost(lines, gaps):
+    return sum(len(lines[i].encode()) + 6 for i in gaps)
+
+
+def _excerpt(text, limit, parsed=None):
     if len(text.encode()) <= limit:
         return text
     # Keep section landmarks and late corrections, in original reading order.
-    lines = text.splitlines()
+    lines, gaps = parsed or _draft_lines(text)
 
     def rank(i):
         line = lines[i]
-        if re.search(r"视觉待核|新增证据|缺口更新|反证|仍需回查|补读|失效条件", line):
+        if i in gaps:
+            return -1
+        if re.search(r"新增证据|缺口更新|反证|仍需回查|补读|失效条件", line):
             return 0
         if line.startswith("#") or re.search(r"材料:|SLO|基线|负载|吞吐|延迟|%", line):
             return 1
         return 2
 
     selected = {}
+    omitted = _gap_cost(lines, gaps) > limit
+    notice = _GAP_NOTICE if omitted and limit >= len(_GAP_NOTICE.encode()) else ""
+    if notice:
+        limit -= len(notice.encode()) + 1
     for i in sorted(range(len(lines)), key=lambda i: (rank(i), -i)):
         if limit < 12:
             break
         line = lines[i]
         if not line.strip():
             continue
-        # Bound even a single unbroken paragraph, keeping its conclusion.
         cap = min(limit - 6, max(96, limit // 2))
-        if len(line.encode()) > cap:
+        if i in gaps:
+            cap = limit - 6
+            if len(line.encode()) > cap:
+                # An unpunctuated sentence can itself exceed the whole share.
+                match = gaps[i]
+                room = cap - len(match[0].encode()) - 6
+                if room < 0:
+                    continue
+                left = clip_utf8(line[: match.start()][::-1], room // 2)[::-1]
+                right = clip_utf8(line[match.end() :], room - len(left.encode()))
+                line = "…" + left + match[0] + right + "…"
+        elif len(line.encode()) > cap:
             line = (
                 clip_utf8(line, (cap - 3) // 2) + "…" + clip_utf8(line[::-1], (cap - 3) // 2)[::-1]
             )
         selected[i] = line
         limit -= len(line.encode()) + 6
-    return "\n".join(
+    excerpt = "\n".join(
         ("…\n" if i and i - 1 not in selected else "") + selected[i] for i in sorted(selected)
     )
+    return "\n".join(filter(None, (excerpt, notice)))
 
 
 def _prior_drafts(records, allowance):
@@ -527,14 +573,33 @@ def _prior_drafts(records, allowance):
     if weights:
         weights[-1] = 2
     excerpts = texts.copy()
+    notes = [{} for _ in texts]
+    # Reserve concrete limitations across drafts before allocating ordinary prose.
+    parsed = [_draft_lines(text) for text in texts]
+    sizes = [len(text.encode()) for text in texts]
+    reserved = [min(size, _gap_cost(*parts)) for size, parts in zip(sizes, parsed, strict=True)]
+    if sum(reserved) > allowance:
+        count = sum(bool(cost) for cost in reserved)
+        reserved = [min(cost, allowance // count) for cost in reserved]
+    held = sum(reserved)
     remaining = sum(weights)
-    for i in sorted(range(len(texts)), key=lambda i: len(texts[i].encode()) / weights[i]):
-        share = allowance * weights[i] // remaining
-        excerpts[i] = _excerpt(texts[i], share)
+    for i in sorted(range(len(texts)), key=lambda i: sizes[i] / weights[i]):
+        held -= reserved[i]
+        weighted = allowance * weights[i] // remaining
+        share = min(allowance - held, max(reserved[i], weighted))
+        excerpts[i] = _excerpt(texts[i], share, parsed[i])
+        # Even a zero-byte excerpt can signal omissions in the charged metadata.
+        if share < len(_GAP_NOTICE.encode()) and excerpts[i] != texts[i] and _GAP.search(texts[i]):
+            notes[i]["notice"] = _GAP_NOTICE
         allowance -= len(excerpts[i].encode())
         remaining -= weights[i]
     return [
-        dict(revision=d["revision"], markdown=excerpts[i], truncated=excerpts[i] != texts[i])
+        dict(
+            revision=d["revision"],
+            markdown=excerpts[i],
+            truncated=excerpts[i] != texts[i],
+            **notes[i],
+        )
         for i, d in enumerate(drafts)
     ]
 

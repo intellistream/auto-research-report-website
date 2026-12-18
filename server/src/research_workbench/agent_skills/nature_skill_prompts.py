@@ -176,6 +176,11 @@ def build_prompt(stage):
     supplement = "_read_" in stage.stage.stageKey
     body = min(1200 if supplement else limit, limit * 52 // 100)
     appendix = min(600 if supplement else limit, limit * 12 // 100) if research else 0
+    # Small frozen plans cannot afford a seven-token research appendix.
+    compact = research and limit < 512
+    if compact:
+        appendix = min(64, limit // 2)
+        body = min(body, limit - appendix - limit // 4)
     budget = (
         f"输出上限 {limit} tokens，正文含引文控制在 {body} tokens 以内，"
         f"预留 {limit - body - appendix} tokens 安全余量。接近上限立即精炼收尾。"
@@ -259,6 +264,11 @@ def build_prompt(stage):
             )
         else:
             system += "本阶段不输出 budget 预算结构。"
+        if compact:
+            system += (
+                "极小预算：先留足完整附录，正文只写最短可核结论或具体缺口。"
+                "没有可完整列出的主张时用空 claims 数组，必需的预算未知时如实标 null，禁止编造。"
+            )
         return PromptContext(
             [
                 dict(role="system", content=system),

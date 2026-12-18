@@ -707,3 +707,58 @@ def test_one_page_label_keeps_both_sids_in_cursor(runs, env, paper, go, enabled)
     final = next(a for a in run["artifacts"] if a["state"] == "ready")
     markdown = export(runs, run, final, "md").text
     assert re.search(r"定位 \[材料:[^\]]+ p\.1\]\n`\[[0-9a-f]{16}\]`", markdown)
+
+
+def test_six_drafts_keep_specific_visual_and_missing_page_limits():
+    visual = "图4视觉待核，图中文字未核实。"
+    missing = "第3页原文缺失，无法核对。"
+    drafts = [
+        "第一段。" * 500 + visual + "末段。" * 500,
+        missing + "\n" + "## 基线与负载\n" * 500,
+        *(["普通内容" * 900] * 4),
+    ]
+    records = [(json.dumps(dict(revision=i, markdown=s)),) for i, s in enumerate(drafts)]
+    result = packets._prior_drafts(records, 32000)
+    assert visual in result[0]["markdown"]
+    assert missing in result[1]["markdown"]
+    assert sum(len(d["markdown"].encode()) for d in result) <= 32000
+    assert all("缺口说明存在省略" not in d["markdown"] for d in result)
+    tight = packets._prior_drafts(records, 128)
+    assert visual in tight[0]["markdown"] and missing in tight[1]["markdown"]
+    assert sum(len(d["markdown"].encode()) for d in tight) <= 128
+    assert packets._prior_drafts(records, 0)[0]["notice"] == "缺口说明存在省略"
+
+
+@pytest.mark.parametrize("gap", ["图8视觉另核", "第9页缺页", "表3未提取", "图5无法核对"])
+def test_unbroken_limitation_is_centered_and_explicit_about_omissions(gap):
+    text = "甲" * 300 + gap + "仅见图注" + "乙" * 300
+    result = packets._excerpt(text, 160)
+    assert gap + "仅见图注" in result and result.endswith("缺口说明存在省略")
+    assert len(result.encode()) <= 160
+    result = packets._excerpt("第1页缺页。\n第2页缺页。\n第3页缺页。\n第4页缺页。", 64)
+    assert result.endswith("缺口说明存在省略") and len(result.encode()) <= 64
+
+
+def test_minimum_frozen_budget_prioritizes_closing_appendix(monkeypatch):
+    from types import SimpleNamespace
+
+    from research_workbench.agent_skills.nature_skill_prompts import build_prompt
+    from research_workbench.agent_skills.workflow_specs import workflow
+
+    monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "64")
+    for skill in fx.nature.WORKFLOWS:
+        for spec in workflow(skill, "research-v2"):
+            plan = {"output": {spec.stageKey: 64}}
+            assert packets.frozen_spec(spec, plan).max_output_tokens == spec.max_output_tokens == 64
+            prompt = build_prompt(
+                SimpleNamespace(
+                    stage=spec,
+                    skillKey=skill,
+                    workflowVersion="research-v2",
+                    materials=[],
+                    query="q",
+                )
+            ).messages[0]["content"]
+            assert "输出上限 64 tokens" in prompt and "附录最多 32 tokens" in prompt
+            assert "正文含引文控制在 16 tokens" in prompt and "极小预算" in prompt
+            assert "空 claims 数组" in prompt
