@@ -152,10 +152,6 @@ class _Connection:
                 operation["stack"].enter_context(fence.writing())
 
     def _authorize(self, action, first, second, database, trigger):
-        if self._authorizer is not None:
-            result = self._authorizer(action, first, second, database, trigger)
-            if result != sqlite3.SQLITE_OK:
-                return result
         if action in _DATA_WRITES or (
             action == sqlite3.SQLITE_PRAGMA
             and first.lower() not in _READ_PRAGMAS
@@ -171,6 +167,10 @@ class _Connection:
             "RELEASE",
         }:
             self._mark(_END)
+        # IGNORE on DELETE disables SQLite's truncate optimization; it does
+        # not prevent the write. Track conservatively, preserving the result.
+        if self._authorizer is not None:
+            return self._authorizer(action, first, second, database, trigger)
         return sqlite3.SQLITE_OK
 
     def set_authorizer(self, callback):

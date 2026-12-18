@@ -210,6 +210,22 @@ def test_nested_connections_preserve_existing_transaction_authorizer(memory_stor
             db.rollback()
 
 
+def test_authorizer_ignore_delete_still_invalidates_fence(memory_store):
+    store, _ = memory_store
+    fence = store.validation_fence(OWNER)
+    with store.connection(OWNER) as db:
+        db.set_authorizer(
+            lambda action, *args: sqlite3.SQLITE_IGNORE
+            if action == sqlite3.SQLITE_DELETE
+            else sqlite3.SQLITE_OK
+        )
+        revision = fence.snapshot()
+        db.execute("DELETE FROM evidence")
+        assert db.execute("SELECT count(*) FROM evidence").fetchone()[0] == 0
+        assert not fence.unchanged(revision)
+        db.set_authorizer(None)
+
+
 @pytest.mark.parametrize("finish", ["fetchall", "close", "reuse", "release"])
 def test_returning_write_remains_fenced_until_finished(memory_store, finish):
     import gc
