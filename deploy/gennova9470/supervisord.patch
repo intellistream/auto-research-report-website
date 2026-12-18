@@ -1,0 +1,11 @@
+--- a/config/supervisord.conf
++++ b/config/supervisord.conf
+@@ -21,7 +21,7 @@
+ ; Phase 2D opt-in: append --enable-answer-llm-egress and/or
+ ; --enable-decisionrag-egress to this command only after approving the provider.
+ ; Keep --allow limited to the two GitHub authorities; env -i remains mandatory.
+-command=/usr/bin/setpriv --reuid=workbenchegress --regid=workbenchegress --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root/workbench LANG=C.UTF-8 /root/workbench/supervisor-venv/bin/python -I /root/workbench/scripts/workbench_egress_gateway.py --socket /root/workbench/run/egress/github-oauth.sock --upstream 127.0.0.1:18080 --allow github.com:443,api.github.com:443 --enable-answer-llm-egress --enable-decisionrag-egress --mode 0660 --max-connections 32
++command=/usr/bin/setpriv --reuid=workbenchegress --regid=workbenchegress --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root/workbench LANG=C.UTF-8 /root/workbench/supervisor-venv/bin/python -I /root/workbench/scripts/workbench_egress_gateway.py --socket /root/workbench/run/egress/github-oauth.sock --upstream 127.0.0.1:18080 --allow github.com:443,api.github.com:443 --enable-answer-llm-egress --enable-decisionrag-egress --enable-gennova-9470-egress --mode 0660 --max-connections 32
+ directory=/root/workbench
+ priority=10
+ autostart=true

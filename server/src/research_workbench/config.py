@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from .agent_runtime.answer_llm import AnswerLLMConfig
 from .agent_runtime.memory_extraction import MemoryExtractionConfig
+from .agent_runtime.model_provider_policy import Gennova9470Settings
 from .archive_contract import ARTIFACT_DIRECTORY, ONLINE_REPORT_DAYS
 from .engine_protocol import EngineConfig
 from .local_files.config import LocalFilesConfig
@@ -373,6 +374,7 @@ class WorkbenchConfig:
     agent: AgentConfig = field(default_factory=AgentConfig)
     systemone: SystemOneSettings = field(default_factory=SystemOneSettings)
     answer_llm: AnswerLLMConfig = field(default_factory=AnswerLLMConfig)
+    gennova_9470: Gennova9470Settings = field(default_factory=Gennova9470Settings)
     memory_extraction: MemoryExtractionConfig = field(default_factory=MemoryExtractionConfig)
     notes: NotesConfig = field(default_factory=NotesConfig)
     local_files: LocalFilesConfig = field(default_factory=LocalFilesConfig)
@@ -482,6 +484,7 @@ class WorkbenchConfig:
                 raise ValueError(f"{key} must be 0 or 1")
             flags[key] = value == "1"
         return cls(
+            gennova_9470=Gennova9470Settings.from_env(env),
             memory_extraction=_section(
                 env, MemoryExtractionConfig, "WORKBENCH_MEMORY_EXTRACTION_", flags=("enabled",)
             ),
