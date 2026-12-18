@@ -33,6 +33,7 @@ from .sse import (
     fail,
     json_line,
     observe_lifecycle,
+    safe_error_payload,
     utc_iso,
 )
 
@@ -226,6 +227,7 @@ class AgentLedgerManager:
                 self.reconcile_unstarted_turns(
                     owner_user_id, min_age_seconds=self.unstarted_grace_seconds, orphaned_only=True
                 )
+                self.reconcile_expired_executions(owner_user_id)
                 row = reserve()
             # Phase 2 is one private transaction and can be repeated after Phase 1.
             # Replaying a missing private write cannot prove the original report versions.
@@ -433,6 +435,113 @@ class AgentLedgerManager:
                 args,
             ).fetchone()[0]
         return [row[0] for row in rows], count
+
+    def reconcile_expired_executions(self, owner_user_id=None, *, limit=32):
+        """Fence abandoned executions, without reconciling or refunding provider usage.
+
+        Age alone is never proof. A durable stream lease must have expired past
+        its reconnect grace; lease renewal and this terminal write share the
+        control writer lock. A late provider receipt can still settle normally.
+        """
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("batch limit must be between 1 and 50")
+        from ..archive_backup import RECOVERY_GENERATION_BLOCK
+
+        pause = self.control_store.database_path.parent / RECOVERY_GENERATION_BLOCK
+        if pause.exists():
+            return []
+        with self.control_store.connection() as db:
+            candidates = db.execute(
+                "SELECT l.turn_id,l.owner_user_id FROM wb_agent_usage_ledger l "
+                "JOIN wb_agent_stream_leases s ON s.turn_id=l.turn_id "
+                "WHERE l.state='running' AND s.lease_until<=? "
+                "AND NOT EXISTS (SELECT 1 FROM wb_runtime_meta x "
+                "WHERE x.key='agent_execution_finished:'||l.turn_id) "
+                + ("AND l.owner_user_id=? " if owner_user_id is not None else "")
+                + "ORDER BY l.created_at,l.turn_id LIMIT ?",
+                (self.clock(), *([owner_user_id] if owner_user_id is not None else []), limit),
+            ).fetchall()
+        finished = []
+        for turn_id, owner in candidates:
+            if pause.exists():
+                break
+            with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as control:
+                row = control.execute(
+                    "SELECT l.state,s.lease_until,s.fence FROM wb_agent_usage_ledger l "
+                    "JOIN wb_agent_stream_leases s ON s.turn_id=l.turn_id WHERE l.turn_id=?",
+                    (turn_id,),
+                ).fetchone()
+                if row is None or row["state"] != "running" or row["lease_until"] > self.clock():
+                    continue
+                if control.execute(
+                    "SELECT 1 FROM wb_runtime_meta WHERE key=?",
+                    ("agent_execution_finished:" + turn_id,),
+                ).fetchone():
+                    continue
+                journal = EventJournal(self.kb_store, clock=self.clock)
+                with self.kb_store.transaction(owner) as db:
+                    private = db.execute(
+                        "SELECT t.state FROM agent_turns t JOIN agent_sessions s ON s.session_id=t.session_id "
+                        "WHERE t.turn_id=? AND s.deleted_at IS NULL AND NOT EXISTS "
+                        "(SELECT 1 FROM kb_tombstones k WHERE k.permanently_blocked=1 AND "
+                        "((k.source_type='session' AND k.source_id=s.session_id) OR "
+                        "(k.source_type='turn' AND k.source_id=t.turn_id)))",
+                        (turn_id,),
+                    ).fetchone()
+                    if private is None:
+                        continue  # Erasure has its own settlement protocol.
+                    if private[0] not in {"completed", "failed", "cancelled"}:
+                        meta = journal.metadata(db, turn_id)
+                        deadline = meta.get("disconnectDeadline")
+                        if meta.get("disconnectFence") != row["fence"]:
+                            deadline = None
+                        if row["lease_until"] == 0 and deadline is None:
+                            # A crash can interrupt explicit disconnect after
+                            # fencing the lease but before saving its grace.
+                            # Start a full grace now; never guess when it began.
+                            journal.update_metadata(
+                                owner,
+                                turn_id,
+                                disconnectDeadline=self.clock()
+                                + meta.get("disconnectGraceSeconds", 15.0),
+                                disconnectFence=row["fence"],
+                            )
+                            continue
+                        if row["lease_until"] > 0:
+                            # Persisted per-service grace also covers long reconnect windows.
+                            deadline = max(
+                                deadline or 0,
+                                row["lease_until"] + meta.get("disconnectGraceSeconds", 15.0),
+                            )
+                        if (
+                            type(deadline) not in (int, float)
+                            or not math.isfinite(deadline)
+                            or deadline > self.clock()
+                        ):
+                            continue
+                        journal.append(
+                            owner, turn_id, "error", safe_error_payload("answer_stream_interrupted")
+                        )
+                        journal.update_metadata(
+                            owner,
+                            turn_id,
+                            cancelRequested=True,
+                            errorCode="internal_error",
+                            publicErrorCode="answer_stream_interrupted",
+                            completionPending=True,
+                            disconnectDeadline=None,
+                        )
+                        journal.append(
+                            owner,
+                            turn_id,
+                            "turn.completed",
+                            dict(status="failed", settlementState="pending"),
+                        )
+                # Commit the private terminal proof before releasing concurrency.
+                # A crash between the commits is retried by this same bounded scan.
+                self.mark_execution_finished(turn_id, _db=control)
+                finished.append(turn_id)
+        return finished
 
     def settle_deleted_session(self, owner, session_id):
         """Reconcile cancelled executions without recreating private event metadata."""

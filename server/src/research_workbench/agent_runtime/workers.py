@@ -81,6 +81,8 @@ class UnstartedTurnReconciler:
                         )
                     except Exception:
                         failed = True
+                if not marker.exists():
+                    self.ledger.reconcile_expired_executions(limit=self.batch_size)
             except Exception:
                 failed = True
             with self._lock:

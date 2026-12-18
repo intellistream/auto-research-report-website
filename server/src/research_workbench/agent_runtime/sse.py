@@ -43,7 +43,7 @@ SAFE_ERROR_MESSAGES = {
     "rate_limited": "Please wait before trying again.",
     "provider_unavailable": "The model provider is unavailable.",
     "answer_timeout": "The answer generation timed out.",
-    "answer_stream_interrupted": "The answer stream was interrupted.",
+    "answer_stream_interrupted": "本轮连接或执行已中断，请重新提问；已发送请求的费用若未核清，将继续保留待核对，不会自动重发。",
     "answer_invalid_response": "The answer service returned an invalid response.",
     "answer_empty": "The answer service returned no usable text.",
     "tool_failed": "The tool could not complete the operation.",
@@ -1583,13 +1583,11 @@ class StreamCoordinator:
         last_ping = monotonic()
 
         async def read(function):
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
+            from .context_work import context_work
 
-                return await context_work(
-                    service, state, function, content=False, cancellable=False
-                )
-            return function(service, state)
+            # Polling and frame authorization touch the same stores as progress
+            # writes. Ordinary text streams must not stall every other request.
+            return await context_work(service, state, function, content=False, cancellable=False)
 
         def authorized(worker, snapshot, *, renew=False):
             worker.authorize_state(snapshot, write=True)
@@ -1650,7 +1648,7 @@ class StreamCoordinator:
                 # Settlement commits terminal state before it appends turn.completed.
                 # Sample the producer *before* the read so a concurrent append
                 # cannot be mistaken for an exhausted replay.
-                settling = hasattr(service, "interactive") and state.task and not state.task.done()
+                settling = state.task and not state.task.done()
                 private, high = await read(private_read)
                 if settling and private in TERMINAL_STATES and high <= after:
                     await asyncio.wait((state.task,), timeout=self.tick)
