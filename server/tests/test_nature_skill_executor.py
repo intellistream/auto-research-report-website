@@ -306,6 +306,49 @@ def test_provably_unsent_timeout_partial_resume_skips_completed_stage(runs, env,
     ]
 
 
+@pytest.mark.parametrize("source", ["", None, "   ", False, 1, [], {}])
+def test_invalid_source_before_go_holds_budget(runs, env, go, source):
+    def fail(key):
+        result = response(body(key))
+        bad = json.dumps({"usage": {"opencode": {"billing_source": source}}}).encode()
+        raw = b"data: " + bad + b'\n\ndata: {"usage":{}}\n\n' + result.content
+        return httpx.Response(200, headers=result.headers, content=raw)
+
+    assert_frozen_billing(runs, env, go, fail)
+
+
+@pytest.mark.parametrize("single", [True, False])
+@pytest.mark.parametrize(
+    "price",
+    [
+        b"-1e-400",
+        b'"-1e-9999999"',
+        b'"1e-9999999"',
+        b'"0.000000001000000000000000000000000000000001"',
+    ],
+)
+def test_inexact_cost_holds_budget(runs, env, go, single, price):
+    def fail(key):
+        result = response(body(key), single=single)
+        raw = result.content.replace(b'"0.000001234"', price)
+        headers = {"content-type": result.headers["content-type"]}
+        return httpx.Response(200, headers=headers, content=raw)
+
+    assert_frozen_billing(runs, env, go, fail)
+
+
+def assert_frozen_billing(runs, env, go, fail):
+    runs.runner.executor.verification = True
+    go.failure = fail
+    initial, _ = wf.create(runs)
+    final = wf.get(runs, initial).json()
+    assert final["errorCode"] == "billing_unknown" and not final["artifacts"]
+    assert len(go.calls) == 1
+    assert attempts(runs)[0]["billing_state"] == "unknown_pending"
+    assert calls(runs)[0]["state"] == "sent_unknown"
+    assert env.control.site_budget.summary()["reserved"]["cost_nusd"] > 0
+
+
 @pytest.mark.parametrize(
     "failure",
     [

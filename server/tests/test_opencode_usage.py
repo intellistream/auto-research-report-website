@@ -138,3 +138,105 @@ def test_new_token_snapshot_cannot_inherit_an_old_price_or_source(caplog):
 def test_invalid_price_does_not_strand_the_consumer(caplog):
     malformed = dict(GO, opencode=dict(billing_source="go", list_cost="1e9999999"))
     run(caplog, [malformed], error="invalid_response")
+
+
+@pytest.mark.parametrize("source", ["", None, "   ", False, 1, [], {}, "balance", "free", "byok"])
+@pytest.mark.parametrize("position", ["first", "last", "middle"])
+def test_explicit_invalid_source_is_irrevocable(caplog, source, position):
+    bad = dict(GO, opencode=dict(billing_source=source, list_cost=0))
+    frames = {"first": [bad, GO], "last": [GO, bad], "middle": [GO, bad, GO]}
+    code = (
+        "non_go_billing_source"
+        if isinstance(source, str) and source.strip()
+        else "missing_go_billing_metadata"
+    )
+    run(caplog, frames[position], error=code)
+
+
+def test_missing_source_key_allows_later_receipt(caplog):
+    run(caplog, [COUNTS, dict(opencode={"list_cost": 0}), GO], before_finish=2)
+
+
+async def complete_wire(raw, single=False):
+    calls = []
+
+    def upstream(request):
+        calls.append(request)
+        mime = "application/json" if single else "text/event-stream"
+        return httpx.Response(200, headers={"Content-Type": mime}, content=raw)
+
+    async with OpenAICompatibleAnswerLLMClient(
+        AnswerLLMConfig(api_key="test-placeholder", accept_json_completion=single),
+        transport=httpx.MockTransport(upstream),
+    ) as client:
+        try:
+            return await client.complete([])
+        finally:
+            assert len(calls) == 1
+
+
+@pytest.mark.parametrize("single", [True, False])
+@pytest.mark.parametrize("quoted", [True, False])
+@pytest.mark.parametrize(
+    "literal,expected",
+    [
+        ("-1e-400", None),
+        ("-1e-9999999", None),
+        ("1e-9999999", None),
+        ("0.000000001000000000000000000000000000000001", None),
+        ("1e-10", None),
+        ("NaN", None),
+        ("Infinity", None),
+        ("-Infinity", None),
+        ("1e9999999", None),
+        ("9223372036.854775808", None),
+        ("9223372036.854775807", 2**63 - 1),
+        ("1.000000000000000000000000000000", 10**9),
+        ("0", 0),
+        ("0.0", 0),
+        ("1e-9", 1),
+        ("0.000012", 12000),
+    ],
+)
+def test_exact_nusd_on_wire(single, quoted, literal, expected):
+    choice = {"message" if single else "delta": {"content": "body"}, "finish_reason": "stop"}
+    # Insert the original numeric lexeme without rounding it in the fixture.
+    raw = json.dumps(dict(choices=[choice], usage=GO)).replace(
+        '"0.000012"', json.dumps(literal) if quoted else literal
+    )
+    if not single:
+        raw = f"data: {raw}\n\ndata: [DONE]\n\n"
+    if expected is None:
+        with pytest.raises(AnswerLLMError, match="^invalid_response$") as caught:
+            asyncio.run(complete_wire(raw, single))
+        exc = caught.value
+        assert not exc.retryable and exc.delivery_state == "sent_unknown"
+        assert exc.usage.cost_nusd is None and exc.usage.input_tokens is None
+    else:
+        result = asyncio.run(complete_wire(raw, single))
+        assert result.cost_nusd == expected
+
+
+@pytest.mark.parametrize(
+    "reason,tail,success",
+    [
+        ("", "", False),
+        ("   ", "", False),
+        ("unknown", "", False),
+        ("stop", "", True),
+        ("length", "", True),
+        ("stop", 'data: {"usage":', False),
+    ],
+)
+def test_clean_eof_requires_real_finish_independent_of_cost(reason, tail, success):
+    choice = dict(delta={"content": "body"}, finish_reason=reason)
+    raw = "data: " + json.dumps(dict(choices=[choice], usage=GO)) + "\n\n" + tail
+    if success:
+        result = asyncio.run(complete_wire(raw))
+        assert result.text == "body" and result.finish_reason == reason
+        assert result.cost_nusd == 12000
+    else:
+        with pytest.raises(AnswerLLMError) as caught:
+            asyncio.run(complete_wire(raw))
+        assert caught.value.error_kind == "stream_error"
+        assert caught.value.usage.cost_nusd == 12000

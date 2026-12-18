@@ -273,7 +273,7 @@ class _GoUsage:
     # Usage frames are snapshots. Never splice a source or price onto newer counts.
     snapshot: dict = field(default_factory=dict, repr=False)
     count: int = 0
-    rejected: bool = False
+    rejection: str | None = None
     request_id: str | None = None
 
     def observe(self, value):
@@ -281,13 +281,19 @@ class _GoUsage:
         if not isinstance(value, dict):
             self.snapshot = {}
             raise AnswerLLMError("invalid_response")
-        if self.rejected or not value:
+        if self.rejection or not value:
             return
         self.snapshot = value
         info = value.get("opencode")
-        source = info.get("billing_source") if isinstance(info, dict) else None
-        # Keep the first explicit rejection even if a later frame claims Go.
-        self.rejected = source not in (None, "", *GO_SOURCES)
+        # Only an absent key may be filled in later. An explicit invalid
+        # source vetoes the entire stream, including any later Go snapshot.
+        if isinstance(info, dict) and "billing_source" in info:
+            self.rejection = _source_error(info["billing_source"])
+
+    def finalize(self):
+        if self.rejection:
+            raise AnswerLLMError(self.rejection)
+        return _usage(self.snapshot, require_go=True)
 
     def diagnostics(self):
         info = self.snapshot.get("opencode")
@@ -306,6 +312,35 @@ class _GoUsage:
         return result
 
 
+def _source_error(source):
+    if not isinstance(source, str) or not source.strip():
+        return "missing_go_billing_metadata"
+    return None if source in GO_SOURCES else "non_go_billing_source"
+
+
+def _cost_nusd(value):
+    try:
+        number = Decimal(str(value))
+    except (ValueError, DecimalException):
+        raise AnswerLLMError("invalid_response") from None
+    if not number.is_finite() or number < 0:
+        raise AnswerLLMError("invalid_response")
+    if number.is_zero():
+        return 0
+
+    # Shift the decimal point by nine places without context rounding.
+    # A nonzero signed-64-bit nUSD amount has 1..19 integer digits and
+    # only zeros after the shifted point. Never expand an unbounded exponent.
+    _, digits, exponent = number.as_tuple()
+    width = len(digits) + exponent + 9
+    if not 1 <= width <= 19 or any(digits[width:]):
+        raise AnswerLLMError("invalid_response")
+    cost = int("".join(map(str, digits[:width])).ljust(width, "0"))
+    if cost >= 2**63:
+        raise AnswerLLMError("invalid_response")
+    return cost
+
+
 def _usage(value, *, require_go=False):
     if value is None:
         return {}
@@ -314,10 +349,8 @@ def _usage(value, *, require_go=False):
     opencode = value.get("opencode")
     if require_go:
         source = opencode.get("billing_source") if isinstance(opencode, dict) else None
-        if source in (None, ""):
-            raise AnswerLLMError("missing_go_billing_metadata")
-        if source not in GO_SOURCES:
-            raise AnswerLLMError("non_go_billing_source")
+        if error := _source_error(source):
+            raise AnswerLLMError(error)
     inp, out = value.get("prompt_tokens"), value.get("completion_tokens")
     if any(type(n) is not int or not 0 <= n < 2**31 for n in (inp, out)):
         raise AnswerLLMError("invalid_response")
@@ -328,18 +361,7 @@ def _usage(value, *, require_go=False):
     cost = None
     # list_cost, not discounted cost or allowance, is the provider's authoritative billable usage.
     if isinstance(opencode, dict) and opencode.get("list_cost") is not None:
-        try:
-            number = Decimal(str(opencode["list_cost"])) * 1_000_000_000
-            if (
-                not number.is_finite()
-                or number < 0
-                or number != number.to_integral_value()
-                or number >= 2**63
-            ):
-                raise ValueError
-            cost = int(number)
-        except (ValueError, DecimalException):
-            raise AnswerLLMError("invalid_response") from None
+        cost = _cost_nusd(opencode["list_cost"])
     receipt = dict(input_tokens=inp, output_tokens=out, cached_tokens=cached, cost_nusd=cost)
     details = value.get("completion_tokens_details")
     reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
@@ -518,7 +540,7 @@ class OpenAICompatibleAnswerLLMClient:
                     # Preserve a definitive receipt on transport failure without
                     # replacing the original failure with a secondary usage error.
                     try:
-                        receipt.update(_usage(go.snapshot, require_go=True))
+                        receipt.update(go.finalize())
                     except AnswerLLMError as exc:
                         if failure is None:
                             failure = AnswerLLMError(exc.code)
@@ -633,7 +655,7 @@ class OpenAICompatibleAnswerLLMClient:
             async def consume(data):
                 nonlocal finished
                 try:
-                    value = json.loads(data)
+                    value = json.loads(data, parse_float=Decimal)
                     if not isinstance(value, dict) or "error" in value:
                         raise ValueError
                     if value.get("model") not in {
@@ -657,9 +679,9 @@ class OpenAICompatibleAnswerLLMClient:
                             raise ValueError
                         text.encode("utf-8")
                         finish_reason = choice.get("finish_reason")
-                        if finish_reason is not None:
-                            if not isinstance(finish_reason, str):
-                                raise ValueError
+                        if finish_reason is not None and not isinstance(finish_reason, str):
+                            raise ValueError
+                        if finish_reason and finish_reason.strip():
                             if self.config.accept_json_completion and (
                                 receipt.get("finish_reason") == "length"
                                 or finish_reason.lower()
@@ -681,7 +703,14 @@ class OpenAICompatibleAnswerLLMClient:
                             await queue.put(AnswerLLMStreamChunk(text=text))
                 except AnswerLLMError:
                     raise
-                except (ValueError, TypeError, AttributeError, UnicodeError, RecursionError):
+                except (
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                    UnicodeError,
+                    RecursionError,
+                    DecimalException,
+                ):
                     raise AnswerLLMError("invalid_response") from None
 
             async for chunk in iterator:
@@ -720,7 +749,13 @@ class OpenAICompatibleAnswerLLMClient:
                 if not finished:
                     raise AnswerLLMError("invalid_response")
                 return
-            if go is not None and finished and not buf.strip():
+            # Without [DONE], only a recognized terminal reason and a clean
+            # line boundary can distinguish completion from a truncated stream.
+            if (
+                go is not None
+                and receipt.get("finish_reason") in FINISH_REASONS
+                and not buf.strip()
+            ):
                 return
             raise AnswerLLMError("provider_unavailable", retryable=True, error_kind="stream_error")
 
