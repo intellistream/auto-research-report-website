@@ -304,14 +304,14 @@ it("clears a confirmation when selected project evidence changes or a source is 
   expect(hook.initial.onInvalidated).toHaveBeenCalledWith({ reason: "source_revoked" });
 });
 async function prepare(label = "精读论文", typed = false) {
-  if (!typed) { fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: `@${label}` })); }
+  if (!typed) { fireEvent.click(await readyRecoveryButton("选择技能与引用")); fireEvent.click(screen.getByRole("option", { name: `@${label}` })); }
   fireEvent.change(input(), { target: { value: `${typed ? `@${label} ` : ""}分析这篇论文的机制与实验` } });
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("region", { name: "材料确认清单" });
   expect(posts("/confirm-and-start")).toHaveLength(0);
 }
-// A restored confirmation can render before its session detail. Positive
-// recovery actions require an enabled button, including after route changes.
+// Restored recovery cards can render before their session detail, and an
+// editable textarea need not mean the composer controls are ready to click.
 async function readyRecoveryButton(name: string) {
   return waitFor(() => {
     const button = screen.getByRole("button", { name }) as HTMLButtonElement;
@@ -440,7 +440,7 @@ it("hides a missing session and its unresolved ordinary turn until detail is kno
   const first = await mount(false, { composerDraftStore: store }, false);
   interceptor = path => path.endsWith("/sessions/s1/turns") ? Promise.reject(new TypeError("lost receipt")) : undefined;
   fireEvent.change(input(), { target: { value: "未决普通消息" } });
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("button", { name: "核实原请求" });
   first.unmount();
   expect(store.read(store.epoch())?.pendingTurns.has("s1")).toBe(true);
@@ -504,7 +504,7 @@ it("keeps a new session and first turn when the older session index arrives", as
     <Harness overrides={{ composerDraftStore: store }} /></MemoryRouter>);
   await waitFor(() => expect(typeof release).toBe("function"));
   fireEvent.change(input(), { target: { value: "新建对话第一条" } });
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("button", { name: "核实原请求" });
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
   await act(async () => release(json({ sessions, total: 2, hasMore: false })));
@@ -584,7 +584,7 @@ it.each(["before-list", "session-first", "project-first", "parked", "edit", "pen
     if (order === "edit") fireEvent.change(input(), { target: { value: "late" } });
     if (order === "pending") {
       await waitFor(() => expect(input().disabled).toBe(false));
-      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      fireEvent.click(await readyRecoveryButton("发送"));
       await screen.findByRole("button", { name: "核实原请求" });
     }
     if (parked) fireEvent.click(screen.getByRole("button", { name: "项目 p2" }));
@@ -643,7 +643,7 @@ it.each(["404", "410", "503", "cards", "usage"])("clears only a missing session 
   const view = await mount(false, { composerDraftStore: store }, false);
   interceptor = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost")) : undefined;
   fireEvent.change(input(), { target: { value: "s1-private" } });
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("button", { name: "核实原请求" });
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
   let reads = 0;
@@ -656,7 +656,8 @@ it.each(["404", "410", "503", "cards", "usage"])("clears only a missing session 
       if (scenario !== "cards" && scenario !== "usage") return json({ detail: { code: "not_found" } }, Number(scenario));
     }
   };
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); });
+  const refresh = await readyRecoveryButton("刷新状态");
+  await act(async () => { fireEvent.click(refresh); });
   const deleted = scenario === "404" || scenario === "410";
   expect(reads).toBe(1);
   const hidden = deleted || scenario === "503";
@@ -717,7 +718,7 @@ it.each(["turn", "nature"])("blocks retained report callbacks during %s recovery
     await readyRecoveryButton("核实并处置原科研运行");
   } else {
     fireEvent.change(input(), { target: { value: "original" } });
-    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    fireEvent.click(await readyRecoveryButton("发送"));
     await readyRecoveryButton("核实原请求");
   }
   const text = input().value;
@@ -743,7 +744,7 @@ it.each(["verify", "refresh", "takeover", "retry", "gone", "initial-error"] as c
     const first = await mount(false, { composerDraftStore: store, initialSelection: undefined }, false);
     interceptor = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost")) : undefined;
     fireEvent.change(input(), { target: { value: "restore-original" } });
-    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    fireEvent.click(await readyRecoveryButton("发送"));
     await screen.findByRole("button", { name: "核实原请求" });
     first.unmount();
     const rendered = vi.spyOn(conversation, "default");
@@ -803,7 +804,7 @@ it.each([200, 503, 404, 410, "network", "logout"] as const)("quarantines s1 acro
   const first = await mount(false, { composerDraftStore: store, initialSelection: undefined }, false);
   interceptor = path => path.endsWith("/sessions/s1/turns") ? Promise.reject(new TypeError("lost")) : undefined;
   fireEvent.change(input(), { target: { value: "s1-private" } });
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("button", { name: "核实原请求" });
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
   expect(key).toBeTruthy();
@@ -890,7 +891,7 @@ it("rechecks a moved v2 confirmation from the original tab without losing its si
   fireEvent.click(screen.getByRole("button", { name: "会话 p2" }));
   await waitFor(() => expect(input().disabled).toBe(false));
   fireEvent.change(input(), { target: { value: "unrelated-p1-draft" } });
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("button", { name: "核实原请求" });
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
   fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
@@ -1191,11 +1192,11 @@ it.each(revokedEditorCases)("isolates old composing DOM after $reason and $recov
   expect(posts("/turns")).toHaveLength(0);
 });
 it("keeps ordinary chat on /turns and deep research on the existing confirmation chain", async () => {
-  await mount(); fireEvent.change(input(), { target: { value: "普通问答" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await mount(); fireEvent.change(input(), { target: { value: "普通问答" } }); fireEvent.click(await readyRecoveryButton("发送"));
   await waitFor(() => expect(posts("/turns")).toHaveLength(1)); expect(posts("/research-materials/preview")).toHaveLength(0);
   await waitFor(() => expect(input().disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
-  fireEvent.change(input(), { target: { value: "研究高性能计算" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.change(input(), { target: { value: "研究高性能计算" } }); fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("region", { name: "深度研究确认" }); expect(posts("/confirm-and-start")).toHaveLength(0);
 });
 it("removes evidence with its revision and refreshes the sidebar count", async () => {
@@ -1245,7 +1246,7 @@ it("privacy-deletes a judgment and clears dependent workspace caches", async () 
 it("drops a delayed manifest after the user switches project", async () => {
   await mount(); let finish!: (response: Response) => void;
   interceptor = path => path.endsWith("/research-materials/preview") ? new Promise(resolve => { finish = resolve; }) : undefined;
-  fireEvent.change(input(), { target: { value: "@定义问题 项目 A 的问题" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.change(input(), { target: { value: "@定义问题 项目 A 的问题" } }); fireEvent.click(await readyRecoveryButton("发送"));
   await waitFor(() => expect(finish).toBeTruthy()); fireEvent.click(screen.getByRole("button", { name: "项目 p2" }));
   await act(async () => { finish(previewResponse({ query: "项目 A 的问题", files: [selected.reference], evidenceIds: [] })); });
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull(); expect(posts("/confirm-and-start")).toHaveLength(0);
@@ -1291,7 +1292,7 @@ it("does not discard a newer session draft or pending turn when an older index a
   fireEvent.click(screen.getByRole("button", { name: "跳到二" }));
   await waitFor(() => expect(input().disabled).toBe(false));
   fireEvent.change(input(), { target: { value: "新会话未决消息" } });
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("heading", { name: "已提交，正在确认" });
   const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
   fireEvent.click(screen.getByRole("button", { name: "跳到一" }));
@@ -1300,7 +1301,7 @@ it("does not discard a newer session draft or pending turn when an older index a
   await screen.findByRole("heading", { name: "已提交，正在确认" });
   expect(input().value).toBe("新会话未决消息");
   expect(input().disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "核实原请求" }));
+  fireEvent.click(await readyRecoveryButton("核实原请求"));
   await waitFor(() => expect(posts("/turns")).toHaveLength(2));
   expect(new Headers(posts("/turns")[1][1]?.headers).get("Idempotency-Key")).toBe(key);
   expect(posts("/turns")[1][1]?.body).toBe(posts("/turns")[0][1]?.body);
@@ -1373,8 +1374,11 @@ it.each(["same-mount", "route-return"] as const)("resolves a stale unknown Natur
   await leaveAndReturn();
   await waitFor(() => expect(input().disabled).toBe(false));
   expect(input().value).toBe(draft);
+  // The route prefill must reach the rendered composer before Nature captures
+  // its preview snapshot; textarea readiness alone precedes that update.
+  await screen.findByRole("button", { name: "移除引用：paper.pdf" });
   interceptor = undefined;
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("region", { name: "材料确认清单" });
   expect(posts("/research-materials/preview")).toHaveLength(2);
 });
@@ -1576,7 +1580,7 @@ it.each([false, true])("keeps an unrelated project's ordinary turn key and lock 
   await waitFor(() => expect(input().disabled).toBe(false));
   fireEvent.change(input(), { target: { value: "B 项目的未确认消息" } });
   interceptor = path => path.endsWith("/sessions/s2/turns") ? Promise.reject(new TypeError("lost turn receipt")) : undefined;
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("button", { name: "核实原请求" });
   const original = posts("/turns")[0][1]!;
   const key = new Headers(original.headers).get("Idempotency-Key");
@@ -1647,7 +1651,7 @@ it("retains an independent session's draft and original key when a stale list as
   await waitFor(() => expect(input().disabled).toBe(false));
   fireEvent.change(input(), { target: { value: "INDEPENDENT PRIVATE DRAFT" } });
   interceptor = path => path.endsWith("/sessions/s2/turns") ? Promise.reject(new TypeError("lost receipt")) : undefined;
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await screen.findByRole("button", { name: "核实原请求" });
   const key = new Headers(posts("/turns")[0][1]!.headers).get("Idempotency-Key");
   fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
@@ -2498,7 +2502,7 @@ it.each(["pdf", "evidence", "readable-evidence"] as const)("continues the first 
   fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
   fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
   fireEvent.change(input(), { target: { value: "分析这篇论文的机制与实验" } });
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toContain("session=s1"));
   expect(previewSignal?.aborted).toBe(false);
@@ -2606,7 +2610,7 @@ it.each(["project", "session", "auth"] as const)("discards a created-session pre
   fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
   fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
   fireEvent.change(input(), { target: { value: "分析这篇论文的机制与实验" } });
-  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  fireEvent.click(await readyRecoveryButton("发送"));
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   expect(previewSignal?.aborted).toBe(false);
   if (boundary === "auth") {
