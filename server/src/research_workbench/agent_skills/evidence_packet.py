@@ -514,7 +514,25 @@ def _gap_cost(lines, gaps):
     return sum(len(lines[i].encode()) + 6 for i in gaps)
 
 
-def _excerpt(text, limit, parsed=None):
+def _latest_core(lines):
+    """Prefer the last correction, otherwise the first substantive sentence."""
+    first = None
+    correction = update = None
+    for i, line in enumerate(lines):
+        for match in re.finditer(r"[^。！？]+[。！？]?", line):
+            sentence = match[0].strip()
+            if not sentence:
+                continue
+            if first is None:
+                first = (i, sentence)
+            if re.search(r"更正|纠正|缺口更新", sentence):
+                correction = (i, sentence)
+            elif re.search(r"已取得|已补齐|已核对", sentence):
+                update = (i, sentence)
+    return correction or update or first, bool(correction or update)
+
+
+def _excerpt(text, limit, parsed=None, core=None):
     if len(text.encode()) <= limit:
         return text
     # Keep section landmarks and late corrections, in original reading order.
@@ -536,7 +554,17 @@ def _excerpt(text, limit, parsed=None):
         return 2
 
     selected = {}
-    omitted = _gap_cost(lines, gaps) > limit
+    if core and core[0] not in gaps:
+        i, sentence = core
+        # Reserve the actual sentence even when later lines contain more labels.
+        if len(lines[i].encode()) + 6 <= limit:
+            selected[i] = lines[i]
+        elif len(sentence.encode()) + 6 <= limit:
+            selected[i] = sentence
+        else:
+            return clip_utf8(sentence, limit)
+        limit -= len(selected[i].encode()) + 6
+    omitted = sum(len(lines[i].encode()) + 6 for i in gaps if i not in selected) > limit
     notice = _GAP_NOTICE if omitted and limit >= len(_GAP_NOTICE.encode()) else ""
     if notice:
         limit -= len(notice.encode()) + 1
@@ -544,7 +572,7 @@ def _excerpt(text, limit, parsed=None):
         if limit < 12:
             break
         line = lines[i]
-        if not line.strip():
+        if i in selected or not line.strip():
             continue
         cap = min(limit - 6, max(96, limit // 2))
         if i in gaps:
@@ -570,54 +598,66 @@ def _excerpt(text, limit, parsed=None):
     return "\n".join(filter(None, (excerpt, notice)))
 
 
+def _waterfill(needs, weights, budget):
+    """Capped proportional shares. Satisfy small demands before splitting the rest."""
+    shares = [0] * len(needs)
+    remaining = sum(weights)
+    for i in sorted(range(len(needs)), key=lambda i: needs[i] / weights[i]):
+        shares[i] = min(needs[i], budget * weights[i] // remaining)
+        budget -= shares[i]
+        remaining -= weights[i]
+    return shares
+
+
+def _draft_floors(parsed, sizes, allowance):
+    # Old drafts compete only for distinct limitations, never for ordinary prose.
+    needs = []
+    for size, (lines, gaps) in zip(sizes[:-1], parsed[:-1], strict=True):
+        cost = sum(min(192, len(line.encode()) + 6) for line in {lines[j] for j in gaps})
+        if cost < _gap_cost(lines, gaps):
+            cost += len(_GAP_NOTICE.encode()) + 1
+        needs.append(min(size, cost))
+    core, correction = _latest_core(parsed[-1][0])
+    target = min(sizes[-1], 192)
+    # Keep a short correction intact. Otherwise share a tight budget with
+    # concrete gaps, leaving the latest at least one part of the core pool.
+    minimum = allowance // (2 + sum(bool(n) for n in needs))
+    if correction:
+        minimum = max(minimum, len(core[1].encode()))
+    latest = min(allowance, target, max(minimum, allowance - sum(needs)))
+    return _waterfill(needs, [1] * len(needs), allowance - latest) + [latest], core
+
+
 def _prior_drafts(records, allowance):
     drafts = [json.loads(record[0]) for record in records]
+    if not drafts:
+        return []
     texts = [compact_pages(d["markdown"]) for d in drafts]
-    # Give the latest synthesis double weight. Reclaim unused shares first.
-    weights = [1] * len(texts)
-    if weights:
-        weights[-1] = 2
-    excerpts = texts.copy()
-    notes = [{} for _ in texts]
-    # Allocate short updates before old warnings can exhaust the whole packet.
     parsed = [_draft_lines(text) for text in texts]
     sizes = [len(text.encode()) for text in texts]
-    reserved = [0] * len(texts)
-    free = allowance
-    for i in reversed(range(len(texts))):
-        if sizes[i] <= 256 and (i == len(texts) - 1 or not parsed[i][1]):
-            reserved[i] = min(free, sizes[i])
-            free -= reserved[i]
-    # Reserve compact, distinct gap sentences. Surrounding text in long
-    # paragraphs can use the weighted remainder, never another draft's floor.
-    floors = []
-    for i, (lines, gaps) in enumerate(parsed):
-        distinct = {lines[j] for j in gaps}
-        cost = sum(min(192, len(line.encode()) + 6) for line in distinct)
-        if cost and cost < _gap_cost(lines, gaps):
-            cost += len(_GAP_NOTICE.encode()) + 1
-        floors.append(min(sizes[i], cost) if not reserved[i] else 0)
-    if texts and not reserved[-1] and sizes[-1]:
-        # Long synthesis gets at least a small excerpt even under overload.
-        spare = max(0, free - sum(floors))
-        floors[-1] = max(floors[-1], min(sizes[-1], 256, max(spare, free // len(texts))))
-    # Water-fill capped minima, reclaiming unused short shares first.
-    pending = [i for i, cost in enumerate(floors) if cost]
-    for n, i in enumerate(sorted(pending, key=floors.__getitem__)):
-        reserved[i] = min(floors[i], free // (len(pending) - n))
-        free -= reserved[i]
-    held = sum(reserved)
-    remaining = sum(weights)
-    for i in sorted(range(len(texts)), key=lambda i: sizes[i] / weights[i]):
-        held -= reserved[i]
-        weighted = allowance * weights[i] // remaining
-        share = min(allowance - held, max(reserved[i], weighted))
-        excerpts[i] = _excerpt(texts[i], share, parsed[i])
-        # Even a zero-byte excerpt can signal omissions in the charged metadata.
-        if share < len(_GAP_NOTICE.encode()) and excerpts[i] != texts[i] and _GAP.search(texts[i]):
-            notes[i]["notice"] = _GAP_NOTICE
-        allowance -= len(excerpts[i].encode())
-        remaining -= weights[i]
+    floors, core = _draft_floors(parsed, sizes, allowance)
+    # Only the residual demand participates in the weighted second pass.
+    extra = _waterfill(
+        [size - floor for size, floor in zip(sizes, floors, strict=True)],
+        [1] * (len(texts) - 1) + [2],
+        allowance - sum(floors),
+    )
+    excerpts, notes = [], []
+    for i, text in enumerate(texts):
+        share = floors[i] + extra[i]
+        excerpt = _excerpt(text, share, parsed[i], core if i == len(texts) - 1 else None)
+        excerpts.append(excerpt)
+        note = {}
+        if excerpt != text:
+            if (
+                parsed[i][1]
+                and _GAP_NOTICE not in excerpt
+                and any(parsed[i][0][j] not in excerpt for j in parsed[i][1])
+            ):
+                note["notice"] = _GAP_NOTICE
+            elif "…" not in excerpt:
+                note["notice"] = "草稿存在省略"
+        notes.append(note)
     return [
         dict(
             revision=d["revision"],

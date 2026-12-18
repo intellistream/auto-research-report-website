@@ -13,34 +13,46 @@ function pageKey(text: string) {
 
 // Deliberately small dialect. No URL handling, HTML parsing or resource loading.
 function inline(text: string, context: CitationContext): ReactNode {
-  if (!text.includes("`")) return prose(text, context);
-  // Index the next run of each length once. Unmatched openers stay literal,
-  // and a matched opener consumes all intervening runs without rescanning.
-  const runs = Array.from(text.matchAll(/`+/g));
+  // Pre-index equal-width closers so an unmatched opener never rescans the tail.
+  const tokens = Array.from(text.matchAll(/`+|\*\*/g));
   const next = new Map<number, number>();
   const ends: (number | undefined)[] = [];
-  for (let i = runs.length - 1; i >= 0; i--) {
-    const width = runs[i][0].length;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    if (tokens[i][0] === "**") continue;
+    const width = tokens[i][0].length;
     ends[i] = next.get(width);
     next.set(width, i);
   }
+
   const nodes: ReactNode[] = [];
+  let bold: ReactNode[] | undefined;
   let start = 0;
-  for (let i = 0; i < runs.length; i++) {
+  // A code span is one node, even when it contains stars or citation syntax.
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
     const close = ends[i];
-    if (close === undefined) continue;
-    const open = runs[i];
-    nodes.push(prose(text.slice(start, open.index), context));
-    nodes.push(<code key={i}>{text.slice(open.index + open[0].length, runs[close].index)}</code>);
-    start = runs[close].index + open[0].length;
-    i = close;
+    if (close === undefined && token[0] !== "**") continue;
+    const target = bold ?? nodes;
+    if (start < token.index) target.push(prose(text.slice(start, token.index), context));
+    start = token.index + token[0].length;
+    if (close !== undefined) {
+      target.push(<code key={i}>{text.slice(start, tokens[close].index)}</code>);
+      start = tokens[close].index + token[0].length;
+      i = close;
+    } else if (bold) {
+      nodes.push(bold.length ? <strong key={i}>{bold}</strong> : "****");
+      bold = undefined;
+    } else {
+      bold = [];
+    }
   }
-  nodes.push(prose(text.slice(start), context));
+  if (bold) nodes.push("**", bold);
+  if (start < text.length) nodes.push(prose(text.slice(start), context));
   return nodes;
 }
 
 function prose(text: string, context: CitationContext): ReactNode {
-  return text.split(/(\[[^\]\n]{1,100}\]|→|\*\*[^*]+\*\*)/g).map((part, i, parts) => {
+  return text.split(/(\[[^\]\n]{1,100}\]|→)/g).map((part, i, parts) => {
     if (part === "→") return <b key={i} className="wb-arrow">{part}</b>;
     const page = pageKey(part);
     if (page && i >= 2 && parts[i - 1] === "" && pageKey(parts[i - 2]) === page) return null;
@@ -48,7 +60,6 @@ function prose(text: string, context: CitationContext): ReactNode {
     if (target && /^\[材料[:：][^\]\n]+ p\.\d+\]$/.test(part) && context.onOriginal) return <button type="button" className="wb-citation" key={i}
       aria-label={target.label} onClick={() => context.onOriginal?.(target.anchor)}>{target.shortLabel ?? part}</button>;
     if (part.startsWith("[") && /材料[:：]|p\.\s*\d|#|§|第\d+页/i.test(part)) return <span className="wb-citation" key={i}>{part}</span>;
-    if (part.startsWith("**") && part.endsWith("**")) return <strong key={i}>{inline(part.slice(2, -2), context)}</strong>;
     return part;
   });
 }

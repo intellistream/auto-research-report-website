@@ -797,3 +797,40 @@ def test_short_intermediate_update_and_long_synthesis_share_space_with_gaps():
     assert out[5]["markdown"]
     assert all("第3页原文缺失。" in d["markdown"] for d in out[:4])
     assert sum(len(d["markdown"].encode()) for d in out) <= 1024
+
+
+@pytest.mark.parametrize("ordinary", ["文" * 81, "普通内容" * 21])
+def test_long_latest_correction_precedes_ordinary_old_drafts(ordinary):
+    old = "第3页原文缺失，无法核对。"
+    update = "补读更正：第3页已取得，数据已核对。"
+    docs = [old] + [ordinary] * 4 + [update + "\n" + "补充条件" * 30]
+    records = [(json.dumps(dict(revision=i, markdown=text)),) for i, text in enumerate(docs)]
+    out = packets._prior_drafts(records, 1024)
+    assert [d["revision"] for d in out] == list(range(6))
+    assert old in out[0]["markdown"] and update in out[-1]["markdown"]
+    assert sum(len(d["markdown"].encode()) for d in out) <= 1024
+    assert all(not d["truncated"] or d.get("notice") or "…" in d["markdown"] for d in out)
+
+
+def test_draft_core_and_weighted_residual_are_separate():
+    update = "补读更正：第3页已取得，数据已核对。"
+    for size in (1, 243, 252, 256, 257, 5000):
+        docs = (
+            ["第3页原文缺失。"]
+            + ["x" * size] * 4
+            + ["背景。\n" + update + "\n" + "条件已核对。" * 300]
+        )
+        sizes = [len(text.encode()) for text in docs]
+        parsed = [packets._draft_lines(text) for text in docs]
+        records = [(json.dumps(dict(revision=i, markdown=text)),) for i, text in enumerate(docs)]
+        for budget in (0, 1, 52, 96, 128, 1024, 32000):
+            floors, _ = packets._draft_floors(parsed, sizes, budget)
+            assert floors[1:5] == [0] * 4
+            assert sum(floors) <= budget
+            assert all(0 <= floor <= size for floor, size in zip(floors, sizes, strict=True))
+            out = packets._prior_drafts(records, budget)
+            assert sum(len(d["markdown"].encode()) for d in out) <= budget
+            if budget >= len(update.encode()):
+                assert update in out[-1]["markdown"]
+    assert packets._waterfill([500, 500, 500], [1, 1, 2], 400) == [100, 100, 200]
+    assert packets._waterfill([10, 500, 500], [1, 1, 2], 400) == [10, 130, 260]

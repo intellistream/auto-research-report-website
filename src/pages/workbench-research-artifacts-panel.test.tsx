@@ -935,3 +935,16 @@ it("leaves unmatched runs literal and folds only outside matched inline code", (
   expect(container.querySelectorAll("button")).toHaveLength(1);
   expect(container.textContent).toContain("`未闭合");
 });
+
+
+it.each([
+  ["`", "TTFT"],
+  ["``", "示例`[材料:12345678-1234-1234-1234-123456789abc p.2][材料：12345678-1234-1234-1234-123456789abc p.2]"],
+  ["``", "内含 ** 和 `" + halfPage + fullPage],
+])("keeps %s code atomic inside emphasis", (ticks, sample) => {
+  const { container } = renderCitations("**正文 " + ticks + sample + ticks + " 用时**");
+  expect(container.querySelector("strong > code")?.textContent).toBe(sample);
+  expect(container.querySelector("strong")?.textContent).toBe("正文 " + sample + " 用时");
+  expect(container.textContent).toBe("正文 " + sample + " 用时");
+  expect(container.querySelectorAll("button, .wb-citation")).toHaveLength(0);
+});
