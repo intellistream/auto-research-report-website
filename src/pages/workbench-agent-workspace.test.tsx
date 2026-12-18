@@ -29,6 +29,7 @@ import {
   agentFailure, agentWorkspaceReducer, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS,
   normalizeResearchQuery, THINKING_PHASE_LABELS, validResearchQuery, type AgentWorkspaceState,
 } from "./workbench-agent-state";
+import { createComposerDraftStore } from "./workbench-composer-drafts";
 import * as workspaceState from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS } from "./workbench-agent-skills";
 import { parseAgentResearchParams, researchPath, safeNextPath, safeResearchContext, siteLoginReturn } from "./workbench-navigation";
@@ -1651,6 +1652,86 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     fireEvent.click(screen.getAllByRole("button", { name: "移除引用：同名报告" })[0]); await send();
     expect(JSON.parse(String(turnPosts()[0][1]?.body)).references.map((ref: StructuredReferenceChip) => ref.reportId)).toEqual(["j2"]);
   });
+  it.each([false, true].flatMap(remount => [200, 503, 404, "append"].map(result => ({ remount, result }))))(
+    "protects a hidden draft from real report actions (remount $remount, $result)", async ({ remount, result }) => {
+      const store = createComposerDraftStore();
+      const original = { text: "original-private", selectedSkill: null, references: [sectionRef] };
+      store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1", composer: original }],
+        pendingNature: new Map(), pendingTurns: new Map(), unresolved: new Map(), researchSources: {} });
+      vi.mocked(api.report).mockImplementation(async () => new Response(JSON.stringify({
+        title: "Report", sections: [{ title: "Section", body: "Evidence" }],
+      })).blob());
+      const rows = Array.from({ length: 100 }, (_, i) => thread("s" + (101 - i)));
+      let detail = deferred<Response>(), omit = true;
+      intercept = path => {
+        if (path.startsWith("/api/agent/sessions?") && omit) return json({ sessions: rows, total: 100, hasMore: false });
+        if (path === "/api/agent/sessions/s1") return detail.promise;
+      };
+      if (remount) {
+        const other = show("/research?project=p1&session=s2", { composerDraftStore: store });
+        await waitFor(() => expect(calls("/api/agent/sessions/s1")).toHaveLength(1));
+        other.unmount();
+        expect(store.read(store.epoch())!.parkedDrafts).toHaveLength(0);
+        omit = false;
+        detail = deferred<Response>();
+      }
+      const open = () => show("/research?project=p1&session=s1&job=j1&tab=outline", {
+        composerDraftStore: store, initialQuestion: "do not replace",
+        renderReportPanel: props => { reportSlot = props; return <WorkbenchReportPanel {...props} />; },
+      });
+      let view = open();
+      await screen.findByText(/会话详情尚未确认/);
+      const ask = async () => (await screen.findAllByRole("button", { name: "就这节提问" }))[0] as HTMLButtonElement;
+      for (const tab of ["original", "outline"] as const) {
+        act(() => reportSlot!.agent.onTabChange!(tab));
+        const button = await ask();
+        expect(button.disabled).toBe(true);
+        fireEvent.click(button);
+      }
+      act(() => {
+        reportSlot!.agent.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "blocked" });
+        reportSlot!.agent.onDeriveSubResearch!({ projectId: "p1", sourceReference: sectionRef, queryDraft: "blocked" });
+      });
+      expect(composer().value).toBe("");
+      expect(screen.queryByRole("textbox", { name: "研究问题" })).toBeNull();
+      expect(document.querySelector(".wb-agent-composer [data-ref-id]")).toBeNull();
+      await act(async () => detail.resolve(result === 503 || result === 404
+        ? json({ detail: { code: "unavailable" } }, result) : json(details.s1)));
+      if (result === 503) {
+        expect((await ask()).disabled).toBe(true);
+        view.unmount();
+        expect(store.read(store.epoch())!.parkedDrafts).toHaveLength(0);
+        omit = false; intercept = undefined;
+        view = open();
+        await ready();
+      }
+      if (result !== 404) {
+        expect(composer().value).toBe(original.text);
+        expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy();
+        if (result === "append") fireEvent.click(await ask());
+      } else expect(composer().value).toBe("");
+      view.unmount();
+      const saved = store.claim().snapshot!;
+      if (result === 404) expect(saved.parkedDrafts).toHaveLength(0);
+      else {
+        expect(saved.parkedDrafts).toHaveLength(1);
+        expect(saved.parkedDrafts[0].composer).toEqual(result === "append"
+          ? { ...original, text: expect.stringMatching(/^original-private\n.+Section/),
+            references: [sectionRef, expect.objectContaining({ kind: "section", reportId: "j1", sectionId: "/sections/0" })] }
+          : original);
+      }
+      expect(turnPosts()).toHaveLength(0);
+    });
+
+  it("does not merge a placeholder over a quarantined draft even if a caller mutates it", () => {
+    const original = { text: "private", selectedSkill: null, references: [sectionRef] };
+    const state = { ...createInitialAgentWorkspaceState(), activeSessionId: "s1", activeProjectId: "p1",
+      quarantinedSessions: new Set(["s1"]), parkedDrafts: [{ projectId: "p1", page: "session:s1", composer: original }],
+      composer: { text: "placeholder", selectedSkill: null, references: [] } };
+    expect(workspaceState.collectComposerDrafts(state)).toEqual(state.parkedDrafts);
+    expect(agentWorkspaceReducer(state, { type: "VERIFY_SESSION", sessionId: "s1" }).composer).toBe(original);
+  });
+
   it("onAskAgentAboutSection only prefills a draft and chip; derive only prepares a local card", async () => {
     show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
     act(() => reportSlot!.agent.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "请解释本节", quote: "私密选中文字" }));

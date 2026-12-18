@@ -292,7 +292,7 @@ export interface DeriveSubResearchPayload { projectId?: string; queryDraft: stri
 export interface NotesChangedEvent { action: "upsert" | "delete"; reportId?: string; projectId?: string; noteId?: string; externalNoteId?: string; }
 export interface WorkbenchReportPanelAgentProps {
   enabled: boolean; projectId?: string; memberRole?: AgentRole; notesApi?: NotesClientLike;
-  defaultStructured?: boolean;
+  defaultStructured?: boolean; askDisabled?: boolean;
   activeTab?: ReportPanelTab; activeSectionId?: string; onTabChange?: (tab: ReportPanelTab) => void;
   onSelectSection?: (reference: StructuredReferenceChip) => void;
   onAskAgentAboutSection?: (payload: AskAgentSectionPayload) => void;

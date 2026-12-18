@@ -3,10 +3,11 @@ import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as conversation from "./WorkbenchAgentConversation";
 import WorkbenchAgentWorkspace from "./WorkbenchAgentWorkspace";
 import { createComposerDraftStore } from "./workbench-composer-drafts";
 import { WorkbenchSessionProvider, useWorkbenchSession } from "./WorkbenchSession";
-import type { WorkbenchAgentWorkspaceProps } from "./WorkbenchAgentWorkspace";
+import type { WorkbenchAgentReportSlotProps, WorkbenchAgentWorkspaceProps } from "./WorkbenchAgentWorkspace";
 import { WorkbenchApi, WorkbenchError, type Session } from "./workbench-api";
 import { DEFAULT_PROJECT_SETTINGS, type AgentWorkspaceState } from "./workbench-agent-state";
 import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
@@ -544,6 +545,62 @@ it.each(["draft=new", "session=s1"].flatMap(route => [404, 410, 200, 503].map(st
     expect(store.claim().snapshot!.parkedDrafts).toHaveLength(gone ? 0 : 2);
   });
 
+it.each(["before-list", "session-first", "project-first", "parked", "edit", "pending"] as const)(
+  "cleans unchanged siblings after project and session deletion (%s)", async order => {
+    const store = createComposerDraftStore();
+    const first = await mount(false, { composerDraftStore: store, initialSelection: undefined }, false);
+    fireEvent.change(input(), { target: { value: "s1-draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" }));
+    fireEvent.change(input(), { target: { value: "new-private" } });
+    fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
+    await waitFor(() => expect(input().value).toBe("s1-draft"));
+    first.unmount();
+    expect(store.read(store.epoch())!.parkedDrafts).toHaveLength(2);
+
+    let list!: () => void, gone!: () => void, missing!: () => void;
+    vi.mocked(api.studies).mockImplementation(() => new Promise(resolve => {
+      list = () => resolve({ items: [projects[1]], total: 1, offset: 0, limit: 20 });
+    }));
+    vi.spyOn(api, "study").mockImplementation(() => new Promise((_, reject) => {
+      gone = () => reject(new WorkbenchError("gone", "not_found", 404));
+    }));
+    const parked = order === "parked" || order === "edit";
+    interceptor = path => {
+      if (path === "/api/agent/sessions") return json({ sessions: [sessions[1]], total: 1, hasMore: false });
+      if (path === "/api/agent/sessions/s1") return order === "pending" ? json({ ...sessions[0], messages: [], turns: [] })
+        : new Promise(resolve => { missing = () => resolve(json({ detail: { code: "not_found" } }, 404)); });
+      if (path.endsWith("/turns")) return Promise.reject(new TypeError("lost"));
+    };
+    function Switch() {
+      const navigate = useNavigate();
+      return <><button onClick={() => navigate(-1)}>后退</button><Harness overrides={{ composerDraftStore: store }} /></>;
+    }
+    const route = "/research?project=p1&draft=new";
+    const view = render(<MemoryRouter initialEntries={parked ? [route] : [route, "/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
+    if (order !== "pending") await waitFor(() => expect(missing).toBeTypeOf("function"));
+    if (order === "before-list") await act(async () => missing());
+    await act(async () => list());
+    expect(api.study).toHaveBeenCalledWith("p1", expect.any(AbortSignal));
+    if (order === "edit") fireEvent.change(input(), { target: { value: "late" } });
+    if (order === "pending") {
+      await waitFor(() => expect(input().disabled).toBe(false));
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      await screen.findByRole("button", { name: "核实原请求" });
+    }
+    if (parked) fireEvent.click(screen.getByRole("button", { name: "项目 p2" }));
+    if (order === "project-first") await act(async () => gone());
+    if (order !== "before-list" && order !== "pending") await act(async () => missing());
+    if (order !== "project-first") await act(async () => gone());
+    fireEvent.click(screen.getByRole("button", { name: "后退" }));
+    await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toBe(route));
+    expect(input().value).toBe(order === "edit" ? "late" : "");
+    view.unmount();
+    const saved = store.claim().snapshot!;
+    expect(saved.parkedDrafts.map(item => item.composer.text)).toEqual(order === "edit" ? ["late"] : order === "pending" ? ["s1-draft"] : []);
+    expect(saved.pendingTurns.has("s1")).toBe(order === "pending");
+    expect(posts("/turns")).toHaveLength(order === "pending" ? 1 : 0);
+  });
+
 it("keeps an edit made during a missing project detail check", async () => {
   const store = createComposerDraftStore();
   store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1",
@@ -644,6 +701,102 @@ it.each(["pending", "present", "gone", "503"])("rechecks a formerly visible sess
   view.unmount();
   expect(store.read(store.epoch())!.parkedDrafts.find(d => d.page === "session:s1")?.composer.text).toBe(keep ? "s1-private" : undefined);
 });
+
+it.each(["turn", "nature"])("blocks retained report callbacks during %s recovery", async kind => {
+  const store = createComposerDraftStore();
+  let agent!: WorkbenchAgentReportSlotProps["agent"];
+  const view = await mount(false, { composerDraftStore: store, renderReportPanel: props => {
+    agent = props.agent; return null;
+  } }, false);
+  const previous = agent;
+  interceptor = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost"))
+    : path.endsWith("/confirm-and-start") ? json({}, 202) : undefined;
+  if (kind === "nature") {
+    await prepare();
+    fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+    await readyRecoveryButton("核实并处置原科研运行");
+  } else {
+    fireEvent.change(input(), { target: { value: "original" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await readyRecoveryButton("核实原请求");
+  }
+  const text = input().value;
+  expect(previous.askDisabled).toBe(false);
+  expect(agent.askDisabled).toBe(true);
+  act(() => {
+    previous.onAskAgentAboutSection!({ reference: { id: "blocked", kind: "section", label: "blocked" }, promptDraft: "blocked" });
+    previous.onDeriveSubResearch!({ projectId: "p1", queryDraft: "blocked" });
+  });
+  expect(input().value).toBe(text);
+  expect(screen.queryByRole("textbox", { name: "研究问题" })).toBeNull();
+  view.unmount();
+  const saved = store.claim().snapshot!;
+  expect(saved.parkedDrafts[0].composer.references).toEqual([selected.reference]);
+  expect(saved.pendingNature.size + saved.pendingTurns.size).toBe(1);
+  expect(posts("/turns").length + posts("/confirm-and-start").length).toBe(1);
+  expect(posts("/resolve-start")).toHaveLength(0);
+});
+
+it.each(["verify", "refresh", "takeover", "retry", "gone", "initial-error"] as const)(
+  "waits for session ownership before recovering a lost turn (%s)", async order => {
+    const store = createComposerDraftStore();
+    const first = await mount(false, { composerDraftStore: store, initialSelection: undefined }, false);
+    interceptor = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost")) : undefined;
+    fireEvent.change(input(), { target: { value: "restore-original" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("button", { name: "核实原请求" });
+    first.unmount();
+    const rendered = vi.spyOn(conversation, "default");
+    let release!: (value: Response) => void, reads = 0;
+    const detail = () => json({ ...sessions[0], messages: [], turns: [] });
+    interceptor = path => {
+      if (path !== "/api/agent/sessions/s1") return;
+      if (++reads === 1) return new Promise(resolve => { release = resolve; });
+      if (reads === 2 && (order === "retry" || order === "gone")) return json({ detail: { code: "unavailable" } }, order === "gone" ? 404 : 503);
+      return detail();
+    };
+    const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
+      <Harness overrides={{ composerDraftStore: store }} /></MemoryRouter>);
+    const verify = await screen.findByRole("button", { name: "核实原请求" }) as HTMLButtonElement;
+    const refresh = screen.getByRole("button", { name: "刷新状态" }) as HTMLButtonElement;
+    expect(verify.disabled && refresh.disabled).toBe(true);
+    fireEvent.click(refresh); fireEvent.click(verify);
+    expect(reads).toBe(1);
+    expect(posts("/turns")).toHaveLength(1);
+    if (order === "takeover" || order === "retry" || order === "gone") {
+      // Simulate an independent refresh taking ownership, bypassing the disabled card.
+      await act(async () => rendered.mock.calls.at(-1)![0].onRefresh());
+      expect(reads).toBe(2);
+      expect(rendered.mock.calls.at(-1)![0].state.sessionLoading).toBe(false);
+    }
+    await act(async () => release(order === "initial-error" ? json({ detail: { code: "unavailable" } }, 503) : detail()));
+    if (order === "gone") {
+      expect(screen.queryByRole("button", { name: "核实原请求" })).toBeNull();
+      expect(input().value).toBe("");
+      expect(screen.getByRole("button", { name: "重新读取对话" })).toBeTruthy();
+      view.unmount();
+      expect(store.claim().snapshot!.pendingTurns.size).toBe(0);
+      return;
+    }
+    if (order === "retry" || order === "initial-error") {
+      expect(verify.disabled && refresh.disabled).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "重新读取对话" }));
+    }
+    await waitFor(() => { expect(verify.disabled).toBe(false); expect(refresh.disabled).toBe(false); });
+    if (order === "refresh") {
+      fireEvent.click(refresh);
+      await waitFor(() => expect(verify.disabled).toBe(false));
+    }
+    expect(screen.queryByRole("button", { name: "重新读取对话" })).toBeNull();
+    expect(posts("/turns")).toHaveLength(1);
+    fireEvent.click(verify);
+    await waitFor(() => expect(input().disabled).toBe(false));
+    expect(rendered.mock.calls.at(-1)![0].state.sessionLoading).toBe(false);
+    expect(input().value).toBe("");
+    const requests = posts("/turns").map(([, init]) => [init?.body, new Headers(init?.headers).get("Idempotency-Key")]);
+    expect(requests[0][1]).toBeTruthy();
+    expect(requests).toEqual([requests[0], requests[0]]);
+  });
 
 it.each([200, 503, 404, 410, "network", "logout"] as const)("quarantines s1 across a 100-to-101 index race and unmount (%s)", async result => {
   const store = createComposerDraftStore();

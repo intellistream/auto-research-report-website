@@ -18,6 +18,7 @@ export interface WorkbenchAgentComposerProps {
   revocationEditorEpoch?: number;
   textareaRef: RefObject<HTMLTextAreaElement | null>; localReferences?: StructuredReferenceChip[]; onUpload?: () => void;
   reports: ReportReferenceOption[]; sections: StructuredReferenceChip[];
+  onTextInput?: (text: string) => void;
   onChange: (patch: Partial<AgentWorkspaceState["composer"]>) => void;
   onSelectSkill: (skill: ComposerSkill) => void; onAddReference: (reference: StructuredReferenceChip) => void;
   onSend: (text?: string) => void; onCancelTurn: () => void;
@@ -159,7 +160,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
       <textarea key={props.revocationEditorEpoch} id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.selectionLength ? "针对这段原文提问…" : "有什么想问的？"} disabled={readonly || (props.textDisabled ?? props.disabled)}
         aria-autocomplete="list" aria-expanded={mentionOpen} aria-controls={mentionOpen ? listId : undefined}
         aria-activedescendant={mentionOpen && browsing && options.length ? `${listId}-${active}` : undefined}
-        onChange={event => { props.onChange({ text: event.target.value }); detect(event.target.value, event.target.selectionStart); }}
+        onChange={event => { if (props.onTextInput) props.onTextInput(event.target.value); else props.onChange({ text: event.target.value }); detect(event.target.value, event.target.selectionStart); }}
         onClick={() => { if (!mention) return; const caret = textareaRef.current?.selectionStart ?? 0; if (caret < mention.start || caret > mention.end) dismissMention(); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;

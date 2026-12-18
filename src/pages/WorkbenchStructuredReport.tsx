@@ -55,6 +55,7 @@ export interface WorkbenchStructuredReportProps {
   onCreateHighlight?: (selection: CapturedReportSelection, color: HighlightColor, openEditor: boolean) => void;
   onSelectionDismiss?: () => void;
   onSelectionIntentReset?: () => void;
+  askDisabled?: boolean;
   onAskSection?: (target: ReportSectionActionTarget) => void;
   onAskSelection?: (selection: CapturedReportSelection) => void;
   onDeriveResearch?: (target: ReportSectionActionTarget) => void;
@@ -236,9 +237,9 @@ function CanonicalReportBlock({ report, block, heading, highlights, activeNoteId
   >{heading && <h3>{headingSlices}</h3>}{slices}</div>;
 }
 
-type SectionCallbacks = Pick<WorkbenchStructuredReportProps, "onAskSection" | "onDeriveResearch" | "onOpenSectionNotes">;
+type SectionCallbacks = Pick<WorkbenchStructuredReportProps, "askDisabled" | "onAskSection" | "onDeriveResearch" | "onOpenSectionNotes">;
 
-function ReportSectionFrame({ target, active, noteCount, children, headingLevel = 2, onAskSection, onDeriveResearch, onOpenSectionNotes }: SectionCallbacks & {
+function ReportSectionFrame({ target, active, noteCount, children, headingLevel = 2, askDisabled, onAskSection, onDeriveResearch, onOpenSectionNotes }: SectionCallbacks & {
   target: ReportSectionActionTarget;
   active: boolean;
   noteCount: number;
@@ -256,7 +257,7 @@ function ReportSectionFrame({ target, active, noteCount, children, headingLevel 
   >
     <Heading data-selection-ignore="true">{target.title}</Heading>
     {(onAskSection || onDeriveResearch || onOpenSectionNotes) && <div className="wb-outline-actions" role="group" aria-label={`${target.title} 操作`} data-selection-ignore="true">
-      {onAskSection && <button type="button" onClick={() => onAskSection(target)}>就这节提问</button>}
+      {onAskSection && <button type="button" disabled={askDisabled} onClick={() => onAskSection(target)}>就这节提问</button>}
       {onDeriveResearch && <WorkbenchSectionResearchUnavailable />}
       {onOpenSectionNotes && <button type="button" onClick={() => onOpenSectionNotes(target.sectionId)}>关联笔记 ({noteCount})</button>}
     </div>}
@@ -308,7 +309,7 @@ type ReaderSelection = {
 
 export function WorkbenchStructuredReport({
   report, highlights, activeSectionPointer, scrollToActiveSection = true, activeNoteId, canWriteNotes, archived = false, noteBusy = false,
-  noteCountBySection, onSelectHighlight, onCreateHighlight, onSelectionDismiss, onSelectionIntentReset, onAskSection, onAskSelection, onDeriveResearch, onOpenSectionNotes,
+  noteCountBySection, onSelectHighlight, onCreateHighlight, onSelectionDismiss, onSelectionIntentReset, askDisabled, onAskSection, onAskSelection, onDeriveResearch, onOpenSectionNotes,
 }: WorkbenchStructuredReportProps) {
   const containerRef = useRef<HTMLElement>(null);
   const [captured, setCaptured] = useState<ReaderSelection | null>(null);
@@ -404,7 +405,7 @@ export function WorkbenchStructuredReport({
       active={activeSectionPointer === pointer}
       noteCount={noteCountBySection?.[pointer] ?? 0}
       headingLevel={headingLevel}
-      onAskSection={onAskSection}
+      askDisabled={askDisabled} onAskSection={onAskSection}
       onDeriveResearch={onDeriveResearch}
       onOpenSectionNotes={onOpenSectionNotes}
     >{children}</ReportSectionFrame>;
