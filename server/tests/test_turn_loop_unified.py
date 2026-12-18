@@ -669,3 +669,283 @@ def test_policy_rejects_invalid_bounds():
     for changes in ({"max_steps": 0}, {"max_paid_sends": True}, {"deadline_seconds": float("nan")}):
         with pytest.raises(ValueError):
             LoopPolicy(**changes)
+
+
+@pytest.mark.parametrize("mode", ["legacy", "unified"])
+def test_semantic_review_example_still_synthesizes(public_world, monkeypatch, mode):
+    world = public_world
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", mode)
+    sends = []
+
+    def provider(request):
+        planning = "rewrite keywords" in json.loads(request.content)["messages"][0]["content"]
+        sends.append("planning" if planning else "answer")
+        return stream_response(
+            '{"queries":["PagedAttention"]}' if planning else answer_payload(request)
+        )
+
+    client = install_model(world, provider)
+    try:
+        _, response = run_turn(
+            world, "列出并总结公开资料中 PagedAttention 的三项优势", tool="auto_retrieval"
+        )
+        assert terminal(response) == "completed", response.text
+        assert sends == (["planning", "answer"] if mode == "legacy" else ["answer"])
+        assert "综合结论" in response.text and '"answerKind":"synthesized"' in response.text
+        assert any(f["eventType"] == "citation.attached" for f in events(response))
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "列举公开资料中 PagedAttention 的优势与建议",
+        "列出这两篇论文中 PagedAttention 的优化步骤与优缺点",
+        "列出这两篇论文的优化步骤与优缺点",
+        "列出公开资料中 PagedAttention 的实施步骤",
+        "List and summarize PagedAttention advantages in public papers",
+        "List implementation steps and recommendations for PagedAttention",
+        "列出我的项目笔记中的 PagedAttention 结论并总结原因",
+    ],
+)
+def test_semantic_list_format_never_selects_catalog(public_world, monkeypatch, query):
+    from research_workbench.agent_runtime.turn_loop import _catalog
+
+    assert not _catalog(query)
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = public_world
+    if "项目笔记" in query:
+        source = world.seed_evidence("PagedAttention note evidence")
+        world.kb.upsert_highlight_note(
+            matrix.OWNER,
+            source_app="loop-v2",
+            external_note_id="semantic",
+            source_id=source,
+            version=1,
+            note_markdown="PagedAttention reduces repeated cache reads.",
+        )
+    sends = []
+
+    def provider(request):
+        planning = "rewrite keywords" in json.loads(request.content)["messages"][0]["content"]
+        sends.append("planning" if planning else "answer")
+        return stream_response(
+            '{"queries":["PagedAttention"]}' if planning else answer_payload(request)
+        )
+
+    client = install_model(world, provider)
+    try:
+        _, response = run_turn(world, query, tool="auto_retrieval")
+        assert terminal(response) == "completed", response.text
+        assert sends.count("answer") == 1 and sends[-1] == "answer"
+        assert "综合结论" in response.text and '"answerKind":"synthesized"' in response.text
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+@pytest.mark.parametrize("configured", [False, True])
+@pytest.mark.parametrize("tool", ["note_lookup", "auto_retrieval"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "列出我的项目笔记清单",
+        "列举项目资料目录",
+        "List my project notes",
+    ],
+)
+def test_actual_catalog_stays_zero_paid_with_or_without_answer_model(
+    worlds, monkeypatch, configured, query, tool
+):
+    from research_workbench.agent_runtime.turn_loop import _catalog
+
+    assert _catalog(query)
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    source = world.seed_evidence("catalog evidence")
+    world.kb.upsert_highlight_note(
+        matrix.OWNER,
+        source_app="loop-v2",
+        external_note_id="catalog",
+        source_id=source,
+        version=1,
+        note_markdown="真实项目笔记目录条目",
+    )
+    client = None
+    if configured:
+        client = install_model(world, lambda _: pytest.fail("catalog must not send a model"))
+    else:
+        world.runtime.answer_generator = None
+    try:
+        _, response = run_turn(
+            world,
+            query,
+            tool=tool,
+            arguments={"query": ""} if tool == "note_lookup" else {"query": query},
+        )
+        assert terminal(response) == "completed", response.text
+        assert "真实项目笔记目录条目" in response.text
+        assert not world.rows("SELECT * FROM wb_agent_calls")
+    finally:
+        if client:
+            world.client.portal.call(client.aclose)
+
+
+async def _settled_main_answer(*, context, **kwargs):
+    service, state = context.runtime.service, context.state
+    state.call_index += 1
+    call = service.ledger.prepare_call(
+        state.turn_id, state.call_index, site_tokens=100, site_cost_nusd=1000
+    )
+    service.ledger.mark_call_sent_unknown(call["call_id"])
+    service.ledger.complete_call(call["call_id"], input_tokens=20, output_tokens=10, cost_nusd=100)
+    state.main_answer_reconciled = True
+    return dict(text="截止前完成并保存的主回答。", answerKind="synthesized")
+
+
+def _memory_deadline_world(worlds, monkeypatch):
+    # Initialize schema/memory migrations through a normal free ASGI turn before
+    # testing the short 0.5s runtime budget. Do not move or mock the loop clock.
+    # NORMAL keeps real WAL/transactions/receipts while avoiding an unrelated
+    # per-commit fsync benchmark on slow or contended test disks.
+    original_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        db = original_connect(*args, **kwargs)
+        db.execute("PRAGMA synchronous=NORMAL")
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    with monkeypatch.context() as patch:
+        patch.setenv("WORKBENCH_TURN_LOOP_MODE", "legacy")
+        world = worlds()
+        world.runtime.answer_generator = None
+        _, warm = run_turn(world, "预热本地读取。", tool="note_lookup", arguments={"query": ""})
+        assert terminal(warm) == "completed"
+    world.runtime.answer_generator = _settled_main_answer
+    return world
+
+
+def test_memory_tail_cancelled_at_turn_deadline(worlds, monkeypatch, record_property):
+    from test_agent_memory_extraction import Extractor
+
+    from research_workbench.agent_runtime import turn_loop as module
+
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    times, cancelled = [], []
+
+    class SlowMemory(Extractor):
+        async def stream(self, messages, *, before_send, **kwargs):
+            def admit():
+                before_send()
+                times.append((monotonic(), module._active.get().deadline))
+
+            try:
+                async for chunk in super().stream(messages, before_send=admit, **kwargs):
+                    yield chunk
+            except asyncio.CancelledError:
+                cancelled.append(monotonic())
+                raise
+
+    memory = SlowMemory(delay=1.0)
+    world = _memory_deadline_world(worlds, monkeypatch)
+    world.runtime.memory_client = memory
+    world.runtime.turn_loop_policy = LoopPolicy(deadline_seconds=0.5)
+    turn, response = run_turn(
+        world, "我默认使用中文回答。", tool="note_lookup", arguments={"query": ""}
+    )
+    ended = monotonic()
+    assert len(times) == len(memory.requests) == 1 and times[0][0] < times[0][1]
+    assert len(cancelled) == 1, "the 1s asynchronous sleep must be cancelled"
+    assert -0.02 <= cancelled[0] - times[0][1] < 0.15
+    record_property("tail_cancel_overdue_seconds", cancelled[0] - times[0][1])
+    record_property("terminal_overdue_seconds", ended - times[0][1])
+    assert terminal(response) == "completed" and UNKNOWN_MESSAGE in response.text
+    states = world.rows(
+        "SELECT state FROM wb_agent_calls WHERE turn_id=? ORDER BY call_id", (turn["turnId"],)
+    )
+    assert [row["state"] for row in states] == ["completed", "sent_unknown"]
+    status = world.request("GET", f"/api/agent/turns/{turn['turnId']}").json()
+    assert status["settlementState"] == "pending"
+    assert world.ledger.turn(turn["turnId"])["reserved_cost_nusd"] > 0
+    saved = world.private_rows(
+        "SELECT body FROM agent_messages WHERE turn_id=? AND role='assistant'", (turn["turnId"],)
+    )
+    assert [row["body"] for row in saved] == ["截止前完成并保存的主回答。"]
+    # The deadline bounds the cancellable model wait above. Mandatory durable
+    # accounting/SSE cleanup after cancellation is still awaited, not abandoned.
+
+
+def test_expired_budget_skips_memory_tail_before_any_authorization(worlds, monkeypatch):
+    from time import sleep
+
+    from test_agent_memory_extraction import Extractor
+
+    from research_workbench.agent_runtime import memory_extraction
+    from research_workbench.agent_runtime import turn_loop as module
+    from research_workbench.agent_runtime.engine import AgentRuntimeService
+
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    tail_entries, persisted = [], []
+    original_persist = AgentRuntimeService._persist_generated_answer
+    original_extract = memory_extraction.extract
+
+    def persist_then_exhaust(self, state, *args, **kwargs):
+        result = original_persist(self, state, *args, **kwargs)
+        loop = module._active.get()
+        if loop is None:
+            return result
+        assert monotonic() < loop.deadline
+        persisted.append(1)
+        # Simulate the main-answer commit using the last of the turn budget.
+        # The answer is already durable; the optional async tail must not start.
+        sleep(max(0, loop.deadline - monotonic()) + 0.01)
+        return result
+
+    async def extract_spy(*args, **kwargs):
+        tail_entries.append(1)
+        return await original_extract(*args, **kwargs)
+
+    memory = Extractor()
+    world = _memory_deadline_world(worlds, monkeypatch)
+    monkeypatch.setattr(AgentRuntimeService, "_persist_generated_answer", persist_then_exhaust)
+    monkeypatch.setattr(memory_extraction, "extract", extract_spy)
+    world.runtime.memory_client = memory
+    world.runtime.turn_loop_policy = LoopPolicy(deadline_seconds=0.5)
+    turn, response = run_turn(
+        world, "我默认使用中文回答。", tool="note_lookup", arguments={"query": ""}
+    )
+    assert persisted == [1] and tail_entries == [] and memory.requests == []
+    assert terminal(response) == "completed", response.text
+    assert (
+        world.request("GET", f"/api/agent/turns/{turn['turnId']}").json()["settlementState"]
+        == "settled"
+    )
+    assert [row["state"] for row in world.rows("SELECT state FROM wb_agent_calls")] == ["completed"]
+    saved = world.private_rows(
+        "SELECT body FROM agent_messages WHERE turn_id=? AND role='assistant'", (turn["turnId"],)
+    )
+    assert [row["body"] for row in saved] == ["截止前完成并保存的主回答。"]
+
+
+def test_legacy_optional_memory_keeps_its_original_timeout(worlds, monkeypatch):
+    from test_agent_memory_extraction import Extractor
+
+    monkeypatch.delenv("WORKBENCH_TURN_LOOP_MODE", raising=False)
+    memory = Extractor(delay=0.02)
+    world = worlds(agent_answer_generator=_settled_main_answer)
+    world.runtime.memory_client = memory
+    world.runtime.turn_loop_policy = LoopPolicy(deadline_seconds=0.001)
+    turn, response = run_turn(
+        world, "我默认使用中文回答。", tool="note_lookup", arguments={"query": ""}
+    )
+    assert terminal(response) == "completed", response.text
+    assert len(memory.requests) == 1
+    assert [row["state"] for row in world.rows("SELECT state FROM wb_agent_calls")] == [
+        "completed",
+        "completed",
+    ]
+    assert (
+        world.request("GET", f"/api/agent/turns/{turn['turnId']}").json()["settlementState"]
+        == "settled"
+    )

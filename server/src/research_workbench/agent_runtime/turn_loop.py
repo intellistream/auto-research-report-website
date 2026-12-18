@@ -73,6 +73,27 @@ def check_unified_completion(state):
         loop.boundary()
 
 
+async def run_unified_tail(state, callback):
+    """Optional work shares the turn deadline; legacy keeps its existing timeout.
+
+    Invoke lazily so an exhausted budget never prepares or authorizes a call.
+    Cancellation is delivered through extract's existing cleanup/accounting path:
+    it alone classifies provably unsent work; admitted calls without receipts
+    remain sent_unknown. The executor still owns the already saved main answer.
+    """
+    loop = _active.get()
+    if loop is None or loop.state is not state:
+        return await callback()
+    remaining = loop.deadline - loop.clock()
+    if remaining <= 0:
+        return ()
+    try:
+        async with asyncio.timeout(remaining):
+            return await callback()
+    except TimeoutError:
+        return ()
+
+
 async def notify_unified_failure(state):
     loop = _active.get()
     if loop is not None and loop.state is state:
@@ -115,10 +136,32 @@ class LoopPolicy:
 
 
 def _catalog(query):
-    return bool(
-        re.search(r"清单|目录|列出|列举|\b(?:list|catalog)\b", query, re.I)
-        and not re.search(r"解释|分析|比较|对比|为什么|原理|explain|analy[sz]|compare", query, re.I)
+    """Only enumerate a named material collection, never infer intent from list.
+
+    Match the whole request against collection-enumeration grammar. In particular
+    a topic, analysis clause or requested answer structure after the object is
+    not a catalog, regardless of whether it says list, summarize or advantages.
+    Unrecognized requests keep the normal synthesis path.
+    """
+    text = re.sub(r"\s+", " ", query).strip(" 。.!！？?；;")
+    scope = r"(?:(?:我的|本人(?:的)?|(?:当前|这个|本|此|该)?项目(?:中|内)?(?:的)?)[ ]*)*"
+    material = r"(?:资料|笔记|文件|报告|论文)"
+    collection = rf"{scope}(?:(?:全部|所有|现有|已保存|已上传|已入库)(?:的)?[ ]*)?{material}(?:[ 、/和与及]*{material})*"
+    chinese = (
+        rf"(?:(?:请|请帮我|帮我|麻烦)[ ]*)?"
+        rf"(?:(?:列出|列举|罗列|显示|展示|查看)[ ]*{collection}(?:的)?(?:清单|目录|列表|条目)?"
+        rf"|{collection}(?:的)?(?:清单|目录|列表))"
     )
+    material_en = r"(?:documents?|notes?|files?|reports?|papers?)"
+    collection_en = rf"{material_en}(?:\s*(?:,|/|and)\s*{material_en})*"
+    project_en = r"(?:(?:this|the|current)\s+)?project(?:'s)?"
+    english = (
+        rf"(?:please\s+)?(?:list|catalog|show)\s+(?:all\s+)?"
+        rf"(?:(?:my\s+(?:project\s+)?|{project_en}\s+){collection_en}"
+        rf"|{collection_en}\s+in\s+(?:my\s+project|{project_en}))"
+        rf"(?:\s+(?:list|catalog|directory|entries))?"
+    )
+    return re.fullmatch(chinese, text) is not None or re.fullmatch(english, text, re.I) is not None
 
 
 def _rows(output):
@@ -355,6 +398,15 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
         plan["sources"] = [
             dict(tool="kb_decision_search", arguments=dict(query=keywords(query) or query))
         ]
+    catalog = _catalog(query)
+    if catalog:
+        # A project inventory enumerates owned material, not the public corpus.
+        plan["sources"] = [s for s in plan["sources"] if s["tool"] != "public_daily_search"]
+        for source in plan["sources"]:
+            if source["tool"] == "note_lookup":
+                # The existing bounded note reader already supports inventories.
+                # Enumeration wording is not a literal topic to search for.
+                source["arguments"]["query"] = ""
     enabled = {
         "kb_decision_search": any(settings.values()),
         "note_lookup": settings["use_notes"],
@@ -387,7 +439,7 @@ async def _retrieve(runtime, context, query, *, only_kb=False):
                 outputs.append(output)
                 # Finish original-source coverage, but never extend a stalled search.
                 continue
-            if phase != "local" or plan["clarification"] or _catalog(query):
+            if phase != "local" or plan["clarification"] or catalog:
                 break
             phase = "expanded"
             if len(set().union(*(_identities(o) for o in outputs))) >= loop.policy.min_local_hits:

@@ -3613,6 +3613,7 @@ class AgentRuntimeService:
                 check_unified_completion,
                 in_unified_turn,
                 notify_unified_failure,
+                run_unified_tail,
                 run_unified_turn,
                 turn_loop_mode,
             )
@@ -4097,13 +4098,16 @@ class AgentRuntimeService:
                 raise answer_error
             from .memory_extraction import extract
 
-            candidates = await extract(
-                self,
+            candidates = await run_unified_tail(
                 state,
-                query=query,
-                answer="".join(pieces),
-                evidence=evidence,
-                cited={c["resourceId"] for c in saved_citations if "resourceId" in c},
+                lambda: extract(
+                    self,
+                    state,
+                    query=query,
+                    answer="".join(pieces),
+                    evidence=evidence,
+                    cited={c["resourceId"] for c in saved_citations if "resourceId" in c},
+                ),
             )
             check_unified_completion(state)
             async with state.lock:
