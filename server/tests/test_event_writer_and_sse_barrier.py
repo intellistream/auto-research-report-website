@@ -1,0 +1,706 @@
+"""Offline real-SQLite writer/SSE tests, independent of Linux path-watch setup.
+
+Use the production KB schema, fenced connection, store transactions, journal and
+SSE coordinator. Only filesystem pool acquisition and the context-work adapter are
+controlled here; existing Linux path/authorization regressions remain unchanged.
+"""
+
+import asyncio
+import copy
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import traceback
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from research_workbench.agent_runtime.event_writer import (
+    EventWriterError,
+    ReliableEventWriter,
+    read_barrier_state,
+)
+from research_workbench.agent_runtime.sse import (
+    AgentRuntimeError,
+    EventJournal,
+    StreamCoordinator,
+    TurnRuntimeState,
+)
+from research_workbench.agent_storage.read_fence import _FencedConnection
+from research_workbench.agent_storage.user_kb_store import KB_DDL, UserKBStore
+
+OWNER = "11111111-1111-4111-8111-111111111111"
+RUN = "22222222-2222-4222-8222-222222222222"
+SESSION = "33333333-3333-4333-8333-333333333333"
+CANARY = "private-question-doc-body-secret-sk-89173"
+NOW = 1_800_000_000.0
+
+
+def open_store(path):
+    path = Path(path)
+    exists = (path / "events.sqlite3").exists()
+    db = sqlite3.connect(
+        path / "events.sqlite3",
+        isolation_level=None,
+        check_same_thread=False,
+        factory=_FencedConnection,
+    )
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA foreign_keys=ON")
+    if not exists:
+        db.executescript(KB_DDL)
+        db.execute("INSERT INTO agent_kb_meta VALUES(1,?,1,1,0)", (OWNER,))
+        db.execute(
+            "INSERT INTO agent_sessions(session_id,created_at,last_active_at) VALUES(?,?,?)",
+            (SESSION, NOW, NOW),
+        )
+        db.execute("INSERT INTO agent_turns VALUES(?,?,'running',?,NULL)", (RUN, SESSION, NOW))
+    lock = threading.RLock()
+
+    @contextmanager
+    def acquire(owner):
+        assert owner == OWNER
+        with lock:
+            yield db
+
+    pool = SimpleNamespace(data_dir=path, revocation_dir=None, acquire=acquire)
+    store = UserKBStore(path, pool=pool, clock=lambda: NOW)
+    return store, db
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    def deny(*args, **kwargs):
+        raise AssertionError("Network forbidden")
+
+    monkeypatch.setattr(socket, "create_connection", deny)
+    monkeypatch.setattr(socket, "getaddrinfo", deny)
+
+
+@pytest.fixture
+def env(tmp_path):
+    store, db = open_store(tmp_path)
+    clock = SimpleNamespace(now=NOW)
+    journal = EventJournal(store, clock=lambda: clock.now, page_size=17)
+    writers = []
+
+    def writer(**options):
+        value = ReliableEventWriter(
+            journal, OWNER, RUN, **(dict(fence_epoch=1, lease_until=NOW + 60) | options)
+        )
+        writers.append(value)
+        return value
+
+    yield SimpleNamespace(
+        store=store, db=db, path=tmp_path, clock=clock, journal=journal, writer=writer
+    )
+    for value in writers:
+        try:
+            value.close()
+        except EventWriterError:
+            pass
+    db.close()
+
+
+def rows(env):
+    with env.store.connection(OWNER) as db:
+        return [dict(row) for row in db.execute("SELECT * FROM agent_turn_events ORDER BY seq")]
+
+
+def payload(index):
+    if index % 41 == 0:
+        return "tool.called", dict(callId=f"tool-{index}", name="read")
+    if index % 2:
+        return "thinking.delta", dict(phase="searching", status="in_progress")
+    return "message.delta", dict(text=f"chunk-{index} 研究😀", messageId="answer")
+
+
+def stream_service(env):
+    service = SimpleNamespace(
+        kb_store=env.store,
+        journal=env.journal,
+        authorize_state=lambda *args, **kwargs: None,
+    )
+    service.streams = StreamCoordinator(service, heartbeat_seconds=60)
+    service.streams._lease_current = lambda *args, **kwargs: True
+    service.streams.disconnect = AsyncMock()
+    return service
+
+
+def install_work(monkeypatch, *, after_read=None):
+    from research_workbench.agent_runtime import context_work
+
+    async def work(service, state, function, **options):
+        result = await asyncio.to_thread(function, service, copy.copy(state))
+        if after_read:
+            await after_read(service, state, function, result)
+        return result
+
+    monkeypatch.setattr(context_work, "context_work", work)
+
+
+async def consume(service, *, after=0):
+    state = TurnRuntimeState(RUN, OWNER, SESSION, 1)
+    stream = service.streams.stream(state, "connection", 1, asyncio.Event(), after)
+    try:
+        records = [record async for record in stream]
+    finally:
+        await stream.aclose()
+    return [
+        json.loads(record.decode().split("\ndata: ", 1)[1])
+        for record in records
+        if record.startswith(b"id:")
+    ]
+
+
+@pytest.mark.parametrize("mode", ["off", "on"])
+def test_1000_events_contiguous_storage_and_sse(env, monkeypatch, mode):
+    writer = env.writer(event_batch=mode, batch_size=64, batch_seconds=60)
+    commits = []
+    env.db.set_trace_callback(lambda sql: commits.append(sql) if sql == "COMMIT" else None)
+    for index in range(1, 1000):
+        kind, value = payload(index)
+        assert writer.append(kind, value, seq=index) == index
+        if index in {237, 550}:
+            ack = writer.flush_before_paid_send()
+            assert ack.last_durable_seq == index
+    ack = writer.emit_terminal("completed", settlement_state="settled", seq=1000)
+    assert ack.last_durable_seq == ack.terminal_seq == 1000
+    assert writer.pending_count == 0
+    assert [row["seq"] for row in rows(env)] == list(range(1, 1001))
+    assert len(commits) == 1002 if mode == "off" else len(commits) < 50
+    install_work(monkeypatch)
+    service = stream_service(env)
+    frames = asyncio.run(asyncio.wait_for(consume(service), timeout=10))
+    assert [frame["seq"] for frame in frames] == list(range(1, 1001))
+    assert sum(frame["payload"].get("status") == "completed" for frame in frames) == 1
+    service.streams.disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize("after", [0, 1, 3, 4, 5, 8, 9, 10])
+def test_reconnect_matrix_and_terminal_once(env, monkeypatch, after):
+    writer = env.writer(event_batch="on", batch_size=4, batch_seconds=60)
+    for index in range(1, 10):
+        kind, value = payload(index)
+        writer.append(kind, value)
+    writer.emit_terminal("failed")
+    with pytest.raises(EventWriterError, match="writer_closed"):
+        writer.emit_terminal("failed")
+    with pytest.raises(EventWriterError):
+        writer.append("message.delta", dict(text="late"))
+    with pytest.raises(EventWriterError):
+        writer.send_paid(lambda ack: pytest.fail("must not send after terminal"))
+    with pytest.raises(EventWriterError):
+        env.writer(fence_epoch=2)
+    if after:
+        assert env.journal.validate_replay(OWNER, RUN, f"{RUN}:{after}") == after
+    assert env.journal.validate_replay(OWNER, RUN, after_seq=after) == after
+    install_work(monkeypatch)
+    frames = asyncio.run(consume(stream_service(env), after=after))
+    assert [frame["seq"] for frame in frames] == list(range(after + 1, 11))
+    assert sum("settlementState" in frame["payload"] for frame in frames) == int(after < 10)
+    assert writer.barrier_state().terminal_seq == 10
+    with pytest.raises(AgentRuntimeError):
+        env.journal.append(
+            OWNER, RUN, "turn.completed", dict(status="failed", settlementState="pending")
+        )
+
+
+@pytest.mark.parametrize("cursor", [True, -1, 11, 1.5, "0"])
+def test_invalid_numeric_cursor_rejected(env, cursor):
+    with pytest.raises(AgentRuntimeError):
+        env.journal.validate_replay(OWNER, RUN, after_seq=cursor)
+
+
+def test_wire_zero_cursor_stays_invalid_and_explicit_zero_checks_gaps(env):
+    writer = env.writer()
+    writer.append("message.delta", dict(text="one"))
+    writer.emit_terminal("completed")
+    with pytest.raises(AgentRuntimeError):
+        env.journal.validate_replay(OWNER, RUN, f"{RUN}:0")
+    with env.store.transaction(OWNER) as db:
+        db.execute("DELETE FROM agent_turn_events WHERE seq=1")
+    with pytest.raises(AgentRuntimeError):
+        env.journal.validate_replay(OWNER, RUN, after_seq=0)
+
+
+def test_post_terminal_rows_never_replay(env, monkeypatch):
+    writer = env.writer()
+    writer.emit_terminal("cancelled")
+    with env.store.transaction(OWNER) as db:
+        db.execute(
+            "INSERT INTO agent_turn_events VALUES(?,2,'message.delta',?,'[]',?)",
+            (RUN, json.dumps(dict(text="corrupt late row")), NOW),
+        )
+    install_work(monkeypatch)
+    assert asyncio.run(consume(stream_service(env), after=1)) == []
+    frames = asyncio.run(consume(stream_service(env)))
+    assert len(frames) == 1 and frames[0]["seq"] == 1
+
+
+@pytest.mark.parametrize("race", ["page_read", "authorized", "eof_read"])
+def test_late_terminal_is_drained_before_eof(env, monkeypatch, race):
+    # State may be committed before its terminal event. In particular, inject
+    # after the final EOF read returned, before the loop can act on stale data.
+    with env.store.transaction(OWNER) as db:
+        db.execute("UPDATE agent_turns SET state='failed'")
+    env.journal.update_metadata(OWNER, RUN, completionPending=True)
+    appended = False
+
+    async def inject(service, state, function, result):
+        nonlocal appended
+        if function.__name__ == race and not appended:
+            appended = True
+            await asyncio.to_thread(
+                env.journal.append,
+                OWNER,
+                RUN,
+                "turn.completed",
+                dict(status="failed", settlementState="pending"),
+            )
+
+    install_work(monkeypatch, after_read=inject)
+    frames = asyncio.run(asyncio.wait_for(consume(stream_service(env)), 3))
+    assert appended and len(frames) == 1
+    assert frames[0]["payload"]["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "fault", ["disk_full", "rollback", "lease", "lease_mid_batch", "fence", "cancel"]
+)
+def test_failed_barrier_never_sends_and_batch_rolls_back(env, monkeypatch, fault):
+    writer = env.writer(event_batch="on", batch_size=10, batch_seconds=60)
+    writer.append_barrier("turn.started", dict(sessionId=SESSION))
+    for index in range(2, 5):
+        writer.append("message.delta", dict(text=f"{CANARY}-{index}"))
+    old_ack = writer.barrier_state()
+    if fault == "lease":
+        env.clock.now += 61
+    elif fault == "fence":
+        env.writer(fence_epoch=2)
+    elif fault == "cancel":
+        env.journal.update_metadata(OWNER, RUN, cancelRequested=True)
+    elif fault in {"disk_full", "lease_mid_batch"}:
+        original = env.journal._append_event
+
+        def broken(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if result == 3:
+                if fault == "lease_mid_batch":
+                    env.clock.now += 61
+                else:
+                    raise sqlite3.OperationalError(f"database or disk is full {CANARY}")
+            return result
+
+        monkeypatch.setattr(env.journal, "_append_event", broken)
+    else:
+        original = env.store.transaction
+
+        @contextmanager
+        def broken(owner):
+            with env.store.connection(owner) as db:
+                nested = db.in_transaction
+            with original(owner) as db:
+                yield db
+                if not nested:
+                    raise sqlite3.OperationalError(f"commit rollback {CANARY}")
+
+        monkeypatch.setattr(env.store, "transaction", broken)
+    calls = []
+    with pytest.raises(EventWriterError) as caught:
+        writer.send_paid(lambda ack: calls.append(ack))
+    assert calls == [] and writer.pending_count == 0
+    assert [row["seq"] for row in rows(env)] == [1]
+    diagnostic = "".join(traceback.format_exception(caught.value))
+    assert CANARY not in diagnostic and "database or disk" not in diagnostic
+    with pytest.raises(EventWriterError, match="writer_failed"):
+        writer.flush_before_paid_send()
+    if fault != "fence":
+        assert writer.barrier_state() == old_ack
+
+
+def test_real_process_exit_during_batch_leaves_no_partial_rows(env):
+    # Kill the process after real journal INSERTs but before outer COMMIT.
+    script = (
+        "import os, sys; from test_event_writer_and_sse_barrier import *; "
+        "store, db = open_store(sys.argv[1]); j = EventJournal(store, clock=lambda: NOW); "
+        "w = ReliableEventWriter(j, OWNER, RUN, fence_epoch=1, lease_until=NOW+60, "
+        "event_batch='on', batch_seconds=60); "
+        "w.append_many([dict(event_type='message.delta', payload=dict(text='x')) for _ in range(3)]); "
+        "original = j._append_event\n"
+        "def crash(*args, **kwargs):\n"
+        "    result = original(*args, **kwargs)\n"
+        "    if result == 2: os._exit(23)\n"
+        "    return result\n"
+        "j._append_event = crash\n"
+        "w.send_paid(lambda ack: os._exit(99))\n"
+    )
+    child_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    child_env["PYTHONPATH"] = os.pathsep.join(
+        (str(Path(__file__).parent), str(Path(__file__).parents[1] / "src"))
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script, str(env.path)],
+        env=child_env,
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 23, result.stderr.decode()
+    assert rows(env) == []
+    with sqlite3.connect(env.path / "events.sqlite3") as db:
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_paid_callback_observes_durable_intent_on_independent_connection(env):
+    env.db.execute("PRAGMA synchronous=NORMAL")
+    writer = env.writer(event_batch="on", batch_seconds=60)
+    writer.append("message.delta", dict(text="buffered"))
+    assert rows(env) == [] and writer.barrier_state() is None
+    calls = []
+
+    def send(ack):
+        assert not env.db.in_transaction
+        with sqlite3.connect(env.path / "events.sqlite3") as db:
+            assert db.execute("SELECT COUNT(*) FROM agent_turn_events").fetchone()[0] == 1
+            record = json.loads(
+                db.execute("SELECT output_json FROM agent_tool_calls").fetchone()[0]
+            )["eventWriter"]
+            assert record["barrier_reason"] == "paid_send"
+            assert record["last_durable_seq"] == ack.last_durable_seq == 1
+        calls.append(ack)
+        return "sent"
+
+    trace = []
+    env.db.set_trace_callback(trace.append)
+    assert writer.send_paid(send) == "sent"
+    assert len(calls) == 1
+    assert "PRAGMA synchronous=FULL" in trace and "COMMIT" in trace
+    assert env.db.execute("PRAGMA synchronous").fetchone()[0] == 1
+    first = writer.barrier_state()
+    second = writer.flush_before_paid_send()
+    assert second.barrier_id == first.barrier_id + 1 and second.last_durable_seq == 1
+
+
+@pytest.mark.parametrize("finish", ["nested", "terminal", "closed", "callback_error"])
+def test_no_ack_from_savepoint_or_stopped_writer(env, finish):
+    writer = env.writer()
+    calls = []
+    if finish == "terminal":
+        writer.emit_terminal("failed")
+    elif finish == "closed":
+        writer.close()
+    elif finish == "callback_error":
+
+        def send(ack):
+            raise ValueError(CANARY)
+
+        with pytest.raises(EventWriterError) as caught:
+            writer.send_paid(send)
+        assert CANARY not in "".join(traceback.format_exception(caught.value))
+    if finish == "nested":
+        with env.store.transaction(OWNER):
+            with pytest.raises(EventWriterError):
+                writer.send_paid(lambda ack: calls.append(ack))
+    else:
+        with pytest.raises(EventWriterError):
+            writer.send_paid(lambda ack: calls.append(ack))
+    assert calls == []
+
+
+def test_batch_threshold_timer_and_read_fence_invalidation(env, monkeypatch):
+    writer = env.writer(event_batch="on", batch_size=3, batch_seconds=0.02)
+    fence = env.store.validation_fence(OWNER)
+    revision = fence.snapshot()
+    writer.append("message.delta", dict(text="buffered"))
+    assert fence.unchanged(revision)
+    committed = threading.Event()
+    original = env.journal.writer_transaction
+
+    @contextmanager
+    def observe(*args, **kwargs):
+        with original(*args, **kwargs) as db:
+            yield db
+        committed.set()
+
+    monkeypatch.setattr(env.journal, "writer_transaction", observe)
+    assert committed.wait(2)
+    assert [row["seq"] for row in rows(env)] == [1]
+    assert not fence.unchanged(revision)
+    assert writer.barrier_state().last_durable_seq == 1
+    for _ in range(3):
+        writer.append("message.delta", dict(text="threshold"))
+    assert [row["seq"] for row in rows(env)] == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("seq", [0, -1, True, "1", 1.5, 2])
+def test_invalid_sequence_never_admitted(env, seq):
+    writer = env.writer(event_batch="on", batch_seconds=60)
+    with pytest.raises(EventWriterError, match="invalid_sequence"):
+        writer.append("message.delta", dict(text=CANARY), seq=seq)
+    assert writer.pending_count == 0 and rows(env) == []
+    assert writer.append("message.delta", dict(text="ok"), seq=1) == 1
+    with pytest.raises(EventWriterError, match="invalid_sequence"):
+        writer.append("message.delta", dict(text=CANARY), seq=1)
+
+
+def test_invalid_bulk_is_atomic_and_payload_is_frozen(env):
+    writer = env.writer(event_batch="on", batch_seconds=60)
+    with pytest.raises(EventWriterError):
+        writer.append_many(
+            [
+                dict(event_type="message.delta", payload=dict(text="valid"), seq=1),
+                dict(event_type="message.delta", payload=dict(text=CANARY), seq=3),
+            ]
+        )
+    assert writer.pending_count == 0
+    value = dict(text="frozen")
+    writer.append("message.delta", value)
+    value["text"] = CANARY
+    writer.emit_terminal("cancelled")
+    assert CANARY not in json.dumps(rows(env))
+
+
+def test_store_bulk_invalid_middle_and_duplicate_terminal_roll_back(env):
+    for events in (
+        [
+            dict(event_type="message.delta", payload=dict(text="first"), seq=1),
+            dict(event_type="message.delta", payload=dict(text="wrong"), seq=3),
+        ],
+        [
+            dict(
+                event_type="turn.completed",
+                payload=dict(status="failed", settlementState="pending"),
+            )
+        ]
+        * 2,
+    ):
+        with pytest.raises(AgentRuntimeError):
+            env.journal.append_many(OWNER, RUN, events)
+        assert rows(env) == []
+        assert env.db.execute("SELECT state FROM agent_turns").fetchone()[0] == "running"
+
+
+def test_default_off_environment_validation_and_explicit_override(env, monkeypatch):
+    monkeypatch.delenv("WORKBENCH_EVENT_BATCH_MODE", raising=False)
+    writer = env.writer()
+    assert writer.event_batch == "off"
+    writer.append("message.delta", dict(text="immediate"))
+    assert len(rows(env)) == 1
+    writer.close()
+    monkeypatch.setenv("WORKBENCH_EVENT_BATCH_MODE", CANARY)
+    with pytest.raises(EventWriterError, match="invalid_config"):
+        env.writer(fence_epoch=2)
+    writer2 = env.writer(fence_epoch=2, event_batch="off")
+    writer2.close()
+    monkeypatch.setenv("WORKBENCH_EVENT_BATCH_MODE", "on")
+    writer3 = env.writer(fence_epoch=3, batch_seconds=60)
+    assert writer3.event_batch == "on"
+
+
+def test_lease_renewal_stale_claim_and_fence_regression(env):
+    writer = env.writer()
+    writer.renew_lease(lease_until=NOW + 120)
+    env.clock.now += 61
+    assert writer.flush_before_paid_send().fence == 1
+    with pytest.raises(EventWriterError, match="fence_expired"):
+        env.writer()
+    replacement = env.writer(fence_epoch=2, lease_until=NOW + 180)
+    with pytest.raises(EventWriterError, match="fence_expired"):
+        writer.flush_before_paid_send()
+    assert replacement.append("message.delta", dict(text="new owner")) == 1
+
+
+def test_sync_writer_refuses_event_loop_io(env):
+    writer = env.writer()
+
+    async def check():
+        with pytest.raises(EventWriterError, match="event_loop_blocked"):
+            writer.append("message.delta", dict(text="must use context_work"))
+        with pytest.raises(EventWriterError, match="event_loop_blocked"):
+            writer.send_paid(lambda ack: pytest.fail("loop must not send"))
+
+    asyncio.run(check())
+    assert rows(env) == []
+
+
+@pytest.mark.parametrize("change", ["lease", "terminal", "legacy_write", "deleted_session"])
+def test_buffered_admission_rechecks_live_execution(env, change):
+    writer = env.writer(event_batch="on", batch_seconds=60)
+    writer.append("message.delta", dict(text="pending"))
+    if change == "lease":
+        env.clock.now += 61
+    elif change == "terminal":
+        env.journal.append(
+            OWNER, RUN, "turn.completed", dict(status="failed", settlementState="pending")
+        )
+    elif change == "legacy_write":
+        env.journal.append(OWNER, RUN, "message.delta", dict(text="another writer"))
+    else:
+        with env.store.transaction(OWNER) as db:
+            db.execute("UPDATE agent_sessions SET deleted_at=?", (NOW,))
+    with pytest.raises(EventWriterError):
+        writer.append("message.delta", dict(text="must reject"))
+    assert writer.pending_count == 0
+
+
+def test_revoked_buffered_source_rolls_back_entire_batch(env):
+    writer = env.writer(event_batch="on", batch_seconds=60)
+    with env.store.transaction(OWNER) as db:
+        db.execute(
+            "INSERT INTO kb_sources VALUES('report:r','r','report','1',NULL,'title','ready',?,?,?)",
+            (NOW + 1000, NOW, NOW),
+        )
+    writer.append("message.delta", dict(text="no source"))
+    writer.append("message.delta", dict(text=CANARY), source_ids=("report:r",))
+    with env.store.transaction(OWNER) as db:
+        db.execute("UPDATE kb_sources SET state='deleted'")
+    calls = []
+    with pytest.raises(EventWriterError):
+        writer.send_paid(lambda ack: calls.append(ack))
+    assert rows(env) == [] and calls == [] and writer.pending_count == 0
+
+
+def test_timer_failure_is_remembered_without_private_diagnostics(env, monkeypatch, caplog):
+    writer = env.writer(event_batch="on", batch_seconds=0.02)
+    finished = threading.Event()
+
+    def fail(*args, **kwargs):
+        finished.set()
+        raise sqlite3.OperationalError(CANARY)
+
+    monkeypatch.setattr(env.journal, "append_many", fail)
+    writer.append("message.delta", dict(text=CANARY))
+    assert finished.wait(2)
+    # Taking the writer lock waits for the failing timer to finish poisoning it.
+    with pytest.raises(EventWriterError, match="writer_failed"):
+        writer.flush_before_paid_send()
+    assert rows(env) == [] and writer.pending_count == 0
+    assert CANARY not in caplog.text
+
+
+def test_async_paid_callback_is_rejected_and_never_awaited(env):
+    writer = env.writer()
+    calls = []
+
+    async def send(ack):
+        calls.append(ack)
+
+    with pytest.raises(EventWriterError, match="invalid_config"):
+        writer.send_paid(send)
+    with pytest.raises(EventWriterError, match="paid_send_failed"):
+        writer.send_paid(lambda ack: send(ack))
+    assert calls == []
+
+
+def test_parallel_appenders_have_one_contiguous_sequence(env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    writer = env.writer(event_batch="on", batch_size=32, batch_seconds=60)
+
+    def append(index):
+        return writer.append("message.delta", dict(text=f"parallel-{index}"))
+
+    with ThreadPoolExecutor(max_workers=4) as threads:
+        sequences = list(threads.map(append, range(300)))
+    writer.emit_terminal("completed")
+    assert sorted(sequences) == list(range(1, 301))
+    assert [row["seq"] for row in rows(env)] == list(range(1, 302))
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(event_batch=[]),
+        dict(event_batch="ON"),
+        dict(batch_size=True),
+        dict(batch_size=0),
+        dict(batch_seconds=float("nan")),
+        dict(batch_seconds=0),
+        dict(fence_epoch=0),
+        dict(fence_epoch=True),
+        dict(attempt=0),
+        dict(lease_until=float("inf")),
+    ],
+)
+def test_bad_configuration_has_fixed_error_code(env, options):
+    with pytest.raises(EventWriterError, match="invalid_config"):
+        env.writer(**options)
+
+
+def test_oversized_private_event_never_enters_buffer(env):
+    writer = env.writer(event_batch="on", batch_seconds=60)
+    with pytest.raises(EventWriterError) as caught:
+        writer.append("message.delta", dict(text=CANARY * 5000))
+    assert CANARY not in "".join(traceback.format_exception(caught.value))
+    assert rows(env) == [] and writer.pending_count == 0
+
+
+@pytest.mark.parametrize("fault", ["lease", "fence"])
+def test_fence_change_while_commit_returns_still_blocks_paid_callback(env, monkeypatch, fault):
+    writer = env.writer(event_batch="on", batch_seconds=60)
+    writer.append("message.delta", dict(text="committed before lease changed"))
+    original = env.journal.writer_transaction
+    changed = False
+
+    @contextmanager
+    def after_commit(*args, **kwargs):
+        nonlocal changed
+        with original(*args, **kwargs) as db:
+            yield db
+        if not changed:
+            changed = True
+            if fault == "lease":
+                env.clock.now += 61
+            else:
+                env.writer(fence_epoch=2)
+
+    monkeypatch.setattr(env.journal, "writer_transaction", after_commit)
+    calls = []
+    with pytest.raises(EventWriterError, match="fence_expired"):
+        writer.send_paid(lambda ack: calls.append(ack))
+    assert calls == [] and writer.pending_count == 0
+    # This was a committed batch, not a partial transaction. Do not undo history
+    # or infer that a durable intent means the provider was called.
+    assert [row["seq"] for row in rows(env)] == [1]
+
+
+def test_recovery_can_query_receipt_without_claiming_previous_writer(env):
+    writer = env.writer()
+    assert read_barrier_state(env.journal, OWNER, RUN) is None
+    ack = writer.emit_terminal("failed")
+    fresh_journal = EventJournal(env.store)
+    assert read_barrier_state(fresh_journal, OWNER, RUN) == ack
+    fence = env.store.validation_fence(OWNER)
+    revision = fence.snapshot()
+    assert read_barrier_state(fresh_journal, OWNER, RUN).terminal_seq == 1
+    assert fence.unchanged(revision)
+
+
+def test_corrupt_receipt_never_masquerades_as_ack(env):
+    writer = env.writer()
+    writer.flush_before_paid_send()
+    with env.store.transaction(OWNER) as db:
+        record = env.journal.metadata(db, RUN)["eventWriter"] | dict(last_durable_seq=-1)
+        env.journal.update_metadata(OWNER, RUN, eventWriter=record)
+    with pytest.raises(EventWriterError, match="storage_failed"):
+        read_barrier_state(env.journal, OWNER, RUN)
+
+
+def test_cancelled_dispatch_poisons_writer_without_retry(env):
+    writer = env.writer()
+
+    def cancelled(ack):
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        writer.send_paid(cancelled)
+    with pytest.raises(EventWriterError, match="writer_failed"):
+        writer.send_paid(lambda ack: pytest.fail("must not retry unknown dispatch"))
