@@ -1,5 +1,6 @@
 """Deterministic bilingual lexical selection; no model or external service."""
 
+import os
 import re
 from collections import defaultdict, deque
 
@@ -121,3 +122,103 @@ def excerpt_files(files, entries, mode):
             )
         )
     return result
+
+
+def range_tools_enabled():
+    """Opt in explicitly; legacy selection has no dependency on this switch."""
+    return os.environ.get("WORKBENCH_RANGE_TOOLS_MODE", "off").strip().lower() in {
+        "on",
+        "enabled",
+    }
+
+
+class EvidenceRangeError(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def evidence_segment_indices(segments, *, page=None, segment_range=None, line_range=None):
+    """Select whole existing segments, never slice text or synthesize positions.
+
+    Segment/line bounds are inclusive and one-based. A line interval expands to
+    every overlapping segment (including a complete JSON/code/table segment).
+    Physical pages and line numbers come only from the persisted location map.
+    """
+    if not range_tools_enabled():
+        raise EvidenceRangeError("disabled")
+    if sum(value is not None for value in (page, segment_range, line_range)) > 1:
+        raise EvidenceRangeError("invalid_request")
+    if page is not None:
+        if type(page) is not int or page < 1:
+            raise EvidenceRangeError("invalid_request")
+        indices = [i for i, s in enumerate(segments) if s.get("location", {}).get("page") == page]
+    elif segment_range is not None or line_range is not None:
+        bounds = segment_range if segment_range is not None else line_range
+        if (
+            not isinstance(bounds, (list, tuple))
+            or len(bounds) != 2
+            or any(type(n) is not int or n < 1 for n in bounds)
+            or bounds[1] < bounds[0]
+        ):
+            raise EvidenceRangeError("invalid_request")
+        first, last = bounds
+        if segment_range is not None:
+            if last > len(segments):
+                raise EvidenceRangeError("range_out_of_bounds")
+            indices = list(range(first - 1, last))
+        else:
+            locations = [s.get("location", {}) for s in segments]
+            ends = [p["lineEnd"] for p in locations if type(p.get("lineEnd")) is int]
+            if not ends:
+                raise EvidenceRangeError("unsupported_range")
+            if last > max(ends):
+                raise EvidenceRangeError("range_out_of_bounds")
+            indices = [
+                i
+                for i, loc in enumerate(locations)
+                if type(loc.get("lineStart")) is int
+                and type(loc.get("lineEnd")) is int
+                and loc["lineStart"] <= last
+                and loc["lineEnd"] >= first
+            ]
+    else:
+        return list(range(len(segments)))
+    if not indices:
+        raise EvidenceRangeError("range_out_of_bounds")
+    return indices
+
+
+def evidence_range_index(segments, included=()):
+    """Describe the exact complement using model-readable segment ranges."""
+    if not range_tools_enabled():
+        raise EvidenceRangeError("disabled")
+    included = set(included)
+    omitted, start = [], None
+    for index in range(len(segments) + 1):
+        missing = index < len(segments) and index not in included
+        if missing and start is None:
+            start = index
+        elif not missing and start is not None:
+            omitted.append({"segment_range": [start + 1, index]})
+            start = None
+    pages = [s.get("location", {}).get("page") for s in segments]
+    return dict(
+        omitted_ranges=omitted,
+        total_segments=len(segments),
+        total_pages=max((p for p in pages if type(p) is int and p > 0), default=0),
+        total_chars=sum(len(s["text"]) for s in segments),
+    )
+
+
+def evidence_preview_indices(segments, query, state, *, limit=12):
+    """Keep head/tail and existing lexical/representative seeds, deterministically."""
+    if not range_tools_enabled():
+        raise EvidenceRangeError("disabled")
+    if type(limit) is not int or not 1 <= limit <= 50 or not isinstance(query, str):
+        raise EvidenceRangeError("invalid_request")
+    if not segments:
+        return []
+    ranked, _ = ranked_segments([{"segments": segments}], query, state)
+    chosen = list(dict.fromkeys([0, len(segments) - 1] + [i for _, i in ranked]))
+    return sorted(chosen[:limit])
