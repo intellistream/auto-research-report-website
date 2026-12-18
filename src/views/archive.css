@@ -18,8 +18,12 @@
   flex: 1; background: var(--bg-subtle); border: 1px solid var(--border-subtle); color: var(--ink-secondary);
   padding-inline: 14px; border-radius: 11px; height: 46px;
 }
-.archive-tools > div:focus-within { border-color: var(--brand-primary); box-shadow: 0 0 0 3px var(--brand-ring); }
-.archive-tools input { flex: 1; min-width: 0; height: 100%; outline: none; color: var(--ink-primary); font-size: 15px; }
+.archive-tools > div:has(input:focus) { border-color: var(--brand-primary); box-shadow: 0 0 0 3px var(--brand-ring); }
+.archive-tools input { flex: 1; min-width: 0; height: 100%; color: var(--ink-primary); font-size: 15px; }
+.archive-tools input::placeholder { color: var(--ink-secondary); }
+@media (forced-colors: none) {
+  .archive-tools > div:has(input:focus) input:focus-visible { outline: none; }
+}
 .archive-tools > div button { width: 38px; margin-right: -10px; }
 .archive-tools > button {
   font-size: 14px; font-weight: 600; padding-inline: 18px; border-radius: 11px; min-height: 46px;

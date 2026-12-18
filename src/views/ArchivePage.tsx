@@ -2,7 +2,7 @@ import inferenceStages from "../inference-stages.json";
 import { normalizeTerms } from "../navigation-terms";
 import { DailyReportReader } from "../pages/reader-pages";
 import { useReaderIntent } from "../pages/useReaderIntent";
-import { useMemo, useRef, useState } from "react";
+import { startTransition, useMemo, useOptimistic, useRef, useState } from "react";
 import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Download, Layers, Search, SlidersHorizontal, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "../pages/chapter-intros";
@@ -19,6 +19,27 @@ const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "�
 function getWeekday(day: string) {
   const d = new Date(`${day}T00:00:00Z`);
   return Number.isNaN(d.getTime()) ? "" : weekdays[d.getUTCDay()];
+}
+
+function ArchiveSearch({ query, onSearch }: { query: string; onSearch: (value: string) => void }) {
+  // Keep keystrokes synchronous while the router updates the result list.
+  const [value, setValue] = useOptimistic(query);
+  const input = useRef<HTMLInputElement>(null);
+  function search(next: string) {
+    startTransition(() => {
+      setValue(next);
+      onSearch(next);
+    });
+  }
+  return <div>
+    <Search size={18} aria-hidden />
+    <input ref={input} type="search" aria-label="搜索日报" placeholder="搜日期、关键词或 PR 编号" value={value}
+      onChange={event => search(event.target.value)} />
+    {value && <button type="button" aria-label="清空搜索" onClick={() => {
+      search("");
+      input.current?.focus();
+    }}><X size={16} /></button>}
+  </div>;
 }
 
 export default function ArchivePage({ catalog, days }: { catalog: Catalog; days: string[] }) {
@@ -138,12 +159,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
       <div className="archive-layout">
         <div>
           <div className="archive-tools">
-            <div>
-              <Search size={18} aria-hidden />
-              <input type="search" aria-label="搜索日报" placeholder="搜日期、关键词或 PR 编号" value={q}
-                onChange={event => updateParam("q", event.target.value)} />
-              {q && <button type="button" aria-label="清空搜索" onClick={() => updateParam("q", "")}><X size={16} /></button>}
-            </div>
+            <ArchiveSearch query={q} onSearch={value => updateParam("q", value)} />
             <button type="button" aria-label="筛选" onClick={() => show("filter")}>
               <SlidersHorizontal size={17} /><span>筛选</span>{filters.length || null}
             </button>
