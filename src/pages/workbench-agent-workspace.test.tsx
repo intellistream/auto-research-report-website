@@ -2030,6 +2030,77 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
     expect(composer().value).toBe("需要调研的原始问题");
     expect(document.querySelector('[data-kind="skill"]')).toBeTruthy(); expect(document.querySelector('[data-kind="report"]')).toBeTruthy();
   });
+  function addReportToDraft() {
+    searchMention("报告："); fireEvent.click(screen.getAllByRole("option", { name: "@报告：同名报告" })[0]);
+    fireEvent.change(composer(), { target: { value: "另一个问题" } });
+  }
+  async function removeReportAndSend(confirmCount: number) {
+    const remove = screen.getByRole("button", { name: "移除引用：同名报告" }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(false);
+    fireEvent.click(remove);
+    expect(screen.queryByRole("button", { name: "移除引用：同名报告" })).toBeNull();
+    const message = "另一个普通问题，不引用报告";
+    await send(message);
+    expect(turnPosts()).toHaveLength(1);
+    const [post] = calls("/api/agent/sessions/s1/turns", "POST");
+    expect(JSON.parse(String(post[1]?.body))).toMatchObject({ message, tool: "auto_retrieval", references: [] });
+    expect(confirmations()).toHaveLength(confirmCount);
+  }
+  it.each(["lost", "remount", "untouched", "confirmed", "reconciled"])(
+    "removes a report from an independent draft after research confirmation (%s)", async outcome => {
+      cards = [researchCard()];
+      const composerDraftStore = createComposerDraftStore();
+      const view = show(undefined, { composerDraftStore }); await ready();
+      await screen.findByRole("region", { name: "深度研究确认" });
+      addReportToDraft();
+      if (outcome !== "untouched") {
+        if (outcome !== "confirmed") intercept = path => path.endsWith("/confirm") ? Promise.reject(new TypeError("lost")) : undefined;
+        fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+        if (outcome === "confirmed") await screen.findByRole("region", { name: "研究进度" });
+        else await screen.findByRole("heading", { name: "已提交，正在确认" });
+      }
+      if (outcome === "remount") {
+        view.unmount();
+        show(undefined, { composerDraftStore }); await ready();
+        expect(composer().value).toBe("另一个问题");
+        expect(screen.getByRole("heading", { name: "已提交，正在确认" })).toBeTruthy();
+      }
+      if (outcome === "reconciled") {
+        cards = [researchCard({ status: "confirmed", jobId: "j-confirmed" })];
+        fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+        await screen.findByRole("region", { name: "研究进度" });
+        await waitFor(() => expect(screen.queryByRole("heading", { name: "已提交，正在确认" })).toBeNull());
+      }
+      await removeReportAndSend(outcome === "untouched" ? 0 : 1);
+    });
+  it("removes the skill and report after a lost composer research confirmation without creating another card", async () => {
+    await researchFromComposer();
+    intercept = path => path.endsWith("/confirm") ? Promise.reject(new TypeError("lost")) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    const remove = screen.getByRole("button", { name: "移除技能：深度研究" }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(false);
+    fireEvent.click(remove);
+    expect(screen.queryByRole("button", { name: "移除技能：深度研究" })).toBeNull();
+    await removeReportAndSend(1);
+    expect(screen.getAllByRole("region", { name: "深度研究确认" })).toHaveLength(1);
+    expect(calls(/\/research-drafts$/, "POST")).toHaveLength(1);
+  });
+  it("removes a report after refreshing a lost session rename", async () => {
+    show(); await ready(); addReportToDraft();
+    const path = "/api/agent/sessions/s1";
+    intercept = (url, init) => url === path && init.method === "PATCH" ? Promise.reject(new TypeError("lost")) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "对话操作：A 第一对话" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名对话：A 第一对话" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "重命名对话" }), { target: { value: "新名称" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存名称" }));
+    await screen.findByRole("heading", { name: "已提交，正在确认" });
+    const reads = calls(path, "GET").length;
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await ready();
+    expect(calls(path, "GET")).toHaveLength(reads + 1);
+    expect(calls(path, "PATCH")).toHaveLength(1);
+    await removeReportAndSend(0);
+  });
   it.each(["prepare", "confirm"])("does not erase new input typed while awaiting %s", async phase => {
     const pending = deferred<Response>();
     await researchFromComposer();

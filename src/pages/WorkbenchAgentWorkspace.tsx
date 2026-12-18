@@ -1458,12 +1458,20 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   }
   // Recheck live ownership inside callbacks, including callbacks held by a reader
   // rendered before quarantine. Recovery submits its immutable snapshot separately.
-  function canPrefill() {
+  function canEditDraft() {
     const selected = current.current, id = selected.activeSessionId;
     return canWrite() && sessionConfirmed(selected) && !writeLock.current && !turnUncertain()
       && selected.activeTurn?.failure?.category !== "status_unknown"
-      && (!id || (!pendingNatureRef.current.has(id) && !pendingTurnOpRef.current.has(id)
-        && !unresolvedBySessionRef.current.has(id) && pendingResearchConfirm.current?.sessionId !== id));
+      && (!id || (!pendingNatureRef.current.has(id) && !pendingTurnOpRef.current.has(id)));
+  }
+  function canEditComposer() {
+    return contextCurrent() && canEditDraft() && foreignPendingProject() === undefined
+      && !busy && !reconciling && !nature.preparing && !nature.uncertain;
+  }
+  // Unrelated session writes block external prefills, but do not own the current draft.
+  function canPrefill() {
+    const id = current.current.activeSessionId;
+    return canEditDraft() && (!id || (!unresolvedBySessionRef.current.has(id) && pendingResearchConfirm.current?.sessionId !== id));
   }
   function editText(text: string) {
     if (!contextCurrent() || sourceRevoked.current || turnUncertain() || foreignPendingProject() !== undefined
@@ -2295,16 +2303,16 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             <button type="button" onClick={() => handlePendingQuestion(false)}>放弃新问题</button>
           </div>}
           {quarantined && <p role="status">会话详情尚未确认，草稿已暂存。若加载失败，请刷新状态。</p>}
-          {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!props.available || sourceRevoked.current || busy || nature.preparing || uncertain || !sessionReady}
+          {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!canEditComposer()}
           textDisabled={!(props.available || props.draftEditable) || sourceRevoked.current || cleared.current || busy || nature.preparing || (uncertain && !nature.retryMatches) || !sessionReady}
           revocationEditorEpoch={revocationEditorEpoch}
           settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, parseVersion: file.parseVersion || undefined, label: file.filename }))}
           streaming={!!composerTurnId} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}
           onTextInput={editText}
-          onChange={patch => { if (!contextCurrent() || !canPrefill()) return; setComposerNotice(""); dispatch({ type: "COMPOSER", patch }); }} onSelectSkill={skill => {
-            if (!contextCurrent() || !canPrefill()) return;
+          onChange={patch => { if (!canEditComposer()) return; setComposerNotice(""); dispatch({ type: "COMPOSER", patch }); }} onSelectSkill={skill => {
+            if (!canEditComposer()) return;
             dispatch({ type: "COMPOSER", patch: { selectedSkill: skill } });
-          }} onAddReference={reference => { if (!contextCurrent() || !canPrefill()) return; if (reference.fileId && state.composer.excludedFileIds?.includes(reference.fileId)) { setComposerNotice("该文件已选择本轮略过，请先取消略过。"); return; } dispatch({ type: "ADD_REFERENCE", reference }); }} onSend={text => void sendTurn(undefined, text)} onCancelTurn={() => void cancelTurn(isTurnStreaming(state.activeTurn) ? undefined : composerTurnId)} /></div></div>
+          }} onAddReference={reference => { if (!canEditComposer()) return; if (reference.fileId && state.composer.excludedFileIds?.includes(reference.fileId)) { setComposerNotice("该文件已选择本轮略过，请先取消略过。"); return; } dispatch({ type: "ADD_REFERENCE", reference }); }} onSend={text => void sendTurn(undefined, text)} onCancelTurn={() => void cancelTurn(isTurnStreaming(state.activeTurn) ? undefined : composerTurnId)} /></div></div>
       </main>
       <WorkbenchWorkspaceResize width={readerWidth.width} onChange={readerWidth.change} label="调整右侧报告栏宽度" min={30} max={62} step={2} shiftStep={5} edge="right" unit="%" containerWidth={() => splitRef.current?.getBoundingClientRect().width || window.innerWidth || 1280} className="wb-agent-reader-resizer" ariaControls={readerId} />
       <section ref={readerRef} className="wb-agent-reader" id={readerId} role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}><div className="wb-agent-mobile-tabs"><button onClick={closeReader}>回对话</button></div><header className="wb-agent-reader-heading" hidden={!!state.reader.jobId && nature.panelProps.activeTab === "当前成果" && (nature.panelProps.reportFocused || !nature.panelProps.data?.runIds.length)}><h2><FileText size={17} aria-hidden="true" />{nature.panelProps.activeTab === "当前成果" && nature.panelProps.reportFocused ? "项目报告" : "研究成果"}</h2><div className="wb-agent-actions">
