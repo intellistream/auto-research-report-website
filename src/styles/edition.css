@@ -126,7 +126,7 @@
   background: none;
   border-radius: var(--radius-xs);
 }
-[data-edition] .site-nav-desktop a svg { display: none; }
+[data-edition] .site-nav-desktop a:not(.site-inference-lab) svg { display: none; }
 [data-edition] .site-nav-desktop a:hover { color: var(--ink-primary); background: var(--bg-subtle); }
 [data-edition] .site-nav-desktop a[aria-current] { color: var(--brand-primary); background: transparent; }
 [data-edition] .site-nav-desktop a[aria-current]::after {

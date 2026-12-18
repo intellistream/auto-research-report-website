@@ -144,7 +144,7 @@ describe("research assistant minimize and restore", () => {
     const menu = screen.getByRole("button", { name: "展开导航菜单" });
     fireEvent.click(menu);
     const nav = screen.getByRole("navigation", { name: "移动端主导航" });
-    fireEvent.keyDown(within(nav).getByRole("link", { name: "贡献者" }), { key: "Escape" });
+    fireEvent.keyDown(within(nav).getByRole("link", { name: "负载分析" }), { key: "Escape" });
     expect(document.activeElement).toBe(menu);
     expect(menu.getAttribute("aria-expanded")).toBe("false");
   });
