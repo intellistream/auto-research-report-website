@@ -4,7 +4,6 @@ import { BookOpen, ChevronDown, ChevronRight, Folder, Library, MessageSquare, Pa
 import type { MemberRole, Study } from "./workbench-api";
 import type { AgentSession } from "./workbench-agent-contracts";
 import type { AgentWorkspaceState } from "./workbench-agent-state";
-import WorkbenchAccount from "../shell/WorkbenchAccount";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
 import WorkbenchAgentMenu from "./WorkbenchAgentMenu";
 
@@ -99,7 +98,7 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
         <div className="wb-agent-project-group"><h3 className="wb-agent-group-title">项目</h3><button className="wb-agent-icon-button" aria-label="新建项目" title="新建项目" disabled={writeDisabled} onClick={() => edit("create", "", "")}><Plus size={16} aria-hidden="true" /></button></div><ul className="wb-agent-project-tree" aria-label="项目与对话">{state.projects.map(projectRow)}</ul>
         <section className="wb-agent-standalone" data-drop-target={dropTarget === "standalone"} onDragOver={event => over(event, null)} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropTarget(null); }} onDrop={event => drop(event, null)}><h3 className="wb-agent-group-title">未归入项目</h3>{sessions(state.sessions.filter(item => item.studyId === null))}</section>
       </div>
-      <footer className="wb-agent-sidebar-footer"><button onClick={props.onMemory}><Library size={18} aria-hidden="true" />我的记忆<ChevronRight size={15} aria-hidden="true" /></button><WorkbenchAccount /></footer>
+      <footer className="wb-agent-sidebar-footer"><button onClick={props.onMemory}><Library size={18} aria-hidden="true" />我的记忆<ChevronRight size={15} aria-hidden="true" /></button></footer>
     </div>
     {editing && <WorkbenchAgentDialog title={editing.kind === "create" ? "新建项目" : editLabel} onClose={() => setEditing(null)}>
       <form onSubmit={event => { event.preventDefault(); if (!name.trim() || writeDisabled) return;

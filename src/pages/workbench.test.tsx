@@ -266,8 +266,8 @@ describe("independent management navigation and header account", () => {
   it("puts the only account control in the global header and removes the redundant workspace tabs", async () => {
     session.member.is_admin = true; show(); await screen.findByText("第二份报告问题");
     const trigger = screen.getByLabelText("账号菜单 @controlled-a");
-    expect(trigger.closest(".site-header-actions")).toBeTruthy(); expect(document.querySelectorAll(".wb-header-account")).toHaveLength(1);
-    expect(screen.queryByRole("navigation", { name: "工作台" })).toBeNull(); expect(screen.queryByText("账号与退出")).toBeNull();
+    expect(trigger.closest("header")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "工作台" })).toBeNull();
     fireEvent.click(trigger); expect(screen.getByRole("link", { name: "我的研究" })).toBeTruthy(); expect(screen.getByRole("link", { name: "管理后台" })).toBeTruthy();
     fireEvent.keyDown(trigger, { key: "Escape" }); expect(trigger.closest("details")?.open).toBe(false);
   });

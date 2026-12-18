@@ -2,7 +2,6 @@
 .site-shell-root:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) { height: 100dvh; min-height: 0; overflow: hidden; }
 .site-shell-root:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) > .site-workspace { flex: 1 1 0; min-height: 0; overflow: hidden; }
 .site-shell-root:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) > .site-footer { display: none; }
-.site-shell-root:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) .site-header .wb-header-account { display: none; }
 .docx-main:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) { max-width: none; height: 100%; padding: 16px 20px; }
 .workbench:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) { display: flex; flex-direction: column; max-width: none; height: 100%; min-height: 0; }
 .workbench:has([data-workbench-view="research"]:not([hidden]) .wb-agent-workspace) > .wb-notice { flex: 0 0 auto; }
@@ -50,7 +49,6 @@
 .wb-agent-workspace .wb-agent-menu { position: absolute; top: 100%; right: 0; z-index: 35; width: 218px; padding: 4px; border: 1px solid var(--border-default); border-radius: 9px; background: var(--bg-surface); box-shadow: 0 8px 28px #0002; }
 .wb-agent-workspace .wb-agent-menu button { display: flex; justify-content: flex-start; width: 100%; border: 0; background: transparent; color: var(--ink-primary); text-align: left; font-size: 13px; }
 .wb-agent-workspace .wb-agent-menu .wb-agent-danger { color: var(--status-warn-ink, #a33d32); border-top: 1px solid var(--border-default); border-radius: 0 0 5px 5px; }
-.wb-agent-workspace .wb-agent-sidebar-footer { padding: 10px 12px; overflow: visible; }
 .wb-agent-workspace .wb-agent-sidebar-footer > button { width: 100%; justify-content: flex-start; padding: 8px; border: 0; background: transparent; color: var(--ink-secondary); font-size: 13px; }
 .wb-agent-workspace .wb-agent-sidebar-footer > button svg:last-child { margin-left: auto; }
 .wb-agent-workspace .wb-agent-sidebar-rail { display: flex; align-items: center; gap: 12px; flex-direction: column; padding: 12px 0; height: 100%; }
@@ -171,9 +169,6 @@
 .wb-agent-workspace .wb-agent-new-actions > .wb-agent-menu-anchor { top: 0; }
 .wb-agent-workspace .wb-agent-new-actions .wb-agent-more { opacity: 1; }
 .wb-agent-workspace .wb-agent-title-edit { min-height: 28px; padding: 0 2px; border: 0; color: var(--ink-primary); background: transparent; font-weight: 600; }
-.wb-agent-workspace .wb-agent-sidebar-footer .wb-header-account { width: 100%; }
-.wb-agent-workspace .wb-agent-sidebar-footer .wb-header-account summary { width: 100%; padding: 8px; justify-content: flex-start; }
-.wb-agent-workspace .wb-agent-sidebar-footer .wb-account-menu { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; width: min(20rem, 100%); max-height: 65dvh; overflow-y: auto; }
 .wb-agent-dialog .wb-agent-knowledge-settings { margin: 0; border: 0; padding: 0; }
 .wb-agent-dialog .wb-agent-switch-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--border-default); }
 .wb-agent-dialog .wb-agent-switch-row small { display: block; color: var(--ink-secondary); font-size: 12px; margin-top: 3px; }

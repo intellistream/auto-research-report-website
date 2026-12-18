@@ -62,8 +62,7 @@
 .wb-agent-workspace :is(.wb-agent-sidebar-heading, .wb-agent-heading, .wb-agent-reader-heading) { display: flex; align-items: center; justify-content: space-between; gap: .65rem; flex: 0 0 auto; min-height: 4.75rem; padding: .85rem 1.15rem; border-bottom: 1px solid var(--border-default, #d0ded5); }
 .wb-agent-workspace :is(.wb-agent-heading, .wb-agent-reader-heading) > div:first-child { min-width: 0; }
 .wb-agent-workspace :is(.wb-agent-heading, .wb-agent-reader-heading) h2 { margin: .15rem 0; font-size: 1rem; font-weight: 600; }
-.wb-agent-workspace .wb-agent-sidebar-footer { flex: 0 0 auto; padding: .75rem; border-top: 1px solid var(--border-default, #d0ded5); }
-.wb-agent-workspace .wb-agent-sidebar-footer { max-height: 38%; overflow-y: auto; }
+.wb-agent-workspace .wb-agent-sidebar-footer { flex: 0 0 auto; padding: 10px 12px; border-top: 1px solid var(--border-default, #d0ded5); }
 .wb-agent-workspace .wb-agent-composer-slot { flex: 0 0 auto; min-width: 0; }
 .wb-agent-workspace .wb-agent-reader > .wb-report-panel { flex: 1 1 0; min-height: 0; }
 .wb-agent-workspace .wb-agent-main > .wb-overview-split { flex: 1 1 0; min-height: 0; overflow-y: auto; }
