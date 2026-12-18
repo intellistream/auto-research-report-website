@@ -116,7 +116,8 @@ describe("refactored website views", () => {
       </MemoryRouter>,
     );
     expect(specHtml).toContain("一次 Target 前向");
-    expect(specHtml).toContain("从零开始，如何阅读本专题");
+    expect(specHtml).toContain('id="specdec-research-heading">从机制走向研究问题</h2>');
+    expect(specHtml).toContain("view=analysis&amp;problem=history");
     expect(specHtml).toContain("草稿如何生成，候选如何组织？");
     expect(specHtml).toContain("接受更多，就一定更快吗？");
     expect(specHtml).toContain("PR 与趋势");

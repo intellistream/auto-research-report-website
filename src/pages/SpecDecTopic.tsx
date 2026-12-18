@@ -5,8 +5,6 @@ import type { Topic } from "./TopicPages";
 import SpecDecGuide from "./SpecDecGuide";
 import SpecDecCommunity from "./SpecDecCommunity";
 import SpecDecAnalysis from "./SpecDecAnalysis";
-import { specDecProblems } from "./specdec-analysis";
-import { specDecEvidence } from "./specdec-evidence";
 
 const title = "Speculative Decoding";
 const path = "/topics/speculative-decoding";
@@ -24,8 +22,10 @@ export default function SpecDecTopic({ topic }: { topic: Topic }) {
   const part = query.get("part");
   // Retired report/paper URLs resolve to active sections without exposing frozen readers.
   const legacyReport = view === "report" || (!view && (query.has("read") || part?.startsWith("survey-")));
-  const section = view === "analysis" ? "analysis" : view === "evidence" || legacyReport ? "evidence" : "guide";
-  const hasAnalysisTarget = section === "analysis" && Boolean(query.get("problem") || query.get("card"));
+  const hasTarget = Boolean(query.get("problem") || query.get("card"));
+  const section = view === "evidence" || legacyReport ? "evidence"
+    : view === "analysis" || (!view && hasTarget) ? "analysis" : "guide";
+  const hasAnalysisTarget = section === "analysis" && hasTarget;
   useEffect(() => { if (!part && !hasAnalysisTarget) window.scrollTo(0, 0); }, [section, part, hasAnalysisTarget]);
 
   return <TopicDetailLayout
