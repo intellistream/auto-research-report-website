@@ -486,13 +486,16 @@ async def _joined_read(function, *args, **kwargs):
 
     task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
     try:
-        return await asyncio.shield(task)
+        # wait() leaves the child alive on caller cancellation without creating
+        # a shield future that can log an unobserved late exception on 3.14.
+        await asyncio.wait((task,))
+        return task.result()
     except asyncio.CancelledError:
         if (stop := kwargs.get("cancelled")) is not None:
             stop.set()
         while not task.done():
-            with suppress(Exception, asyncio.CancelledError):
-                await asyncio.shield(task)
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait((task,))
         # Only our source deadline may yield to a late integrity failure.
         # External cancellation (including one during join) always wins.
         error = None if task.cancelled() else task.exception()

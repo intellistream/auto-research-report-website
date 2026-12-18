@@ -6,7 +6,8 @@ import { chromium } from "playwright-core";
 import { build } from "vite";
 
 // Mount the real preview on an isolated origin. jsdom cannot verify sandbox navigation.
-test("original report TOC scrolls inside the same document for both report formats", { timeout: 20000 }, async t => {
+// Include Vite compilation and browser startup; per-action deadlines remain 5s.
+test("original report TOC scrolls inside the same document for both report formats", { timeout: 60000 }, async t => {
   const entry = resolve("report-preview-fixture.jsx");
   const bundle = await build({
     configFile: false, logLevel: "error", publicDir: false,

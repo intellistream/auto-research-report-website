@@ -264,7 +264,16 @@ def test_selected_versions_reach_actual_request_complete_ordered_and_unrouted(fi
     [dict(max_request_bytes=8192), dict(context_window_tokens=8192, max_tokens=64)],
 )
 def test_required_file_over_limit_never_calls_provider_and_releases_reservation(files, options):
-    file = h.ready(files, text="Long selected material with position and original text. " * 250)
+    # The text parser normally splits long lines into 3000-character leaves.
+    # This fixture needs one indivisible leaf, not a file that can be excerpted.
+    from research_workbench.local_files.parsing import segments_text
+
+    text = "Long selected material with position and original text. " * 250
+    parsed = segments_text("placeholder", "txt")
+    parsed["segments"][0].update(text=text)
+    parsed["segments"][0]["location"]["charEnd"] = len(text)
+    files[2].parser = lambda owner, job: dict(ok=True, result=parsed)
+    file = h.ready(files, text=text)
     calls = []
     client = model(
         files, lambda request: calls.append(request) or response("unexpected"), **options

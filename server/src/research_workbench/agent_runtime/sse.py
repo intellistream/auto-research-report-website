@@ -1615,13 +1615,25 @@ class StreamCoordinator:
                         return
 
                     def frame_read(worker, snapshot):
+                        validation = worker.kb_store.validation_fence(snapshot.owner_user_id)
+                        revision = validation.snapshot()
                         if not authorized(worker, snapshot):
-                            return None
-                        return worker.journal.frame(snapshot.owner_user_id, snapshot.turn_id, event)
+                            return validation, revision, None
+                        return (
+                            validation,
+                            revision,
+                            worker.journal.frame(snapshot.owner_user_id, snapshot.turn_id, event),
+                        )
 
-                    frame = await read(frame_read)
-                    if frame is None or superseded.is_set() or state.revoked_event.is_set():
-                        return
+                    while True:
+                        validation, revision, frame = await read(frame_read)
+                        if frame is None or superseded.is_set() or state.revoked_event.is_set():
+                            return
+                        # A writer may commit after the worker's source check
+                        # but before this task resumes. Revalidate off-loop;
+                        # never deliver that stale authorization result.
+                        if validation.unchanged(revision):
+                            break
                     after = event["seq"]
                     yield frame
                     if event["event_type"] == "turn.completed":
@@ -1658,7 +1670,7 @@ class StreamCoordinator:
                 if state.terminal and not page:
                     # A terminal event may have been appended while a heartbeat
                     # yield was suspended. Re-read before deciding to close.
-                    if high <= after:
+                    if private in TERMINAL_STATES and high <= after:
                         return
                     continue
                 # A takeover/revocation wakes the old iterator without waiting for

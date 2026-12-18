@@ -985,8 +985,25 @@ class UserKBStore:
         if self.pool.data_dir != self.data_dir:
             raise ValueError("pool directory mismatch")
 
+    def validation_fence(self, owner_user_id):
+        from .read_fence import read_fence
+
+        return read_fence(self.data_dir, validate_strict_user_id(owner_user_id))
+
+    @contextmanager
     def connection(self, owner_user_id):
-        return self.pool.acquire(owner_user_id)
+        fence = self.validation_fence(owner_user_id)
+        with self.pool.acquire(owner_user_id) as db:
+            before = db.total_changes
+            try:
+                yield db
+            finally:
+                try:
+                    changed = db.total_changes != before
+                except sqlite3.Error:
+                    changed = True
+                if changed:
+                    fence.changed()
 
     @contextmanager
     def read_snapshot(self, owner_user_id):
@@ -1019,7 +1036,7 @@ class UserKBStore:
 
     @contextmanager
     def transaction(self, owner_user_id):
-        with self.connection(owner_user_id) as db:
+        with self.connection(owner_user_id) as db, self.validation_fence(owner_user_id).writing():
             nested = db.in_transaction
             savepoint = "kb_" + uuid4().hex
             with nullcontext() if nested else writer_attempt(db):
