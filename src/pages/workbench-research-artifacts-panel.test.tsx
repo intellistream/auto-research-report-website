@@ -913,3 +913,25 @@ it.each([["", 1], [" ", 2], ["，", 2], ["另见", 2]] as const)(
     expect(onOriginal).toHaveBeenCalledWith(anchor);
   },
 );
+
+
+it("matches equal-length inline backtick runs before interpreting citations", () => {
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const half = "[材料:" + id + " p.2]";
+  const full = "[材料：" + id + " p.2]";
+  const sample = "示例`" + half + full;
+  const { anchor, onOriginal } = citationProps();
+  const target = { anchor: { ...anchor, location: { kind: "pdf" as const, page: 2 } }, label: "原文" };
+  const anchors = new Map([[half, target], [full, target]]);
+  const { container } = render(<>{renderSafeSkillMarkdown("``" + sample + "``", { anchors, onOriginal })}</>);
+  expect(container.querySelectorAll("button")).toHaveLength(0);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+});
+
+it("leaves unmatched runs literal and folds only outside matched inline code", () => {
+  const pair = halfPage + fullPage;
+  const { container } = renderCitations("`未闭合 ```a``" + pair + "```" + pair);
+  expect(container.querySelector("code")?.textContent).toBe("a``" + pair);
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+  expect(container.textContent).toContain("`未闭合");
+});

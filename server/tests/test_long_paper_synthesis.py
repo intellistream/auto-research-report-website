@@ -762,3 +762,38 @@ def test_minimum_frozen_budget_prioritizes_closing_appendix(monkeypatch):
             assert "输出上限 64 tokens" in prompt and "附录最多 32 tokens" in prompt
             assert "正文含引文控制在 16 tokens" in prompt and "极小预算" in prompt
             assert "空 claims 数组" in prompt
+
+
+@pytest.mark.parametrize("allowance", [32000, 1024])
+def test_latest_correction_survives_oversubscribed_gaps(allowance):
+    old = "第3页原文缺失，无法核对。"
+    correction = "补读更正：第3页已取得，数据已核对。"
+    docs = [
+        "甲" * 1100 + f"图{i}视觉待核" + "乙" * 1100 + "。" + old
+        if allowance == 32000
+        else old + "\n" + "第4页吞吐未核实。\n" * 10
+        for i in range(5)
+    ] + [correction]
+    records = [(json.dumps(dict(revision=i, markdown=text)),) for i, text in enumerate(docs)]
+    out = packets._prior_drafts(records, allowance)
+    assert [d["revision"] for d in out] == list(range(6))
+    assert out[-1]["markdown"] == correction and not out[-1]["truncated"]
+    assert sum(len(d["markdown"].encode()) for d in out) <= allowance
+    for i, draft in enumerate(out[:-1]):
+        expected = f"图{i}视觉待核" if allowance == 32000 else "第4页吞吐未核实。"
+        assert expected in draft["markdown"]
+        assert old in draft["markdown"]
+        assert draft["truncated"] and "缺口说明存在省略" in draft["markdown"]
+
+
+def test_short_intermediate_update_and_long_synthesis_share_space_with_gaps():
+    docs = ["第3页原文缺失。\n" * 200] * 4 + [
+        "第3页已取得。",
+        "最新综合\n" + "材料已齐全。\n" * 100,
+    ]
+    records = [(json.dumps(dict(revision=i, markdown=text)),) for i, text in enumerate(docs)]
+    out = packets._prior_drafts(records, 1024)
+    assert out[4]["markdown"] == docs[4]
+    assert out[5]["markdown"]
+    assert all("第3页原文缺失。" in d["markdown"] for d in out[:4])
+    assert sum(len(d["markdown"].encode()) for d in out) <= 1024

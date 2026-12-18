@@ -520,10 +520,15 @@ def _excerpt(text, limit, parsed=None):
     # Keep section landmarks and late corrections, in original reading order.
     lines, gaps = parsed or _draft_lines(text)
 
+    # Serve each distinct limitation before repeating the same older warning.
+    last_gap = {lines[i]: i for i in gaps}
+
     def rank(i):
         line = lines[i]
         if i in gaps:
-            return -1
+            if last_gap[line] != i:
+                return -1
+            return -3 if len(line.encode()) <= 192 else -2
         if re.search(r"新增证据|缺口更新|反证|仍需回查|补读|失效条件", line):
             return 0
         if line.startswith("#") or re.search(r"材料:|SLO|基线|负载|吞吐|延迟|%", line):
@@ -574,13 +579,33 @@ def _prior_drafts(records, allowance):
         weights[-1] = 2
     excerpts = texts.copy()
     notes = [{} for _ in texts]
-    # Reserve concrete limitations across drafts before allocating ordinary prose.
+    # Allocate short updates before old warnings can exhaust the whole packet.
     parsed = [_draft_lines(text) for text in texts]
     sizes = [len(text.encode()) for text in texts]
-    reserved = [min(size, _gap_cost(*parts)) for size, parts in zip(sizes, parsed, strict=True)]
-    if sum(reserved) > allowance:
-        count = sum(bool(cost) for cost in reserved)
-        reserved = [min(cost, allowance // count) for cost in reserved]
+    reserved = [0] * len(texts)
+    free = allowance
+    for i in reversed(range(len(texts))):
+        if sizes[i] <= 256 and (i == len(texts) - 1 or not parsed[i][1]):
+            reserved[i] = min(free, sizes[i])
+            free -= reserved[i]
+    # Reserve compact, distinct gap sentences. Surrounding text in long
+    # paragraphs can use the weighted remainder, never another draft's floor.
+    floors = []
+    for i, (lines, gaps) in enumerate(parsed):
+        distinct = {lines[j] for j in gaps}
+        cost = sum(min(192, len(line.encode()) + 6) for line in distinct)
+        if cost and cost < _gap_cost(lines, gaps):
+            cost += len(_GAP_NOTICE.encode()) + 1
+        floors.append(min(sizes[i], cost) if not reserved[i] else 0)
+    if texts and not reserved[-1] and sizes[-1]:
+        # Long synthesis gets at least a small excerpt even under overload.
+        spare = max(0, free - sum(floors))
+        floors[-1] = max(floors[-1], min(sizes[-1], 256, max(spare, free // len(texts))))
+    # Water-fill capped minima, reclaiming unused short shares first.
+    pending = [i for i, cost in enumerate(floors) if cost]
+    for n, i in enumerate(sorted(pending, key=floors.__getitem__)):
+        reserved[i] = min(floors[i], free // (len(pending) - n))
+        free -= reserved[i]
     held = sum(reserved)
     remaining = sum(weights)
     for i in sorted(range(len(texts)), key=lambda i: sizes[i] / weights[i]):

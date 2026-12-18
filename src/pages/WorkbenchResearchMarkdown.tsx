@@ -13,7 +13,34 @@ function pageKey(text: string) {
 
 // Deliberately small dialect. No URL handling, HTML parsing or resource loading.
 function inline(text: string, context: CitationContext): ReactNode {
-  return text.split(/(\[[^\]\n]{1,100}\]|→|\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i, parts) => {
+  if (!text.includes("`")) return prose(text, context);
+  // Index the next run of each length once. Unmatched openers stay literal,
+  // and a matched opener consumes all intervening runs without rescanning.
+  const runs = Array.from(text.matchAll(/`+/g));
+  const next = new Map<number, number>();
+  const ends: (number | undefined)[] = [];
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const width = runs[i][0].length;
+    ends[i] = next.get(width);
+    next.set(width, i);
+  }
+  const nodes: ReactNode[] = [];
+  let start = 0;
+  for (let i = 0; i < runs.length; i++) {
+    const close = ends[i];
+    if (close === undefined) continue;
+    const open = runs[i];
+    nodes.push(prose(text.slice(start, open.index), context));
+    nodes.push(<code key={i}>{text.slice(open.index + open[0].length, runs[close].index)}</code>);
+    start = runs[close].index + open[0].length;
+    i = close;
+  }
+  nodes.push(prose(text.slice(start), context));
+  return nodes;
+}
+
+function prose(text: string, context: CitationContext): ReactNode {
+  return text.split(/(\[[^\]\n]{1,100}\]|→|\*\*[^*]+\*\*)/g).map((part, i, parts) => {
     if (part === "→") return <b key={i} className="wb-arrow">{part}</b>;
     const page = pageKey(part);
     if (page && i >= 2 && parts[i - 1] === "" && pageKey(parts[i - 2]) === page) return null;
@@ -22,7 +49,6 @@ function inline(text: string, context: CitationContext): ReactNode {
       aria-label={target.label} onClick={() => context.onOriginal?.(target.anchor)}>{target.shortLabel ?? part}</button>;
     if (part.startsWith("[") && /材料[:：]|p\.\s*\d|#|§|第\d+页/i.test(part)) return <span className="wb-citation" key={i}>{part}</span>;
     if (part.startsWith("**") && part.endsWith("**")) return <strong key={i}>{inline(part.slice(2, -2), context)}</strong>;
-    if (part.startsWith("`") && part.endsWith("`")) return <code key={i}>{part.slice(1, -1)}</code>;
     return part;
   });
 }
