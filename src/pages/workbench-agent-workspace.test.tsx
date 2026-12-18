@@ -5106,8 +5106,8 @@ describe("issue 242 project report synchronization", () => {
     expect(list.getAllByRole("button")).toHaveLength(2);
     expect(list.getByRole("button", { name: /报告 #1/ })).toBeTruthy();
     expect(list.getByRole("button", { name: /报告 #2/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "已归档" })); await flush();
-    expect(screen.getByTestId("archive-arch")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "已归档" }));
+    expect(await screen.findByTestId("archive-arch")).toBeTruthy();
     expect(screen.queryByTestId("archive-gone")).toBeNull();
   });
 
