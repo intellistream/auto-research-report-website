@@ -1838,11 +1838,17 @@ def test_consent_revoked_before_final_output_restores_confirm_first(env):
 
 
 @pytest.mark.parametrize("revoke", ["delete", "expire"])
-def test_source_reverification_after_retrieval_before_answer_and_message(env, revoke):
+@pytest.mark.parametrize("revoke_stage", ["before_send", "during_generation"])
+def test_source_reverification_after_retrieval_before_answer_and_message(
+    env, revoke, revoke_stage, monkeypatch
+):
     async def scenario():
         add_report(env)
+        sent, revoked_after = [], None
 
-        async def answer(**_):
+        def revoke_source():
+            nonlocal revoked_after
+            revoked_after = len(sent)
             with env.kb.transaction(OWNER) as db:
                 if revoke == "delete":
                     db.execute(
@@ -1853,15 +1859,33 @@ def test_source_reverification_after_retrieval_before_answer_and_message(env, re
                         "UPDATE kb_sources SET readable_until=? WHERE source_key=?",
                         (env.clock(), REPORT),
                     )
+
+        async def answer(**_):
+            if revoke_stage == "during_generation":
+                revoke_source()
             return PRIVATE
 
         runtime = service(env, answer_generator=answer)
+        original_emit = runtime.emit
+
+        async def emit(state, event_type, payload, **kwargs):
+            if revoke_stage == "before_send" and event_type == "tool.result":
+                revoke_source()
+            return await original_emit(state, event_type, payload, **kwargs)
+
+        monkeypatch.setattr(runtime, "emit", emit)
         row = reserve(env)
         stream = await runtime.streams.connect(
             runtime.state(OWNER, row["turn_id"]), auth_session_hash=fingerprint(env.tokens[OWNER])
         )
-        output = await consume(stream)
-        assert PRIVATE.encode() not in output
+        async for frame in stream:
+            sent.append(frame)
+        assert revoked_after is not None
+        # Async progress may already have delivered an authorized tool card.
+        # No private byte may be delivered after the actual revocation point.
+        assert PRIVATE.encode() not in b"".join(sent[revoked_after:])
+        if revoke_stage == "before_send":
+            assert PRIVATE.encode() not in b"".join(sent)
         await runtime.states[row["turn_id"]].task
         with env.kb.connection(OWNER) as db:
             assert (
@@ -2639,7 +2663,10 @@ def test_control_only_revocation_between_stream_yields(env):
 
 
 @pytest.mark.parametrize("tool", ["kb_decision_search", "note_lookup"])
-def test_note_deleted_after_retrieval_never_emits_or_saves_excerpt(env, tool):
+@pytest.mark.parametrize("revoke_stage", ["before_send", "during_generation"])
+def test_note_deleted_after_retrieval_never_emits_or_saves_excerpt(
+    env, tool, revoke_stage, monkeypatch
+):
     async def scenario():
         add_report(env)
         note = env.kb.upsert_highlight_note(
@@ -2652,11 +2679,27 @@ def test_note_deleted_after_retrieval_never_emits_or_saves_excerpt(env, tool):
             highlight_text="noteonlyprivate987",
         )
 
-        async def answer(**_):
+        sent, revoked_after = [], None
+
+        def revoke_note():
+            nonlocal revoked_after
+            revoked_after = len(sent)
             env.kb.delete_highlight_note(OWNER, note_id=note["note_id"], version=2)
+
+        async def answer(**_):
+            if revoke_stage == "during_generation":
+                revoke_note()
             return "noteonlyprivate987"
 
         runtime = service(env, answer_generator=answer)
+        original_emit = runtime.emit
+
+        async def emit(state, event_type, payload, **kwargs):
+            if revoke_stage == "before_send" and event_type == "tool.result":
+                revoke_note()
+            return await original_emit(state, event_type, payload, **kwargs)
+
+        monkeypatch.setattr(runtime, "emit", emit)
         session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
         row = env.ledger.reserve_turn(
             OWNER,
@@ -2673,13 +2716,26 @@ def test_note_deleted_after_retrieval_never_emits_or_saves_excerpt(env, tool):
         handle = await runtime.streams.connect(
             state, auth_session_hash=fingerprint(env.tokens[OWNER])
         )
-        output = await consume(handle)
+        async for frame in handle:
+            sent.append(frame)
         await state.task
-        assert b"noteonlyprivate987" not in output
+        assert revoked_after is not None
+        assert b"noteonlyprivate987" not in b"".join(sent[revoked_after:])
+        if revoke_stage == "before_send":
+            assert b"noteonlyprivate987" not in b"".join(sent)
         with env.kb.connection(OWNER) as db:
             assert not db.execute("SELECT 1 FROM agent_messages WHERE role='assistant'").fetchone()
-        with pytest.raises(AgentRuntimeError):
+        if revoke_stage == "during_generation":
+            with pytest.raises(AgentRuntimeError):
+                runtime.journal.validate_replay(OWNER, state.turn_id)
+        else:
+            # No source-backed frame was committed; safe progress remains resumable.
             runtime.journal.validate_replay(OWNER, state.turn_id)
+            replay = b"".join(
+                runtime.journal.frame(OWNER, state.turn_id, event)
+                for event in runtime.journal.page(OWNER, state.turn_id, 0)
+            )
+            assert b"noteonlyprivate987" not in replay
         await runtime.aclose()
 
     asyncio.run(scenario())

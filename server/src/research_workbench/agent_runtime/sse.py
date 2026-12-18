@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from starlette.responses import Response
 
 from ..agent_storage.history_refs import history_message, history_ref
+from ..agent_storage.writer_metrics import writer_transaction
 
 SAFE_ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
@@ -43,7 +44,7 @@ SAFE_ERROR_MESSAGES = {
     "rate_limited": "Please wait before trying again.",
     "provider_unavailable": "The model provider is unavailable.",
     "answer_timeout": "The answer generation timed out.",
-    "answer_stream_interrupted": "The answer stream was interrupted.",
+    "answer_stream_interrupted": "本轮连接或执行已中断，请重新提问；已发送请求的费用若未核清，将继续保留待核对，不会自动重发。",
     "answer_invalid_response": "The answer service returned an invalid response.",
     "answer_empty": "The answer service returned no usable text.",
     "tool_failed": "The tool could not complete the operation.",
@@ -1351,7 +1352,13 @@ class StreamCoordinator:
             lease = control.execute(
                 "SELECT * FROM wb_agent_stream_leases WHERE turn_id=?", (state.turn_id,)
             ).fetchone()
-            with service.kb_store.transaction(state.owner_user_id) as db:
+            # Reserve the same private writer lock, but don't invalidate frames
+            # for a read-only monitor tick. Actual metadata writes still use the
+            # store's fenced transaction; the native handle also fences SQL writes.
+            with (
+                service.kb_store.connection(state.owner_user_id) as db,
+                writer_transaction(db),
+            ):
                 private = db.execute(
                     "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
                 ).fetchone()
@@ -1583,13 +1590,11 @@ class StreamCoordinator:
         last_ping = monotonic()
 
         async def read(function):
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
+            from .context_work import context_work
 
-                return await context_work(
-                    service, state, function, content=False, cancellable=False
-                )
-            return function(service, state)
+            # Polling and frame authorization touch the same stores as progress
+            # writes. Ordinary text streams must not stall every other request.
+            return await context_work(service, state, function, content=False, cancellable=False)
 
         def authorized(worker, snapshot, *, renew=False):
             worker.authorize_state(snapshot, write=True)
@@ -1597,17 +1602,32 @@ class StreamCoordinator:
                 snapshot, connection_id, fence, renew=renew
             )
 
+        def private_read(worker, snapshot):
+            with worker.kb_store.connection(snapshot.owner_user_id) as db:
+                private = db.execute(
+                    "SELECT state FROM agent_turns WHERE turn_id=?", (snapshot.turn_id,)
+                ).fetchone()
+                return private[0] if private else None, worker.streams.metadata_high(
+                    db, snapshot.turn_id
+                )
+
         try:
             while not superseded.is_set():
+                # Settlement may commit the private state before appending its
+                # terminal event. Sample the producer before this poll's reads.
+                settling = state.task and not state.task.done()
 
                 def page_read(worker, snapshot):
                     if not authorized(worker, snapshot, renew=True):
                         return None
-                    return worker.journal.page(snapshot.owner_user_id, snapshot.turn_id, after)
+                    page = worker.journal.page(snapshot.owner_user_id, snapshot.turn_id, after)
+                    private, high = private_read(worker, snapshot)
+                    return page, private, high
 
-                page = await read(page_read)
-                if page is None or state.revoked_event.is_set() or superseded.is_set():
+                poll = await read(page_read)
+                if poll is None or state.revoked_event.is_set() or superseded.is_set():
                     return
+                page, private, high = poll
                 # The full window was authorized before headers. Recheck bounds
                 # and gaps here; frame() reauthorizes the actual content at yield.
                 for event in page:
@@ -1617,13 +1637,25 @@ class StreamCoordinator:
                         return
 
                     def frame_read(worker, snapshot):
+                        validation = worker.kb_store.validation_fence(snapshot.owner_user_id)
+                        revision = validation.snapshot()
                         if not authorized(worker, snapshot):
-                            return None
-                        return worker.journal.frame(snapshot.owner_user_id, snapshot.turn_id, event)
+                            return validation, revision, None
+                        return (
+                            validation,
+                            revision,
+                            worker.journal.frame(snapshot.owner_user_id, snapshot.turn_id, event),
+                        )
 
-                    frame = await read(frame_read)
-                    if frame is None or superseded.is_set() or state.revoked_event.is_set():
-                        return
+                    while True:
+                        validation, revision, frame = await read(frame_read)
+                        if frame is None or superseded.is_set() or state.revoked_event.is_set():
+                            return
+                        # A writer may commit after the worker's source check
+                        # but before this task resumes. Revalidate off-loop;
+                        # never deliver that stale authorization result.
+                        if validation.unchanged(revision):
+                            break
                     after = event["seq"]
                     yield frame
                     if event["event_type"] == "turn.completed":
@@ -1638,20 +1670,9 @@ class StreamCoordinator:
                     last_ping = monotonic()
                     yield b": ping\n\n"
 
-                def private_read(worker, snapshot):
-                    with worker.kb_store.connection(snapshot.owner_user_id) as db:
-                        private = db.execute(
-                            "SELECT state FROM agent_turns WHERE turn_id=?", (snapshot.turn_id,)
-                        ).fetchone()
-                        return private[0] if private else None, worker.streams.metadata_high(
-                            db, snapshot.turn_id
-                        )
-
-                # Settlement commits terminal state before it appends turn.completed.
-                # Sample the producer *before* the read so a concurrent append
-                # cannot be mistaken for an exhausted replay.
-                settling = hasattr(service, "interactive") and state.task and not state.task.done()
-                private, high = await read(private_read)
+                # Page and terminal metadata share one thread-owned private
+                # pool. This metadata only decides EOF; each frame still gets
+                # its own live authorization/provenance check above.
                 if settling and private in TERMINAL_STATES and high <= after:
                     await asyncio.wait((state.task,), timeout=self.tick)
                     continue
@@ -1660,8 +1681,11 @@ class StreamCoordinator:
                 if state.terminal and not page:
                     # A terminal event may have been appended while a heartbeat
                     # yield was suspended. Re-read before deciding to close.
-                    if high <= after:
-                        return
+                    if private in TERMINAL_STATES and high <= after:
+                        settling = state.task and not state.task.done()
+                        private, high = await read(private_read)
+                        if private in TERMINAL_STATES and high <= after and not settling:
+                            return
                     continue
                 # A takeover/revocation wakes the old iterator without waiting for
                 # the heartbeat. Short ticks also support an externally moved clock.

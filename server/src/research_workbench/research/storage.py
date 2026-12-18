@@ -31,7 +31,7 @@ from .journal import (
     sync_directory,
     validate_fact,
 )
-from .quality import quality_projection, short_title
+from .quality import quality_projection, result_disclosure, short_title
 from .schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, JOB_SELECT, SCHEMA, WORKSPACE_SCHEMA
 from .workspace import WorkspaceStoreMixin
 
@@ -540,7 +540,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             if readable and values.get("quality_summary_json")
             else None
         )
-        return dict(
+        result = dict(
             id=row["id"],
             studyId=row["study_id"],
             number=row["number"],
@@ -577,6 +577,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             error=FAILURES.get(row["error_code"]),
             retryable=bool(row["retryable"]),
         )
+        return result | result_disclosure(result)
 
     def _key(self, key):
         if (

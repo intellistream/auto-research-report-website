@@ -2489,7 +2489,7 @@ def test_two_independent_pools_concurrently_initialize_same_new_db(tmp_path, mon
     barrier = threading.Barrier(2)
     connect = sqlite3.connect
 
-    class SimultaneousInitialization(sqlite3.Connection):
+    class SimultaneousInitialization(kb_module._FencedConnection):
         def execute(self, sql, *args, **kwargs):
             if sql == "BEGIN IMMEDIATE":
                 # Both pools must reach schema initialization after releasing
@@ -2498,7 +2498,8 @@ def test_two_independent_pools_concurrently_initialize_same_new_db(tmp_path, mon
             return super().execute(sql, *args, **kwargs)
 
     def simultaneous(*args, **kwargs):
-        return connect(*args, factory=SimultaneousInitialization, **kwargs)
+        kwargs["factory"] = SimultaneousInitialization
+        return connect(*args, **kwargs)
 
     monkeypatch.setattr(kb_module.sqlite3, "connect", simultaneous)
 
@@ -4112,7 +4113,7 @@ def test_no_proc_database_attacks_fail_closed(tmp_path, no_proc, monkeypatch, ki
     original = sqlite3.connect
     observed = []
 
-    class WrongMain(sqlite3.Connection):
+    class WrongMain(kb_module._FencedConnection):
         def execute(self, statement, *args, **kwargs):
             if statement == "PRAGMA database_list":
                 main = (
@@ -4236,7 +4237,7 @@ def test_no_proc_kb_failed_open_releases_all_guards(tmp_path, no_proc, monkeypat
     def fail(*args, **kwargs):
         raise RuntimeError("injected open failure")
 
-    class FailedSchema(sqlite3.Connection):
+    class FailedSchema(kb_module._FencedConnection):
         def execute(self, statement, *args, **kwargs):
             if statement == "PRAGMA schema_version":
                 fail()
@@ -4247,9 +4248,12 @@ def test_no_proc_kb_failed_open_releases_all_guards(tmp_path, no_proc, monkeypat
         if stage == "connect":
             patch.setattr(sqlite3, "connect", fail)
         elif stage == "schema":
-            patch.setattr(
-                sqlite3, "connect", lambda *a, **kw: original(*a, **kw, factory=FailedSchema)
-            )
+
+            def failing_schema(*args, **kwargs):
+                kwargs["factory"] = FailedSchema
+                return original(*args, **kwargs)
+
+            patch.setattr(sqlite3, "connect", failing_schema)
         elif stage == "replay":
             patch.setattr(pool, "_replay", fail)
         else:

@@ -258,12 +258,22 @@ def test_selected_versions_reach_actual_request_complete_ordered_and_unrouted(fi
 
 
 @pytest.mark.parametrize(
-    # The mandatory prompt fits; the single unshrinkable file segment does not.
+    # Leave room for the evidence/answer instructions; the 14KB file segment
+    # still cannot fit either 8KB envelope. Exercise post-reservation failure.
     "options",
-    [dict(max_request_bytes=4096), dict(context_window_tokens=5000, max_tokens=64)],
+    [dict(max_request_bytes=8192), dict(context_window_tokens=8192, max_tokens=64)],
 )
 def test_required_file_over_limit_never_calls_provider_and_releases_reservation(files, options):
-    file = h.ready(files, text="Long selected material with position and original text. " * 250)
+    # The text parser normally splits long lines into 3000-character leaves.
+    # This fixture needs one indivisible leaf, not a file that can be excerpted.
+    from research_workbench.local_files.parsing import segments_text
+
+    text = "Long selected material with position and original text. " * 250
+    parsed = segments_text("placeholder", "txt")
+    parsed["segments"][0].update(text=text)
+    parsed["segments"][0]["location"]["charEnd"] = len(text)
+    files[2].parser = lambda owner, job: dict(ok=True, result=parsed)
+    file = h.ready(files, text=text)
     calls = []
     client = model(
         files, lambda request: calls.append(request) or response("unexpected"), **options
@@ -279,6 +289,56 @@ def test_required_file_over_limit_never_calls_provider_and_releases_reservation(
             assert not db.execute(
                 "SELECT 1 FROM wb_agent_calls WHERE turn_id=?", (status["turnId"],)
             ).fetchone()
+    finally:
+        files[0].portal.call(client.aclose)
+
+
+@pytest.mark.parametrize("byte_limited", [True, False])
+def test_mandatory_prompt_over_limit_never_reserves_or_calls_provider(files, byte_limited):
+    from dataclasses import replace
+
+    from research_workbench.agent_runtime.answer_context import ANSWER_SYSTEM, encode_request
+
+    file = h.ready(files)
+    query = "请概括这篇论文的主要方法。"
+    calls = []
+    client = model(files, lambda request: calls.append(request) or response("unexpected"))
+    try:
+        encoded = encode_request(
+            client,
+            [
+                dict(role="system", content=ANSWER_SYSTEM),
+                dict(role="user", content=json.dumps(dict(query=query), ensure_ascii=False)),
+            ],
+        )
+        if byte_limited:
+            client.config = replace(client.config, max_request_bytes=len(encoded) - 1)
+        else:
+            client.config = replace(
+                client.config,
+                context_window_tokens=len(encoded) + client.config.max_tokens + 1023,
+            )
+        result = files[0].post(
+            f"/api/agent/sessions/{files[-1]}/turns",
+            json=dict(
+                message=query,
+                references=[
+                    dict(
+                        id=file["fileId"],
+                        kind="local_file",
+                        fileId=file["fileId"],
+                        label=file["filename"],
+                    )
+                ],
+            ),
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        assert result.status_code == 413, result.text
+        assert result.json()["detail"]["code"] == "local_file_context_too_large"
+        assert not calls
+        with files[3].control_store.connection() as db:
+            assert db.execute("SELECT count(*) FROM wb_agent_usage_ledger").fetchone()[0] == 0
+            assert db.execute("SELECT count(*) FROM wb_agent_calls").fetchone()[0] == 0
     finally:
         files[0].portal.call(client.aclose)
 

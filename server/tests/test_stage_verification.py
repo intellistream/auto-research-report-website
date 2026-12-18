@@ -13,6 +13,7 @@ import test_nature_skill_executor as n
 import test_research_schema_v2 as old
 
 from research_workbench.agent_skills.output_verification import PENDING, verify
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.agent_storage.recovery import _verify_private
 from research_workbench.agent_storage.research_schema import ensure_research_schema
 
@@ -125,7 +126,7 @@ def test_verified_save_and_revocation(runs, env, go, monkeypatch):
             return
         counts[i] += 1
 
-    class Traced(sqlite3.Connection):
+    class Traced(_FencedConnection):
         def execute(self, *args, **kwargs):
             probe(1)
             return super().execute(*args, **kwargs)
@@ -138,7 +139,7 @@ def test_verified_save_and_revocation(runs, env, go, monkeypatch):
 
     def connect(*args, **kwargs):
         probe(0)
-        kwargs.setdefault("factory", Traced)
+        kwargs["factory"] = Traced
         return original(*args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", connect)

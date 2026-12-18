@@ -22,6 +22,7 @@ from research_workbench.agent_runtime.context_work import context_work
 from research_workbench.agent_runtime.session_service import SessionService
 from research_workbench.agent_runtime.sse import TurnRuntimeState
 from research_workbench.agent_storage.cold_retention import archive_inactive_sessions
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.logging import MetadataOnlyFormatter
 
 env = harness.env
@@ -295,14 +296,14 @@ def test_no_loop_sql_on_session_and_turn_routes(env, monkeypatch):
             return
         counts[key] += 1
 
-    class Connection(sqlite3.Connection):
+    class Connection(_FencedConnection):
         def close(self):
             observe("close")
             super().close()
 
     def connect(*args, **kwargs):
         observe("connect")
-        kwargs.setdefault("factory", Connection)
+        kwargs["factory"] = Connection
         db = original(*args, **kwargs)
         db.set_trace_callback(lambda _: observe("execute"))
         return db

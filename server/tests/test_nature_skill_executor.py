@@ -33,6 +33,7 @@ from research_workbench.agent_skills.nature_skill_prompts import (
 )
 from research_workbench.agent_skills.workflow_runner import StageInput
 from research_workbench.agent_skills.workflow_specs import WORKFLOWS
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.research_contracts import CancelSkillRun, CreateSkillRun
 from research_workbench.site_budget import SiteBudget, SiteBudgetConfig
 
@@ -553,7 +554,7 @@ def test_async_real_executor_endpoints_sqlite_connect_execute_zero(runs, env, go
         except RuntimeError:
             return False
 
-    class Traced(sqlite3.Connection):
+    class Traced(_FencedConnection):
         def executemany(self, *args, **kwargs):
             counts["executemany"] += int(on_loop())
             return super().executemany(*args, **kwargs)
@@ -564,7 +565,7 @@ def test_async_real_executor_endpoints_sqlite_connect_execute_zero(runs, env, go
 
     def connect(*args, **kwargs):
         counts["connect"] += int(on_loop())
-        kwargs.setdefault("factory", Traced)
+        kwargs["factory"] = Traced
         return original(*args, **kwargs)
 
     with env.kb.connection(OWNER) as db:
