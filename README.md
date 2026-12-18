@@ -41,9 +41,9 @@ npm run dev
 
 ### 负载分析
 
-点击全站顶栏「技术专题」右侧的「负载分析」，即可打开同站的 `workloads/index.html`。原站的诊断概览、关系图、类内分析和分布视图源码在 `workloads/`，与研报门户一起执行 `npm run build`，产物位于同一个 `dist/`。本地用 `npm run dev` 即可浏览，两页共用站点端口。
+点击全站顶栏「负载分析」进入推理负载研究工作台。入口仍为 `workloads/index.html`，与研报门户共用 Vite 的站点根路径。
 
-展示数据来自 [负载与 MOD 证据仓](https://github.com/intellistream/llm-workload-mod-evidence/tree/aba5b7de8c2056dd9b42c275cb22cbc3f2d8f095)。`public/workload-data/catalog.json` 记录已导入的批次、版本与结果摘要。需要更新数据时，运行 `python scripts/import-workload-bundles.py <原仓检出目录>`；常规构建直接使用仓内数据。原站源端接入、任务派发和私有日志读取依赖采集端，本页只提供已导入观测的浏览与下载。
+公开数据取自负载研究仓的离线图谱。更新方式与验证范围见 [工作台集成说明](workloads/README.md)。工作台在浏览器中解析报告，网站不转发推理请求。原有四批观测记录保留为历史证据。
 
 ### 研究助手
 
