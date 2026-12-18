@@ -35,7 +35,7 @@ from .note_sync import (
     migrate_before_redaction,
 )
 from .note_targets import sanitize_report_target
-from .read_fence import guarded_connection
+from .read_fence import _FencedConnection, guarded_connection
 from .research_schema import ensure_research_schema
 from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
 from .writer_metrics import writer_attempt
@@ -659,6 +659,7 @@ class UserKBConnectionPool:
                             timeout=30,
                             isolation_level=None,
                             check_same_thread=False,
+                            factory=_FencedConnection,
                         )
                     else:
                         guard.enable_entries()
@@ -673,6 +674,7 @@ class UserKBConnectionPool:
                             timeout=30,
                             isolation_level=None,
                             check_same_thread=False,
+                            factory=_FencedConnection,
                         )
                     try:
                         # Install once before publishing the fresh handle or

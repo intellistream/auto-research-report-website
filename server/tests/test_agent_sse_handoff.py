@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from research_workbench.agent_runtime.sse import StreamCoordinator, TurnRuntimeState, fail
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.agent_storage.user_kb_store import UserKBStore
 
 OWNER = "11111111-1111-4111-8111-111111111111"
@@ -18,7 +19,7 @@ OTHER = "22222222-2222-4222-8222-222222222222"
 
 @pytest.fixture
 def memory_store(tmp_path):
-    db = sqlite3.connect(":memory:", isolation_level=None)
+    db = sqlite3.connect(":memory:", isolation_level=None, factory=_FencedConnection)
     db.row_factory = sqlite3.Row
     db.executescript(
         "CREATE TABLE agent_turns(turn_id TEXT,state TEXT);"
@@ -164,7 +165,7 @@ def test_parallel_readonly_connections_never_advertise_active_writers(tmp_path):
     readers = threading.Barrier(4)
 
     def read(_):
-        db = sqlite3.connect(":memory:", isolation_level=None)
+        db = sqlite3.connect(":memory:", isolation_level=None, factory=_FencedConnection)
 
         @contextmanager
         def acquire(owner):
@@ -278,6 +279,7 @@ def test_pooled_view_preserves_reentry_identity_and_native_db_api(memory_store):
     pool.acquire = acquire
     store.pool = pool
     with store.connection(OWNER) as db:
+        assert isinstance(db, sqlite3.Connection)
         assert db is entry.connection
         with store.connection(OWNER) as nested:
             assert nested is db
@@ -292,6 +294,89 @@ def test_pooled_view_preserves_reentry_identity_and_native_db_api(memory_store):
             assert copy.execute("SELECT live FROM evidence").fetchone()[0] == 1
         finally:
             copy.close()
+
+
+@pytest.mark.parametrize("target_kind", ["borrowed", "pool_entry"])
+def test_raw_backup_restores_native_target_and_invalidates_on_return(memory_store, target_kind):
+    store, native = memory_store
+    store.pool._entries = {OWNER: SimpleNamespace(connection=native)}
+    source = sqlite3.connect(":memory:", isolation_level=None)
+    native.backup(source)
+    source.execute("UPDATE evidence SET live=0")
+    fence = store.validation_fence(OWNER)
+    try:
+        with store.connection(OWNER) as db:
+            revision = fence.snapshot()
+            target = db if target_kind == "borrowed" else store.pool._entries[OWNER].connection
+            assert isinstance(target, sqlite3.Connection) and target is native
+            source.backup(target)
+            assert target.execute("SELECT live FROM evidence").fetchone()[0] == 0
+        assert not fence.unchanged(revision)
+    finally:
+        source.close()
+
+
+def test_raw_backup_into_retained_pool_target_invalidates_on_next_borrow(memory_store):
+    store, native = memory_store
+    store.pool._entries = {OWNER: SimpleNamespace(connection=native)}
+    fence = store.validation_fence(OWNER)
+    source = sqlite3.connect(":memory:", isolation_level=None)
+    native.backup(source)
+    source.execute("UPDATE evidence SET live=0")
+    try:
+        with store.connection(OWNER) as db:
+            revision = fence.snapshot()
+            before = db.execute("PRAGMA data_version").fetchone()[0]
+        source.backup(store.pool._entries[OWNER].connection)
+        with store.connection(OWNER) as db:
+            assert db.execute("PRAGMA data_version").fetchone()[0] == before
+            assert not fence.unchanged(revision)
+            assert db.execute("SELECT live FROM evidence").fetchone()[0] == 0
+    finally:
+        source.close()
+
+
+def test_raw_backup_on_connection_return_revalidates_pending_frame(memory_store, monkeypatch):
+    from research_workbench.agent_runtime import context_work
+
+    store, db = memory_store
+    db.execute(
+        "INSERT INTO agent_turn_events VALUES('turn',1,'message.delta',?)",
+        (json.dumps(dict(text="private body")),),
+    )
+    source = sqlite3.connect(":memory:", isolation_level=None)
+    db.backup(source)
+    source.execute("UPDATE evidence SET live=0")
+    service = stream_service(store, db)
+    attempts = 0
+
+    async def work(worker, state, function, **options):
+        nonlocal attempts
+        if function.__name__ == "frame_read":
+            attempts += 1
+        result = function(service, state)
+        if function.__name__ == "frame_read" and attempts == 1:
+            validation, revision, _ = result
+            with store.connection(OWNER) as target:
+                source.backup(target)
+            assert not validation.unchanged(revision)
+        return result
+
+    monkeypatch.setattr(context_work, "context_work", work)
+
+    async def check():
+        state = TurnRuntimeState("turn", OWNER, "session", 1)
+        stream = service.streams.stream(state, "connection", 1, asyncio.Event(), 0)
+        try:
+            assert await asyncio.wait_for(anext(stream, None), 1) is None
+            assert attempts >= 2
+        finally:
+            await stream.aclose()
+
+    try:
+        asyncio.run(check())
+    finally:
+        source.close()
 
 
 def stream_service(store, db):

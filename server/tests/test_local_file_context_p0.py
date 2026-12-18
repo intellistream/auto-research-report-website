@@ -21,6 +21,7 @@ from research_workbench.agent_runtime.answer_context import request_messages
 from research_workbench.agent_runtime.context_work import context_work
 from research_workbench.agent_runtime.engine import AgentRuntimeService, SkillContext
 from research_workbench.agent_runtime.sse import SAFE_ERROR_MESSAGES, AgentRuntimeError
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.local_files.full_context import selected_context
 
 env, files, no_network = h.env, h.files, h.no_network
@@ -379,7 +380,7 @@ def test_mixed_pdf_and_report_selection_has_no_loop_sql_and_keeps_anchors(files,
     guard = threading.Lock()
     connect = sqlite3.connect
 
-    class CountedConnection(sqlite3.Connection):
+    class CountedConnection(_FencedConnection):
         def execute(self, *args, **kwargs):
             if threading.get_ident() == loop_thread[0]:
                 with guard:
@@ -615,7 +616,7 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
     loop_thread = [None]
     connect = sqlite3.connect
 
-    class CountedConnection(sqlite3.Connection):
+    class CountedConnection(_FencedConnection):
         def execute(self, *args, **kwargs):
             with guard:
                 counts["execute"] += 1

@@ -13,6 +13,7 @@ from dataclasses import replace
 
 import pytest
 
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.retrieval.decision_rag import LocalFTS5Index, SourceAccessPolicy
 from research_workbench.retrieval.interactive_cache import (
     InteractiveTreeCacheCoordinator,
@@ -278,7 +279,7 @@ def sqlite_probe(monkeypatch):
             if threading.get_ident() == main:
                 on_loop[operation] += 1
 
-    class Connection(sqlite3.Connection):
+    class Connection(_FencedConnection):
         def close(self):
             record("close")
             super().close()
@@ -287,7 +288,8 @@ def sqlite_probe(monkeypatch):
 
     def tracked(*args, **kwargs):
         record("connect")
-        conn = connect(*args, factory=Connection, **kwargs)
+        kwargs["factory"] = Connection
+        conn = connect(*args, **kwargs)
         conn.set_trace_callback(lambda sql: record("execute"))
         with lock:
             handles.add(conn)

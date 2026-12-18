@@ -7,6 +7,7 @@ import pytest
 import test_dossier_inheritance as fx
 
 from research_workbench.agent_skills.run_revocation import revoke_runs
+from research_workbench.agent_storage.read_fence import _FencedConnection
 
 env, evidence, manifests, runs, no_network, paper, go, enabled = (
     fx.env,
@@ -304,14 +305,14 @@ def test_turn_and_download_are_off_loop(runs, draft, monkeypatch):
             return
         counts[op] += 1
 
-    class Connection(sqlite3.Connection):
+    class Connection(_FencedConnection):
         def close(self):
             trace("close")
             return super().close()
 
     def connect(*args, **kwargs):
         trace("connect")
-        kwargs.setdefault("factory", Connection)
+        kwargs["factory"] = Connection
         db = original(*args, **kwargs)
         db.set_trace_callback(lambda _: trace("execute"))
         return db

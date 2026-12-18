@@ -13,7 +13,6 @@ from pathlib import Path
 
 _LOCK = threading.RLock()
 _FENCES = {}
-_CONNECTIONS = weakref.WeakValueDictionary()
 
 
 class ReadFence:
@@ -111,32 +110,56 @@ _READ_PRAGMAS = {
 _DATA, _END = 1, 2
 
 
-class _Connection:
-    """A pooled DB-API view; permissions remain in SQLite's existing authorizer."""
+class _FencedConnection(sqlite3.Connection):
+    """A native SQLite handle, including the C backup target contract."""
 
-    def __init__(self, db):
-        self._db, self._bindings, self._operations = db, [], []
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._bindings, self._operations = [], []
         self._statements, self._authorizer, self._dirty = {}, None, False
-        db.set_authorizer(self._authorize)
-
-    def __getattr__(self, name):
-        return getattr(self._db, name)
+        self._internal_probe, self._last_version = False, None
+        super().set_authorizer(self._authorize)
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
             object.__setattr__(self, name, value)
-        elif name in {"isolation_level", "autocommit"}:
-            self._run(setattr, self._db, name, value, flags=_END)
+        elif name in {"isolation_level", "autocommit"} and hasattr(self, "_operations"):
+            self._run(super().__setattr__, name, value, flags=_END)
         else:
-            setattr(self._db, name, value)
+            super().__setattr__(name, value)
+
+    def _check_native_changes(self, fence):
+        # C-level backup writes bypass Python execute/commit and may leave
+        # data_version unchanged; SQLite advances the destination schema cookie.
+        self._internal_probe = True
+        try:
+            version = []
+            for sql in ("PRAGMA data_version", "PRAGMA schema_version"):
+                cursor = self.execute(sql)
+                try:
+                    version.append(cursor.fetchone()[0])
+                finally:
+                    cursor.close()
+            version = tuple(version)
+            if self._last_version is not None and version != self._last_version:
+                fence.changed()
+            self._last_version = version
+        except sqlite3.Error:
+            fence.changed()
+        finally:
+            self._internal_probe = False
 
     @contextmanager
     def observing(self, fence):
         self._bindings.append(fence)
         try:
+            self._check_native_changes(fence)
             yield self
         finally:
-            self._bindings.pop()
+            try:
+                self._check_native_changes(fence)
+            finally:
+                self._bindings.pop()
 
     def _mark(self, flags, *, record=True):
         if not self._operations:
@@ -152,6 +175,10 @@ class _Connection:
                 operation["stack"].enter_context(fence.writing())
 
     def _authorize(self, action, first, second, database, trigger):
+        if self._internal_probe:
+            # These two fixed internal probes read no user content. Caller SQL,
+            # including caller-supplied PRAGMAs, still uses the policy below.
+            return sqlite3.SQLITE_OK
         if action in _DATA_WRITES or (
             action == sqlite3.SQLITE_PRAGMA
             and first.lower() not in _READ_PRAGMAS
@@ -176,7 +203,7 @@ class _Connection:
     def set_authorizer(self, callback):
         self._authorizer = callback
         self._statements.clear()
-        self._db.set_authorizer(self._authorize)
+        super().set_authorizer(self._authorize)
 
     def _run(self, function, *args, sql=None, flags=0, prior=0, **kwargs):
         if sql is not None and sql not in self._statements:
@@ -185,7 +212,7 @@ class _Connection:
             # repeated reads retain their prepared-statement cache and no fence.
             if len(self._statements) >= 128:
                 self._statements.clear()
-            self._db.set_authorizer(self._authorize)
+            super().set_authorizer(self._authorize)
         operation = dict(flags=0, guarded=False, stack=ExitStack())
         self._operations.append(operation)
         try:
@@ -196,7 +223,7 @@ class _Connection:
             if sql is not None:
                 self._statements[sql] = operation["flags"]
             try:
-                if not self._db.in_transaction:
+                if not self.in_transaction:
                     self._dirty = False
             except sqlite3.Error:
                 self._dirty = False
@@ -208,33 +235,35 @@ class _Connection:
         return _Cursor(self, result, operation["flags"])
 
     def execute(self, sql, *args, **kwargs):
-        return self._execute(self._db.execute, sql, *args, **kwargs)
+        if self._internal_probe:
+            return super().execute(sql, *args, **kwargs)
+        return self._execute(super().execute, sql, *args, **kwargs)
 
     def executemany(self, sql, *args, **kwargs):
-        return self._execute(self._db.executemany, sql, *args, **kwargs)
+        return self._execute(super().executemany, sql, *args, **kwargs)
 
     def executescript(self, sql):
-        result, operation = self._run(self._db.executescript, sql, sql=sql, flags=_END)
+        result, operation = self._run(super().executescript, sql, sql=sql, flags=_END)
         return _Cursor(self, result, operation["flags"])
 
     def cursor(self, *args, **kwargs):
-        return _Cursor(self, self._db.cursor(*args, **kwargs), 0)
+        return _Cursor(self, super().cursor(*args, **kwargs), 0)
 
     def commit(self):
-        return self._run(self._db.commit, flags=_END)[0]
+        return self._run(super().commit, flags=_END)[0]
 
     def rollback(self):
-        return self._run(self._db.rollback, flags=_END)[0]
+        return self._run(super().rollback, flags=_END)[0]
 
     def close(self):
-        return self._run(self._db.close, flags=_END)[0]
+        return self._run(super().close, flags=_END)[0]
 
     def __enter__(self):
-        self._db.__enter__()
+        super().__enter__()
         return self
 
     def __exit__(self, *args):
-        return self._run(self._db.__exit__, *args, flags=_END)[0]
+        return self._run(super().__exit__, *args, flags=_END)[0]
 
 
 class _Cursor:
@@ -331,11 +360,6 @@ class _Cursor:
 
 
 def guarded_connection(db):
-    if isinstance(db, _Connection):
-        return db
-    with _LOCK:
-        view = _CONNECTIONS.get(id(db))
-        if view is None:
-            view = _Connection(db)
-            _CONNECTIONS[id(db)] = view
-        return view
+    if not isinstance(db, _FencedConnection):
+        raise TypeError("private pool requires factory=_FencedConnection")
+    return db
