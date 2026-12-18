@@ -115,9 +115,12 @@ def test_empty_sse_fails_without_retry_and_preserves_billing(env, kind, known_us
         assert not meta.get("answerPersisted") and answers == []
         assert len(requests) == len(calls) == 1
         error_kind = "truncated_empty_answer" if finish == "length" else "empty_answer"
+        if not known_usage:
+            error_kind = "missing_go_billing_metadata"
         assert meta["answerDiagnostics"]["error_kind"] == error_kind
         assert meta["answerDiagnostics"]["finish_reason"] == finish
-        assert any(e["payload"].get("code") == "answer_empty" for e in events)
+        expected_code = "answer_empty" if known_usage else "provider_unavailable"
+        assert any(e["payload"].get("code") == expected_code for e in events)
         if known_usage:
             assert calls[0]["state"] == "completed"
             assert calls[0]["output_tokens"] == 2048 and calls[0]["cost_nusd"] == 12000
@@ -179,9 +182,9 @@ def test_partial_body_failure_keeps_category_and_known_or_pending_usage(env, fai
             async def __aiter__(self):
                 frames = [dict(choices=[dict(delta={"content": "partial body"})])]
                 if known_usage:
-                    frames.extend(
-                        [dict(choices=[dict(delta={}, finish_reason="stop")]), usage_frame()]
-                    )
+                    if failure != "eof":
+                        frames.append(dict(choices=[dict(delta={}, finish_reason="stop")]))
+                    frames.append(usage_frame())
                 yield sse(*frames, done=False)
                 if failure == "deadline":
                     await asyncio.Event().wait()
@@ -599,7 +602,7 @@ def test_reconciled_interruption_fallback_cannot_start_paid_memory_tail(env):
         return httpx.Response(
             200,
             content=sse(
-                dict(choices=[dict(delta={}, finish_reason="stop")]),
+                # EOF before finish_reason is an interruption even with a receipt.
                 usage_frame(),
                 done=False,
             ),
