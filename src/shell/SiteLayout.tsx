@@ -97,7 +97,6 @@ export default function SiteLayout({
 
   const legacyWorkbenchChat = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && import.meta.env.VITE_CHAT_API_URL?.trim() === "/api/chat";
   const workbenchAssistant = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
-  const [assistantSlot, setAssistantSlot] = useState<HTMLSpanElement | null>(null);
   const privateResearch = /^\/research(?:\/|$)/.test(pathname) && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const authPage = pathname === "/login" || pathname === "/register";
   const showLauncher = !privateResearch && !authPage;
@@ -172,7 +171,7 @@ export default function SiteLayout({
 
   return (
     <WorkbenchSelectionAssistant
-      launcherSlot={showLauncher ? assistantSlot : null}
+      showLauncher={showLauncher}
       reportChat={legacyWorkbenchChat}
       hidden={authPage || searchOpen || mobileMenuOpen}
     >
@@ -252,7 +251,6 @@ export default function SiteLayout({
               <span className="site-search-placeholder">全站搜索</span>
               <kbd aria-hidden="true">{searchShortcut}</kbd>
             </button>
-            {workbenchAssistant && showLauncher && <span ref={setAssistantSlot} className="site-assistant-slot" />}
 
             <button
               type="button"
