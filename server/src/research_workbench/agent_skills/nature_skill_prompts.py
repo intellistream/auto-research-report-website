@@ -233,12 +233,13 @@ def build_prompt(stage):
                 )
             elif stage.stage.stageKey == "ppt_outline_synthesis":
                 system += "依据精读成稿组织 12–16 页，每页单独使用三级标题和短句化可编辑要点。"
-        if "_read_" in stage.stage.stageKey:
+        if supplement:
             system = system.split("当前阶段：")[0] + (
                 f"当前阶段：{stage.stage.stageKey}\n"
                 f"本次{budget}"
                 "这是补读，仅针对本包新增证据与尚未解决的缺口做增量补充，禁止重写整篇前稿、复述已完成章节。"
-                "按需使用 ### 新增证据、### 缺口更新、### 仍需回查；没有新增发现时直接说明。"
+                "必须先写 1–2 句增量中文正文，引用本包真实 sid（用方括号包裹），不得以 ```research 或 { 开头。"
+                "没有新增事实时，正文写明具体缺口和需要回查的原文。然后再附完整闭合的 research JSON 附录。"
             )
         system += (
             "\n仅核对文字层。仅使用本包实际给出的 sid，前次推断不作事实。"
@@ -247,7 +248,8 @@ def build_prompt(stage):
             "欲指控论文缺少消融实验或某类负载，必须对照 evidenceCoverage 的全文已扫描页面及图表目录回查。"
             "目录扫描不等于已读；相关证据组未完整注入时，必须标注‘未核实/需回查原文’，严禁由未注入推出作者没做。"
             "\n末尾输出一个以独立行 ```research 开始、独立行 ``` 结束的紧凑 JSON。"
-            f"优先保证完整闭合 JSON 附录，附录最多 {appendix} tokens，只选本阶段少量关键新增主张，不逐字重复大段正文或前次主张。"
+            + ("" if supplement else "优先保证完整闭合 JSON 附录，")
+            + f"附录最多 {appendix} tokens，只选本阶段少量关键新增主张，不逐字重复大段正文或前次主张。"
             "claims 数组每项含 statement、role (fact/hypothesis/attack/mechanism/limitation)、spanIds。"
             "事实 statement 只摘录一条完整原句，跨行时引用全部连续 SID；复用已有 SID，禁止重抄证据全文。"
             "counterSpanIds 仅有反证时输出；conditions 仅输出非空且与该主张相关的字符串字段"
@@ -266,9 +268,10 @@ def build_prompt(stage):
             system += "本阶段不输出 budget 预算结构。"
         if compact:
             system += (
-                "极小预算：先留足完整附录，正文只写最短可核结论或具体缺口。"
-                "没有可完整列出的主张时用空 claims 数组，必需的预算未知时如实标 null，禁止编造。"
-            )
+                "极小预算：先写最短可核正文或具体缺口，再闭合附录。"
+                if supplement
+                else "极小预算：先留足完整附录，正文只写最短可核结论或具体缺口。"
+            ) + "没有可完整列出的主张时用空 claims 数组，必需的预算未知时如实标 null，禁止编造。"
         return PromptContext(
             [
                 dict(role="system", content=system),

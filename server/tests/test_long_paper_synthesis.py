@@ -637,6 +637,12 @@ def test_stage_budget_and_scope(limit):
             assert f"正文含引文控制在 {body} tokens" in prompt
             assert f"附录最多 {appendix} tokens" in prompt
             assert f"预留 {limit - body - appendix} tokens" in prompt
+            if extra:
+                assert "必须先写 1–2 句增量中文正文" in prompt and "本包真实 sid" in prompt
+                assert "不得以 ```research 或 { 开头" in prompt and "正文写明具体缺口" in prompt
+                assert "优先保证完整闭合 JSON 附录" not in prompt
+            else:
+                assert "优先保证完整闭合 JSON 附录" in prompt
             if spec.order == 1:
                 assert "不得提前展开下游阶段全文" in prompt
 
@@ -834,3 +840,146 @@ def test_draft_core_and_weighted_residual_are_separate():
                 assert update in out[-1]["markdown"]
     assert packets._waterfill([500, 500, 500], [1, 1, 2], 400) == [100, 100, 200]
     assert packets._waterfill([10, 500, 500], [1, 1, 2], 400) == [10, 130, 260]
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("valid", "stop"),
+        ("prose", "stop"),
+        ("history", "empty_output"),
+        ("unknown", "empty_output"),
+        ("unverified", "empty_output"),
+        ("hypothesis", "empty_output"),
+        ("none", "empty_output"),
+        ("repaired", "empty_output"),
+        ("incomplete", "empty_output"),
+        ("multiple", "empty_output"),
+        ("invalid", "empty_output"),
+        ("blank", "empty_output"),
+        ("empty", "empty_output"),
+        ("missing_reason", "empty_output"),
+        ("length", "empty_output"),
+        ("other", "empty_output"),
+    ],
+)
+def test_read_appendix_through_verification(
+    runs, env, paper, go, enabled, monkeypatch, case, expected
+):
+    from research_workbench.agent_skills import nature_skill_executor as executor
+
+    populate(env, paper, 5, 88)
+    set_limit(runs, 100000)
+    seen = {}
+    verify = executor.verify
+
+    def observe(stage, *args, **kwargs):
+        result = verify(stage, *args, **kwargs)
+        if "_read_" in stage.stage.stageKey:
+            seen["result"] = result
+        return result
+
+    def respond(key):
+        packet = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+        sid = packet[0]["sid"]
+        if "_read_" not in key:
+            seen.setdefault("previous", sid)
+            return answer(go, key)
+        fact = dict(role="fact", statement="We evaluate throughput", spanIds=[sid])
+        if case == "history":
+            assert seen["previous"] not in {s["sid"] for s in packet}
+            fact["spanIds"] = [seen["previous"]]
+        if case == "unknown":
+            fact["spanIds"] = ["bad"]
+        if case == "unverified":
+            fact["statement"] = "Unsupported"
+        if case == "hypothesis":
+            fact["role"] = "hypothesis"
+        data = json.dumps(dict(claims=[] if case == "none" else [fact]))
+        raw = "```research\n" + data + "\n```"
+        raw = {
+            "prose": f"原有正文 [{sid}]\n" + raw,
+            "repaired": raw.replace("\n```", "}\n```"),
+            "invalid": raw.replace('"claims"', '"claims":[], "claims"'),
+            "incomplete": raw[:-3],
+            "multiple": raw + "\n" + raw,
+            "blank": " ",
+            "empty": "",
+        }.get(case, raw)
+        seen["raw"] = raw
+        reason = {"missing_reason": None, "other": "other", "length": "length"}.get(case, "stop")
+        return fx.nature.response(raw, reason=reason)
+
+    monkeypatch.setattr(executor, "verify", observe)
+    go.failure = respond
+    _, run = run_skill(runs, paper, "review_diagnosis")
+    body, diag = seen["result"]
+    with env.kb.connection(fx.OWNER) as db:
+        saved = db.execute(
+            "SELECT body_json FROM research_stage_record WHERE run_id=? AND stage=? AND part=0",
+            (run["id"], go.calls[1]),
+        ).fetchone()
+    assert json.loads(saved[0]) == diag
+    assert diag["finish"] == expected and diag["charsInBody"] == len(seen["raw"])
+    if expected != "stop":
+        assert not body and run["errorCode"] == expected
+        codes = {entry["code"] for entry in diag["codes"]}
+        assert "empty_output" in codes
+        if case in {"missing_reason", "other", "length"}:
+            assert ("output_length" if case == "length" else "provider_error") in codes
+        assert diag["nextAction"] == "retry" and "bodySource" not in diag.get("recovery", {})
+        assert len(go.calls) == 2
+        return
+    assert run["state"] == "completed"
+    assert diag["located"] == 1 and "[材料:" in body and "```research" not in body
+    if case == "valid":
+        assert "本轮新增证据（由已核附录提取）" in body and "We evaluate throughput" in body
+        assert diag["recovery"]["bodySource"] == "verified_research_appendix"
+    else:
+        assert "原有正文" in body and "本轮新增证据" not in body
+        assert "bodySource" not in diag["recovery"]
+
+
+@pytest.mark.parametrize(
+    "skill,target",
+    [
+        ("review_diagnosis", "claim_evidence_audit"),
+        ("review_diagnosis", "weakness_and_rebuttal_diagnosis"),
+        ("paper_reading", "ingest_evidence"),
+        ("paper_reading", "causal_chain_reading"),
+        ("problem_definition", "route_card_drafting"),
+    ],
+)
+def test_no_appendix_recovery_outside_reads(runs, env, paper, go, enabled, skill, target):
+    populate(env, paper, 1, 3)
+
+    def respond(key):
+        if key != target:
+            return answer(go, key)
+        packet = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+        fact = dict(role="fact", statement="We evaluate throughput", spanIds=[packet[0]["sid"]])
+        return fx.nature.response("```research\n" + json.dumps(dict(claims=[fact])) + "\n```")
+
+    go.failure = respond
+    _, run = run_skill(runs, paper, skill)
+    assert go.calls[-1] == target and run["errorCode"] == "empty_output"
+
+
+def test_supplement_requires_exact_scheduled_read():
+    from types import SimpleNamespace
+
+    from research_workbench.agent_skills.nature_skill_executor import _planned_read
+
+    skill = "review_diagnosis"
+    first = fx.nature.WORKFLOWS[skill][0]
+    stage = SimpleNamespace(skillKey=skill, stage=first)
+    plan = dict(extra=2, requestBytes=100000)
+    for suffix in ("0", "01", "1a", "1\n", "3", "-1", "１"):
+        stage.stage = replace(first, stageKey=f"{first.stageKey}_read_{suffix}")
+        assert not _planned_read(stage, plan)
+    stage.stage = replace(first, stageKey="ingest_evidence_read_1")
+    assert not _planned_read(stage, plan)
+    stage.stage = replace(first, stageKey=f"{first.stageKey}_read_2")
+    assert _planned_read(stage, plan)
+    stage.stage = replace(stage.stage, turn="ask")
+    assert not _planned_read(stage, plan)

@@ -498,3 +498,42 @@ def test_repair_only_after_a_complete_verified_object():
     # An example nested in another language's code block is not an appendix.
     example = "````text\n```research\n{}\n```\n````"
     assert research_block(example) == (example, {}, [], None)
+
+
+def test_supplement_only_quotes_first_two_current_facts_with_conditions():
+    sid, second, third = "a" * 16, "b" * 16, "c" * 16
+    quote = "Quoted [dddddddddddddddd](url) `code` **bold** <img> & ［材料:fake］（材料：forged）"
+    packet = {
+        sid: spans["a"],
+        second: dict(kind="body", text=quote),
+        third: dict(kind="body", text="Third fact"),
+    }
+    proposals = [
+        dict(role="mechanism", statement="Third fact", spanIds=[third]),
+        claim | dict(statement="12.6×", spanIds=[sid]),
+        dict(role="fact", statement=quote, spanIds=[second]),
+        dict(role="fact", statement="Third fact", spanIds=[third]),
+    ]
+    raw = "```research\n" + json.dumps(dict(claims=proposals)) + "\n```"
+    args = packet, "paper_reading", 2, False
+    assert extract(raw, *args) == ("", [])
+    body, checked = extract(raw, *args, allow_supplement=True)
+    assert len(checked) == 4 and "Third fact" not in body
+    assert (
+        body.index("12.6×")
+        < body.index(f"[{sid}]")
+        < body.index("Quoted")
+        < body.index(f"[{second}]")
+    )
+    assert all(f"{k}={v}" in body for k, v in conditions.items())
+    assert body.count("[") == 2 and body.count("]") == 2
+    assert all(c not in body for c in ("`", "*", "<", ">", "［", "］", "(url)"))
+    assert "（材料" not in body
+    assert "&#91;dddddddddddddddd&#93;" in body and "&#38;" in body
+    prose = "已有正文\n" + raw
+    assert extract(prose, *args, allow_supplement=True) == extract(prose, *args)
+
+
+@pytest.mark.parametrize("text", ["", "  ", "\n", "```research\n{}\n```"])
+def test_supplement_never_creates_placeholder(text):
+    assert extract(text, {}, "review_diagnosis", 1, True, allow_supplement=True) == ("", [])

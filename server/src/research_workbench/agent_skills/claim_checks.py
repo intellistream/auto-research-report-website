@@ -444,9 +444,47 @@ def research_block(raw):
     return body, data, codes, recovery
 
 
-def extract(raw, spans, skill, revision, single, warnings=None):
+def _evidence_text(value):
+    # Character references also keep quoted brackets and backticks out of
+    # the raw citation scanner and code-span masker before Markdown rendering.
+    return re.sub(
+        r"[\\&<>\[\]［］【】（）`*_~|#$!():@]",
+        lambda m: f"&#{ord(m[0])};",
+        " ".join(value.split()),
+    )
+
+
+def _supplement(claims, spans):
+    lines = []
+    for claim in claims:
+        ids = claim["spanIds"]
+        if (
+            claim["role"] != "fact"
+            or not all(re.fullmatch(r"[0-9a-f]{16}", sid) for sid in ids)
+            or not verified_fact(claim, spans)
+        ):
+            continue
+        text = _evidence_text(claim["statement"])
+        conditions = claim["conditions"]
+        if conditions:
+            text += (
+                "（"
+                + "，".join(
+                    f"{key}={_evidence_text(conditions[key])}"
+                    for key in FIELDS
+                    if key in conditions
+                )
+                + "）"
+            )
+        lines.append("- " + text + " " + " ".join(f"[{sid}]" for sid in ids))
+        if len(lines) == 2:
+            break
+    return "本轮新增证据（由已核附录提取）：\n\n" + "\n".join(lines) if lines else ""
+
+
+def extract(raw, spans, skill, revision, single, warnings=None, *, allow_supplement=False):
     """Only strictly decoded, individually rechecked proposals enter the dossier."""
-    body, data, codes, _ = research_block(raw)
+    body, data, codes, recovery = research_block(raw)
     if warnings is None:
         warnings = []
     warnings.extend(codes)
@@ -457,7 +495,10 @@ def extract(raw, spans, skill, revision, single, warnings=None):
         if claim:
             claims.append(dict(id=f"{revision}-{len(claims) + 1}", **claim))
     if not body.strip():
-        return "", []
+        if allow_supplement and recovery and not recovery["retryRequired"] and not codes:
+            body = _supplement(claims, spans)
+        if not body.strip():
+            return "", []
     if any(c["status"] == "unverified" for c in claims):
         warnings.append("condition_mismatch")
         body += "\n\n待核对：有提议无法与同一段原文及实验条件唯一匹配。"

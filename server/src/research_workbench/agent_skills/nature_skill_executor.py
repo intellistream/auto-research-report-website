@@ -23,10 +23,33 @@ from ..agent_runtime.answer_llm import (
 )
 from ..agent_runtime.sse import AgentRuntimeError
 from .claim_checks import extract, research_block
-from .evidence_packet import REQUEST_BYTES, context_fits, frozen_spec
+from .evidence_packet import REQUEST_BYTES, context_fits, frozen_spec, schedule
 from .nature_skill_prompts import build_prompt, normalize_output
 from .output_verification import LIMIT, complete_reading, text_nodes, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
+from .workflow_specs import WORKFLOWS
+
+
+def _planned_read(stage, plan):
+    key = stage.stage.stageKey
+    if stage.stage.turn or not re.search(r"_read_[1-9][0-9]*\Z", key):
+        return False
+    stages = schedule(WORKFLOWS[stage.skillKey], plan["extra"], legacy="requestBytes" not in plan)
+    return any(spec.stageKey == key for spec in stages[1:-1])
+
+
+def _empty_read_failure(planned_read, body, diagnostic):
+    # Preserve the provider failure in codes and issues. Never override
+    # billing reconciliation or a transport limit.
+    if (
+        planned_read
+        and not body.strip()
+        and diagnostic.get("recovery")
+        and diagnostic["finish"] in {"output_length", "provider_error"}
+    ):
+        diagnostic.update(finish="empty_output", nextAction="retry")
+        diagnostic["codes"].append(dict(code="empty_output", count=1))
+        diagnostic["flagged"] += 1
 
 
 class NatureSkillExecutor:
@@ -163,7 +186,7 @@ class NatureSkillExecutor:
         previous_receipts = ()
         if self.config.base_url not in ZDR_BASE_URLS or self.config.model not in ZDR_MODELS:
             raise StageExecutionError("stage_admission_denied", cost_units=0)
-        require_reading = False
+        require_reading = planned_read = False
         if stage.workflowVersion == "research-v2":
 
             def frozen():
@@ -171,11 +194,13 @@ class NatureSkillExecutor:
                     if not values:
                         raise StageExecutionError("source_revoked", cost_units=0)
                     plan = json.loads(values[2]["checkpoint_json"])["paper"]
-                    return replace(
-                        stage, stage=frozen_spec(stage.stage, plan)
-                    ), "requestBytes" in plan
+                    return (
+                        replace(stage, stage=frozen_spec(stage.stage, plan)),
+                        "requestBytes" in plan,
+                        _planned_read(stage, plan),
+                    )
 
-            stage, new_plan = await asyncio.to_thread(frozen)
+            stage, new_plan, planned_read = await asyncio.to_thread(frozen)
             require_reading = (
                 new_plan and stage.stage.stageKey == "causal_chain_reading" and not stage.stage.turn
             )
@@ -366,8 +391,9 @@ class NatureSkillExecutor:
                     chars=chars,
                     elapsed=int((monotonic() - start) * 1000),
                 )
+                _empty_read_failure(planned_read, draft, diag)
                 raise StageExecutionError(
-                    code,
+                    diag["finish"],
                     cost_units=cost,
                     billing_unknown=cost is None,
                     verification=diag,
@@ -425,7 +451,7 @@ class NatureSkillExecutor:
             recovery = None
             if stage.workflowVersion == "research-v2" and finish == "stop":
                 spans = {s["sid"]: s for s in context.materials}
-                _, _, _, recovery = research_block(raw)
+                original_body, _, _, recovery = research_block(raw)
                 raw, claims = extract(
                     raw,
                     spans,
@@ -433,11 +459,15 @@ class NatureSkillExecutor:
                     stage.stage.order,
                     len({s["sourceKey"] for s in spans.values()}) == 1,
                     warnings,
+                    allow_supplement=planned_read
+                    and getattr(receipt, "finish_reason", None) == "stop",
                 )
-                if recovery and recovery["retryRequired"]:
+                if recovery and recovery["retryRequired"] and (raw.strip() or not planned_read):
                     finish = "stage_output_invalid"
-                if not raw.strip() and finish == "stop":
+                elif not raw.strip():
                     finish = "empty_output"
+                elif recovery and not original_body.strip():
+                    recovery["bodySource"] = "verified_research_appendix"
 
                 if require_reading and finish == "stop" and not complete_reading(raw, spans):
                     finish = "stage_output_invalid"
@@ -464,7 +494,13 @@ class NatureSkillExecutor:
                 elapsed=int((monotonic() - start) * 1000),
                 chars=chars,
             )
-            if require_reading and diag["finish"] == "stop" and not diag["located"]:
+            _empty_read_failure(planned_read, markdown, diag)
+            synthesized = recovery and recovery.get("bodySource") == "verified_research_appendix"
+            if (
+                (require_reading or synthesized)
+                and diag["finish"] == "stop"
+                and not diag["located"]
+            ):
                 diag.update(finish="stage_output_invalid", nextAction="retry")
             for code in warnings:
                 diag["codes"].append(dict(code=code, count=1))
