@@ -20,11 +20,11 @@
       },
       "coverage": {
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-14",
-        "days": 54,
-        "prs": 1467,
-        "distinctPrs": 1432,
-        "calendarDays": 54,
+        "lastDay": "2026-12-17",
+        "days": 55,
+        "prs": 1498,
+        "distinctPrs": 1463,
+        "calendarDays": 57,
         "scope": "catalog_current_daily_reports; days=archived days; prs=flow occurrences, not selected candidates"
       },
       "description": "研究昇腾捕获与回放如何削减主机开销，以及动态元数据、执行顺序、图资源和证据归因的边界。",
@@ -2314,7 +2314,7 @@
         "selectionSource": "topics/aclgraph/candidates.json",
         "boundary": "明确选入的日报候选，不是穷尽检索，也不是已核验科研结论。外部固定版本继承 PR1 卡片核验记录，本次只做索引对账，不冒充重新核验上游。",
         "dailyFrom": "2026-11-12",
-        "dailyThrough": "2026-12-14",
+        "dailyThrough": "2026-12-17",
         "analysisCounts": {
           "problems": 6,
           "papers": 26,
@@ -3025,26 +3025,68 @@
     {
       "counts": {
         "byLabel": {
-          "methods": 89,
-          "verification": 44,
-          "runtime": 36
+          "runtime": 37,
+          "methods": 91,
+          "verification": 44
         },
         "byRepository": {
-          "vllm-ascend": 62,
-          "vllm": 107
+          "vllm-ascend": 63,
+          "vllm": 109
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 169
+        "total": 172
       },
       "coverage": {
-        "days": 54,
+        "days": 57,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-14",
-        "prs": 1467
+        "lastDay": "2026-12-17",
+        "prs": 1498
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-12-17",
+          "label": "runtime",
+          "method": "rule",
+          "number": "A4",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "如果只有无效占位被裁掉，就恢复原先已获准的验证宽度。真实输入、预算上限和必须保存的共享前缀状态仍受原规则约束。",
+          "title": "避免长提示恰好跨块时退出快速解码",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/26599",
+          "version": "86d7939080dac646042bb9ea58ccd7692ffd8a9f79268dc883c167c533eb814d",
+          "workId": "github:vllm-project/vllm-ascend#26599"
+        },
+        {
+          "day": "2026-12-17",
+          "label": "methods",
+          "method": "rule",
+          "number": "V23",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "打开可选的提前退出功能后，显卡每步估算整批请求继续起草的收益。如果预计能多用的词元抵不过计算成本，整批就停下。它依赖自适应验证，默认关闭，不支持数据并行。",
+          "title": "草稿可能用不上时，提前停止起草",
+          "url": "https://github.com/vllm-project/vllm/pull/63030",
+          "version": "86d7939080dac646042bb9ea58ccd7692ffd8a9f79268dc883c167c533eb814d",
+          "workId": "github:vllm-project/vllm#63030"
+        },
+        {
+          "day": "2026-12-17",
+          "label": "methods",
+          "method": "rule",
+          "number": "V24",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "限制每轮更新幅度，任何预测的接受概率换算成对数几率后，单次变化最多为 2。这样能减少突然跳变，也可能让估计器适应新内容更慢。",
+          "title": "避免一次预测失准就丢掉大量可用草稿",
+          "url": "https://github.com/vllm-project/vllm/pull/68980",
+          "version": "86d7939080dac646042bb9ea58ccd7692ffd8a9f79268dc883c167c533eb814d",
+          "workId": "github:vllm-project/vllm#68980"
+        },
         {
           "day": "2026-12-14",
           "label": "methods",
