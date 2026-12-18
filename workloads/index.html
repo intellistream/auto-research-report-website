@@ -1,85 +1,227 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>负载分析 · 推理性能研报</title>
-<link rel="stylesheet" href="./observatory.css">
-<aside class="sidebar"><a class="brand" href="../#/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div>推理性能研报<small>SAGE · INFERENCE RESEARCH</small></div></a><div class="nav-label">观测与分析</div><nav aria-label="页面导航"><a class="active" href="#data-import">当前结果</a><a href="#anomaly-decisions">诊断总览</a><a href="#batch">关系与证据</a><a href="#within-analysis">类内分析</a><a href="#supplementary-stage">分布与对照</a><a href="#review-stage">AI 分析</a></nav><div class="sidebar-foot">C · 负载条件　B · 实际行为<br>P · 系统压力　Z · 运行配置</div></aside>
-<header class="page-header" id="overview"><h1>负载异常诊断</h1></header>
-<div id="load-status">
-  <div class="loading-skeleton" role="status" aria-label="读取负载分析结果" aria-busy="true">
-    <div class="skeleton-lines" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
-    <div class="skeleton-lines" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+<html lang="zh-CN" data-mode="snapshot">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>负载研究工作台 · Intellistream</title>
+  <script type="module" src="./portal.js"></script>
+</head>
+<body>
+  <section id="studio-loader" role="status"><a href="../#/">← 返回研报</a>　正在加载负载研究工作台…</section>
+  <div class="app-shell" hidden>
+    <a class="skip-link" href="#overview">跳到页面内容</a>
+    <header class="mast">
+      <div class="mast-inner">
+        <a class="studio-mark" href="#home" aria-label="推理负载研究首页">
+          <svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#2448a9"/><path d="m7 22 11 6 11-6M7 17l11 6 11-6" stroke="#9ecaff" stroke-width="2" stroke-linejoin="round"/><path d="m6 12 12-6 12 6-12 6z" fill="white"/></svg>
+          <span>推理负载研究</span>
+        </a>
+        <nav class="main-nav" aria-label="主要功能">
+          <button data-view="home">首页</button><button data-view="catalog">优化方向</button><button data-view="instances">负载库</button><button data-view="factors">负载因素</button><button data-view="library">数据集</button> <button data-view="growth">负载演进</button><button data-view="preview" data-atlas-route="recipe">构造负载</button><button data-view="report">分析流量</button><button data-view="runs">结果比较</button>
+        </nav>
+        <a class="site-back" href="../#/">返回研报 ↗</a><span class="studio-mode" hidden><i id="connection-dot"></i><span id="connection-label">正在载入</span></span>
+      </div>
+    </header>
+    <main id="overview" class="main-content" tabindex="-1">
+      <section class="view lab" id="view-study" hidden></section>
+      <section id="view-home" class="view"><p role="status">正在载入研究图谱…</p></section>
+      <nav class="sub-nav" id="build-nav" hidden aria-label="构造方式">
+        <a href="#recipe">返回自定义构造</a>　<a href="#instances">从负载库选择</a>
+        <details class="quick-recipes"><summary>其他实验类型</summary><div><button id="moon-tab" data-view="moon" hidden>匿名前缀对照</button><button id="resource-tab" data-view="resource" hidden>模型与共置</button><button id="hybrid-tab" data-view="hybrid" hidden>混合检查点</button><button id="expert-tab" data-view="expert" hidden>专家路由</button><button id="lifecycle-tab" data-view="lifecycle" hidden>启动、能耗与恢复</button><button id="numeric-tab" data-view="numeric" hidden>精度与裁剪</button><button id="parallel-tab" data-view="parallel" hidden>并行对照</button><button id="segment-tab" data-view="segment" hidden>同文异位</button><button id="vision-tab" data-view="vision" hidden>同图多问</button><button id="revisit-tab" data-view="revisit" hidden>受控重访</button><button id="context-tab" data-view="context" hidden>证据访问</button><button id="shape-tab" data-view="shape" hidden>请求形状</button><button id="placement-tab" data-view="placement" hidden>适配器与作业放置</button><button id="serving-tab" data-view="serving-pairs" hidden>服务侧对照</button><button id="pair-tab" data-view="pairs" hidden>文本配对</button></div></details>
+      </nav>
+      <nav class="sub-nav" id="report-nav" hidden aria-label="分析工具">
+        <button data-route="report">返回流量分析</button>
+      </nav>
+      <section id="view-guide" class="view" hidden></section>
+      <section class="view" id="view-atlas" hidden></section>
+      <section id="view-directions" class="view" hidden></section>
+      <section id="view-growth" class="view studio-ext" hidden><div class="x-err" role="alert"></div></section>
+      <section class="view" id="view-catalog" hidden aria-labelledby="catalog-title">
+          <div class="page-heading">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-line"></span>优化研究</div>
+              <h1 id="catalog-title">历史方向与来源证据</h1>
+              <p class="page-lede">保留旧目录中的来源角色、证据和边界。<a href="#catalog">查看新版问题与用途</a></p>
+            </div>
+          </div>
+
+          <div class="stat-strip" aria-label="目录概览">
+            <div class="stat-cell"><span class="stat-label">历史方向</span><strong id="stat-directions">—</strong><span class="stat-unit">条旧目录记录</span></div>
+            <div class="stat-cell"><span class="stat-label">数据来源</span><strong id="stat-sources">—</strong><span class="stat-unit">项已登记</span></div>
+            <div class="stat-cell"><span class="stat-label">研究因素</span><strong id="stat-factors">—</strong><span class="stat-unit">项定义</span></div>
+            <div class="stat-cell stat-aside"><span class="stat-aside-mark">↗</span><span>筛选结果描述目录内容，<br>不代表实验已验证。</span></div>
+          </div>
+
+          <div class="section-toolbar">
+            <div class="section-title"><div><h2>历史目录</h2><p>按原快照反查材料及当时的证据状态</p></div></div>
+            <button class="quiet-button" id="catalog-reload" type="button"><span aria-hidden="true">↻</span> 更新目录</button>
+          </div>
+
+          <details class="quick-quantity" id="quantity-panel">
+            <summary>联合条件选样 <small>查 QASPER 文档共享组和 LongWriter 长回复的实际余量</small></summary>
+            <div class="q-controls">
+              <label>材料<select id="quantity-view"><option value="prefix">QASPER · 同文多问</option><option value="writer">LongWriter · 长回复</option></select></label>
+              <label><span id="quantity-first-label"></span><select id="quantity-first"></select></label>
+              <label><span id="quantity-second-label"></span><select id="quantity-second"></select></label>
+              <label>最低数量<input id="quantity-minimum" type="number" value="30" min="1"></label>
+            </div>
+            <div id="quantity-output" aria-live="polite"></div>
+          </details>
+          <div class="catalog-layout">
+            <section class="catalog-main" aria-label="方向目录">
+              <div class="filter-bar">
+                <label class="search-field"><span aria-hidden="true">⌕</span><input id="direction-search" type="search" placeholder="搜索方向、条件或来源…" autocomplete="off"><kbd>/</kbd></label>
+                <label class="select-field"><span class="sr-only">按研究族筛选</span><select id="family-filter"><option value="">全部优化类别</option></select></label>
+                <label class="select-field"><span class="sr-only">按来源筛选</span><select id="source-filter"><option value="">全部来源</option></select></label>
+              </div>
+              <div class="result-line"><span id="direction-result-count">正在读取目录…</span><span class="result-key"><i></i> 目录关联</span></div>
+              <div class="loading-state" id="catalog-loading" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>正在读取研究目录…</span></div>
+              <div class="pick-layout"><div id="direction-options" aria-label="筛选后的方向"></div><div id="direction-list" class="direction-list" aria-live="polite"></div></div>
+              <div id="catalog-empty" class="empty-state hidden"><span class="empty-glyph">⌕</span><strong>没有匹配的方向</strong><p>试试移除一个筛选条件，或换一组关键词。</p></div>
+            </section>
+
+            <aside class="source-panel" aria-labelledby="source-panel-title">
+              <div class="panel-topline"><span class="panel-overline">来源目录</span><span class="panel-count" id="source-count">—</span></div>
+              <h3 id="source-panel-title">来源索引</h3>
+              <p class="panel-intro">选择一项，查看它关联的方向及使用依据。</p>
+              <label class="source-search"><span aria-hidden="true">⌕</span><input id="source-search" type="search" placeholder="查找来源…" autocomplete="off"></label>
+              <div id="source-list" class="source-list" aria-live="polite"></div>
+              <div class="source-detail" id="source-detail">
+                <div class="source-detail-empty"><span aria-hidden="true">↖</span><p>从上方选择来源，<br>查看关联与状态。</p></div>
+              </div>
+            </aside>
+          </div>
+
+          <section class="factor-section" aria-labelledby="factor-title">
+            <div class="factor-heading"><div class="section-title"><span class="section-index">B</span><div><h2 id="factor-title">因素词典</h2><p>筛选时优先使用有定义的观测字段</p></div></div><span class="factor-meta">因素定义与映射</span></div>
+            <div id="factor-list" class="factor-grid"></div>
+          </section>
+          <p id="catalog-error" class="notice error-notice hidden" role="alert"></p>
+        </section>
+
+        <section class="view" id="view-preview" aria-labelledby="preview-title" hidden>
+          <div class="page-heading compact-heading">
+            <div><div class="eyebrow"><span class="eyebrow-line"></span>构造负载</div><h1 id="preview-title">用真实材料构造对照组</h1><p class="page-lede">预览会说明可达性、样本组成与限制。只有确认当前参数后，才会请求构造。</p></div>
+          </div>
+
+          <div class="workflow-steps" aria-label="构造流程"><span class="step current"><b>01</b> 定义条件</span><i></i><span class="step"><b>02</b> 查看预览</span><i></i><span class="step"><b>03</b> 明确确认</span></div>
+          <div class="builder-layout">
+            <section class="builder-card">
+              <div class="card-heading"><span class="card-index">01</span><div><h2>构造规格</h2><p>选择来源并编辑实验条件</p></div></div>
+              <div class="mode-switch" role="tablist" aria-label="规格输入方式">
+                <button class="mode-tab active" type="button" data-input-mode="parameters" role="tab" aria-selected="true">精确参数</button>
+                <button class="mode-tab" type="button" data-input-mode="natural" role="tab" aria-selected="false">自然语言</button>
+              </div>
+              <div id="parameter-fields" class="form-stack">
+                <section><label class="form-field"><span>回放时比较什么</span><select id="build-comparison"><option value="fixed">保持请求总量，改变图片到达时刻</option><option value="extra">保留文本时刻，额外加入图片</option></select></label><div id="burst-guide" aria-live="polite"></div></section>
+                <label class="form-field"><span>构造方向</span><select id="build-mode"><option value="image_burst">图文混合突发</option><option value="prefix_revisit">共享前缀重访</option></select><small>预览由当前目录和可用材料决定。</small></label>
+                <label class="form-field"><span>材料来源</span><select id="build-source"><option value="CHARTQA">ChartQA</option><option value="DOCVQA">DocVQA</option></select><small id="build-source-hint">选择已登记来源；缺少真实图像时后端应明确降级。</small></label>
+                <label class="form-field burst-only"><span>图片集中范围</span><select id="build-concentration"><option value="middle">全程中间一半时段</option><option value="within_10s">每 10 秒内集中，固定窗内请求集合</option></select></label>
+                <div class="form-row"><label class="form-field"><span>请求数</span><input id="build-count" type="number" min="1" max="5000" step="1" value="1000"></label><label class="form-field image-field"><span>图像数</span><input id="build-images" type="number" min="0" max="1000" step="1" value="200"></label></div>
+                <div class="form-row burst-only"><label class="form-field"><span>随机种子</span><input id="build-seed" type="number" step="1" value="42"></label><label class="form-field"><span>输出上限</span><input id="build-tokens" type="number" min="1" max="8192" step="1" value="256"></label></div>
+                <div class="form-field prefix-hint hidden"><span>重访语料</span><div class="locked-source"><span class="lock-mark">⌑</span><span>LoCoMo <small>固定来源 · 请求数为 10 的倍数</small></span></div></div>
+                <div class="spec-readout"><div><span>请求预览</span><button id="copy-spec" type="button" class="copy-button">复制规格</button></div><pre id="spec-readout">{ }</pre></div>
+              </div>
+              <div id="natural-fields" class="form-stack hidden">
+                <label class="form-field"><span>描述你想观察的场景</span><textarea id="build-text" rows="8" placeholder="例如：使用 ChartQA 的图文请求构造一组 1000 条请求，其中 200 条包含图像；保留固定随机种子 42，单条输出不超过 256 token。"></textarea><small>自然语言只用于生成预览规格；请核对解析出的参数。</small></label>
+              </div>
+              <div class="builder-actions"><button id="preview-button" class="primary-button" type="button"><span>生成预览</span><span aria-hidden="true">↗</span></button><span class="action-footnote">此步不会启动模型或服务</span></div>
+            </section>
+
+            <section class="preview-column" aria-label="预览与确认">
+              <div class="preview-card" id="preview-placeholder">
+                <div class="placeholder-art" aria-hidden="true"><span class="art-ring ring-one"></span><span class="art-ring ring-two"></span><span class="art-center">◈</span><span class="art-node node-one"></span><span class="art-node node-two"></span><span class="art-node node-three"></span></div>
+                <span class="panel-overline">构造前先核对</span><h2>预览结果会显示在这里</h2><p>检查样本量、对照组和可用材料，再决定是否继续。</p>
+              </div>
+              <div class="preview-result hidden" id="preview-result" aria-live="polite">
+                <div class="preview-result-top"><span class="panel-overline">可达性检查</span><span id="feasibility-badge" class="status-pill">等待预览</span></div>
+                <h2 id="preview-result-title">构造预览</h2><p id="preview-summary" class="preview-summary"></p>
+                <div class="preview-stats" id="preview-stats"></div>
+                <div class="result-block"><h3><span class="block-glyph">↳</span>可达性与限制</h3><ul id="preview-reasons" class="plain-list"></ul></div>
+                <div class="result-block"><h3><span class="block-glyph">▤</span>对照与构成</h3><div id="preview-arms" class="arm-list"></div><div id="mix-chart"></div></div>
+                <div class="result-block"><h3><span class="block-glyph">✳</span>备注</h3><ul id="preview-notes" class="plain-list"></ul></div>
+                <div class="confirm-box" id="confirm-box">
+                  <label class="confirm-label"><input id="confirm-check" type="checkbox"><span class="checkmark"></span><span><strong>我已核对当前规格与限制</strong><small>修改任一参数后，需要重新预览并再次确认。</small></span></label>
+                  <button id="build-button" class="build-button" type="button" disabled>确认并构造 <span aria-hidden="true">→</span></button>
+                </div>
+              </div>
+              <div id="build-result" class="build-result hidden" aria-live="polite"></div>
+              <div class="feedback-card hidden" id="feedback-card">
+                <div class="feedback-heading"><span class="feedback-icon">↗</span><div><h3>记录结果反馈</h3><p>记录本次构造结果，供后续复核。</p></div></div>
+                <div class="feedback-row"><label class="sr-only" for="feedback-outcome">反馈结论</label><select id="feedback-outcome"><option value="unverified">尚未验证</option><option value="failed">验证失败</option><option value="no_gain">没有收益</option><option value="improved">有所改善</option><option value="worse">结果恶化</option></select><button id="feedback-submit" class="secondary-button" type="button">提交反馈</button></div>
+                <label class="sr-only" for="feedback-note">反馈备注</label><textarea id="feedback-note" rows="2" placeholder="补充范围、对照条件或失败原因（可选）"></textarea><p id="feedback-status" class="inline-status" role="status"></p>
+              </div>
+            </section>
+          </div>
+          <p id="preview-error" class="notice error-notice hidden" role="alert"></p>
+        </section>
+
+        <section class="view" id="view-analysis" aria-labelledby="analysis-title" hidden>
+          <div class="page-heading compact-heading">
+            <div><div class="eyebrow"><span class="eyebrow-line"></span>分析流量</div><h1 id="analysis-title">轨迹分析与压力推演</h1><p class="page-lede">导入匿名请求轨迹，观察窗口分布和候选验证方向。</p></div>
+          </div>
+
+          <div class="privacy-note"><span class="privacy-lock" aria-hidden="true">⌑</span><div><strong>上传前请先脱敏</strong><p>轨迹会发送至当前工作台的分析服务。请确认使用权限并移除姓名、账号等身份信息。</p></div><span class="privacy-tag">工作台处理</span></div>
+          <div class="analysis-layout">
+            <section class="trace-card">
+              <div class="card-heading"><span class="card-index green-index">01</span><div><h2>匿名请求轨迹</h2><p>保留缺失字段为空；不要从其他来源补造实测值</p></div></div>
+              <div class="trace-tools"><button id="load-demo" type="button" class="text-button">载入匿名演示</button><span class="tool-separator">·</span><label class="file-button">从本机选择 JSON<input id="trace-file" type="file" accept=".json,application/json"></label><span class="tool-hint">文件在浏览器本地读取</span></div>
+              <p id="trace-origin" class="trace-origin">当前编辑器预填的是合成匿名演示数据，不是真实流量。</p>
+              <label class="sr-only" for="trace-json">请求轨迹 JSON</label><textarea id="trace-json" class="trace-editor" spellcheck="false" rows="18" aria-describedby="trace-shape"></textarea>
+              <div class="trace-footer"><span id="trace-shape">字段：request_id、arrival_ms、input_tokens、output_tokens、image_count、prefix_group</span><label class="window-field">分析窗口 <input id="window-ms" type="number" min="1" step="1000" value="60000"><span>ms</span></label></div>
+              <button id="analyze-button" class="primary-button analyze-button" type="button"><span>分析轨迹</span><span aria-hidden="true">↗</span></button>
+              <details class="quick-quantity"><summary>未来场景推演</summary>
+                <div class="q-controls">
+                  <label>输入量倍数<input type="number" id="future-factor" min="1" max="128" value="4"></label>
+                  <label><input type="checkbox" id="future-images">图像请求集中到达</label>
+                  <button type="button" id="future-run">计算假设峰值</button>
+                </div>
+                <div id="future-result" aria-live="polite"></div>
+              </details>
+            </section>
+
+            <section class="analysis-results" aria-label="轨迹分析结果">
+              <div class="analysis-empty" id="analysis-placeholder"><div class="empty-chart" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><span></span></div><span class="panel-overline">先看记录</span><h2>等待一份轨迹</h2><p>分析结果保留时间窗、请求量和输入规模。候选方向是验证线索，不是瓶颈诊断。</p></div>
+              <div id="analysis-result" class="hidden" aria-live="polite">
+                <div class="analysis-result-heading"><div><span class="panel-overline">分窗画像</span><h2>轨迹概览</h2></div><span class="row-count"><strong id="analysis-count">0</strong> 条记录</span></div>
+                <div id="metric-list" class="metric-grid"></div>
+                <div class="chart-card"><div class="chart-heading"><div><h3>分窗请求与输入规模</h3><p>每柱为一个窗口；选择柱体查看窗口值</p></div><span class="chart-legend"><i></i> 请求量</span></div><div id="window-chart" class="window-chart"></div><div id="window-chart-empty" class="chart-empty hidden">没有可绘制的有效时间窗；检查到达时刻字段。</div><p id="window-detail" class="window-detail" role="status">选择一根柱体，查看该窗口的请求数与输入 token。</p></div>
+                <div class="candidates-card"><div class="chart-heading"><div><h3>值得验证的方向</h3><p>依据当前字段覆盖给出候选，仍需对照和因果验证</p></div><span class="candidate-mark">候选线索</span></div><div id="candidate-list" class="candidate-list"></div></div>
+                <div class="limitations-card"><h3>输入与输出规模参照</h3><ul id="scale-summary" class="plain-list"></ul></div>
+                <div class="limitations-card"><h3><span aria-hidden="true">ⓘ</span>解释边界</h3><ul id="analysis-limitations" class="plain-list"></ul></div>
+              </div>
+            </section>
+          </div>
+          <p id="analysis-error" class="notice error-notice hidden" role="alert"></p>
+        </section>
+
+        <section id="view-library" class="view" hidden></section>
+        <section id="view-factors" class="view" hidden></section>
+        <section id="view-instances" class="view" hidden></section>
+        <section id="view-context" class="view" hidden></section>
+        <section id="view-revisit" class="view" hidden></section>
+        <section id="view-vision" class="view" hidden></section>
+        <section id="view-segment" class="view" hidden></section>
+        <section id="view-parallel" class="view" hidden></section>
+        <section id="view-numeric" class="view" hidden></section>
+        <section id="view-lifecycle" class="view" hidden></section>
+        <section id="view-expert" class="view" hidden></section>
+        <section id="view-hybrid" class="view" hidden></section>
+        <section id="view-resource" class="view" hidden></section>
+        <section id="view-moon" class="view" hidden></section>
+        <section id="view-shape" class="view" hidden></section>
+        <section id="view-placement" class="view" hidden></section>
+        <section id="view-serving-pairs" class="view" hidden></section>
+        <section id="view-pairs" class="view" hidden></section>
+        <section id="view-recipe" class="view" hidden></section>
+        <section id="view-report" class="view" hidden></section>
+        <section id="view-runs" class="view" hidden></section>
+
+        <footer class="page-footer"><span>推理负载研究工作台</span><nav><a href="#catalog">优化方向</a>　<a href="#library">数据集分析</a>　<a href="#instances">负载库</a></nav><a href="#overview" id="footer-home">回到顶部 ↑</a></footer>
+      </main>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
-</div>
-<section class="panel" id="data-import">
-<div class="source-heading">
-<div><h2>当前分析结果</h2><p id="website-status"></p><div class="source-meta" id="active-run"></div></div>
-<div class="source-actions"><button id="data-audit-button">数据详情</button></div>
-</div>
-<div id="plot-summary" role="status" hidden></div>
-<p id="selection-notice" role="status" hidden></p>
-<details id="source-controls"><summary>切换负载或运行</summary>
-<div class="toolbar" id="data-selectors"><label>来源<select id="source-kind"><option value="offline">开源 · 负载刻画</option><option value="production">线上 · 问题诊断</option><option value="unclassified">待标注来源</option></select></label><label>负载类别<select id="workload-choice"></select></label><label>数据集<select id="dataset-choice"></select></label><label>分析记录<select id="run-choice"></select></label><button class="primary" id="apply-selection">应用选择</button></div>
-<p id="selection-state" role="status"></p><div id="workload-coverage" hidden></div></details>
-<dialog id="behavior-dialog" aria-labelledby="behavior-title">
-<div class="toolbar"><h2 id="behavior-title">行为判据参考</h2><button id="close-behavior-library">关闭</button></div>
-<label>搜索名称、机制或编号 <input id="behavior-search" type="search" placeholder="例如 抢占、前缀、H09"></label>
-<p id="behavior-review-method"></p><p id="behavior-library-count" role="status"></p><div id="behavior-library"></div></dialog>
-
-</section>
-
-
-<aside id="node-card" hidden aria-label="指标完整信息"></aside>
-<section class="diagnostic-panel" id="anomaly-decisions" aria-label="诊断总览"></section>
-<section class="panel" id="behavior-investigation" hidden></section>
-<section class="panel dataset-findings" id="dataset-findings" hidden></section>
-<section class="panel" id="batch" hidden>
-<h2 id="candidate-stage-title">关系与证据</h2><p id="candidate-stage-guide"></p>
-<details id="scope-drilldown"><summary>深入排查：时段、执行分片与资源</summary><div class="toolbar"><label>查看范围<select id="batch-unit"></select></label><span id="scope-caption"></span></div></details><div class="toolbar" id="production-period-controls" hidden><label>生产时间段<select id="production-period"></select></label></div><div class="toolbar">
-<div id="execution-details"></div>
-<button id="metric-query-button">指标与关系查询</button>
-<button id="expand-stages">全部展开</button><button id="collapse-stages">全部收起</button>
-<button id="clear-node-selection">清除指标聚焦</button></div>
-<div class="toolbar"><label>图显示范围<select id="graph-node-scope"><option value="focus">相关证据路径</option><option value="observed">本批全部观测</option><option value="all">完整基础图</option></select></label><span id="graph-node-scope-caption"></span></div>
-<details class="graph-legend"><summary>图例与覆盖口径</summary>
-<div class="legend"><span><i style="background:var(--C)"></i>C 负载条件</span><span><i style="background:var(--B)"></i>B 实际执行</span><span><i style="background:var(--P)"></i>P 时间与资源</span><span><i style="background:var(--Z)"></i>Z 运行配置</span></div>
-<div class="legend" aria-label="关系线颜色"><span><i class="line" style="background:#427fc3"></i>蓝 · 计量关系</span><span><i class="line" style="background:#2b8c7c"></i>绿 · 执行归属</span><span><i class="line" style="background:#8b70af"></i>紫 · 运行条件</span><span><i class="line" style="background:#ae8051"></i>棕 · 待查联系</span><span>颜色表示关系类别，不表示本次已验证。</span></div>
-<div class="legend" aria-label="关系线粗细"><span>同范围覆盖比例</span><span><i class="line" style="background:#587b9a;height:1px"></i>≤20%</span><span><i class="line" style="background:#587b9a;height:1.35px"></i>20–50%</span><span><i class="line" style="background:#587b9a;height:1.7px"></i>50–80%</span><span><i class="line" style="background:#587b9a;height:2.1px"></i>80–100%</span><span>实线。双端有读数才连线。缺配对覆盖时保留细线。</span></div>
-<p id="edge-coverage-summary"></p></details>
-
-<p id="batch-summary"></p>
-<p id="focused-empty" hidden>当前范围没有可组成路径的指标配对。可切换到完整基础图，或返回诊断总览查看原始判定证据。</p>
-<div id="stage-networks"><h3>按推理阶段</h3><div class="svg-scroll"><svg id="whole" aria-label="推理阶段指标关系"></svg></div><h3>按系统层</h3><div class="svg-scroll"><svg id="whole-cross" aria-label="系统层指标关系"></svg></div></div>
-<details class="graph-legend"><summary id="subgraph-summary">候选证据子图</summary><div id="subgraph-gallery"></div></details>
-<section class="panel" id="profile-window-joint" hidden></section><section class="panel" id="within-analysis"></section>
-<details id="diagnostic-reference"><summary>行为判据参考</summary><p>目录用于查找判据。下方覆盖与判定取自所选结果。</p><button id="open-behavior-library">打开参考目录</button><div id="behavior-coverage"></div><section class="panel" id="behavior-detections"></section></details>
-<section class="panel" id="supplementary-stage"><h2 id="supplementary-title">图表证据：分布、历史对照与独立指标</h2><div id="auxiliary-charts"></div><div id="historical-results"><details id="analysis-history"><summary>查看以往分析</summary><p>用于回看同一数据集不同时间、方法或参数下的结果。默认查看最新分析。</p><div class="toolbar"><label>选择记录<select id="capture-select"></select></label><button id="refresh-captures">更新记录列表</button><button id="save-analysis">保存当前分析（JSON）</button></div></details></div></section>
-<section class="panel" id="review-stage"><h2>3. AI 分析：提示词与结果</h2>
-<div id="ai-analysis-result"></div>
-<button class="primary" id="export-evidence">复制分析提示词</button><span id="prompt-status" role="status"></span><details><summary>查看AI分析提示词</summary><textarea id="prompt-preview" readonly style="width:100%;height:380px;padding:16px;font:12px/1.7 monospace"></textarea></details>
-
-</section>
-<section class="panel" id="verification-stage" hidden><h2>4. 改变 C/Z 验证</h2><div id="verification-comparison"></div></section>
-
-</section>
-<dialog id="analysis-tools" aria-labelledby="analysis-tools-title"><div class="management-heading"><h2 id="analysis-tools-title">分析工具</h2><button id="close-analysis-tools">× 返回分析</button></div><div class="tools-body"><section id="lookup-tools" hidden><details class="panel relation-guide"><summary>阅读图谱：连线、颜色与证据</summary>
-<p><b>能按公式算：</b>例如单位 token 耗时＝阶段经过时间÷实际处理 token。口径满足时才能计算。</p>
-<p><b>属于同一次执行：</b>例如请求确实参与某个 batch。这条线帮助回查，不表示 batch 导致了变慢。</p>
-<p><b>用来区分运行条件：</b>例如启用缓存的设置与该次运行相连，用于分组比较。</p>
-<p><b>可能一起变化，待验证：</b>例如通信变忙时 decode 也变慢。它是一条待查解释，需要证据和条件对照。</p>
-<p>两张全量图默认显示有原件证据的边。点节点后显示它的所有直接关系，颜色区分证据状态。</p></details><details class="graph-help"><summary>如何阅读节点与连线</summary><p>点击阶段标题展开指标，点击节点或连线查看依据。线宽按各自覆盖比例分档。只按设备、步骤或窗口核验的关系使用对应范围的证据。共测和缺证据的边分别用蓝色和灰色标出。候选排序和统计分析在下面分别查看。</p></details><section id="metric-browser"><h2>指标与连接依据</h2><div class="toolbar"><label>搜索指标<input id="query" placeholder="名称、含义或来源组"></label>
-<label>来源分组<select id="group"></select></label><button id="reset">回到 decode_ns</button></div>
-<p id="lookup-count" role="status"></p><div class="lookup-scroll"><table class="inspect-table" aria-label="指标与当前读数"><thead><tr><th>指标</th><th>观测口径</th><th>当前范围读数</th></tr></thead><tbody id="lanes"></tbody></table></div>
-<section class="panel">
-<h2 id="focus"></h2><p id="meaning"></p>
-<label>查看一条关系 <select id="rule"></select></label>
-<p>选一条关系，看连边依据、计算或对齐方式，以及这批数据能核对到哪一步。</p>
-<div class="svg-scroll"><svg id="view" role="img" aria-label="当前指标及所选关系"></svg></div>
-<div id="detail"></div>
-</section>
-<details class="panel"><summary>按采集分组逐项对账</summary><div id="audit"></div></details>
-</section>
-</section><section id="audit-tools" hidden><div id="plot-availability"></div><details class="definition-counts"><summary>指标覆盖与图定义</summary><p id="counts"></p></details><details><summary>技术详情：数据覆盖与原件回查</summary><p class="import-status" id="import-status" role="status" aria-live="polite"></p><details id="capture-readout" hidden><summary>数据读取清单</summary><div id="capture-readout-content"></div></details></details>
-<details><summary>当前视图的计量范围</summary><div id="batch-boundaries"></div></details></section></div></dialog>
-
-<script type="module" src="./main.js"></script></html>
+</body>
+</html>

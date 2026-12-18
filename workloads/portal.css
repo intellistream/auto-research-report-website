@@ -1,0 +1,11 @@
+#studio-loader,.portal-form{max-width:1080px;margin:32px auto;padding:24px;color:#183055;background:white;border:1px solid #d8e3f0;border-radius:16px;line-height:1.7;overflow-wrap:anywhere}
+html[data-mode="snapshot"] .mast .studio-mode,[hidden].app-shell{display:none!important}
+.mast .site-back{white-space:nowrap;color:#1943ae;font-weight:600;text-decoration:none}
+.portal-form form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:16px;align-items:end}
+.portal-form label{display:grid;gap:6px;min-width:0;font-weight:600}
+.portal-form :is(select,input){min-width:0;width:100%;box-sizing:border-box;border:1px solid #adbfdf;border-radius:9px;min-height:46px;padding:9px;color:#173052;background:white}
+.portal-form button{padding:12px 18px;border-radius:9px;background:#2049c5!important;color:white!important;min-height:44px;font-weight:600;cursor:pointer}
+.portal-form pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f7ff;padding:14px}
+.portal-output:not(:empty){margin-top:20px;padding-top:18px;border-top:1px solid #d8e3f0}
+.portal-form summary{padding-block:12px;cursor:pointer;font-weight:600;color:#1943ae}
+@media(max-width:680px){.portal-form{margin:10px 0;padding:16px}.mast .site-back{font-size:14px}}

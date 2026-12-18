@@ -6,7 +6,7 @@ import { renderObservatory } from "./observatory.js";
 
 const dataDir = "public/workload-data";
 const catalog = JSON.parse(readFileSync(dataDir + "/catalog.json", "utf8"));
-const markup = readFileSync("workloads/index.html", "utf8");
+const markup = readFileSync("workloads/legacy.html", "utf8");
 const batches = [
   ["SWE-bench Pro", "a36947b06a3b47a92bb6", "cache_read_tokens", "client_wall_ns"],
   ["HLE", "c109bc41a3f8975d4042", "client_wall_ns", "formatted_prompt_bytes"],
