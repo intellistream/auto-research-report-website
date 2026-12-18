@@ -15,11 +15,13 @@ import math
 import os
 import threading
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from time import monotonic
 from typing import TypeVar
 from uuid import uuid4
 
+from ..agent_storage.user_kb_store import UserKBConnectionPool
 from .sse import TERMINAL_STATES, EventJournal, encode_sse_frame, json_line, validate_event
 
 _T = TypeVar("_T")
@@ -39,6 +41,8 @@ _ERRORS = frozenset(
         "storage_failed",
         "paid_send_failed",
         "event_loop_blocked",
+        "connection_scope_conflict",
+        "writer_reentrant_close",
     }
 )
 
@@ -144,6 +148,10 @@ class ReliableEventWriter:
     remote process died. lease_until uses journal.clock() wall-clock seconds.
     Timers use monotonic scheduling and borrow guarded handles on their own thread.
     Call close() on cancellation; an error poisons the writer and discards its buffer.
+    All instance operations must run outside a same-owner pool checkout, including
+    a nontransactional connection. Scope conflicts reject before the writer lock,
+    without changing its buffer or failure state. close() also cannot be reentered
+    from a writer operation/callback: it joins timers only after all locks return.
     """
 
     def __init__(
@@ -181,12 +189,15 @@ class ReliableEventWriter:
         ):
             raise EventWriterError("invalid_config")
         self.journal, self.owner, self.run_id = journal, owner, run_id
+        self._reject_checkout()
         self.fence_epoch, self.attempt, self.turn_or_stage_id = fence_epoch, attempt, stage
         self.event_batch, self.batch_size, self.batch_seconds = mode, batch_size, batch_seconds
         self._writer_id = uuid4().hex
         self._lock = threading.RLock()
+        self._operation_depth = threading.local()
         self._pending: list[dict] = []
         self._timer: threading.Timer | None = None
+        self._timers: set[threading.Timer] = set()
         self._timer_generation = 0
         self._pending_since: float | None = None
         self._closed = self._failed = False
@@ -220,6 +231,35 @@ class ReliableEventWriter:
             raise
         except Exception:
             raise EventWriterError("storage_failed") from None
+
+    def _reject_checkout(self) -> None:
+        # The production pool is exclusive across threads and reentrant within
+        # one thread. Inspect ownership under its condition, release that guard,
+        # and only then acquire the writer lock. Never await a writer while this
+        # thread owns the connection its timer may need. Custom test stores need
+        # not expose production pool bookkeeping.
+        pool = self.journal.kb_store.pool
+        if isinstance(pool, UserKBConnectionPool):
+            with pool._condition:
+                entry = pool._entries.get(self.owner)
+                held = (
+                    entry is not None
+                    and entry.in_use > 0
+                    and entry.thread_id == threading.get_ident()
+                )
+            if held:
+                raise EventWriterError("connection_scope_conflict")
+
+    @contextmanager
+    def _operation(self):
+        self._reject_checkout()
+        with self._lock:
+            depth = getattr(self._operation_depth, "value", 0)
+            self._operation_depth.value = depth + 1
+            try:
+                yield
+            finally:
+                self._operation_depth.value = depth
 
     def _high(self, db, meta) -> int:
         maximum = db.execute(
@@ -284,7 +324,7 @@ class ReliableEventWriter:
         generation = self._timer_generation
 
         def expired():
-            with self._lock:
+            with self._operation():
                 if generation != self._timer_generation or self._closed or not self._pending:
                     return
                 self._timer = None
@@ -296,11 +336,13 @@ class ReliableEventWriter:
 
         self._timer = threading.Timer(self.batch_seconds, expired)
         self._timer.daemon = True
+        self._timers = {timer for timer in self._timers if timer.is_alive()}
+        self._timers.add(self._timer)
         self._timer.start()
 
     @property
     def pending_count(self) -> int:
-        with self._lock:
+        with self._operation():
             return len(self._pending)
 
     def append(
@@ -333,7 +375,7 @@ class ReliableEventWriter:
         Every other type (including tool.called and terminal) forces an ACK.
         """
         _off_loop()
-        with self._lock:
+        with self._operation():
             self._ready()
             staged = []
             try:
@@ -460,13 +502,13 @@ class ReliableEventWriter:
         _off_loop()
         if not isinstance(barrier_reason, str) or barrier_reason not in _REASONS:
             raise EventWriterError("invalid_config")
-        with self._lock:
+        with self._operation():
             return self._flush_locked(barrier_reason)
 
     def append_barrier(self, event_type: str, payload: dict, **options) -> DurableAck:
         """Persist this event and all preceding deltas before returning its ACK."""
         _off_loop()
-        with self._lock:
+        with self._operation():
             self.append(event_type, payload, **options)
             if self._pending:
                 return self._flush_locked("event")
@@ -480,7 +522,7 @@ class ReliableEventWriter:
         is safe after an unknown send. Prefer send_paid() to keep this ordering.
         """
         _off_loop()
-        with self._lock:
+        with self._operation():
             ack = self._flush_locked("paid_send")
             try:
                 # COMMIT/fsync or pool return may have taken us past the lease,
@@ -509,7 +551,7 @@ class ReliableEventWriter:
         Callback failures stop this writer; they never trigger a resend/refund.
         """
         _off_loop()
-        with self._lock:
+        with self._operation():
             if not callable(send) or inspect.iscoroutinefunction(send):
                 raise EventWriterError("invalid_config")
             ack = self.flush_before_paid_send()
@@ -544,7 +586,7 @@ class ReliableEventWriter:
         None means this fence has claimed ownership but has not flushed yet.
         """
         _off_loop()
-        with self._lock:
+        with self._operation():
             try:
                 with self.journal.kb_store.connection(self.owner) as db:
                     record = self.journal.metadata(db, self.run_id).get("eventWriter", {})
@@ -563,7 +605,7 @@ class ReliableEventWriter:
         _off_loop()
         if not _finite_positive(lease_until):
             raise EventWriterError("invalid_config")
-        with self._lock:
+        with self._operation():
             self._ready()
             try:
                 with self.journal.writer_transaction(self.owner, durable=True) as db:
@@ -583,6 +625,20 @@ class ReliableEventWriter:
     def close(self) -> None:
         """Flush and durably close this writer; this is not a run terminal event."""
         _off_loop()
-        with self._lock:
-            if not self._closed:
-                self._flush_locked("close", closing=True)
+        self._reject_checkout()
+        if getattr(self._operation_depth, "value", 0):
+            raise EventWriterError("writer_reentrant_close")
+        try:
+            with self._operation():
+                if not self._closed:
+                    self._flush_locked("close", closing=True)
+        finally:
+            # No caller checkout is allowed above, and every writer/transaction
+            # context has exited. A cancelled timer may still be waiting to take
+            # the writer lock and observe its obsolete generation; let it finish.
+            with self._lock:
+                timers = tuple(self._timers)
+            for timer in timers:
+                timer.join()
+            with self._lock:
+                self._timers.difference_update(timers)
