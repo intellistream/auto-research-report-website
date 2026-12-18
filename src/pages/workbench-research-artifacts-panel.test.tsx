@@ -422,7 +422,7 @@ describe("privacy erasure and project fences", () => {
     view.rerender(<WorkbenchResearchArtifactsPanel {...props} projectId="p2" data={projectB} />);
     await act(async () => { late(json({ ...artifact, markdown: "OLD PROJECT BODY" })); });
     expect(view.container.textContent).not.toContain("OLD PROJECT BODY"); expect(view.container.querySelector("textarea")).toBeNull();
-    clickSkillTab(); expect(screen.getByText(/从一个问题开始/)).toBeTruthy();
+    clickSkillTab(); expect(view.container.querySelector(".wb-skill-runs, .wb-active-report")).toBeNull();
   });
   it("switching projects rejects frames from an already open old stream", async () => {
     const mock = server(), props = panelProps(mock.api);
