@@ -367,6 +367,27 @@ def locate(identity, atom, sources):
     )
 
 
+_PLACEHOLDER = re.compile(
+    r"(?:暂无相关内容|无相关内容|暂无数据|请等待补充|待补充|待完善|无内容|暂无|暂缺|待定|不详|略同|同上|待核实|未提供|待查|未知)(?!\w)"
+    r"|(?<![a-z0-9])(?:n\s*/\s*a|tbd|none)(?![a-z0-9])|(?<!\w)略(?!\w)",
+    re.I,
+)
+
+
+def _reading_prose(section, title):
+    section = re.sub(r"\[[^\]\n]*\]", "", section)
+    # Remove numbered labels before punctuation is folded. Keep numbers in
+    # measurements and do not strip single characters from words like 策略.
+    section = re.sub(
+        r"(?m)^[ \t>*#-]*[（(]?(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+|[a-zA-Z])"
+        r"[)）、.．:：][ \t]*(?=[（(【*]*" + re.escape(title) + ")",
+        "",
+        section,
+    )
+    section = section.replace(title, "")
+    return _substantive_body(_PLACEHOLDER.sub("", section))
+
+
 def complete_reading(markdown, spans):
     """Check visible prose, not the research appendix, metadata or code examples."""
     visible = text_nodes(markdown)
@@ -382,10 +403,7 @@ def complete_reading(markdown, spans):
         end = headings[n + 1].start() if n + 1 < len(headings) else len(visible)
         section = re.sub(r"(?m)^ {0,3}#{3,6} .*?$", "", visible[heading.end() : end])
         refs = re.findall(r"\[([0-9a-f]{16})\]", section)
-        prose = _substantive_body(re.sub(r"\[[^\]\n]*\]", "", section))
-        prose = re.sub(
-            r"(?:暂无|暂缺|待定|不详|略同|同上|待补充|待核实|未提供|暂无数据|待查|未知)+", "", prose
-        )
+        prose = _reading_prose(section, title)
         if (
             len(prose) < (12 if title in intros[2:] else 8)
             or len(set(prose)) < 5

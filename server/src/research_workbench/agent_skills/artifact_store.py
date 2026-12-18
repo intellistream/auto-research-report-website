@@ -576,6 +576,8 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "revision_conflict")
             if self._unknown(db, run_id):
                 raise fail(409, "billing_reconciliation_required")
+            if "turn" in checkpoint:
+                paper_dossier.require_turn_base(db, checkpoint)
             if checkpoint.get("errorCode") == "store_failed":
                 raise fail(409, "run_not_resumable")
             if row["state"] not in {"queued", "partial", "failed", "running"} or not checkpoint.get(
@@ -698,6 +700,8 @@ class ArtifactStore(MaterialManifestStore):
                 raise fail(409, "stage_order_conflict")
             if self._unknown(db, lease.run_id):
                 raise fail(409, "billing_reconciliation_required")
+            if "turn" in checkpoint:
+                paper_dossier.require_turn_base(db, checkpoint)
             if "_read_" in spec.stageKey and "requestBytes" in checkpoint.get("paper", {}):
                 # No attempt, reservation or dispatch for replay-only packets.
                 if not packets.build(self, db, manifest, row, spec)[0]:
@@ -1210,6 +1214,8 @@ class ArtifactStore(MaterialManifestStore):
                 )
             checkpoint = json.loads(row["checkpoint_json"])
             checkpoint["errorCode"] = error_code
+            if error_code == "draft_not_accepted":
+                checkpoint["nextStage"] = None
             self._terminal(db, lease, state, checkpoint)
             return True
 

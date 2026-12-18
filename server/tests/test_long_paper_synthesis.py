@@ -1,5 +1,6 @@
 """Offline HTTP, ledger, physical cursor and OOXML regression for dense papers."""
 
+import asyncio
 import io
 import json
 import re
@@ -287,7 +288,8 @@ def test_limits():
 
 
 @pytest.mark.parametrize("pages", [1, 5])
-def test_completed_draft_is_read_only(runs, env, paper, go, enabled, pages):
+@pytest.mark.parametrize("queued", [False, True], ids=["accept", "resume-and-execute"])
+def test_completed_draft_is_read_only(runs, env, paper, go, enabled, pages, queued, monkeypatch):
     populate(env, paper, pages, 88)
     if pages == 5:
         set_limit(runs, 100000)
@@ -336,9 +338,12 @@ def test_completed_draft_is_read_only(runs, env, paper, go, enabled, pages):
     note = next(
         a for a in run["artifacts"] if a["kind"] == "reading_note" and a["state"] == "ready"
     )
-    proposal = revise(note).json()
+    with monkeypatch.context() as patch:
+        if queued:
+            patch.setattr(runs.runner, "executor", None)
+        proposal = revise(note).json()
     rid = proposal["id"]
-    assert fx.lib.wf.get(runs, proposal).json()["state"] == "completed"
+    assert fx.lib.wf.get(runs, proposal).json()["state"] == ("queued" if queued else "completed")
     # Simulate a persisted proposal issued against a history fragment before upgrade.
     with env.kb.transaction(fx.OWNER) as db:
         cp = json.loads(
@@ -355,6 +360,36 @@ def test_completed_draft_is_read_only(runs, env, paper, go, enabled, pages):
         db.execute(
             "UPDATE agent_skill_runs SET checkpoint_json=? WHERE run_id=?", (json.dumps(cp), rid)
         )
+    if queued:
+        calls, attempts = fx.nature.calls(runs), fx.nature.attempts(runs)
+        budget = env.control.site_budget.summary()
+        resume = call(
+            runs,
+            "POST",
+            f"/api/agent/skill-runs/{rid}/resume",
+            json=dict(requestKey="resume-old", expectedRevision=proposal["revision"]),
+        )
+        assert resume.status_code == 409 and "draft_not_accepted" in resume.text
+        current = fx.lib.wf.get(runs, proposal).json()
+        assert current["state"] == "queued" and current["revision"] == proposal["revision"]
+        assert len(go.calls) == count and not current["artifacts"]
+        asyncio.run(runs.runner.execute(runs.actor, rid))
+        final = fx.lib.wf.get(runs, proposal).json()
+        assert (final["state"], final["errorCode"], final["nextStage"]) == (
+            "failed",
+            "draft_not_accepted",
+            None,
+        )
+        assert not final["artifacts"] and len(go.calls) == count
+        assert fx.nature.calls(runs) == calls and fx.nature.attempts(runs) == attempts
+        assert env.control.site_budget.summary() == budget
+        with env.kb.connection(fx.OWNER) as db:
+            assert tuple(
+                db.execute(
+                    "SELECT lease_token,lease_until FROM agent_skill_runs WHERE run_id=?", (rid,)
+                ).fetchone()
+            ) == (None, None)
+        return
     result = call(
         runs,
         "POST",
@@ -365,7 +400,10 @@ def test_completed_draft_is_read_only(runs, env, paper, go, enabled, pages):
 
 
 @pytest.mark.parametrize("pages", [1, 5])
-def test_delta_with_real_locator_and_appendix_is_not_final(runs, env, paper, go, enabled, pages):
+@pytest.mark.parametrize("shell", [False, True], ids=["delta", "title-and-placeholder"])
+def test_delta_with_real_locator_and_appendix_is_not_final(
+    runs, env, paper, go, enabled, pages, shell
+):
     populate(env, paper, pages, 88)
     if pages == 5:
         set_limit(runs, 100000)
@@ -377,9 +415,17 @@ def test_delta_with_real_locator_and_appendix_is_not_final(runs, env, paper, go,
         text = "### 本轮补充\n仅补一条" if pages == 1 else "### 新增证据\n只补一条"
         if pages == 5:
             text += "".join(f"\n## {title}\n无" for title in fx.nature.STAGE_PROMPTS[key].headings)
+        if shell:
+            text = "\n".join(
+                f"## {title}\n{title}：暂无相关内容，请等待补充。"
+                + (f" [{sid}]" if title == "机制因果链" else "")
+                for title in ("背景与核心问题", *fx.nature.STAGE_PROMPTS[key].headings)
+            )
+        else:
+            text += f" [{sid}]"
         return fx.nature.response(
             text
-            + f" [{sid}]\n```research\n"
+            + "\n```research\n"
             + json.dumps(
                 dict(claims=[dict(role="fact", statement="We evaluate throughput", spanIds=[sid])])
             )
@@ -490,7 +536,14 @@ def test_reading_sections_need_distinct_prose_and_evidence():
     )
     assert complete_reading(text, spans)
     assert not complete_reading(text, {})
-    for empty in ("无", "暂无数据，待补充", "固定负载下比较吞吐。"):
+    for empty in (
+        "无",
+        "暂无数据，待补充",
+        "固定负载下比较吞吐。",
+        "1. 机制因果链：暂无相关内容，请等待补充。",
+        "无相关内容、暂无、无内容、略、待完善、待补充",
+        "N/A, TBD, None",
+    ):
         assert not complete_reading(text.replace("分块调度缩短排队时间。", empty), spans)
 
 
@@ -514,3 +567,43 @@ def test_legacy_only_publishes_ready_terminal(runs, env, paper, go, enabled, mon
     for item in run["artifacts"]:
         expected = 200 if item["kind"] == "ppt_outline" else 409
         assert export(runs, run, item, "pptx").status_code == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "暂无相关内容，请等待补充。",
+        "无相关内容、暂无、无内容、略、待完善、待补充",
+        "N/A, TBD, None, n/a, tbd, none",
+        "这里写的是各节完全相同的一段话。",
+    ],
+)
+def test_numbered_repeated_section_labels_are_not_analysis(body):
+    sid = "0123456789abcdef"
+    titles = ("背景与核心问题", *fx.nature.STAGE_PROMPTS["causal_chain_reading"].headings)
+    text = "\n".join(
+        f"## {title}\n（{i}）【{title}】：{title}（{body}） [{sid}]"
+        for i, title in enumerate(titles, 1)
+    )
+    assert not complete_reading(text, {sid: {"text": "Fixed load."}})
+
+
+@pytest.mark.parametrize(
+    "experiment",
+    [
+        "未提供峰值，无法估算排队上限。",
+        "0.5 ms 延迟，吞吐 80 req/s。",
+        "Peak load missing, so queue bounds are unknown.",
+        "TBD for p99 because no tail samples were logged.",
+    ],
+)
+def test_concise_measurement_or_specific_gap_survives(experiment):
+    sid = "0123456789abcdef"
+    text = (
+        "## 背景与核心问题\nCan batching reduce queue latency?\n"
+        "## 机制因果链\nSplitting batches shortens waits.\n"
+        f"## 实验与证据对照\n{experiment} [{sid}]\n"
+        "## 反证与未知\nBursts may negate gains.\n"
+        "## 阅读限制\nGPU memory size was omitted."
+    )
+    assert complete_reading(text, {sid: {"text": "Fixed load."}})

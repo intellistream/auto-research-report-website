@@ -177,6 +177,41 @@ def test_follow(runs, draft, intent, env, go):
     assert go.model_calls == 0
 
 
+@pytest.mark.parametrize("usage", [True, False])
+def test_turn_loses_parent_eligibility_after_admission(runs, draft, env, go, usage):
+    url, payload = draft
+
+    def respond(key):
+        with env.kb.transaction(fx.OWNER) as db:
+            db.execute(
+                "UPDATE agent_skill_artifacts SET state='partial',body_json=json_set(body_json,'$.state','partial') WHERE artifact_id=?",
+                (payload["ref"]["artifactId"],),
+            )
+        return fx.nature.response("调整实验条件，补充固定负载下的对照。", usage=usage)
+
+    go.failure = respond
+    before = len(go.calls)
+    initial = call(runs, "POST", url, json=payload).json()
+    final = fx.lib.wf.get(runs, initial).json()
+    assert final["state"] == "failed" and not final["artifacts"] and final["nextStage"] is None
+    (attempt,) = [a for a in fx.nature.attempts(runs) if a["run_id"] == initial["id"]]
+    assert attempt["state"] == "failed"
+    if usage:
+        assert final["errorCode"] == "draft_not_accepted"
+        assert attempt["billing_state"] == "settled" and attempt["cost_units"] > 0
+    else:
+        assert attempt["billing_state"] == "unknown_pending"
+        refusal = call(
+            runs,
+            "POST",
+            f"/api/agent/skill-runs/{initial['id']}/resume",
+            json=dict(requestKey="retry-unknown", expectedRevision=final["revision"]),
+        )
+        assert refusal.status_code == 409 and "billing_reconciliation_required" in refusal.text
+        assert env.control.site_budget.summary()["reserved"]["cost_nusd"] > 0
+    assert len(go.calls) == before + 1
+
+
 def test_midstream_revocation(runs, draft, env, monkeypatch):
     from research_workbench.agent_skills import skill_run_api, slide_export
 

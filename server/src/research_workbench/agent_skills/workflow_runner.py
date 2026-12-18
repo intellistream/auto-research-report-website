@@ -285,14 +285,18 @@ class WorkflowRunner:
         except HTTPException as error:
             if error.status_code not in {401, 403, 404, 409}:
                 raise
-            if error.status_code == 409 and error.detail.get("code") == "stage_attempt_limit":
+            code = error.detail.get("code") if error.status_code == 409 else None
+            if code in ("stage_attempt_limit", "draft_not_accepted"):
+                # Parent eligibility can fail before admission or at the save fence.
+                # Preserve any already settled provider cost in the latter case.
                 await self._stop(
                     identity,
                     lease,
                     spec,
-                    None,
+                    attempt,
                     state="failed",
-                    error_code="stage_attempt_limit",
+                    error_code=code,
+                    known_cost_units=result.cost_units if isinstance(result, StageResult) else None,
                 )
         except Exception as error:
             if spec is not None:
