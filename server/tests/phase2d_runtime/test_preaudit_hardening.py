@@ -34,7 +34,10 @@ def test_pooled_clients_never_store_or_send_upstream_cookies(kind):
     def upstream(request):
         sent.append(request.headers.get_list("cookie"))
         headers = {"set-cookie": "session=abc; Path=/"}
-        body = SSE
+        body = SSE.replace(
+            b"data: [DONE]",
+            b'data: {"usage":{"prompt_tokens":1,"completion_tokens":1,"opencode":{"billing_source":"go","list_cost":0.01}}}\n\ndata: [DONE]',
+        )
         if kind == "answer":
             headers["content-type"] = "text/event-stream"
         else:
