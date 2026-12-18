@@ -147,12 +147,29 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
         for m in manifest.materials
         if m.selected
     ]
+    # A turn is a single, explicitly scoped reread. Require both a complete
+    # original dossier and exact delivery of the frozen target. Never add
+    # parent SIDs to this call's cursor or label it as a new full reading.
+    scoped = spans
+    if "turn" in cp:
+        target = cp["turn"]["spanIds"]
+        if not target or packet["spanIds"] != target or len(cp["parents"]) != 1:
+            reject()
+        original = db.execute(
+            "SELECT body_json FROM research_dossier WHERE run_id=? AND id=? AND revision=?",
+            cp["parents"][0],
+        ).fetchone()
+        if not original or not coverage(spans, json.loads(original[0])["sent"])["full"]:
+            reject()
+        scoped = {sid: spans[sid] for sid in target}
     stats = {
-        eid: coverage({i: s for i, s in spans.items() if s["evidenceId"] == eid}, sent, cited)
+        eid: coverage({i: s for i, s in scoped.items() if s["evidenceId"] == eid}, sent, cited)
         | issue
         for eid, issue in issues.items()
     }
     for stat in stats.values():
+        if "turn" in cp:
+            stat["restricted"] = True
         stat["full"] = fully_read(stat)
     body = dict(
         key=key,

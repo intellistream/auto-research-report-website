@@ -225,7 +225,7 @@ def test_supplementary_prompt_is_incremental_and_budget_is_relevant():
     from research_workbench.agent_skills.nature_skill_prompts import build_prompt
 
     for skill, stages in n.WORKFLOWS.items():
-        read = schedule(stages, 1)[-2]
+        read = schedule(stages, 1)[1]
         stage = SimpleNamespace(
             stage=read, skillKey=skill, workflowVersion="research-v2", query="check", materials=()
         )

@@ -97,6 +97,10 @@ def create(store, actor, sid, body):
         spans, issues = index(store, db, manifest, cp["paper"]["ranges"])
         if digest([spans, issues]) != cp["paper"]["index"]:
             raise fail(409, "source_unavailable")
+        # A focused turn can reuse a fully read source only. An earlier
+        # incremental revision of a completed run may itself still have gaps.
+        if not packets.coverage(spans, data["sent"])["full"]:
+            raise fail(409, "draft_not_accepted")
         # Explicit page/range requests must be contained by one authorized paper.
         pages = {}
         for span in spans.values():

@@ -1,0 +1,272 @@
+"""Offline HTTP, ledger, physical cursor and OOXML regression for dense papers."""
+
+import io
+import json
+import re
+import zipfile
+from dataclasses import replace
+from xml.etree import ElementTree
+
+import pytest
+import test_dossier_inheritance as fx
+from fastapi import HTTPException
+
+from research_workbench.agent_skills import evidence_packet as packets
+
+env, evidence, manifests, runs, no_network, paper, go, enabled = (
+    fx.env,
+    fx.evidence,
+    fx.manifests,
+    fx.runs,
+    fx.no_network,
+    fx.paper,
+    fx.go,
+    fx.enabled,
+)
+call = fx.lib.pins.call
+
+
+def populate(env, paper, pages, lines):
+    fid, version = paper["fileId"], paper["parseVersion"]
+    with env.kb.transaction(fx.OWNER) as db:
+        db.execute(
+            "UPDATE local_file_versions SET coverage_json=?",
+            (json.dumps(dict(totalPages=pages, usablePages=list(range(1, pages + 1)))),),
+        )
+        for page in range(1, pages + 1):
+            text = "\n".join(
+                f"We evaluate throughput. Batch {page}-{line} uses A100 under fixed load and latency SLO."
+                for line in range(lines)
+            )
+            if page == 1:
+                db.execute("UPDATE kb_nodes SET body=? WHERE node_id='node'", (text,))
+                continue
+            node = f"node-{page}"
+            db.execute("INSERT INTO local_file_pages VALUES(?,?,?,'{}')", (fid, version, page))
+            db.execute(
+                "INSERT INTO kb_nodes(node_id,source_id,level,kind,title,body,retention_class,created_at,updated_at) VALUES(?,?,3,'paragraph','paragraph',?,'source_excerpt',1,1)",
+                (node, "local_file:" + fid, text),
+            )
+            db.execute(
+                "INSERT INTO local_file_locations VALUES(?,?,?,?,?,'{}','native',0,1,?)",
+                (f"loc-{page}", fid, version, node, page, page - 1),
+            )
+
+
+def answer(go, key):
+    excerpts = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+    sid = excerpts[0]["sid"]
+    claim = dict(role="fact", statement="We evaluate throughput", spanIds=[sid])
+    if "_read_" in key:
+        text = f"### 新增证据\n{key} 这一包补充固定负载下的测试证据。"
+    elif key == "causal_chain_reading":
+        text = (
+            "## 背景\n基础精读发现吞吐受到混合请求长度和到达时间的影响。\n## 核心问题\n如何兼顾尾延迟和吞吐？\n"
+            + fx.nature.body(key)
+        )
+        for heading in ["硬件与负载", "SLO 条件", "对照基线", "实验结果", "复现方案"]:
+            text += f"\n### {heading}\n{heading}需要在 A100 固定负载和延迟 SLO 下对照测量吞吐，尚缺具体阈值。 [{sid}]"
+    elif key == "ppt_outline_synthesis":
+        text = "\n".join(
+            f"### 第{i}页 实验条件\n固定负载的吞吐随请求分布变化，需逐项对照硬件和延迟目标。 [{sid}]"
+            for i in range(1, 13)
+        )
+    else:
+        text = fx.nature.body(key)
+    return fx.nature.response(
+        text + f"\n[{sid}]\n```research\n" + json.dumps(dict(claims=[claim])) + "\n```"
+    )
+
+
+def run_skill(runs, paper, skill):
+    preview = fx.lib.post(runs, [paper], requestKey="p" + skill)
+    assert preview.status_code == 201, preview.text
+    initial = fx.lib.confirm(
+        runs, preview.json(), requestKey="r" + skill, workflowVersion="research-v2", skillKey=skill
+    )
+    assert initial.status_code == 202, initial.text
+    return preview.json()["estimatedMaxCalls"], fx.lib.wf.get(runs, initial.json()).json()
+
+
+def export(runs, run, a, fmt):
+    return call(
+        runs,
+        "GET",
+        f"/api/agent/skill-runs/{run['id']}/artifacts/{a['id']}/export?revision={a['revision']}&format={fmt}",
+    )
+
+
+def test_dense_reading(runs, env, paper, go, enabled):
+    populate(env, paper, 19, 88)
+    go.failure = lambda key: answer(go, key)
+    maximum, run = run_skill(runs, paper, "paper_reading")
+    assert run["state"] == "completed", (run, go.calls)
+    assert maximum == len(go.calls) > 5
+    with env.kb.connection(fx.OWNER) as db:
+        frozen = json.loads(
+            db.execute(
+                "SELECT checkpoint_json FROM agent_skill_runs WHERE run_id=?", (run["id"],)
+            ).fetchone()[0]
+        )["paper"]
+    assert maximum == 3 + frozen["extra"]
+    assert frozen["requestBytes"] == packets.REQUEST_BYTES
+    assert go.calls == run["completedStages"]
+    assert go.calls[-2:] == ["causal_chain_reading", "ppt_outline_synthesis"]
+    assert "1672/1672" in run["receipts"][0]["reason"]
+    assert all(
+        packets.size(payload) <= 128 * 1024
+        and packets.context_fits(payload["messages"], payload["max_tokens"], 128000)
+        for payload in go.payloads
+    )
+    packets_sent = [
+        json.loads(p["messages"][1]["content"])["authorizedExcerpts"] for p in go.payloads
+    ]
+    assert len({s["sid"] for packet in packets_sent[:-2] for s in packet}) == 1672
+    drafts = packets_sent[-2][0]["priorDrafts"]
+    assert len(drafts) == maximum - 2
+    assert all(key in d["markdown"] for key, d in zip(go.calls[1:-2], drafts[1:], strict=True))
+    assert "实验与证据对照" in packets_sent[-1][0]["priorDrafts"][0]["markdown"]
+    ready = {a["kind"]: a for a in run["artifacts"] if a["state"] == "ready"}
+    assert set(ready) == {"reading_note", "ppt_outline"}
+    note = ready["reading_note"]
+    assert note["revision"] == maximum - 1
+    markdown = export(runs, run, note, "md").text
+    for word in [
+        "背景",
+        "核心问题",
+        "机制因果链",
+        "实验与证据对照",
+        "A100",
+        "SLO",
+        "负载",
+        "[材料:",
+        " p.",
+    ]:
+        assert word in markdown, markdown
+    assert "### 新增证据" not in markdown
+    for artifact in ready.values():
+        ppt = export(runs, run, artifact, "pptx")
+        assert ppt.status_code == 200, ppt.content[:200]
+        with zipfile.ZipFile(io.BytesIO(ppt.content)) as z:
+            slides = [p for p in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", p)]
+            assert 12 <= len(slides) <= 16
+            assert all(
+                ElementTree.fromstring(z.read(path)).find(
+                    ".//{http://schemas.openxmlformats.org/drawingml/2006/main}t"
+                )
+                is not None
+                for path in slides
+            )
+    ref = dict(runId=run["id"], artifactId=note["id"], revision=note["revision"], blockId="b1")
+    early = next(a for a in run["artifacts"] if a["kind"] == "reading_note" and a["revision"] == 1)
+    rejected = call(
+        runs,
+        "POST",
+        f"/api/agent/sessions/{run['sessionId']}/research-turns",
+        json=dict(
+            ref=ref | dict(artifactId=early["id"], revision=1),
+            query="调整实验条件",
+            requestKey="early",
+            expectedRevision=1,
+            intent="revise",
+        ),
+    )
+    assert rejected.status_code == 409 and "draft_not_accepted" in rejected.text
+    assert len(go.calls) == maximum
+    reply = call(
+        runs,
+        "POST",
+        f"/api/agent/sessions/{run['sessionId']}/research-turns",
+        json=dict(
+            ref=ref,
+            query="调整实验条件",
+            requestKey="revision",
+            expectedRevision=note["revision"],
+            intent="revise",
+        ),
+    )
+    assert reply.status_code == 202, reply.text
+    assert "draft_not_accepted" not in reply.text
+    revision = fx.lib.wf.get(runs, reply.json()).json()
+    assert revision["state"] == "completed", revision
+    reason = revision["receipts"][0]["reason"]
+    assert "定点重读" in reason and "12/12" in reason and "全文已读" not in reason
+    for skill in ["problem_definition", "method_design", "review_diagnosis"]:
+        maximum, child = run_skill(runs, paper, skill)
+        assert child["state"] == "completed", child
+        assert len(child["completedStages"]) <= maximum
+        assert child["artifacts"][-1]["state"] == "ready"
+        with env.kb.connection(fx.OWNER) as db:
+            assert db.execute(
+                "SELECT 1 FROM research_parent WHERE child_run=? AND parent_run=?",
+                (child["id"], run["id"]),
+            ).fetchone()
+    accepted = call(
+        runs,
+        "POST",
+        f"/api/agent/research-turns/{revision['id']}/accept",
+        json=dict(requestKey="accept-revision", expectedRevision=note["revision"]),
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["revision"] == note["revision"] + 1
+    assert go.model_calls == 0
+
+
+@pytest.mark.parametrize("pages,extra", [(1, 0), (5, 1)])
+def test_short_and_one_extra(runs, env, paper, go, enabled, pages, extra):
+    populate(env, paper, pages, 88)
+    go.failure = lambda key: answer(go, key)
+    maximum, run = run_skill(runs, paper, "paper_reading")
+    assert maximum == len(go.calls) == 3 + extra
+    assert run["state"] == "completed", run
+    assert [a["kind"] for a in run["artifacts"] if a["state"] == "ready"] == [
+        "ppt_outline",
+        "reading_note",
+    ]
+    assert go.calls[-2:] == ["causal_chain_reading", "ppt_outline_synthesis"]
+
+
+def test_delta_rejected(runs, env, paper, go, enabled):
+    populate(env, paper, 5, 88)
+    go.failure = (
+        lambda key: fx.nature.response("### 新增证据\n只剩补读内容")
+        if key == "causal_chain_reading"
+        else answer(go, key)
+    )
+    _, run = run_skill(runs, paper, "paper_reading")
+    assert run["errorCode"] == "stage_output_invalid"
+    assert all(a["state"] == "partial" for a in run["artifacts"])
+    assert "ppt_outline_synthesis" not in go.calls
+
+
+def test_exhausted_document(runs, env, paper, go, enabled):
+    populate(env, paper, 19, 88)
+    limit = 32768
+    executor = runs.runner.executor
+    executor.config = replace(executor.config, max_request_bytes=limit)
+    runs.runs.paper_request_bytes = limit
+    runs.manifests.packet_config = executor.config
+    go.failure = lambda key: answer(go, key)
+    maximum, run = run_skill(runs, paper, "paper_reading")
+    assert maximum == 3 + packets.MAX_EXTRA
+    assert len(go.calls) == maximum - 2
+    assert "causal_chain_reading" not in go.calls
+    assert all(packets.size(p) <= limit for p in go.payloads)
+    assert (run["state"], run["errorCode"]) == ("partial", "packet_budget_exhausted"), run
+    assert all(a["state"] == "partial" for a in run["artifacts"])
+    assert "1672/1672" not in run["receipts"][0]["reason"]
+    response = export(runs, run, run["artifacts"][-1], "pptx")
+    assert response.status_code == 409 and "pptx_requires_completed" in response.text
+
+
+def test_limits():
+    raw = "Batch throughput and latency. " * 100
+    assert packets.token_bound(raw) < len(raw.encode())
+    assert packets.token_bound("延迟") >= 2
+    for stages in fx.nature.WORKFLOWS.values():
+        for extra in [0, 1, packets.MAX_EXTRA]:
+            planned = packets.schedule(stages, extra)
+            assert len(planned) == len(stages) + extra
+            assert planned[extra + 1 :] == list(stages[1:])
+        with pytest.raises(HTTPException, match="invalid_packet_plan"):
+            packets.schedule(stages, packets.MAX_EXTRA + 1)

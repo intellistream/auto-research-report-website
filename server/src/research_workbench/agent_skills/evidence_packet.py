@@ -5,11 +5,13 @@ import os
 import re
 from dataclasses import replace
 from itertools import zip_longest
+from math import ceil
 from types import SimpleNamespace
 
 from ..project_evidence.resolver import fail
+from ..retrieval.tree_builder import estimate_tokens
 from .claim_checks import verified_fact
-from .nature_skill_prompts import build_prompt, span_input
+from .nature_skill_prompts import build_prompt, clip_utf8, span_input
 from .paper_index import VERSION, digest, evidence_groups, evidence_topics, index, table_parts
 from .workflow_specs import output_cap
 
@@ -84,6 +86,59 @@ def size(obj):
     return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode())
 
 
+# Ten input packets leave room for ~30 pages of dense two-column text.
+MAX_EXTRA = 9
+REQUEST_BYTES = 128 * 1024
+FRAME_BYTES = 1024
+FRAME_TOKENS = 1024
+
+
+def token_bound(text):
+    """Conservative estimate for dense JSON, random IDs and multilingual text."""
+    return max(ceil(estimate_tokens(text) * 1.25), ceil(len(text) / 2))
+
+
+def content_tokens(text):
+    # Byte fallback applies only to model-visible text, never HTTP escaping.
+    return max(token_bound(text), len(text.encode()))
+
+
+def message_tokens(messages):
+    return FRAME_TOKENS + sum(content_tokens(m["content"]) for m in messages)
+
+
+def context_fits(messages, output, window):
+    return message_tokens(messages) + output <= window
+
+
+def encoded_span(span):
+    return json.dumps(span_input(span), ensure_ascii=False, separators=(",", ":"))
+
+
+def input_cost(excerpts):
+    # All skills start with one input pass. Leave room for the system prompt,
+    # directory, overlap and prior claims before costing the terminal syntheses.
+    wire = tokens = 0
+    for span in excerpts:
+        if span["text"] and span["kind"] != "axis":
+            raw = encoded_span(span)
+            wire += size(raw) + 2
+            tokens += content_tokens(raw) + 1
+    return wire, tokens
+
+
+def extra_reads(cost, query, window, request_bytes, output):
+    wire, tokens = cost
+    question = json.dumps(query, ensure_ascii=False)
+    wire_capacity = max(1, request_bytes - size(question) - 16000)
+    token_capacity = max(1, window - output - content_tokens(question) - 16000)
+    count = max(
+        ceil(wire / wire_capacity),
+        ceil(tokens / token_capacity),
+    )
+    return min(MAX_EXTRA, max(0, count - 1))
+
+
 def packet(run, stage, chunk, plan, items):
     pages = {}
     for s in items:
@@ -139,13 +194,14 @@ def summary(s):
     )
 
 
-def schedule(stages, extra):
-    if type(extra) is not int or not 0 <= extra <= 2:
+def schedule(stages, extra, *, legacy=False):
+    if type(extra) is not int or not 0 <= extra <= (2 if legacy else MAX_EXTRA):
         raise fail(409, "invalid_packet_plan")
+    split = -1 if legacy else 1
     return [
-        *stages[:-1],
+        *stages[:split],
         *(replace(stages[0], stageKey=f"{stages[0].stageKey}_read_{n + 1}") for n in range(extra)),
-        stages[-1],
+        *stages[split:],
     ]
 
 
@@ -169,10 +225,7 @@ def frozen_spec(spec, plan):
 
 
 def _cost(items):
-    return sum(
-        size(json.dumps(span_input(s), ensure_ascii=False, separators=(",", ":"))) + 2
-        for s in items
-    )
+    return sum(size(encoded_span(s)) + 2 for s in items)
 
 
 def _packet_directory(base, groups, items, fragments, gaps, limit):
@@ -233,7 +286,9 @@ def _packet_directory(base, groups, items, fragments, gaps, limit):
     return result
 
 
-def _select(candidates, directory, available, sent, *, groups=(), source_calls=None):
+def _select(
+    candidates, directory, available, sent, *, groups=(), source_calls=None, token_limit=None
+):
     """Read new groups first and rotate sources by unique SIDs already sent.
 
     Metadata is bounded and charged only for the fragments actually selected.
@@ -241,6 +296,8 @@ def _select(candidates, directory, available, sent, *, groups=(), source_calls=N
     """
     base = directory.copy()
     limit = max(0, min(8192, available // 2))
+    if token_limit is not None:
+        limit = min(limit, token_limit // 2)
     memberships = {(g["sourceKey"], g["page"], g["label"]): set(g["spanIds"]) for g in groups}
     entries, by_source = [], {}
     for members, cost in candidates:
@@ -261,9 +318,19 @@ def _select(candidates, directory, available, sent, *, groups=(), source_calls=N
         by_source.setdefault(entry["source"], []).append(len(entries))
         entries.append(entry)
 
+    costs, tokens = {}, {}
+    for entry in entries:
+        for span in entry["members"]:
+            raw = encoded_span(span)
+            costs[span["sid"]] = size(raw) + 2
+            if token_limit is not None:
+                tokens[span["sid"]] = content_tokens(raw) + 1
+    large = set()
+
     def assemble(chosen):
         items, fragments, gaps = [], [], []
-        for n, entry in enumerate(entries):
+        for n in sorted(chosen.keys() | large):
+            entry = entries[n]
             if n in chosen:
                 ids = chosen[n]
                 wanted = entry["context"] | ids if ids is not None else None
@@ -296,18 +363,22 @@ def _select(candidates, directory, available, sent, *, groups=(), source_calls=N
                     )
                 )
         meta = _packet_directory(base, memberships, items, fragments, gaps, limit)
+        if meta is None:
+            return None
+        raw = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+        if sum(costs[s["sid"]] for s in items) + size(raw) + 128 > available:
+            return None
         if (
-            meta is None
-            or _cost(items)
-            + size(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
-            + 128
-            > available
+            token_limit is not None
+            and sum(tokens[s["sid"]] for s in items) + content_tokens(raw) + 128 > token_limit
         ):
             return None
         return items, meta
 
     for n, entry in enumerate(entries):
         entry["large"] = entry["cost"] > available or assemble({n: None}) is None
+        if entry["large"]:
+            large.add(n)
     # Overlap/history must not be mistaken for a new complete group.
     unread_complete = {e["source"] for e in entries if e["fresh"] and not e["large"]}
     proposals = {}
@@ -386,9 +457,12 @@ def _select(candidates, directory, available, sent, *, groups=(), source_calls=N
             for row in entries[n]["rows"]:
                 if row["sid"] not in chosen[n]:
                     accept({n: chosen[n] | {row["sid"]}})
+    used = sum(entries[n]["cost"] for n in chosen if chosen[n] is None)
     for n in proposals:
         if n not in chosen and (entries[n]["fresh"] or not fresh_available):
-            accept({n: proposals[n]})
+            cost = entries[n]["cost"] if proposals[n] is None else 0
+            if used + cost <= available and accept({n: proposals[n]}):
+                used += cost
     if not chosen:
         return []
     items, meta = assemble(chosen)
@@ -430,13 +504,59 @@ def build(store, db, manifest, row, spec):
         materials=(),
         completedArtifacts=(),
     )
-    available = plan["window"] - spec.max_output_tokens - size(build_prompt(stage).messages) - 2048
+    window = min(plan["window"], getattr(store, "paper_window", plan["window"]))
+    request_bytes = min(
+        plan.get("requestBytes", REQUEST_BYTES),
+        getattr(store, "paper_request_bytes", REQUEST_BYTES),
+    )
+    empty = build_prompt(stage).messages
+    available = request_bytes - size(empty) - FRAME_BYTES
+    remaining = window - spec.max_output_tokens - message_tokens(empty)
+    if "requestBytes" not in plan:
+        # Legacy plans froze a byte envelope numerically equal to their window.
+        legacy_bytes = plan["window"] - spec.max_output_tokens - 2048
+        available = min(available, legacy_bytes - size(empty))
+
+    def fits(items):
+        stage.materials = items
+        messages = build_prompt(stage).messages
+        return size(messages) + FRAME_BYTES <= request_bytes and context_fits(
+            messages, spec.max_output_tokens, window
+        )
+
     if "turn" in cp:
         ids = cp["turn"]["spanIds"]
         items = [spans[i] for i in ids if i in spans]
-        if not items or len(items) != len(ids) or size([span_input(s) for s in items]) > available:
+        if not items or len(items) != len(ids) or not fits(items):
             return [], None, spans, issues
         return items, packet(row["run_id"], spec.stageKey, 0, digest(plan), items), spans, issues
+    synthesis = "requestBytes" in plan and spec.order > 1
+    drafts = []
+    if synthesis:
+        # Never let a PPT-only call supply missing reading-note evidence.
+        if spec.stageKey == "ppt_outline_synthesis" and any(
+            ids - sent for ids in source_ids.values()
+        ):
+            return [], None, spans, issues
+        records = db.execute(
+            "SELECT body_json FROM agent_skill_artifacts WHERE run_id=? AND state!='revoked' ORDER BY revision",
+            (row["run_id"],),
+        ).fetchall()
+        if spec.stageKey == "ppt_outline_synthesis":
+            records = records[-1:]
+        allowance = min(32000, max(0, available // 3), max(0, remaining // 3))
+        for record in records:
+            draft = json.loads(record[0])
+            text = draft["markdown"]
+            excerpt = clip_utf8(text, allowance // len(records))
+            drafts.append(
+                dict(revision=draft["revision"], markdown=excerpt, truncated=excerpt != text)
+            )
+        draft_json = json.dumps(drafts, ensure_ascii=False, separators=(",", ":"))
+        available -= size(draft_json) + 64
+        remaining -= content_tokens(draft_json) + 64
+    if min(available, remaining) <= 0:
+        return [], None, spans, issues
     history = {}
     for r in db.execute(
         "SELECT body_json FROM research_dossier WHERE run_id=? OR (id,revision) IN (SELECT parent_artifact,parent_revision FROM research_parent WHERE child_run=?) ORDER BY revision DESC",
@@ -473,7 +593,12 @@ def build(store, db, manifest, row, spec):
     seen = set()
     # Keep a complete small source available for replay, rather than leaving
     # only its first overlap group. The selector still serves unread work first.
-    for i in dict.fromkeys([*first.values(), *overlap, *fresh, *history, *ids]):
+    replay = []
+    if synthesis:
+        # Give every prior pass a cited anchor before filling from a single pass.
+        for group in zip_longest(*(p.get("cited", []) for p in previous)):
+            replay.extend(sid for sid in group if sid)
+    for i in dict.fromkeys([*first.values(), *overlap, *fresh, *replay, *history, *ids]):
         if i not in spans:
             raise fail(409, "source_unavailable")
         if i in seen:
@@ -519,14 +644,23 @@ def build(store, db, manifest, row, spec):
         rule="未完整注入的图表不得用于断言作者没做实验；未核实/需回查原文。",
     )
     items = _select(
-        candidates, directory_info, available, sent, groups=directory, source_calls=source_calls
+        candidates,
+        directory_info,
+        available,
+        sent,
+        groups=directory,
+        source_calls=source_calls,
+        token_limit=remaining if "requestBytes" in plan else None,
     )
     if not items:
         return [], None, spans, issues
+    items[0]["evidenceCoverage"] = directory_info
+    if drafts:
+        items[0]["priorDrafts"] = drafts
+    if not fits(items):
+        return [], None, spans, issues
     # A multi-line fact may only travel with all its physical evidence.
     selected = {s["sid"] for s in items}
-    if items:
-        items[0]["evidenceCoverage"] = directory_info
     for s in items:
         if "原文事实" in s:
             facts = [c for c in s.pop("原文事实") if set(c["spanIds"]) <= selected]
@@ -547,17 +681,20 @@ def freeze(store, db, manifest, stages, preview):
         raise fail(422, "no_readable_material")
     window = store.paper_window
     output = {s.stageKey: s.max_output_tokens for s in stages}
-    capacity = max(1, window - max(output.values()) - size(manifest.query) - 12000)
-    size_needed = sum(
-        size(json.dumps(span_input(s), ensure_ascii=False, separators=(",", ":"))) + 2
-        for s in spans.values()
+    request_bytes = min(REQUEST_BYTES, getattr(store, "paper_request_bytes", REQUEST_BYTES))
+    extra = extra_reads(
+        input_cost(spans.values()), manifest.query, window, request_bytes, max(output.values())
     )
-    extra = min(2, max(0, (size_needed + capacity - 1) // capacity - len(stages)))
+    if len(stages) + extra > preview.get(
+        "estimatedMaxCalls", 5 if "ranges" in preview else len(stages) + MAX_EXTRA
+    ):
+        raise fail(409, "version_conflict")
     return dict(
         index=digest([spans, issues]),
         ranges=ranges,
         extractor=VERSION,
         window=window,
+        requestBytes=request_bytes,
         output=output,
         extra=extra,
         scope=manifest.digest,

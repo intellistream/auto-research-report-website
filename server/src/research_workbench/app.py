@@ -595,6 +595,9 @@ def create_app(
 
                     application.include_router(
                         build_material_manifest_router(
+                            packet_config=getattr(
+                                agent_skill_stage_executor, "config", config.answer_llm
+                            ),
                             runtime_router=runtime_router,
                             member_dependency=require_agent_member,
                             research_store=store,

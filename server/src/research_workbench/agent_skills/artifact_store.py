@@ -168,7 +168,9 @@ class ArtifactStore(MaterialManifestStore):
             for receipt in manifest.receipts:
                 stats = checkpoint.get("coverage", {}).get(receipt.evidenceId)
                 if stats:
-                    receipt.reason = packets.summary(stats)
+                    receipt.reason = (
+                        "定点重读 · " if "turn" in checkpoint else ""
+                    ) + packets.summary(stats)
         return SkillRunView(
             id=row["run_id"],
             projectId=row["study_id"],
@@ -766,7 +768,9 @@ class ArtifactStore(MaterialManifestStore):
                         stages[-1], turn=cp["turn"]["intent"], requiredOutputKind=cp["turn"]["kind"]
                     )
                 ]
-            return packets.schedule(stages, cp["paper"]["extra"])
+            return packets.schedule(
+                stages, cp["paper"]["extra"], legacy="requestBytes" not in cp["paper"]
+            )
 
     def defer_stage(self, identity, lease):
         with self.fenced(identity, lease) as values:
@@ -1001,7 +1005,7 @@ class ArtifactStore(MaterialManifestStore):
                 markdown=result.markdown[:CAPACITY],
                 evidenceIds=[m.evidenceId for m in manifest.materials],
                 judgmentIds=[],
-                state="ready" if next_stage is None else "partial",
+                state="ready" if next_stage is None and not research else "partial",
                 readLimitations=["视觉未核查"] if row["skill_key"] == "paper_reading" else [],
                 retentionClass="source_excerpt",
                 readableUntil=iso(min(cutoffs)) if cutoffs else None,
@@ -1047,6 +1051,45 @@ class ArtifactStore(MaterialManifestStore):
                     min(cutoffs),
                 )
                 checkpoint["coverage"] = stats
+                complete = not any(s["sentBlocks"] < s["readableBlocks"] for s in stats.values())
+                if (
+                    not complete
+                    and next_stage in ("causal_chain_reading", "ppt_outline_synthesis")
+                    and "requestBytes" in checkpoint["paper"]
+                ):
+                    # No input pass remains. Do not charge for an incomplete synthesis.
+                    next_stage = None
+                if next_stage is None and complete:
+                    artifact.state = "ready"
+                    db.execute(
+                        "UPDATE agent_skill_artifacts SET state='ready',body_json=? WHERE artifact_id=?",
+                        (artifact.model_dump_json(), artifact.id),
+                    )
+                    if (
+                        result.kind == "ppt_outline"
+                        and "turn" not in checkpoint
+                        and "requestBytes" in checkpoint["paper"]
+                    ):
+                        note = db.execute(
+                            "SELECT a.artifact_id,a.revision FROM agent_skill_artifacts a "
+                            "JOIN research_stage_record r ON r.artifact_id=a.artifact_id AND r.run_id=a.run_id "
+                            "WHERE a.run_id=? AND a.kind='reading_note' AND a.state='partial' "
+                            "AND r.stage='causal_chain_reading' AND r.part=-2",
+                            (lease.run_id,),
+                        ).fetchone()
+                        if not note or checkpoint["completedStages"][-1] != "causal_chain_reading":
+                            raise fail(409, "invalid_packet_plan")
+                        db.execute(
+                            "UPDATE agent_skill_artifacts SET state='ready',body_json=json_set(body_json,'$.state','ready') WHERE artifact_id=?",
+                            (note[0],),
+                        )
+                        append_event(
+                            db,
+                            lease.run_id,
+                            "artifact.updated",
+                            dict(artifactId=note[0], artifactRevision=note[1], state="ready"),
+                            self.clock(),
+                        )
             if len(result.markdown) >= CAPACITY:
                 checkpoint.setdefault("artifactChars", {})[artifact.id] = len(result.markdown)
             checkpoint["completedStages"].append(spec.stageKey)
@@ -1079,9 +1122,10 @@ class ArtifactStore(MaterialManifestStore):
                 self._terminal(db, lease, "partial", checkpoint)
                 return False
             if next_stage is None:
-                if research and any(s["sentBlocks"] < s["readableBlocks"] for s in stats.values()):
+                if research and not complete:
                     checkpoint["errorCode"] = "packet_budget_exhausted"
                     self._terminal(db, lease, "partial", checkpoint)
+                    return False
                 else:
                     self._terminal(db, lease, "completed", checkpoint)
             return True

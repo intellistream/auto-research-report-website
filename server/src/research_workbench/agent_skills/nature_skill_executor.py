@@ -23,7 +23,7 @@ from ..agent_runtime.answer_llm import (
 )
 from ..agent_runtime.sse import AgentRuntimeError
 from .claim_checks import extract, research_block
-from .evidence_packet import frozen_spec
+from .evidence_packet import context_fits, frozen_spec
 from .nature_skill_prompts import build_prompt, normalize_output
 from .output_verification import LIMIT, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
@@ -36,6 +36,7 @@ class NatureSkillExecutor:
     def __init__(self, store, config, *, client_factory=OpenAICompatibleAnswerLLMClient):
         self.verification = os.getenv("WORKBENCH_STAGE_VERIFICATION") == "1"
         store.paper_window = config.context_window_tokens
+        store.paper_request_bytes = config.max_request_bytes
         self.store, self.config, self.client_factory = store, config, client_factory
 
     def _prepare(self, stage, encoded, config):
@@ -203,7 +204,11 @@ class NatureSkillExecutor:
             encoded = json.dumps(
                 client.payload(context.messages), ensure_ascii=False, separators=(",", ":")
             ).encode()
-            if len(encoded) + config.max_tokens + 1024 > config.context_window_tokens:
+            if (
+                not context_fits(context.messages, config.max_tokens, config.context_window_tokens)
+                if stage.workflowVersion == "research-v2"
+                else len(encoded) + config.max_tokens + 1024 > config.context_window_tokens
+            ):
                 raise AnswerLLMError("invalid_request", delivery_state="not_sent")
             # Shield the short, synchronous reservation: if cancelled while its
             # thread is running, obtain its identity before releasing it below.
@@ -445,6 +450,25 @@ class NatureSkillExecutor:
                 elapsed=int((monotonic() - start) * 1000),
                 chars=chars,
             )
+            if (
+                finish == "stop"
+                and stage.workflowVersion == "research-v2"
+                and stage.stage.stageKey == "causal_chain_reading"
+                and not stage.stage.turn
+                and context.materials
+                and context.materials[0].get("priorDrafts")
+                and (
+                    len(context.materials[0]["priorDrafts"]) > 1
+                    or re.search(r"(?m)^#{2,3} +(新增证据|缺口更新|仍需回查)", markdown)
+                )
+                and (
+                    not cited
+                    or not diag["located"]
+                    or any(c["code"] == "heading_missing" for c in diag["codes"])
+                )
+            ):
+                # A delta cannot become the primary note, even with full coverage.
+                diag.update(finish="stage_output_invalid", nextAction="retry")
             for code in warnings:
                 diag["codes"].append(dict(code=code, count=1))
                 diag["flagged"] += 1

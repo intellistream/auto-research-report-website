@@ -207,6 +207,16 @@ def build_prompt(stage):
             + task
         )
     if research:
+        if not getattr(stage.stage, "turn", "") and stage.stage.order > 1:
+            system += "\npriorDrafts 是按修订顺序提供的前序草稿，truncated 表示节选。整合每轮发现和反证，纠正过时缺口，只以本包原文作证。"
+            if stage.stage.stageKey == "causal_chain_reading":
+                system += (
+                    "本阶段交付独立完整精读报告。先写 ## 背景 和 ## 核心问题，再按上述标题完成因果链、"
+                    "实验对照、反证与阅读限制；在实验对照中分节说明硬件、负载、SLO、基线和关键结果。"
+                    "逐项引用本包 sid，条件缺失须明示。不得只返回补读增量。"
+                )
+            elif stage.stage.stageKey == "ppt_outline_synthesis":
+                system += "依据精读成稿组织 12–16 页，每页单独使用三级标题和可编辑要点。"
         if "_read_" in stage.stage.stageKey:
             system = system.split("当前阶段：")[0] + (
                 f"当前阶段：{stage.stage.stageKey}\n"

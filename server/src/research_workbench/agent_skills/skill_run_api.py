@@ -57,6 +57,9 @@ def build_skill_run_router(
     )
     store = ArtifactStore(runtime_router, research_store, resolver, clock=clock)
     store.paper_window = getattr(getattr(executor, "config", None), "context_window_tokens", 128000)
+    store.paper_request_bytes = getattr(
+        getattr(executor, "config", None), "max_request_bytes", 128 * 1024
+    )
     runner = WorkflowRunner(store, executor, timeouts=timeouts)
     router = APIRouter(prefix="/api/agent", route_class=EvidenceRoute)
     router.service, router.runner = store, runner

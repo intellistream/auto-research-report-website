@@ -112,10 +112,12 @@ def test_packet_rechecked_before_send(paper, runs, monkeypatch, go):
 def test_bounded_cursors(paper, runs, env, monkeypatch, go):
     monkeypatch.setenv("WORKBENCH_RESEARCH_V2", "1")
     runs.runs.paper_window = 23000
+    runs.manifests.packet_config = SimpleNamespace(context_window_tokens=23000)
+    expected = 2 + packets.MAX_EXTRA
     with env.kb.transaction(lib.OWNER) as db:
         db.execute(
             "UPDATE kb_nodes SET body=? WHERE node_id='node'",
-            ("\n".join(f"paragraph {i} " + ("x" * 1200) for i in range(40)),),
+            ("\n".join(f"paragraph {i} " + ("x" * 1200) for i in range(160)),),
         )
     go.failure = lambda key: nature.response("结果待核对")
     result = lib.confirm(
@@ -126,20 +128,21 @@ def test_bounded_cursors(paper, runs, env, monkeypatch, go):
     ).json()
     final = lib.wf.get(runs, result).json()
     assert final["errorCode"] == "packet_budget_exhausted", str(final)
-    assert len(go.calls) == 4 and len(set(go.calls)) == 4
+    assert len(go.calls) == expected and len(set(go.calls)) == expected
+    assert all(a["state"] == "partial" for a in final["artifacts"])
     with env.kb.connection(lib.OWNER) as db:
-        packets = [
+        cursors = [
             json.loads(r[0])
             for r in db.execute(
                 "SELECT body_json FROM research_stage_record WHERE part=-2 ORDER BY rowid"
             )
         ]
-        assert [p["chunk"] for p in packets] == list(range(4))
-        assert len({p["digest"] for p in packets}) == 4
-        assert len({p["request"] for p in packets}) == 4
+        assert [p["chunk"] for p in cursors] == list(range(expected))
+        assert len({p["digest"] for p in cursors}) == expected
+        assert len({p["request"] for p in cursors}) == expected
         assert not db.execute("SELECT 1 FROM research_stage_record WHERE part=-3").fetchone()
-        assert len({p["planHash"] for p in packets}) == 1
-    assert len(nature.calls(runs)) == 4
+        assert len({p["planHash"] for p in cursors}) == 1
+    assert len(nature.calls(runs)) == expected
 
 
 def test_native_geometry_and_offsets():
