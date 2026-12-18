@@ -25,7 +25,7 @@ from ..agent_runtime.sse import AgentRuntimeError
 from .claim_checks import extract, research_block
 from .evidence_packet import REQUEST_BYTES, context_fits, frozen_spec
 from .nature_skill_prompts import build_prompt, normalize_output
-from .output_verification import LIMIT, complete_reading, verify
+from .output_verification import LIMIT, complete_reading, text_nodes, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
 
 
@@ -450,7 +450,12 @@ class NatureSkillExecutor:
                     page = f" p.{s['page']}" if s["page"] else ""
                     return f"[材料:{s['evidenceId']}{page}]"
 
-                raw = re.sub(r"\[([0-9a-f]{16})\]", citation, raw)
+                visible = text_nodes(raw)
+                raw = re.sub(
+                    r"\[([0-9a-f]{16})\]",
+                    lambda m: citation(m) if visible[m.start()] == "[" else m[0],
+                    raw,
+                )
             markdown, diag = verify(
                 stage,
                 raw if raw.strip() else "",

@@ -221,7 +221,15 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
         | issue
         for eid, issue in issues.items()
     }
-    for stat in stats.values():
+    for eid, stat in stats.items():
+        # The same parent sentence can appear at multiple stage revisions.
+        stat["inheritedFacts"] = len(
+            {
+                _fact_identity(claim, scoped)
+                for claim in inherited.values()
+                if all(i in scoped and scoped[i]["evidenceId"] == eid for i in claim["spanIds"])
+            }
+        )
         if "turn" in cp:
             stat["restricted"] = True
         stat["full"] = fully_read(stat)
@@ -262,6 +270,15 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
     return stats
 
 
+def _fact_identity(claim, spans):
+    span = spans[claim["spanIds"][0]]
+    return (
+        (span["sourceKey"], span["page"]),
+        claim["statement"],
+        tuple(sorted(claim["conditions"].items())),
+    )
+
+
 def public_facts(body, spans):
     """No partial quotes: truncation could remove a qualifier or reverse polarity."""
     remaining = {}
@@ -279,7 +296,7 @@ def public_facts(body, spans):
         span = spans[sid]
         key = (span["sourceKey"], span["page"])
         statement = claim["statement"]
-        identity = (key, statement, tuple(sorted(claim["conditions"].items())))
+        identity = _fact_identity(claim, spans)
         if identity in seen:
             continue
         seen.add(identity)

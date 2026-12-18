@@ -192,6 +192,16 @@ def test_repaired_fact_crosses_skills_then_revocation_erases_four_tables(
             ).fetchone()[0]
         )
         assert cp["parents"]
+        count = next(iter(cp["coverage"].values())).pop("inheritedFacts")
+        assert count == 1 and f"已沿用 {count} 条历史已核事实" in child["receipts"][0]["reason"]
+        assert "暂无沿用" in parent["receipts"][0]["reason"]
+        db.execute(
+            "UPDATE agent_skill_runs SET checkpoint_json=? WHERE run_id=?",
+            (json.dumps(cp), child["id"]),
+        )
+    legacy = lib.wf.get(runs, result).json()
+    assert "沿用" not in legacy["receipts"][0]["reason"]
+    with env.kb.transaction(OWNER) as db:
         revoke_runs(db, [parent["id"]], reason="source_deleted")
         for table in (
             "research_parent",

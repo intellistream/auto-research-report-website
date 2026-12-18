@@ -274,6 +274,22 @@ def text_nodes(markdown):
     return "".join(masked)
 
 
+PAGE_RUN = re.compile(r"(\[材料:[\w.-]{1,128} p\.[0-9]+\])(?:\1)+")
+
+
+def compact_pages(markdown, diagnostic=None):
+    """Fold only consecutive identical page labels outside Markdown code."""
+    parts, cursor, folded = [], 0, 0
+    for match in PAGE_RUN.finditer(text_nodes(markdown)):
+        folded += len(match[0]) // len(match[1]) - 1
+        parts.extend((markdown[cursor : match.start()], match[1]))
+        cursor = match.end()
+    parts.append(markdown[cursor:])
+    if diagnostic is not None:
+        diagnostic["foldedPageLabels"] = folded
+    return "".join(parts)
+
+
 def mask_spans(masked, ticks):
     ends, pairs = {}, {}
     for tick in reversed(ticks):
@@ -645,4 +661,9 @@ def verify(stage, markdown, materials, *, finish="stop", elapsed=0, chars=None):
     )
     if recovery:
         diagnostic["recovery"] = recovery
-    return "".join(pieces), diagnostic
+    rendered = "".join(pieces)
+    if finish == "stop" and research:
+        rendered = compact_pages(rendered, diagnostic)
+        # atoms/located count all verified locators before display compaction.
+        diagnostic["charsStored"] = len(rendered)
+    return rendered, diagnostic

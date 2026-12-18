@@ -1,6 +1,6 @@
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { coverageReason } from "./workbench-library-preview";
+import { coverageReason, historyReuseNotice } from "./workbench-library-preview";
 import { agentAbortable } from "./workbench-agent-api";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import {
@@ -660,7 +660,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
             : !errors[run.id] && <LoadingSkeleton layout="inline" label="正在读取正文…" />)}
           {outputs.map(artifact => {
             const unavailable = artifactUnavailable(artifact);
-            const anchors = new Map<string, { anchor: LocalFileAnchor; label: string }>();
+            const anchors = new Map<string, { anchor: LocalFileAnchor; label: string; shortLabel: string }>();
             const authorized = !run.sourceRedacted && !feed?.options.signal.aborted && item?.projectId === projectId
               && item.sessionId === run.sessionId && item.state !== "revoked";
             if (authorized) {
@@ -670,8 +670,10 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
                   if (source.sourceKey !== "local_file:" + anchor.fileId || source.pinnedRevision !== anchor.parseVersion
                     || !anchor.locationId || anchor.location?.kind !== "pdf" || !Number.isSafeInteger(anchor.location.page) || anchor.location.page < 1) continue;
                   const page = anchor.location.page;
+                  const receipt = run.receipts.findIndex(r => r.evidenceId === source.id);
+                  const number = 1 + (receipt < 0 ? artifact.evidenceIds.indexOf(source.id) : receipt);
                   for (const colon of [":", "："]) anchors.set(`[材料${colon}${source.id} p.${page}]`, {
-                    anchor, label: `材料 ${source.paperIdentity.arxivId ?? source.id} · 第 ${page} 页，查看原文`,
+                    anchor, shortLabel: "材料 " + number + " · p." + page, label: `材料 ${source.paperIdentity.arxivId ?? source.id} · 第 ${page} 页，查看原文`,
                   });
                 }
               }
@@ -691,6 +693,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
           </details>}
           {v2 && selectedId && selectedReady && checks[selectedId] && <WorkbenchVerificationPanel check={checks[selectedId]}/>}
           <Difference diff={item?.diff}/>
+          {v2 && !run.sourceRedacted && !["completed", "cancelled", "failed"].includes(run.state) && <p>{historyReuseNotice}</p>}
           {run.workflowVersion === "research-v2" && !run.sourceRedacted && run.receipts.map((r, i) =>
             r.reason?.startsWith("程序扫描") && <p key={r.evidenceId}>材料 {i + 1} · {coverageReason(r.reason)}</p>)}
           <details className="wb-receipts"><summary>

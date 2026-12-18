@@ -657,3 +657,27 @@ def test_material_micromark_rendering():
         assert output == expected, raw
         assert links == ([["指南", href]] if href else []), raw
         assert text == visible, raw
+
+
+def test_v2_fold_pages_after_verification():
+    from research_workbench.agent_skills.output_verification import compact_pages
+
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0],
+        attempt=1,
+        skillKey="review_diagnosis",
+        workflowVersion="research-v2",
+    )
+    materials = [
+        dict(evidenceId=k, text="text", page=p) for k, p in [("id", 1), ("id", 2), ("other", 1)]
+    ]
+    a, b, c = "[材料:id p.1]", "[材料:id p.2]", "[材料:other p.1]"
+    code = "`" + a * 2 + "`\n```python\n" + a * 2 + "\n```"
+    body = a * 3 + b + c + "分开" + a + PENDING + "\n" + code
+    result, diag = verify(stage, body, materials)
+    assert result == a + b + c + "分开" + a + PENDING + "\n" + code
+    assert diag["located"] == 6 and diag["charsStored"] == len(result)
+    assert diag["foldedPageLabels"] == 2
+    assert compact_pages(result) == result
+    appendix = '\n```research\n{"claims":[],"example":"' + a * 2 + '"}\n```'
+    assert compact_pages(body + appendix) == result + appendix

@@ -898,6 +898,7 @@ it("rechecks a moved v2 confirmation from the original tab without losing its si
   await waitFor(() => expect(input().disabled).toBe(false));
   await prepare();
   const draft = input().value;
+  expect(screen.getByText(/自动核对项目内已核历史事实.*当前授权读取原文/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
   await screen.findByRole("button", { name: "重试原确认" });
   const original = posts("/confirm-and-start")[0][1]!.body;

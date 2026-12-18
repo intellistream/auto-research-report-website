@@ -12,6 +12,7 @@ from ..project_evidence.resolver import fail
 from ..retrieval.tree_builder import estimate_tokens
 from .claim_checks import verified_fact
 from .nature_skill_prompts import build_prompt, clip_utf8, span_input
+from .output_verification import compact_pages
 from .paper_index import VERSION, digest, evidence_groups, evidence_topics, index, table_parts
 from .workflow_specs import output_cap
 
@@ -287,7 +288,15 @@ def _packet_directory(base, groups, items, fragments, gaps, limit):
 
 
 def _select(
-    candidates, directory, available, sent, *, groups=(), source_calls=None, token_limit=None
+    candidates,
+    directory,
+    available,
+    sent,
+    *,
+    groups=(),
+    source_calls=None,
+    token_limit=None,
+    replay=(),
 ):
     """Read new groups first and rotate sources by unique SIDs already sent.
 
@@ -318,6 +327,10 @@ def _select(
         by_source.setdefault(entry["source"], []).append(len(entries))
         entries.append(entry)
 
+    replay_order = {sid: i for i, sid in enumerate(dict.fromkeys(replay))}
+    if replay_order:
+        for entry in entries:
+            entry["rows"].sort(key=lambda row: replay_order.get(row["sid"], len(replay_order)))
     costs, tokens = {}, {}
     for entry in entries:
         for span in entry["members"]:
@@ -459,7 +472,8 @@ def _select(
                     accept({n: chosen[n] | {row["sid"]}})
     used = sum(entries[n]["cost"] for n in chosen if chosen[n] is None)
     for n in proposals:
-        if n not in chosen and (entries[n]["fresh"] or not fresh_available):
+        replayable = replay_order and any(s["sid"] in replay_order for s in entries[n]["members"])
+        if n not in chosen and (entries[n]["fresh"] or not fresh_available or replayable):
             cost = entries[n]["cost"] if proposals[n] is None else 0
             if used + cost <= available and accept({n: proposals[n]}):
                 used += cost
@@ -469,6 +483,60 @@ def _select(
     directory.clear()
     directory.update(meta)
     return items
+
+
+def _excerpt(text, limit):
+    if len(text.encode()) <= limit:
+        return text
+    # Keep section landmarks and late corrections, in original reading order.
+    lines = text.splitlines()
+
+    def rank(i):
+        line = lines[i]
+        if re.search(r"视觉待核|新增证据|缺口更新|反证|仍需回查|补读|失效条件", line):
+            return 0
+        if line.startswith("#") or re.search(r"材料:|SLO|基线|负载|吞吐|延迟|%", line):
+            return 1
+        return 2
+
+    selected = {}
+    for i in sorted(range(len(lines)), key=lambda i: (rank(i), -i)):
+        if limit < 12:
+            break
+        line = lines[i]
+        if not line.strip():
+            continue
+        # Bound even a single unbroken paragraph, keeping its conclusion.
+        cap = min(limit - 6, max(96, limit // 2))
+        if len(line.encode()) > cap:
+            line = (
+                clip_utf8(line, (cap - 3) // 2) + "…" + clip_utf8(line[::-1], (cap - 3) // 2)[::-1]
+            )
+        selected[i] = line
+        limit -= len(line.encode()) + 6
+    return "\n".join(
+        ("…\n" if i and i - 1 not in selected else "") + selected[i] for i in sorted(selected)
+    )
+
+
+def _prior_drafts(records, allowance):
+    drafts = [json.loads(record[0]) for record in records]
+    texts = [compact_pages(d["markdown"]) for d in drafts]
+    # Give the latest synthesis double weight. Reclaim unused shares first.
+    weights = [1] * len(texts)
+    if weights:
+        weights[-1] = 2
+    excerpts = texts.copy()
+    remaining = sum(weights)
+    for i in sorted(range(len(texts)), key=lambda i: len(texts[i].encode()) / weights[i]):
+        share = allowance * weights[i] // remaining
+        excerpts[i] = _excerpt(texts[i], share)
+        allowance -= len(excerpts[i].encode())
+        remaining -= weights[i]
+    return [
+        dict(revision=d["revision"], markdown=excerpts[i], truncated=excerpts[i] != texts[i])
+        for i, d in enumerate(drafts)
+    ]
 
 
 def build(store, db, manifest, row, spec):
@@ -545,24 +613,23 @@ def build(store, db, manifest, row, spec):
         if spec.stageKey == "ppt_outline_synthesis":
             records = records[-1:]
         allowance = min(32000, max(0, available // 3), max(0, remaining // 3))
-        for record in records:
-            draft = json.loads(record[0])
-            text = draft["markdown"]
-            excerpt = clip_utf8(text, allowance // len(records))
-            drafts.append(
-                dict(revision=draft["revision"], markdown=excerpt, truncated=excerpt != text)
-            )
+        drafts = _prior_drafts(records, allowance)
         draft_json = json.dumps(drafts, ensure_ascii=False, separators=(",", ":"))
         available -= size(draft_json) + 64
         remaining -= content_tokens(draft_json) + 64
     if min(available, remaining) <= 0:
         return [], None, spans, issues
     history = {}
+    claim_replay = []
     for r in db.execute(
         "SELECT body_json FROM research_dossier WHERE run_id=? OR (id,revision) IN (SELECT parent_artifact,parent_revision FROM research_parent WHERE child_run=?) ORDER BY revision DESC",
         (row["run_id"], row["run_id"]),
     ):
         for claim in json.loads(r[0])["claims"]:
+            if synthesis:
+                claim_replay.extend(
+                    i for i in claim.get("counterSpanIds", []) + claim["spanIds"] if i in sent
+                )
             if claim["spanIds"] and (claim["status"] == "inference" or verified_fact(claim, spans)):
                 history.setdefault(claim["spanIds"][0], {})[
                     digest([claim["statement"], claim["conditions"], claim["status"]])
@@ -589,16 +656,28 @@ def build(store, db, manifest, row, spec):
                 ][-1:]
             )
     candidates = []
-    # Prefer fresh sections before reading earlier evidence again.
+    # In synthesis, interleave prior anchors before filling with general text.
     seen = set()
     # Keep a complete small source available for replay, rather than leaving
     # only its first overlap group. The selector still serves unread work first.
     replay = []
     if synthesis:
         # Give every prior pass a cited anchor before filling from a single pass.
-        for group in zip_longest(*(p.get("cited", []) for p in previous)):
+        for group in zip_longest(claim_replay, *(p.get("cited", []) for p in previous)):
             replay.extend(sid for sid in group if sid)
-    for i in dict.fromkeys([*first.values(), *overlap, *fresh, *replay, *history, *ids]):
+        replay.extend(
+            i
+            for i in ids
+            if i in sent
+            and (
+                spans[i]["kind"] == "table_header"
+                or re.search(
+                    r"(?i)\b(SLO|TTFT|TPOT|baseline|workload|latency|throughput)\b|负载|基线|吞吐|延迟",
+                    spans[i]["text"],
+                )
+            )
+        )
+    for i in dict.fromkeys([*replay, *first.values(), *overlap, *fresh, *history, *ids]):
         if i not in spans:
             raise fail(409, "source_unavailable")
         if i in seen:
@@ -643,12 +722,18 @@ def build(store, db, manifest, row, spec):
         ],
         rule="未完整注入的图表不得用于断言作者没做实验；未核实/需回查原文。",
     )
+    if synthesis:
+        readable = set().union(*source_ids.values())
+        directory_info["rule"] += (
+            f"历史已读文字块 {len(sent & readable)}/{len(readable)}，本包仅所列 sid 有原文，视觉另核。"
+        )
     items = _select(
         candidates,
         directory_info,
         available,
         sent,
         groups=directory,
+        replay=replay,
         source_calls=source_calls,
         token_limit=remaining if "requestBytes" in plan else None,
     )

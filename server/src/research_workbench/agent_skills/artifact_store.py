@@ -171,6 +171,13 @@ class ArtifactStore(MaterialManifestStore):
                     receipt.reason = (
                         "定点重读 · " if "turn" in checkpoint else ""
                     ) + packets.summary(stats)
+                    if "inheritedFacts" in stats:
+                        count = stats["inheritedFacts"]
+                        receipt.reason += (
+                            f" · 已沿用 {count} 条历史已核事实"
+                            if count
+                            else " · 暂无沿用的历史已核事实"
+                        )
                     if (
                         checkpoint.get("packetGap") == "oversize_group"
                         and stats["sentBlocks"] < stats["readableBlocks"]

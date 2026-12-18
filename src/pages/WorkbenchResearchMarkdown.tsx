@@ -2,17 +2,18 @@ import type { ReactNode } from "react";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 
 export type CitationContext = {
-  anchors?: ReadonlyMap<string, { anchor: LocalFileAnchor; label: string }>;
+  anchors?: ReadonlyMap<string, { anchor: LocalFileAnchor; label: string; shortLabel?: string }>;
   onOriginal?: (anchor: LocalFileAnchor) => void;
 };
 
 // Deliberately small dialect. No URL handling, HTML parsing or resource loading.
 function inline(text: string, context: CitationContext): ReactNode {
-  return text.split(/(\[[^\]\n]{1,100}\]|→|\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
+  return text.split(/(\[[^\]\n]{1,100}\]|→|\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i, parts) => {
     if (part === "→") return <b key={i} className="wb-arrow">{part}</b>;
+    if (parts[i - 1] === "" && parts[i - 2] === part && /^\[材料[:：][\w.-]+ p\.\d+\]$/.test(part)) return null;
     const target = context.anchors?.get(part);
     if (target && /^\[材料[:：][^\]\n]+ p\.\d+\]$/.test(part) && context.onOriginal) return <button type="button" className="wb-citation" key={i}
-      aria-label={target.label} onClick={() => context.onOriginal?.(target.anchor)}>{part}</button>;
+      aria-label={target.label} onClick={() => context.onOriginal?.(target.anchor)}>{target.shortLabel ?? part}</button>;
     if (part.startsWith("[") && /材料[:：]|p\.\s*\d|#|§|第\d+页/i.test(part)) return <span className="wb-citation" key={i}>{part}</span>;
     if (part.startsWith("**") && part.endsWith("**")) return <strong key={i}>{inline(part.slice(2, -2), context)}</strong>;
     if (part.startsWith("`") && part.endsWith("`")) return <code key={i}>{part.slice(1, -1)}</code>;

@@ -124,6 +124,9 @@ def test_dense_reading(runs, env, paper, go, enabled):
         json.loads(p["messages"][1]["content"])["authorizedExcerpts"] for p in go.payloads
     ]
     assert len({s["sid"] for packet in packets_sent[:-2] for s in packet}) == 1672
+    replay = {s["sid"] for s in packets_sent[-2]}
+    assert all(packet[0]["sid"] in replay for packet in packets_sent[:-2])
+    assert "历史已读文字块 1672/1672" in packets_sent[-2][0]["evidenceCoverage"]["rule"]
     drafts = packets_sent[-2][0]["priorDrafts"]
     assert len(drafts) == maximum - 2
     assert all(key in d["markdown"] for key, d in zip(go.calls[1:-2], drafts[1:], strict=True))
@@ -607,3 +610,100 @@ def test_concise_measurement_or_specific_gap_survives(experiment):
         "## 阅读限制\nGPU memory size was omitted."
     )
     assert complete_reading(text, {sid: {"text": "Fixed load."}})
+
+
+@pytest.mark.parametrize("limit", [1024, 12288])
+def test_stage_budget_and_scope(limit):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from research_workbench.agent_skills.nature_skill_prompts import build_prompt
+    from research_workbench.agent_skills.workflow_specs import WORKFLOWS
+
+    for skill, stages in WORKFLOWS.items():
+        for spec in (*stages, replace(stages[0], stageKey=stages[0].stageKey + "_read_1")):
+            stage = SimpleNamespace(
+                stage=replace(spec, max_output_tokens=limit),
+                skillKey=skill,
+                workflowVersion="research-v2",
+                materials=[],
+                query="q",
+            )
+            prompt = build_prompt(stage).messages[0]["content"]
+            assert "20000" not in prompt and "5,500" not in prompt
+            extra = "_read_" in spec.stageKey
+            body = min(1200 if extra else limit, limit * 52 // 100)
+            appendix = min(600 if extra else limit, limit * 12 // 100)
+            assert f"正文含引文控制在 {body} tokens" in prompt
+            assert f"附录最多 {appendix} tokens" in prompt
+            assert f"预留 {limit - body - appendix} tokens" in prompt
+            if spec.order == 1:
+                assert "不得提前展开下游阶段全文" in prompt
+
+
+def test_selective_draft_replay():
+    tag = "[材料:abc p.1]"
+    drafts = [
+        tag * 80,
+        "本包未注入\n" + "旧文本\n" * 800 + "\n### 补读\n新增证据 A100 45% 视觉待核",
+        "### 最新综合\n" + "补充条件\n" * 48 + "反证 SLO 12ms",
+    ]
+    result = packets._prior_drafts(
+        [(json.dumps(dict(markdown=s, revision=i)),) for i, s in enumerate(drafts)], 1024
+    )
+    assert result[0]["markdown"] == tag
+    assert result[1]["truncated"] and "新增证据 A100 45% 视觉待核" in result[1]["markdown"]
+    assert result[2]["markdown"] == drafts[2]
+    assert sum(len(d["markdown"].encode()) for d in result) <= 1024
+
+
+def test_resume_only_route_card_after_six_stages(runs, env, paper, go, enabled, monkeypatch):
+    monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "8192")
+    populate(env, paper, 19, 88)
+    set_limit(runs, 100000)
+    last = "route_card_drafting"
+    go.failure = (
+        lambda key: fx.nature.response("draft", reason="length") if key == last else answer(go, key)
+    )
+    _, failed = run_skill(runs, paper, "problem_definition")
+    assert failed["errorCode"] == "output_length"
+    assert len(failed["completedStages"]) == 6, go.calls
+    before = list(go.calls)
+    monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16384")
+    go.failure = lambda key: answer(go, key)
+    response = call(
+        runs,
+        "POST",
+        f"/api/agent/skill-runs/{failed['id']}/resume",
+        json=dict(expectedRevision=failed["revision"], requestKey="resume-route"),
+    )
+    assert response.status_code == 202
+    final = fx.lib.wf.get(runs, failed).json()
+    assert final["state"] == "completed"
+    assert go.calls == before + [last] and go.payloads[-1]["max_tokens"] == 8192
+    assert "输出上限 8192 tokens" in go.payloads[-1]["messages"][0]["content"]
+    assert go.model_calls == 0
+
+
+def test_one_page_label_keeps_both_sids_in_cursor(runs, env, paper, go, enabled):
+    populate(env, paper, 1, 3)
+
+    def respond(key):
+        excerpts = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+        first, second = [s["sid"] for s in excerpts[:2]]
+        return fx.nature.response(fx.nature.body(key) + f"\n定位 [{first}][{second}]\n`[{first}]`")
+
+    go.failure = respond
+    _, run = run_skill(runs, paper, "review_diagnosis")
+    assert run["state"] == "completed"
+    with env.kb.connection(fx.OWNER) as db:
+        records = db.execute(
+            "SELECT body_json FROM research_stage_record WHERE run_id=? AND part=-2", (run["id"],)
+        ).fetchall()
+        assert len(records) == 2
+        for record in records:
+            cursor = json.loads(record[0])
+            assert set(cursor["cited"]) == set(cursor["spanIds"][:2])
+    final = next(a for a in run["artifacts"] if a["state"] == "ready")
+    markdown = export(runs, run, final, "md").text
+    assert re.search(r"定位 \[材料:[^\]]+ p\.1\]\n`\[[0-9a-f]{16}\]`", markdown)
