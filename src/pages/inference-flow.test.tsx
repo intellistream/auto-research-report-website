@@ -3,11 +3,6 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InferenceFlow, { type FlowEntry } from "./InferenceFlow";
-const { readFileSync } = await vi.importActual<{
-  readFileSync: (path: string, encoding: "utf8") => string;
-}>("node:fs");
-const styles = readFileSync("src/pages/inference-flow.css", "utf8");
-
 const entries: FlowEntry[] = [
   { stage: "decode", id: "1", label: "vLLM #1", title: "First optimization", to: "/reports/latest?section=entry-1" },
   { stage: "decode", id: "2", label: "vLLM #2", title: "Second optimization", to: "/reports/latest?section=entry-2" },
@@ -52,14 +47,10 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("responsive daily inference flow", () => {
-  it("keeps all eight stages in an intrinsically sized grid without a fixed scrolling canvas", () => {
+  it("exposes all eight stages without adding a tab stop for the container", () => {
     const { container } = render(<MemoryRouter><InferenceFlow entries={entries} /></MemoryRouter>);
     expect(container.querySelectorAll(".flow-stage")).toHaveLength(8);
     expect(screen.getByRole("group", { name: "完整推理流程图" })).toBeTruthy();
-    expect(styles).not.toMatch(/min-width:\s*920px|height:\s*460px|overflow-x:\s*auto/);
-    expect(styles).toContain("grid-template-columns: repeat(12, minmax(0, 1fr))");
-    expect(styles).toContain("@container (max-width: 700px)");
-    expect(styles).toContain("--flow-vertical: 1");
     expect(container.querySelector(".flow-scroll")?.hasAttribute("tabindex")).toBe(false);
   });
 

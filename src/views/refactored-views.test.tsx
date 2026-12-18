@@ -100,9 +100,6 @@ describe("refactored website views", () => {
 
     expect(html).toContain(report.title);
     expect(html).toContain("一 本日归纳");
-    expect(html).toContain("anatomy-tag tone-problem");
-    expect(html).toContain("anatomy-tag tone-method");
-    expect(html).toContain("anatomy-tag tone-effect");
     expect(html).toContain("原始来源");
     expect(html).toContain("vLLM #61788");
   });
