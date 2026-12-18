@@ -3609,6 +3609,16 @@ class AgentRuntimeService:
             pieces=pieces, paragraphs=paragraphs, citations=saved_citations
         )
         try:
+            from .turn_loop import (
+                check_unified_completion,
+                in_unified_turn,
+                notify_unified_failure,
+                run_unified_turn,
+                turn_loop_mode,
+            )
+
+            if not in_unified_turn(state) and turn_loop_mode() == "unified":
+                return await run_unified_turn(self, state, AgentRuntimeService._execute)
             if state.execution_began is None:
                 state.execution_began = monotonic()
                 observe_lifecycle(
@@ -4095,6 +4105,7 @@ class AgentRuntimeService:
                 evidence=evidence,
                 cited={c["resourceId"] for c in saved_citations if "resourceId" in c},
             )
+            check_unified_completion(state)
             async with state.lock:
                 if not state.terminal:
                     if getattr(state, "local_context_turn", False):
@@ -4119,6 +4130,7 @@ class AgentRuntimeService:
                 if code in {"unauthenticated", "authz_stale", "forbidden"}:
                     await self.cancel_turn(state.turn_id)
                 else:
+                    await notify_unified_failure(state)
                     async with state.lock:
                         if paragraphs and "".join(pieces).strip():
                             try:

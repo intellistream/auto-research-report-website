@@ -1,0 +1,671 @@
+"""Unified loop acceptance matrix: real stores/readers/ledger, offline transports.
+
+The shared worlds fixture denies sockets. No existing test or assertion is altered.
+"""
+
+# ruff: noqa: F811 -- shared disk-backed application fixtures
+import asyncio
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from time import monotonic
+
+import httpx
+import pytest
+import test_phase2b_fault_matrix_e2e as matrix
+from test_agent_auto_retrieval import auto_data
+from test_agent_model_retrieval import stream_response
+from test_agent_public_search import configure, publication, write_publication  # noqa: F401
+from test_agent_runtime_and_sse import FakeSystemOne
+from test_phase2b_fault_matrix_e2e import worlds  # noqa: F401
+
+from research_workbench.agent_runtime.answer_llm import (
+    AnswerLLMConfig,
+    AnswerLLMError,
+    OpenAICompatibleAnswerLLMClient,
+    build_answer_generator,
+)
+from research_workbench.agent_runtime.engine import (
+    SkillOutput,
+    SkillRegistry,
+    SkillSpec,
+)
+from research_workbench.agent_runtime.sse import AgentRuntimeError
+from research_workbench.agent_runtime.turn_loop import (
+    UNKNOWN_MESSAGE,
+    LoopPolicy,
+    TurnLoop,
+    _LoopSkills,
+    turn_loop_mode,
+)
+from research_workbench.retrieval.systemone_client import SystemOneTransportError
+
+TOPICS = (
+    "PagedAttention",
+    "FlashAttention",
+    "KV cache",
+    "AWQ",
+    "GPTQ",
+    "speculative decoding",
+    "tensor parallelism",
+    "prefix caching",
+    "continuous batching",
+    "CUDA graph",
+)
+CANARY = "PRIVATE_CANARY_NEVER_IN_DIAGNOSTICS"
+
+
+@pytest.fixture(scope="module")
+def portable_file_opening():
+    """macOS-only fixture I/O; does NOT certify Linux inotify race protection.
+
+    The baseline requires Linux inotify even for initial schema creation. Keep
+    the actual SQLite schemas, _FencedConnection, pool, ledger, ACL/retention and
+    source readers; adapt only OS path opening for these stable fixture files.
+    Linux runs the unmodified production path. No other test module uses this.
+    """
+    if sys.platform != "darwin":
+        yield
+        return
+    from research_workbench.agent_storage import control_schema as control
+    from research_workbench.agent_storage import user_kb_store as kb
+
+    class StableFixturePath:
+        def __init__(self, path):
+            self.verified_dir = Path(path).resolve(strict=True)
+            self.directory = os.open(self.verified_dir, os.O_RDONLY | os.O_DIRECTORY)
+
+        def verify(self):
+            expected, current = os.fstat(self.directory), self.verified_dir.stat()
+            assert (expected.st_dev, expected.st_ino) == (current.st_dev, current.st_ino)
+
+        def enable_entries(self):
+            self.verify()
+
+        def check(self, name):
+            self.verify()
+            control._safe_file(os.stat(name, dir_fd=self.directory, follow_symlinks=False))
+
+        def close(self):
+            os.close(self.directory)
+
+    @contextmanager
+    def open_fixture(path, *, readonly=False):
+        path = Path(path).resolve(strict=True)
+        control._safe_file(path.stat())
+        db = sqlite3.connect(
+            path.as_uri() + ("?mode=ro" if readonly else "?mode=rw"),
+            uri=True,
+            isolation_level=None,
+        )
+        try:
+            yield db
+        finally:
+            db.close()
+
+    with pytest.MonkeyPatch.context() as patch:
+        original = control._open_control
+        for module in list(sys.modules.values()):
+            if (
+                getattr(module, "__name__", "").startswith("research_workbench")
+                and getattr(module, "_open_control", None) is original
+            ):
+                patch.setattr(module, "_open_control", open_fixture)
+        patch.setattr(kb, "_ControlPathGuard", StableFixturePath)
+        yield
+
+
+@pytest.fixture(scope="module")
+def templates(tmp_path_factory, portable_file_opening):
+    return matrix.templates.__wrapped__(tmp_path_factory)
+
+
+@pytest.fixture
+def public_world(worlds, publication, monkeypatch):
+    index = {}
+    for i in range(3):
+        route = f"/topics/turn-loop-{i}?view=analysis"
+        document = dict(
+            page=f"topics-turn-loop-{i}",
+            route=route,
+            title=f"推理优化原文 {i}",
+            blocks=[dict(text="；".join(TOPICS) + f" 的性能机制，证据 {i}。", context="机制")],
+        )
+        raw = json.dumps(document, ensure_ascii=False).encode()
+        version = hashlib.sha256(raw).hexdigest()
+        write_publication(publication, f"feedback-pages/documents/{version}.json", document)
+        index[route] = version
+    write_publication(publication, "feedback-pages/index.json", index)
+    return configure(worlds, publication, monkeypatch)
+
+
+def install_model(world, provider):
+    client = OpenAICompatibleAnswerLLMClient(
+        AnswerLLMConfig(api_key="offline-turn-loop-key"), transport=httpx.MockTransport(provider)
+    )
+    world.runtime.answer_generator = build_answer_generator(client, allow_fallback=False)
+    # This matrix isolates the main loop; optional memory accounting gets its own test.
+    world.runtime.memory_client = None
+    return client
+
+
+def answer_payload(request):
+    data = json.loads(json.loads(request.content)["messages"][-1]["content"])
+    catalog = data.get("sourceCatalog", {})
+    sources = list(catalog)[:1] if isinstance(catalog, dict) else [catalog[0]["sourceId"]]
+    return json.dumps(
+        dict(
+            paragraphs=[
+                dict(text="综合结论：原文说明减少重复访存可以改善推理效率。", sources=sources)
+            ]
+        ),
+        ensure_ascii=False,
+    )
+
+
+def terminal(response):
+    return matrix.frames(response.content)[-1]["payload"]["status"]
+
+
+def events(response):
+    kinds = [line[7:] for line in response.text.splitlines() if line.startswith("event: ")]
+    return [
+        dict(frame, eventType=kind)
+        for kind, frame in zip(kinds, matrix.frames(response.content), strict=True)
+    ]
+
+
+def run_turn(world, *args, **kwargs):
+    turn = world.reserve(*args, **kwargs)
+    response = world.request("GET", turn["eventsUrl"])
+    assert response.status_code == 200, response.text
+    return turn, response
+
+
+@pytest.mark.parametrize("topic", TOPICS)
+@pytest.mark.parametrize("mode", ["legacy", "unified"])
+def test_ten_public_questions_local_first_and_citation_anchors(
+    public_world, monkeypatch, topic, mode
+):
+    world = public_world
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", mode)
+    calls = []
+
+    def provider(request):
+        planning = "rewrite keywords" in json.loads(request.content)["messages"][0]["content"]
+        calls.append("planning" if planning else "answer")
+        return stream_response(
+            json.dumps(dict(queries=[topic])) if planning else answer_payload(request)
+        )
+
+    client = install_model(world, provider)
+    try:
+        _, response = run_turn(world, f"解释公开资料中的 {topic} 原理", tool="auto_retrieval")
+        assert terminal(response) == "completed", response.text
+        assert calls == (["answer"] if mode == "unified" else ["planning", "answer"])
+        assert "综合结论" in response.text and '"answerKind":"synthesized"' in response.text
+        citations = [
+            f["payload"] for f in events(response) if f["eventType"] == "citation.attached"
+        ]
+        assert citations and all(c["publicTarget"]["anchor"] for c in citations)
+        if mode == "unified":
+            data = auto_data(response)
+            assert not data["expandedQueries"]
+            frames = events(response)
+            assert next(i for i, f in enumerate(frames) if f["eventType"] == "tool.result") < next(
+                i for i, f in enumerate(frames) if f["eventType"] == "message.delta"
+            )
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+def test_insufficient_recall_expands_and_merges_without_duplicate_evidence(
+    public_world, monkeypatch
+):
+    world = public_world
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    calls = []
+
+    def provider(request):
+        planning = "rewrite keywords" in json.loads(request.content)["messages"][0]["content"]
+        calls.append("planning" if planning else "answer")
+        return stream_response(
+            '{"queries":["PagedAttention","Attention"]}' if planning else answer_payload(request)
+        )
+
+    client = install_model(world, provider)
+    try:
+        _, response = run_turn(world, "解释公开资料中的 UnmatchedTopic 原理", tool="auto_retrieval")
+        assert terminal(response) == "completed", response.text
+        assert calls == ["planning", "answer"]
+        data = auto_data(response)
+        rows = data["sources"][0]["data"]["results"]
+        assert len(rows) == len({row["resourceId"] for row in rows}) == 3
+        assert data["expandedQueries"] == ["PagedAttention", "Attention"]
+        assert "综合结论" in response.text
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["not_sent", "ModelRequestRejected", "settled_empty", "pre_send_timeout", "settled_json"],
+)
+def test_five_safe_expansion_failures_still_synthesize(public_world, monkeypatch, failure):
+    world = public_world
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world.runtime.turn_loop_policy = LoopPolicy(min_local_hits=4)
+    sends, attempts = [], []
+
+    def provider(request):
+        planning = "rewrite keywords" in json.loads(request.content)["messages"][0]["content"]
+        sends.append("planning" if planning else "answer")
+        if planning:
+            return stream_response("" if failure == "settled_empty" else "{broken-json")
+        return stream_response(answer_payload(request))
+
+    client = install_model(world, provider)
+    original = client.stream
+
+    class ModelRequestRejected(AnswerLLMError):
+        pass
+
+    async def stream(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1 and failure in {
+            "not_sent",
+            "ModelRequestRejected",
+            "pre_send_timeout",
+        }:
+            error = ModelRequestRejected if failure == "ModelRequestRejected" else AnswerLLMError
+            raise error(
+                "timeout" if failure == "pre_send_timeout" else "provider_unavailable",
+                delivery_state="not_sent",
+            )
+        async for chunk in original(*args, **kwargs):
+            yield chunk
+
+    client.stream = stream
+    try:
+        turn, response = run_turn(
+            world, "解释公开资料中的 PagedAttention 原理", tool="auto_retrieval"
+        )
+        assert terminal(response) == "completed", response.text
+        data = auto_data(response)
+        assert data["modelPlanningFailed"] and not data["modelAnswerBlocked"]
+        assert len(attempts) == 2 and sends[-1] == "answer"
+        assert "综合结论" in response.text and '"answerKind":"synthesized"' in response.text
+        states = [
+            r["state"]
+            for r in world.rows(
+                "SELECT state FROM wb_agent_calls WHERE turn_id=? ORDER BY call_id",
+                (turn["turnId"],),
+            )
+        ]
+        assert states == (
+            ["completed", "completed"]
+            if failure.startswith("settled")
+            else ["not_started", "completed"]
+        )
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+@pytest.mark.parametrize(
+    "position", ["expansion", "decision", "tool_continuation", "answer_midstream", "local_retry"]
+)
+def test_five_unknown_usage_positions_zero_later_paid_sends(
+    public_world, monkeypatch, position, record_property
+):
+    world = public_world
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    paid = []
+    at_unknown = []
+
+    def provider(request):
+        planning = "rewrite keywords" in json.loads(request.content)["messages"][0]["content"]
+        paid.append("planning" if planning else "answer")
+        if position == "expansion" or (
+            not planning and position in {"answer_midstream", "local_retry"}
+        ):
+            at_unknown.append(len(paid))
+            # Transport sent, then closes without an authoritative usage receipt.
+            body = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+        return stream_response(
+            (
+                '{"queries":["KV cache","memory"]}'
+                if position == "tool_continuation"
+                else '{"queries":["KV cache"]}'
+            )
+            if planning
+            else answer_payload(request)
+        )
+
+    client = install_model(world, provider)
+    model = None
+    if position in {"decision", "tool_continuation"}:
+        world.seed_evidence("KV cache saves memory. " + CANARY)
+
+        class UnknownSystemOne(FakeSystemOne):
+            async def _before(self):
+                self.calls += 1
+                paid.append("systemone")
+                if position == "decision" or self.calls == 2:
+                    at_unknown.append(len(paid))
+                    raise SystemOneTransportError("timeout", delivery_state="sent_unknown")
+
+        model = UnknownSystemOne()
+        world.runtime.systemone_client = model
+    if position == "local_retry":
+        original = world.runtime.answer_generator
+
+        async def retrying(**kwargs):
+            try:
+                async for piece in original(**kwargs):
+                    yield piece
+            except AgentRuntimeError:
+                pass
+            # Even a trusted adapter that tries a local resend cannot pass the
+            # turn's ledger admission after the previous call lost its receipt.
+            async for piece in original(**kwargs):
+                yield piece
+
+        world.runtime.answer_generator = retrying
+    query = "解释项目知识库的显存优化" if model else "解释公开资料中的 PagedAttention 原理"
+    if position == "expansion":
+        world.runtime.turn_loop_policy = LoopPolicy(min_local_hits=4)
+    try:
+        turn, response = run_turn(world, query, tool="auto_retrieval")
+        assert terminal(response) == "failed", response.text
+        assert at_unknown and len(paid) - at_unknown[0] == 0, paid
+        record_property("paid_callbacks", json.dumps(paid))
+        record_property("paid_after_unknown", len(paid) - at_unknown[0])
+        assert UNKNOWN_MESSAGE in response.text
+        rows = world.rows("SELECT * FROM wb_agent_calls WHERE turn_id=?", (turn["turnId"],))
+        assert any(row["state"] == "sent_unknown" for row in rows)
+        assert (
+            world.request("GET", f"/api/agent/turns/{turn['turnId']}").json()["settlementState"]
+            == "pending"
+        )
+        diagnostics = world.private_rows(
+            "SELECT output_json FROM agent_tool_calls WHERE tool_name='_runtime' AND turn_id=?",
+            (turn["turnId"],),
+        )
+        assert CANARY not in json.dumps(diagnostics)
+    finally:
+        world.client.portal.call(client.aclose)
+        if model:
+            world.client.portal.call(model.aclose)
+
+
+@pytest.mark.parametrize("mode", ["legacy", "unified"])
+def test_normal_project_material_list_keeps_deterministic_function(worlds, monkeypatch, mode):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", mode)
+    world = worlds()
+    source = world.seed_evidence("PagedAttention project material")
+    world.kb.upsert_highlight_note(
+        matrix.OWNER,
+        source_app="loop",
+        external_note_id="one",
+        source_id=source,
+        version=1,
+        note_markdown="PagedAttention 项目资料清单条目",
+    )
+    world.runtime.answer_generator = None
+    _, response = run_turn(
+        world, "列出我的笔记资料清单", tool="note_lookup", arguments={"query": ""}
+    )
+    assert terminal(response) == "completed", response.text
+    assert "项目资料清单条目" in response.text
+    assert not world.rows("SELECT * FROM wb_agent_calls")
+
+
+@pytest.mark.parametrize(
+    "limit",
+    ["max_steps", "max_paid_sends", "max_tool_calls", "no_progress_limit", "deadline_seconds"],
+)
+def test_all_five_hard_limits_at_actual_callback_boundaries(worlds, monkeypatch, limit):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    policy = replace(LoopPolicy(), **{limit: 0.04 if limit == "deadline_seconds" else 1})
+    world.runtime.turn_loop_policy = policy
+    counts = dict(tool=0, paid=0)
+    turn = world.reserve("bounded offline test")
+
+    async def scenario():
+        state = await world.runtime.load_state(matrix.OWNER, turn["turnId"])
+        loop = TurnLoop(world.runtime, state, policy)
+
+        # Actions represent the host's tool continuation, never arbitrary model execution.
+        async def action():
+            counts["tool"] += 1
+            if limit == "deadline_seconds":
+                await asyncio.sleep(1)
+            return SkillOutput(dict(hits=[]))
+
+        started = monotonic()
+        with pytest.raises(AgentRuntimeError):
+            if limit == "max_paid_sends":
+                loop.before_send("one")
+                counts["paid"] += 1
+                loop.before_send("two")
+            elif limit == "max_steps":
+                loop.step()
+                await loop.invoke(action)
+                loop.step()
+            elif limit == "deadline_seconds":
+                await loop.invoke(action)
+            else:
+
+                async def handler(context, query):
+                    return await action()
+
+                runtime = _LoopSkills(
+                    world.runtime,
+                    SkillRegistry([SkillSpec("note_lookup", handler, frozenset({"query"}))]),
+                )
+                runtime.loop = loop
+                state.allow_new_side_effects = True
+                await loop.tool(runtime, state, "note_lookup", {"query": "first"})
+                await loop.tool(runtime, state, "note_lookup", {"query": "second"})
+        assert loop.reason == (
+            "deadline"
+            if limit == "deadline_seconds"
+            else "no_progress"
+            if limit == "no_progress_limit"
+            else limit
+        )
+        assert monotonic() - started < 0.8
+        assert counts["paid"] <= 1 and counts["tool"] <= 1
+
+    world.client.portal.call(scenario)
+
+
+@pytest.mark.parametrize(
+    "name,arguments",
+    [
+        ("execute_research", {}),
+        ("research_query", {"query": "PagedAttention", "days": 30, "autoConfirm": True}),
+        ("note_lookup", {"query": "test", "owner": "other"}),
+        ("note_lookup", {"query": {"bypass": True}}),
+    ],
+)
+def test_tool_and_heavy_confirmation_bypass_denied_before_handler(worlds, name, arguments):
+    world = worlds()
+    called = []
+
+    async def forbidden(context, **kwargs):
+        called.append(1)
+        return SkillOutput()
+
+    turn = world.reserve()
+
+    async def scenario():
+        state = await world.runtime.load_state(matrix.OWNER, turn["turnId"])
+        runtime = _LoopSkills(
+            world.runtime,
+            SkillRegistry(
+                [
+                    SkillSpec("execute_research", forbidden),
+                    SkillSpec("research_query", forbidden, frozenset({"query", "days"})),
+                    SkillSpec("note_lookup", forbidden, frozenset({"query"})),
+                ]
+            ),
+        )
+        loop = TurnLoop(world.runtime, state)
+        with pytest.raises(AgentRuntimeError):
+            await loop.tool(runtime, state, name, arguments)
+        assert not called
+
+    world.client.portal.call(scenario)
+
+
+@pytest.mark.parametrize("change", ["deleted", "cold", "other_project", "other_user"])
+def test_local_fts_does_not_resurrect_inaccessible_sources(worlds, monkeypatch, change):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    source = world.seed_evidence("PagedAttention " + CANARY)
+    with world.kb.transaction(matrix.OWNER) as db:
+        if change == "deleted":
+            db.execute("UPDATE kb_sources SET state='deleted' WHERE source_key=?", (source,))
+        elif change == "cold":
+            db.execute(
+                "UPDATE kb_sources SET readable_until=? WHERE source_key=?",
+                (world.clock() - 1, source),
+            )
+        elif change == "other_project":
+            db.execute(
+                "UPDATE kb_sources SET study_id='other-project' WHERE source_key=?", (source,)
+            )
+            db.execute("UPDATE kb_nodes SET study_id='other-project' WHERE source_id=?", (source,))
+        else:
+            db.execute("DELETE FROM kb_nodes WHERE source_id=?", (source,))
+            world.kb.upsert_kb_source(
+                matrix.OTHER, "foreign", title="foreign", readable_until=world.clock() + 3600
+            )
+            world.kb.upsert_kb_node(
+                matrix.OTHER,
+                "foreign:leaf",
+                "foreign",
+                source_version=1,
+                level=3,
+                body="PagedAttention " + CANARY,
+            )
+    _, response = run_turn(world, "PagedAttention")
+    assert CANARY not in response.text
+
+
+def test_repeated_identical_tool_call_is_stopped(worlds):
+    world = worlds()
+    turn = world.reserve()
+
+    async def scenario():
+        state = await world.runtime.load_state(matrix.OWNER, turn["turnId"])
+        state.allow_new_side_effects = True
+        loop = TurnLoop(world.runtime, state)
+        runtime = _LoopSkills(world.runtime)
+        runtime.loop = loop
+        await loop.tool(runtime, state, "note_lookup", {"query": "no-such-term"})
+        with pytest.raises(AgentRuntimeError):
+            await loop.tool(runtime, state, "note_lookup", {"query": "no-such-term"})
+        assert loop.reason == "repeated_tool_call"
+
+    world.client.portal.call(scenario)
+
+
+@pytest.mark.parametrize("bad", ["", "UNIFIED", "unknown", "unified "])
+def test_invalid_mode_fails_closed_before_any_callback(worlds, monkeypatch, bad):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", bad)
+    world = worlds(agent_answer_generator=lambda **_: pytest.fail("invalid mode must not run"))
+    turn, response = run_turn(
+        world,
+    )
+    assert terminal(response) == "failed"
+    assert not world.rows("SELECT * FROM wb_agent_calls WHERE turn_id=?", (turn["turnId"],))
+
+
+def test_default_legacy_never_enters_new_controller(worlds, monkeypatch):
+    monkeypatch.delenv("WORKBENCH_TURN_LOOP_MODE", raising=False)
+    assert turn_loop_mode() == "legacy"
+    import research_workbench.agent_runtime.turn_loop as module
+
+    monkeypatch.setattr(module, "run_unified_turn", lambda *_: pytest.fail("legacy routed to loop"))
+    world = worlds(agent_answer_generator=lambda **_: "LEGACY_ANSWER")
+    _, response = run_turn(
+        world,
+    )
+    assert terminal(response) == "completed" and "LEGACY_ANSWER" in response.text
+
+
+def test_default_kb_uses_real_local_fts_before_any_model(worlds, monkeypatch):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds()
+    for i in range(3):
+        world.seed_evidence(f"PagedAttention reduces repeated reads, source {i}.")
+    calls = []
+
+    def provider(request):
+        assert "rewrite keywords" not in json.loads(request.content)["messages"][0]["content"]
+        calls.append(1)
+        return stream_response(answer_payload(request))
+
+    client = install_model(world, provider)
+    try:
+        _, response = run_turn(world, "解释 PagedAttention 原理")
+        assert terminal(response) == "completed", response.text
+        assert calls == [1] and "综合结论" in response.text
+        assert any(f["eventType"] == "citation.attached" for f in events(response))
+        phases = [f["payload"] for f in events(response) if f["eventType"] == "thinking.delta"]
+        assert all(set(p) == {"phase", "status"} for p in phases)
+        assert {p["phase"] for p in phases} <= {
+            "retrieving",
+            "searching",
+            "verifying",
+            "synthesizing",
+        }
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+def test_heavy_mention_only_creates_confirmation_card(worlds, monkeypatch):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = worlds(agent_answer_generator=lambda **_: pytest.fail("draft must not send a model"))
+    _, response = run_turn(world, "@研究查询 PagedAttention 推理性能")
+    assert terminal(response) == "completed", response.text
+    card = next(f["payload"]["result"] for f in events(response) if f["eventType"] == "tool.result")
+    assert card["status"] == "pending_confirmation" and card["confirmationHash"]
+    assert not world.rows("SELECT * FROM wb_research_jobs")
+    assert not world.rows("SELECT * FROM wb_agent_calls")
+
+
+@pytest.mark.parametrize("limit", ["max_steps", "max_paid_sends", "max_tool_calls"])
+def test_real_executor_hard_caps_stop_before_next_send(public_world, monkeypatch, limit):
+    monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
+    world = public_world
+    world.runtime.turn_loop_policy = replace(LoopPolicy(min_local_hits=4), **{limit: 1})
+    paid = []
+
+    def provider(request):
+        assert "rewrite keywords" in json.loads(request.content)["messages"][0]["content"]
+        paid.append(1)
+        return stream_response('{"queries":["Attention"]}')
+
+    client = install_model(world, provider)
+    try:
+        _, response = run_turn(world, "解释公开资料中的 PagedAttention 原理", tool="auto_retrieval")
+        assert terminal(response) == "failed", response.text
+        assert len(paid) == (0 if limit == "max_steps" else 1)
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+def test_policy_rejects_invalid_bounds():
+    for changes in ({"max_steps": 0}, {"max_paid_sends": True}, {"deadline_seconds": float("nan")}):
+        with pytest.raises(ValueError):
+            LoopPolicy(**changes)
