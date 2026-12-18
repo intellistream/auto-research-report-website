@@ -36,7 +36,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: intellistream/auto-research-report
-          ref: 7463944f8cb4f845ef70efeb6ce7c78c9485128b
+          ref: fb58b5e89d4479257e3994b2ed9f7634fb9598c7
           token: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN }}
           path: .test-producer
           persist-credentials: false
@@ -50,6 +50,11 @@ jobs:
           .engine-venv/bin/python -m pip install './.test-producer[api]' './engine[dev]'
           .engine-venv/bin/python -m pip check
           .engine-venv/bin/python -I -c "from research_execution.producer import verify_producer; print(verify_producer()); import importlib.util; assert importlib.util.find_spec('research_workbench') is None"
+      - name: Install CJK TrueType font for report acceptance
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
+          test -f /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
       - name: Verify migrated execution service and original program compatibility
         run: |
           .engine-venv/bin/python -m pytest -c engine/pyproject.toml engine/tests
