@@ -4,10 +4,10 @@
 .wb-selection-assistant {
   position: fixed;
   right: var(--pony-right);
-  bottom: calc(var(--pony-bottom) + var(--assistant-logo-size) + 12px);
+  bottom: calc(var(--pony-bottom) + var(--assistant-logo-size) + var(--assistant-gap));
   z-index: 110;
 }
-.wb-selection-assistant-panel { position: absolute; right: 0; bottom: 0; width: min(640px, calc(100dvw - var(--pony-right) - 16px)); height: min(720px, calc(100dvh - var(--pony-bottom) - var(--assistant-logo-size) - 24px)); max-width: calc(100dvw - var(--pony-right) - 16px); max-height: calc(100dvh - var(--pony-bottom) - var(--assistant-logo-size) - 24px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border-default); border-radius: 16px; background: var(--bg-surface); color: var(--ink-primary); box-shadow: var(--shadow-lg); font: 400 14px/1.5 var(--font-sans); animation: wb-selection-enter 160ms ease-out; container-type: inline-size; container-name: assistant-panel; }
+.wb-selection-assistant-panel { position: absolute; right: 0; bottom: 0; width: min(640px, calc(100dvw - var(--pony-right) - 16px)); height: 720px; max-width: calc(100dvw - var(--pony-right) - 16px); max-height: var(--assistant-max-height); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border-default); border-radius: 16px; background: var(--bg-surface); color: var(--ink-primary); box-shadow: var(--shadow-lg); font: 400 14px/1.5 var(--font-sans); animation: wb-selection-enter 160ms ease-out; container-type: inline-size; container-name: assistant-panel; }
 .wb-selection-assistant-panel > header { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 10px 12px 10px 42px; background: var(--bg-subtle); flex: 0 0 auto; border-bottom: 1px solid var(--border-default); }
 .wb-selection-assistant-panel > header strong { flex: 1; }
 .wb-selection-assistant-panel > header a { font-size: 12px; }

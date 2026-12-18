@@ -1,11 +1,12 @@
 .site-shell-root, .wb-selection-assistant, .research-assistant {
   --assistant-logo-size: 64px;
+  --assistant-gap: 12px;
+  --assistant-max-height: max(0px, calc(100dvh - var(--header-height) - var(--pony-bottom) - var(--assistant-logo-size) - 2 * var(--assistant-gap)));
   --pony-right: max(20px, env(safe-area-inset-right));
   --pony-bottom: max(20px, env(safe-area-inset-bottom));
 }
 
 .research-assistant {
-  --assistant-gap: 12px;
   --assistant-prompt-width: 360px;
   --assistant-expanded-width: 600px;
   --assistant-expanded-height: min(600px, 72dvh);
@@ -90,7 +91,7 @@
   flex-direction: column;
   width: var(--assistant-prompt-width);
   max-width: calc(100dvw - 24px);
-  max-height: max(0px, calc(100dvh - var(--assistant-logo-size) - var(--assistant-gap) - 24px));
+  max-height: var(--assistant-max-height);
   overflow: hidden;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
