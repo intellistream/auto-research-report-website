@@ -28,7 +28,8 @@ type PanelProps = {
   open: boolean;
   id: string;
   dock: Dock;
-  trigger: RefObject<HTMLButtonElement | null>;
+  trigger: RefObject<HTMLElement | null>;
+  onSwitch?: () => void;
   mascot: ReactNode;
   dragWidget: ReturnType<typeof useFloatingDrag>;
   onMinimize: () => void;
@@ -38,7 +39,7 @@ type PanelProps = {
 };
 
 export default function ResearchAssistantPanel({
-  open, id, dock, trigger, mascot, dragWidget, onMinimize, onClose, onPanelChange, alignTrigger,
+  open, id, dock, trigger, mascot, onSwitch, dragWidget, onMinimize, onClose, onPanelChange, alignTrigger,
 }: PanelProps) {
   const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const endpoint = workbench && configuredEndpoint !== "/api/chat" ? "" : configuredEndpoint;
@@ -172,7 +173,7 @@ export default function ResearchAssistantPanel({
       aria-labelledby={titleId}
       tabIndex={-1}
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
           event.stopPropagation();
           onMinimize();
         }
@@ -184,6 +185,7 @@ export default function ResearchAssistantPanel({
           <GripHorizontal size={18} aria-hidden />
         </div>
         <div className="research-assistant-actions">
+          {onSwitch && <button type="button" className="assistant-mode-link" onClick={onSwitch}>查我的资料</button>}
           {expanded && (
             <button type="button" title="新对话" aria-label="新对话" onClick={reset}>
               <Plus size={19} aria-hidden />
@@ -225,13 +227,13 @@ export default function ResearchAssistantPanel({
           {(!expanded || !canAsk) && (
             <p className="research-assistant-hint">
               {!endpoint ? "提问服务暂未连接。" : !workbench || canAsk
-                ? "可粘贴研报片段一起提问。问题将发送给 DeepSeek。"
+                ? "问题将发送给 DeepSeek。"
                 : state?.checking ? "正在确认登录状态…"
                 : session ? "当前账号没有提问权限。"
                 : <Link to={loginRouteFor(location.pathname, location.search)}>登录后提问</Link>}
             </p>
           )}
-          <div className="research-assistant-compose">
+          {canAsk && <div className="research-assistant-compose">
             <textarea
               ref={input}
               aria-label="输入你的问题"
@@ -239,7 +241,6 @@ export default function ResearchAssistantPanel({
               maxLength={maxQuestionLength}
               rows={expanded ? 2 : 3}
               value={question}
-              disabled={!canAsk}
               onChange={(event) => setQuestion(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing &&
@@ -258,7 +259,7 @@ export default function ResearchAssistantPanel({
                 <ArrowUp size={20} aria-hidden />
               </button>
             )}
-          </div>
+          </div>}
         </form>
       </div>
       <button

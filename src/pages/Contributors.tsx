@@ -25,7 +25,6 @@ export default function Contributors() {
     <Link className="contributors-back" to="/"><ArrowLeft size={16} aria-hidden />返回首页</Link>
     <header className="contributors-heading">
       <h1 id="contributors-title">贡献者</h1>
-      <p>认识参与社区研报网站建设与维护的伙伴。</p>
     </header>
     <ul className="contributors-grid">
       {contributors.map(person => <li key={person.username}>

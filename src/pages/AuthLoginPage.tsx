@@ -18,7 +18,7 @@ function LoginForm() {
     if (username !== username.trim()) { setError("用户名不能包含首尾空格。"); return; }
     void submit(state => state.loginLocal(username, password));
   }
-  return <AuthCard title="登录" description="欢迎回来，继续你的研究。">
+  return <AuthCard title="登录">
     <AuthNotices state={state} />
     <form className="auth-form" aria-label="用户名密码登录" onSubmit={login} noValidate>
       <div className="auth-field"><label htmlFor="login-username">用户名</label><input id="login-username" name="username" autoComplete="username" required value={username} disabled={submitting} autoCapitalize="none" spellCheck={false} onChange={event => setUsername(event.target.value)} /></div>

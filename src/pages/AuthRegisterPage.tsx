@@ -21,7 +21,7 @@ function RegisterForm() {
     if (usernameIssue || displayIssue || passwordIssue || confirmIssue) return;
     void submit(state => state.registerLocal(username, password, displayName.trim() || undefined));
   }
-  return <AuthCard title="创建账号" description="开放注册，创建账号后即可开始研究。">
+  return <AuthCard title="创建账号">
     <AuthNotices state={state} />
     <form className="auth-form" aria-label="注册账号" onSubmit={register} noValidate>
       <div className="auth-field"><label htmlFor="register-username">用户名</label><input id="register-username" name="username" autoComplete="username" required value={username} disabled={submitting} autoCapitalize="none" spellCheck={false}

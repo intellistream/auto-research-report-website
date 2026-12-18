@@ -359,7 +359,7 @@ describe("Phase 2D real DocxPreview public deep links", () => {
     if (path === "/reports") {
       await screen.findByRole("heading", { name: "日报档案", level: 1 });
       await waitFor(() => expect(document.querySelector(`a[href='/reports/${latestDay}']`)).toBeTruthy());
-      fireEvent.click(mainNav().getByRole("link", { name: "研报阅读" }));
+      fireEvent.click(document.querySelector(`a[href="/reports/${latestDay}"]`)!);
     }
     await screen.findByRole("heading", { name: dailyReport.title, level: 1 });
     expect(calls(`/word-reports/${latestVersion.path}`).length).toBeGreaterThan(0);
@@ -368,7 +368,7 @@ describe("Phase 2D real DocxPreview public deep links", () => {
   it.each([["/", "推理优化全景"], ["/contributors", "贡献者"], ["/login", "登录"], ["/register", "创建账号"]])("opens %s through the production shell", async (path, heading) => {
     session = undefined; mount(path);
     await screen.findByRole("heading", { name: heading, level: 1 });
-    expect(mainNav().getByRole("link", { name: "研报阅读" }).getAttribute("href")).toBe("/reports/latest");
+    expect(mainNav().getByRole("link", { name: "日报档案" }).getAttribute("href")).toBe("/reports");
   });
 });
 

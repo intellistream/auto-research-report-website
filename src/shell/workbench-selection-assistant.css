@@ -15,8 +15,8 @@
   .site-shell-root:has(+ .wb-selection-assistant > .wb-selection-assistant-trigger:not([hidden])) {
     --reader-tab-reserve: calc(var(--pony-size) + var(--pony-bottom));
   }
-  .site-shell-root:has(+ .wb-selection-assistant > .wb-selection-assistant-trigger:not([hidden],[data-side]))
-  :is(.docx-main, .site-footer-inner, .site-footer-bottom) {
+  .site-shell-root:has(+ .wb-selection-assistant > .wb-selection-assistant-trigger:not([hidden]))
+  :is(.docx-main, .site-footer-inner) {
     /* The widest reader is 88rem. Wider screens already have space on either side. */
     padding-right: max(var(--site-gutter), calc(var(--pony-size) + var(--pony-right) + 8px - max(0px, 50% - 44rem)));
   }
@@ -187,54 +187,6 @@
   color: var(--ink-inverse);
 }
 
-/* The overview keeps the launcher in the header. On reading pages it floats
-   over the bottom gutter, without changing the width of the entire document. */
-.wb-selection-assistant-trigger[data-side] {
-  background: var(--brand-primary);
-  color: var(--ink-inverse);
-  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
-  box-shadow: 0 4px 14px #102a5626, 0 1px 3px #102a561a;
-  position: relative;
-}
-.wb-selection-assistant-trigger[data-side] svg { width: 57%; height: 57%; }
-.wb-selection-assistant-trigger[data-side] span {
-  position: absolute;
-  right: calc(100% + 8px);
-  top: 50%;
-  transform: translateY(-50%);
-  width: max-content;
-  pointer-events: none;
-  background: var(--ink-primary);
-  color: var(--ink-inverse);
-  font: 550 13px/1.4 var(--font-sans);
-  padding: 6px 10px;
-  border-radius: 6px;
-  visibility: hidden;
-}
-.wb-selection-assistant-trigger[data-side]:focus-visible { outline: 3px solid var(--brand-primary); outline-offset: 3px; }
-.wb-selection-assistant-trigger[data-side][aria-expanded="false"]:focus-visible span { visibility: visible; }
-@media (hover: hover) {
-  .wb-selection-assistant-trigger[data-side][aria-expanded="false"]:hover span { visibility: visible; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .wb-selection-assistant-trigger[data-side] { transition: translate .18s ease-out; }
-  .wb-selection-assistant-trigger[data-side][aria-expanded="false"]:hover { translate: 0 -2px; }
-}
-@media (max-width: 760px) {
-  .wb-selection-assistant:has(> [data-side]) { --pony-right: max(10px, env(safe-area-inset-right)); }
-  .wb-selection-assistant-trigger[data-side] {
-    width: 30px;
-    height: 48px;
-    right: calc(env(safe-area-inset-right, 0px) - var(--pony-right));
-    border-radius: 16px 0 0 16px;
-    border-right: none;
-    padding: 0 0 0 2px;
-  }
-  .wb-selection-assistant-trigger[data-side] svg { width: 20px; height: 20px; }
-}
-.site-shell-root:has(+ .wb-selection-assistant > [data-side]) .site-footer-bottom {
-  padding-bottom: max(24px, var(--reader-tab-reserve));
-}
 @media print { .wb-selection-assistant { display: none; } }
 
 .site-assistant-slot { display: inline-flex; }
@@ -242,12 +194,21 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  padding: 2px;
+}
+.site-header-actions .site-ai-trigger img { width: 30px; height: 30px; object-fit: contain; }
+.wb-selection-assistant-panel[hidden] { display: none; }
+.research-assistant .research-assistant-actions .assistant-mode-link,
+.wb-selection-assistant-panel > header .assistant-mode-link {
   width: auto;
-  padding-inline: 9px;
+  padding-inline: 10px;
+  color: var(--brand-primary);
+  background: var(--brand-soft);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: 600 13px/32px var(--font-sans);
   white-space: nowrap;
-  font-size: 13px;
-  font-weight: 600;
+  cursor: pointer;
 }
 .site-ai-trigger[aria-expanded="true"] { color: var(--brand-primary); background: var(--brand-soft); }
 .site-shell-root:has(.site-assistant-slot) + .wb-selection-assistant > .wb-selection-assistant-panel {
@@ -260,13 +221,8 @@
   bottom: auto;
   right: max(12px, calc((100% - var(--site-width)) / 2 + var(--site-gutter)));
 }
-.site-ai-trigger svg { color: var(--brand-primary); flex-shrink: 0; }
 @media (min-width: 521px) and (max-width: 610px) {
   .site-header-inner:has(.site-assistant-slot) .site-brand-text small { display: none; }
-}
-@media (max-width: 520px), (min-width: 1024px) and (max-width: 1120px) {
-  .site-header-actions .site-ai-trigger { width: 34px; padding: 0; }
-  .site-ai-trigger span { display: none; }
 }
 @media (max-width: 430px) {
   .site-header-actions:has(.site-assistant-slot) { gap: 2px; }
@@ -277,3 +233,7 @@
 }
 .wb-selection-pending p { max-height: 5em; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; margin: 4px 0; }
 .wb-selection-pending button { margin-right: 12px; color: inherit; font: inherit; text-decoration: underline; }
+
+/* Keep the workspace mounted while another reading tool owns the screen. */
+body:has(.wb-comments, .public-notes-drawer[data-open=true], .topic-quote, .cmd-dialog)
+  :is(.wb-selection-assistant, .research-assistant) { visibility: hidden; }

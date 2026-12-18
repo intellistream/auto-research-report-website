@@ -205,9 +205,9 @@ export default function ResearchQuery() {
   const entry = workbenchEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
   const loginEntry = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
   return <section className="research-query research-query-gateway" aria-labelledby="research-title">
-    <header className="research-query-heading"><h1 id="research-title">研究查询</h1><p>在个人研究中生成多份报告，登录后可跨设备找回研究和生成记录。</p></header>
+    <header className="research-query-heading"><h1 id="research-title">研究查询</h1></header>
     {question && <p>待研究的问题 · {question}</p>}
-    <div className="research-query-feedback"><h2>个人研究工作台</h2><p>开放注册，注册后即可开始研究。支持用户名和密码登录，也可使用 GitHub 账号登录。</p>
+    <div className="research-query-feedback">
       {entry ? <div className="research-query-gateway-links"><a className="research-query-new-task" href={entry}>进入研究工作台</a><a className="research-query-login-link" href={loginEntry}>登录 / 注册</a></div> : <p role="status">登录暂不可用，请联系管理员。</p>}
     </div></section>;
 }

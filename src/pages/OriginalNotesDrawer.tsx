@@ -47,7 +47,11 @@ export default function OriginalNotesDrawer({ open, onOpen, onClose, onCollapse,
     };
   }, [open, tab]);
   const trigger = <button ref={ownTab} type="button" disabled={disabled} className={`public-notes-tab${inline ? " public-notes-tab--inline" : ""}`} data-selection-ignore="true" aria-expanded={open} aria-controls={id}
-      onClick={() => open ? onClose() : onOpen()}>笔记{count > 0 && <span className="public-notes-count">{count}</span>}</button>;
+      onClick={() => {
+        if (open) return onClose();
+        document.dispatchEvent(new Event("workbench-close-comments"));
+        onOpen();
+      }}>笔记{count > 0 && <span className="public-notes-count">{count}</span>}</button>;
   return <>
     {inline ? triggerContainer && createPortal(trigger, triggerContainer) : <ReaderTool local={insideDialog}>{trigger}</ReaderTool>}
     <aside ref={panel} id={id} className={`public-notes-drawer${inline ? " public-notes-drawer--inline" : ""}`} data-open={open} style={inline ? undefined : { width: displayed }}

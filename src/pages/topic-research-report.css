@@ -993,3 +993,6 @@
   font-size: 0.98rem;
   line-height: 1.8;
 }
+
+.survey-trend [role=button] { cursor: pointer; }
+.survey-trend [role=button]:is(:hover, :focus-visible) rect:first-of-type { fill: var(--brand-soft); }

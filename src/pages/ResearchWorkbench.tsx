@@ -2,10 +2,10 @@ import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { clearHomeQuestion, homeQuestion, retainForSignIn } from "./research-prefill";
-import { Github, ShieldCheck } from "lucide-react";
+import { Github } from "lucide-react";
 import { Notice } from "./workbench-ui";
 import { useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
-import { adminLocation, archivesLocation, safeResearchContext, safeNextPath, loginRouteFor, registerRouteFor, githubLoginHref } from "./workbench-navigation";
+import { adminLocation, archivesLocation, safeResearchContext, loginRouteFor, safeNextPath, githubLoginHref, registerRouteFor } from "./workbench-navigation";
 import { WorkbenchError, type Session, type WorkbenchApi } from "./workbench-api";
 import WorkbenchWorkspace from "./WorkbenchWorkspace";
 import WorkbenchAgentWorkspace from "./WorkbenchAgentWorkspace";
@@ -23,19 +23,25 @@ export default function ResearchWorkbench() {
   const question = !admin && !archives && !location.search ? homeQuestion() : "";
   const safeNext = safeNextPath(location.pathname + location.search);
   if (!session) return <section className="workbench wb-login" aria-labelledby="wb-title">
-    <header><span className="wb-eyebrow"><ShieldCheck size={16} />个人研究工作台</span><h1 id="wb-title">{admin ? "管理后台" : archives ? "已归档报告" : "研究查询"}</h1>
-      <p>{admin ? "请先登录，只有管理员可以访问管理后台。" : "在一项研究中持续生成报告，旧报告和生成记录分别保留。"}</p></header>
-    {question && <div className="wb-incoming-question"><strong>待研究的问题</strong><p>{question}</p>
-      <small>登录后可编辑问题，确认后再发送。</small></div>}
+    <header><h1 id="wb-title">{admin ? "管理后台" : archives ? "已归档报告" : "研究查询"}</h1>
+      {admin && <p>仅管理员可访问</p>}</header>
+    {question && <div className="wb-incoming-question"><p>{question}</p></div>}
     {checking ? <LoadingSkeleton layout="page" label="正在确认登录状态…" /> : <>
       {message && <Notice><p>{message}</p>
         {state.loginDiagnosticId && <p>诊断号：{state.loginDiagnosticId}</p>}
         {logoutRetry === null && <button type="button" aria-label="关闭登录提示" onClick={state.clearLoginResult}>关闭</button>}
       </Notice>}
       {logoutRetry !== null ? <button className="wb-primary" onClick={() => void logout(logoutRetry)}>重试退出</button>
-        : <div className="wb-actions"><Link className="wb-button wb-primary" to={loginRouteFor(location.pathname, location.search)} onClick={state.clearLoginResult}>前往登录</Link><Link className="wb-button" to={registerRouteFor(safeNext)}>注册新账号</Link><a className="wb-button" href={githubLoginHref(safeNext)} onClick={() => { if (question) retainForSignIn(); state.clearLoginResult(); }}><Github size={17} aria-hidden="true" />使用 GitHub 账号登录</a></div>}
+        : <div className="wb-actions"><Link className="wb-button wb-primary" to={loginRouteFor(location.pathname, location.search)} onClick={() => {
+          if (question) retainForSignIn();
+          state.clearLoginResult();
+        }}>{question ? "登录后继续" : "前往登录"}</Link>
+          {!question && <>
+            <Link className="wb-button" to={registerRouteFor(safeNext)}>注册新账号</Link>
+            <a className="wb-button" href={githubLoginHref(safeNext)} onClick={state.clearLoginResult}><Github size={17} aria-hidden />使用 GitHub 账号登录</a>
+          </>}
+        </div>}
       {checkError && <Notice error><p>{checkError}</p><button disabled={validating} onClick={() => void checkSession()}>{validating ? "正在检查…" : "重试"}</button></Notice>}
-      <p className="wb-muted">开放注册，注册后即可开始研究。支持用户名和密码登录，也可使用 GitHub 账号登录。</p>
       {admin && <Link className="wb-button" to="/research">返回我的研究</Link>}
     </>}
   </section>;

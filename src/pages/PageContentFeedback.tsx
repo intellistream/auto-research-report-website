@@ -124,7 +124,8 @@ const emptyBlocks = new Map<string, string>();
 type Candidate = { feedbackOnly?: boolean; cardRange?: Range; selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
 export function PageContentFeedback() {
   const location = useLocation();
-  const route = publicPageRoute(location.pathname + location.search);
+  // The archive is a dynamic index, not a versioned reading surface.
+  const route = /^\/reports\/*$/.test(location.pathname) ? null : publicPageRoute(location.pathname + location.search);
   const reader = workbench && /^\/(?:topics|reports)(?:[/?]|$)/.test(route ?? "");
   const state = useWorkbenchSession();
   const owner = state?.session?.member.user_id;

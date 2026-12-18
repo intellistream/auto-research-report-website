@@ -13,7 +13,7 @@ type Advice = { status: "suggested"; requiresHumanApproval: true; model: string;
   component: "none" | "prompt" | "configuration" | "content"; proposedChange: string; validationPlan: string;
 }[] };
 const levels = { low: "低", medium: "中", high: "高", unknown: "尚不能确定" };
-const verdicts = { supported: "有依据", unsupported: "缺乏支持", needs_evidence: "需要补充证据" };
+const verdicts = { supported: "有依据", unsupported: "缺乏支持", needs_evidence: "资料不足" };
 const components = { none: "暂无", prompt: "生成提示词", configuration: "生成配置", content: "内容" };
 
 export default function ContentFeedbackAI({ api, inspect, refreshKey = 0 }: {

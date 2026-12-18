@@ -46,14 +46,14 @@ describe("persistent report reading navigation", () => {
     request.errors["catalog.json"] = "catalog unavailable";
     const html = render("/reports/latest");
     expect(html).toContain("catalog unavailable");
-    expect(html.match(/<a[^>]*href="\/reports\/latest"[^>]*>/)?.[0]).toContain('aria-current="page"');
+    expect(html.match(/<a[^>]*href="\/reports"[^>]*>/)?.[0]).toContain('aria-current="page"');
   });
 
   it("opens the most recent catalog day and its current version through the stable entry", () => {
     request.data["catalog.json"] = catalog;
     const html = render("/reports/latest");
     expect(request.paths).toContain(currentPath);
-    expect(html.match(/<a[^>]*href="\/reports\/latest"[^>]*>/)?.[0]).toContain('aria-current="page"');
+    expect(html.match(/<a[^>]*href="\/reports"[^>]*>/)?.[0]).toContain('aria-current="page"');
   });
 
   it("preserves explicit versions and dated report links", () => {

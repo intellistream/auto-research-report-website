@@ -10,7 +10,6 @@ import {
   ListTree,
   RotateCcw,
   Search,
-  Sparkles,
   X,
 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -18,7 +17,7 @@ import ChapterIntro from "./ChapterIntro";
 import { hasChapterIntro } from "./chapter-intros";
 import { cleanReaderNote, publicDailyIntro } from "./public-reader-notes";
 import InferenceFlow, { type FlowEntry } from "./InferenceFlow";
-import ReportCounts from "./ReportCounts";
+import { normalizeTerms } from "../navigation-terms";
 import {
   historyArchive,
   pipelineStatuses,
@@ -131,7 +130,7 @@ export default function DailyReportReader({
   const articleRef = useRef<HTMLElement>(null);
   const [noteSelection, setNoteSelection] = useState<PublicSelection | null>(null);
   const [requestedNotes, setRequestedNotes] = useState<string[] | null>(null);
-  const needle = searchTerm.trim().toLowerCase().replace(/^#\s*/, "");
+  const needle = normalizeTerms(searchTerm.trim()).replace(/^#\s*/, "");
   const isFiltering = Boolean(sourceFilter || needle);
   // Preserve original indexes for chapter numbers, feedback and note pointers.
   const { sections, totalEntries, matchedEntryCount } = useMemo(() => {
@@ -145,7 +144,7 @@ export default function DailyReportReader({
         if (sourceFilter && entrySourceKind(block.number, block.workId) !== sourceFilter) return;
         if (needle) {
           const body = block.paragraphs.flatMap(p => p.map(x => x.text)).join(" ");
-          if (!`${block.number} ${block.title} ${block.workId ?? ""} ${body}`.toLowerCase().includes(needle)) return;
+          if (!normalizeTerms(`${block.number} ${block.title} ${block.workId ?? ""} ${body}`).includes(needle)) return;
         }
         matches.add(index);
       });
@@ -227,6 +226,9 @@ export default function DailyReportReader({
     return <p className="reader-state-box error" role="alert">日报日期或版本与目录不一致。</p>;
   }
 
+  const entries = report.sections.flatMap(item => item.blocks.filter(block => block.kind === "entry"));
+  const pending = entries.filter(block => block.needsReview).length;
+  const lead = entries[0];
   const position = days.indexOf(day);
   const prevDay = days[position + 1];
   const nextDay = days[position - 1];
@@ -269,32 +271,21 @@ export default function DailyReportReader({
             <time className="reader-date-pill" dateTime={day}>
               {day}
             </time>
-            {report.pipelineStatus ? (
-              <span className="reader-status-pill">
-                系统日报 · {report.publicationStatus === "reviewed" ? "已复核发布" : "预览"} ·{" "}
-                {report.sourceReview
-                  ? report.sections.some((item) => item.blocks.some((block) => block.kind === "entry" && block.needsReview))
-                    ? "仍有条目待补证据" : "待核对项已核完"
-                  : pipelineStatuses[report.pipelineStatus]}
-              </span>
-            ) : (
-              <span className="reader-status-pill subtle">历史归档研报</span>
-            )}
+            {report.pipelineStatus && report.publicationStatus !== "reviewed" && <span className="reader-status-pill">预览</span>}
+            {pending > 0 ? <span className="reader-status-pill">{pending} 条未核实</span> :
+              report.pipelineStatus && report.pipelineStatus !== "completed_program_checks" &&
+              !(report.sourceReview && report.pipelineStatus === "complete_with_pending") &&
+              <span className="reader-status-pill">{pipelineStatuses[report.pipelineStatus]}</span>}
+            {record.current !== report.sha256 && <span className="reader-status-pill">历史版本</span>}
           </div>
 
           <h1>{report.title}</h1>
-
-          {readerIntro.length > 0 && (
-            <div className="reader-intro-deck">
-              {readerIntro.map(({ parts, index }) => (
-                <Paragraph key={index} parts={parts} pointer={`/intro/${index}`} className="reader-deck-line" />
-              ))}
-            </div>
-          )}
+          {lead && !isFiltering && <Link className="reader-lead" to={reportLink(lead.number)} data-selection-ignore="true">
+            {stripLeadingIndex(lead.title)}
+          </Link>}
 
           <div className="reader-counts-and-downloads">
-            <ReportCounts counts={report.counts} />
-
+            <span>{report.counts.upstream + report.counts.ascend} 条工程更新 · {report.counts.papers} 篇论文</span>
             <div className="docx-actions reader-download-group">
               {report.original && (
                 <a className="docx-secondary" href={reportAsset(report.original)} download={report.originalName}>
@@ -306,12 +297,17 @@ export default function DailyReportReader({
                   <Download size={15} aria-hidden /> 下载历史 Word 原件 ZIP
                 </a>
               )}
-              {record.versions.length > 1 && (
+              {(record.versions.length > 1 || readerIntro.length > 0 || report.pipelineStatus) && (
                 <details className="reader-version-dropdown">
                   <summary className="docx-secondary">
-                    修订版本 ({record.versions.length}) <ChevronDown size={14} aria-hidden />
+                    版本与来源 <ChevronDown size={14} aria-hidden />
                   </summary>
                   <ul>
+                    {report.pipelineStatus && <li>{report.publicationStatus === "reviewed" ? "已发布" : "预览"} · {
+                      report.sourceReview && !pending ? "已核实" : pipelineStatuses[report.pipelineStatus]}</li>}
+                    {readerIntro.length > 0 && <li className="reader-intro-deck">{readerIntro.map(({ parts, index }) =>
+                      <Paragraph key={index} parts={parts} pointer={`/intro/${index}`} className="reader-deck-line" />
+                    )}</li>}
                     {record.versions.map((item, index) => (
                       <li key={item.sha256}>
                         <Link to={`/reports/${day}?version=${item.sha256}`}>
@@ -356,7 +352,7 @@ export default function DailyReportReader({
             type="search"
             value={searchTerm}
             onChange={(event) => updateFilters(sourceFilter, event.target.value)}
-            placeholder="在本期正文中检索算子、模型、PR 编号…"
+            placeholder="搜索本期"
             aria-label="在本期正文中检索"
             autoComplete="off"
           />
@@ -406,7 +402,7 @@ export default function DailyReportReader({
             onClick={() => setTocMobileOpen((v) => !v)}
           >
             <ListTree size={16} aria-hidden />
-            <span>本期章节目录（{sections.length} 章）</span>
+            <span>本期目录</span>
             <ChevronDown size={15} aria-hidden />
           </button>
 
@@ -452,10 +448,6 @@ export default function DailyReportReader({
                 className={isSummary ? "reader-section reader-summary-section" : "reader-section"}
               >
                 <div className="reader-section-head">
-                  <span className="reader-section-num">
-                    {isSummary ? <Sparkles size={13} aria-hidden /> : null}
-                    CHAPTER {String(sectionIndex + 1).padStart(2, "0")}
-                  </span>
                   <h2 tabIndex={-1}>{item.title}</h2>
                 </div>
 
@@ -496,9 +488,13 @@ export default function DailyReportReader({
 
                 {isSummary ? (
                   <div className="reader-summary-callout">
-                    {item.blocks.map((block, index) =>
-                      block.kind === "paragraph" ? <Paragraph key={index} parts={block.parts} pointer={`/sections/${sectionIndex}/blocks/${index}/parts`} /> : null,
-                    )}
+                    {item.blocks.map((block, index) => {
+                      if (block.kind !== "paragraph") return null;
+                      const paragraph = <Paragraph key={index} parts={block.parts} pointer={`/sections/${sectionIndex}/blocks/${index}/parts`} />;
+                      return index === 0 && /^本期收录.*条更新/.test(block.parts[0]?.text ?? "")
+                        ? <details className="reader-count-details" key={index}><summary>工程统计</summary>{paragraph}</details>
+                        : paragraph;
+                    })}
                   </div>
                 ) : (
                   item.blocks.map((block, index) => {
@@ -535,9 +531,9 @@ export default function DailyReportReader({
                     const bodyRows = parsedRows.filter((r) => r.kind !== "source");
                     const sourceRows = parsedRows.filter((r): r is Extract<ParsedRow, { kind: "source" }> & { paragraphIndex: number } => r.kind === "source");
                     const flags = [
-                      block.needsReview && "系统标记待核对",
-                      block.provisionalLocation && "暂列此环节",
-                      block.titlePending && "中文标题待补",
+                      block.needsReview && "未核实",
+                      block.provisionalLocation && "分类待确认",
+                      block.titlePending && "暂无中文标题",
                     ].filter(Boolean) as string[];
 
                     return (
@@ -591,15 +587,15 @@ export default function DailyReportReader({
                         {block.sourceReview && (
                           <details className="reader-source-review">
                             <summary>
-                              {block.sourceReview.status === "corrected" ? "专家修订后通过" :
-                                block.sourceReview.status === "passed" ? "专家核对通过" : "核对后仍待补证据"}
+                              {block.sourceReview.status === "corrected" ? "已更正" :
+                                block.sourceReview.status === "passed" ? "已核实" : "查看核实记录"}
                               {" · "}{block.sourceReview.reviewedAt.slice(0, 10)}
                             </summary>
                             <p>{block.sourceReview.summary}</p>
                             <p>审核：{block.sourceReview.reviewer}</p>
                             <div className="source-foot-links">
                               {block.sourceReview.sources.map((url, index) => (
-                                <RichParts key={url} parts={[{ text: `核对依据 ${index + 1}`, url }]} />
+                                <RichParts key={url} parts={[{ text: `原文 ${index + 1}`, url }]} />
                               ))}
                             </div>
                           </details>
@@ -642,7 +638,7 @@ export default function DailyReportReader({
 
           {publicWarnings.length > 0 && (
             <details className="reader-warnings-drawer">
-              <summary>导入待核对项（{publicWarnings.length}）</summary>
+              <summary>需留意（{publicWarnings.length}）</summary>
               <ul>
                 {publicWarnings.map((warning, i) => (
                   <li key={i}>{warning}</li>

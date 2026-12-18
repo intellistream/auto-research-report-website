@@ -23,9 +23,9 @@
 .sd-analysis-gap>div{padding:1.15rem 0;border-top:1px solid var(--border-default)}
 .sd-analysis-gap>div:first-child{border-top:0;padding-top:.25rem}
 .sd-analysis-gap>div>h3{font-size:1.04rem;font-weight:700;margin:.15rem 0 .7rem}
-.sd-analysis-gap>div>p:not(.specdec-guide-eyebrow){font-size:.94rem;line-height:1.9;margin:.65rem 0;max-width:100ch}
+.sd-analysis-gap>div>p{font-size:.94rem;line-height:1.9;margin:.65rem 0;max-width:76ch}
 .sd-analysis-gap>div:last-child{border-left:3px solid var(--brand-primary);padding-left:1rem}
-.sd-analysis-gap>div:last-child>h3,.sd-analysis-gap .specdec-guide-eyebrow,.sd-analysis-intro .specdec-guide-eyebrow{color:var(--brand-primary)}
+.sd-analysis-gap>div:last-child>h3{color:var(--brand-primary)}
 .sd-baselines{margin:1rem 0;border:1px solid var(--border-default);border-radius:var(--radius-md);padding:.8rem}
 .sd-baselines summary{cursor:pointer;font-weight:650}
 .sd-baselines>div{margin:.7rem 0;padding-top:.5rem;border-top:1px solid var(--border-default)}
@@ -59,7 +59,7 @@
 .sd-dialog-nav{justify-content:space-between;margin-top:1rem}
 .sd-analysis-archive{display:flex;gap:1rem;flex-wrap:wrap;font-size:.85rem}
 @media(max-width:760px){.sd-analysis-cards{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:540px){.sd-analysis-gap>div>p:not(.specdec-guide-eyebrow){font-size:.9rem;line-height:1.8}}
+@media(max-width:540px){.sd-analysis-gap>div>p{font-size:.9rem;line-height:1.8}}
 
 .sd-scope-map{display:grid;gap:.55rem;text-align:center;padding:.8rem;border:1px solid var(--border-default);border-radius:var(--radius-lg);background:var(--bg-subtle)}
 .sd-scope-map>div:not(.sd-scope-stages),.sd-scope-stages>div{display:grid;gap:.25rem;padding:.65rem;border:1px solid var(--border-default);border-radius:var(--radius-sm);background:var(--bg-surface);min-width:0}
@@ -84,3 +84,6 @@
   .problem-menu .sd-analysis-jump[data-open=false] { display:none }
   .specdec-analysis .sd-analysis-problem { scroll-margin-top:calc(var(--header-height) + 72px) }
 }
+
+.sd-scope > summary { cursor: pointer; color: var(--ink-secondary); padding-block: 8px; }
+.sd-analysis-jump button[aria-current="location"] { background: var(--brand-soft); color: var(--brand-primary); font-weight: 650; }

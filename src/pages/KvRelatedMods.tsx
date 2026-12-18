@@ -43,7 +43,7 @@ const readings: Record<string, ModReading> = {
     componentId: "bidkv",
     steps: ["缓存受压", "选择可抢占请求", "释放其缓存空间"],
     evidence: "BidKV 在请求层选择抢占对象。Qwen3.5、TP4、并发 12、每张 NPU 的 KV 预算为 512 MiB 时，两轮配对的输出吞吐分别提高 17.11% 和 10.65%。其余登记工况包含回退或未触发策略的结果。",
-    comparison: "抢占决定谁让出空间，准入决定谁先运行。对读时需分别记录重算量、等待时间与吞吐。",
+    comparison: "抢占决定谁让出空间，调度器选择下一个运行的请求。比较时分别记录重算量、等待时间与吞吐。",
     cardId: "pr-54625", cardLabel: "vLLM #54625",
   },
   q4: {

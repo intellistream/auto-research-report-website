@@ -3,8 +3,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>负载分析 · 推理性能研报</title>
 <link rel="stylesheet" href="./observatory.css">
-<aside class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div>推理性能研报<small>SAGE · WORKLOAD</small></div></div><a class="workbench-return" href="../#/">← 返回研报总览</a><div class="nav-label">观测与分析</div><nav aria-label="页面导航"><a class="active" href="#data-import">当前结果</a><a href="#anomaly-decisions">诊断总览</a><a href="#batch">关系与证据</a><a href="#within-analysis">类内分析</a><a href="#supplementary-stage">分布与对照</a><a href="#review-stage">AI 分析</a></nav><div class="sidebar-foot">C · 负载条件　B · 实际行为<br>P · 系统压力　Z · 运行配置</div></aside>
-<header class="page-header" id="overview"><nav class="workload-path" aria-label="面包屑"><a href="../#/">推理性能研报</a> / 负载分析</nav><h1>负载异常诊断</h1></header>
+<aside class="sidebar"><a class="brand" href="../#/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div>推理性能研报<small>SAGE · INFERENCE RESEARCH</small></div></a><div class="nav-label">观测与分析</div><nav aria-label="页面导航"><a class="active" href="#data-import">当前结果</a><a href="#anomaly-decisions">诊断总览</a><a href="#batch">关系与证据</a><a href="#within-analysis">类内分析</a><a href="#supplementary-stage">分布与对照</a><a href="#review-stage">AI 分析</a></nav><div class="sidebar-foot">C · 负载条件　B · 实际行为<br>P · 系统压力　Z · 运行配置</div></aside>
+<header class="page-header" id="overview"><h1>负载异常诊断</h1></header>
 <div id="load-status">
   <div class="loading-skeleton" role="status" aria-label="读取负载分析结果" aria-busy="true">
     <div class="skeleton-lines" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
@@ -53,9 +53,9 @@
 <details class="graph-legend"><summary id="subgraph-summary">候选证据子图</summary><div id="subgraph-gallery"></div></details>
 <section class="panel" id="profile-window-joint" hidden></section><section class="panel" id="within-analysis"></section>
 <details id="diagnostic-reference"><summary>行为判据参考</summary><p>目录用于查找判据。下方覆盖与判定取自所选结果。</p><button id="open-behavior-library">打开参考目录</button><div id="behavior-coverage"></div><section class="panel" id="behavior-detections"></section></details>
-<section class="panel" id="supplementary-stage"><h2 id="supplementary-title">图表证据：分布、历史对照与独立指标</h2><p>这些也是分析证据，并纳入AI研判；可在这里继续查看变化趋势和分布。</p><div id="auxiliary-charts"></div><div id="historical-results"><details id="analysis-history"><summary>查看以往分析</summary><p>用于回看同一数据集不同时间、方法或参数下的结果。默认查看最新分析。</p><div class="toolbar"><label>选择记录<select id="capture-select"></select></label><button id="refresh-captures">更新记录列表</button><button id="save-analysis">保存当前分析（JSON）</button></div></details></div></section>
+<section class="panel" id="supplementary-stage"><h2 id="supplementary-title">图表证据：分布、历史对照与独立指标</h2><div id="auxiliary-charts"></div><div id="historical-results"><details id="analysis-history"><summary>查看以往分析</summary><p>用于回看同一数据集不同时间、方法或参数下的结果。默认查看最新分析。</p><div class="toolbar"><label>选择记录<select id="capture-select"></select></label><button id="refresh-captures">更新记录列表</button><button id="save-analysis">保存当前分析（JSON）</button></div></details></div></section>
 <section class="panel" id="review-stage"><h2>3. AI 分析：提示词与结果</h2>
-<p>先查看上方图表及逐图解释，再审阅 AI 如何结合这些证据分析负载形成因素。验证建议留在结果详情中。</p><div id="ai-analysis-result"></div>
+<div id="ai-analysis-result"></div>
 <button class="primary" id="export-evidence">复制分析提示词</button><span id="prompt-status" role="status"></span><details><summary>查看AI分析提示词</summary><textarea id="prompt-preview" readonly style="width:100%;height:380px;padding:16px;font:12px/1.7 monospace"></textarea></details>
 
 </section>

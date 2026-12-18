@@ -88,7 +88,7 @@ export const modTopicProblems: Readonly<Record<string, readonly TopicProblem[] |
   ],
   "kv-transfer-observability-migration": [
     problem("pd-disaggregation", "network-tail", "KV 交接变慢时，等待发生在哪一步？", "传输追踪用请求身份和回执串起保存、回载、入队与首次计算，可帮助区分数据传输和后续等待。"),
-    problem("inference-diagnosis", "q3", "缓存到达后，请求还等了多久？", "用回执关联重新入队、准入和首次计算，可区分传输耗时与后续排队。"),
+    problem("inference-diagnosis", "q3", "缓存到达后，请求还等了多久？", "对比重新排队、获分配资源和首次计算的时间，可区分传输耗时与后续排队。"),
     controlPlane("kv", "跨实例回载的完成点在哪里？", "传输回执把缓存交接与请求再次调度串联起来。"),
   ],
   "prefix-router-migration": [
@@ -130,7 +130,7 @@ export const modTopicProblems: Readonly<Record<string, readonly TopicProblem[] |
   "ascend-attention-boundary": [
     problem("aclgraph", "p2", "图形状固定时，本轮请求的阶段元数据怎样更新？", "昇腾注意力边界按查询长度确定阶段分界，解决的是动态批次准备中的计数与切分。"),
     problem("inference-diagnosis", "q5", "如何确认路径开关在不同并发下生效？", "需要把分界元数据与对应并发下的吞吐窗口对齐。"),
-    problem("operator-optimization", "shape-dispatch", "怎样依据批次形状准备昇腾注意力调用？", "昇腾路径需要区分空批、均匀解码与短扩展。可对照形状分派的准入条件，具体算子不同。"),
+    problem("operator-optimization", "shape-dispatch", "怎样依据批次形状准备昇腾注意力调用？", "昇腾路径需要区分空批、均匀解码与短扩展。可对照不同形状的适用条件，具体算子不同。"),
   ],
   "superload": [
     problem("slo-inference-execution", "kv-recovery", "大块回载占住通道时，怎样降低小请求的首词元时延？", "SuperLoad 在存储读取和设备拷贝两个阶段优先推进低回载量请求。"),
@@ -139,7 +139,7 @@ export const modTopicProblems: Readonly<Record<string, readonly TopicProblem[] |
     problem("slo-inference-execution", "mixed-iterations", "即将结束预填充的短尾段，怎样尽快进入解码？", "这个 MOD 优先处理符合条件的预填充短尾段，对应混合步骤中如何安排等待的请求。"),
   ],
   "prefill-admission": [
-    problem("slo-inference-execution", "mixed-iterations", "长提示和短请求同批时，怎样给短请求留出执行机会？", "短请求预填充准入限制单个长请求当步能用的预算，使短请求能更早开始。"),
+    problem("slo-inference-execution", "mixed-iterations", "长提示和短请求同批时，怎样给短请求留出执行机会？", "为了让短请求尽早开始，调度器限制单个长请求当步能用的预算，使短请求能更早开始。"),
   ],
   "layered-prefill-migration": [
     problem("slo-inference-execution", "mixed-iterations", "长提示按层暂停后，怎样恢复预填充？", "分层预填充保存层段间的中间张量和执行元数据，为在层段之间插入其他工作提供执行边界。当前迁移包的宿主挂接仍待实现。"),
@@ -175,7 +175,7 @@ export const modTopicProblems: Readonly<Record<string, readonly TopicProblem[] |
     controlPlane("scheduling", "调度结果如何在各个数据并行进程间保持一致？", "ADM 在进程间交换调度元数据和图模式。这里关注调度后的状态同步，跨实例选路另行处理。"),
   ],
   "pipeline-microbatch-migration": [
-    problem("pipeline-reordering", "microbatch", "怎样切分微批，让可以独立执行的工作重叠？", "流水线微批处理根据阶段成本分配微批并轮流准入。"),
+    problem("pipeline-reordering", "microbatch", "怎样切分微批，让可以独立执行的工作重叠？", "流水线微批处理根据阶段成本分配微批并轮流调度。"),
     problem("distributed-parallel-optimization", "p3", "微批划分怎样影响流水线空闲时间？", "微批将阶段计算与通信组织成不同的调度单位。"),
   ],
   "ascend-fia-decode-replay": [
@@ -250,14 +250,14 @@ export const modTopicProblems: Readonly<Record<string, readonly TopicProblem[] |
     problem("slo-inference-execution", "kv-recovery", "恢复请求状态时要复制哪些缓存页？", "显式登记的布局在等待前缀缓存就绪后复制普通注意力平面，循环状态独立管理。"),
   ],
   "dla": [
-    problem("slo-inference-execution", "mixed-iterations", "输出长度预算如何影响请求排队？", "登记材料涉及延后准入与抢占，具体阈值尚未公开。"),
+    problem("slo-inference-execution", "mixed-iterations", "输出长度预算如何影响请求排队？", "资料提到推迟接收新请求和抢占，具体阈值尚未公开。"),
     problem("kv-eviction", "running", "哪些请求应该先暂停？", "DLA 以未来输出需求作为检查依据，当前材料未列出完整代价模型。"),
   ],
   "vllm-hust-extension-manager": [
     problem("rsi", "engine-architecture", "引擎优化方案如何进入可复验的运行环境？", "扩展管理器负责发现、兼容检查和配置生成，可对照优化候选的集成与验收流程。"),
   ],
   "intern-s2": [
-    problem("slo-inference-execution", "context-mix", "模型接入后怎样核对混合负载下的执行表现？", "Intern-S2 区分词表与设备准入、任务质量和闭环压力验收。专题进一步讨论如何控制请求数量和上下文分布。"),
+    problem("slo-inference-execution", "context-mix", "模型接入后怎样核对混合负载下的执行表现？", "Intern-S2 区分词表与设备是否兼容、任务质量和压力测试结果。专题进一步讨论如何控制请求数量和上下文分布。"),
   ],
 };
 

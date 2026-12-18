@@ -26,14 +26,17 @@ async function openReport() {
     } : null
   };
   renderObservatory(graph, catalog);
+  const diagnosis = document.querySelector("#anomaly-decisions");
+  if (diagnosis && !diagnosis.textContent.trim()) {
+    diagnosis.hidden = true;
+    document.querySelector('a[href="#anomaly-decisions"]')?.remove();
+  }
   const panels = graph.paper_panels?.panels ?? [];
   if (panels.length) {
     const available = panels.filter(panel => panel.status === "observed").length;
     const summary = document.querySelector("#plot-summary");
     summary.hidden = false;
-    summary.textContent = "可查看 " + available + " 张图，" + (panels.length - available) + " 张缺少观测。";
-    if (document.querySelector("#anomaly-decisions")?.textContent.includes("未提供结构化异常判定"))
-      summary.append("暂不能判定异常。");
+    summary.append("可查看 " + available + " / " + panels.length + " 张图");
     const action = document.createElement("a");
     action.href = available ? "#paper-panels" : "#data-import";
     action.textContent = available ? "查看分布与趋势 ↓" : "查看缺失字段";

@@ -118,14 +118,13 @@ describe("research assistant minimize and restore", () => {
   });
 
   it.each(["/reports", "/reports/2026-12-14", "/topics", "/topics/kv-reuse", "/group-mods", "/contributors"])(
-    "floats a single search trigger on %s and dismisses its sign-in notice on outside press", path => {
+    "keeps a single header search trigger on %s and dismisses its sign-in notice on outside press", path => {
       vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
       vi.stubEnv("VITE_CHAT_API_URL", "");
       render(<MemoryRouter initialEntries={[path]}><SiteLayout days={[]}><p>内容</p></SiteLayout></MemoryRouter>);
       const trigger = screen.getByRole("button", { name: "打开小马检索" });
-      expect(trigger.closest("header")).toBeNull();
-      expect(document.querySelector(".wb-selection-assistant-trigger[data-side]")).toBe(trigger);
-      expect(document.querySelector(".site-assistant-slot")).toBeNull();
+      expect(trigger.closest("header")).toBeTruthy();
+      expect(document.querySelector(".wb-selection-assistant-trigger")).toBeNull();
       expect(screen.queryByRole("button", { name: /检索入口/ })).toBeNull();
       fireEvent.click(trigger);
       const dialog = screen.getByRole("dialog", { name: "小马检索" });
@@ -134,7 +133,7 @@ describe("research assistant minimize and restore", () => {
       expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
     }
   );
-  it("moves the launcher on navigation and closes the old prompt without duplicating the assistant", () => {
+  it("keeps the launcher on navigation and closes the old prompt without duplicating the assistant", () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
     vi.stubEnv("VITE_CHAT_API_URL", "");
     render(<MemoryRouter><SiteLayout days={[]}>
@@ -143,7 +142,7 @@ describe("research assistant minimize and restore", () => {
     const trigger = () => screen.getByRole("button", { name: "打开小马检索" });
     fireEvent.click(trigger());
     fireEvent.click(screen.getByText("读日报"));
-    expect(trigger().hasAttribute("data-side")).toBe(true);
+    expect(trigger().closest("header")).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
     fireEvent.click(trigger());
     fireEvent.keyDown(trigger(), { key: "Escape" });
@@ -179,22 +178,25 @@ describe("research assistant minimize and restore", () => {
     expect(menu.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("keeps the PR #88 private /research guard and the footer visibility toggle", async () => {
+  it("shares one entry across report and personal modes and keeps the private route isolated", async () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
     vi.stubEnv("VITE_CHAT_API_URL", "/api/chat");
     render(<MemoryRouter><SiteLayout days={[]}>
       <Link to="/research">进入私有工作台</Link><Link to="/reports">返回公开日报</Link>
     </SiteLayout></MemoryRouter>);
-    await openPanel();
-    fireEvent.click(screen.getByRole("button", { name: "最小化提问窗口" }));
-    fireEvent.click(screen.getByRole("button", { name: "打开小马 AI 检索" }));
-    expect(screen.getByRole("dialog", { name: "小马 AI 检索" })).toBeTruthy();
+    const trigger = screen.getByRole("button", { name: "打开小马 AI" });
+    expect(document.querySelector(".research-assistant-trigger")).toBeNull();
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("button", { name: "查我的资料" }));
+    expect(screen.getByRole("dialog", { name: "小马检索" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "问研报" }));
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
     fireEvent.click(screen.getByRole("link", { name: "进入私有工作台" }));
     expect(screen.queryByLabelText("AI 提问")).toBeNull();
-    expect(screen.queryByRole("dialog", { name: "小马 AI 检索" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
     expect(document.activeElement?.id).toBe("main-content");
     fireEvent.click(screen.getByRole("link", { name: "返回公开日报" }));
     expect(screen.queryByRole("dialog", { name: "研报助手" })).toBeNull();
-    expect(screen.getByRole("button", { name: "打开小马 AI 检索" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开小马 AI" })).toBeTruthy();
   });
 });

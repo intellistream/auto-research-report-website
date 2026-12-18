@@ -65,7 +65,18 @@ function useHomePosition(root: React.RefObject<HTMLElement | null>, detail: bool
   }, [key, navigation, root, detail]);
 }
 
-const daysPerPage = 14;
+function useDaysPerPage() {
+  const [width, setWidth] = useState(14);
+  useEffect(() => {
+    const media = window.matchMedia?.("(max-width: 760px)");
+    if (!media) return;
+    const resize = () => setWidth(media.matches ? 7 : 14);
+    resize();
+    media.addEventListener?.("change", resize);
+    return () => media.removeEventListener?.("change", resize);
+  }, []);
+  return width;
+}
 const steps: { id: DemoStage; icon: LucideIcon; branch?: boolean }[] = [
   { id: "startup", icon: Box },
   { id: "scheduling", icon: ListOrdered },
@@ -214,7 +225,8 @@ function Ring({
             </path>
           );
         })}
-        <text x="44" y="49" textAnchor="middle" fill={color} fontSize={focus && pct(summary.n(focus), summary.total).length > 5 ? 14 : 16} fontWeight="700">
+        {focus && <text x="44" y="37" fill={color} textAnchor="middle" fontSize={Math.min(9, 52 / labels[focus].length)}>{labels[focus]}</text>}
+        <text className="mx-share" x="44" y={focus ? 55 : 49} textAnchor="middle" fill={color} fontSize={focus && pct(summary.n(focus), summary.total).length > 5 ? 14 : 16} fontWeight="700">
           {focus ? pct(summary.n(focus), summary.total) : format(summary.total)}
         </text>
       </svg>
@@ -281,6 +293,7 @@ export default function InferencePanorama({
       : "pr";
   const scene = scopedDays.length ? steps.find(s => s.id === stage) : undefined;
   const focus = stage || hover;
+  const daysPerPage = useDaysPerPage();
   const width = Math.min(scopedDays.length, daysPerPage),
     max = Math.max(0, scopedDays.length - width),
     skip = Math.min(back, max);
@@ -331,7 +344,7 @@ export default function InferencePanorama({
         ? prev
         : Math.min(max, Math.floor(index / daysPerPage) * daysPerPage),
     );
-  }, [scopedDays, max, day]);
+  }, [scopedDays, max, day, daysPerPage]);
   const wasOpen = useRef(false);
   useLayoutEffect(() => {
     if (!open && wasOpen.current) {
@@ -433,12 +446,10 @@ export default function InferencePanorama({
       <div className="engine-runway">
         <header className="engine-head">
           <div className="engine-story">
-            <div className="engine-eyebrow" lang="en">INFERENCE PERFORMANCE</div>
             <h1 id={panel + "-title"}>推理优化全景</h1>
-            <p>追踪 vLLM 与 vLLM Ascend 的推理优化进展。<br />从模型准备到资源回收，查看八个环节的改动。</p>
-            <button type="button" className="engine-explore" onClick={explore}>
-              探索推理全景 <ArrowDown size={17} aria-hidden />
-            </button>
+            {days[0] && <p>vLLM 与 vLLM Ascend · {stamp(days[0])}</p>}
+            <Link className="engine-explore" to="/reports/latest">阅读最新一期 →</Link>
+            <button type="button" className="engine-map-link" onClick={explore}>优化图 <ArrowDown size={16} aria-hidden /></button>
           </div>
           <InferenceEngine />
           <div className="engine-caption">
@@ -455,9 +466,6 @@ export default function InferencePanorama({
               </div>
             )}
           </div>
-          <button type="button" className="engine-scroll" onClick={explore} aria-label="跳到数据分析">
-            <span lang="en">SCROLL</span><i aria-hidden />
-          </button>
         </header>
       </div>
       <div className="analysis-landing" tabIndex={-1} role="region" aria-label="数据与分析">
@@ -590,7 +598,7 @@ export default function InferencePanorama({
                     {day && <time dateTime={day}>{when(day)}</time>}
                     <span>{format(evidence.length)} PR</span>
                     {stage && <span>{pct(evidence.length, dayTotal ?? total.total)}</span>}
-                  </> : <>点选环节或热力格查看详情</>}
+                  </> : <>{when(shown[0])} – {when(shown.at(-1))} · {shown.length} 期</>}
                 </span>
                 {open ? <button type="button" aria-controls={panel + "-details"} onClick={readSelection}>
                   {view === "guide" ? "查看详解" : "查看 PR"} <ArrowDown size={14} aria-hidden />

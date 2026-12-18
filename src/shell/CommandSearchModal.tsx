@@ -2,7 +2,7 @@ import stageNames from "../inference-stages.json";
 import { navigationTerm, normalizeTerms } from "../navigation-terms";
 import { ACLGRAPH_PROBLEMS } from "../pages/aclgraph-problems";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ArrowUpRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
+import { ArrowRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useFullModSearchIndex } from "../features/group-mods/full-mod-search";
 import { searchMods } from "../features/group-mods/selectors";
@@ -42,7 +42,7 @@ const topicKeywords: Record<string, string> = {
 
 const stageCatalog = [
   { key: "startup", label: stageNames.startup, en: "Startup & Model Loading", desc: "权重加载、量化初始化、图捕获预热" },
-  { key: "scheduling", label: stageNames.scheduling, en: "Request Scheduling", desc: "连续批处理、队列准入、多模态预算" },
+  { key: "scheduling", label: stageNames.scheduling, en: "Request Scheduling", desc: "连续批处理、请求排队、多模态预算" },
   { key: "prefill", label: stageNames.prefill, en: "Prefill", desc: "并行编码提示词、建立 KV 缓存与首 token" },
   { key: "pd_transfer", label: stageNames.pd_transfer, en: "KV Disaggregation", desc: "分离部署下跨节点 KV 缓存推拉传输" },
   { key: "decode", label: stageNames.decode, en: "Autoregressive Decode", desc: "复用 KV 缓存逐词元生成、融合 MoE/注意力" },
@@ -237,7 +237,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         list.push({
           id: `topic-${t.id}`,
           kind: "topic",
-          title: `${t.title} · 技术专题`,
+          title: t.title,
           subtitle: t.description,
           badge: "技术专题",
           badgeTone: "topic",
@@ -330,7 +330,27 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
     }
   }
 
-  return list;
+  if (!normalizedNeedle) return list;
+  function score(item: SearchResultItem) {
+    const title = normalizeTerms(item.title);
+    if (item.kind === "pr" && item.badge?.endsWith("#" + needle)) return 5;
+    if (title === normalizedNeedle) return 4;
+    if (title.split(" · ")[0] === normalizedNeedle) return 3;
+    return title.includes(normalizedNeedle) ? 2 : 1;
+  }
+  // Promote a single relevant chapter per topic without losing deep links.
+  const sorted = list.sort((a, b) => score(b) - score(a));
+  if (category !== "all") return sorted;
+  const seen = new Set<string>();
+  const extra: SearchResultItem[] = [];
+  const first = sorted.filter(item => {
+    if (item.kind !== "topic") return true;
+    const path = item.to.split(/[?#]/)[0];
+    if (seen.has(path)) { extra.push(item); return false; }
+    seen.add(path);
+    return true;
+  });
+  return first.concat(extra);
 }
 
 export interface CommandSearchModalProps {
@@ -349,6 +369,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   const modIndex = useFullModSearchIndex(open, attempts.mod);
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState<SearchCategory>("all");
+  const [keyboard, setKeyboard] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -401,6 +422,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
 
   function handleKeyDown(event: ReactKeyboardEvent) {
     if (!results.length) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") setKeyboard(true);
     if (event.key === "ArrowDown") {
       event.preventDefault();
       const next = (activeIndex + 1) % results.length;
@@ -459,12 +481,12 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
             autoComplete="off"
           />
           {query && (
-            <button type="button" className="cmd-clear-btn" aria-label="清空输入" onClick={() => setQuery("")}>
+            <button type="button" className="cmd-clear-btn" aria-label="清空输入" onClick={() => { setQuery(""); inputRef.current?.focus(); }}>
               <X size={15} />
             </button>
           )}
           <button type="button" className="cmd-esc-btn" onClick={onClose}>
-            ESC
+            关闭
           </button>
         </div>
 
@@ -538,14 +560,14 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
                     </span>
                     <small>{item.subtitle}</small>
                   </span>
-                  <ArrowUpRight size={15} className="cmd-item-arrow" aria-hidden />
+                  <ArrowRight size={15} className="cmd-item-arrow" aria-hidden />
                 </button>
               );
             })
           )}
         </div>
 
-        <footer className="cmd-footer">
+        {keyboard && <footer className="cmd-footer">
           <span>
             <kbd>↑</kbd> <kbd>↓</kbd> 选择
           </span>
@@ -555,10 +577,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
           <span>
             <kbd>Esc</kbd> 关闭
           </span>
-          <span className="cmd-footer-brand">
-            <Layers size={13} aria-hidden /> SAGE 推理研报索引
-          </span>
-        </footer>
+        </footer>}
       </div>
     </div>
   );
