@@ -78,10 +78,99 @@ STAGES = {
 HOT_PREFIXES = (b"public/word-reports/", b"public/feedback-pages/")
 ACTIVATION_RETRY_SECONDS = 30.0
 HEALTHZ_MAX_BYTES = 65536
+GIT_STDERR_BYTES = 16 * 1024
+GIT_OPERATIONS = {
+    "fetch",
+    "rev-parse",
+    "init",
+    "diff-tree",
+    "ls-tree",
+    "cat-file",
+    "update-ref",
+    "merge-base",
+}
 
 
 class SyncError(ValueError):
     """Fixed, non-sensitive diagnostic code; never include raw subprocess errors."""
+
+
+def git_error_class(stderr):
+    """Classify bounded, private bytes into fixed labels; never return input."""
+    text = bytes(stderr).lower()
+    for category, markers in (
+        (
+            "tls_certificate",
+            (b"certificate", b"unable to get local issuer", b"self-signed"),
+        ),
+        (
+            "proxy_connect",
+            (
+                b"could not resolve proxy",
+                b"cannot connect proxy",
+                b"could not connect to proxy",
+                b"failed to connect to proxy",
+                b"proxy connect",
+                b"proxy authentication",
+                b"connect tunnel failed",
+                b"from proxy after connect",
+                b"407",
+            ),
+        ),
+        (
+            "tls_protocol",
+            (
+                b"wrong version number",
+                b"ssl routines",
+                b"ssl_error_syscall",
+                b"gnutls_handshake",
+            ),
+        ),
+        ("network_timeout", (b"timed out", b"timeout")),
+        ("dns_error", (b"could not resolve host", b"name or service not known")),
+        ("connection_reset", (b"connection reset", b"connection was reset")),
+        ("http_error", (b"requested url returned error", b"http error", b"http code")),
+        (
+            "permission",
+            (
+                b"permission denied",
+                b"access denied",
+                b"authentication failed",
+                b"could not read username",
+            ),
+        ),
+        (
+            "repository_error",
+            (
+                b"not a git repository",
+                b"not a valid object",
+                b"bad object",
+                b"does not appear to be a git repository",
+                b"couldn't find remote ref",
+                b"repository not found",
+            ),
+        ),
+    ):
+        if any(marker in text for marker in markers):
+            return category
+    return "unclassified"
+
+
+class GitError(SyncError):
+    def __init__(self, arguments, code, stderr, *, timed_out, proxy_enabled, duration):
+        super().__init__("git_timeout" if timed_out else "git_failed")
+        operation = arguments[2:3] if arguments[:1] == ["--git-dir"] else arguments[:1]
+        operation = operation[0] if operation else "unknown"
+        self.diagnostics = {
+            "git_op": operation if operation in GIT_OPERATIONS else "unknown",
+            "git_exit_code": code,
+            "git_error_class": "network_timeout"
+            if timed_out
+            else git_error_class(stderr),
+            "git_timed_out": timed_out,
+            "git_proxy_enabled": proxy_enabled,
+            "git_duration_seconds": round(max(0.0, duration), 3),
+        }
 
 
 def require(condition, code):
@@ -600,43 +689,88 @@ class Git:
         return prefix + [self.binary, *self.security, *arguments]
 
     @contextmanager
-    def process(self, arguments, *, batch=False):
+    def process(self, arguments, *, batch=False, timeout_seconds=120):
         require(not self.stop.is_set(), "interrupted")
-        process = subprocess.Popen(
+        started = time.monotonic()
+        with subprocess.Popen(
             self.command(arguments),
             cwd=self.home,
             env=self.env,
             stdin=subprocess.PIPE if batch else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-        expired = threading.Event()
+            stderr=subprocess.PIPE,
+            start_new_session=os.name == "posix",
+        ) as process:
+            expired = threading.Event()
+            stderr = bytearray()
 
-        def timeout():
-            expired.set()
+            def kill():
+                try:
+                    if os.name == "posix":
+                        # Include Git's HTTPS helper, which can otherwise keep
+                        # stdout/stderr open after the parent is killed.
+                        os.killpg(process.pid, signal.SIGKILL)
+                    elif process.poll() is None:
+                        process.kill()
+                except OSError:
+                    # Some platforms reject killpg once the group leader has
+                    # exited. Still reap it and try the direct child if alive.
+                    if process.poll() is None:
+                        try:
+                            process.kill()
+                        except OSError:
+                            pass
+
+            def drain_stderr():
+                try:
+                    while chunk := process.stderr.read1(CHUNK):
+                        # Keep only the prefix, but ALWAYS drain the remainder.
+                        stderr.extend(chunk[: max(0, GIT_STDERR_BYTES - len(stderr))])
+                except OSError:
+                    kill()
+
+            def timeout():
+                expired.set()
+                kill()
+
+            reader = threading.Thread(
+                target=drain_stderr, name="report-sync-git-stderr"
+            )
+            timer = threading.Timer(timeout_seconds, timeout)
+            timer.daemon = True
+            failure = None
             try:
-                process.kill()
-            except OSError:
-                pass
+                reader.start()
+                timer.start()
+                try:
+                    yield process
+                except Exception as error:
+                    failure = error
+            finally:
+                kill()
+                process.wait()
+                timer.cancel()
+                if timer.ident is not None:
+                    timer.join()
+                if reader.ident is not None:
+                    reader.join()
+            # Check the timer AFTER cleanup and BEFORE any exit-code/pipe error.
+            if expired.is_set() or (
+                isinstance(failure, SyncError) and str(failure) == "git_failed"
+            ):
+                raise GitError(
+                    arguments,
+                    process.returncode,
+                    stderr,
+                    timed_out=expired.is_set(),
+                    proxy_enabled=bool(self.env.get("HTTPS_PROXY")),
+                    duration=time.monotonic() - started,
+                ) from None
+            if failure is not None:
+                raise failure
 
-        timer = threading.Timer(120, timeout)
-        timer.daemon = True
-        timer.start()
-        try:
-            yield process
-            require(not expired.is_set(), "git_timeout")
-        finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-            timer.cancel()
-            timer.join()
-            process.stdout.close()
-            if process.stdin is not None:
-                process.stdin.close()
-
-    def run(self, *arguments, accepted=(0,), limit=1024 * 1024):
-        with self.process(list(arguments)) as process:
+    def run(self, *arguments, accepted=(0,), limit=1024 * 1024, timeout_seconds=120):
+        with self.process(list(arguments), timeout_seconds=timeout_seconds) as process:
             raw = process.stdout.read(limit + 1)
             require(len(raw) <= limit, "git_output_limit")
             code = process.wait()
@@ -1692,7 +1826,10 @@ class Publisher:
                 reason = error.reason
             elif isinstance(error, SyncError):
                 reason = str(error)
-            return {"status": "error", "stage": self.stage, "reason": reason}
+            result = {"status": "error", "stage": self.stage, "reason": reason}
+            if isinstance(error, GitError):
+                result.update(error.diagnostics)
+            return result
 
 
 class SafeParser(argparse.ArgumentParser):
@@ -1718,7 +1855,11 @@ def parse_args(argv=None):
     )
     parser.add_argument("--repo-url", default=REPO_URL)
     parser.add_argument("--branch", default="main")
-    parser.add_argument("--proxy", default="http://127.0.0.1:18080")
+    parser.add_argument(
+        "--proxy",
+        default="",
+        help="explicit Git HTTP(S) proxy; default: direct, ignoring inherited proxies",
+    )
     parser.add_argument("--git-user", default="workbenchsync")
     parser.add_argument("--api-group", default="workbenchapi")
     parser.add_argument(

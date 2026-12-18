@@ -208,6 +208,315 @@ def repository(tmp_path):
     return Repository(tmp_path)
 
 
+@pytest.fixture
+def git_subprocess(monkeypatch):
+    """Substitute real, offline children while exercising pipes/timers/cleanup."""
+    start = subprocess.Popen
+    children = []
+
+    def tracked(argv, *args, **kwargs):
+        child = start(argv, *args, **kwargs)
+        if argv[:2] == [sys.executable, "-c"]:
+            children.append((child, kwargs))
+        return child
+
+    monkeypatch.setattr(sync.subprocess, "Popen", tracked)
+
+    def substitute(git, source):
+        monkeypatch.setattr(git, "command", lambda _: [sys.executable, "-c", source])
+        return children
+
+    yield substitute
+    assert children
+    for child, _ in children:
+        assert child.poll() is not None
+        assert child.stdout.closed and child.stderr.closed
+        assert child.stdin is None or child.stdin.closed
+    assert not any(thread.name == "report-sync-git-stderr" for thread in threading.enumerate())
+
+
+def standalone_git(tmp_path, *arguments):
+    options = sync.parse_args(
+        ["--once", "--state-dir", str(tmp_path / "state"), "--no-privilege-drop", *arguments]
+    )
+    git = sync.Git(options, threading.Event())
+    git.home.mkdir(parents=True)
+    return git
+
+
+@pytest.mark.parametrize("proxy", ["", "http://127.0.0.1:19283/explicit-proxy-location"])
+def test_git_default_is_direct_and_explicit_proxy_is_not_inherited(
+    tmp_path, monkeypatch, git_subprocess, proxy
+):
+    inherited = "http://inherited-proxy-secret.invalid:1234"
+    for key in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "Http_Proxy",
+    ):
+        monkeypatch.setenv(key, inherited)
+    git = standalone_git(tmp_path, *(["--proxy", proxy] if proxy else []))
+    assert git.options.proxy == proxy
+    children = git_subprocess(git, "import sys; sys.exit(128)")
+    with pytest.raises(sync.GitError) as caught:
+        git.local("fetch", "https://alice:topsecret@github.com/secret-repo?token=secret-query")
+    assert len(children) == 1  # A failure must not silently switch network paths.
+    proxy_env = {
+        key: value for key, value in children[0][1]["env"].items() if "proxy" in key.lower()
+    }
+    assert proxy_env == (
+        {
+            "HTTP_PROXY": proxy,
+            "HTTPS_PROXY": proxy,
+            "http_proxy": proxy,
+            "https_proxy": proxy,
+            "NO_PROXY": "127.0.0.1,localhost",
+        }
+        if proxy
+        else {}
+    )
+    assert git.env["GIT_ALLOW_PROTOCOL"] == "https"
+    assert "transfer.fsckObjects=true" in git.security
+    assert "fetch.fsckObjects=true" in git.security
+    assert caught.value.diagnostics["git_proxy_enabled"] is bool(proxy)
+    rendered = str(caught.value) + repr(caught.value.diagnostics)
+    for secret in (
+        inherited,
+        proxy or inherited,
+        "alice",
+        "topsecret",
+        "secret-repo",
+        "secret-query",
+    ):
+        assert secret not in rendered
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        "http://alice:topsecret@localhost:18080",
+        "http://localhost:18080?token=secret",
+        "file:///tmp/proxy",
+    ],
+)
+def test_git_proxy_validation_still_rejects_credentials_and_non_http(proxy):
+    with pytest.raises(sync.SyncError, match="^url_invalid$"):
+        sync.parse_args(["--once", "--proxy", proxy])
+
+
+@pytest.mark.parametrize(
+    "stderr,category",
+    [
+        (
+            "fatal: unable to access 'https://alice:topsecret@github.com/repo?token=query-secret': "
+            "OpenSSL/3.0.12: error:0A00010B:SSL routines::wrong version number",
+            "tls_protocol",
+        ),
+        ("SSL routines: certificate verify failed", "tls_certificate"),
+        ("SSL certificate problem: unable to get local issuer certificate", "tls_certificate"),
+        ("Received HTTP code 407 from proxy after CONNECT", "proxy_connect"),
+        ("CONNECT tunnel failed, response 502", "proxy_connect"),
+        ("cannot connect proxy", "proxy_connect"),
+        ("Failed to connect to proxy", "proxy_connect"),
+        ("Could not resolve proxy: proxy-secret-999", "proxy_connect"),
+        ("Operation timed out", "network_timeout"),
+        ("Could not resolve host: private-host.invalid", "dns_error"),
+        ("Recv failure: Connection reset by peer", "connection_reset"),
+        ("The requested URL returned error: 503", "http_error"),
+        ("Permission denied: /private/secret-path", "permission"),
+        ("fatal: not a git repository", "repository_error"),
+        ("arbitrary remote diagnostic", "unclassified"),
+    ],
+)
+def test_git_failure_categories_are_fixed_and_do_not_echo_stderr(
+    tmp_path, git_subprocess, stderr, category
+):
+    git = standalone_git(tmp_path)
+    git_subprocess(git, f"import sys; sys.stderr.write({stderr!r}); sys.exit(128)")
+    with pytest.raises(sync.GitError, match="^git_failed$") as caught:
+        git.local("fetch", "untrusted-argument-secret")
+    diagnostic = caught.value.diagnostics
+    assert diagnostic == {
+        "git_op": "fetch",
+        "git_exit_code": 128,
+        "git_error_class": category,
+        "git_timed_out": False,
+        "git_proxy_enabled": False,
+        "git_duration_seconds": diagnostic["git_duration_seconds"],
+    }
+    assert isinstance(diagnostic["git_duration_seconds"], float)
+    assert diagnostic["git_duration_seconds"] >= 0
+    assert round(diagnostic["git_duration_seconds"], 3) == diagnostic["git_duration_seconds"]
+    assert stderr not in str(caught.value) + repr(diagnostic)
+    assert "untrusted-argument-secret" not in repr(diagnostic)
+
+
+@pytest.mark.parametrize("operation", [*sorted(sync.GIT_OPERATIONS), "untrusted-command-secret"])
+def test_git_operation_is_an_allowlisted_subcommand(tmp_path, git_subprocess, operation):
+    git = standalone_git(tmp_path)
+    git_subprocess(git, "import sys; sys.exit(1)")
+    with pytest.raises(sync.GitError) as caught:
+        git.run(operation, "fetch")
+    assert caught.value.diagnostics["git_op"] == (
+        operation if operation in sync.GIT_OPERATIONS else "unknown"
+    )
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_git_timer_has_priority_over_failed_exit_and_batch_pipe_errors(
+    tmp_path, git_subprocess, batch
+):
+    git = standalone_git(tmp_path)
+    children = git_subprocess(
+        git, "import sys, time; sys.stderr.write('wrong version number'); time.sleep(30)"
+    )
+    with pytest.raises(sync.GitError, match="^git_timeout$") as caught:
+        with git.process(["fetch"], batch=batch, timeout_seconds=0.1) as child:
+            assert child.stdout.read() == b""
+            # Both failed-exit and batch parsing errors used to hide the timeout.
+            sync.require(False, "git_blob" if batch else "git_failed")
+    diagnostic = caught.value.diagnostics
+    assert diagnostic["git_op"] == "fetch"
+    assert diagnostic["git_timed_out"] is True
+    assert diagnostic["git_error_class"] == "network_timeout"
+    assert diagnostic["git_exit_code"] == children[0][0].returncode != 0
+    assert diagnostic["git_duration_seconds"] >= 0
+
+
+def test_git_success_and_accepted_nonzero_exit_remain_compatible(tmp_path, git_subprocess):
+    git = standalone_git(tmp_path)
+    children = git_subprocess(git, "import sys; sys.stdout.write('object'); sys.exit(1)")
+    assert git.run("rev-parse", accepted=(1,)) == (b"object", 1)
+    assert len(children) == 1  # No implicit alternate proxy/direct retry.
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Git helper process groups require POSIX")
+def test_git_timeout_kills_helpers_holding_the_pipes_open(tmp_path, git_subprocess):
+    git = standalone_git(tmp_path)
+    git_subprocess(
+        git, "import os, time; pid = os.fork(); os._exit(128) if pid else time.sleep(30)"
+    )
+    with pytest.raises(sync.GitError, match="^git_timeout$") as caught:
+        git.run("fetch", timeout_seconds=0.2)
+    assert caught.value.diagnostics["git_timed_out"] is True
+    assert caught.value.diagnostics["git_duration_seconds"] < 5
+
+
+def test_git_stderr_is_drained_but_capture_remains_bounded(tmp_path, monkeypatch, git_subprocess):
+    git = standalone_git(tmp_path)
+    sizes = []
+    classify = sync.git_error_class
+
+    def measured(stderr):
+        sizes.append(len(stderr))
+        return classify(stderr)
+
+    monkeypatch.setattr(sync, "git_error_class", measured)
+    git_subprocess(
+        git,
+        "import sys; sys.stderr.buffer.write(b'wrong version number\\n' + b'x' * (4 * 1024 * 1024)); "
+        "sys.stderr.flush(); sys.exit(128)",
+    )
+    with pytest.raises(sync.GitError) as caught:
+        git.run("fetch", timeout_seconds=5)
+    assert sizes == [sync.GIT_STDERR_BYTES] == [16 * 1024]
+    assert caught.value.diagnostics["git_error_class"] == "tls_protocol"
+    assert caught.value.diagnostics["git_timed_out"] is False
+
+
+def test_git_output_limit_still_reaps_child_and_drains_stderr(tmp_path, git_subprocess):
+    git = standalone_git(tmp_path)
+    git_subprocess(
+        git,
+        "import sys; sys.stderr.buffer.write(b'x' * (2 * 1024 * 1024)); "
+        "sys.stdout.buffer.write(b'y' * (2 * 1024 * 1024)); sys.stdout.flush()",
+    )
+    with pytest.raises(sync.SyncError, match="^git_output_limit$"):
+        git.run("cat-file", limit=32, timeout_seconds=5)
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_git_error_json_and_state_never_include_credentials(
+    repository, monkeypatch, git_subprocess, capsys, timed_out
+):
+    r = repository
+    r.options.proxy = "http://127.0.0.1:19283/explicit-proxy-location"
+    git = r.publisher.git = sync.Git(r.options, r.publisher.stop)
+    if timed_out:
+        timer = threading.Timer
+
+        def quick_timer(interval, callback):
+            assert interval == 120  # Production keeps the existing timeout.
+            return timer(0.1, callback)
+
+        monkeypatch.setattr(sync.threading, "Timer", quick_timer)
+    stderr = (
+        "Authorization: Bearer super-secret-token\n"
+        "https://alice:topsecret@github.com/private-repo?token=secret-query\n"
+        "http://proxy-secret-999.invalid:18080\n"
+        "SSL routines::wrong version number"
+    )
+    git_subprocess(
+        git,
+        f"import sys, time; sys.stderr.write({stderr!r}); sys.stderr.flush(); "
+        + ("time.sleep(30)" if timed_out else "sys.exit(128)"),
+    )
+    with pytest.raises(sync.GitError) as caught:
+        git.local("fetch")
+    # Exercise the real Publisher.execute -> main -> emit JSON-line boundary.
+    monkeypatch.setattr(sync, "Publisher", lambda *_: r.publisher)
+    assert sync.main(["--once"]) == 1
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert set(result) == {
+        "status",
+        "stage",
+        "reason",
+        "git_op",
+        "git_exit_code",
+        "git_error_class",
+        "git_timed_out",
+        "git_proxy_enabled",
+        "git_duration_seconds",
+    }
+    assert result["status"] == "error" and result["stage"] == "git"
+    assert result["reason"] == ("git_timeout" if timed_out else "git_failed")
+    assert result["git_op"] == "fetch"
+    assert result["git_exit_code"] == (
+        -9 if timed_out and os.name == "posix" else 1 if timed_out else 128
+    )
+    assert result["git_error_class"] == ("network_timeout" if timed_out else "tls_protocol")
+    assert result["git_proxy_enabled"] is True and result["git_timed_out"] is timed_out
+    state_json = (r.publisher.state_dir / "state.json").read_text()
+    assert json.loads(state_json)["sync_failure_total"]["git"] == 1
+    # State schema stays unchanged; each JSON error line carries diagnostics.
+    assert not any(key.startswith("git_") for key in json.loads(state_json))
+    rendered = (
+        output.out + output.err + state_json + str(caught.value) + repr(caught.value.diagnostics)
+    )
+    for secret in (
+        "Authorization",
+        "Bearer",
+        "super-secret-token",
+        "alice",
+        "topsecret",
+        "private-repo",
+        "secret-query",
+        "proxy-secret-999",
+        "explicit-proxy-location",
+        "wrong version number",
+        "https://",
+        "http://",
+    ):
+        assert secret not in rendered
+
+
 @pytest.mark.parametrize("kind", ["word", "feedback", "both"])
 def test_one_commit_two_trees_and_full_archive(repository, kind):
     r = repository
