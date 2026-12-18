@@ -2,7 +2,7 @@ import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-problems";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { mergeResearchSearch } from "./full-mod-search";
+import { mergeResearchSearch, withTeamSubmission } from "./full-mod-search";
 import { comparisonSearchText, comparisonLabels, comparisonTypes, countResearchComparisons, findComparisonByRelation, researchComparisons } from "./research-comparisons";
 import GroupMods from "../../pages/GroupMods";
 import { rsiProblems } from "../../pages/rsi-analysis";
@@ -111,6 +111,16 @@ describe("research overview and preserved snapshot routes", () => {
     }
     expect(isResearchAtlasRoute("/group-mods/bidkv", new URLSearchParams())).toBe(false);
     expect(isResearchAtlasRoute("/group-mods/questions", new URLSearchParams())).toBe(false);
+  });
+
+  it("keeps a live search entry separate until a registered MOD takes its place", () => {
+    const registered = mergeResearchSearch(researchAtlas, [], comparisonSearchText);
+    const live = withTeamSubmission(registered);
+    expect(registered).toHaveLength(researchAtlas.mods.length);
+    expect(live).toHaveLength(registered.length + 1);
+    expect(live.filter(row => row.componentId === "swarmevolve").map(row => row.href)).toEqual(["/group-mods/swarmevolve"]);
+    const promoted = { ...live[registered.length], href: "/group-mods?researchMod=swarmevolve" };
+    expect(withTeamSubmission([promoted])).toEqual([promoted]);
   });
 
   it("retains all components once and the original two team counts", () => {

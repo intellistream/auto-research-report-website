@@ -27,6 +27,7 @@ describe("research questions in the current MOD directory", () => {
     const router = open("/group-mods?snapshot=" + archivedBundle.payloadSha256);
     expect(screen.getByRole("heading", { name: "MOD 与社区 PR 对照", level: 1 })).toBeTruthy();
     expect(screen.getByRole("link", { name: "MOD 与社区 PR" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "SwarmEvolve" })).toBeNull();
     expect(new URLSearchParams(router.state.location.search).get("snapshot")).toBe(archivedBundle.payloadSha256);
   });
 
@@ -53,5 +54,45 @@ describe("research questions in the current MOD directory", () => {
     expect(new URLSearchParams(router.state.location.search).get("snapshot")).toBe(archivedBundle.payloadSha256);
     expect(screen.getByText("资料版本 02168a73")).toBeTruthy();
     expect(screen.getByText(/当前未实现，不直接加入成绩/)).toBeTruthy();
+  });
+});
+
+describe("live SwarmEvolve submission", () => {
+  it("keeps the atlas denominator separate and restores the filtered directory", () => {
+    const router = open("/group-mods");
+    expect(screen.getByText(/84 \/ 84 项 MOD 与支撑组件 · 另有 1 个组内提交/)).toBeTruthy();
+    const search = screen.getByRole("textbox", { name: "检索 MOD" });
+    fireEvent.change(search, { target: { value: "Ｓｗａｒｍ nonmatching" } });
+    expect(screen.queryByRole("link", { name: "SwarmEvolve" })).toBeNull();
+    fireEvent.change(search, { target: { value: "Ｓｗａｒｍ Decode" } });
+    expect(screen.getByText(/0 \/ 84 项 MOD 与支撑组件 · 另有 1 个组内提交/)).toBeTruthy();
+    expect(screen.queryByText(/当前条件没有匹配/)).toBeNull();
+    const before = router.state.location.search;
+    fireEvent.click(screen.getByRole("link", { name: "SwarmEvolve" }));
+    expect(router.state.location.pathname).toBe("/group-mods/swarmevolve");
+    expect(screen.getByRole("link", { name: /Bonus 样例与性能/ }).getAttribute("href")).toBe("https://vllm-hust.sage.org.ai/bonus.html#swarmevolve");
+    expect(screen.getByRole("heading", { name: "SwarmEvolve", level: 1 })).toBeTruthy();
+    expect(screen.getByText(/dev12\+speed2/)).toBeTruthy();
+    expect(document.querySelector("[data-public-reader-version]")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "返回 MOD 目录与筛选" }));
+    expect(router.state.location.search).toBe(before);
+    expect(screen.getByDisplayValue("Ｓｗａｒｍ Decode")).toBeTruthy();
+  });
+
+  it("honours legacy Decode, runtime and text filters", () => {
+    open("/group-mods?stage=decode&kind=runtime_mod&q=rollout");
+    expect(screen.getByRole("link", { name: "SwarmEvolve" })).toBeTruthy();
+    expect(screen.getByText(/官网归类为循环生成（Decode）/)).toBeTruthy();
+  });
+
+  it.each(["stage=prefill", "kind=tool_mod", "team=other", "registryStatus=implemented", "comparison=direct", "category=投机解码"])("does not misclassify the submission under %s", filter => {
+    open("/group-mods?search=SwarmEvolve&" + filter);
+    expect(screen.queryByRole("link", { name: "SwarmEvolve" })).toBeNull();
+  });
+
+  it("never injects a live profile into an archived detail", () => {
+    open("/group-mods/swarmevolve?snapshot=" + archivedBundle.payloadSha256);
+    expect(screen.getByText(/未找到所指定的 MOD/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "SwarmEvolve" })).toBeNull();
   });
 });

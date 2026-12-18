@@ -34,6 +34,11 @@ it("loads the real MOD search after opening and recalls reviewed PRs and papers"
     const name = atlas.mods.find(mod => mod.id === id)!.displayName;
     await screen.findByRole("option", { name: new RegExp(name) });
   }
+  fireEvent.change(field, { target: { value: "SwarmEvolve" } });
+  const submission = await screen.findByRole("option", { name: /SwarmEvolve/ });
+  expect(submission.textContent).toContain("组内提交");
+  fireEvent.click(submission);
+  await waitFor(() => expect(screen.getByTestId("search-route").textContent).toBe("/group-mods/swarmevolve"));
   fireEvent.change(field, { target: { value: "#69401" } });
   const name = atlas.mods.find(mod => mod.id === "gdn-optimizations")!.displayName;
   fireEvent.click(await screen.findByRole("option", { name: new RegExp(name) }));

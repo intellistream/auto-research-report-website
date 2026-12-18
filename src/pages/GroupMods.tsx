@@ -11,6 +11,8 @@ import { inferenceStageNames, isInferenceStage, legacyStageLabels } from "../fea
 import { StageDistribution } from "../features/group-mods/StageDistribution";
 import "../features/group-mods/group-mods.css";
 import ResearchAtlas from "../features/group-mods/ResearchAtlas";
+import { SwarmEvolveProfile } from "../features/group-mods/SwarmEvolveProfile";
+import { swarmEvolve } from "../features/group-mods/swarmevolve";
 import { ResearchCompanion } from "../features/group-mods/ResearchCompanion";
 import { findComparisonByRelation } from "../features/group-mods/research-comparisons";
 import { isResearchAtlasRoute, researchAtlas, researchDirectoryQuery, researchHref, researchStage } from "../features/group-mods/research-atlas";
@@ -40,11 +42,18 @@ export default function GroupMods() {
      relation: query.get("relation"),
    })}/>;
  }
+ // Pinned snapshots and any future atlas registration take precedence over the live submission.
+ if (segment===swarmEvolve.componentId) {
+   if ((view && !["overview","research","research-community"].includes(view)) || query.has("relation") || query.has("question")) {
+     return <Empty>未找到所指定的 MOD、视图、关系或问题。</Empty>;
+   }
+   return <SwarmEvolveProfile back={groupHref(null,query,{view:view==="overview"?null:view})}/>;
+ }
  const oldStatus=query.get("relationStatus");
  if (!segment) return <Navigate replace to={researchHref(query,{
    view:"research-community", search:query.get("search")??query.get("q"), q:null,
    comparison:query.get("comparison")??(oldStatus==="supported"?"direct":oldStatus==="rejected"?"no":null), relationStatus:null,
-   stage:researchStage(query),kind:null,snapshot:null,mod:null,status:null,review:null,relation:null,
+   stage:researchStage(query),snapshot:null,mod:null,status:null,review:null,relation:null,
  })}/>;
  return <ResearchAtlas/>;
 }

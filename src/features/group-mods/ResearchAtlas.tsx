@@ -4,6 +4,8 @@ import { Fragment, useEffect, useRef } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { Badge, Empty, External, PyramidKvMmluEvidence } from "./components";
 import { ResearchDirections } from "./ResearchDirections";
+import { matchesSwarmEvolve, SwarmEvolveCard } from "./SwarmEvolveProfile";
+import { swarmEvolve } from "./swarmevolve";
 import { inferenceStageNames } from "./stages";
 import { mappedStages, researchStage, filterResearchMods, researchAtlas, researchHref, researchStatusLabels, researchTeamLabels } from "./research-atlas";
 import { comparisonLabels, comparisonReviewedOn, comparisonSearchText, comparisonTypes, countResearchComparisons, researchComparisons } from "./research-comparisons";
@@ -18,6 +20,7 @@ const pageSize = 10;
 const directory = researchAtlas.categories.flatMap(category =>
   researchAtlas.mods.filter(mod => mod.classification === category.id)
 );
+const hasSubmission = !researchAtlas.mods.some(mod => mod.id === swarmEvolve.componentId);
 const mappedCount = directory.filter(mod => mappedStages(mod.id).length > 0).length;
 
 export default function ResearchAtlas() {
@@ -60,6 +63,7 @@ export default function ResearchAtlas() {
       }
     }
   }, [requestedId, page]);
+  const showSubmission = hasSubmission && (!compact || page === 1) && matchesSwarmEvolve(query);
   const availableStatuses = countResearchComparisons(matchingMods.map(mod => mod.id));
   const returnHref = researchHref(query, { researchMod: null, section: null, relation: null });
   const companionQuery = new URLSearchParams({ directory: returnHref.split("?")[1] ?? "" });
@@ -144,10 +148,11 @@ export default function ResearchAtlas() {
         {["category", "team", "registryStatus", "comparison", "search", "stage"].some(key => query.get(key)) &&
           <button type="button" onClick={() => setQuery(communityView ? { view: "research-community" } : {})}>重置筛选</button>}
       </div>
-      <p id="mod-results" tabIndex={-1} className="gm-result" role="status">{stage && inferenceStageNames[stage] + " · "}{compact && visible.length ? <>第 {start + 1}–{start + rows.length} 项 · 共 {visible.length} 项{visible.length < directory.length && "匹配"}</> : <>{visible.length} / {directory.length} 项 MOD 与支撑组件</>}</p>
+      <p id="mod-results" tabIndex={-1} className="gm-result" role="status">{stage && inferenceStageNames[stage] + " · "}{compact && visible.length ? <>第 {start + 1}–{start + rows.length} 项 · 共 {visible.length} 项{visible.length < directory.length && "匹配"}</> : <>{visible.length} / {directory.length} 项 MOD 与支撑组件</>}{showSubmission && " · 另有 1 个组内提交"}</p>
+      {showSubmission && <SwarmEvolveCard query={query} />}
       {visible.length ? <div className={compact ? "gm-directory" : "gm-grid"}>{rows.map(mod => <ResearchCard key={mod.id} mod={mod} comparison={researchComparisons.get(mod.id)}
           showComparison={communityView} href={researchHref(query, { researchMod: mod.id })} compareHref={researchHref(query, { researchMod: mod.id, section: "compare" })} />)}</div>
-        : <Empty>当前条件没有匹配的 MOD，可以调整或重置筛选。</Empty>}
+        : !showSubmission && <Empty>当前条件没有匹配的 MOD，可以调整或重置筛选。</Empty>}
       {compact && pages > 1 && <CatalogPages page={page} pages={pages} query={query} />}
       {!stage && <ResearchDirections count={visible.length} showComparisons={communityView} selected={query.get("category")} onSelect={id => {
         update("category", id);
