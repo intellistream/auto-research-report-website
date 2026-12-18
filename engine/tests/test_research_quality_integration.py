@@ -62,6 +62,7 @@ def replay(tmp_path, monkeypatch):
                 Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
                 Path("/usr/share/fonts/truetype/arphic/uming.ttc"),
                 Path("/mnt/c/Windows/Fonts/simhei.ttf"),
+                Path("/System/Library/Fonts/STHeiti Light.ttc"),
             )
             if path.is_file()
         ),
