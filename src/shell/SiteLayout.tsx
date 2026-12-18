@@ -12,7 +12,6 @@ import {
   Moon,
   Search,
   Sun,
-  Users,
   X,
 } from "lucide-react";
 import { clearHomeQuestion } from "../pages/research-prefill";
@@ -47,6 +46,15 @@ function getInitialTheme(): "light" | "dark" {
 }
 
 const searchShortcut = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+
+function InferenceLabLink() {
+  return (
+    <a className="site-inference-lab" href="https://ws.sage.org.ai/" target="_blank" rel="noopener noreferrer"
+      aria-label="推理实验室（在新标签页打开）">
+      推理实验室 <ArrowUpRight size={14} aria-hidden />
+    </a>
+  );
+}
 
 export default function SiteLayout({
   catalog,
@@ -235,10 +243,7 @@ export default function SiteLayout({
               <Search size={15} aria-hidden />
               研究查询
             </NavLink>
-            <NavLink to="/contributors">
-              <Users size={15} aria-hidden />
-              贡献者
-            </NavLink>
+            <InferenceLabLink />
           </nav>
 
           <div className="site-header-actions">
@@ -299,10 +304,7 @@ export default function SiteLayout({
               <Search size={16} aria-hidden />
               研究查询
             </NavLink>
-            <NavLink to="/contributors">
-              <Users size={16} aria-hidden />
-              贡献者
-            </NavLink>
+            <InferenceLabLink />
           </nav>
         )}
       </header>
@@ -364,9 +366,6 @@ export default function SiteLayout({
                 <li>
                   <Link to="/group-mods">组内 MOD</Link>
                 </li>
-                <li>
-                  <Link to="/contributors">项目贡献者</Link>
-                </li>
               </ul>
             </div>
             <div>
@@ -395,6 +394,9 @@ export default function SiteLayout({
                   <a href="https://github.com/vllm-project/vllm-ascend" target="_blank" rel="noopener noreferrer">
                     vLLM Ascend GitHub <ArrowUpRight size={13} aria-hidden />
                   </a>
+                </li>
+                <li>
+                  <Link to="/contributors">贡献者</Link>
                 </li>
               </ul>
             </div>

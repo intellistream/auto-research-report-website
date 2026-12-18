@@ -27,6 +27,36 @@ afterEach(() => {
   vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks();
 });
 
+it.each(["public", "enabled"])("links both navigation menus to the external inference lab in %s mode", async mode => {
+  vi.stubEnv("VITE_WORKBENCH_MODE", mode);
+  show();
+  const header = within(screen.getByRole("banner"));
+  if (mode === "enabled") await header.findByRole("link", { name: "登录" });
+  fireEvent.click(header.getByRole("button", { name: "展开导航菜单" }));
+  for (const name of ["主导航", "移动端主导航"]) {
+    const nav = within(header.getByRole("navigation", { name }));
+    const link = nav.getByRole("link", { name: /推理实验室/ });
+    expect(nav.getAllByRole("link").at(-1)).toBe(link);
+    expect(link.getAttribute("href")).toBe("https://ws.sage.org.ai/");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(nav.getByRole("link", { name: "研究查询" }).getAttribute("href")).toBe("/research");
+  }
+});
+
+it.each(["public", "enabled"])("keeps one contributors link under the ecosystem heading in %s mode", async mode => {
+  vi.stubEnv("VITE_WORKBENCH_MODE", mode);
+  show();
+  const header = within(screen.getByRole("banner"));
+  if (mode === "enabled") await header.findByRole("link", { name: "登录" });
+  fireEvent.click(header.getByRole("button", { name: "展开导航菜单" }));
+  const footer = within(screen.getByRole("contentinfo"));
+  const ecosystem = footer.getByRole("heading", { name: "生态与源码" }).parentElement!;
+  const link = within(ecosystem).getByRole("link", { name: "贡献者" });
+  expect(link.getAttribute("href")).toBe("/contributors");
+  expect(document.querySelectorAll('a[href="/contributors"]')).toHaveLength(1);
+});
+
 describe.each(["light", "dark"])("public mirror banner in %s theme", theme => {
   it.each(["public", ""])("shows the exact archive notice without requests in public mode %j", async mode => {
     vi.stubEnv("VITE_WORKBENCH_MODE", mode);
