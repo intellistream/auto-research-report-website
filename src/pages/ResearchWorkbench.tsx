@@ -1,5 +1,6 @@
 import LoadingSkeleton from "../shell/LoadingSkeleton";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { clearHomeQuestion, homeQuestion, retainForSignIn } from "./research-prefill";
 import { Github } from "lucide-react";
@@ -7,13 +8,27 @@ import { Notice } from "./workbench-ui";
 import { useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
 import { adminLocation, archivesLocation, safeResearchContext, loginRouteFor, safeNextPath, githubLoginHref, registerRouteFor } from "./workbench-navigation";
 import { WorkbenchError, type Session, type WorkbenchApi } from "./workbench-api";
-import WorkbenchWorkspace from "./WorkbenchWorkspace";
-import WorkbenchAgentWorkspace from "./WorkbenchAgentWorkspace";
-import WorkbenchAdmin from "./WorkbenchAdmin";
-import WorkbenchArchives from "./WorkbenchArchives";
 import "./workbench.css";
 import "./workbench-agent.css";
 import "./workbench-agent-layout.css";
+
+const WorkbenchWorkspace = lazy(() => import("./WorkbenchWorkspace"));
+const WorkbenchAgentWorkspace = lazy(() => import("./WorkbenchAgentWorkspace"));
+const WorkbenchAdmin = lazy(() => import("./WorkbenchAdmin"));
+const WorkbenchArchives = lazy(() => import("./WorkbenchArchives"));
+
+// Each view loads independently so a slow or failed import cannot discard a draft in another view.
+function WorkbenchView({ name, hidden, children }: {
+  name: "research" | "archives" | "admin"; hidden: boolean; children: ReactNode;
+}) {
+  return <div hidden={hidden} data-workbench-view={name}>
+    <AsyncLoadBoundary fallback={<PageLoadError siteUnavailable={name === "research"} />}>
+      <Suspense fallback={<LoadingSkeleton layout="section" label="正在加载工作台…" />}>
+        {children}
+      </Suspense>
+    </AsyncLoadBoundary>
+  </div>;
+}
 
 export default function ResearchWorkbench() {
   const state = useWorkbenchSession(), location = useLocation(), navigate = useNavigate();
@@ -96,15 +111,19 @@ function SignedWorkbench({ api: sourceApi, session, available, routineRevalidati
   }, [admin, archives, location.key]);
   const search = admin || archives ? context.path.slice(context.path.indexOf("?") < 0 ? context.path.length : context.path.indexOf("?")) : location.search;
   return <>
-    {(visitedResearch || (!admin && !archives)) && <div hidden={admin || archives} data-workbench-view="research">
+    {(visitedResearch || (!admin && !archives)) && <WorkbenchView name="research" hidden={admin || archives}>
       {isPersonalAgent ? <WorkbenchAgentWorkspace initialQuestion={initialQuestion} api={api} session={session} available={available} routineRevalidating={routineRevalidating} sessionValidation={sessionValidation} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} onClearMemory={onClearMemory} notifyAuthRejected={notifyAuthRejected} />
         : <WorkbenchWorkspace initialQuestion={initialQuestion} ownerId={session.member.user_id} api={api} available={available} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} />}
-    </div>}
+    </WorkbenchView>}
     {archives && <header className="wb-top wb-admin-heading"><div><span className="wb-eyebrow">个人研究工作台</span><h1>已归档报告</h1></div><Link className="wb-button" to={context.path} state={{ researchRestore: context }}>返回我的研究</Link></header>}
-    {(visitedArchives || archives) && <div hidden={!archives} data-workbench-view="archives"><WorkbenchArchives api={api} available={available && archives} onDeleteConfirmed={id => setDeletedReports(old => new Set([...old, id]))} /></div>}
+    {(visitedArchives || archives) && <WorkbenchView name="archives" hidden={!archives}>
+      <WorkbenchArchives api={api} available={available && archives} onDeleteConfirmed={id => setDeletedReports(old => new Set([...old, id]))} />
+    </WorkbenchView>}
     {admin && <header className="wb-top wb-admin-heading"><div><span className="wb-eyebrow">个人研究工作台 / 管理</span><h1>管理后台</h1></div>
       <Link className="wb-button" to={context.path} state={{ researchRestore: context }}>返回我的研究</Link></header>}
-    {session.member.is_admin ? (visitedAdmin || admin) && <div hidden={!admin} data-workbench-view="admin"><WorkbenchAdmin api={api} available={available} readOnly={session.member.read_only} /></div>
+    {session.member.is_admin ? (visitedAdmin || admin) && <WorkbenchView name="admin" hidden={!admin}>
+      <WorkbenchAdmin api={api} available={available} readOnly={session.member.read_only} />
+    </WorkbenchView>
       : admin && <Notice error>当前账号没有管理权限。请返回本人的研究，或使用具有管理权限的账号登录。</Notice>}
   </>;
 }

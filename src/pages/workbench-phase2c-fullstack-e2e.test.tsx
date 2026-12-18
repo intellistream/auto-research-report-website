@@ -176,7 +176,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
   }, 30000);
   it("hands a precise private selection to the floating workspace and completes authenticated HTTP/SSE without sending client quote text", async () => {
     const mounted = mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`, true);
-    await readyAgent(); await screen.findByRole("article", { name: "结构化报告" });
+    await readyAgent(LIVE_UI_TIMEOUT); await screen.findByRole("article", { name: "结构化报告" });
     const before = jar.requests(/\/turns$/, "POST").length;
     expect(selectNestedText()).toBe("📝乙🚀𠀀");
     // The reader loads notes independently; selection actions stay disabled until it settles.
