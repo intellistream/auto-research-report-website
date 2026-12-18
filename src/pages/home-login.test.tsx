@@ -18,7 +18,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each([true, false])("keeps an unsent home question across GitHub navigation via login=%s", async viaLogin => {
+it("keeps an unsent home question across sign-in and GitHub navigation", async () => {
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
   render(<MemoryRouter><Routes>
     <Route path="/" element={<AskResearch />} />
@@ -29,7 +29,7 @@ it.each([true, false])("keeps an unsent home question across GitHub navigation v
   fireEvent.change(screen.getByLabelText("研究问题"), { target: { value: question } });
   fireEvent.click(screen.getByLabelText("进入研究查询"));
   expect(await screen.findByText(question)).toBeTruthy();
-  if (viaLogin) fireEvent.click(screen.getByText("前往登录"));
+  fireEvent.click(screen.getByRole("link", { name: "登录后继续" }));
   const github = await screen.findByText("使用 GitHub 账号登录");
   expect(github.getAttribute("href")).toBe("/auth/github/login?return_to=%2F%23%2Fresearch");
   github.addEventListener("click", event => event.preventDefault());

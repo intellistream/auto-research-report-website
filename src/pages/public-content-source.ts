@@ -12,7 +12,7 @@ export type PublicSource = { kind: "daily" | "topic" | "page"; id: string; versi
 export function readerKind(source: PublicSource): PublicSource["kind"] {
   if (source.kind !== "page") return source.kind;
   if (/^topics(?:-|$)/.test(source.id)) return "topic";
-  if (/^reports(?:-|$)/.test(source.id)) return "daily";
+  if (/^reports-/.test(source.id)) return "daily";
   return "page";
 }
 export type PublicTarget = { dailyReportId: string; anchor: string; title?: string };

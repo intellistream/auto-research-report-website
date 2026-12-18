@@ -96,7 +96,8 @@
 .wb-comments-meta strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wb-comments-meta time { margin-left: auto; font-size: 12px; color: var(--ink-tertiary); white-space: nowrap; }
 .wb-comments-text { -webkit-line-clamp: 3; }
-.wb-comments-hint { display: block; font-size: 12px; color: var(--brand-primary); margin-top: 8px; }
+.wb-comments .wb-comments-hint { display: block; padding: 6px 16px 12px; font-size: 13px; color: var(--brand-primary); }
+.wb-comments .wb-comments-hint:hover { text-decoration: underline; }
 .wb-comments .topic-discussion { padding: 0 16px 14px; }
 .wb-comments .topic-discussion ol { padding: 0; max-height: 38dvh; overscroll-behavior: contain; }
 .wb-comments .topic-discussion li { gap: 7px; padding-top: 0; }

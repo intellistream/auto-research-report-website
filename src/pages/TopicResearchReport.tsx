@@ -103,7 +103,7 @@ function IndependentReview({ report }: { report: ResearchReport }) {
   </section>;
 }
 
-const gapStatus: Record<string, string> = { open: "开放问题", hypothesis: "待验证假设", "evidence-gap": "证据缺口", resolved: "已补充证据" };
+const gapStatus: Record<string, string> = { open: "开放问题", hypothesis: "待验证假设", "evidence-gap": "资料不足", resolved: "已有资料" };
 const referenceKind: Record<Reference["kind"], string> = { paper: "论文", pr: "工程 PR", documentation: "官方文档与源码", methodology: "综述方法" };
 
 function useFrozenVersion(topicId: string, version: string | null | undefined, expected?: ResearchReport) {

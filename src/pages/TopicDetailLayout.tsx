@@ -52,7 +52,6 @@ export default function TopicDetailLayout({
         <ArrowLeft size={16} aria-hidden="true" /> 专题目录
       </Link>
       <header className="topic-detail-header" id={headerId} tabIndex={headerId ? -1 : undefined}>
-        <p className="topic-detail-kicker">技术专题</p>
         <h1>{title}</h1>
         <p className="topic-detail-subtitle">{subtitle}</p>
       </header>

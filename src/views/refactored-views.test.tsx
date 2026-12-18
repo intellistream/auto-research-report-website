@@ -44,7 +44,7 @@ describe("refactored website views", () => {
     expect(html).not.toContain("展开完整推理生命周期连线全图");
     expect(html).toContain("ACL Graph：昇腾推理图执行");
     expect(html).toContain("核心推理技术专题");
-    expect(html).toContain("探索推理全景");
+    expect(html).toContain('href="/reports/latest"');
     expect(html).toContain('href="/topics/kv-reuse"');
     expect(html).toContain('href="/topics/pd-disaggregation"');
     expect(html).toContain('href="/group-mods?view=research-community"');
@@ -72,11 +72,8 @@ describe("refactored website views", () => {
       </MemoryRouter>,
     );
 
-    expect(html).toContain("日报档案");
-    expect(html).toContain("累计发布期次");
-    expect(html).toContain("2026 年 11 月");
-    expect(html).toContain("2026 年 10 月");
-    expect(html).toContain("历史 Word 原件归档 ZIP");
+    for (const day of days) expect(html).toContain(`href="/reports/${day}"`);
+    expect(html.indexOf(days[0])).toBeLessThan(html.indexOf(days.at(-1)!));
   });
 
   it("parses engineering entry anatomy (问题 / 方法 / 边界 / 原始来源) cleanly in the report reader", () => {

@@ -220,3 +220,11 @@
   }
 }
 @media print { .site-reader-tools { display: none; } }
+
+.public-notes-drawer:has(.public-notes-signin) {
+  top: calc(var(--header-height, 64px) + 12px); right: 14px; bottom: auto; height: auto;
+  width: min(300px, calc(100vw - 28px)) !important; border-radius: 14px; border: 1px solid var(--border-default);
+}
+.public-notes-drawer:has(.public-notes-signin) .public-notes-resizer { display: none; }
+.public-notes-signin { padding: 16px; }
+.public-notes-signin a { display: block; text-align: center; padding: 11px; background: var(--brand-primary); color: var(--ink-inverse); border-radius: 8px; }

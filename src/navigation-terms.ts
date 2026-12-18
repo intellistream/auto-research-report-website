@@ -14,5 +14,6 @@ export function normalizeTerms(text: string) {
   return text.normalize("NFKC").toLowerCase()
     .replace(/投机解码|speculative[\s-]+decoding/g, "推测解码")
     .replace(/p\s*\/?\s*d\s*分离/g, "p/d 分离")
-    .replace(/kv\s*(?:缓存|cache)?\s*(?:复用|reuse)/g, "kv 复用");
+    .replace(/kv\s*(?:缓存|cache)?\s*(?:复用|reuse)/g, "kv 复用")
+    .replace(/kv[\s_-]*(?:缓存|cache)/g, "kv缓存");
 }

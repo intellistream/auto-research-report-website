@@ -81,10 +81,6 @@
   line-height: 1.22;
 }
 
-.reader-intro-deck {
-  margin-bottom: 16px;
-}
-
 .reader-deck-line {
   margin: 4px 0;
   color: var(--ink-secondary);
@@ -123,9 +119,11 @@
   right: 0;
   top: calc(100% + 6px);
   z-index: 40;
-  min-width: 190px;
+  width: min(350px, 82vw);
   margin: 0;
-  padding: 6px;
+  padding: 14px;
+  max-height: 55vh;
+  overflow: auto;
   list-style: none;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
@@ -314,17 +312,6 @@
   margin-bottom: 14px;
 }
 
-.reader-section-num {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-bottom: 4px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: var(--brand-primary);
-}
 
 .reader-section-head h2 {
   margin: 0;
@@ -804,3 +791,20 @@
   .reader-toc-wrap .reader-toc.open { position:absolute; inset-inline:0; top:100%; z-index:1; max-height:calc(100dvh - var(--header-height) - 80px); overflow:auto; overscroll-behavior:contain; box-shadow:var(--shadow-md); background:var(--bg-surface) }
   .reader-article section[id] { scroll-margin-top:calc(var(--header-height) + 68px) }
 }
+.reader-counts-and-downloads { font-size: 14px; color: var(--ink-secondary); }
+.reader-count-details summary { color: var(--ink-secondary); font-size: 14px; cursor: pointer; }
+.reader-summary-callout .reader-count-details { margin-bottom: 8px; }
+@media (max-width: 760px) {
+  .reader-v3 .reader-masthead { padding: 14px; }
+  .reader-v3 .reader-masthead-top { margin-bottom: 10px; padding-bottom: 10px; }
+  .reader-v3 .reader-counts-and-downloads { gap: 4px; padding: 0; border: none; font-size: 13px; }
+  .reader-v3 .reader-version-dropdown summary { font-size: 13px; border: 0; padding: 4px; background: none; }
+  .reader-v3 .reader-filter-bar { gap: 8px; padding: 8px; }
+  .reader-v3 .segmented-pills { gap: 2px; }
+  .reader-v3 .segmented-pills button { padding-inline: 6px; }
+  .reader-v3 .reader-inline-search input { font-size: 16px; }
+  .reader-version-dropdown { position: static; }
+  .reader-counts-and-downloads { position: relative; }
+}
+
+.reader-v3 .reader-lead { display: block; width: fit-content; margin: 0 0 14px; font-size: 16px; line-height: 1.6; text-decoration: none; overflow-wrap: anywhere; }

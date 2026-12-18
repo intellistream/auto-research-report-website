@@ -396,12 +396,11 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
   };
 
   return <OriginalNotesDrawer open={open} onOpen={() => setOpen(true)} onClose={close} onCollapse={() => setOpen(false)}
-    count={groups.current.length} subtitle={rich ? "仅自己可见" : `${source.kind === "daily" ? "日报" : "专题"} · ${source.id}`} id="public-notes-drawer">
+    count={groups.current.length} subtitle={!session || rich ? "仅自己可见" : `${source.kind === "daily" ? "日报" : "专题"} · ${source.id}`} id="public-notes-drawer">
         {session && quota && <p className="public-notes-empty" role="status">本人笔记 {quota.used} / {quota.limit} 条{quota.remaining === 0 ? " · 已达上限，可编辑或删除已有笔记，删除后可新增。" : ""}</p>}
         {!session ? (
-          <div className="public-notes-empty">
-            <p>请先登录后使用笔记。{login && <a href={login}>登录并返回此处</a>}</p>
-            <button type="button" className="public-notes-back" onClick={close}>返回阅读</button>
+          <div className="public-notes-signin">
+            {login ? <a href={login}>登录并返回此处</a> : <p>登录暂不可用</p>}
           </div>
         ) : editor ? (
           <WorkbenchNoteEditor key={editor.externalNoteId}

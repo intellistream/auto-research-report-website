@@ -74,7 +74,6 @@ function DirectionTable({ selected, onSelect, showComparisons, count }: Directio
     <header>
       <div>
         <h2 id="research-directions">按研究方向查看</h2>
-        <p>九个研究方向与一类基础支撑，每项只计一次。点击圆环或方向筛选目录，再次点击可取消。</p>
       </div>
       {current && <button type="button" className="direction-go" onClick={() => {
         const target = document.getElementById("mod-results");

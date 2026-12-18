@@ -14,7 +14,6 @@ export default function TopicSkeleton({ directory = false }: { directory?: boole
       <Link className="topic-back" to="/topics"><ArrowLeft size={16} aria-hidden="true" /> 专题目录</Link>
       <div aria-busy="true" aria-label="专题内容" role="status">
         <header className="topic-skeleton-header">
-          <p className="topic-detail-kicker">技术专题</p>
           {title ? <h1>{title}</h1> : <div className="topic-skeleton-heading" aria-hidden="true"><span className="topic-skeleton-title" /></div>}
           <p className="topic-detail-subtitle"><span className="topic-skeleton-description" /></p>
         </header>

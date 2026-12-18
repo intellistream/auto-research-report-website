@@ -1,5 +1,5 @@
 import { navigationTerm } from "../navigation-terms";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useCallback, type ReactNode } from "react";
 import { preloadTopicReader } from "./BrowserTopicPages";
 import { Link } from "react-router-dom";
@@ -50,7 +50,7 @@ export default function TopicDirectoryCard({
         {summary && <span className="topic-meta">{summary}</span>}
       </div>
       <h2>
-        {path ? <Link to={path} {...intent}>{workbench ? navigationTerm(title) : title} <ArrowUpRight size={16} aria-hidden="true" /></Link> : title}
+        {path ? <Link to={path} {...intent}>{workbench ? navigationTerm(title) : title} <ArrowRight size={16} aria-hidden="true" /></Link> : title}
       </h2>
       <div className="topic-directory-content">
         <p className="topic-directory-description">{description}</p>

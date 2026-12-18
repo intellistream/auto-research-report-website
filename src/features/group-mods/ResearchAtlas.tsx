@@ -1,7 +1,7 @@
 import { navigationTerm } from "../../navigation-terms";
 import { Link, useSearchParams } from "react-router-dom";
 import { Fragment, useEffect, useRef } from "react";
-import { Boxes, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { Badge, Empty, External, PyramidKvMmluEvidence } from "./components";
 import { ResearchDirections } from "./ResearchDirections";
 import { inferenceStageNames } from "./stages";
@@ -74,29 +74,23 @@ export default function ResearchAtlas() {
   return <div className="gm-page gm-atlas">
     <header className="gm-hero">
       <div>
-        <span className="gm-eyebrow"><Boxes size={16} aria-hidden />GROUP RESEARCH</span>
+        {requestedId && <Link className="gm-back" aria-label="返回 MOD 目录与筛选" to={returnHref}>组内 MOD ›</Link>}
         <h1>{selected?.displayName ?? (communityView ? "MOD 与社区对照" : "组内 MOD")}</h1>
-        <p>{selected ? selected.subcategory : "按研究方向和团队查看每项 MOD 解决的问题、采用的方法和已有结果。"}</p>
+        {selected && <p>{selected.subcategory}</p>}
         <div className="gm-hero-meta"><span>取材截至 {researchAtlas.asOf}</span><External href="https://vllm-hust.sage.org.ai/plugins.html">插件页</External></div>
       </div>
       {compact && !requestedId && <div className="directory-summary" data-selection-ignore="true">
         <div><strong>{directory.length}</strong><span>全部条目</span></div>
         <div><strong>{researchAtlas.categories.length}</strong><span>目录分类</span></div>
-        {scope.length > 0 && <button className="gm-jump" type="button" onClick={() => {
-          const list = document.getElementById("mod-catalog");
-          list?.focus({ preventScroll: true });
-          list?.scrollIntoView();
-        }}>跳到 MOD 目录 · {visible.length} 项 ↓</button>}
       </div>}
     </header>
-    <nav className="gm-nav" aria-label="组内 MOD 导航">
+    {!requestedId && <nav className="gm-nav" aria-label="组内 MOD 导航">
       <Link aria-current={!communityView ? "page" : undefined} to={stage ? researchHref(new URLSearchParams(returnHref.split("?")[1]), { view: "research" }) : "/group-mods"}>研究概览</Link>
       <Link aria-current={communityView ? "page" : undefined} to={researchHref(new URLSearchParams(returnHref.split("?")[1]), {view:"research-community"})}>MOD 与社区对照</Link>
       <Link to={"/group-mods/questions?" + companionQuery}>后续研究问题</Link>
       <Link to={"/group-mods/sources?" + companionQuery}>来源与口径</Link>
-    </nav>
+    </nav>}
     {requestedId ? <>
-      <Link className="gm-back" to={returnHref}>返回 MOD 目录与筛选</Link>
       {selected ? <>
         {selected.id === "pyramidkv-ascend-migration" && <PyramidKvMmluEvidence />}
         <nav className="gm-tabs" aria-label="MOD 详情">
@@ -128,15 +122,14 @@ export default function ResearchAtlas() {
           </button>)}
         </div>
       </section>}
-      {!stage && <ResearchDirections count={visible.length} showComparisons={communityView} selected={query.get("category")} onSelect={id => update("category", id)} />}
       {scope.length > 0 && <>
-      {compact && <h2 id="mod-catalog" tabIndex={-1}>MOD 目录</h2>}
       <div className="gm-filters">
         <label className="gm-search"><span><Search size={15} aria-hidden />检索 MOD</span>
           <input value={query.get("search") ?? ""} onChange={e => update("search", e.target.value)} placeholder="名称、问题、PR 编号或人员" /></label>
         <label>研究方向<select value={query.get("category") ?? ""} onChange={e => update("category", e.target.value)}>
           <option value="">全部方向</option>{researchAtlas.categories.map(c => <option key={c.id} value={c.id}>{navigationTerm(c.name)}</option>)}
         </select></label>
+        <details className="gm-extra"><summary>更多筛选</summary>
         <label>团队归属<select value={query.get("team") ?? ""} onChange={e => update("team", e.target.value)}>
           <option value="">全部团队</option>{teams.map(t => <option key={t.id} value={t.id}>{t.label}（{t.count}）</option>)}
         </select></label>
@@ -147,22 +140,31 @@ export default function ResearchAtlas() {
           <option value="">全部判定（{matchingMods.length}）</option>
           {comparisonTypes.map(kind => <option key={kind} value={kind}>{comparisonLabels[kind]}（{availableStatuses[kind]}）</option>)}
         </select></label>
-        <button type="button" onClick={() => setQuery(communityView ? { view: "research-community" } : {})}>重置筛选</button>
+        </details>
+        {["category", "team", "registryStatus", "comparison", "search", "stage"].some(key => query.get(key)) &&
+          <button type="button" onClick={() => setQuery(communityView ? { view: "research-community" } : {})}>重置筛选</button>}
       </div>
       <p id="mod-results" tabIndex={-1} className="gm-result" role="status">{stage && inferenceStageNames[stage] + " · "}{compact && visible.length ? <>第 {start + 1}–{start + rows.length} 项 · 共 {visible.length} 项{visible.length < directory.length && "匹配"}</> : <>{visible.length} / {directory.length} 项 MOD 与支撑组件</>}</p>
-      {compact && pages > 1 && <CatalogPages page={page} pages={pages} query={query} />}
       {visible.length ? <div className={compact ? "gm-directory" : "gm-grid"}>{rows.map(mod => <ResearchCard key={mod.id} mod={mod} comparison={researchComparisons.get(mod.id)}
           showComparison={communityView} href={researchHref(query, { researchMod: mod.id })} compareHref={researchHref(query, { researchMod: mod.id, section: "compare" })} />)}</div>
         : <Empty>当前条件没有匹配的 MOD，可以调整或重置筛选。</Empty>}
-      {compact && pages > 1 && <CatalogPages page={page} pages={pages} query={query} bottom />}
+      {compact && pages > 1 && <CatalogPages page={page} pages={pages} query={query} />}
+      {!stage && <ResearchDirections count={visible.length} showComparisons={communityView} selected={query.get("category")} onSelect={id => {
+        update("category", id);
+        requestAnimationFrame(() => {
+          const results = document.getElementById("mod-results");
+          results?.focus({ preventScroll: true });
+          results?.scrollIntoView?.({ block: "center" });
+        });
+      }} />}
       </>}
     </>}
   </div>;
 }
 
-function CatalogPages({ page, pages, query, bottom }: { page: number; pages: number; query: URLSearchParams; bottom?: boolean }) {
+function CatalogPages({ page, pages, query }: { page: number; pages: number; query: URLSearchParams }) {
   const href = (n: number) => researchHref(query, { page: n === 1 ? null : String(n) });
-  return <nav className="gm-pages" aria-label={bottom ? "目录底部分页" : "目录分页"}>
+  return <nav className="gm-pages" aria-label="目录分页">
     {page > 1 && <Link to={href(page - 1)} aria-label="上一页"><ChevronLeft size={16} /></Link>}
     {Array.from({ length: pages }, (_, index) => {
       const n = index + 1;

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Eye, EyeOff, MessageCircle, X } from "lucide-react";
 import { resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSelection, type PublicSource } from "./public-content-source";
 import { TopicCommentForm, type CommentDraft, type Thread, type useTopicThreads } from "./WorkbenchTopicCommentForm";
@@ -36,6 +36,8 @@ export default function WorkbenchCommentPanel({
   const close = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLOListElement>(null);
   const selected = useRef<HTMLLIElement>(null);
+  const [expanded, setExpanded] = useState<string>();
+  useLayoutEffect(() => { if (!open) setExpanded(undefined); }, [open]);
   const active = discussion?.target.anchor;
   const identity = sourceIdentity(source);
   const { items, loading, error, retry } = comments;
@@ -62,9 +64,11 @@ export default function WorkbenchCommentPanel({
   useLayoutEffect(() => {
     if (selected.current && list.current) {
       const rail = list.current, item = selected.current;
-      rail.scrollTop += item.getBoundingClientRect().top - rail.getBoundingClientRect().top - 12;
+      const bounds = rail.getBoundingClientRect(), row = item.getBoundingClientRect();
+      if (row.top < bounds.top) rail.scrollTop += row.top - bounds.top;
+      else if (row.bottom > bounds.bottom) rail.scrollTop += Math.min(row.top - bounds.top, row.bottom - bounds.bottom);
     }
-  }, [discussion, index, !!items[0]?.author]);
+  }, [active, index]);
   function dismiss() {
     if (sending) return;
     onClose();
@@ -106,28 +110,31 @@ export default function WorkbenchCommentPanel({
       {error && <p role="alert">评论列表加载失败 <button type="button" onClick={retry}>重试</button></p>}
       {!rows.length && !error && (loading ? <div className="wb-comments-loading" role="status" aria-label="读取评论" /> :
         <div className="wb-comments-empty"><MessageCircle aria-hidden /><strong>本页还没有评论</strong>
-          {canPost && <p>选中一段原文，点击「添加评论」发起讨论。</p>}</div>)}
+          {canPost && <p>选中正文即可评论。</p>}</div>)}
       <ol className="wb-comments-list" ref={list} aria-label="按原文顺序排列的讨论">
         {rows.map(({ thread, selection }) => {
           const current = active === thread.anchor;
+          const showReplies = expanded === thread.anchor;
           return <li key={thread.anchor} ref={current ? selected : null} data-active={current}>
             <button type="button" className="wb-comments-item" disabled={!selection || sending}
-              aria-expanded={current} onClick={() => selection && onActivate(selection)}>
-              <span className="wb-comments-quote">{selection?.highlightText ?? "此处原文暂不可定位"}</span>
-              {!current && thread.author && <>
+              aria-current={current} onClick={() => selection && onActivate(selection)}>
+              <span className="wb-comments-quote">{selection?.highlightText ?? "找不到对应原文"}</span>
+              {!showReplies && thread.author && <>
                 <span className="wb-comments-meta"><span aria-hidden="true">{Array.from(thread.author)[0]}</span>
                   <strong>{thread.author}</strong>
                   {thread.createdAt && <time dateTime={thread.createdAt}>{new Date(thread.createdAt).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>}
                 </span>
                 <span className="wb-comments-text">{thread.text}</span>
               </>}
-              {!current && <span className="wb-comments-hint">{drafts.get(thread.anchor)?.text ? "有未发送的草稿" :
-                thread.count > 1 ? `${thread.count - 1} 条回复` : thread.author && canPost ? "回复" : "查看讨论"}</span>}
             </button>
-            {current && selection && <>
-              {unavailable && <p role="status">原文暂不可定位，仍可查看讨论。</p>}
-              <TopicCommentForm selection={selection} visible inPanel drafts={drafts} onSaving={onSaving} />
-            </>}
+            {current && unavailable && <p role="status">找不到对应原文</p>}
+            {selection && <button type="button" className="wb-comments-hint" disabled={sending}
+              aria-expanded={showReplies} onClick={() => setExpanded(showReplies ? undefined : thread.anchor)}>
+              {showReplies ? "收起讨论" : drafts.get(thread.anchor)?.text ? "继续回复" :
+                thread.count > 1 ? `${thread.count - 1} 条回复` : thread.text && Array.from(thread.text).length >= 160 ? "展开全文" : thread.author && canPost ? "回复" : "查看讨论"}
+            </button>}
+            {showReplies && selection &&
+              <TopicCommentForm selection={selection} visible inPanel preview={thread} drafts={drafts} onSaving={onSaving} />}
           </li>;
         })}
       </ol>

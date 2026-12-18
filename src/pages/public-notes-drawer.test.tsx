@@ -208,10 +208,9 @@ describe("public notes drawer", () => {
     mocks.session.current = null;
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "笔记" }));
-    expect(await screen.findByText(/后使用笔记/)).toBeTruthy();
     expect(screen.getByRole("dialog", { name: "原文笔记" })).toBeTruthy();
     expect(document.body.classList.contains("public-notes-open")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "返回阅读" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭笔记面板" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "原文笔记" })).toBeNull());
     expect(screen.getByRole("button", { name: "笔记" }).getAttribute("aria-expanded")).toBe("false");
   });

@@ -4,7 +4,10 @@ import type { Entry, Topic } from "./TopicPages";
 import { evidenceTimeline, safeTopicSource, type ResearchReport } from "./topic-report";
 import "./topic-research-report.css";
 
-export function EvidenceTimeline({ topic, report, scrollable = false }: { topic: Topic; report?: ResearchReport; scrollable?: boolean }) {
+export function EvidenceTimeline({ topic, report, scrollable = false, selectedDay, onSelectDay }: {
+  topic: Topic; report?: ResearchReport; scrollable?: boolean;
+  selectedDay?: string | null; onSelectDay?: (day: string) => void;
+}) {
   const rows = evidenceTimeline(topic, report);
   if (!rows.length) return report ? null : <p className="survey-muted">当前筛选下没有 PR 收录记录。</p>;
   const maximum = Math.max(1, ...rows.map((row) => row.synthesized + row.pending));
@@ -18,7 +21,7 @@ export function EvidenceTimeline({ topic, report, scrollable = false }: { topic:
         : <span><i className="synthesized" />收录 PR</span>}
     </div></div>
     <div className={scrollable ? "specdec-trend-scroll" : undefined} tabIndex={scrollable ? 0 : undefined} role={scrollable ? "region" : undefined} aria-label={scrollable ? "PR 收录趋势，可横向滚动查看全部日期" : undefined}>
-    <svg viewBox={`0 0 ${chartWidth} 185`} style={scrollable ? { minWidth: chartWidth } : undefined} role="img" aria-label={report
+    <svg viewBox={`0 0 ${chartWidth} 185`} style={scrollable ? { minWidth: chartWidth } : undefined} role={onSelectDay ? "group" : "img"} aria-label={report
       ? "按日报收录日统计的专题 PR 证据数量，区分已综合和待研究"
       : "按日报收录日统计的专题去重 PR 数量"}>
       <line x1="25" y1="145" x2={chartWidth - 15} y2="145" stroke="#dbe5df" />
@@ -28,20 +31,28 @@ export function EvidenceTimeline({ topic, report, scrollable = false }: { topic:
         const reviewed = (report ? row.synthesized : total) / maximum * 130;
         const x = 25 + index * cell + cell * .18;
         const description = report ? `${row.day}：已综合 ${row.synthesized} 条，待研究 ${row.pending} 条` : `${row.day}：收录 ${total} 条 PR`;
-        return <g key={row.day}>
+        return <g key={row.day} {...(onSelectDay && {
+          role: "button", tabIndex: 0, "aria-label": description, "aria-pressed": row.day === selectedDay,
+          onClick: () => onSelectDay(row.day),
+          onKeyDown: (event: React.KeyboardEvent) => {
+            if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelectDay(row.day); }
+          },
+        })}>
           <title>{description}</title>
+          {onSelectDay && <rect x={x - cell * .18} y={10} width={cell} height={165}
+            fill={row.day === selectedDay ? "var(--brand-soft)" : "transparent"} />}
           <rect x={x} y={145 - height} width={cell * .64} height={height} rx="2" fill="#e0e9e2" />
-          <rect x={x} y={145 - reviewed} width={cell * .64} height={reviewed} rx="2" fill="#367b61" />
+          <rect x={x} y={145 - reviewed} width={cell * .64} height={reviewed} rx="2" fill="var(--brand-primary)" />
           {(scrollable || index === 0 || index === rows.length - 1 || index % Math.max(1, Math.ceil(rows.length / 6)) === 0) &&
-            <text x={x + cell * .32} y="165" textAnchor="middle" fill="#6b7d72" fontSize="10">{scrollable && multiYear ? row.day : row.day.slice(5)}</text>}
+            <text x={x + cell * .32} y="165" textAnchor="middle" fill="var(--ink-secondary)" fontSize="10">{scrollable && multiYear ? row.day : row.day.slice(5)}</text>}
         </g>;
       })}
-      <text x="21" y="12" fill="#6b7d72" fontSize="10">{maximum} 条</text>
+      <text x="21" y="12" fill="var(--ink-secondary)" fontSize="10">{maximum} 条</text>
     </svg>
     </div>
     <figcaption>{report
       ? "数量来自日报取材索引，反映证据积累与研究进度；不用于比较技术性能或判断领域热度。"
-      : "按 PR 身份去重，日期为日报收录日，仅展示所选社区和子方向下有收录记录的日期。"}</figcaption>
+      : "按日报收录日统计，PR 已去重。"}</figcaption>
     <details className="survey-chart-data"><summary>查看图表数据</summary><div className="survey-table-wrap"><table>
       <thead><tr><th>日报收录日</th>{report ? <><th>已综合 PR</th><th>待研究 PR</th></> : <th>收录 PR</th>}</tr></thead>
       <tbody>{rows.map((row) => <tr key={row.day}><td>{row.day}</td>{report

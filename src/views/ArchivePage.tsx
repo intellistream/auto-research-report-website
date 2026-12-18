@@ -2,26 +2,16 @@ import inferenceStages from "../inference-stages.json";
 import { normalizeTerms } from "../navigation-terms";
 import { DailyReportReader } from "../pages/reader-pages";
 import { useReaderIntent } from "../pages/useReaderIntent";
-import "./report-controls.css";
-import { useMemo } from "react";
-import {
-  CalendarDays, Download,
-  ArrowRight,
-  ArrowUpRight,
-  GitPullRequest,
-  RotateCcw,
-  Search,
-  X,
-} from "lucide-react";
+import { startTransition, useMemo, useOptimistic, useRef, useState } from "react";
+import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Download, Layers, Search, SlidersHorizontal, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { IndexedPR } from "../pages/InferenceMap";
-import ReportCounts from "../pages/ReportCounts";
-import { historyArchive, useJson, type Catalog } from "../pages/report-preview-data";
+import { historyArchive, useJson, type Catalog, type Report } from "../pages/report-preview-data";
 import "./archive.css";
 
 const stageOptions = Object.entries(inferenceStages);
-const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+const sources: Record<string, string> = { vllm: "vLLM", ascend: "vLLM Ascend", papers: "含论文" };
 
 const stageMap: Record<string, string> = Object.fromEntries(stageOptions);
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
@@ -31,10 +21,38 @@ function getWeekday(day: string) {
   return Number.isNaN(d.getTime()) ? "" : weekdays[d.getUTCDay()];
 }
 
+function ArchiveSearch({ query, onSearch }: { query: string; onSearch: (value: string) => void }) {
+  // Keep keystrokes synchronous while the router updates the result list.
+  const [value, setValue] = useOptimistic(query);
+  const input = useRef<HTMLInputElement>(null);
+  function search(next: string) {
+    startTransition(() => {
+      setValue(next);
+      onSearch(next);
+    });
+  }
+  return <div>
+    <Search size={18} aria-hidden />
+    <input ref={input} type="search" aria-label="搜索日报" placeholder="搜日期、关键词或 PR 编号" value={value}
+      onChange={event => search(event.target.value)} />
+    {value && <button type="button" aria-label="清空搜索" onClick={() => {
+      search("");
+      input.current?.focus();
+    }}><X size={16} /></button>}
+  </div>;
+}
+
 export default function ArchivePage({ catalog, days }: { catalog: Catalog; days: string[] }) {
   const intent = useReaderIntent(DailyReportReader.preload);
   const [params, setParams] = useSearchParams();
-  const flowResult = useJson<FlowIndex>("flow-index.json");
+  const [attempt, retry] = useState(0);
+  const flowResult = useJson<FlowIndex>("flow-index.json", { attempt });
+  const [sheet, setSheet] = useState<"stats" | "filter" | { day: string; path: string }>();
+  const dialog = useRef<HTMLDialogElement>(null);
+  function show(value: NonNullable<typeof sheet>) {
+    setSheet(value);
+    dialog.current?.showModal();
+  }
 
   const q = params.get("q") ?? "";
   const repo = params.get("repo") ?? "";
@@ -89,8 +107,8 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
       if (!ver) return [];
 
       if (repo === "papers" && ver.counts.papers === 0) return [];
-      if (repo === "vllm" && ver.counts.upstream === 0 && !isEntryFiltering) return [];
-      if (repo === "ascend" && ver.counts.ascend === 0 && !isEntryFiltering) return [];
+      if (repo === "vllm" && ver.counts.upstream === 0) return [];
+      if (repo === "ascend" && ver.counts.ascend === 0) return [];
 
       const dayPRs = entriesByDay.get(day) ?? [];
       const matchedPRs = dayPRs.filter((pr) => {
@@ -99,7 +117,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
         if (stage && pr.stage !== stage) return false;
         if (needle) {
           const prNum = pr.workId.split("#").at(-1) ?? "";
-          const hay = normalizeTerms(`${pr.title} ${prNum} ${pr.number} ${stageMap[pr.stage] ?? ""}`);
+          const hay = normalizeTerms(`${pr.title} ${pr.originalTitle ?? ""} ${pr.searchText ?? ""} ${prNum} ${pr.number} ${stageMap[pr.stage] ?? ""}`);
           return hay.includes(needle) || day.includes(needle);
         }
         return true;
@@ -130,297 +148,165 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
     [filteredIssues, isEntryFiltering],
   );
 
-  const hasFilters = Boolean(q || repo || stage || month);
-
+  const filters = [["month", month], ["repo", sources[repo]], ["stage", stageMap[stage]]].filter(([, value]) => value);
+  const waiting = !flowResult?.data && !flowResult?.error;
   return (
     <div className="archive-v3">
-      {/* Masthead */}
-      <header className="archive-hero">
-        <div className="archive-hero-copy">
-          <span className="docx-eyebrow">
-            <CalendarDays size={14} aria-hidden /> REPORT ARCHIVE
-          </span>
-          <h1>日报档案</h1>
-          {!workbench && days[0] && <Link {...intent} className="archive-latest" to={`/reports/${days[0]}`}>阅读最新一期 · {days[0]} ↗</Link>}
-          <p>按北京时间自然日归档，支持跨期检索工程 PR 与推理环节。工程条目按期累计，同一 PR 跨期可重复计入。</p>
-        </div>
-        {workbench && <div className="directory-summary" data-selection-ignore="true">
-          <div><strong>{days.length}</strong><span>收录期数</span></div>
-          {days[0] && <Link {...intent} className="directory-action" to={`/reports/${days[0]}`}>
-            阅读最新一期 <ArrowUpRight size={16} aria-hidden />
-            <small>{days[0]}</small>
-          </Link>}
-        </div>}
+      <header className="archive-heading">
+        <h1>日报档案</h1><span>{days.length} 期</span>
+        <button type="button" onClick={() => show("stats")}><Download size={16} />统计与下载</button>
       </header>
-      <details className="archive-history">
-        <summary>历史下载与累计数据</summary>
-        <a className="docx-secondary archive-zip-btn" href={historyArchive}>
-          <Download size={16} aria-hidden />
-          <span>历史 Word 原件归档 ZIP（10-23 至 11-08）</span>
-        </a>
-
-      {/* Archive Summary Strip */}
-      <dl className="archive-kpi-strip" aria-label="档案累计规模">
+      <div className="archive-layout">
         <div>
-          <dt>累计发布期次</dt>
-          <dd>
-            <strong>{days.length}</strong> <small>期</small>
-          </dd>
-        </div>
-        <div>
-          <dt>vLLM 工程条目</dt>
-          <dd>
-            <strong className="tone-vllm">{archiveTotals.upstream}</strong> <small>项</small>
-          </dd>
-        </div>
-        <div>
-          <dt>vLLM Ascend 条目</dt>
-          <dd>
-            <strong className="tone-ascend">{archiveTotals.ascend}</strong> <small>项</small>
-          </dd>
-        </div>
-        <div>
-          <dt>arXiv 研究论文</dt>
-          <dd>
-            <strong className="tone-paper">{archiveTotals.papers}</strong> <small>篇</small>
-          </dd>
-        </div>
-      </dl>
-      </details>
-
-      {/* Interactive Search & Filter Console */}
-      <section className="archive-toolbar" aria-label="档案检索与筛选">
-        <div className="archive-search-row">
-          <label className="archive-search-box">
-            <Search size={17} aria-hidden />
-            <input
-              type="search"
-              value={q}
-              onChange={(event) => updateParam("q", event.target.value)}
-              placeholder="搜索日期、PR 标题或 #编号"
-              aria-label="搜索日报或 PR"
-              autoComplete="off"
-            />
-            {q && (
-              <button
-                type="button"
-                className="archive-clear-input"
-                aria-label="清空搜索词"
-                onClick={() => updateParam("q", "")}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </label>
-
-          <select
-            aria-label="按推理环节筛选"
-            className="archive-stage-select"
-            value={stage}
-            onChange={(event) => updateParam("stage", event.target.value)}
-          >
-            <option value="">全部推理环节</option>
-            {stageOptions.map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="archive-filter-pills">
-          <div className="segmented-pills" role="group" aria-label="社区与内容类型">
-            {(
-              [
-                ["", "全部期次"],
-                ["vllm", "vLLM"],
-                ["ascend", "vLLM Ascend"],
-                ["papers", "含研究论文"],
-              ] as const
-            ).map(([val, label]) => (
-              <button
-                key={val || "all"}
-                type="button"
-                aria-pressed={repo === val}
-                className={repo === val ? "pill-btn active" : "pill-btn"}
-                onClick={() => updateParam("repo", val)}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="archive-tools">
+            <ArchiveSearch query={q} onSearch={value => updateParam("q", value)} />
+            <button type="button" aria-label="筛选" onClick={() => show("filter")}>
+              <SlidersHorizontal size={17} /><span>筛选</span>{filters.length || null}
+            </button>
           </div>
-
-          {months.length > 1 && (
-            <div className="archive-month-pills" role="group" aria-label="月份筛选">
-              <button
-                type="button"
-                aria-pressed={!month}
-                className={!month ? "preset-chip active" : "preset-chip"}
-                onClick={() => updateParam("month", "")}
-              >
-                全部月份
-              </button>
-              {months.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  aria-pressed={month === m}
-                  className={month === m ? "preset-chip active" : "preset-chip"}
-                  onClick={() => updateParam("month", m)}
-                >
-                  {m.replace("-", " 年 ")} 月
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="archive-result-meta" role="status">
-            {isEntryFiltering ? (
-              <span>
-                匹配 <strong>{filteredIssues.length}</strong> 期日报 · <strong>{totalMatchedPRs}</strong> 条 PR
-              </span>
-            ) : (
-              <span>
-                显示 <strong>{filteredIssues.length}</strong> / {days.length} 期
-              </span>
-            )}
-            {hasFilters && (
-              <button type="button" className="filter-reset-btn" onClick={() => setParams({}, { replace: true })}>
-                <RotateCcw size={13} aria-hidden /> 重置筛选
-              </button>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* Month-Grouped Archive Timeline */}
-      {filteredIssues.length === 0 ? (
-        <div className="archive-empty-box">
-          <Search size={26} aria-hidden />
-          <h2>没有找到匹配的日报或 PR</h2>
-          <p>请尝试更换搜索词、推理环节或清除当前筛选条件。</p>
-          <button type="button" className="docx-secondary" onClick={() => setParams({}, { replace: true })}>
-            清除全部筛选
-          </button>
-        </div>
-      ) : (
-        <div className="archive-month-groups">
-          {groupedByMonth.map(([ym, issues]) => {
-            const [year, mon] = ym.split("-");
-            return (
-              <section key={ym} className="archive-month-section" aria-label={`${year} 年 ${Number(mon)} 月`}>
-                <div className="archive-month-header">
-                  <h2>
-                    {year} 年 {Number(mon)} 月
-                  </h2>
-                  <span>{issues.length} 期日报</span>
-                </div>
-
-                <ul className="docx-archive archive-list-v3">
-                  {issues.map(({ day, record, version, matchedPRs }) => {
-                    const c = version.counts;
-                    const total = c.upstream + c.ascend + c.papers;
-                    return (
-                      <li key={day} className="archive-issue-item">
-                        <Link {...intent} className="archive-row archive-row-v3" to={`/reports/${day}`}>
-                          <div className="archive-date-badge">
-                            <strong>{day.slice(8)}</strong>
-                            <small>{getWeekday(day)}</small>
-                          </div>
-
-                          <div className="archive-issue-main">
-                            <div className="archive-issue-title-line">
-                              <time dateTime={day}>{day}</time>
-                              <span className="archive-issue-name">推理性能日报</span>
-                              {record.versions.length > 1 && (
-                                <span className="archive-rev-chip">修订版 v{record.versions.length}</span>
-                              )}
-                            </div>
-
-                            <div className="archive-bar-and-counts">
-                              <ReportCounts counts={c} />
-                              {total > 0 && (
-                                <div className="archive-ratio-bar" aria-hidden="true">
-                                  {c.upstream > 0 && (
-                                    <span
-                                      className="bar-vllm"
-                                      style={{ width: `${(100 * c.upstream) / total}%` }}
-                                    />
-                                  )}
-                                  {c.ascend > 0 && (
-                                    <span
-                                      className="bar-ascend"
-                                      style={{ width: `${(100 * c.ascend) / total}%` }}
-                                    />
-                                  )}
-                                  {c.papers > 0 && (
-                                    <span
-                                      className="bar-paper"
-                                      style={{ width: `${(100 * c.papers) / total}%` }}
-                                    />
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="archive-issue-cta">
-                            <span>共 {total} 项</span>
-                            <ArrowRight size={17} aria-hidden />
-                          </div>
+          {!!filters.length && <div className="archive-tags">{filters.map(([key, value]) =>
+            <button type="button" key={key} onClick={() => updateParam(key, "")} aria-label={`移除${value}`}>{value}<X size={14} /></button>
+          )}</div>}
+          {flowResult?.error && <p role="alert">工程索引暂不可用 <button type="button" onClick={() => retry(attempt + 1)}>重试</button></p>}
+          {isEntryFiltering && waiting ? <div className="archive-pending" role="status" aria-label="检索日报" /> :
+            isEntryFiltering && flowResult?.error ? null : !filteredIssues.length ?
+            <div className="archive-reset"><p role="status">没有匹配的日报</p>
+              <button type="button" onClick={() => setParams({}, { replace: true })}>查看全部日报</button></div> :
+            <>
+              {(isEntryFiltering || filters.length > 0) && <p className="archive-found" role="status">
+                {filteredIssues.length} 期{isEntryFiltering && ` · ${totalMatchedPRs} 条工程更新`}
+              </p>}
+              {groupedByMonth.map(([ym, issues]) => (
+                <section key={ym} className="archive-month">
+                  <h2>{monthName(ym)}<span>{issues.length} 期</span></h2>
+                  <ul>
+                    {issues.map(({ day, version, record, matchedPRs }) => {
+                      const counts = version.counts;
+                      const headline = matchedPRs[0]?.title;
+                      const matches = isEntryFiltering && matchedPRs.length > 0;
+                      return <li key={day}>
+                        <Link {...intent} className="archive-story" to={`/reports/${day}`} onClick={event => {
+                          if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0 ||
+                            !window.matchMedia?.("(max-width: 760px)")?.matches) return;
+                          event.preventDefault();
+                          show({ day, path: version.path });
+                        }}>
+                          <time dateTime={day}>{day.slice(8)}<small>{getWeekday(day)}</small></time>
+                          <span>
+                            <strong>
+                              {day === days[0] && <em>最新</em>}
+                              {record.versions.length > 1 && <em>修订 v{record.versions.length}</em>}
+                              {matches ? `${matchedPRs.length} 条匹配` : headline || (waiting ? <span className="archive-pending" /> :
+                                counts.upstream + counts.ascend ? "工程更新" : "论文选读")}
+                            </strong>
+                            <span className="archive-tallies">
+                              {counts.upstream > 0 && <span>vLLM {counts.upstream}</span>}
+                              {counts.ascend > 0 && <span className="ascend">Ascend {counts.ascend}</span>}
+                              {counts.papers > 0 && <span className="papers">论文 {counts.papers}</span>}
+                            </span>
+                          </span>
+                          <ChevronRight size={16} aria-hidden />
                         </Link>
-
-                        {isEntryFiltering && matchedPRs.length > 0 && (
-                          <ul className="archive-matched-prs" aria-label={`${day} 匹配的工程 PR`}>
-                            {matchedPRs.slice(0, 10).map((pr) => {
-                              const isAscend = pr.workId.includes("vllm-ascend");
-                              const prNum = pr.workId.split("#").at(-1);
-                              const search = new URLSearchParams({
-                                section: pr.number,
-                                version: pr.version,
-                              });
-                              return (
-                                <li key={pr.workId + pr.number}>
-                                  <Link
-                                    {...intent}
-                                    className="archive-pr-hit"
-                                    to={{ pathname: `/reports/${day}`, search: search.toString() }}
-                                  >
-                                    <GitPullRequest
-                                      size={14}
-                                      className={isAscend ? "tone-ascend" : "tone-vllm"}
-                                      aria-hidden
-                                    />
-                                    <span className={isAscend ? "hit-repo ascend" : "hit-repo vllm"}>
-                                      {isAscend ? "Ascend" : "vLLM"} #{prNum}
-                                    </span>
-                                    <span className="hit-title">{pr.title}</span>
-                                    {stageMap[pr.stage] && (
-                                      <span className="hit-stage">{stageMap[pr.stage]}</span>
-                                    )}
-                                    <ArrowUpRight size={14} className="hit-arrow" aria-hidden />
-                                  </Link>
-                                </li>
-                              );
-                            })}
-                            {matchedPRs.length > 10 && (
-                              <li className="archive-pr-more">
-                                <Link to={`/reports/${day}`}>
-                                  打开当日日报查看其余 {matchedPRs.length - 10} 条匹配项 →
-                                </Link>
-                              </li>
-                            )}
-                          </ul>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            );
-          })}
+                        {matches && <ul className="archive-hits">{matchedPRs.map(pr =>
+                          <li key={pr.number}>
+                            <Link {...intent} to={{ pathname: `/reports/${day}`, search: new URLSearchParams({ section: pr.number, version: pr.version }).toString() }}>
+                              {pr.title}
+                              <small>{pr.workId.includes("vllm-ascend") ? "Ascend" : "vLLM"} #{pr.workId.split("#").at(-1)} · {stageMap[pr.stage] ?? pr.stage}</small>
+                            </Link>
+                          </li>
+                        )}</ul>}
+                      </li>;
+                    })}
+                  </ul>
+                </section>
+              ))}
+            </>}
         </div>
-      )}
+        {days[0] && <aside className="archive-aside">
+          <Link {...intent} to="/reports/latest" className="archive-feature">
+            <BookOpen size={17} /> 最新一期
+            <strong>{Number(days[0].slice(5, 7))} 月 {Number(days[0].slice(8))} 日</strong>
+            阅读日报 <ArrowRight size={17} /><Layers aria-hidden />
+          </Link>
+          <ArchiveCalendar key={month} days={days} months={months} initial={month} />
+        </aside>}
+      </div>
+      <dialog ref={dialog} className="archive-sheet" aria-labelledby="archive-title" onClose={() => setSheet(undefined)}
+        onClick={event => { if (event.target === dialog.current) dialog.current.close(); }}>
+        <div>
+          <header><h2 id="archive-title">{sheet === "stats" ? "统计与下载" : sheet === "filter" ? "筛选日报" : sheet?.day}</h2>
+            <button type="button" aria-label="关闭" onClick={() => dialog.current?.close()}><X size={20} /></button>
+          </header>
+          {sheet === "stats" && <>
+            <p>{days.at(-1)} 至 {days[0]} · 北京时间</p>
+            <dl>
+              <dt>日报</dt><dd>{days.length} 期</dd>
+              <dt>vLLM</dt><dd>{archiveTotals.upstream} 条</dd>
+              <dt>vLLM Ascend</dt><dd>{archiveTotals.ascend} 条</dd>
+              <dt>论文</dt><dd>{archiveTotals.papers} 篇</dd>
+            </dl>
+            <p>工程更新按期累计，同一 PR 可能跨期出现。</p>
+            <a href={historyArchive}><Download size={16} />Word 原件 · 2026.10.23 – 11.08</a>
+          </>}
+          {sheet === "filter" && <form onSubmit={event => {
+            event.preventDefault();
+            const next = new URLSearchParams(params);
+            new FormData(event.currentTarget).forEach((value, key) => value ? next.set(key, String(value)) : next.delete(key));
+            setParams(next, { replace: true });
+            dialog.current?.close();
+          }}>
+            <label>月份<select name="month" defaultValue={month}><option value="">全部月份</option>
+              {months.map(m => <option key={m} value={m}>{monthName(m)}</option>)}</select></label>
+            <label>来源<select name="repo" defaultValue={repo}><option value="">全部来源</option>
+              {Object.entries(sources).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+            <label>环节<select name="stage" defaultValue={stage}><option value="">全部环节</option>
+              {stageOptions.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+            <button type="submit">应用筛选</button>
+          </form>}
+          {sheet && typeof sheet === "object" && <QuickRead {...sheet} />}
+        </div>
+      </dialog>
     </div>
   );
+}
+
+function monthName(ym: string) {
+  return `${ym.slice(0, 4)} 年 ${Number(ym.slice(5))} 月`;
+}
+
+function ArchiveCalendar({ days, months, initial }: { days: string[]; months: string[]; initial: string }) {
+  const [index, setIndex] = useState(Math.max(0, months.indexOf(initial)));
+  const ym = months[index] ?? months[0];
+  const [year, month] = ym.split("-").map(Number);
+  const start = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7;
+  const count = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return <section className="archive-calendar">
+    <header><h2>{monthName(ym)}</h2>
+      <button type="button" aria-label="上个月" disabled={!months[index + 1]} onClick={() => setIndex(index + 1)}><ChevronLeft size={17} /></button>
+      <button type="button" aria-label="下个月" disabled={!index} onClick={() => setIndex(index - 1)}><ChevronRight size={17} /></button>
+    </header>
+    <div>
+      {Array.from("一二三四五六日", d => <span key={d}>{d}</span>)}
+      {Array.from({ length: start }, (_, i) => <span key={i} />)}
+      {Array.from({ length: count }, (_, i) => {
+        const day = `${ym}-${String(i + 1).padStart(2, "0")}`;
+        return days.includes(day) ? <Link key={day} aria-label={day} className={day === days[0] ? "latest" : ""}
+          to={`/reports/${day}`}>{i + 1}</Link> : <span key={day}>{i + 1}</span>;
+      })}
+    </div>
+  </section>;
+}
+
+function QuickRead({ day, path }: { day: string; path: string }) {
+  const report = useJson<Report>(path);
+  const first = report?.data?.sections.flatMap(s => s.blocks).find(b => b.kind === "entry");
+  const excerpt = report?.data?.sections.find(s => s.key === "summary")?.blocks.flatMap(block =>
+    block.kind === "paragraph" ? [block.parts.map(part => part.text).join("")] : []
+  ).find(text => !/^本期收录/.test(text));
+  const preview = excerpt || first?.paragraphs[0]?.map(part => part.text).join("");
+  return <>
+    {!excerpt && first && <strong>{first.title}</strong>}
+    {preview ? <p>{preview}</p> : !report?.data && !report?.error && <div className="archive-pending" />}
+    <Link to={`/reports/${day}`}>阅读完整日报 <ArrowRight size={17} /></Link>
+  </>;
 }

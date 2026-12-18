@@ -43,8 +43,8 @@ function ResearchQuestions({ directory }: { directory: URLSearchParams }) {
       const previous = entry.previousQuestion;
       return <section className="gm-panel" key={entry.modId}>
         <Badge tone="warn">待实验验证</Badge>
-        <h2><Link to={researchHref(directory, {researchMod: entry.modId, section: "compare"})}>{mod?.displayName}</Link></h2>
-        <p>{entry.next}</p>
+        <h2>{entry.next}</h2>
+        <Link to={researchHref(directory, {researchMod: entry.modId, section: "compare"})}>{mod?.displayName}</Link>
         {previous && <Link to={"/group-mods/questions?" + new URLSearchParams({
           directory: directory.toString(), snapshot: previous.snapshot, question: previous.id,
         })}>查看历史问题记录</Link>}

@@ -387,7 +387,6 @@ describe("automatic session checks and failure-only retry", () => {
     expect(within(gate).getByRole("link", { name: "前往登录" }).getAttribute("href")).toBe("/login?next=%2Fresearch");
     expect(within(gate).getByRole("link", { name: "注册新账号" }).getAttribute("href")).toBe("/register?next=%2Fresearch");
     expect(screen.queryByText("重新检查登录状态")).toBeNull(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
-    expect(screen.getByText("开放注册，注册后即可开始研究。支持用户名和密码登录，也可使用 GitHub 账号登录。")).toBeTruthy();
     expect(screen.getByRole("link", { name: "登录" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("仍可公开浏览");
   });

@@ -237,7 +237,7 @@ describe("integrated inference overview", () => {
     expect(map.querySelectorAll(".mx-volume button")).toHaveLength(14);
     expect(map.querySelectorAll(".mx-cell")).toHaveLength(8 * 14);
     expect(map.querySelector(".mx-value strong")?.textContent).toBe("17");
-    expect(map.querySelector(".mx-ring text")?.textContent).toBe("82.4%");
+    expect(map.querySelector(".mx-ring .mx-share")?.textContent).toBe("82.4%");
     expect(map.querySelector(".mx-covered,.mx-action-note,.mx-inspector,.flow-demo")).toBeNull();
     expect(compactNode(map, "scheduling").textContent).toBe("请求调度");
     expect(compactNode(map, "decode").textContent).toBe("循环生成");
@@ -467,9 +467,9 @@ describe("integrated inference overview", () => {
     const prefill = map.querySelector('.mx-ring path[data-stage="prefill"]')!;
     fireEvent.mouseMove(prefill);
     expect(map.querySelector(".mx-ring")?.getAttribute("aria-label")).toContain("输入处理");
-    expect(map.querySelector(".mx-ring text")?.textContent).toBe("5.9%");
+    expect(map.querySelector(".mx-ring .mx-share")?.textContent).toBe("5.9%");
     fireEvent.mouseLeave(map.querySelector(".mx-ring")!);
-    expect(map.querySelector(".mx-ring text")?.textContent).toBe("82.4%");
+    expect(map.querySelector(".mx-ring .mx-share")?.textContent).toBe("82.4%");
     fireEvent.click(prefill);
     expect(query().get("stage")).toBe("prefill");
     fireEvent.click(button("社区对比"));
@@ -493,7 +493,7 @@ describe("integrated inference overview", () => {
     expect(map.querySelectorAll(".mx-comparison .mx-ring")).toHaveLength(2);
     expect(map.querySelectorAll(".mx-row .mx-group")).toHaveLength(16);
     expect(map.querySelector(".mx-dist.mx-separate")?.getAttribute("title")).toContain("个百分点");
-    expect([...map.querySelectorAll(".mx-ring text")].map(el => el.textContent)).toEqual(["92.3%", "50.0%"]);
+    expect([...map.querySelectorAll(".mx-ring .mx-share")].map(el => el.textContent)).toEqual(["92.3%", "50.0%"]);
     expect(map.querySelectorAll(".map-v2-pr-list")).toHaveLength(1);
     expect(screen.getByRole("searchbox", { name: "搜索所选环节 PR" })).toBe(search);
     expect((search as HTMLInputElement).value).toBe("#30");

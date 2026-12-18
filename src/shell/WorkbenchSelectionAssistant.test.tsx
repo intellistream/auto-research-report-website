@@ -128,8 +128,6 @@ it("moves the overview launcher into the header and keeps one assistant with foc
   try {
     render(<MemoryRouter><WorkbenchSelectionAssistant launcherSlot={slot}><Reader /></WorkbenchSelectionAssistant></MemoryRouter>);
     const trigger = screen.getByRole("button", { name: "打开小马检索" });
-    expect(trigger.textContent).toBe("小马检索");
-    expect(trigger.title).toBe("小马检索");
     fireEvent.click(trigger);
     fireEvent.keyDown(trigger, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();

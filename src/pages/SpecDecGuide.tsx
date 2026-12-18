@@ -28,10 +28,8 @@ function GuideOverview() {
     ["specdec-research-heading", "06", "进入专题剖析"],
   ];
   return <header className="specdec-mech-section specdec-guide-overview">
-    <p className="specdec-guide-eyebrow">从零开始 · 基础与进阶</p>
     <h2>推测解码：先猜后验，少跑几次目标模型</h2>
     <p><strong>核心：</strong>先用便宜的草稿计算提出多个候选，再由目标模型一次前向并行计算这些候选位置的分布，只输出合法的前缀和修正或额外 token。减少串行目标前向才可能带来收益，并非每轮输出都更多。</p>
-    <p>首次阅读先看 01–02，了解草稿为何能并行验证以及错误时怎样继续；03–05 进入不同方法、成本与实际引擎执行。</p>
     <nav className="specdec-guide-steps" aria-label="机制模型分步导读">{steps.map(([id, number, label]) => <button type="button" key={id} onClick={() => document.getElementById(id)?.scrollIntoView({block:"start"})}><strong>{number}</strong> {label}</button>)}</nav>
   </header>;
 }

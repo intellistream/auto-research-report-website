@@ -36,8 +36,7 @@ describe("technical topic directory", () => {
     );
     for (const html of [render(), render(undefined, "offline"), render({ schemaVersion: 99, topics: [] } as unknown as TopicIndex)]) {
       expect(html).not.toContain("topic-directory-card");
-      expect(html).not.toContain("核心专题");
-      expect(html).not.toContain("专题工程证据");
+      expect(html).not.toContain("topic-dir-summary");
     }
     expect(render()).toContain('role="status"');
     expect(render(undefined, "offline")).toContain('role="alert"');

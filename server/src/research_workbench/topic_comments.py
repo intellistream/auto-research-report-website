@@ -13,7 +13,7 @@ def check_reader_source(source):
     kind, key, _ = parse_source_identity(source)
     if kind in {"topic", "daily"}:
         return
-    if kind != "page" or key.partition("-")[0] not in {"topics", "reports"}:
+    if kind != "page" or not (key == "topics" or key.startswith(("topics-", "reports-"))):
         raise FeedbackError(422, "invalid_topic")
 
 
@@ -28,7 +28,7 @@ def read(store, source, anchor, before, *, preview=False):
                        SELECT anchor, min(seq) AS first_seq, count(*) AS count
                        FROM topic_comments WHERE source=? GROUP BY anchor
                    )
-                   SELECT t.anchor, t.count, c.author, c.created AS createdAt,
+                   SELECT t.anchor, t.count, c.id, c.author, c.created AS createdAt,
                           substr(c.body, 1, 160) AS text
                    FROM threads t JOIN topic_comments c ON c.seq=t.first_seq
                    ORDER BY t.first_seq""",

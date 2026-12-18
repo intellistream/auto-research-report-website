@@ -65,7 +65,7 @@ def test_topic_comments_shared_by_version_with_verified_selection(worlds, tmp_pa
     preview = api.request(
         "GET", route, owner=harness.OTHER, params={"source": target["source"], "preview": True}
     ).json()
-    first = {key: result["items"][0][key] for key in ("author", "createdAt", "text")}
+    first = result["items"][0]
     assert preview["items"] == [{"anchor": target["anchor"], "count": 1, **first}]
     assert api.request("GET", route, params={"source": target["source"]}).json()["items"] == [
         {"anchor": target["anchor"], "count": 1}
@@ -74,6 +74,8 @@ def test_topic_comments_shared_by_version_with_verified_selection(worlds, tmp_pa
         api.request("GET", route, params={"source": "page:topics-demo@" + "0" * 64}).json()["items"]
         == []
     )
+    archive = "page:reports@" + "0" * 64
+    assert api.request("GET", route, params={"source": archive}).status_code == 422
     assert api.request("GET", BASE + "/items").json()["total"] == 0
 
 
