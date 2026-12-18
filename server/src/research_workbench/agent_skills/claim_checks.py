@@ -444,14 +444,16 @@ def research_block(raw):
     return body, data, codes, recovery
 
 
+# Both Markdown and the workbench read the same plain text. The locator
+# scanner also accepts full-width brackets and parentheses, so use distinct
+# quotation marks for all of its opening/closing pairs.
+_EVIDENCE_PUNCTUATION = str.maketrans(
+    r"[]［］【】()（）\&<>`*_~|#$!", "〔〕〔〕〔〕❨❩❨❩＼＆＜＞｀＊＿～｜＃＄！"
+)
+
+
 def _evidence_text(value):
-    # Character references also keep quoted brackets and backticks out of
-    # the raw citation scanner and code-span masker before Markdown rendering.
-    return re.sub(
-        r"[\\&<>\[\]［］【】（）`*_~|#$!():@]",
-        lambda m: f"&#{ord(m[0])};",
-        " ".join(value.split()),
-    )
+    return " ".join(value.split()).translate(_EVIDENCE_PUNCTUATION)
 
 
 def _supplement(claims, spans):
@@ -494,10 +496,12 @@ def extract(raw, spans, skill, revision, single, warnings=None, *, allow_supplem
         claim = check(p, spans, revision) if isinstance(p, dict) else None
         if claim:
             claims.append(dict(id=f"{revision}-{len(claims) + 1}", **claim))
+    # Only generated opinions may be softened. Keep verified quotes separate.
+    excerpt = ""
     if not body.strip():
         if allow_supplement and recovery and not recovery["retryRequired"] and not codes:
-            body = _supplement(claims, spans)
-        if not body.strip():
+            excerpt = _supplement(claims, spans)
+        if not excerpt:
             return "", []
     if any(c["status"] == "unverified" for c in claims):
         warnings.append("condition_mismatch")
@@ -523,8 +527,8 @@ def extract(raw, spans, skill, revision, single, warnings=None, *, allow_supplem
             body += "；需缩减第 " + "、".join(map(str, result["reduceRows"])) + " 行"
     if skill == "problem_definition" and single:
         body += "\n\n仅与文中工作比较，未做外部查新"
+    banner = ""
     if skill == "review_diagnosis":
-        body = "争议与待澄清（指控须人工确认）\n\n" + re.sub(
-            r"major|重大缺陷", "待澄清", body, flags=re.I
-        )
-    return body, claims
+        banner = "争议与待澄清（指控须人工确认）\n\n"
+        body = re.sub(r"major|重大缺陷", "待澄清", body, flags=re.I)
+    return banner + excerpt + body, claims

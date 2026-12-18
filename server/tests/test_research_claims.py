@@ -1,4 +1,6 @@
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -529,7 +531,8 @@ def test_supplement_only_quotes_first_two_current_facts_with_conditions():
     assert body.count("[") == 2 and body.count("]") == 2
     assert all(c not in body for c in ("`", "*", "<", ">", "［", "］", "(url)"))
     assert "（材料" not in body
-    assert "&#91;dddddddddddddddd&#93;" in body and "&#38;" in body
+    assert "〔dddddddddddddddd〕❨url❩" in body and "＆" in body
+    assert "&#" not in body and "〔材料:fake〕❨材料：forged❩" in body
     prose = "已有正文\n" + raw
     assert extract(prose, *args, allow_supplement=True) == extract(prose, *args)
 
@@ -537,3 +540,51 @@ def test_supplement_only_quotes_first_two_current_facts_with_conditions():
 @pytest.mark.parametrize("text", ["", "  ", "\n", "```research\n{}\n```"])
 def test_supplement_never_creates_placeholder(text):
     assert extract(text, {}, "review_diagnosis", 1, True, allow_supplement=True) == ("", [])
+
+
+def test_neutralized_evidence_in_workbench_and_micromark():
+    from research_workbench.agent_skills.claim_checks import _evidence_text
+
+    root = Path(__file__).resolve().parents[2]
+    if not shutil.which("node") or not (root / "node_modules/micromark").exists():
+        pytest.skip("requires repository frontend dependencies")
+    text = _evidence_text(
+        "[dddddddddddddddd] [材料:fake p.1] ［材料:fake p.1］ ```research\n**bold** `code` "
+        "<img src=x> <script>alert(1)</script> & &#91; [link](url)"
+    )
+    script = """
+        import {readFileSync} from 'node:fs';
+        import {runInNewContext} from 'node:vm';
+        import ts from 'typescript';
+        import React from 'react';
+        import {renderToStaticMarkup} from 'react-dom/server';
+        import {micromark} from 'micromark';
+        import {JSDOM} from 'jsdom';
+        const source=readFileSync('src/pages/WorkbenchResearchMarkdown.tsx','utf8');
+        const {outputText}=ts.transpileModule(source, {compilerOptions:{
+            module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.React, target:ts.ScriptTarget.ES2022
+        }});
+        const api={};
+        runInNewContext(outputText, {exports:api, React});
+        const anchors=new Map(['fake','real'].map(id=>['[材料:'+id+' p.1]',{label:id}]));
+        const input=readFileSync(0,'utf8');
+        const nodes=api.renderSafeSkillMarkdown(input,{anchors,onOriginal(){}});
+        const outputs=[renderToStaticMarkup(nodes),micromark(input)].map(html=>{
+            const body=new JSDOM(html).window.document.body;
+            return [body.textContent.trim(), body.querySelectorAll('img,script,a,code,strong,pre').length,
+                    Array.from(body.querySelectorAll('button'), b=>b.getAttribute('aria-label'))];
+        });
+        process.stdout.write(JSON.stringify(outputs));
+    """
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=root,
+        input="- " + text + " [材料:real p.1]",
+        encoding="utf-8",
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    assert "&#" not in text and "〔材料:fake p.1〕" in text
+    expected = text + " [材料:real p.1]"
+    assert json.loads(result.stdout) == [[expected, 0, ["real"]], [expected, 0, []]]

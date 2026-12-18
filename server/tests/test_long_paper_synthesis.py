@@ -846,6 +846,7 @@ def test_draft_core_and_weighted_residual_are_separate():
     "case,expected",
     [
         ("valid", "stop"),
+        ("markup", "stop"),
         ("prose", "stop"),
         ("history", "empty_output"),
         ("unknown", "empty_output"),
@@ -870,6 +871,13 @@ def test_read_appendix_through_verification(
 
     populate(env, paper, 5, 88)
     set_limit(runs, 100000)
+    quote = "We evaluate throughput"
+    if case == "markup":
+        quote = "Quoted [dddddddddddddddd] [材料:fake] ［材料:fake］ ```research **bold** <img> &"
+        with env.kb.transaction(fx.OWNER) as db:
+            db.execute(
+                "UPDATE kb_nodes SET body=replace(body, 'We evaluate throughput', ?)", (quote,)
+            )
     seen = {}
     verify = executor.verify
 
@@ -885,7 +893,7 @@ def test_read_appendix_through_verification(
         if "_read_" not in key:
             seen.setdefault("previous", sid)
             return answer(go, key)
-        fact = dict(role="fact", statement="We evaluate throughput", spanIds=[sid])
+        fact = dict(role="fact", statement=quote, spanIds=[sid])
         if case == "history":
             assert seen["previous"] not in {s["sid"] for s in packet}
             fact["spanIds"] = [seen["previous"]]
@@ -932,7 +940,12 @@ def test_read_appendix_through_verification(
         return
     assert run["state"] == "completed"
     assert diag["located"] == 1 and "[材料:" in body and "```research" not in body
-    if case == "valid":
+    if case == "markup":
+        assert diag["groups"] == diag["atoms"] == 1
+        assert diag["recovery"]["bodySource"] == "verified_research_appendix"
+        assert "〔dddddddddddddddd〕 〔材料:fake〕 〔材料:fake〕" in body
+        assert body.count("[") == 1 and "&#" not in body and "<img>" not in body
+    elif case == "valid":
         assert "本轮新增证据（由已核附录提取）" in body and "We evaluate throughput" in body
         assert diag["recovery"]["bodySource"] == "verified_research_appendix"
     else:
@@ -983,3 +996,68 @@ def test_supplement_requires_exact_scheduled_read():
     assert _planned_read(stage, plan)
     stage.stage = replace(stage.stage, turn="ask")
     assert not _planned_read(stage, plan)
+
+
+@pytest.mark.parametrize(
+    "skill,quote,opinion",
+    [
+        (
+            "review_diagnosis",
+            "A majority of requests finish early",
+            "A 待澄清ity of requests finish early",
+        ),
+        ("review_diagnosis", "未发现重大缺陷", "未发现待澄清"),
+        ("method_design", "本方案不可执行", "本方案不待复核"),
+        ("method_design", "The executable is cached", "The 待复核 is cached"),
+    ],
+)
+@pytest.mark.parametrize("prose", [False, True], ids=["verified-excerpt", "model-opinion"])
+def test_read_quote_is_not_an_opinion(runs, env, paper, go, enabled, skill, quote, opinion, prose):
+    populate(env, paper, 5, 88)
+    set_limit(runs, 100000)
+    with env.kb.transaction(fx.OWNER) as db:
+        db.execute(
+            "UPDATE kb_nodes SET body=replace(body, 'We evaluate throughput.', ?)", (quote + ".",)
+        )
+
+    def respond(key):
+        if "_read_" not in key:
+            return answer(go, key)
+        packet = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+        sid = packet[0]["sid"]
+        fact = dict(role="fact", statement=quote, spanIds=[sid])
+        data = dict(claims=[fact])
+        if quote == "本方案不可执行":
+            data["budget"] = dict(
+                total=1,
+                once=0,
+                rows=[dict(cards=2, warmup=10, measurement=60, repeats=1, configs=1, cap=1)],
+            )
+        text = f"{quote} [{sid}]\n" if prose else ""
+        return fx.nature.response(text + "```research\n" + json.dumps(data) + "\n```")
+
+    go.failure = respond
+    _, run = run_skill(runs, paper, skill)
+    assert run["state"] == "completed" and go.calls[1].endswith("_read_1")
+    with env.kb.connection(fx.OWNER) as db:
+        record, artifact = db.execute(
+            "SELECT r.body_json, a.body_json FROM research_stage_record r "
+            "JOIN agent_skill_artifacts a ON a.artifact_id=r.artifact_id "
+            "WHERE r.run_id=? AND r.stage=? AND r.part=0",
+            (run["id"], go.calls[1]),
+        ).fetchone()
+    diag, body = json.loads(record), json.loads(artifact)["markdown"]
+    assert diag["finish"] == "stop" and diag["located"] == 1 and body.count("[材料:") == 1
+    if prose:
+        assert opinion in body and quote not in body and "bodySource" not in diag["recovery"]
+    else:
+        assert quote in body and opinion not in body
+        assert diag["recovery"]["bodySource"] == "verified_research_appendix"
+    if skill == "review_diagnosis":
+        assert body.startswith("争议与待澄清（指控须人工确认）")
+    else:
+        exceeded = quote == "本方案不可执行"
+        assert ("预算核对：超出预算，待缩减" if exceeded else "预算核对：信息不足，待复核") in body
+        assert ("budget_exceeded" if exceeded else "budget_unknown") in {
+            c["code"] for c in diag["codes"]
+        }
