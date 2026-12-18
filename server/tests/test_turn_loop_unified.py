@@ -829,10 +829,24 @@ def _memory_deadline_world(worlds, monkeypatch):
 def test_memory_tail_cancelled_at_turn_deadline(worlds, monkeypatch, record_property):
     from test_agent_memory_extraction import Extractor
 
+    from research_workbench.agent_runtime import memory_extraction
     from research_workbench.agent_runtime import turn_loop as module
 
     monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
-    times, cancelled = [], []
+    main_requests, times, cancelled, returned = [], [], [], []
+    original_extract = memory_extraction.extract
+
+    async def slow_main_answer(**kwargs):
+        # Spend real turn budget before the answer, as on a slow CI runner.
+        await asyncio.sleep(0.8)
+        main_requests.append(1)
+        return await _settled_main_answer(**kwargs)
+
+    async def timed_extract(*args, **kwargs):
+        try:
+            return await original_extract(*args, **kwargs)
+        finally:
+            returned.append(monotonic())
 
     class SlowMemory(Extractor):
         async def stream(self, messages, *, before_send, **kwargs):
@@ -847,19 +861,24 @@ def test_memory_tail_cancelled_at_turn_deadline(worlds, monkeypatch, record_prop
                 cancelled.append(monotonic())
                 raise
 
-    memory = SlowMemory(delay=1.0)
+    memory = SlowMemory(delay=12.0)
     world = _memory_deadline_world(worlds, monkeypatch)
+    monkeypatch.setattr(memory_extraction, "extract", timed_extract)
+    world.runtime.answer_generator = slow_main_answer
     world.runtime.memory_client = memory
-    world.runtime.turn_loop_policy = LoopPolicy(deadline_seconds=0.5)
+    world.runtime.turn_loop_policy = LoopPolicy(deadline_seconds=3.0)
     turn, response = run_turn(
         world, "我默认使用中文回答。", tool="note_lookup", arguments={"query": ""}
     )
     ended = monotonic()
+    assert main_requests == [1]
     assert len(times) == len(memory.requests) == 1 and times[0][0] < times[0][1]
-    assert len(cancelled) == 1, "the 1s asynchronous sleep must be cancelled"
+    assert len(cancelled) == 1, "the 12s asynchronous sleep must be cancelled"
     assert -0.02 <= cancelled[0] - times[0][1] < 0.15
+    assert len(returned) == 1 and 0 <= returned[0] - cancelled[0] < 0.5
     record_property("tail_cancel_overdue_seconds", cancelled[0] - times[0][1])
     record_property("terminal_overdue_seconds", ended - times[0][1])
+    record_property("tail_return_after_cancel_seconds", returned[0] - cancelled[0])
     assert terminal(response) == "completed" and UNKNOWN_MESSAGE in response.text
     states = world.rows(
         "SELECT state FROM wb_agent_calls WHERE turn_id=? ORDER BY call_id", (turn["turnId"],)
@@ -886,9 +905,15 @@ def test_expired_budget_skips_memory_tail_before_any_authorization(worlds, monke
     from research_workbench.agent_runtime.engine import AgentRuntimeService
 
     monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
-    tail_entries, persisted = [], []
+    main_requests, tail_entries, persisted = [], [], []
     original_persist = AgentRuntimeService._persist_generated_answer
     original_extract = memory_extraction.extract
+
+    async def slow_main_answer(**kwargs):
+        # Keep the slow-start regression without moving the real loop clock.
+        await asyncio.sleep(0.8)
+        main_requests.append(1)
+        return await _settled_main_answer(**kwargs)
 
     def persist_then_exhaust(self, state, *args, **kwargs):
         result = original_persist(self, state, *args, **kwargs)
@@ -899,7 +924,8 @@ def test_expired_budget_skips_memory_tail_before_any_authorization(worlds, monke
         persisted.append(1)
         # Simulate the main-answer commit using the last of the turn budget.
         # The answer is already durable; the optional async tail must not start.
-        sleep(max(0, loop.deadline - monotonic()) + 0.01)
+        sleep(max(0, loop.deadline - monotonic()) + 0.15)
+        assert monotonic() >= loop.deadline
         return result
 
     async def extract_spy(*args, **kwargs):
@@ -908,13 +934,15 @@ def test_expired_budget_skips_memory_tail_before_any_authorization(worlds, monke
 
     memory = Extractor()
     world = _memory_deadline_world(worlds, monkeypatch)
+    world.runtime.answer_generator = slow_main_answer
     monkeypatch.setattr(AgentRuntimeService, "_persist_generated_answer", persist_then_exhaust)
     monkeypatch.setattr(memory_extraction, "extract", extract_spy)
     world.runtime.memory_client = memory
-    world.runtime.turn_loop_policy = LoopPolicy(deadline_seconds=0.5)
+    world.runtime.turn_loop_policy = LoopPolicy(deadline_seconds=3.0)
     turn, response = run_turn(
         world, "我默认使用中文回答。", tool="note_lookup", arguments={"query": ""}
     )
+    assert main_requests == [1]
     assert persisted == [1] and tail_entries == [] and memory.requests == []
     assert terminal(response) == "completed", response.text
     assert (
