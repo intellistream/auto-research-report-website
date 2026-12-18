@@ -6,8 +6,11 @@ import type { AgentWorkspaceState } from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS, NATURE_SKILLS, isNatureSkill, type ComposerSkill } from "./workbench-agent-skills";
 import { reportDisplayTitle } from "./workbench-report-presentation";
 
+import { selectionPrompts } from "./workbench-selection-prompts";
+
 export type ReportReferenceOption = { reference: StructuredReferenceChip; number: number; title?: string };
 export interface WorkbenchAgentComposerProps {
+  selectionLength?: number;
   composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; streaming: boolean;
   /** Only the local text draft; actions continue to obey disabled. */
   textDisabled?: boolean;
@@ -142,11 +145,18 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
         <label>原文或说明关键词<input maxLength={4000} value={composer.feedbackLookup?.query || ""} onChange={event => props.onChange({ feedbackLookup: { limit: 10, ...composer.feedbackLookup, offset: 0, query: event.target.value } })} /></label>
         <label>反馈状态<select value={composer.feedbackLookup?.state || ""} onChange={event => props.onChange({ feedbackLookup: { query: "", limit: 10, ...composer.feedbackLookup, offset: 0, state: event.target.value || null } })}><option value="">全部</option><option value="active">有效</option><option value="withdrawn">已撤回</option></select></label>
         <label>评价<select value={composer.feedbackLookup?.rating || ""} onChange={event => props.onChange({ feedbackLookup: { query: "", limit: 10, ...composer.feedbackLookup, offset: 0, rating: event.target.value || null } })}><option value="">全部</option><option value="helpful">有帮助</option><option value="problem">存在问题</option></select></label>
-        <label>审核状态<select value={composer.feedbackLookup?.status || ""} onChange={event => props.onChange({ feedbackLookup: { query: "", limit: 10, ...composer.feedbackLookup, offset: 0, status: event.target.value || null } })}><option value="">全部</option><option value="pending">待审核</option><option value="needs_evidence">待补充证据</option><option value="accepted">已采纳</option><option value="declined">未采纳</option></select></label>
+        <label>审核状态<select value={composer.feedbackLookup?.status || ""} onChange={event => props.onChange({ feedbackLookup: { query: "", limit: 10, ...composer.feedbackLookup, offset: 0, status: event.target.value || null } })}><option value="">全部</option><option value="pending">待审核</option><option value="needs_evidence">资料不足</option><option value="accepted">已采纳</option><option value="declined">未采纳</option></select></label>
         <p>留空关键词可查询全部；输入问题后点击发送。修改问题会从第一页重新查询。</p>
       </fieldset>}
+      {!!props.selectionLength && <div className="wb-topic-question">
+        <span>已引用 {props.selectionLength} 字</span>
+        {!composer.text && !composer.selectedSkill && <div role="group" aria-label="选文快捷提问">
+          {selectionPrompts.map(([label, text]) => <button key={label} type="button" disabled={disabled || props.streaming}
+            onClick={() => { props.onChange({ text }); textareaRef.current?.focus(); }}>{label}</button>)}
+        </div>}
+      </div>}
       <label className="wb-sr-only" htmlFor={`${listId}-text`}>消息</label>
-      <textarea key={props.revocationEditorEpoch} id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.autoRetrieval ? "直接提问，自动检索；@ 指定范围" : "提出问题，或输入 @ 选择技能与资料引用"} disabled={readonly || (props.textDisabled ?? props.disabled)}
+      <textarea key={props.revocationEditorEpoch} id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.selectionLength ? "针对这段原文提问…" : props.autoRetrieval ? "直接提问，自动检索；@ 指定范围" : "提出问题，或输入 @ 选择技能与资料引用"} disabled={readonly || (props.textDisabled ?? props.disabled)}
         aria-autocomplete="list" aria-expanded={mentionOpen} aria-controls={mentionOpen ? listId : undefined}
         aria-activedescendant={mentionOpen && browsing && options.length ? `${listId}-${active}` : undefined}
         onChange={event => { props.onChange({ text: event.target.value }); detect(event.target.value, event.target.selectionStart); }}

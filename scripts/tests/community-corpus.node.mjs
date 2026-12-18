@@ -430,11 +430,16 @@ test("wrapped problem analysis keeps its own topic links and explicit PR pointer
 
 test("real current site corpus retains the known PR sources and prerequisite without asserting frozen totals", async () => {
   const built = await buildCommunityCorpus({ root, generatedAt: clock });
-  const atlasPath = "data/group-research/research-atlas.v1.json";
-  assert.ok(built.diagnostics.runtimeImportGraph.staticJson.includes(atlasPath));
-  const atlasSource = built.diagnostics.sources.find(source => source.path === atlasPath);
-  assert.equal(atlasSource?.adapter, "navigation_only");
-  assert.equal(atlasSource?.observations, 0);
+  for (const path of [
+    "data/group-research/research-atlas.v1.json",
+    "src/inference-stages.json",
+    "data/group-research/inference-stage-mapping.v1.json",
+  ]) {
+    assert.ok(built.diagnostics.runtimeImportGraph.staticJson.includes(path), path);
+    const navigation = built.diagnostics.sources.find(source => source.path === path);
+    assert.equal(navigation?.adapter, "navigation_only", path);
+    assert.equal(navigation?.observations, 0, path);
+  }
   for (const range of ["1-2", "3-4", "5-6"]) assert.ok(built.diagnostics.runtimeImportGraph.staticJson.includes("src/pages/aclgraph-data/problems-" + range + ".json"));
   assert.ok(!built.diagnostics.runtimeImportGraph.staticJson.includes("src/pages/aclgraph-dynamic-report.json"));
   assert.ok(!built.diagnostics.runtimeImportGraph.globs.some(glob => glob.module === "src/pages/specdec-weekly.ts"));

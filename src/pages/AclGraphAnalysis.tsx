@@ -4,7 +4,6 @@ import { analysisPointer, graphSections } from "./analysis-text";
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Search, X } from "lucide-react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  ACLGRAPH_PROBLEMS,
   ASSESSMENT_BADGES,
   ASCEND_APPLICABILITY_BADGES,
   READ_DEPTH_BADGES,
@@ -25,7 +24,6 @@ import type { Entry } from "./TopicPages";
 import AclGraphCardModal, { AclGraphBadge, type AclGraphModalNavScope } from "./AclGraphCardModal";
 import SummaryCard from "./AclGraphSummaryCard";
 import { lifecycleBrief, type EvidenceContext } from "./aclgraph-lifecycle-brief";
-import "./aclgraph-analysis.css";
 
 export type AclGraphCardFilter = "all" | "paper" | "pr";
 
@@ -93,7 +91,7 @@ export type AnalysisCopy = {
 };
 
 export default function AclGraphAnalysis({
-  problems: ungroupedProblems = ACLGRAPH_PROBLEMS,
+  problems: ungroupedProblems = [],
   problemGroups,
   generalTopic = false,
   topic,

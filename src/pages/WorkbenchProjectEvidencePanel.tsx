@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import { useState } from "react";
 import type { Conditions, ProjectEvidenceItem } from "./workbench-research-contracts";
@@ -43,7 +44,7 @@ function EvidencePanel({ projectId, items, loading, error, canWrite = false, kin
     <header><h2>项目证据篮子</h2><label>来源类型 <select value={kind} onChange={event => onKindChange(event.target.value as Kind | "all")}>
       <option value="all">全部类型</option>{Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select></label></header>
-    {loading && <p role="status">正在读取证据…</p>}
+    {loading && <LoadingSkeleton layout="inline" label="正在读取证据…" />}
     {(error || removeError) && <div role="alert"><p>{error || removeError}</p>{onRetry && <button type="button" onClick={onRetry}>重新读取</button>}</div>}
     {!loading && !error && visible.length === 0 && <p>还没有收藏证据。可从论文、日报、专题或本地文件加入。</p>}
     <ul>{visible.map(item => <li key={item.id}>

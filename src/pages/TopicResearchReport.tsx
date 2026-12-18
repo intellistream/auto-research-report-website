@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import PublicContentSelection from "./PublicContentSelection";
 import PublicNotesDrawer from "./PublicNotesDrawer";
 import { projectTopic, type PublicSelection } from "./public-content-source";
@@ -102,7 +103,7 @@ function IndependentReview({ report }: { report: ResearchReport }) {
   </section>;
 }
 
-const gapStatus: Record<string, string> = { open: "开放问题", hypothesis: "待验证假设", "evidence-gap": "证据缺口", resolved: "已补充证据" };
+const gapStatus: Record<string, string> = { open: "开放问题", hypothesis: "待验证假设", "evidence-gap": "资料不足", resolved: "已有资料" };
 const referenceKind: Record<Reference["kind"], string> = { paper: "论文", pr: "工程 PR", documentation: "官方文档与源码", methodology: "综述方法" };
 
 function useFrozenVersion(topicId: string, version: string | null | undefined, expected?: ResearchReport) {
@@ -131,7 +132,7 @@ function PreviousVersions({ topicId, version, newerRevision }: {
 }) {
   const frozen = useFrozenVersion(topicId, version);
   if (frozen?.error) return <p role="status">前序版本暂不可读。{frozen.error}</p>;
-  if (!frozen?.data) return <p role="status">正在读取历史版本…</p>;
+  if (!frozen?.data) return <LoadingSkeleton layout="page" label="正在读取历史版本…" />;
   const { data } = frozen;
   if (data.report.revision >= newerRevision) return <p role="status">前序版本修订号无效。</p>;
   return <>

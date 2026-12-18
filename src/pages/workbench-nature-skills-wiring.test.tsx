@@ -4,9 +4,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import WorkbenchAgentWorkspace from "./WorkbenchAgentWorkspace";
+import { WorkbenchSessionProvider, useWorkbenchSession } from "./WorkbenchSession";
 import type { WorkbenchAgentWorkspaceProps } from "./WorkbenchAgentWorkspace";
 import { WorkbenchApi, type Session } from "./workbench-api";
-import { DEFAULT_PROJECT_SETTINGS } from "./workbench-agent-state";
+import { DEFAULT_PROJECT_SETTINGS, type AgentWorkspaceState } from "./workbench-agent-state";
+import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
 import { NATURE_SKILLS } from "./workbench-agent-skills";
 import { readableManifestFixture, researchArtifactsFixture, skillRunPartialFixture, skillRunArtifactFixture, encodeSkillRunEvent, skillRunEventFixture } from "./workbench-skill-runs-fixtures";
 import type { SkillRunView } from "./workbench-research-contracts";
@@ -31,7 +33,7 @@ const registerClear = (listener: () => void) => { clearPrivate = listener; retur
 let evidence = structuredClone(researchArtifactsFixture.evidence);
 let judgments = structuredClone(researchArtifactsFixture.judgments);
 const selected = { id: "paper-selection", quote: "", reference: { id: "local:private-pdf", kind: "local_file" as const, fileId: "private-pdf", parseVersion: "parse-v1", label: "paper.pdf" } };
-function previewResponse(body: { files: { fileId: string; parseVersion: string; locationId?: string }[]; evidenceIds: string[]; query: string }, id = "m1") {
+function previewResponse(body: { files: { fileId: string; parseVersion: string; locationId?: string }[]; evidenceIds: string[]; query: string }, id = "m1", workflowVersion?: "research-v2") {
   const view = structuredClone(readableManifestFixture);
   view.id = view.manifest!.id = id;
   view.manifest!.query = body.query;
@@ -39,7 +41,7 @@ function previewResponse(body: { files: { fileId: string; parseVersion: string; 
   view.manifest!.materials = [...body.files.map(file => ({ ...original, sourceKey: "local_file:" + file.fileId,
     pinnedRevision: file.parseVersion, locator: { ...original.locator, locationId: file.locationId ?? null, page: null, parseVersion: file.parseVersion } })),
     ...body.evidenceIds.map(evidenceId => ({ ...original, evidenceId }))];
-  return json({ view, manifestId: id, scopeDigest: view.manifest!.digest, revision: 1, estimatedMaxCalls: 3, expiresAt: 1234567890,
+  return json({ view, workflowVersion, manifestId: id, scopeDigest: view.manifest!.digest, revision: 1, estimatedMaxCalls: 3, expiresAt: 1234567890,
     files: view.manifest!.materials.map(m => ({ fileId: m.sourceKey.slice(11), filename: "paper.pdf", locationId: m.locator.locationId,
       totalPages: 19, textPages: 19, parseVersion: m.pinnedRevision, selectedRanges: [[1,19]], visualPendingPages: [3,4], estimatedPages: [1,2], unreadablePages: [] })) }, 201);
 }
@@ -54,6 +56,7 @@ beforeEach(() => {
   fetcher = vi.fn<typeof fetch>().mockImplementation(async (input, init = {}) => {
     const url = new URL(String(input), "https://offline.test"), path = url.pathname, method = init.method ?? "GET";
     const intercepted = interceptor?.(path, init); if (intercepted) return intercepted;
+    if (path === "/api/session") return json(login);
     const body = init.body ? JSON.parse(String(init.body)) : {};
     if (path === "/api/agent/usage") return json({ track1: {}, track2: {} }); // Usage is independent of this flow.
     if (path === "/api/agent/sessions") return json({ sessions, hasMore: false, total: 2 });
@@ -88,7 +91,7 @@ beforeEach(() => {
   });
   vi.stubGlobal("fetch", fetcher); api = new WorkbenchApi(); api.adoptSession(login);
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 function Harness({ available = true, overrides = {} }: { available?: boolean; overrides?: Partial<WorkbenchAgentWorkspaceProps> }) {
   const location = useLocation(), navigate = useNavigate();
   return <><output data-testid="nature-location">{location.pathname + location.search}</output><WorkbenchAgentWorkspace api={api} session={login} available={available} researchSearch={location.search} onNavigate={navigate}
@@ -110,6 +113,194 @@ async function mount(strict = false, overrides: Partial<WorkbenchAgentWorkspaceP
 }
 const posts = (suffix: string) => fetcher.mock.calls.filter(([url, init]) => String(url).endsWith(suffix) && init?.method === "POST");
 const collectionReads = () => fetcher.mock.calls.filter(([url, init]) => /\/projects\/[^/]+\/(evidence|judgments|mechanism-matrix)(?:\?|$)/.test(String(url)) && (init?.method ?? "GET") === "GET");
+function directCitationHistory(citationCount = 257) {
+  run = { ...run, workflowVersion: "research-v2", state: "failed" };
+  const pages = [1, 3, 12];
+  const anchors = pages.map(page => ({ fileId: "private-pdf", parseVersion: "parse-v1", locationId: `page-${page}`, location: { kind: "pdf", page } }));
+  const artifact = { ...skillRunArtifactFixture, evidenceIds: ["private-pdf"],
+    markdown: "# 直达成果\n" + Array.from({ length: citationCount }, (_, i) => `依据[材料:private-pdf p.${pages[i % pages.length]}]。`).join("") };
+  interceptor = path => {
+    if (path.endsWith("/research-turns")) return json({ items: [{ ...run, runId: run.id, artifactRefs: run.artifacts, createdAt: 1,
+      summary: "直达草稿", nextAction: "read", anchors: { [artifact.id]: anchors } }], cursor: null, writable: true });
+    if (path.includes("/artifacts/")) return json(artifact);
+    if (path.endsWith("/reader")) return json({ file: { fileId: "private-pdf", filename: "paper.pdf", format: "pdf", byteLength: 100, parseVersion: "parse-v1", totalPages: 12 } });
+    if (path.includes("/locations/")) return json({ detail: { code: "location_unavailable" } }, 410);
+  };
+  return artifact;
+}
+it.each([false, true])("loads only citation evidence on a direct draft entry without visiting project materials (StrictMode: %s)", async strict => {
+  directCitationHistory();
+  await mount(strict, {}, false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  await waitFor(() => expect(document.querySelectorAll(".wb-research-markdown button.wb-citation")).toHaveLength(257));
+  expect(collectionReads().every(([url]) => String(url).includes("/evidence"))).toBe(true);
+  expect(collectionReads()).toHaveLength(1);
+  expect(screen.getByRole("tab", { name: "项目资料" }).getAttribute("aria-selected")).toBe("false");
+  fireEvent.click(document.querySelector<HTMLButtonElement>("button.wb-citation")!);
+  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes("/local-files/private-pdf/locations/page-1"))).toBe(true));
+});
+it("leaves transient citation mapping failures as plain text without retry loops or erasing the authorized draft", async () => {
+  directCitationHistory(); const history = interceptor;
+  interceptor = (path, init) => path.endsWith("/evidence") ? json({ detail: { code: "unavailable" } }, 503) : history?.(path, init);
+  await mount(false, {}, false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  await waitFor(() => expect(collectionReads()).toHaveLength(1));
+  expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+  expect(document.querySelector(".wb-research-markdown")?.textContent).toContain("直达成果");
+  fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
+  expect(collectionReads()).toHaveLength(1);
+});
+it.each([{ status: 403, code: "forbidden" }, { status: 404, code: "not_found" }, { status: 410, code: "forbidden" }])(
+  "does not loop automatic citation reads after persistent plain $status $code", async ({ status, code }) => {
+    directCitationHistory(); const history = interceptor;
+    interceptor = (path, init) => path.endsWith("/evidence")
+      ? new Promise(resolve => setTimeout(() => resolve(json({ detail: { code } }, status)), 10)) : history?.(path, init);
+    const view = await mount(false, {}, false);
+    await waitFor(() => expect(collectionReads().length).toBeGreaterThan(0));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    expect(collectionReads().length).toBe(1);
+    expect(screen.getByRole("button", { name: "查看成果" })).toBeTruthy();
+    expect(document.querySelector(".wb-research-markdown")?.textContent).toContain("直达成果");
+    expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+    // An explicit retry is allowed, but another denial must not restart the loop.
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    await waitFor(() => expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(2));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(2);
+    // A real permission identity change allows one new automatic attempt.
+    view.rerender(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Harness overrides={{ initialSelection: selected,
+      session: { ...login, member: { ...login.member, authz_version: 2 } } }} /></MemoryRouter>);
+    await waitFor(() => expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(3));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    expect(collectionReads().filter(([url]) => String(url).includes("/evidence"))).toHaveLength(3);
+    interceptor = history;
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(257));
+  },
+);
+it.each(["project", "session", "source.revoked"] as const)("discards a delayed direct citation mapping after %s, even after returning to the same scope", async boundary => {
+  directCitationHistory(); const history = interceptor;
+  let finish!: (response: Response) => void, signal: AbortSignal | null | undefined;
+  if (boundary === "source.revoked") run = { ...run, state: "running" };
+  interceptor = (path, init) => path.endsWith("/evidence") ? new Promise(resolve => { finish = resolve; signal = init.signal; }) : history?.(path, init);
+  await mount(false, {}, false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  if (boundary === "source.revoked") {
+    await waitFor(() => expect(streams.length).toBeGreaterThan(0));
+    await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))); });
+  }
+  else fireEvent.click(screen.getByRole("button", { name: boundary === "session" ? "会话 p2" : "项目 p2" }));
+  await waitFor(() => expect(signal?.aborted).toBe(true));
+  expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+  expect(document.querySelector(".wb-research-markdown")).toBeNull();
+  interceptor = (path, init) => path.endsWith("/evidence") ? json({ items: [], nextCursor: null }) : history?.(path, init);
+  fireEvent.click(screen.getByRole("button", { name: "会话 p1" }));
+  await waitFor(() => expect(input().disabled).toBe(false));
+  await act(async () => { finish(json({ items: evidence, nextCursor: null })); });
+  expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+  expect(screen.getByLabelText("项目 p1 证据条数").textContent).not.toBe("3");
+});
+
+it.each([401, 403, 410])("clears the direct draft instead of linking citations after an evidence permission denial (%s)", async status => {
+  directCitationHistory(); const history = interceptor;
+  interceptor = (path, init) => path.endsWith("/evidence") ? json({ detail: { code: status === 401 ? "unauthenticated" : "source_revoked" } }, status) : history?.(path, init);
+  await mount(false, {}, false);
+  await waitFor(() => expect(collectionReads()).toHaveLength(1));
+  await waitFor(() => expect(document.querySelector(".wb-research-markdown")).toBeNull());
+  expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+});
+it("loads all citation evidence pages once and reuses them across tab visits", async () => {
+  directCitationHistory(); const history = interceptor;
+  let pages = 0;
+  interceptor = (path, init) => path.endsWith("/evidence") ? json(++pages === 1
+    ? { items: evidence.slice(0, 1), nextCursor: "second" } : { items: evidence.slice(1), nextCursor: null }) : history?.(path, init);
+  await mount(false, {}, false);
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(257));
+  expect(collectionReads()).toHaveLength(2);
+  expect(String(collectionReads()[1][0])).toContain("cursor=second");
+  fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
+  expect(collectionReads()).toHaveLength(2);
+});
+
+function materialHook() {
+  const initial = { catalog: [], draft: { text: "分析这篇论文", selectedSkill: "paper_reading", references: [selected.reference], excludedFileIds: ["skip-b", "skip-a"] } as AgentWorkspaceState["composer"],
+    auth: { getCsrfToken: () => "offline" }, projectId: "p1", sessionId: "s1", authzEpoch: "owner-A:1", available: true, canWrite: true, routineRevalidating: false, sessionExpiresAt: login.expires_at, loginGeneration: 1,
+    ensureSession: async () => "s1", request: <T,>(work: (signal: AbortSignal) => Promise<T>) => work(new AbortController().signal),
+    onInvalidated: vi.fn(), onChooseFiles: vi.fn(), onRemoveFile: vi.fn(), onStarted: vi.fn() };
+  let nature!: ReturnType<typeof useWorkbenchNatureSkills>;
+  function Card({ options }: { options: Parameters<typeof useWorkbenchNatureSkills>[0] }) { nature = useWorkbenchNatureSkills(options); return <>{nature.manifestCard}{nature.panelProps.renderEvidenceTools?.()}</>; }
+  const view = render(<Card options={initial} />);
+  return { initial, get nature() { return nature; }, rerender: (options: Parameters<typeof useWorkbenchNatureSkills>[0]) => view.rerender(<Card options={options} />),
+    async prepare() { await act(async () => { await nature.prepare("paper_reading", initial.draft.text, initial.draft.references, initial.draft.excludedFileIds); }); } };
+}
+it("keeps the same confirmation DOM and request key after a semantically equal composer rebuild", async () => {
+  const hook = materialHook(); await hook.prepare();
+  const card = screen.getByRole("region", { name: "材料确认清单" });
+  const draft = { ...hook.initial.draft, references: hook.initial.draft.references.map(ref => ({ ...ref, label: "刷新后的文件名" })), excludedFileIds: ["skip-a", "skip-b", "skip-a"] };
+  expect(draft).not.toBe(hook.initial.draft);
+  hook.rerender({ ...hook.initial, draft });
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBe(card);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" })); });
+  expect(posts("/confirm-and-start")).toHaveLength(1);
+  expect(hook.initial.onStarted).toHaveBeenCalledOnce();
+});
+it.each(["question", "skill", "file-add", "file-remove", "parse-version", "location", "exclusion", "project", "session", "permission", "write-permission", "unavailable"] as const)(
+  "immediately clears the confirmation card on a real %s change and never restores it on return", async change => {
+    const hook = materialHook(); await hook.prepare();
+    expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+    const options = { ...hook.initial, draft: structuredClone(hook.initial.draft) };
+    if (change === "question") options.draft.text += "新问题";
+    if (change === "skill") options.draft.selectedSkill = "method_design";
+    if (change === "file-add") options.draft.references.push({ ...selected.reference, id: "other", fileId: "other" });
+    if (change === "file-remove") options.draft.references = [];
+    if (change === "parse-version") options.draft.references[0].parseVersion = "v2";
+    if (change === "location") options.draft.references[0].locationId = "paragraph-2";
+    if (change === "exclusion") options.draft.excludedFileIds = ["private-pdf"];
+    if (change === "project") options.projectId = "p2";
+    if (change === "session") options.sessionId = "s2";
+    if (change === "permission") options.authzEpoch = "owner-A:2";
+    if (change === "write-permission") options.canWrite = false;
+    if (change === "unavailable") options.available = false;
+    hook.rerender(options);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    hook.rerender(hook.initial);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    expect(posts("/confirm-and-start")).toHaveLength(0);
+  },
+);
+it("accepts an in-flight preview across an equal composer rebuild and rejects one after a real change", async () => {
+  const hook = materialHook();
+  let finish!: (response: Response) => void;
+  interceptor = path => path.endsWith("/research-materials/preview") ? new Promise(resolve => { finish = resolve; }) : undefined;
+  let preparing!: Promise<void>;
+  act(() => { preparing = hook.nature.prepare("paper_reading", hook.initial.draft.text, hook.initial.draft.references); });
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  hook.rerender({ ...hook.initial, draft: structuredClone(hook.initial.draft) });
+  await act(async () => { finish(previewResponse({ files: [selected.reference], evidenceIds: [], query: hook.initial.draft.text })); await preparing; });
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  act(() => { preparing = hook.nature.prepare("paper_reading", hook.initial.draft.text, hook.initial.draft.references); });
+  await waitFor(() => expect(posts("/research-materials/preview")).toHaveLength(2));
+  hook.rerender({ ...hook.initial, draft: { ...hook.initial.draft, text: "真正的新问题" } });
+  await act(async () => { finish(previewResponse({ files: [selected.reference], evidenceIds: [], query: hook.initial.draft.text })); await preparing; });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+});
+it("clears a confirmation when selected project evidence changes or a source is revoked", async () => {
+  const hook = materialHook();
+  act(() => { hook.nature.panelProps.onTabChange?.("项目资料"); });
+  const pin = await screen.findByRole("checkbox", { name: /本次引用 arxiv:/ });
+  fireEvent.click(pin); await hook.prepare();
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  fireEvent.click(pin);
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  await hook.prepare();
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  act(() => { hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }); });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(hook.initial.onInvalidated).toHaveBeenCalledWith({ reason: "source_revoked" });
+});
 async function prepare(label = "精读论文", typed = false) {
   if (!typed) { fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: `@${label}` })); }
   fireEvent.change(input(), { target: { value: `${typed ? `@${label} ` : ""}分析这篇论文的机制与实验` } });
@@ -591,4 +782,635 @@ it("keeps the same run and draft after subscription 403 and refreshes without an
   await waitFor(() => expect(input().value).toBe(""));
   expect(screen.queryByRole("button", { name: "重新读取运行状态" })).toBeNull();
   expect(document.querySelector(".wb-research-markdown")).toBeNull();
+});
+
+// Exercise the real provider timer/focus events, workspace wiring, hook and card.
+function CheckedWorkspace({ withSelection = true }: { withSelection?: boolean }) {
+  const state = useWorkbenchSession()!;
+  return state.session ? <><button onClick={() => void state.logout(false)}>退出登录</button><Harness overrides={{ api: state.api, session: state.session,
+    available: !state.checking && !state.validating && !state.checkError && Date.parse(state.session.expires_at) > Date.now(),
+    routineRevalidating: state.routineRevalidating, sessionValidation: state.sessionValidation,
+    onClearMemory: state.onClearMemory, notifyAuthRejected: state.notifyAuthRejected, initialSelection: withSelection ? selected : undefined }} /></> : <p>未登录</p>;
+}
+async function checkedWorkspace(path = "/research?project=p1&session=s1", withSelection = true) {
+  vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  render(<MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><CheckedWorkspace withSelection={withSelection} /></WorkbenchSessionProvider></MemoryRouter>);
+  await waitFor(() => expect(input().disabled).toBe(false));
+}
+const confirmPath = "/confirm-and-start";
+function delayedConfirmation() {
+  let respond!: (response: Response) => void;
+  let revalidate!: (response: Response) => void;
+  let accepted = false;
+  let reads = 0;
+  run = { ...run, skillKey: "paper_reading", workflowVersion: "research-v2", revision: 1, state: "queued",
+    phase: null, heartbeatAt: null, completedStages: [], nextStage: "ingest_evidence", errorCode: null, artifacts: [], receipts: [] };
+  interceptor = (path, init) => {
+    if (path.endsWith(confirmPath)) {
+      accepted = true;
+      return new Promise(resolve => { respond = resolve; });
+    }
+    if (path === "/api/session") return new Promise(resolve => { revalidate = resolve; });
+    if (path.endsWith("/research-turns") && accepted) {
+      reads++;
+      return json({ items: [{ ...run, runId: run.id, artifactRefs: [], createdAt: 1, summary: "已接收", nextAction: "cancel" }],
+        cursor: null, writable: true });
+    }
+    return undefined;
+  };
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  expect(posts(confirmPath)).toHaveLength(1);
+  return { get reads() { return reads; }, signal: posts(confirmPath)[0][1]!.signal!,
+    reply: (response = json(run, 202)) => act(async () => { respond(response); }),
+    resume: (response = json(login)) => act(async () => { revalidate(response); }) };
+}
+
+it.each(["headers", "body"])("bounds the confirmation network deadline through stalled %s", async phase => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  await checkedWorkspace(); await prepare();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const draft = input().value, op = delayedConfirmation();
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  if (phase === "body") {
+    const stream = new ReadableStream<Uint8Array>({ start(controller) {
+      body = controller; body.enqueue(new TextEncoder().encode("{"));
+    } });
+    await op.reply(new Response(stream, { status: 202, headers: { "Content-Type": "application/json" } }));
+    expect(stream.locked).toBe(true);
+  }
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); window.dispatchEvent(new Event("focus")); });
+  await op.resume();
+  await act(async () => { await vi.advanceTimersByTimeAsync(14_999); });
+  expect(op.signal.aborted).toBe(false);
+  expect(input().disabled).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(op.signal.aborted).toBe(true);
+  expect(input().disabled).toBe(false);
+  expect(screen.getByText(/暂时无法核实结果/)).toBeTruthy();
+  if (phase === "headers") await op.reply();
+  else await act(async () => { body.enqueue(new TextEncoder().encode(JSON.stringify(run).slice(1))); body.close(); });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(input().value).toBe(draft);
+  expect(op.reads).toBe(0);
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(posts(confirmPath)).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  expect(posts("/turns")).toHaveLength(0);
+});
+
+it("stops the confirmation network deadline before waiting for authorization", async () => {
+  const hook = materialHook(); await hook.prepare();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const op = delayedConfirmation();
+  await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+  hook.rerender({ ...hook.initial, available: false, routineRevalidating: true });
+  await op.reply();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  hook.rerender(hook.initial);
+  await act(async () => {});
+  expect(hook.initial.onStarted).toHaveBeenCalledTimes(1);
+  expect(op.reads).toBe(1);
+  expect(posts(confirmPath)).toHaveLength(1);
+});
+
+async function failConfirmation() {
+  interceptor = path => path.endsWith(confirmPath) ? Promise.reject(new TypeError("offline")) : undefined;
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  const button = await screen.findByRole("button", { name: "重试原确认" });
+  interceptor = undefined;
+  return button;
+}
+
+it.each(["credentials", "question", "unchanged"])("binds the redacted retry to the original %s", async change => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  await checkedWorkspace(); await prepare();
+  const button = await failConfirmation();
+  expect(document.body.textContent).not.toContain("paper.pdf");
+  const first = posts(confirmPath)[0][1]!.body;
+  let resume!: (response: Response) => void;
+  interceptor = path => path === "/api/session" ? new Promise(resolve => { resume = resolve; }) : undefined;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  fireEvent.click(button);
+  expect(posts(confirmPath)).toHaveLength(1);
+  await act(async () => { resume(json(change === "credentials" ? { ...login, csrf_token: "rotated-test-value" } : login)); });
+  if (change === "question") fireEvent.change(input(), { target: { value: "请改为分析另一个实验" } });
+  fireEvent.click(button);
+  if (change === "unchanged") {
+    await waitFor(() => expect(posts(confirmPath)).toHaveLength(2));
+    expect(posts(confirmPath)[1][1]!.body).toBe(first);
+  } else {
+    expect(posts(confirmPath)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "重试原确认" })).toBeNull();
+    expect(screen.getByText(/先查看研究任务记录/)).toBeTruthy();
+  }
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+});
+
+it.each(["login", "material", "scope", "authorization", "expiry"])("retires an old retry permanently after %s changes", async change => {
+  const hook = materialHook(); await hook.prepare();
+  const button = await failConfirmation();
+  const next = { ...hook.initial, draft: structuredClone(hook.initial.draft) };
+  if (change === "login") next.loginGeneration++;
+  if (change === "material") next.draft.references[0].parseVersion = "parse-v2";
+  if (change === "scope") next.sessionId = "s2";
+  if (change === "authorization") next.authzEpoch = "owner-A:2";
+  if (change === "expiry") next.sessionExpiresAt = "2000-01-01T00:00:00Z";
+  hook.rerender(next);
+  expect(screen.queryByRole("button", { name: "重试原确认" })).toBeNull();
+  hook.rerender(hook.initial);
+  fireEvent.click(button);
+  expect(screen.queryByRole("button", { name: "重试原确认" })).toBeNull();
+  expect(posts(confirmPath)).toHaveLength(1);
+});
+
+it("releases a timed-out confirmation even during a pending authorization check", async () => {
+  const hook = materialHook(); await hook.prepare();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const op = delayedConfirmation();
+  hook.rerender({ ...hook.initial, available: false, routineRevalidating: true });
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(hook.nature.preparing).toBe(false);
+  expect(hook.nature.notice).toMatch(/先查看研究任务记录/);
+  hook.rerender(hook.initial);
+  await op.reply();
+  await hook.prepare();
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  expect(posts(confirmPath)).toHaveLength(1);
+});
+
+it("drops a pending confirmation and its deadline on unmount", async () => {
+  const hook = materialHook(); await hook.prepare();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const op = delayedConfirmation();
+  cleanup();
+  await op.reply();
+  expect(op.signal.aborted).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  expect(op.reads).toBe(0);
+});
+
+it("does not offer a third write when the explicit retry also has no response", async () => {
+  const hook = materialHook(); await hook.prepare();
+  const button = await failConfirmation();
+  interceptor = path => path.endsWith(confirmPath) ? Promise.reject(new TypeError("offline")) : undefined;
+  await act(async () => { fireEvent.click(button); });
+  expect(hook.nature.notice).toMatch(/先查看研究任务记录/);
+  expect(screen.queryByRole("button", { name: "重试原确认" })).toBeNull();
+  await hook.prepare();
+  expect(posts(confirmPath)).toHaveLength(2);
+  expect(posts(confirmPath)[1][1]!.body).toBe(posts(confirmPath)[0][1]!.body);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+});
+
+it.each(["stable", "before", "during", "after"])("consumes one confirmation receipt %s session validation", async timing => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  await checkedWorkspace();
+  interceptor = (path, init) => path.endsWith("/research-materials/preview")
+    ? previewResponse(JSON.parse(String(init.body)), "m1", "research-v2") : undefined;
+  await prepare();
+  const draft = input().value;
+  const op = delayedConfirmation();
+  if (timing === "stable" || timing === "before") await op.reply();
+  if (timing !== "stable") {
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    if (timing !== "before") {
+      expect(op.signal.aborted).toBe(false);
+      if (timing === "during") await op.reply();
+      const button = within(screen.getByRole("region", { name: "材料确认清单" })).getByRole("button", { name: /确认中|正在确认|确认并开始/ });
+      fireEvent.click(button); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      expect(input().value).toBe(draft); expect(op.reads).toBe(0);
+    }
+    await op.resume();
+    if (timing === "after") {
+      expect(input().disabled).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      expect(op.signal.aborted).toBe(false);
+      await op.reply();
+    }
+  }
+  await waitFor(() => expect(input().value).toBe(""));
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(await screen.findByText("排队中", { selector: "strong" })).toBeTruthy();
+  expect(op.reads).toBe(1);
+  expect(posts(confirmPath)).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  expect(posts("/turns")).toHaveLength(0);
+});
+
+it("recovers only the interrupted post-confirmation history GET after a routine check", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  await checkedWorkspace();
+  interceptor = (path, init) => path.endsWith("/research-materials/preview")
+    ? previewResponse(JSON.parse(String(init.body)), "m1", "research-v2") : undefined;
+  await prepare();
+  const op = delayedConfirmation(), routes = interceptor;
+  let release!: (response: Response) => void, reads = 0;
+  interceptor = (path, init) => {
+    if (path.endsWith("/research-turns") && ++reads === 1) return new Promise(resolve => { release = resolve; });
+    return routes?.(path, init);
+  };
+  await op.reply();
+  expect(reads).toBe(1);
+  expect(input().value).toBe("");
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(reads).toBe(1);
+  await op.resume();
+  expect(reads).toBe(2);
+  await act(async () => { release(json({ items: [], cursor: null, writable: false })); });
+  expect(await screen.findByText("排队中", { selector: "strong" })).toBeTruthy();
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await op.resume();
+  expect(reads).toBe(2);
+  expect(posts(confirmPath)).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+});
+
+it.each([401, 403, 503])("does not publish a buffered confirmation after session check %s", async status => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  await checkedWorkspace(); await prepare();
+  const op = delayedConfirmation();
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await op.reply();
+  expect(op.reads).toBe(0);
+  await op.resume(json({ detail: { code: status === 401 ? "unauthenticated" : "forbidden" } }, status));
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(screen.queryByText("排队中")).toBeNull();
+  if (status === 503) expect(screen.getByText(/暂时无法核实结果/)).toBeTruthy();
+  else expect(screen.getByText("未登录")).toBeTruthy();
+  expect(op.reads).toBe(0);
+  expect(posts(confirmPath)).toHaveLength(1);
+});
+
+it.each(["project", "session", "role", "permission", "login", "credentials", "material", "expired", "logout", "source"])(
+  "drops an in-flight confirmation on %s even after returning to the same view", async boundary => {
+    const hook = materialHook(); await hook.prepare();
+    const op = delayedConfirmation();
+    const paused = { ...hook.initial, available: false, routineRevalidating: true };
+    hook.rerender(paused);
+    expect(op.signal.aborted).toBe(false);
+    const changed = { ...paused, draft: structuredClone(paused.draft) };
+    if (boundary === "project") changed.projectId = "p2";
+    if (boundary === "session") changed.sessionId = "s2";
+    if (boundary === "role") changed.canWrite = false;
+    if (boundary === "permission") changed.authzEpoch = "owner-A:2";
+    if (boundary === "login") changed.loginGeneration++;
+    if (boundary === "credentials") changed.auth = { getCsrfToken: () => "changed" };
+    if (boundary === "material") changed.draft.references[0].parseVersion = "parse-v2";
+    if (boundary === "expired") changed.sessionExpiresAt = "2000-01-01T00:00:00Z";
+    if (boundary === "logout") changed.routineRevalidating = false;
+    hook.rerender(changed);
+    if (boundary === "source") act(() => { hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }); });
+    expect(op.signal.aborted).toBe(true);
+    interceptor = undefined;
+    hook.rerender(hook.initial);
+    await op.reply();
+    expect(hook.initial.onStarted).not.toHaveBeenCalled();
+    expect(hook.nature.researchTurns).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    expect(posts(confirmPath)).toHaveLength(1);
+    expect(posts("/research-materials/preview")).toHaveLength(1);
+  },
+);
+
+it("keeps a buffered confirmation locked across a failed validation and a later recovery", async () => {
+  const hook = materialHook(); await hook.prepare();
+  const op = delayedConfirmation();
+  hook.rerender({ ...hook.initial, available: false, routineRevalidating: true });
+  await op.reply();
+  await hook.prepare();
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  hook.rerender({ ...hook.initial, available: false });
+  interceptor = undefined;
+  hook.rerender(hook.initial);
+  await act(async () => {});
+  await hook.prepare();
+  expect(hook.nature.notice).toMatch(/不要重复提交/);
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(posts(confirmPath)).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+});
+
+it("quarantines an unreadable 202 instead of offering another ordinary confirmation", async () => {
+  const hook = materialHook(); await hook.prepare();
+  const op = delayedConfirmation();
+  hook.rerender({ ...hook.initial, available: false, routineRevalidating: true });
+  await op.reply(json({ id: "truncated" }, 202));
+  hook.rerender(hook.initial);
+  await waitFor(() => expect(hook.nature.notice).toMatch(/不要重复提交/));
+  await hook.prepare();
+  expect(hook.initial.onStarted).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(posts(confirmPath)).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+});
+
+it("preserves the exact card and citations across two 15s checks and focus, blocks new work, and confirms only manually", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  directCitationHistory(3); await checkedWorkspace();
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(3));
+  await prepare();
+  const card = screen.getByRole("region", { name: "材料确认清单" });
+  const citation = document.querySelector("button.wb-citation");
+  const history = interceptor;
+  let finish!: (value: Response) => void;
+  interceptor = (path, init) => path === "/api/session" ? new Promise(resolve => { finish = resolve; }) : history?.(path, init);
+  const evidenceReads = collectionReads().length;
+  for (const trigger of ["timer", "timer", "focus"]) {
+    await act(async () => {
+      if (trigger === "focus") window.dispatchEvent(new Event("focus"));
+      else await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(screen.getByRole("region", { name: "材料确认清单" })).toBe(card);
+    expect(document.querySelector("button.wb-citation")).toBe(citation);
+    expect((screen.getByRole("button", { name: "确认并开始分析" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(posts("/confirm-and-start")).toHaveLength(0);
+    expect(posts("/research-materials/preview")).toHaveLength(1);
+    expect(collectionReads()).toHaveLength(evidenceReads);
+    await act(async () => { finish(json(login)); });
+    expect(screen.getByRole("region", { name: "材料确认清单" })).toBe(card);
+    expect(document.querySelector("button.wb-citation")).toBe(citation);
+    expect(posts("/confirm-and-start")).toHaveLength(0);
+  }
+  vi.useRealTimers();
+  fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
+  await waitFor(() => expect(posts("/confirm-and-start")).toHaveLength(1));
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  expect(posts("/confirm-and-start")).toHaveLength(1);
+});
+
+it.each(["project", "session", "permission", "role", "credentials", "login", "snapshot", "expiry", "error", "logout", "source"] as const)(
+  "discards a retained confirmation on %s during routine validation without restoring it", async boundary => {
+    const hook = materialHook(); await hook.prepare();
+    const paused = { ...hook.initial, available: false, routineRevalidating: true };
+    const card = screen.getByRole("region", { name: "材料确认清单" });
+    hook.rerender(paused);
+    expect(screen.getByRole("region", { name: "材料确认清单" })).toBe(card);
+    const changed = { ...paused, draft: structuredClone(paused.draft) };
+    if (boundary === "project") changed.projectId = "p2";
+    if (boundary === "session") changed.sessionId = "s2";
+    if (boundary === "permission") changed.authzEpoch = "owner-A:2";
+    if (boundary === "role") changed.canWrite = false;
+    if (boundary === "credentials") changed.auth = { getCsrfToken: () => "new-login" };
+    if (boundary === "login") changed.loginGeneration++;
+    if (boundary === "snapshot") changed.draft.references[0].parseVersion = "parse-v2";
+    if (boundary === "expiry") changed.sessionExpiresAt = "2000-01-01T00:00:00Z";
+    if (boundary === "error" || boundary === "logout") changed.routineRevalidating = false;
+    hook.rerender(changed);
+    if (boundary === "source") act(() => { hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }); });
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    hook.rerender(hook.initial);
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    expect(posts("/confirm-and-start")).toHaveLength(0);
+  },
+);
+it("pauses all hook entry points and rejects a preview arriving after validation has resumed", async () => {
+  const hook = materialHook();
+  let finish!: (value: Response) => void;
+  interceptor = path => path.endsWith("/research-materials/preview") ? new Promise(resolve => { finish = resolve; }) : undefined;
+  let preparing!: Promise<void>;
+  act(() => { preparing = hook.nature.prepare("paper_reading", hook.initial.draft.text, hook.initial.draft.references); });
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  hook.rerender({ ...hook.initial, available: false, routineRevalidating: true });
+  const count = fetcher.mock.calls.length;
+  await hook.prepare();
+  await act(async () => { hook.nature.panelProps.onTabChange?.("项目资料"); await hook.nature.panelProps.onMatrix?.(); });
+  await expect(hook.nature.panelProps.skillRunsApi!.getSkillRun("offline-run", { projectId: "p1" })).rejects.toMatchObject({ name: "AbortError" });
+  expect(fetcher.mock.calls).toHaveLength(count);
+  hook.rerender(hook.initial);
+  await act(async () => { finish(previewResponse({ files: [selected.reference], evidenceIds: [], query: hook.initial.draft.text })); await preparing; });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+it("expires a retained display lease while a routine check is still unresolved", async () => {
+  vi.useFakeTimers();
+  const hook = materialHook();
+  const expiring = { ...hook.initial, sessionExpiresAt: new Date(Date.now() + 1000).toISOString() };
+  hook.rerender(expiring); await hook.prepare();
+  hook.rerender({ ...expiring, available: false, routineRevalidating: true });
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1001); });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  hook.rerender(hook.initial);
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+});
+it.each([401, 403, 503, "timeout", "role", "logout"] as const)(
+  "clears the real provider confirmation on %s and ignores delayed success", async result => {
+    await checkedWorkspace(); await prepare();
+    let finish!: (value: Response) => void;
+    interceptor = path => path === "/api/session" ? new Promise(resolve => { finish = resolve; }) : undefined;
+    vi.useFakeTimers();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+    if (result === "timeout") {
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_001); });
+    } else if (result === "logout") {
+      // The real logout path clears private memory before revocation settles.
+      fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
+    } else {
+      await act(async () => { finish(result === "role" ? json({ ...login, member: { ...login.member, role: "viewer" } })
+        : json({ detail: { code: result === 401 ? "session_revoked" : result === 403 ? "member_disabled" : "unavailable" } }, result)); });
+    }
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    expect(posts("/confirm-and-start")).toHaveLength(0);
+    await act(async () => { finish(json(login)); });
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+    expect(posts("/confirm-and-start")).toHaveLength(0);
+  },
+);
+it("does not obtain private skill materials on an initially anonymous session", async () => {
+  interceptor = path => path === "/api/session" ? json({ detail: { code: "unauthenticated" } }, 401) : undefined;
+  vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  render(<MemoryRouter><WorkbenchSessionProvider><CheckedWorkspace /></WorkbenchSessionProvider></MemoryRouter>);
+  await screen.findByText("未登录");
+  await act(async () => {});
+  expect(collectionReads()).toHaveLength(0);
+  expect(posts("/research-materials/preview")).toHaveLength(0);
+});
+
+it("clears the retained card and citation map immediately on a source-revoked stream during validation", async () => {
+  directCitationHistory(3); run = { ...run, state: "running" }; await checkedWorkspace();
+  fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
+  await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(3));
+  await prepare();
+  await waitFor(() => expect(streams.length).toBeGreaterThan(0));
+  const history = interceptor;
+  let finish!: (value: Response) => void;
+  interceptor = (path, init) => path === "/api/session" ? new Promise(resolve => { finish = resolve; }) : history?.(path, init);
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  await act(async () => { streams.at(-1)!.send(encodeSkillRunEvent(skillRunEventFixture("source.revoked", { sourceKey: "local_file:private-pdf", reason: "deleted" }, 9, 9))); });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+  await act(async () => { finish(json(login)); });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(document.querySelectorAll("button.wb-citation")).toHaveLength(0);
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
+it.each(["pdf", "evidence", "readable-evidence"] as const)("continues the first %s preview in the session created by that same authorized request", async kind => {
+  let finish!: (value: Response) => void, previewSignal: AbortSignal | null | undefined;
+  interceptor = (path, init) => {
+    if (path === "/api/agent/sessions" && init.method === "POST") return json(sessions[0], 201);
+    if (path.endsWith("/research-materials/preview")) return new Promise(resolve => { finish = resolve; previewSignal = init.signal; });
+  };
+  await checkedWorkspace("/research?project=p1", kind === "pdf");
+  if (kind !== "pdf") {
+    fireEvent.click(screen.getByRole("tab", { name: "项目资料" }));
+    const pin = await screen.findByRole("checkbox", { name: kind === "evidence" ? /本次引用 arxiv:/ : /本次引用 local_file:/ });
+    fireEvent.click(pin);
+    fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+  fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
+  fireEvent.change(input(), { target: { value: "分析这篇论文的机制与实验" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toContain("session=s1"));
+  expect(previewSignal?.aborted).toBe(false);
+  const payload = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
+  if (kind !== "pdf") expect(payload.evidenceIds).toHaveLength(1);
+  else expect(payload.files).toHaveLength(1);
+  await act(async () => { finish(previewResponse(payload)); });
+  expect(screen.getByRole("region", { name: "材料确认清单" })).toBeTruthy();
+  expect(posts("/api/agent/sessions")).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+  if (kind === "evidence") {
+    // arXiv metadata is only a source clue; keeping the preview must not make it readable.
+    expect((screen.getByRole("button", { name: "确认并开始分析" }) as HTMLButtonElement).disabled).toBe(true);
+  } else {
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" })); });
+    expect(posts("/confirm-and-start")).toHaveLength(1);
+  }
+});
+it("retries only an interrupted first history read after authorization resumes and ignores the stale response", async () => {
+  directCitationHistory(3); const history = interceptor;
+  let finishHistory!: (value: Response) => void, finishCheck!: (value: Response) => void, reads = 0;
+  interceptor = (path, init) => {
+    if (path.endsWith("/research-turns")) {
+      reads++;
+      if (reads === 1) return new Promise(resolve => { finishHistory = resolve; });
+    }
+    if (path === "/api/session" && reads > 0) return new Promise(resolve => { finishCheck = resolve; });
+    return history?.(path, init);
+  };
+  await checkedWorkspace();
+  await waitFor(() => expect(reads).toBe(1));
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await waitFor(() => expect(finishCheck).toBeTypeOf("function"));
+  expect(reads).toBe(1);
+  await act(async () => { finishCheck(json(login)); });
+  await waitFor(() => expect(reads).toBe(2));
+  await screen.findByRole("button", { name: "查看成果" });
+  await act(async () => { finishHistory(json({ items: [{ ...run, runId: "stale-run", summary: "过期旧成果", createdAt: 1, artifactRefs: [] }], cursor: null, writable: true })); });
+  expect(screen.queryByText("过期旧成果")).toBeNull();
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => { finishCheck(json(login)); });
+  expect(reads).toBe(2);
+  expect(posts("/research-materials/preview")).toHaveLength(0);
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
+it.each(["project", "session", "permission", "credentials", "login", "material", "unavailable", "source"] as const)(
+  "rejects an owned-session creation handoff after a real %s change", async boundary => {
+    const base = materialHook();
+    type HookOptions = Parameters<typeof useWorkbenchNatureSkills>[0];
+    let created!: (id: string) => void, resolve!: (id: string) => void, reject!: (error: unknown) => void;
+    const options: HookOptions = { ...base.initial, sessionId: null,
+      ensureSession: async (_signal, notify) => { created = notify!; return new Promise((yes, no) => { resolve = yes; reject = no; }); } };
+    const hook = base;
+    hook.rerender(options);
+    let preparing!: Promise<void>;
+    act(() => { preparing = hook.nature.prepare("paper_reading", options.draft.text, options.draft.references); });
+    await waitFor(() => expect(created).toBeTypeOf("function"));
+    const changed: HookOptions = { ...options, draft: structuredClone(options.draft) };
+    if (boundary === "project") changed.projectId = "p2";
+    if (boundary === "session") changed.sessionId = "s2";
+    if (boundary === "permission") changed.authzEpoch = "owner-A:2";
+    if (boundary === "credentials") changed.auth = { getCsrfToken: () => "other-login" };
+    if (boundary === "login") changed.loginGeneration = 2;
+    if (boundary === "material") changed.draft.references[0].parseVersion = "parse-v2";
+    if (boundary === "unavailable") { changed.available = false; changed.routineRevalidating = true; }
+    hook.rerender(changed);
+    if (boundary === "source") act(() => { hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }); });
+    await act(async () => {
+      try { created("new-session"); resolve("new-session"); } catch (error) { reject(error); }
+      await preparing;
+    });
+    expect(posts("/research-materials/preview")).toHaveLength(0);
+    expect(posts("/confirm-and-start")).toHaveLength(0);
+    hook.rerender({ ...options, sessionId: "new-session" });
+    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  },
+);
+it("does not treat an arbitrary null-to-session navigation as request-owned creation", async () => {
+  const base = materialHook();
+  type HookOptions = Parameters<typeof useWorkbenchNatureSkills>[0];
+  const hook = base;
+  const options: HookOptions = { ...base.initial, sessionId: null, ensureSession: async () => "s1" };
+  hook.rerender(options);
+  let finish!: (value: Response) => void, preparing!: Promise<void>, signal: AbortSignal | null | undefined;
+  interceptor = (path, init) => path.endsWith("/research-materials/preview") ? new Promise(resolve => { finish = resolve; signal = init.signal; }) : undefined;
+  act(() => { preparing = hook.nature.prepare("paper_reading", options.draft.text, options.draft.references); });
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  hook.rerender({ ...options, sessionId: "s1" });
+  expect(signal?.aborted).toBe(true);
+  await act(async () => { finish(previewResponse({ files: [selected.reference], evidenceIds: [], query: options.draft.text })); await preparing; });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+
+it.each(["project", "session", "auth"] as const)("discards a created-session preview arriving after a real workspace %s boundary", async boundary => {
+  let finish!: (value: Response) => void, previewSignal: AbortSignal | null | undefined, deny = false;
+  interceptor = (path, init) => {
+    if (path === "/api/session" && deny) return json({ detail: { code: "session_revoked" } }, 401);
+    if (path === "/api/agent/sessions" && init.method === "POST") return json(sessions[0], 201);
+    if (path.endsWith("/research-materials/preview")) return new Promise(resolve => { finish = resolve; previewSignal = init.signal; });
+  };
+  await checkedWorkspace("/research?project=p1");
+  fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+  fireEvent.click(screen.getByRole("option", { name: "@精读论文" }));
+  fireEvent.change(input(), { target: { value: "分析这篇论文的机制与实验" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  expect(previewSignal?.aborted).toBe(false);
+  if (boundary === "auth") {
+    deny = true;
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+  } else fireEvent.click(screen.getByRole("button", { name: boundary === "session" ? "会话 p2" : "项目 p2" }));
+  await waitFor(() => expect(previewSignal?.aborted).toBe(true));
+  const payload = JSON.parse(String(posts("/research-materials/preview")[0][1]?.body));
+  await act(async () => { finish(previewResponse(payload)); });
+  expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
+  expect(posts("/api/agent/sessions")).toHaveLength(1);
+  expect(posts("/research-materials/preview")).toHaveLength(1);
+  expect(posts("/confirm-and-start")).toHaveLength(0);
+});
+it.each([401, 403, 503])("does not recover initial history under a rejected or unknown validation result (%s)", async status => {
+  directCitationHistory(3); const history = interceptor;
+  let finish!: (value: Response) => void, reads = 0, checking = false;
+  interceptor = (path, init) => {
+    if (path.endsWith("/research-turns")) { reads++; return new Promise(resolve => { finish = resolve; }); }
+    if (path === "/api/session" && checking) return json({ detail: { code: status === 401 ? "session_revoked" : status === 403 ? "member_disabled" : "unavailable" } }, status);
+    return history?.(path, init);
+  };
+  await checkedWorkspace();
+  await waitFor(() => expect(reads).toBe(1));
+  checking = true;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => { finish(json({ items: [{ ...run, runId: run.id, summary: "过期旧成果", createdAt: 1, artifactRefs: run.artifacts, nextAction: "read" }], cursor: null, writable: true })); });
+  expect(screen.queryByText("过期旧成果")).toBeNull();
+  expect(screen.queryByRole("button", { name: "查看成果" })).toBeNull();
+  expect(reads).toBe(1);
+  expect(posts("/research-materials/preview")).toHaveLength(0);
+  expect(posts("/confirm-and-start")).toHaveLength(0);
 });

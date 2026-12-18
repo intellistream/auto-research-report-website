@@ -15,7 +15,8 @@ const included=qualification.records.filter(r=>eligibility(r.component,r.taxonom
 test("homepage and importer share exactly the eight process stages in their existing order",async()=>{
  assert.deepEqual(Object.keys(definitions),ids);
  assert.deepEqual(stageNames,definitions);
- for(const file of ["src/pages/InferenceMap.tsx","src/views/OverviewPage.tsx"])
+ // The rendered homepage order and labels are checked in overview-interactions.test.tsx.
+ for(const file of ["src/pages/InferenceMap.tsx","src/pages/CompleteInferenceFlow.tsx"])
   assert.match(await readFile(file,"utf8"),/inference-stages\.json/);
  assert.deepEqual(Object.values(definitions),["模型准备","请求调度","输入处理","P/D 缓存交接","循环生成","推测解码","输出返回","资源回收与缓存保留"]);
 });

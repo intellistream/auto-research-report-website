@@ -160,9 +160,9 @@ async function useTimedApiReader(stall: "fetch" | "blob", format: string) {
 describe("visible file deadline recovery", () => {
   it.each(["fetch", "blob"] as const)("ends preview loading after a %s timeout and retries HTML", async stall => {
     vi.useFakeTimers(); await useTimedApiReader(stall, "html"); render(display()); await settle();
-    expect(screen.getByText("正在读取报告正文…")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
-    expect(screen.queryByText("正在读取报告正文…")).toBeNull(); expect(screen.getByRole("alert").textContent).toContain("加载失败，请稍后重试");
+    expect(screen.getByRole("alert")).toBeTruthy();
     reader.mockResolvedValueOnce(await new Response("recovered").blob());
     fireEvent.click(screen.getByRole("button", { name: "重新读取报告" })); await settle();
     expect(screen.getByTitle("当前报告预览")).toBeTruthy(); expect(reader.mock.calls.map(call => call[0])).toEqual(["html", "html"]);

@@ -50,10 +50,10 @@ describe("shared same-origin login entry", () => {
     expect(header().queryByRole("link", { name: "管理后台" })).toBeNull();
     fetcher.mockImplementation(async (path) => String(path).startsWith("/api/session/logout") ? new Response(null, { status: 204 }) : anonymous());
     fireEvent.click(header().getByRole("button", { name: all ? "退出所有设备" : "退出当前设备" }));
-    await screen.findByText(all ? "已退出所有设备。" : "已退出当前设备。");
+    await header().findByRole("link", { name: "登录" });
+    expect(screen.queryByRole("status", { name: "账号状态" })).toBeNull();
     const request = fetcher.mock.calls.find(([path]) => path === (all ? "/api/session/logout-all" : "/api/session/logout"));
     expect(request?.[1].headers["X-CSRF-Token"]).toBe("controlled-csrf");
-    await header().findByRole("link", { name: "登录" });
     expect(screen.getByTestId("page-location").textContent).toBe("/reports");
   });
   it("retains an unconfirmed logout and exposes only its explicit retry", async () => {
@@ -63,7 +63,7 @@ describe("shared same-origin login entry", () => {
     expect(header().queryByRole("link", { name: "登录" })).toBeNull(); expect(header().getByLabelText("退出尚未确认")).toBeTruthy();
     const before = fetcher.mock.calls.length; fireEvent(window, new Event("focus")); expect(fetcher.mock.calls).toHaveLength(before);
     fetcher.mockResolvedValue(new Response(null, { status: 204 })); fireEvent.click(retry);
-    await screen.findByText("已退出当前设备。"); await header().findByRole("link", { name: "登录" });
+    await header().findByRole("link", { name: "登录" });
     expect(document.body.textContent).not.toContain("token=private");
   });
 });

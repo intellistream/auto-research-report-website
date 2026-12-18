@@ -1,19 +1,19 @@
-import { useId } from "react";
+import { type CSSProperties, useId } from "react";
 import {
   ArrowUpRight,
   Box,
   Cable,
-  MoveHorizontal,
   Recycle,
   Sparkles,
 } from "lucide-react";
+import stageNames from "../inference-stages.json";
 import type { IndexedPR } from "./InferenceMap";
 import "./complete-inference-flow.css";
 
 const stages = [
   {
     key: "startup",
-    label: "模型准备",
+    label: stageNames.startup,
     detail: "加载权重，准备运行环境",
     kind: "startup",
     icon: Box,
@@ -24,7 +24,7 @@ const stages = [
   },
   {
     key: "scheduling",
-    label: "请求调度",
+    label: stageNames.scheduling,
     detail: "接收请求，组成执行批次",
     kind: "main",
     step: "01",
@@ -36,7 +36,7 @@ const stages = [
   },
   {
     key: "prefill",
-    label: "输入处理",
+    label: stageNames.prefill,
     detail: "处理输入，建立 KV 缓存",
     kind: "main",
     step: "02",
@@ -48,7 +48,7 @@ const stages = [
   },
   {
     key: "pd_transfer",
-    label: "P/D 缓存交接",
+    label: stageNames.pd_transfer,
     detail: "分离部署时，将 KV 交给 Decode",
     kind: "optional",
     icon: Cable,
@@ -59,7 +59,7 @@ const stages = [
   },
   {
     key: "decode",
-    label: "循环生成",
+    label: stageNames.decode,
     detail: "读取 KV，逐个生成 token",
     kind: "main",
     step: "03",
@@ -71,7 +71,7 @@ const stages = [
   },
   {
     key: "speculative",
-    label: "推测解码",
+    label: stageNames.speculative,
     detail: "生成草稿，再由主模型验证",
     kind: "optional",
     icon: Sparkles,
@@ -82,7 +82,7 @@ const stages = [
   },
   {
     key: "output_return",
-    label: "输出返回",
+    label: stageNames.output_return,
     detail: "流式返回结果，更新请求状态",
     kind: "main",
     step: "04",
@@ -94,7 +94,7 @@ const stages = [
   },
   {
     key: "resource_reclaim",
-    label: "资源回收与缓存保留",
+    label: stageNames.resource_reclaim,
     detail: "释放请求占用，保留可复用的缓存",
     kind: "resource",
     icon: Recycle,
@@ -119,15 +119,19 @@ export default function CompleteInferenceFlow({
 }) {
   const id = useId();
   const counts = new Map<string, number>();
-  for (const entry of entries)
+  const ascend = new Map<string, number>();
+  for (const entry of entries) {
     counts.set(entry.stage, (counts.get(entry.stage) ?? 0) + 1);
+    if (entry.workId.split("#")[0].endsWith("-ascend"))
+      ascend.set(entry.stage, (ascend.get(entry.stage) ?? 0) + 1);
+  }
   const count = (stage: string) => counts.get(stage) ?? 0;
   const busiest = stages.reduce((best, stage) =>
     count(stage.key) > count(best.key) ? stage : best,
   );
   const selected = selection
     ? stages.find((stage) => stage.key === selection)?.key
-    : count(busiest.key)
+    : !embedded && count(busiest.key)
       ? busiest.key
       : undefined;
   const located = stages.reduce((sum, stage) => sum + count(stage.key), 0);
@@ -162,12 +166,9 @@ export default function CompleteInferenceFlow({
             <i className="complete-flow-reuse-line" />
             资源复用
           </span>
+          <span className="complete-flow-sources"><i />vLLM<i />Ascend</span>
         </div>
         {embedded && <span className="complete-flow-total"><strong>{located}</strong> 个 PR 已定位</span>}
-        <span className="complete-flow-hint">
-          <MoveHorizontal size={14} aria-hidden />
-          左右滑动查看全图
-        </span>
       </div>
       <p id={id + "-description"} className="complete-flow-sr-only">
         模型准备在服务启动时完成。请求依次经过请求调度、输入处理、循环生成、输出返回。
@@ -179,7 +180,7 @@ export default function CompleteInferenceFlow({
       <div
         className="complete-flow-scroll"
         role="group"
-        aria-label="完整推理流程图，可横向滚动"
+        aria-label="推理流程连接关系"
         aria-describedby={id + "-description"}
         tabIndex={0}
       >
@@ -251,6 +252,9 @@ export default function CompleteInferenceFlow({
             供后续请求使用
           </span>
           {stages.map((stage) => {
+            const nAscend = ascend.get(stage.key) ?? 0;
+            const nUpstream = count(stage.key) - nAscend;
+            const breakdown = "vLLM " + nUpstream + " · vLLM Ascend " + nAscend;
             const Icon = "icon" in stage ? stage.icon : undefined;
             return (
               <button
@@ -258,11 +262,13 @@ export default function CompleteInferenceFlow({
                 type="button"
                 className={`complete-flow-card complete-flow-${stage.kind}`}
                 style={{
-                  left: stage.x,
-                  top: stage.y,
-                  width: stage.width,
-                  height: stage.height,
-                }}
+                  "--flow-x": stage.x + "px",
+                  "--flow-y": stage.y + "px",
+                  "--flow-w": stage.width + "px",
+                  "--flow-h": stage.height + "px",
+                } as CSSProperties}
+                title={breakdown}
+                aria-description={breakdown}
                 data-stage={stage.key}
                 aria-pressed={selected === stage.key}
                 aria-label={`${stage.label}，${count(stage.key)} 个 PR，查看交互演示与实际 PR`}
@@ -325,6 +331,11 @@ export default function CompleteInferenceFlow({
                       </span>
                     )}
                   </>
+                )}
+                {count(stage.key) > 0 && (
+                  <span className="complete-flow-split" aria-hidden="true">
+                    <i style={{ flex: nUpstream }} /><i style={{ flex: nAscend }} />
+                  </span>
                 )}
               </button>
             );

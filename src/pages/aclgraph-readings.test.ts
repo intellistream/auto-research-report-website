@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ACLGRAPH_PROBLEMS, validateAclGraphProblems } from "./aclgraph-analysis";
+import { ACLGRAPH_PROBLEMS } from "./aclgraph-problems";
+import { validateAclGraphProblems } from "./aclgraph-analysis";
 import { createReadingModel, readingModels, validateReadingModel } from "./aclgraph-readings";
 import { selectReadingEvidence } from "./aclgraph-readings/evidence";
 

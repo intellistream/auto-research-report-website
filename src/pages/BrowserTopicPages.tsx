@@ -1,0 +1,62 @@
+import type { ComponentType } from "react";
+import { lazyReader } from "./lazy-reader";
+import { createTopicRoute } from "./TopicRoute";
+
+// Vite remembers CSS URLs even when the network request fails. Keep the
+// original rejection for React.lazy so it cannot render an unstyled reader.
+let styles: Promise<unknown> | undefined;
+function reader<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
+  return lazyReader(() => Promise.all([load(), styles ??= import("./topics.css")]).then(([module]) => module));
+}
+
+const topics = {
+  "distributed-parallel-optimization": reader(() => import("./DistributedParallelTopic")),
+  "inference-diagnosis": reader(() => import("./InferenceDiagnosisTopic")),
+  "distributed-inference-control-plane": reader(() => import("./ControlPlaneTopic")),
+  "aclgraph": reader(() => import("./AclGraphTopic")),
+  "speculative-decoding": reader(() => import("./SpecDecTopic")),
+  "slo-inference-execution": reader(() => import("./SloExecutionTopic")),
+  "kv-quantization": reader(() => import("./KvQuantizationTopic")),
+  "kv-eviction": reader(() => import("./KvEvictionTopic")),
+  "pd-disaggregation": reader(() => import("./PdDisaggregationTopic")),
+  "rsi": reader(() => import("./RsiTopic")),
+  "sparse-kv": reader(() => import("./SparseKvTopic")),
+  "kv-reuse": reader(() => import("./KvReuseTopic")),
+  "operator-optimization": reader(() => import("./OperatorOptimizationTopic")),
+};
+const views = {
+  topics,
+  TopicDirectory: reader(() => import("./TopicDirectory")),
+  PipelineReorderingTopic: reader(() => import("./PipelineReorderingTopic")),
+  PinnedAnalysis: reader(() => import("./AnalysisSelection").then(m => ({ default: m.PinnedAnalysis }))),
+  ArchivedRelatedGroupMods: reader(() => import("../features/group-mods/RelatedGroupMods").then(m => ({ default: m.ArchivedRelatedGroupMods }))),
+  PublicTopicVersion: reader(() => import("./PublicTopicVersion")),
+  TopicAcademicPaper: reader(() => import("./TopicAcademicPaper")),
+  TopicResearchReport: reader(() => import("./TopicResearchReport")),
+  EngineeringTopicWorkbench: reader(() => import("./EngineeringTopicWorkbench")),
+};
+
+function topicTarget(pathname: string, search: string) {
+  const id = /^\/topics\/([^/]+)\/?$/.exec(pathname)?.[1];
+  if (!id) return;
+  if (id === "pipeline-reordering") return { key: id, reader: views.PipelineReorderingTopic };
+  const query = new URLSearchParams(search);
+  const view = query.get("view");
+  if (view === "analysis-source" || (view === "report" && query.has("version"))) {
+    return {
+      key: [id, view, query.get("version")].join(":"),
+      reader: view === "analysis-source" ? views.PinnedAnalysis : views.PublicTopicVersion,
+    };
+  }
+  return { key: id, reader: Object.hasOwn(topics, id) ? topics[id as keyof typeof topics] : undefined };
+}
+
+export function topicReaderKey(pathname: string, search: string) {
+  return topicTarget(pathname, search)?.key ?? "topic-directory";
+}
+
+export function preloadTopicReader(pathname: string, search = "") {
+  topicTarget(pathname, search)?.reader?.preload();
+}
+
+export default createTopicRoute(views);

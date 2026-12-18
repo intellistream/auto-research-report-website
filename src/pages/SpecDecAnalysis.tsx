@@ -1,3 +1,4 @@
+import { normalizeTerms } from "../navigation-terms";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { specDecProblems, specDecBaselineSources, specDecRelevance, type SpecDecEvidence, type SpecDecProblem } from "./specdec-analysis";
@@ -27,7 +28,7 @@ export function findSpecDecEntry(problemId: string | null, id: string | null): E
 
 export function filterSpecDecProblems(kind: EvidenceFilter, query: string) {
   const normalized = query.normalize("NFKC").trim().toLowerCase();
-  const terms = normalized.split(/\s+/).filter(Boolean);
+  const terms = normalizeTerms(normalized).split(/\s+/).filter(Boolean);
   const exactPr = normalized.match(/^#?(\d+)$/)?.[1];
   return specDecProblems.map(problem => {
     const context = [problem.id, problem.title, problem.background, problem.limitations, problem.opportunity,
@@ -35,16 +36,16 @@ export function filterSpecDecProblems(kind: EvidenceFilter, query: string) {
     const candidates = problem.evidence.filter(card => (kind === "all" || card.kind === kind) &&
       (!exactPr || (card.kind === "pr" && String(card.number) === exactPr)));
     if (exactPr) return { problem, evidence: candidates, contextMatches: false };
-    const contextText = context.normalize("NFKC").toLowerCase();
+    const contextText = normalizeTerms(context);
     const contextMatches = terms.every(term => contextText.includes(term));
     const searchable = candidates.map(card => ({
       card,
-      text: [cardId(card), card.title, card.fullTitle, card.summary, card.problem, card.method,
+      text: normalizeTerms([cardId(card), card.title, card.fullTitle, card.summary, card.problem, card.method,
         card.outcome, card.locator, card.venue, card.repository, card.status, card.readDepth, card.platform?.label,
         card.platform?.basis, card.paperDetail?.scenario, card.paperDetail?.impact, card.paperDetail?.engineering,
         ...(card.paperDetail?.designs.flatMap(d => [d.title, d.mechanism]) ?? []),
         ...(card.evidenceRefs?.flatMap(ref => [ref.section, ref.excerpt]) ?? []),
-        specDecRelevance[problem.id]?.[cardId(card)], ...(card.authors ?? [])].join(" ").normalize("NFKC").toLowerCase(),
+        specDecRelevance[problem.id]?.[cardId(card)], ...(card.authors ?? [])].join(" ")),
     }));
     // Prefer material-level matches; problem text is a fallback for broader topic searches.
     const direct = searchable.filter(row => terms.every(term => row.text.includes(term)));
@@ -263,7 +264,20 @@ export default function SpecDecAnalysis() {
     if (active) next.set("problem", cardOpener.current?.element.isConnected ? cardOpener.current.problemId : active.problem.id);
     setParams(next, { replace: true });
   }
+  const [expanded, setExpanded] = useState(false);
+  const [reading, setReading] = useState(problemId);
+  useEffect(() => {
+    const visible = specDecProblems.filter(p => document.getElementById("sd-problem-" + p.id));
+    const update = () => {
+      const current = visible.filter(p => (document.getElementById("sd-problem-" + p.id)?.getBoundingClientRect().top ?? Infinity) <= 160).at(-1);
+      setReading(current?.id ?? visible[0]?.id ?? null);
+    };
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    return () => window.removeEventListener("scroll", update);
+  }, [kind, query, problemId]);
   function jump(problem: SpecDecProblem) {
+    setExpanded(false);
     if (!active && problemId === problem.id && kind === "all" && !query) {
       revealProblem(problem.id);
       return;
@@ -277,13 +291,11 @@ export default function SpecDecAnalysis() {
 
   return <AnalysisSelection topic="speculative-decoding" sections={analysisSections}><article className="specdec-analysis acl-analysis">
     <header className="sd-analysis-intro">
-      <p className="specdec-guide-eyebrow">PROBLEM-DRIVEN ANALYSIS</p>
-      <h2>从候选到有效输出：推测解码的 {specDecProblems.length} 个研究问题</h2>
-      <p>以 Draft → Verify → Commit 为主线，同时分析 Serving 调度与设备执行。每个问题先说明当前矛盾，再核对已有机制、实验条件和仍值得研究的边界。</p>
+      <h2>推测解码的关键技术问题与进展</h2>
       <p className="sd-analysis-count">{specDecProblems.length} 个技术问题 · {paperCount} 篇独立论文 · {prCount} 条独立 PR · {allEntries.length} 次资源关联{latestReview && <> · 最近复核 {latestReview}</>}</p>
     </header>
-    <nav className="sd-scope-map" aria-label="技术问题导航">
-      <p className="sd-map-caption">执行链路与研究问题 · 选择问题进入讨论</p>
+    <details className="sd-scope"><summary>执行链路与研究问题</summary>
+    <nav className="sd-scope-map" aria-label="按执行环节找问题">
       {specDecProblemLanes.map(lane => <div key={lane.id} className={lane.id === "serving" || lane.id === "execution" ? "sd-scope-lane sd-scope-wide" : "sd-scope-lane"}>
         <div className="sd-lane-heading"><strong>{lane.name}</strong><span>{lane.detail}</span></div>
         <div className="sd-lane-links">{lane.items.map(([id, label]) => {
@@ -293,6 +305,15 @@ export default function SpecDecAnalysis() {
         })}</div>
       </div>)}
     </nav>
+    </details>
+    <div className="problem-menu" onKeyDown={e => {
+      if (e.key === "Escape") { setExpanded(false); e.currentTarget.querySelector("button")?.focus(); }
+    }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setExpanded(false); }}>
+      <button className="problem-toggle" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {rows.length ? (rows.find(row => row.problem.id === reading) ?? rows[0]).problem.title : "没有匹配的问题"} {expanded ? "▴" : "▾"}
+      </button>
+      <nav className="sd-analysis-jump" data-open={expanded} aria-label="技术问题导航">{rows.map(({ problem }) =>
+      <button key={problem.id} type="button" aria-current={reading === problem.id ? "location" : undefined} onClick={() => jump(problem)}>{String(specDecProblems.indexOf(problem) + 1).padStart(2, "0")} · {problem.title}</button>)}</nav></div>
     <div className="sd-analysis-filter">
       <div role="group" aria-label="证据类型">{(["all", "paper", "pr"] as const).map(value =>
         <button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)}>{value === "all" ? "全部" : value === "paper" ? "论文" : "工程 PR"}</button>)}</div>
@@ -304,8 +325,8 @@ export default function SpecDecAnalysis() {
     {rows.map(({ problem, evidence }) => <section key={problem.id} id={"sd-problem-" + problem.id} className="sd-analysis-problem" aria-labelledby={"sd-heading-" + problem.id}>
       <h2 id={"sd-heading-" + problem.id} tabIndex={-1}><span>{String(specDecProblems.indexOf(problem) + 1).padStart(2, "0")}</span> <span data-report-pointer={analysisPointer(specDecProblems.indexOf(problem))}>{problem.title}</span></h2>
       <div className="sd-analysis-gap">{([["背景（痛点与场景）", problem.background], ["现有工作与进展", problem.limitations], ["研究机会", problem.opportunity]] as const).map(([title, body], index) =>
-        <div key={title}><p className="specdec-guide-eyebrow">0{index + 1}</p><h3 data-report-pointer={analysisPointer(specDecProblems.indexOf(problem), index)}>{title}</h3>{body.split("\n\n").map((paragraph, i) => <p key={i} data-report-pointer={analysisPointer(specDecProblems.indexOf(problem), index, i)}>{referencedParagraph(paragraph, problem.evidence)}</p>)}</div>)}</div>
-      <details className="sd-baselines" data-selection-barrier><summary>官方文档与公开实现 · 补充原始资料（{specDecBaselineSources[problem.id]?.length ?? 0}）</summary>
+        <div key={title}><h3 data-report-pointer={analysisPointer(specDecProblems.indexOf(problem), index)}>{title}</h3>{body.split("\n\n").map((paragraph, i) => <p key={i} data-report-pointer={analysisPointer(specDecProblems.indexOf(problem), index, i)}>{referencedParagraph(paragraph, problem.evidence)}</p>)}</div>)}</div>
+      <details className="sd-baselines" data-selection-barrier><summary>官方文档与公开实现（{specDecBaselineSources[problem.id]?.length ?? 0}）</summary>
         {(specDecBaselineSources[problem.id] ?? []).map(source => <div key={source.href}><a href={source.href} target="_blank" rel="noreferrer">{source.title} ↗</a><p>{source.note}</p></div>)}
       </details>
       {(["paper", "pr"] as const).map(value => {

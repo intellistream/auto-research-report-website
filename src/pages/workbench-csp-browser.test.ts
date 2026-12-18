@@ -173,7 +173,6 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
       expect(response!.headers()["content-security-policy"]).toBe(csp);
       if (route === "/research") {
         await page.locator("main .wb-login .wb-actions a").first().waitFor();
-        expect(await page.locator("main").innerText()).not.toContain("正在打开研究查询…");
         expect(calls.some(call => call.path === "/api/session")).toBe(true);
       } else if (route === "/topics") await page.getByRole("heading", { name: "技术专题", exact: true }).waitFor();
       else await page.locator(".reader-v3 .reader-title-block").waitFor();
@@ -213,9 +212,9 @@ describe.skipIf(process.env.WORKBENCH_CSP_BROWSER !== "1")("production CSP / rea
         if (name === "项目资料") expect(await page.getByLabel("项目 p1 证据条数").innerText()).toBe("3");
         if (name === "项目资料") {
           await page.getByRole("button", { name: "对照矩阵", exact: true }).click();
-          await page.getByRole("region", { name: "机制对照矩阵", exact: true }).waitFor();
-          expect(await page.locator("[data-relation='supports']").count()).toBe(1);
-          expect(await page.locator("[data-relation='unknown']").count()).toBe(1);
+          const matrix = page.getByRole("region", { name: "机制对照矩阵", exact: true });
+          await expect.poll(() => matrix.locator("[data-relation='supports']").count()).toBe(1);
+          expect(await matrix.locator("[data-relation='unknown']").count()).toBe(1);
           await page.getByRole("button", { name: "对照矩阵", exact: true }).click();
           expect(await page.locator(".wb-canvas > div").count()).toBe(6);
           await page.getByRole("button", { name: "修订", exact: true }).click();

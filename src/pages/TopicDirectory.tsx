@@ -1,4 +1,4 @@
-import { BookOpen } from "lucide-react";
+import TopicSkeleton from "./TopicSkeleton";
 import type { TopicIndex } from "./TopicPages";
 import type { DirectoryIndex } from "./topic-directory-model";
 import { KvReuseTopicCard, OperatorOptimizationCard, PipelineReorderingTopicCard, AclGraphTopicCard, SpecDecTopicCard, ControlPlaneCard, SloExecutionCard, KvQuantizationTopicCard, KvEvictionTopicCard, PdDisaggregationTopicCard, SparseKvTopicCard, DistributedParallelTopicCard, InferenceDiagnosisTopicCard, RsiTopicCard, EngineeringTopicCard, TopicReportCard, AcademicPaperCard } from "./TopicDirectoryCards";
@@ -8,7 +8,7 @@ import "./topics.css";
 export default function TopicDirectory({ index, error }: { index?: TopicIndex | DirectoryIndex; error?: string }) {
   // Directory and statistics form one snapshot, never a partially loaded list.
   if (error) return <div className="overview-status-card error" role="alert">专题索引暂不可用。</div>;
-  if (!index) return <div className="overview-status-card" role="status">正在加载专题…</div>;
+  if (!index) return <TopicSkeleton directory />;
   if (![1, 2].includes(index.schemaVersion) || !Array.isArray(index.topics)) return <div className="overview-status-card error" role="alert">专题索引格式不受支持。</div>;
   const publishedTopics = index.topics;
   const kvReuse = publishedTopics.find(row => row.id === "kv-reuse");
@@ -27,20 +27,16 @@ export default function TopicDirectory({ index, error }: { index?: TopicIndex | 
     <div className="topic-page">
       <header className="topic-heading topic-dir-hero">
         <div>
-          <span className="docx-eyebrow">
-            <BookOpen size={14} aria-hidden /> TECHNICAL TOPICS
-          </span>
           <h1>技术专题</h1>
-          <p>综合前沿论文与多期社区工程证据，深入理解关键推理技术机制、优化路线与适用边界。</p>
         </div>
-        <div className="topic-dir-summary">
+        <div className="topic-dir-summary directory-summary">
           <div>
             <strong>{publishedTopics.length + 1}</strong>
-            <span>核心专题</span>
+            <span>专题</span>
           </div>
           <div>
             <strong>{totalTopicPRs}</strong>
-            <span>专题工程证据</span>
+            <span>相关 PR</span>
           </div>
         </div>
       </header>

@@ -1,4 +1,6 @@
 # ruff: noqa: F811 -- reuse the real workbench and sealed-report pytest fixtures.
+import hashlib
+import json
 import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +18,65 @@ from test_static_cache_and_live_reports import web_build
 from research_workbench.feedback_store import FeedbackError, FeedbackStore
 
 BASE = "/api/feedback/v1"
+
+
+def test_topic_comments_shared_by_version_with_verified_selection(worlds, tmp_path, monkeypatch):
+    web = tmp_path / "published"
+    doc = {
+        "page": "topics-demo",
+        "title": "专题",
+        "route": "/topics/demo",
+        "blocks": [{"text": "调度开销", "context": "专题"}],
+    }
+    raw = json.dumps(doc).encode()
+    version = hashlib.sha256(raw).hexdigest()
+    web_build(web, {f"feedback-pages/documents/{version}.json": raw})
+    monkeypatch.setattr(
+        workbench, "WorkbenchConfig", partial(workbench.WorkbenchConfig, web_dir=web)
+    )
+    api = worlds()
+    route = BASE + "/topic-comments"
+    target = {
+        "source": f"page:topics-demo@{version}",
+        "anchor": "pub-sel:v1?ptr=%2Fblocks%2F0&s=0&e=2",
+    }
+    body = {**target, "quote": "调度", "text": "怎么测量？"}
+    headers = {"Idempotency-Key": "comment-1"}
+    assert api.client.get(route, params=target).status_code == 401
+    assert (
+        api.request("POST", route, json=body | {"quote": "伪造"}, headers=headers).status_code
+        == 422
+    )
+    created = api.request("POST", route, json=body, headers=headers)
+    assert created.status_code == 201, created.text
+    assert api.request("POST", route, json=body, headers=headers).json() == created.json()
+    assert (
+        api.request("POST", route, json=body | {"text": "变更"}, headers=headers).status_code == 409
+    )
+    api.role("viewer", harness.OTHER)
+    api.login(harness.OTHER)
+    assert (
+        api.request("POST", route, owner=harness.OTHER, json=body, headers=headers).status_code
+        == 403
+    )
+    result = api.request("GET", route, owner=harness.OTHER, params=target).json()
+    assert [row["text"] for row in result["items"]] == [body["text"]]
+    assert set(result["items"][0]) == {"id", "author", "createdAt", "text"}
+    preview = api.request(
+        "GET", route, owner=harness.OTHER, params={"source": target["source"], "preview": True}
+    ).json()
+    first = result["items"][0]
+    assert preview["items"] == [{"anchor": target["anchor"], "count": 1, **first}]
+    assert api.request("GET", route, params={"source": target["source"]}).json()["items"] == [
+        {"anchor": target["anchor"], "count": 1}
+    ]
+    assert (
+        api.request("GET", route, params={"source": "page:topics-demo@" + "0" * 64}).json()["items"]
+        == []
+    )
+    archive = "page:reports@" + "0" * 64
+    assert api.request("GET", route, params={"source": archive}).status_code == 422
+    assert api.request("GET", BASE + "/items").json()["total"] == 0
 
 
 @pytest.mark.parametrize("multiline", [False, True])

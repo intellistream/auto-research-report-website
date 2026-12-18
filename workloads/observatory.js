@@ -197,6 +197,11 @@ function metricDefinition(n){
   return definitions[n.id]||(duplicateMeanings.get(n.meaning)>1&&metricNames[n.id]?metricNames[n.id]:n.meaning);
 }
 function reading(value){return value==null?'缺测':typeof value==='object'?JSON.stringify(value):String(value)}
+function byteAxis(unit,maximum) {
+  if(!['B','byte','bytes','字节'].includes(unit))return {unit,scale:1};
+  const order=Math.min(4,Math.floor(Math.log2(Math.max(1,maximum))/10));
+  return {unit:['B','KiB','MiB','GiB','TiB'][order],scale:1024**order};
+}
 function tick(value){return value!==0&&(Math.abs(value)<.01||Math.abs(value)>=1e6)?value.toExponential(2):Number(value.toFixed(2)).toString()}
 function relationLabel(r){return {calculation_or_consistency:'能按公式算',execution_identity_or_aligned_population:'属于同一次执行或同一可比群体',configuration_or_background:'用来区分运行条件',mechanism_or_statistical_hypothesis:'可能一起变化，待验证'}[r.connection_type]||'待核对的联系'}
 const navigation=[...document.querySelectorAll('.sidebar nav a')];
@@ -307,7 +312,7 @@ $('apply-selection').onclick=()=>navigateSelection();
 function navigateSelection(){
   if(selectionLoading)return;
   selectionLoading=true;$('apply-selection').disabled=true;$('apply-selection').textContent='正在应用…';
-  selectionNotice(shownRecord?.id?'正在加载所选结果。当前仍显示批次 '+shownRecord.id+'。':'正在加载所选结果。');
+  selectionNotice(shownRecord?.id?'当前仍显示批次 '+shownRecord.id+'。':'');
   const query=new URLSearchParams({kind:filterKind,workload:filterWorkload,dataset:filterDataset});
   window.location.assign(filterRun?'?capture='+encodeURIComponent(filterRun):'?'+query);
 }
@@ -808,16 +813,13 @@ function renderPaperPanels(root){
   if(!g.paper_panels)return;
   const missing=g.paper_panels.panels.filter(p=>p.status!=='observed'),availability=$('plot-availability');availability.replaceChildren();add(availability,'h3','当前可用的分布与趋势图');add(availability,'p',(g.paper_panels.panels.length-missing.length)+' 张可展示，'+missing.length+' 张尚缺所需观测。');const omitted=add(availability,'details','');add(omitted,'summary','查看暂不能绘制的图及所需字段');for(const p of missing)add(omitted,'p',p.title+'：'+p.requires.join('、'));
   add(root,'h3','负载特征与执行分析').id='paper-panels';
-  add(root,'p','保留论文图的分析对象和坐标含义，使用本次采集重算。缺少字段的图明确留空。');
   const grid=add(root,'div','');grid.className='grid';
   for(const [plotIndex,panel] of g.paper_panels.panels.entries()){
     if(panel.status!=='observed')continue;
     const card=add(grid,'section','');card.className='panel';
     card.dataset.chartId='paper:'+plotIndex;
-    const status=add(card,'span',panel.status==='observed'?'已观测':'缺少观测');status.className='plot-status'+(panel.status==='observed'?'':' missing');
     add(card,'h3',panel.title);
     const link=add(card,'a',panel.figure+' · 原文');link.href=panel.source;link.target='_blank';link.rel='noreferrer';
-    if(panel.status!=='observed'){card.classList.add('empty-chart');add(card,'p','需要：'+panel.requires.join('、'));add(card,'p',panel.notes);continue}
     const series=panel.series.filter(s=>s.points.length);
     const pts=series.flatMap(s=>s.points),ys=pts.map(p=>p.y??p.count);
     let xmin=Math.min(...pts.map(p=>p.x)),xmax=Math.max(...pts.map(p=>p.x));
@@ -875,11 +877,13 @@ function renderReferenceTrends(root){
   for(const id of ids){
     const n=nodes.get(id),card=add(grid,'section','');card.className='panel';
     add(card,'h3',metricLabel(n));
-    const scale=n.unit==='ns'?1e6:1, data=views.map((v,i)=>({v,i,m:v.metrics[id]})).filter(p=>typeof p.m?.value==='number');
+    const data=views.map((v,i)=>({v,i,m:v.metrics[id]})).filter(p=>typeof p.m?.value==='number');
+    const axis=byteAxis(n.unit,Math.max(...data.map(p=>Math.abs(p.m.value))));
+    const scale=n.unit==='ns'?1e6:axis.scale;
     const qualified=data.filter(p=>p.m.reference_low!==undefined).length;
     add(card,'p',qualified?'有合格参考 '+qualified+'/'+data.length+' 个比较单元':'参考不足：当前仅显示本批读数，图中范围是本批最小至最大值。');
     const values=data.flatMap(p=>[p.m.value,p.m.reference_low,p.m.reference_high].filter(x=>typeof x==='number').map(x=>x/scale));
-    const observedValues=data.map(p=>p.m.value/scale),unit=scale===1e6?'ms':({percent:'%',count:'个',bytes:'B',tokens:'token'}[n.unit]||n.unit||'');
+    const observedValues=data.map(p=>p.m.value/scale),unit=scale===1e6?'ms':({percent:'%',count:'个',tokens:'token'}[n.unit]||axis.unit||'');
     let lo=Math.min(...values),hi=Math.max(...values);if(hi===lo){lo-=1;hi+=1}
     const xx=i=>data.length===1?245:55+365*i/(data.length-1),yy=x=>166-115*(x/scale-lo)/(hi-lo);
     const chart=svg('svg',{viewBox:'0 0 490 245','aria-label':metricLabel(n)+'历史参考'});card.append(chart);
@@ -914,13 +918,20 @@ function renderAuxiliary(target){
   const packet=g.distribution_analysis;
   if(!packet){add(root,'p','当前没有提供逐样本分布输入。');return}
   const distributionGrid=add(root,'div','');distributionGrid.className='grid';
+  const sharedNote=packet.plots.length>1 && packet.plots.every(p=>p.note===packet.plots[0].note) ? packet.plots[0].note : null;
+  if(sharedNote)add(root,'p',sharedNote);
   for(const [plotIndex,plot] of packet.plots.entries()){
     const card=add(distributionGrid,'section','');card.className='panel';
     card.dataset.chartId='distribution:'+plotIndex;
     const metric=g.nodes.find(node=>plot.title.startsWith(node.id+' · '));
-    add(card,'h3',metric?metricLabel(metric)+plot.title.slice(metric.id.length):plot.title);add(card,'p',plot.note);
+    add(card,'h3',metric?metricLabel(metric)+plot.title.slice(metric.id.length):plot.title);if(!sharedNote && plot.note)add(card,'p',plot.note);
     const legend=add(card,'div','');legend.className='plot-legend';
-    plot.series.forEach((series,i)=>{const item=add(legend,'span','');item.style.color=['#2675b8','#ca782a','#427f65'][i%3];add(item,'i','');item.append(document.createTextNode(series.label+' · n='+(series.original_count??series.values.length)+(series.original_count>series.values.length?'（展示 '+series.values.length+'）':'')));});
+    const options=add(card,'details','');
+    add(options,'summary','选择系列 · '+plot.series.length+' 项');
+    const search=add(options,'input','');
+    search.type='search';search.placeholder='搜索系列';search.setAttribute('aria-label','搜索系列');
+    const choices=add(options,'div','');choices.className='series-options';
+    search.oninput=()=>{for(const row of choices.children) row.hidden=!row.textContent.toLowerCase().includes(search.value.trim().toLowerCase())};
     const chart=svg('svg',{viewBox:'0 0 980 260','aria-label':plot.title});
     card.append(chart);
     const values=plot.series.flatMap(x=>x.values);
@@ -928,26 +939,41 @@ function renderAuxiliary(target){
     let lo=Math.min(...values),hi=Math.max(...values);
     if(plot.kind!=='ecdf'){lo=Math.min(0,lo);hi=Math.max(0,hi)}
     if(lo===hi){lo-=1;hi+=1}
+    const axis=byteAxis(plot.unit,Math.max(Math.abs(lo),Math.abs(hi)));
     const xx=v=>90+(v-lo)/(hi-lo)*790;
     chart.append(svg('line',{x1:90,y1:205,x2:880,y2:205,stroke:'#879aad'}));
     if(plot.kind!=='ecdf')chart.append(svg('line',{x1:xx(0),y1:35,x2:xx(0),y2:205,stroke:'#9caec0','stroke-dasharray':'4 4'}));
     for(let i=0;i<=4;i++){
       const v=lo+(hi-lo)*i/4,x=xx(v);
-      chart.append(svg('text',{x,y:235,fill:'#486179','font-size':12,'text-anchor':'middle'},v.toFixed(2)));
+      chart.append(svg('text',{x,y:235,fill:'#486179','font-size':12,'text-anchor':'middle'},tick(v/axis.scale)));
     }
-    chart.append(svg('text',{x:880,y:255,fill:'#486179','font-size':12},plot.unit));
+    chart.append(svg('text',{x:880,y:255,fill:'#486179','font-size':12},axis.unit));
     for(const [i,series] of plot.series.entries()){
       const color=['#2675b8','#ca782a','#427f65'][i%3];
+      const layer=svg('g',{});chart.append(layer);
+      const item=add(legend,'span','');item.style.color=color;add(item,'i','');
+      item.append(document.createTextNode(series.label+' · n='+(series.original_count??series.values.length)+(series.original_count>series.values.length?'（展示 '+series.values.length+'）':'')));
+      const row=add(choices,'label',''),toggle=add(row,'input','');
+      toggle.type='checkbox';toggle.checked=true;row.append(document.createTextNode(series.label));
+      toggle.onchange=()=>{
+        if(!choices.querySelector('input:checked')) toggle.checked=true;
+        item.hidden=!toggle.checked;
+        layer.style.display=toggle.checked?'':'none';
+      };
       if(plot.kind==='ecdf'){
         const sorted=[...series.values].sort((a,b)=>a-b);
-        if(series.full_distribution&&series.original_count>series.values.length){let cumulative=0,d='M '+xx(series.full_distribution.min)+' 205';for(const bin of series.full_distribution.bins){cumulative+=bin.count;d+=' H '+xx(bin.high)+' V '+(205-165*cumulative/series.full_distribution.count)}chart.append(svg('path',{d,fill:'none',stroke:color,'stroke-width':2}));continue}
+        if(series.full_distribution&&series.original_count>series.values.length){let cumulative=0,d='M '+xx(series.full_distribution.min)+' 205';for(const bin of series.full_distribution.bins){cumulative+=bin.count;d+=' H '+xx(bin.high)+' V '+(205-165*cumulative/series.full_distribution.count)}layer.append(svg('path',{d,fill:'none',stroke:color,'stroke-width':2}));continue}
         let d='M '+xx(sorted[0])+' 205';
         sorted.forEach((v,j)=>{d+=' H '+xx(v)+' V '+(205-165*(j+1)/sorted.length)});
-        chart.append(svg('path',{d,fill:'none',stroke:color,'stroke-width':2}));
+        layer.append(svg('path',{d,fill:'none',stroke:color,'stroke-width':2}));
       }else{
         const y=55+i*55;
-        chart.append(svg('text',{x:10,y:y+4,fill:color,'font-size':12},series.label));
-        series.values.forEach((v,j)=>chart.append(svg('circle',{cx:xx(v),cy:y+(j%3-1)*5,r:4,fill:color})));
+        layer.append(svg('text',{x:10,y:y+4,fill:color,'font-size':12},series.label));
+        series.values.forEach((v,j)=>{
+          const dot=svg('circle',{cx:xx(v),cy:y+(j%3-1)*5,r:4,fill:color});
+          dot.append(svg('title',{},v+' '+plot.unit));
+          layer.append(dot);
+        });
       }
     }
     if(plot.kind==='ecdf')chart.append(svg('text',{x:8,y:48,fill:'#486179','font-size':12},'累计比例 1'));
@@ -1268,7 +1294,7 @@ function renderUnresolvedLeads(root,target,parts){
       .map(pair=>({id,pair})));
   const deviations=filterKind==='production'?(target.subgraph?.seeds||[]):[];
   if(!edges.length&&!deviations.length)return;
-  const details=add(root,'details','');add(details,'summary','待补证据线索 · '+edges.length+' 对单边 · '+deviations.length+' 项历史偏离');
+  const details=add(root,'details','');add(details,'summary','尚未核实 · '+edges.length+' 对单边 · '+deviations.length+' 项历史偏离');
   add(details,'p','这些读数值得回查。凑齐同一执行范围内的两段证据后，再列入正式候选子图。');
   for(const id of deviations)nodeJump(details,nodes.get(id),'历史偏离 · ');
   for(const {id,pair} of edges){
@@ -2264,7 +2290,14 @@ function renderDiagnosticOverview(){
     ?n.violations+' 次超限影响 '+n.affected_attempts+' 次尝试。'+located+' 次已定位到执行或交付区段，'+n.unknown_causes+' 次原因未知。'
     :'本次规则覆盖的可判记录中未发现超限。');
   else if(decisions.length)add(title,'p','当前结果有 '+decisions.length+' 条有来源的异常记录。适用范围和判定条件见每条详情。');
-  else add(title,'p',g.website?.capture_id?'当前结果未提供结构化异常判定。':'选择并应用一份分析结果后可查看诊断。');
+  else if(g.website?.capture_id) {
+    const summary=$('plot-summary');
+    if(summary){
+      summary.hidden=false;
+      add(summary,'strong','数据不足，暂时无法判断是否异常。');
+      heading.remove();
+    }else add(title,'p','数据不足，暂时无法判断是否异常。');
+  }else add(title,'p','选择一份分析结果');
   if(g.website?.formal_event_error)add(root,'p',g.website.formal_event_error);
   if(g.website?.oom_error)add(root,'p',g.website.oom_error);
   if(g.website?.paired_generation_error)add(root,'p',g.website.paired_generation_error);
@@ -2428,9 +2461,11 @@ function renderChartReadings(){
   const review=g.website?.dataset_review,record=review?.chart_reviews?.[g.website.capture_revision];
   for(const card of document.querySelectorAll('[data-chart-id]')){
     if(card.querySelector('.chart-reading'))continue;
-    const id=card.dataset.chartId,row=record?.charts.find(r=>r.chart_id===id),reading=add(card,'div','');reading.className='chart-reading';
-    card.id='chart-'+id.replace(':','-');const shortLabel=(id.startsWith('paper:')?'P':'D')+String(Number(id.split(':')[1])+1).padStart(2,'0');add(reading,'small','图 '+shortLabel+' · AI解读');
-    if(!row){add(reading,'p','本图尚无对应的AI解读。');continue}
+    const id=card.dataset.chartId,row=record?.charts.find(r=>r.chart_id===id);
+    card.id='chart-'+id.replace(':','-');
+    if(!row)continue;
+    const reading=add(card,'div','');reading.className='chart-reading';
+    const shortLabel=(id.startsWith('paper:')?'P':'D')+String(Number(id.split(':')[1])+1).padStart(2,'0');add(reading,'small','图 '+shortLabel+' · AI解读');
     add(reading,'p','图示：'+row.description);add(reading,'p','支持的观察：'+row.conclusion);add(reading,'p','解释边界：'+row.limitation);
     const detail=add(reading,'details','');add(detail,'summary','查看本图统计输入与AI提示词');detail.addEventListener('toggle',()=>{if(!detail.open||detail.dataset.loaded)return;detail.dataset.loaded='true';const input=record.evidence.find(r=>r.chart_id===id);add(detail,'pre',JSON.stringify(input,null,2));const stage=record.prompt_stages.find(p=>p.chart_ids.includes(id));if(stage){add(detail,'p','本图所在批次的实际AI提示词：');add(detail,'pre',JSON.stringify(stage.messages,null,2))}});
   }
@@ -2463,13 +2498,21 @@ function biSubgraph(parent,graph){
   for(const n of graph.nodes){const[x,y]=positions[n.id];drawing.append(svg('circle',{cx:x,cy:y,r:9,fill:colors[n.role]}));drawing.append(svg('text',{x,y:y+27,'text-anchor':'middle','font-size':12,fill:'#264762'},n.role+' · '+n.label));const v=['behavior','cost'].includes(n.id)?biTime(n.value):n.id==='batch'?String(n.value||'未知').slice(0,14):n.id==='condition'?(n.value==='recorded_window_overlap'?'与录制相交':n.value||'未知'):n.value;drawing.append(svg('text',{x,y:y+45,'text-anchor':'middle','font-size':11,fill:'#6a7e92'},String(v)))}
   add(parent,'p',graph.boundary).className='small-copy';
 }
+function biLoading(parent,label){
+  const lines=document.createElement('div');
+  lines.className='skeleton-lines';
+  lines.setAttribute('role','status');
+  lines.setAttribute('aria-label',label);
+  for(let i=0;i<4;i++)add(lines,'span','');
+  parent.replaceChildren(lines);
+}
 async function biOpenRequest(id,parent){
   parent.dataset.request=id;
-  parent.replaceChildren();add(parent,'p','正在读取请求证据…');
+  biLoading(parent,'读取请求证据');
   try{const request=await biQuery({action:'request',request_id:id});if(parent.dataset.request!==id)return;parent.replaceChildren();add(parent,'h4','请求 '+id);biTable(parent,['字段','值'],['input_tokens','output_tokens','decode_ns','client_wall_ns','behavior:native_output_gap','z:observation_mode'].filter(k=>request.readings[k]).map(k=>[({input_tokens:'输入token',output_tokens:'输出token',decode_ns:'Decode经过时间',client_wall_ns:'客户端经过时间','behavior:native_output_gap':'是否出现原生输出停顿','z:observation_mode':'录制相交条件'})[k],k.endsWith('_ns')?biTime(request.readings[k].value):k==='z:observation_mode'?(request.readings[k].value==='recorded_window_overlap'?'与录制窗口相交':request.readings[k].value==='outside_recorded_windows'?'在录制窗口外':'未知'):String(request.readings[k].value)]));add(parent,'p','来源：'+request.source+'；录制窗口：'+(request.recording_window_ids.join('、')||'无相交记录'));biRaw(parent,'测量ID、原生身份与事件时间线',request)}catch(error){parent.replaceChildren();add(parent,'p',error.message)}
 }
 async function biOpenCase(id,parent){
-  parent.replaceChildren();add(parent,'p','正在读取行为实例…');
+  biLoading(parent,'读取行为实例');
   try{
     parent.dataset.request=id;const c=await biQuery({action:'case',request_id:id});if(parent.dataset.request!==id)return;parent.replaceChildren();add(parent,'h4','请求 '+id);biSubgraph(parent,c.subgraph);
     add(parent,'h3','同一实例的工作量对照与后果');

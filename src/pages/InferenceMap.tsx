@@ -1,16 +1,13 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, ArrowUpRight, Box, Cable, ChevronDown, ChevronLeft, ChevronRight, GitBranch, List, Recycle, Search, Sparkles } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { ArrowUpRight, Box, Cable, ChevronLeft, ChevronRight, GitBranch, Recycle, Search, Sparkles } from "lucide-react";
 import { Link } from "react-router-dom";
-import InferenceStageDemo from "./InferenceStageDemo";
-import ChapterIntro from "./ChapterIntro";
 import CompleteInferenceFlow from "./CompleteInferenceFlow";
-import type { ChapterIntros } from "./chapter-intros";
 import "./inference-map.css";
 import inferenceStages from "../inference-stages.json";
 
-const labels = { ...inferenceStages, classification_conflict: "分类不一致" };
+export const labels = { ...inferenceStages, classification_conflict: "分类不一致", unclassified: "待分类" };
 
-type Stage = keyof typeof labels;
+export type Stage = keyof typeof labels;
 export type IndexedPR = { day: string; version: string; stage: string; number: string; workId: string; title: string; originalTitle?: string; searchText?: string };
 
 const stages = Object.keys(inferenceStages) as (keyof typeof inferenceStages)[];
@@ -90,13 +87,10 @@ export function PRList({ items, searchLabel = "搜索所选环节 PR", emptyMess
   );
 }
 
-export default function InferenceMap({ entries, intros = {}, selection, select, scope }: {
-  entries: IndexedPR[]; intros?: ChapterIntros; selection: string | null; select: (stage: Stage) => void; scope: string;
+export default function InferenceMap({ entries, selection, select: choose, panel, fullFlow, setFullFlow }: {
+  entries: IndexedPR[]; selection: Stage | null; select: (stage: Stage) => void; panel: string;
+  fullFlow: boolean; setFullFlow: (value: boolean) => void;
 }) {
-  const layout = useRef<HTMLDivElement>(null);
-  const [jumpTo, setJumpTo] = useState<{ stage: Stage }>();
-  const [fullFlow, setFullFlow] = useState(false);
-  const panel = useId();
   const grouped = new Map<string, { items: IndexedPR[]; ascend: number }>();
   for (const entry of entries) {
     const group = grouped.get(entry.stage) ?? { items: [], ascend: 0 };
@@ -107,31 +101,15 @@ export default function InferenceMap({ entries, intros = {}, selection, select, 
   const count = (stage: Stage) => grouped.get(stage)?.items.length ?? 0;
   const busiest = stages.reduce((best, stage) => count(stage) > count(best) ? stage : best);
   const max = Math.max(1, count(busiest));
-  const selected = selection && Object.hasOwn(labels, selection)
-    ? selection as Stage
-    : count(busiest) ? busiest : undefined;
+  const selected = selection;
   const conflicts = count("classification_conflict");
-
-  useLayoutEffect(() => {
-    if (!jumpTo || selected !== jumpTo.stage) return;
-    const heading = document.getElementById(panel + "-title");
-    const compact = layout.current && getComputedStyle(layout.current).getPropertyValue("--map-compact").trim() === "1";
-    if (compact || fullFlow) heading?.focus({ preventScroll: true });
-    heading?.scrollIntoView?.({ block: compact || fullFlow ? "start" : "nearest" });
-    setJumpTo(undefined);
-  }, [jumpTo, panel, selected, fullFlow]);
-
-  function choose(stage: Stage) {
-    select(stage);
-    setJumpTo({ stage });
-  }
 
   function stageButton(stage: Stage, content: ReactNode, main = false) {
     return (
       <button type="button" id={panel + "-" + stage}
         data-stage={stage}
         className={main ? "map-v2-node map-v2-primary" : "map-v2-node"}
-        aria-pressed={selected === stage} aria-controls={panel} onClick={() => choose(stage)}>
+        aria-pressed={selected === stage} aria-controls={panel + "-details"} onClick={() => choose(stage)}>
         {content}
       </button>
     );
@@ -144,7 +122,7 @@ export default function InferenceMap({ entries, intros = {}, selection, select, 
           <div className="map-v2-title-row">
             <h2 id={panel + "-map-title"}>沿着推理流程，查看社区改动</h2>
             <button type="button" className="map-v2-flow-toggle" aria-pressed={fullFlow}
-              aria-expanded={fullFlow} aria-controls={panel + "-selector"} onClick={() => setFullFlow(current => !current)}>
+              aria-expanded={fullFlow} aria-controls={panel + "-selector"} onClick={() => setFullFlow(!fullFlow)}>
               <GitBranch size={15} aria-hidden />显示完整连线
             </button>
           </div>
@@ -155,7 +133,7 @@ export default function InferenceMap({ entries, intros = {}, selection, select, 
           <span><i className="map-v2-ascend" />vLLM Ascend</span>
         </div>
       </header>
-      <div className="map-v2-layout" ref={layout}>
+      <div className="map-v2-layout">
         <div className="map-v2-selector" id={panel + "-selector"}>
           {fullFlow ? <CompleteInferenceFlow entries={entries} selection={selected ?? null} onSelect={choose} embedded /> : (
           <div className="map-v2-diagram" role="group" aria-label="推理流程与社区改动" aria-describedby={panel + "-flow-description"}>
@@ -204,33 +182,7 @@ export default function InferenceMap({ entries, intros = {}, selection, select, 
             </div>
           )}
         </div>
-        <span className="map-v2-sr-only" role="status">
-          {selected ? labels[selected] + "，" + count(selected) + " 个 PR" : "当前范围内暂无已定位的 PR"}
-        </span>
-        <section id={panel} className="map-v2-workbench" aria-labelledby={panel + "-title"}>
-          <header className="map-v2-workbench-heading">
-            <div>
-              {selected && selected !== "classification_conflict" && <span className="map-v2-example">流程示意</span>}
-              <h3 id={panel + "-title"} tabIndex={-1}>{selected ? labels[selected] : "当前范围内暂无已定位的 PR"}</h3>
-            </div>
-            {selected && <button type="button" className="map-v2-return"
-              onClick={() => {
-                const node = layout.current?.querySelector<HTMLElement>(`.map-v2-selector [data-stage="${selected}"]`);
-                node?.focus({ preventScroll: true });
-                node?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-              }}><ArrowUp size={14} aria-hidden />返回所选环节</button>}
-          </header>
-          {selected && selected !== "classification_conflict" && <InferenceStageDemo key={selected} stage={selected} onSelect={choose} />}
-          {selected && selected !== "classification_conflict" && <div className="map-v2-report-context"><ChapterIntro chapter={intros[selected]} omitIntroPrefix /></div>}
-          {selected ? (
-            <details key={selected + scope} className="map-v2-evidence" open={count(selected) > 0}>
-              <summary><List size={16} aria-hidden />查看 {count(selected)} 条实际 PR <ChevronDown size={17} aria-hidden /></summary>
-              <PRList items={grouped.get(selected)?.items ?? []} />
-            </details>
-          ) : <p className="map-v2-empty">可选择任一环节播放演示，或调整来源与日期查看实际 PR。</p>}
-        </section>
       </div>
-      <p className="map-v2-footnote">数量按所选日期与来源内的不同 PR 统计，分类沿用日报一级标题。问题总结为范围内最近一日的适用原文，点击板块可阅读全文及依据；不代表多日汇总结论。</p>
     </section>
   );
 }

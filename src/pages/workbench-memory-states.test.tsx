@@ -46,6 +46,6 @@ it("shows a request failure with retry instead of a misleading empty state", asy
 it("waits for the list response before showing counts or empty guidance", async () => {
   let resolve!: (value: typeof empty) => void;
   setup(vi.fn<MemoryClientLike["listMemories"]>().mockReturnValue(new Promise(yes => { resolve = yes; })));
-  expect(screen.getByText("正在加载长期记忆…")).toBeTruthy(); expect(screen.queryByText("还没有已保存的记忆")).toBeNull();
+  expect(screen.queryByText("还没有已保存的记忆")).toBeNull();
   await act(async () => resolve(empty)); expect(screen.getByText("共 0 条记忆")).toBeTruthy();
 });

@@ -1,3 +1,4 @@
+import { ReaderTool } from "../shell/ReaderTools";
 import { createPortal } from "react-dom";
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import "./public-notes-drawer.css";
@@ -10,13 +11,16 @@ export default function OriginalNotesDrawer({ open, onOpen, onClose, onCollapse,
   const generatedId = useId(), id = suppliedId || generatedId;
   const panel = useRef<HTMLElement>(null), ownTab = useRef<HTMLButtonElement>(null), closeButton = useRef<HTMLButtonElement>(null);
   const tab = triggerRef || ownTab;
+  const [insideDialog, setInsideDialog] = useState(false);
   const [width, setWidth] = useState(380), [viewport, setViewport] = useState(() => typeof window === "undefined" ? 1024 : window.innerWidth);
   const resize = useRef<{ id: number; x: number; width: number } | null>(null), restore = useRef(true);
   const callbacks = useRef({ onClose, onCollapse, onEscape }); callbacks.current = { onClose, onCollapse, onEscape };
   const limit = Math.min(960, viewport), minimum = Math.min(320, limit), displayed = Math.max(minimum, Math.min(width, limit));
   const changeWidth = (next: number) => setWidth(Math.max(minimum, Math.min(limit, next)));
   useEffect(() => {
-    const measure = () => setViewport(panel.current?.parentElement?.closest("dialog[open],[role=dialog]")?.clientWidth || window.innerWidth);
+    const parentDialog = panel.current?.parentElement?.closest("dialog[open],[role=dialog]");
+    setInsideDialog(Boolean(parentDialog));
+    const measure = () => setViewport(parentDialog?.clientWidth || window.innerWidth);
     measure(); window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
   }, []);
@@ -43,9 +47,13 @@ export default function OriginalNotesDrawer({ open, onOpen, onClose, onCollapse,
     };
   }, [open, tab]);
   const trigger = <button ref={ownTab} type="button" disabled={disabled} className={`public-notes-tab${inline ? " public-notes-tab--inline" : ""}`} data-selection-ignore="true" aria-expanded={open} aria-controls={id}
-      onClick={() => open ? onClose() : onOpen()}>笔记{count > 0 && <span className="public-notes-count">{count}</span>}</button>;
+      onClick={() => {
+        if (open) return onClose();
+        document.dispatchEvent(new Event("workbench-close-comments"));
+        onOpen();
+      }}>笔记{count > 0 && <span className="public-notes-count">{count}</span>}</button>;
   return <>
-    {inline ? triggerContainer && createPortal(trigger, triggerContainer) : trigger}
+    {inline ? triggerContainer && createPortal(trigger, triggerContainer) : <ReaderTool local={insideDialog}>{trigger}</ReaderTool>}
     <aside ref={panel} id={id} className={`public-notes-drawer${inline ? " public-notes-drawer--inline" : ""}`} data-open={open} style={inline ? undefined : { width: displayed }}
       role="dialog" aria-labelledby={`${id}-title`} aria-hidden={!open} inert={!open} data-selection-ignore="true">
       {!inline && <div className="public-notes-resizer" role="separator" tabIndex={0} aria-label="调整笔记面板宽度" aria-orientation="vertical"

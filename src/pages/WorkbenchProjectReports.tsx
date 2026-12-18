@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useState } from "react";
 import { FileText, Search } from "lucide-react";
 import type { Job, WorkbenchApi } from "./workbench-api";
@@ -19,7 +20,7 @@ export default function WorkbenchProjectReports({ api, projectId, jobs, status, 
     <div className="wb-project-report-controls"><div role="group" aria-label="报告范围"><button aria-pressed={tab === "online"} onClick={() => setTab("online")}>在线</button><button aria-pressed={tab === "archived"} onClick={() => setTab("archived")}>已归档</button></div>
       <label className="wb-agent-search"><Search size={15} aria-hidden="true" /><input type="search" aria-label={tab === "online" ? "搜索报告名称" : "搜索项目或报告编号"} placeholder={tab === "online" ? "搜索报告名称" : "搜索项目或报告编号"} value={search} onChange={event => setSearch(event.target.value)} /></label></div>
     {tab === "online" && status === "error" && <div role="alert">项目报告列表同步失败。 {onRetry && <button disabled={!available} onClick={onRetry}>重试同步</button>}</div>}
-    {tab === "online" && status === "loading" && <p role="status">正在同步项目报告…</p>}
+    {tab === "online" && status === "loading" && <LoadingSkeleton layout="inline" label="正在同步项目报告…" />}
     <div className="wb-project-report-list">
       {tab === "archived" ? <><p className="wb-agent-meta">{archivedReportNotice}</p><WorkbenchArchives key={projectId || "all"} api={api} available={available} studyId={projectId || undefined} filterText={search} onDeleteConfirmed={onDeleted} /></>
         : reports.length ? <ul>{reports.map(job => {

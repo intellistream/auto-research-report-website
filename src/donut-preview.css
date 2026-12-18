@@ -1,0 +1,42 @@
+[data-donut] { container-type:inline-size; isolation:isolate }
+[data-donut] svg { overflow:visible; filter:drop-shadow(0 2px 1px rgb(12 36 33 / 10%)) }
+[data-donut] path[data-raised="true"] {
+  transform:translate(var(--lift-x), var(--lift-y));
+  filter:saturate(1.25) drop-shadow(0 1.8px 0 rgb(18 48 43 / 32%)) drop-shadow(0 3px 3px rgb(12 36 33 / 25%));
+}
+[data-donut] path[data-raised="false"] { opacity:.42 }
+[data-donut] .donut-name {
+  display:block; max-width:51%; text-align:center; font-size:clamp(10px,5cqi,14px);
+  color:var(--ink-secondary); line-height:1.25; font-weight:600; margin-bottom:3px;
+  text-wrap:balance; overflow-wrap:anywhere;
+}
+[data-donut] .donut-name + strong { font-size:min(13cqi,38px) }
+[data-donut] .donut-name ~ span { font-size:clamp(10px,5cqi,13px); color:var(--ink-secondary); margin-top:2px }
+.direction-distribution .distribution-table tr[data-preview="true"],
+.gm-stages button[data-preview="true"] {
+  background:var(--brand-soft);
+  box-shadow:inset 3px 0 var(--brand-primary);
+}
+@media (prefers-reduced-motion:no-preference) {
+  [data-donut] path { transition:transform 180ms cubic-bezier(.2,.75,.25,1), opacity 160ms ease, stroke-width 160ms ease, filter 180ms ease }
+  .distribution-table tr[data-preview],.gm-stages button[data-preview] { transition:background-color 150ms ease,box-shadow 150ms ease }
+}
+@media (prefers-reduced-motion:reduce) {
+  [data-donut] path[data-raised="true"] { transform:none }
+}
+
+/* Keep compact comparison rings stable as labels change. */
+.direction-distribution .distribution-community:has([data-donut]) { container:chart-card / inline-size }
+@container chart-card (max-width:200px) {
+  .direction-distribution .distribution-ring[data-donut] { margin-bottom:54px }
+  .direction-distribution [data-donut] .distribution-ring-label strong { font-size:min(14cqi,25px) }
+  .direction-distribution [data-donut] .donut-name {
+    position:absolute; top:calc(100% + 3px); width:100%; max-width:none; font-size:12px; line-height:16px;
+  }
+  .direction-distribution [data-donut] .distribution-ring-label[data-detail=true] span {
+    position:absolute; top:calc(100% + 35px); font-size:11px; line-height:14px;
+  }
+}
+@media(max-width:359px) {
+  .direction-distribution .comparing .distribution-rings:has([data-donut]) { grid-template-columns:minmax(0,1fr) }
+}

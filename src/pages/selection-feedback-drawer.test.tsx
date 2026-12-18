@@ -2,6 +2,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, act, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import PublicNotesMarks from "./PublicNotesMarks";
+import { WorkbenchNotesApi } from "./workbench-notes-api";
+import { buildPublicNoteUpsert } from "./public-notes-model";
+import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
 import { SelectionFeedback } from "./SelectionFeedback";
 import * as sessionModule from "./WorkbenchSession";
 import { WorkbenchApi } from "./workbench-api";
@@ -91,4 +95,80 @@ it("uses one feedback side tab when an external image editor takes over",async (
   expect(document.querySelectorAll('.selection-feedback-tab')).toHaveLength(1);
   view.rerender(<View external={false}/>);
   expect(screen.getByRole("button",{name:"打开反馈面板"})).toBeTruthy();
+});
+
+it("keeps a topic draft across collapse and submits only the verified target with a valid reason", async () => {
+  const { api } = session();
+  const save = vi.spyOn(api, "feedback").mockResolvedValue({ revision: 1, id: "12345678-1234-1234-1234-123456789abc" });
+  const range = document.createRange();
+  range.selectNodeContents(document.body);
+  const dismiss = vi.fn();
+  render(<MemoryRouter><WorkbenchTopicSelection selection={selection} range={range} message=""
+    onCopy={vi.fn()} onDismiss={dismiss} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", {name: "反馈问题"}));
+  const field = await screen.findByLabelText("补充说明");
+  const submit = screen.getByRole("button", {name: "提交反馈"}) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", {name: "其他"}));
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(field, {target: {value: "请解释边界条件"}});
+  fireEvent.keyDown(field, {key: "Enter", ctrlKey: true, isComposing: true});
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, {key: "Escape"});
+  expect(dismiss).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "反馈问题"}));
+  expect((field as HTMLTextAreaElement).value).toBe("请解释边界条件");
+  fireEvent.click(submit);
+  expect(save).toHaveBeenCalledWith("items", "POST", {target: selection.target, highlightText: selection.highlightText,
+    rating: "problem", reason: "other", note: "请解释边界条件"}, expect.any(String));
+  await screen.findByText("已收到反馈。");
+});
+
+it("keeps badge edits across dismissal and switching, protects saves and clears drafts on account change", async () => {
+  const { api, value, spy } = session();
+  vi.spyOn(api, "feedback").mockResolvedValue({ items: [], next: null });
+  const items = ["第一条", "第二条"].map(noteMarkdown => ({
+    ...buildPublicNoteUpsert({ ...selection, externalNoteId: noteMarkdown, version: 1,
+      createdAt: "2026-12-01", updatedAt: "2026-12-01", draft: { noteMarkdown, color: "yellow", tags: [] } }),
+    noteId: noteMarkdown, indexState: "indexed" as const,
+  }));
+  vi.spyOn(WorkbenchNotesApi.prototype, "listItems").mockResolvedValue({ items, nextCursor: null, hasMore: false });
+  const save = vi.spyOn(WorkbenchNotesApi.prototype, "upsertItem").mockImplementation(() => new Promise(() => {}));
+  const block = document.createElement("p"), text = document.createTextNode(selection.highlightText);
+  block.append(text);
+  document.body.append(block);
+  const original = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [new DOMRect(10, 10, 40, 16)] });
+  try {
+    const marks = () => <MemoryRouter><PublicNotesMarks source={source} blocks={projectTopic(topic)} container={block}
+      resolveSegments={() => [{ block, key: "abstract", nodes: [text], start: 0, end: 2 }]} /></MemoryRouter>;
+    const view = render(marks());
+    const open = async () => fireEvent.click(await screen.findByRole("button", { name: /查看 2 条笔记/ }));
+    await open();
+    fireEvent.paste(await screen.findByRole("textbox", { name: "笔记内容" }), { clipboardData: { getData: () => "暂存" } });
+    fireEvent.pointerDown(document.body);
+    await open();
+    expect(await screen.findByText(/第一条暂存/)).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await open();
+    fireEvent.change(screen.getByLabelText("切换笔记"), { target: { value: "第二条" } });
+    expect(await screen.findByText("第二条", { selector: "p" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("切换笔记"), { target: { value: "第一条" } });
+    expect(await screen.findByText(/第一条暂存/)).toBeTruthy();
+    fireEvent.click(screen.getByText("保存笔记"));
+    fireEvent.pointerDown(document.body);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByLabelText("切换笔记")).toHaveProperty("disabled", true);
+    expect(save.mock.calls[0][0]).toMatchObject({ noteMarkdown: "第一条暂存", version: 2 });
+    spy.mockReturnValue({ ...value, session: { ...value.session!, member: { ...value.session!.member, user_id: "another" } } });
+    view.rerender(marks());
+    await open();
+    expect(await screen.findByText("第一条", { selector: "p" })).toBeTruthy();
+    expect(screen.queryByText(/第一条暂存/)).toBeNull();
+    expect(save.mock.calls[0][1].signal?.aborted).toBe(true);
+  } finally {
+    block.remove();
+    if (original) Object.defineProperty(Range.prototype, "getClientRects", original);
+    else Reflect.deleteProperty(Range.prototype, "getClientRects");
+  }
 });

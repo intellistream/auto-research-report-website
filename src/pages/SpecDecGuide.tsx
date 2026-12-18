@@ -29,10 +29,8 @@ function GuideOverview() {
     ["specdec-research-heading", "06", "从机制到研究问题"],
   ];
   return <header className="specdec-mech-section specdec-guide-overview">
-    <p className="specdec-guide-eyebrow">MECHANISM · EXECUTION · SERVING</p>
-    <h2>从自回归到并行验证</h2>
+    <h2>推测解码：先猜后验，少跑几次目标模型</h2>
     <p><strong>核心：</strong>先用便宜的草稿计算提出多个候选，再由目标模型一次前向并行计算这些候选位置的分布，只输出合法的前缀和修正或额外 token。减少串行目标前向才可能带来收益，并非每轮输出都更多。</p>
-    <p>沿着一轮实际解码理解候选、验证与状态，再看成本模型和 Serving 实现。熟悉机制的读者可直接进入专题剖析。</p>
     <nav className="specdec-guide-steps" aria-label="机制模型分步导读">{steps.map(([id, number, label]) => <button type="button" key={id} onClick={() => document.getElementById(id)?.scrollIntoView({block:"start"})}><strong>{number}</strong> {label}</button>)}</nav>
   </header>;
 }

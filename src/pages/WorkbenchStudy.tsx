@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useRef, useState } from "react";
 import { PanelRightOpen, RefreshCw } from "lucide-react";
 import { WorkbenchError, errorMessage, type WorkbenchApi, type Job, type Study, type Usage } from "./workbench-api";
@@ -134,7 +135,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
     catch { if (mounted.current) setCopyMessage("复制不可用，请复制浏览器地址。链接只供本人登录后定位。"); }
   }
   useEffect(() => { onLoaded(study); }, [study, onLoaded]);
-  if (loading) return <Notice>正在读取当前研究…</Notice>;
+  if (loading) return <LoadingSkeleton layout="page" label="正在读取当前研究…" />;
   if (!study) return <WorkbenchContentState failure={readFailure ?? contentFailure(undefined)} onRetry={() => setRefresh(v => v + 1)} retryLabel="重新读取研究" />;
   const unavailableQuota = !!usage && (usage.charged >= usage.dailyGenerationLimit || usage.active >= usage.activeJobLimit);
   const visibleJobs = jobs.filter(job => !deletedReports.has(job.reportId ?? job.id));

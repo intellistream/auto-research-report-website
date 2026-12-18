@@ -3,6 +3,7 @@ import type { MouseEventHandler, ReactNode } from "react";
 import { Link, useParams, useSearchParams, type To } from "react-router-dom";
 import RelatedGroupMods from "../features/group-mods/RelatedGroupMods";
 import { relatedResearchMods } from "../features/group-mods/research-topics";
+import "./topic-frame.css";
 import "./topic-detail.css";
 
 type TopicSection = {
@@ -51,7 +52,6 @@ export default function TopicDetailLayout({
         <ArrowLeft size={16} aria-hidden="true" /> 专题目录
       </Link>
       <header className="topic-detail-header" id={headerId} tabIndex={headerId ? -1 : undefined}>
-        <p className="topic-detail-kicker">技术专题</p>
         <h1>{title}</h1>
         <p className="topic-detail-subtitle">{subtitle}</p>
       </header>
@@ -61,10 +61,15 @@ export default function TopicDetailLayout({
             const target = document.getElementById("topic-related-mods");
             target?.focus({ preventScroll: true });
             target?.scrollIntoView({ block: "start" });
-          }}>关联 MOD</button>}
+          }}>关联 MOD <span aria-hidden="true">（{mods.length}）</span></button>}
       </TopicSectionNav>
       {children}
-      {mods.length > 0 && <RelatedGroupMods mods={mods} />}
+      {mods.length > 0 && <><RelatedGroupMods mods={mods} />
+        <button className="topic-return" type="button" onClick={() => {
+          const trigger = document.querySelector<HTMLButtonElement>(".topic-related-mods-jump");
+          trigger?.focus({ preventScroll: true });
+          trigger?.scrollIntoView({ block: "center" });
+        }}>↑ 返回专题导航</button></>}
     </div>
   );
 }

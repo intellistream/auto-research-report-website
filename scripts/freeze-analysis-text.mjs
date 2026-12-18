@@ -15,7 +15,7 @@ async function artifact(path, text, immutable = false) {
 }
 try {
   const { graphSections, specSections } = await server.ssrLoadModule("/src/pages/analysis-text.ts");
-  const { ACLGRAPH_PROBLEMS } = await server.ssrLoadModule("/src/pages/aclgraph-analysis.ts");
+  const { ACLGRAPH_PROBLEMS } = await server.ssrLoadModule("/src/pages/aclgraph-problems.ts");
   const { INFERENCE_DIAGNOSIS_PROBLEMS } = await server.ssrLoadModule("/src/pages/inference-diagnosis.ts");
   const { specDecProblems } = await server.ssrLoadModule("/src/pages/specdec-analysis.ts");
   const versions = {};

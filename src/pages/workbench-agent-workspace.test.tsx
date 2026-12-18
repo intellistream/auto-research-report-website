@@ -1,6 +1,7 @@
 import type { LocalFileRecord } from "./workbench-local-files-types";
 import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 // @vitest-environment jsdom
+import { selectionQuestion } from "./AgentSelectionContext";
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -9,6 +10,7 @@ import ResearchWorkbench from "./ResearchWorkbench";
 import WorkbenchSelectionAssistant from "../shell/WorkbenchSelectionAssistant";
 import { useAgentSelection } from "./AgentSelectionContext";
 import { WorkbenchSessionProvider, useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
+import { homeQuestion, prepareHomeQuestion } from "./research-prefill";
 import WorkbenchAgentWorkspace, { type WorkbenchAgentReportSlotProps, type WorkbenchAgentWorkspaceProps } from "./WorkbenchAgentWorkspace";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import WorkbenchReportPanel from "./WorkbenchReportPanel";
@@ -392,7 +394,7 @@ describe("floating assistant session revalidation and IME draft isolation", () =
   it("does not expose an editor to an anonymous member", async () => {
     serverSession = undefined; await showAssistant();
     expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
-    expect(screen.getByRole("link", { name: "登录工作台" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "登录并返回此处" }).getAttribute("href")).toContain("/login?next=");
   });
 
   it("keeps a viewer's textarea and actions disabled during checks", async () => {
@@ -822,6 +824,26 @@ describe('Independent performance audit: cached history authorization lifetime',
 });
 
 describe("v3/v4 routing and private workspace lifetime", () => {
+  it("prefills an editable homepage question once without starting an agent turn", async () => {
+    prepareHomeQuestion("推测解码如何验证候选？");
+    showResearch();
+    await ready();
+    expect(composer().value).toBe("推测解码如何验证候选？");
+    expect(homeQuestion()).toBe("");
+    expect(channels).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "继续编辑" } });
+    expect(composer().value).toBe("继续编辑");
+  });
+  it("places a homepage question in a new legacy draft without a submission", async () => {
+    serverSession = login("legacy");
+    delete serverSession.member.authz_version;
+    delete serverSession.member.role;
+    prepareHomeQuestion("KV Cache");
+    showResearch();
+    await screen.findByText("开始一次研究");
+    expect((screen.getByLabelText("报告内容") as HTMLTextAreaElement).value).toBe("KV Cache");
+    expect(homeQuestion()).toBe("");
+  });
   it("renders the real PR #111 workspace for a v3 session", async () => {
     serverSession = login("legacy"); delete serverSession.member.authz_version; delete serverSession.member.role; showResearch();
     await screen.findByText("开始一次研究"); expect(document.querySelector(".wb-agent-workspace")).toBeNull();
@@ -1015,7 +1037,6 @@ describe("workbench layout and navigation", () => {
     const page = (items: Job[]) => ({ items, total: items.length, offset: 0, limit: 20 });
     vi.mocked(api.jobs).mockImplementation(id => id === "p1" ? late.promise : Promise.resolve(page([{ ...report("b1", "p2", 3), reportVersion: "b-v1" }])));
     show(); await ready();
-    expect(screen.getByText("正在读取「Project A」的项目资料…")).toBeTruthy();
     expect(screen.queryByText(/可引用 0 份/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await flush();
     await act(async () => late.resolve(page([report(), report("a2")])));
@@ -1493,6 +1514,69 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     await send("KV cache");
     expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({ message: "KV cache", tool: "auto_retrieval" });
   });
+  function inlineSelection(id: string, text?: string) {
+    const reference: StructuredReferenceChip = { id: "public:" + id, kind: "public_selection", label: id,
+      dailyReportId: `daily:2026-12-02@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fintro%2F0&s=0&e=2" };
+    return { id, reference, quote: "选中文本", question: text ? selectionQuestion(text) : undefined };
+  }
+  function floatingView(initialSelection: ReturnType<typeof inlineSelection>) {
+    return <MemoryRouter initialEntries={["/research?project=p1&session=s1"]}>
+      <Harness overrides={{ floating: true, initialSelection }} /></MemoryRouter>;
+  }
+  it("keeps the existing draft and references separate until the inline question is explicitly appended", async () => {
+    const first = inlineSelection("旧引用1"), second = inlineSelection("旧引用2"), next = inlineSelection("新引用", "新问题");
+    const view = render(floatingView(first));
+    await ready();
+    view.rerender(floatingView(second));
+    fireEvent.change(composer(), { target: { value: "旧草稿" } });
+    view.rerender(floatingView(next));
+    await screen.findByText("新问题");
+    expect(composer().value).toBe("旧草稿");
+    expect(screen.queryByRole("button", { name: "移除引用：新引用" })).toBeNull();
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(screen.getByText("追加到草稿"));
+    expect(composer().value).toBe("旧草稿\n\n新问题");
+    expect(turnPosts()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({
+      message: "旧草稿\n\n新问题", references: [first.reference, second.reference, next.reference],
+    });
+    view.unmount();
+    render(floatingView(next));
+    await ready();
+    expect(turnPosts()).toHaveLength(1);
+    expect(screen.queryByText("追加到草稿")).toBeNull();
+  });
+  it("defers while loading and never auto-sends a pending question on remount", async () => {
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/agent/sessions/s1" ? pending.promise : undefined;
+    const view = show(undefined, { floating: true });
+    await waitFor(() => expect(calls("/api/agent/sessions/s1").length).toBeGreaterThan(0));
+    const next = inlineSelection("新引用", "忙碌时写的问题");
+    view.rerender(floatingView(next));
+    await screen.findByText("忙碌时写的问题");
+    intercept = undefined;
+    await act(async () => pending.resolve(json(details.s1)));
+    await ready();
+    view.unmount();
+    render(floatingView(next));
+    await ready();
+    expect(screen.getByText("忙碌时写的问题")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("sends a clean inline question once and defers the next during streaming", async () => {
+    const view = show(undefined, { floating: true });
+    await ready();
+    const next = inlineSelection("新引用", "自动发送的问题");
+    view.rerender(floatingView(next));
+    await waitFor(() => expect(channels.length).toBe(1));
+    view.rerender(floatingView(inlineSelection("另一个引用", "下一条问题")));
+    expect(await screen.findByText("下一条问题")).toBeTruthy();
+    expect(turnPosts()).toHaveLength(1);
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({ message: "自动发送的问题", references: [next.reference] });
+  });
+
   it("public selection remains a removable draft and sends coordinates without client quote", async () => {
     const reference: StructuredReferenceChip = { id: "public:test", kind: "public_selection", label: "日报选文", dailyReportId: `daily:2026-12-02@${"a".repeat(64)}`, anchor: "pub-sel:v1?ptr=%2Fintro%2F0&s=0&e=2" };
     show("/research?project=p1&session=s1", { floating: true, initialSelection: { id: "handoff-1", reference, quote: "选中文本" } });
@@ -1529,9 +1613,12 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
       await ready();
       expect(container.textContent).toContain("左侧独立原文");
       expect(currentWorkspace().textContent).not.toContain("左侧独立原文");
+      expect(screen.getByText("已引用 6 字")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "通俗解释" })).toBeTruthy();
       expect(turnPosts()).toHaveLength(0);
       fireEvent.click(screen.getByRole("button", { name: "移除引用：专题选文" }));
       expect(container.childElementCount).toBe(0);
+      expect(screen.queryByRole("button", { name: "通俗解释" })).toBeNull();
     } finally { cleanup(); container.remove(); }
   });
 
@@ -2267,7 +2354,7 @@ describe("auth loss, revocation and complete in-memory cleanup", () => {
     let logout!: Promise<void>;
     act(() => { logout = sessionState!.logout(false); expect(signal?.aborted).toBe(true); });
     expect(document.body.textContent).not.toContain("PROVIDER_PRIVATE"); expect(document.querySelector(".wb-agent-workspace")).toBeNull();
-    await act(async () => { receipt.resolve(json({ ok: true })); await logout; }); expect(channel.cancel).toHaveBeenCalled(); expect(screen.getByText("已退出当前设备。")).toBeTruthy();
+    await act(async () => { receipt.resolve(json({ ok: true })); await logout; }); expect(channel.cancel).toHaveBeenCalled();
   });
   it("the provider rejects any forwarded 403 and wipes consumers even for an unfamiliar denial code", async () => {
     showResearch("/research?project=p1&session=s1"); await send(); const signal = calls("/api/agent/turns/t1/events")[0][1]?.signal;

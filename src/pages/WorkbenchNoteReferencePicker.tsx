@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useState } from "react";
 import type { NotesClientLike, PrivateNoteItem, StructuredReferenceChip } from "./workbench-agent-contracts";
 import { localFileError } from "./workbench-local-files-api";
@@ -10,7 +11,7 @@ export default function WorkbenchNoteReferencePicker({ notesApi, sessionId, proj
     return () => controller.abort();
   }, [notesApi, sessionId, projectId, cursor, open, revision]);
   return <details className="wb-file-note-picker" onToggle={event => setOpen(event.currentTarget.open)}><summary>引用已有笔记（可与文件、报告混合选择）</summary>
-    {open && <>{loading && <p role="status">正在读取本页笔记…</p>}{error && <p role="alert">{error}</p>}
+    {open && <>{loading && <LoadingSkeleton layout="inline" label="正在读取本页笔记…" />}{error && <p role="alert">{error}</p>}
       {items.filter(note => note.operation === "upsert" && !note.sourceDeleted && !note.sourceUnavailable && (!note.sourceState || note.sourceState === "available")).map(note => note.operation === "upsert" && <article className="wb-note-card" key={note.noteId}><p>{note.noteMarkdown || note.highlightText}</p><button type="button" onClick={() => onSelect({ id: `note:${note.noteId}`, kind: "note", noteId: note.noteId, label: (note.noteMarkdown || note.highlightText || "笔记").slice(0, 80) })}>引用这条笔记</button></article>)}
       {!loading && !error && !items.length && <p>本页暂无可用笔记。</p>}
       {cursor && <button type="button" disabled={loading} onClick={() => setCursor(undefined)}>返回第一页</button>}{next && <button type="button" disabled={loading} onClick={() => setCursor(next)}>下一页可引用笔记</button>}

@@ -48,3 +48,24 @@ it("combines compact report references with independent public and project sourc
   fireEvent.click(enabledPublic);
   expect(onSelectSkill).toHaveBeenCalledExactlyOnceWith("public_daily_search");
 });
+
+it("prefills an editable topic question without sending or replacing a draft", () => {
+  const send = vi.fn();
+  function View() {
+    const [composer, setComposer] = useState(createInitialAgentWorkspaceState().composer);
+    return <WorkbenchAgentComposer composer={composer} autoRetrieval selectionLength={3} streaming={false}
+      textareaRef={useRef<HTMLTextAreaElement>(null)} settings={DEFAULT_PROJECT_SETTINGS} reports={[]} sections={[]}
+      onChange={patch => setComposer(current => ({...current, ...patch}))}
+      onSelectSkill={vi.fn()} onAddReference={vi.fn()} onSend={send} onCancelTurn={vi.fn()} />;
+  }
+  render(<View />);
+  const input = screen.getByRole("textbox", {name:"消息"}) as HTMLTextAreaElement;
+  fireEvent.click(screen.getByRole("button", {name:"举个例子"}));
+  expect(input.value).toContain("具体的推理场景");
+  expect(document.activeElement).toBe(input);
+  expect(screen.queryByRole("button", {name:"通俗解释"})).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.change(input, {target: {value: "图重放可以节省多少时间？"}});
+  fireEvent.click(screen.getByRole("button", {name:"发送"}));
+  expect(send).toHaveBeenCalledWith("图重放可以节省多少时间？");
+});

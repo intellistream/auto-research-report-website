@@ -190,7 +190,6 @@ function EnabledSession({ children }: { children: ReactNode }) {
     signingOut.current = true; logoutPending.current = true; current.current = undefined;
     clearMemory();
     setSession(undefined); setChecking(true); setValidating(false); setLogoutRetry(null); setCheckError("");
-    let logoutRequested = false;
     try {
       let needsRevocation = hadSessionOrCsrf;
       if (!hadSessionOrCsrf && logoutNeedsServerCheck.current) {
@@ -200,18 +199,23 @@ function EnabledSession({ children }: { children: ReactNode }) {
           if (!(error instanceof WorkbenchError && error.status === 401 && (anonymousCodes.has(error.code) || expiredCodes.has(error.code)))) throw error;
         }
       }
-      if (needsRevocation) { logoutRequested = true; await api.logout(all); }
+      let revoked = false;
+      if (needsRevocation) {
+        try { await api.logout(all); revoked = true; }
+        catch (error) {
+          // A 401 on revocation also confirms there is no current session.
+          if (!(error instanceof WorkbenchError && error.status === 401)) throw error;
+        }
+      }
       if (!alive.current) return;
       logoutPending.current = false; logoutNeedsServerCheck.current = false; api.clear();
-      loginResult.current = all ? "已退出所有设备。" : "已退出当前设备。"; setMessage(loginResult.current);
-    } catch (error) {
-      if (!alive.current) return;
-      if (!(logoutRequested && error instanceof WorkbenchError && error.status === 401)) {
-        setMessage("退出请求尚未确认，页面中的私人内容已清除。请重试退出以确认会话撤销。"); setLogoutRetry(all);
-      } else {
-        logoutPending.current = false; logoutNeedsServerCheck.current = false; api.clear();
-        loginResult.current = "登录会话已失效，请重新登录。"; setMessage(loginResult.current);
+      if (all && !revoked) {
+        loginResult.current = "当前会话已失效，其他设备可能仍在线。请重新登录后再次退出所有设备。";
+        setMessage(loginResult.current);
       }
+    } catch {
+      if (!alive.current) return;
+      setMessage("退出请求尚未确认，页面中的私人内容已清除。请重试退出以确认会话撤销。"); setLogoutRetry(all);
     } finally { if (alive.current) setChecking(false); signingOut.current = false; }
   }
 

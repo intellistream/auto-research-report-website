@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Maximize2, Minimize2, PanelRightClose } from "lucide-react";
 import { WorkbenchError, isAbort, type Job, type WorkbenchApi } from "./workbench-api";
@@ -61,7 +62,7 @@ export default function WorkbenchReportPanel({ api, available, job, jobId, jobs 
       {agent?.enabled && job && !error ? <AgentReportReader key={JSON.stringify([job.id, job.reportId, job.studyId, deleted, agent.projectId, agent.memberRole, readerAuthKey(api, agent.notesApi)])}
         api={api} available={available} job={job} deleted={deleted} agent={agent}
         actions={<><button onClick={onClose}>{returnLabel}</button>{onCopy && <button onClick={onCopy}>复制报告链接</button>}</>} /> : deleted ? <Notice>报告删除已确认，内容不可再读。</Notice> : error ? <WorkbenchContentState failure={typeof error === "string" ? contentFailure(undefined) : error} onRetry={onRetry} /> : job ? <WorkbenchReport key={job.id} api={api} job={job} available={available} actions={<><button onClick={onClose}>{returnLabel}</button>{onCopy && <button onClick={onCopy}>复制报告链接</button>}</>} />
-        : jobId ? <Notice>正在读取这份生成记录…</Notice> : <div className="wb-conversation-empty"><h3>尚未生成报告</h3><p>当前对话生成的报告会保留在这里。</p></div>}
+        : jobId ? <LoadingSkeleton layout="section" label="正在读取这份生成记录…" /> : <div className="wb-conversation-empty"><h3>尚未生成报告</h3><p>当前对话生成的报告会保留在这里。</p></div>}
     </div>
   </aside>;
 }
@@ -446,7 +447,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
   const retryStructured = () => setStructuredError("");
   const unavailable = effectiveDeleted ? <Notice>报告已删除，内容不可再读。</Notice>
     : effectiveArchived ? <Notice>{archivedReportNotice}</Notice>
-    : structuredLoading ? <Notice>正在按需加载结构化报告正文…</Notice>
+    : structuredLoading ? <LoadingSkeleton layout="section" label="正在按需加载结构化报告正文…" />
     : structuredError ? <Notice error>{structuredError}<button type="button" onClick={retryStructured}>重试加载结构化报告</button></Notice>
     : <Notice>尚无可用的结构化报告内容。</Notice>;
   if (authStopped) return <WorkbenchContentState failure={contentFailure({ status: 401 })} />;
@@ -488,7 +489,7 @@ function AgentReportReader({ api, available, job, deleted, agent, actions }: {
           initialFilters={outlineFilters.current} onFiltersChange={filters => { outlineFilters.current = filters; }}
           activeSectionPointer={focusedSectionId} noteCountBySection={noteCountBySection} onJumpToSection={jump}
           onAskSection={onAskSection} onDeriveResearch={onDeriveResearch} onOpenSectionNotes={onOpenSectionNotes} /> : unavailable
-        : !effectiveDeleted && !editingNote && (notesLoading || (!!notesApi && notesLoadedForReportId !== reportId && !notesError)) ? <Notice>正在加载笔记…</Notice> : <WorkbenchNotesPanel notesApi={notesApi} reportId={reportId}
+        : !effectiveDeleted && !editingNote && (notesLoading || (!!notesApi && notesLoadedForReportId !== reportId && !notesError)) ? <LoadingSkeleton layout="inline" label="正在加载笔记…" /> : <WorkbenchNotesPanel notesApi={notesApi} reportId={reportId}
           reportVersion={structuredReport?.version} reportTitle={job.query} projectId={agent.projectId} memberRole={agent.memberRole}
           reportArchived={effectiveArchived} reportDeleted={effectiveDeleted} structuredReport={structuredReport} notes={visibleNotes} onNotesSync={syncNotes}
           structureState={effectiveArchived || effectiveDeleted || structuredReport ? undefined

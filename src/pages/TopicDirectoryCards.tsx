@@ -38,7 +38,7 @@ export function PipelineReorderingTopicCard() {
 
 export function AclGraphTopicCard() {
   const stats = data.acl;
-  return <TopicDirectoryCard title="ACL Graph" description="从导引理解捕获、重放与动态状态，再按问题查看已有方案、证据边界与待验证判断。"
+  return <TopicDirectoryCard title="ACL Graph" description="图重放如何减少主机等待？输入形状变化后，哪些计算还能复用？"
     path="/topics/aclgraph" status="技术专题 · 问题驱动剖析"
     summary={`${stats.problems} 大核心问题 · ${stats.prs} 条工程 PR`}
     detail={`${stats.papers} 篇论文 · ${stats.fulltextPapers} 篇全文精读`} repositories={repositories(stats)} sections={sections} />;
@@ -48,9 +48,9 @@ export function SpecDecTopicCard({ topic }: { topic: CardTopic }) {
   const stats = data.specDec;
   const entryCount = "entryCount" in topic ? topic.entryCount : topic.entries.length;
   return <TopicDirectoryCard title="Speculative Decoding"
-    description="从导引理解推测解码与真实运行时，再按技术问题梳理已有方法、工程进展及适用边界。"
-    path="/topics/speculative-decoding" summary={`${stats.problems} 个技术问题 · ${stats.prs} 条工程 PR`}
-    detail={`${stats.papers} 篇论文 · ${entryCount} 条社区 PR 线索`}
+    description="草稿模型多猜几个词就能加速吗？看接受率、验证开销和批量怎样影响吞吐。"
+    path="/topics/speculative-decoding" summary={`${stats.problems} 个问题 · ${stats.prs} 条剖析 PR`}
+    detail={`${stats.papers} 篇论文 · ${entryCount} 条日报记录`}
     repositories={topic.counts.byRepository} sections={[...sections, { label: "PR 与趋势", search: "view=evidence" }]} />;
 }
 
@@ -100,17 +100,17 @@ export function SparseKvTopicCard({ topic }: { topic: CardTopic }) {
 export function DistributedParallelTopicCard() {
   const { stats, repositories } = data.parallel;
   return <TopicDirectoryCard title="分布式并行计算优化" path="/topics/distributed-parallel-optimization"
-    description="大模型推理的多设备协同：并行配置、通信重叠、流水线与专家负载、上下文分片。"
+    description="增加设备后，通信会抵消多少计算收益？如何选择并行策略和分片方式？"
     status="技术专题 · 多设备推理执行" summary={`${stats.problems} 个问题 · ${stats.prs} 条工程 PR`}
-    detail={`${stats.papers} 篇论文 · 正文重点核读`} repositories={repositories} sections={sections} />;
+    detail={`${stats.papers} 篇论文`} repositories={repositories} sections={sections} />;
 }
 
 export function InferenceDiagnosisTopicCard() {
   const stats = data.diagnosis;
   return <TopicDirectoryCard title="推理优化定位" path="/topics/inference-diagnosis"
-    description="面向不同负载与运行环境的 LLM 推理性能分析、瓶颈定位与优化决策。"
+    description="一次请求慢在哪里？从负载和时间线定位瓶颈，再用对照实验验证。"
     status="技术专题 · 性能分析与优化决策" summary={`${stats.problems} 个问题 · ${stats.prs} 条工程 PR`}
-    detail={`${stats.papers} 篇论文 · 正文重点核读`} repositories={{ vllm: stats.upstreamPrs }} sections={sections} />;
+    detail={`${stats.papers} 篇论文`} repositories={{ vllm: stats.upstreamPrs }} sections={sections} />;
 }
 
 export function RsiTopicCard({ topic }: { topic: CardTopic }) {

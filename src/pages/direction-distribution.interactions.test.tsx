@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import DirectionDistribution from "./DirectionDistribution";
 import { directionDefinitions } from "../optimization";
 import type { IndexedPR } from "./InferenceMap";
@@ -16,7 +16,44 @@ const tree = (items = entries, path = "/") => <MemoryRouter initialEntries={[pat
 const show = (items = entries, path = "/") => render(tree(items, path));
 const legend = (key: string) => screen.getByRole("button", { name: label(key) });
 const slice = (container: HTMLElement, key: string) => container.querySelector<SVGElement>(`.distribution-slice[data-direction="${key}"]`)!;
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+describe("dynamic site ring previews", () => {
+  it("keeps a tap preview after legend blur until the next outside press", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    const { container } = show();
+    const ring = container.querySelector<HTMLElement>(".distribution-ring")!;
+    ring.getBoundingClientRect = () => new DOMRect(0, 0, 160, 160);
+    fireEvent.focus(legend("decode"));
+    fireEvent.pointerUp(ring, { pointerType: "touch" });
+    fireEvent.blur(legend("decode"));
+    fireEvent.click(ring, { clientX: 138, clientY: 80 });
+    expect(slice(container, "prefill").getAttribute("data-raised")).toBe("true");
+    fireEvent.pointerDown(document.body);
+    expect(container.querySelector("[data-raised]")).toBeNull();
+  });
+
+  it("compares both communities without replacing the selected evidence", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    const { container } = show(entries, "/?distribution=compare");
+    fireEvent.click(legend("decode"));
+    const rings = container.querySelectorAll<HTMLElement>(".distribution-ring");
+    rings[0].getBoundingClientRect = () => new DOMRect(0, 0, 160, 160);
+    fireEvent.pointerMove(rings[0], { clientX: 138, clientY: 80 });
+    expect([...rings].map(r => r.querySelector("strong")?.textContent)).toEqual(["33.3%", "50.0%"]);
+    expect(container.querySelectorAll('[data-raised="true"]')).toHaveLength(2);
+    expect(legend("prefill").closest("tr")?.getAttribute("data-preview")).toBe("true");
+    expect(legend("decode").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByRole("link")).toHaveLength(3);
+    fireEvent.pointerMove(rings[0], { clientX: 80, clientY: 80 });
+    expect(rings[0].querySelector("strong")?.textContent).toBe("66.7%");
+    fireEvent.pointerEnter(legend("prefill").closest("tr")!);
+    expect(slice(container, "prefill").getAttribute("data-raised")).toBe("true");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(container.querySelector("[data-raised]")).toBeNull();
+  });
+});
 
 describe("display-only cumulative PR direction donuts", () => {
   it.each(["/", "/?distribution=compare"])("ignores pointer and keyboard events on every ring at %s", (path) => {

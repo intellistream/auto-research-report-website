@@ -79,3 +79,28 @@ describe("same-site login return", () => {
     expect(siteLoginReturn("/reports", "#//other.org")).toBe("/#/reports");
   });
 });
+
+describe("daily reader sign-in", () => {
+  it.each(["#25916", "25916", "# 25916", "#25916 ", "  #  25916  ", "#A1", "# v7 ", "#P12", "中文 检索"])("preserves %s through both login routes", readerQuery => {
+    const path = "/reports/2026-12-14";
+    const search = "?" + new URLSearchParams({ readerSource: "ascend", readerQuery, version: "abc", section: "chapter-3" });
+    const next = new URL(loginRouteFor(path, search), "https://test.org").searchParams.get("next");
+    expect(next).toBe(path + search);
+    expect(safeNextPath(next)).toBe(next);
+    expect(siteLoginReturn(path, search)).toBe("/#" + next);
+    expect(new URL(githubLoginHref(next!), "https://test.org").searchParams.get("return_to")).toBe("/#" + next);
+  });
+  it("normalizes singly encoded spaces on a pasted reader link", () => {
+    const target = "/reports/2026-12-14?readerQuery=%20%23%2025916%20&section=A1";
+    expect(safeNextPath(target)).toBe(target.replaceAll("%20", "+"));
+  });
+  it.each(["/reports", "/topics/2026-12-14", "/reports/2026-12-14/detail"])("keeps exceptions out of %s", path => {
+    expect(safeNextPath(path + "?readerQuery=%23+25916")).toBe("/research");
+  });
+  it.each(["section", "version", "other", "other?readerQuery"])("rejects encoded hashes in %s", key => {
+    expect(safeNextPath("/reports/2026-12-14?" + key + "=%23+25916")).toBe("/research");
+  });
+  it.each(["%23+25916%5C", "%23+25916%23", "%23+25916%2520", "%23+25916%0D", "%23+25916%09", "%23+25+916", "%252325916", "%23evil", "#25916", "%2325916%0a"])("rejects unsafe reader input %s", value => {
+    expect(safeNextPath("/reports/2026-12-14?readerQuery=" + value)).toBe("/research");
+  });
+});

@@ -18,6 +18,7 @@ export interface WorkbenchAgentReportSlotProps {
   onFullscreen?: () => void; readerFullscreen?: boolean;
 }
 export interface WorkbenchAgentWorkspaceProps {
+  initialQuestion?: string;
   floating?: boolean; initialSelection?: AgentSelectionDraft;
   /** Existing authenticated draft may stay editable during a silent session check. */
   draftEditable?: boolean;

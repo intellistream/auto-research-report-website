@@ -62,97 +62,6 @@
   transition: width 80ms linear;
 }
 
-.reader-v3 {
-  display: grid;
-  gap: 18px;
-}
-
-/* Editorial Issue Masthead */
-.reader-masthead {
-  padding: clamp(20px, 2.8vw, 30px);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-xl);
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-xs);
-  margin: 0;
-}
-
-.reader-masthead-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-bottom: 16px;
-  margin-bottom: 16px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.reader-back-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ink-secondary) !important;
-  font-size: 13px;
-  font-weight: 650;
-  text-decoration: none !important;
-}
-
-.reader-back-link:hover {
-  color: var(--brand-primary) !important;
-}
-
-.reader-issue-stepper {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.stepper-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-pill);
-  background: var(--bg-subtle);
-  color: var(--ink-secondary) !important;
-  font-size: 12px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  text-decoration: none !important;
-  transition:
-    background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease;
-}
-
-.stepper-btn:hover {
-  border-color: var(--border-accent);
-  background: var(--brand-soft);
-  color: var(--brand-primary) !important;
-}
-
-.reader-meta-badges {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.reader-date-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 11px;
-  border-radius: var(--radius-pill);
-  background: var(--brand-soft);
-  color: var(--brand-primary);
-  font-size: 13px;
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
-}
-
 .reader-status-pill {
   display: inline-flex;
   align-items: center;
@@ -170,10 +79,6 @@
   font-size: clamp(24px, 3.2vw, 34px);
   font-weight: 800;
   line-height: 1.22;
-}
-
-.reader-intro-deck {
-  margin-bottom: 16px;
 }
 
 .reader-deck-line {
@@ -214,9 +119,11 @@
   right: 0;
   top: calc(100% + 6px);
   z-index: 40;
-  min-width: 190px;
+  width: min(350px, 82vw);
   margin: 0;
-  padding: 6px;
+  padding: 14px;
+  max-height: 55vh;
+  overflow: auto;
   list-style: none;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
@@ -405,17 +312,6 @@
   margin-bottom: 14px;
 }
 
-.reader-section-num {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-bottom: 4px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: var(--brand-primary);
-}
 
 .reader-section-head h2 {
   margin: 0;
@@ -821,8 +717,7 @@
   color: var(--ink-primary);
 }
 
-.reader-state-box,
-.reader-loading {
+.reader-state-box {
   padding: 36px 24px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
@@ -889,3 +784,27 @@
     align-items: flex-start;
   }
 }
+
+@media (max-width:1200px) {
+  .reader-columns .reader-toc-wrap { position:sticky; top:calc(var(--header-height) + 4px); z-index:60; align-self:start; min-width:0 }
+  .reader-toc-mobile-btn { box-shadow:var(--shadow-xs) }
+  .reader-toc-wrap .reader-toc.open { position:absolute; inset-inline:0; top:100%; z-index:1; max-height:calc(100dvh - var(--header-height) - 80px); overflow:auto; overscroll-behavior:contain; box-shadow:var(--shadow-md); background:var(--bg-surface) }
+  .reader-article section[id] { scroll-margin-top:calc(var(--header-height) + 68px) }
+}
+.reader-counts-and-downloads { font-size: 14px; color: var(--ink-secondary); }
+.reader-count-details summary { color: var(--ink-secondary); font-size: 14px; cursor: pointer; }
+.reader-summary-callout .reader-count-details { margin-bottom: 8px; }
+@media (max-width: 760px) {
+  .reader-v3 .reader-masthead { padding: 14px; }
+  .reader-v3 .reader-masthead-top { margin-bottom: 10px; padding-bottom: 10px; }
+  .reader-v3 .reader-counts-and-downloads { gap: 4px; padding: 0; border: none; font-size: 13px; }
+  .reader-v3 .reader-version-dropdown summary { font-size: 13px; border: 0; padding: 4px; background: none; }
+  .reader-v3 .reader-filter-bar { gap: 8px; padding: 8px; }
+  .reader-v3 .segmented-pills { gap: 2px; }
+  .reader-v3 .segmented-pills button { padding-inline: 6px; }
+  .reader-v3 .reader-inline-search input { font-size: 16px; }
+  .reader-version-dropdown { position: static; }
+  .reader-counts-and-downloads { position: relative; }
+}
+
+.reader-v3 .reader-lead { display: block; width: fit-content; margin: 0 0 14px; font-size: 16px; line-height: 1.6; text-decoration: none; overflow-wrap: anywhere; }

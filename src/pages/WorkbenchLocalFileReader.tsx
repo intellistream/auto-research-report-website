@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Download } from "lucide-react";
 import { AgentApiError, type NotesClientLike } from "./workbench-agent-contracts";
@@ -179,14 +180,14 @@ export default function WorkbenchLocalFileReader({ api, notesApi, fileId, contex
     <header className="wb-local-reader-bar"><button type="button" className="wb-file-back" onClick={onBack}><ArrowLeft size={16} aria-hidden="true" />{backLabel}</button>
       <span className="wb-local-reader-actions"><span ref={setToolbar} /><button type="button" aria-label="下载原件" title="下载原件" disabled={!file || loading || downloadBusy} onClick={() => void download()}><Download size={17} aria-hidden="true" /></button></span>
     </header>
-    {loading && <p role="status">正在核对范围并读取原文…</p>}
+    {loading && <LoadingSkeleton label="正在核对范围并读取原文…" />}
     {error && <p role="alert">{error}<button type="button" onClick={() => setRevision(value => value + 1)}>重试读取原文</button></p>}
     {file && <div className="wb-local-reader-body" hidden={loading}>
       <article ref={sheet} className="wb-local-reader-sheet" onScroll={event => { if (visible && !loading) readingScroll.current = event.currentTarget.scrollTop; }}><h2>{file.filename}</h2>
         {file.format === "txt" ? <PublicContentSelection local={{ enabled: canWrite && !!context.sessionId, identity: `${fileId}:${contextKey}`, onAddNote: addTextNote }}>
           <div ref={rawNode} className="wb-file-original-text" role="document" aria-label="完整 TXT 原文" data-original-file={fileId}>{selectedText ? <>{codepoints.slice(0, selectedText.start).join("")}<mark data-file-highlight>{codepoints.slice(selectedText.start, selectedText.end).join("")}</mark>{codepoints.slice(selectedText.end).join("")}</> : raw}</div>
         </PublicContentSelection> : file.format === "pdf" ? <>
-          {pdfLocation && <Suspense fallback={<p role="status">正在加载 PDF 阅读器…</p>}><PdfPage api={api} file={file} context={JSON.parse(contextKey)} location={pdfLocation} parseVersion={pdfPosition?.version} active={visible && !loading} onUnavailable={unavailable} /></Suspense>}
+          {pdfLocation && <Suspense fallback={<LoadingSkeleton layout="section" label="正在加载 PDF 阅读器…" />}><PdfPage api={api} file={file} context={JSON.parse(contextKey)} location={pdfLocation} parseVersion={pdfPosition?.version} active={visible && !loading} onUnavailable={unavailable} /></Suspense>}
           <div className="wb-file-actions"><button type="button" disabled={!pdfLocation || pdfLocation.page <= 1} onClick={() => { setActive(undefined); setPdfPosition(value => value && { ...value, location: { kind: "pdf", page: value.location.page - 1 } }); }}>上一页</button>
             <button type="button" disabled={!pdfLocation || pdfLocation.page >= file.totalPages} onClick={() => { setActive(undefined); setPdfPosition(value => value && { ...value, location: { kind: "pdf", page: value.location.page + 1 } }); }}>下一页</button></div>
           {pdfLocation && pdfPosition && <WorkbenchLocalPdfDetails key={JSON.stringify([fileId, pdfPosition.version, contextKey, pdfLocation.page, revision])} api={api} fileId={fileId} context={JSON.parse(contextKey)} parseVersion={pdfPosition.version} page={pdfLocation.page} active={visible && !loading} renderSegment={renderParsed} onUnavailable={unavailable} /> }

@@ -5,7 +5,7 @@ const LABELS: Record<string, string> = {
   Abstract: "摘要", "Research Questions": "研究问题", Intro: "引言", Summary: "研究结论", TLDR: "核心结论",
   "Scope Summary": "研究范围", Methodology: "研究方法", Limitations: "局限与不足", "Coverage Notice": "覆盖说明",
   Taxonomy: "问题与方法分类", "Research Gaps": "待验证问题", "PR Progress": "PR 进展", Papers: "相关论文",
-  "Pull Requests": "相关 PR", References: "参考文献", "Evidence Details": "证据详情", "Pending Evidence": "待补证据",
+  "Pull Requests": "相关 PR", References: "参考文献", "Evidence Details": "证据详情", "Pending Evidence": "尚未核实",
   problem: "研究问题", optimization: "优化方法", effects_and_limits: "效果与边界", evidenceLevel: "证据依据",
   relevanceReason: "相关原因", relevance: "相关程度", observation: "已有观察", question: "待验证问题", validation: "验证方法",
   scope: "研究范围", searchDate: "检索日期", searchStrategy: "检索策略", synthesis: "综合方法",

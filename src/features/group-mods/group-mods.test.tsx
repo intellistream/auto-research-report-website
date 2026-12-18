@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import actualIndex from "../../../public/group-research/index.json";
 import { GroupModContent } from "../../pages/GroupMods";
-import DocxPreview from "../../pages/DocxPreview";
 import { decodeBundle,digest,validateIndex } from "./data";
 import { comparisonSelection,filterMods,searchMods,groupHref,stageDistribution,resetModFilters,relationState } from "./selectors";
 import { QuestionCard } from "./components";
@@ -334,11 +333,6 @@ describe("research body, review states and legacy routes",()=>{
   delete data.payload.coverage[0].screening;
   expect(render("/group-mods/sources",data)).toContain("此快照尚未附完整社区 PR 材料范围摘要");
   expect(render("/group-mods/fixture?view=overview",data)).toContain(data.payload.coverage[0].missingEvidenceMessage);
- });
- it("does not require the daily catalog to open the MOD route",()=>{
-  const html=renderToStaticMarkup(<MemoryRouter initialEntries={["/group-mods"]}><DocxPreview/></MemoryRouter>);
-  expect(html).toContain("正在打开组内 MOD");
-  expect(html).not.toContain("正在加载日报索引");
  });
  it("resolves historical snapshot aliases while verifying canonical file and payload hashes",async()=>{
   validateIndex(index);

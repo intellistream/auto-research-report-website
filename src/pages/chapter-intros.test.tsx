@@ -4,7 +4,8 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import ChapterIntro from "./ChapterIntro";
 import CompleteInferenceFlow from "./CompleteInferenceFlow";
-import InferenceMap, { type IndexedPR } from "./InferenceMap";
+import { InferenceDetails } from "../views/InferencePanorama";
+import { type IndexedPR } from "./InferenceMap";
 import { selectChapterIntros, type IndexedChapter } from "./chapter-intros";
 
 const vllm = "github:vllm-project/vllm";
@@ -81,7 +82,7 @@ describe("read-only chapter summary presentation", () => {
     const complete = render(createElement(CompleteInferenceFlow, { entries: entries([first]), selection: "decode", onSelect: () => {} }));
     expect(complete).not.toContain(first.intro);
     expect(complete).not.toContain("chapter-intro");
-    const map = render(createElement(InferenceMap, { entries: entries([first]), intros, selection: "decode", select: () => {}, scope: "test" }));
+    const map = render(createElement(InferenceDetails, { panel: "test", onReturn: () => {}, entries: entries([first]), intros, selection: "decode", select: () => {}, scope: "test" }));
     expect(map.match(/class="chapter-intro"/g)).toHaveLength(1);
     expect(map).not.toContain("chapter-intro-compact");
     expect(map).toContain("流程示意");
@@ -98,11 +99,11 @@ describe("read-only chapter summary presentation", () => {
       ["原文说明本章关注的执行范围。", "原文说明本章关注的执行范围。"],
     ]) {
       const value = { ...first, intro };
-      const rendered = render(createElement(InferenceMap, { entries: entries([value]), intros: { decode: value }, selection: "decode", select: () => {}, scope: "prefix" }));
+      const rendered = render(createElement(InferenceDetails, { panel: "test", onReturn: () => {}, entries: entries([value]), intros: { decode: value }, selection: "decode", select: () => {}, scope: "prefix" }));
       expect(rendered).toContain("当日聚焦：" + expected);
       expect(render(createElement(ChapterIntro, { chapter: value }))).toContain(intro);
     }
-    const empty = render(createElement(InferenceMap, { entries: [], selection: "decode", select: () => {}, scope: "empty" }));
+    const empty = render(createElement(InferenceDetails, { panel: "test", onReturn: () => {}, entries: [], selection: "decode", select: () => {}, scope: "empty" }));
     expect(empty).toContain("未提供适用的问题总结");
     expect(empty).not.toContain(first.intro);
   });
