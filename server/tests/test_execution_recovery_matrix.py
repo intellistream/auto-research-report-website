@@ -1,6 +1,7 @@
 """Offline WAL/accounting/actual job-stop matrix; no provider or production I/O."""
 
 import asyncio
+import copy
 import json
 import sqlite3
 import subprocess
@@ -10,6 +11,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -32,17 +34,22 @@ from research_workbench.agent_runtime.execution_recovery import (
     InstanceEpochGuard,
 )
 from research_workbench.agent_runtime.ledger import AgentLedgerManager
-from research_workbench.agent_runtime.sse import EventJournal
+from research_workbench.agent_runtime.sse import AgentRuntimeError, EventJournal
 from research_workbench.agent_runtime.workers import ExecutionRecoveryWorker
 from research_workbench.agent_storage.control_schema import (
     _AUTH_BASE_DDL,
     _AUTH_MEMBERS,
     CONTROL_DDL,
     ControlPlaneStore,
+    ControlStoreError,
     TurnAdmissionLimit,
 )
 from research_workbench.agent_storage.read_fence import _FencedConnection
-from research_workbench.agent_storage.user_kb_store import UserKBStore
+from research_workbench.agent_storage.user_kb_store import (
+    UserKBStore,
+    private_checkout_conflict,
+    private_db_path,
+)
 from research_workbench.site_budget import SiteBudget
 
 CANARY = "private-question-private-document-secret-DO-NOT-LOG-158"
@@ -825,3 +832,428 @@ def test_shutdown_drains_recovery_thread_before_returning(env, monkeypatch):
     finally:
         release.set()
     assert len(events(env, run)) == 1
+
+
+_RESERVATION_CHILD = """
+import json
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+sys.path[:0] = sys.argv[1:3]
+from test_execution_recovery_matrix import PortableControl
+from research_workbench.agent_storage.control_schema import ControlStoreError
+store = object.__new__(PortableControl)
+store.database_path = Path(sys.argv[3])
+store.clock = lambda: float(sys.argv[5])
+store.revocation_dir = None
+native = store.connection
+@contextmanager
+def connection():
+    with native() as db:
+        if sys.argv[6] == 'announce':
+            db.set_trace_callback(lambda sql: print('attempt', flush=True)
+                if sql == 'BEGIN IMMEDIATE' else None)
+        yield db
+store.connection = connection
+try:
+    row = store.extend_turn_reservation(sys.argv[4],
+        additional_tokens=77, additional_cost_nusd=777)
+    print(json.dumps(dict(tokens=row['reserved_tokens'], cost=row['reserved_cost_nusd'])),
+        flush=True)
+except ControlStoreError as error:
+    print(json.dumps(dict(rejected=error.code)), flush=True)
+"""
+
+
+def reservation_child(env, run, *, announce=False):
+    tests = Path(__file__).resolve().parent
+    return subprocess.Popen(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            _RESERVATION_CHILD,
+            str(tests),
+            str(tests.parent / "src"),
+            str(env.control.database_path),
+            run.run_id,
+            str(env.clock.now),
+            "announce" if announce else "quiet",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize("actor", ["ledger_thread", "process"])
+def test_old_post_classification_window_cannot_accept_then_erase_late_reservation(
+    env, monkeypatch, actor
+):
+    run, attempts = env.new("prepared"), []
+    native = recovery_module.lock_scope
+
+    @contextmanager
+    def at_old_gap(lock):
+        with native(lock):
+            yield
+        if lock is not recovery_module._LEDGER_LOCK or attempts:
+            return
+        # EXACT old window: both the final control writer and ledger lock
+        # have exited, but recover has not returned to its old release call.
+        if actor == "process":
+            child = reservation_child(env, run)
+            try:
+                out, err = child.communicate(timeout=5)
+                assert child.returncode == 0 and CANARY not in out + err
+                attempts.append(json.loads(out))
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(2)
+        else:
+
+            def extend():
+                try:
+                    row = env.ledger.extend_turn_reservation(
+                        run.run_id, additional_tokens=77, additional_cost_nusd=777
+                    )
+                    return dict(tokens=row["reserved_tokens"], cost=row["reserved_cost_nusd"])
+                except AgentRuntimeError as error:
+                    return dict(rejected=error.code)
+
+            with ThreadPoolExecutor(max_workers=1) as thread:
+                attempts.append(thread.submit(extend).result(timeout=3))
+
+    monkeypatch.setattr(recovery_module, "lock_scope", at_old_gap)
+    plan = converge(env, run)
+    expected = "idempotency_conflict" if actor == "ledger_thread" else "turn_state_conflict"
+    assert attempts == [dict(rejected=expected)]
+    assert plan.action == "release_unstarted" and plan.state == "cancelled"
+    row = env.ledger.turn(run.run_id)
+    assert row["state"] == "released" and row["charged_turn"] == 0
+    assert row["reserved_tokens"] == row["reserved_cost_nusd"] == 0
+    assert len(events(env, run)) == 1
+
+
+@pytest.mark.parametrize("actor", ["ledger_thread", "independent_connection", "process"])
+def test_committed_late_reservation_is_reclassified_pending_without_losing_one_unit(
+    env, monkeypatch, actor
+):
+    run = env.new("prepared")
+    snapshot, committed = env.recovery._snapshot, []
+
+    def race(owner, run_id):
+        stale = snapshot(owner, run_id)
+        assert stale["turn"]["reserved_tokens"] == stale["turn"]["reserved_cost_nusd"] == 0
+        if actor == "process":
+            child = reservation_child(env, run)
+            try:
+                out, err = child.communicate(timeout=5)
+                assert child.returncode == 0 and CANARY not in out + err
+                assert json.loads(out) == dict(tokens=77, cost=777)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(2)
+        else:
+            # A distinct public control-store connection bypasses the in-process
+            # ledger lock, just as another process does; both use the real writer.
+            target = env.ledger if actor == "ledger_thread" else copy.copy(env.control)
+            with ThreadPoolExecutor(max_workers=1) as thread:
+                row = thread.submit(
+                    target.extend_turn_reservation,
+                    run_id,
+                    additional_tokens=77,
+                    additional_cost_nusd=777,
+                ).result(timeout=3)
+            assert (row["reserved_tokens"], row["reserved_cost_nusd"]) == (77, 777)
+        committed.append(finances(env, run))
+        return stale
+
+    monkeypatch.setattr(env.recovery, "_snapshot", race)
+    plan = converge(env, run)
+    monkeypatch.setattr(env.recovery, "_snapshot", snapshot)
+    assert plan.action == "terminal_pending" and plan.settlement_state == "pending"
+    assert finances(env, run) == committed[0]
+    frame = events(env, run)
+    assert len(frame) == 1
+    assert json.loads(frame[0]["payload_json"]) == dict(status="failed", settlementState="pending")
+    before_retry = dump(env)
+    assert env.recovery.recover(OWNER, run.run_id, proof=run.proof).action == "none"
+    assert dump(env) == before_retry and finances(env, run) == committed[0]
+    assert env.new("prepared").row["state"] == "reserved"
+
+
+def test_unstarted_release_reuses_final_control_writer_and_has_no_private_outer_checkout(
+    env, monkeypatch
+):
+    run, order, writers, classified = env.new("prepared"), [], [], []
+    native_transaction = env.control.transaction
+    finance, release = env.recovery._finance, env.recovery._release_unstarted
+    native_writer = recovery_module.ReliableEventWriter
+
+    @contextmanager
+    def transaction():
+        with native_transaction() as control:
+            writers.append(control)
+            yield control
+
+    def read(db, owner, run_id):
+        if db.in_transaction and not db.execute("PRAGMA query_only").fetchone()[0]:
+            classified.append(db)
+        return finance(db, owner, run_id)
+
+    def compare_and_release(control, owner, run_id):
+        assert control.in_transaction and control is writers[0] is classified[-1]
+        order.append("release")
+        return release(control, owner, run_id)
+
+    def no_checkout():
+        assert not private_checkout_conflict(
+            env.kb.pool, private_db_path(env.kb.pool.data_dir, OWNER)
+        )
+        assert len(writers) == 1 and writers[0].in_transaction
+
+    class CheckedWriter(native_writer):
+        def __init__(self, *args, **kwargs):
+            no_checkout()
+            order.append("claim")
+            super().__init__(*args, **kwargs)
+
+        def emit_terminal(self, *args, **kwargs):
+            no_checkout()
+            order.append("terminal")
+            return super().emit_terminal(*args, **kwargs)
+
+        def close(self):
+            no_checkout()
+            order.append("close")
+            return super().close()
+
+    monkeypatch.setattr(env.control, "transaction", transaction)
+    monkeypatch.setattr(env.recovery, "_finance", read)
+    monkeypatch.setattr(env.recovery, "_release_unstarted", compare_and_release)
+    monkeypatch.setattr(recovery_module, "ReliableEventWriter", CheckedWriter)
+    monkeypatch.setattr(
+        env.ledger,
+        "release_if_unstarted",
+        lambda *a, **kw: pytest.fail("legacy release would open a second control writer"),
+    )
+    plan = converge(env, run)
+    assert order == ["claim", "release", "terminal", "close"] and len(writers) == 1
+    assert plan.reason_code == "unstarted_released" and plan.state == "cancelled"
+    row = env.ledger.turn(run.run_id)
+    assert row["state"] == "released" and row["charged_turn"] == 0
+    assert row["reserved_tokens"] == row["reserved_cost_nusd"] == 0
+    assert json.loads(events(env, run)[0]["payload_json"]) == dict(
+        status="cancelled", settlementState="settled"
+    )
+
+
+@pytest.mark.parametrize("actor", ["independent_connection", "process"])
+def test_final_release_serializes_late_public_reservation_across_connections_and_processes(
+    env, monkeypatch, actor
+):
+    run = env.new("prepared")
+    release = env.recovery._release_unstarted
+    started, finished = threading.Event(), threading.Event()
+    result, children = [], []
+    thread = ThreadPoolExecutor(max_workers=1)
+
+    def extend():
+        store = copy.copy(env.control)
+        native = store.connection
+
+        @contextmanager
+        def connection():
+            with native() as db:
+                db.set_trace_callback(
+                    lambda sql: started.set() if sql == "BEGIN IMMEDIATE" else None
+                )
+                yield db
+
+        store.connection = connection
+        try:
+            return store.extend_turn_reservation(
+                run.run_id, additional_tokens=77, additional_cost_nusd=777
+            )
+        except ControlStoreError as error:
+            return dict(rejected=error.code)
+        finally:
+            finished.set()
+
+    def race(control, owner, run_id):
+        assert control.in_transaction
+        if actor == "process":
+            child = reservation_child(env, run, announce=True)
+            children.append(child)
+            assert thread.submit(child.stdout.readline).result(timeout=5) == "attempt\n"
+            assert child.poll() is None
+        else:
+            result.append(thread.submit(extend))
+            assert started.wait(2) and not finished.wait(0.02)
+        # This statement runs before releasing the original BEGIN IMMEDIATE.
+        # A competing writer has reached BEGIN, but cannot commit any addition.
+        return release(control, owner, run_id)
+
+    monkeypatch.setattr(env.recovery, "_release_unstarted", race)
+    try:
+        plan = converge(env, run)
+        if actor == "process":
+            out, err = children[0].communicate(timeout=5)
+            assert children[0].returncode == 0 and CANARY not in out + err
+            outcome = json.loads(out)
+        else:
+            outcome = result[0].result(timeout=3)
+        assert outcome == dict(rejected="turn_state_conflict")
+        assert plan.reason_code == "unstarted_released" and plan.state == "cancelled"
+        row = env.ledger.turn(run.run_id)
+        assert row["state"] == "released" and row["charged_turn"] == 0
+        assert row["reserved_tokens"] == row["reserved_cost_nusd"] == 0
+        assert len(events(env, run)) == 1
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(2)
+        thread.shutdown(wait=True)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["tokens", "cost", "both", "actual_tokens", "actual_cost_nusd", "started", "call", "stream"],
+)
+def test_final_control_cas_refuses_every_nonzero_or_active_condition(env, monkeypatch, change):
+    run = env.new("prepared")
+    release, changed = env.recovery._release_unstarted, []
+
+    def race(control, owner, run_id):
+        if change in {"tokens", "cost", "both"}:
+            env.control.extend_turn_reservation(
+                run_id,
+                additional_tokens=77 if change != "cost" else 0,
+                additional_cost_nusd=777 if change != "tokens" else 0,
+                db=control,
+            )
+        elif change == "call":
+            env.control.record_agent_call(
+                run_id,
+                call_id=str(uuid4()),
+                provider="offline",
+                model_id="offline",
+                canonical_id="offline",
+                usage_identity=str(uuid4()),
+                state="prepared",
+                db=control,
+            )
+        elif change == "stream":
+            control.execute(
+                "INSERT INTO wb_agent_stream_leases VALUES(?,?,?,?,?,1,?)",
+                (run_id, owner, "offline", str(uuid4()), 1, env.clock.now + 100),
+            )
+        else:
+            # These whitelisted valid ledger fields isolate each SQL CAS guard.
+            control.execute(
+                f"UPDATE wb_agent_usage_ledger SET {change}=? WHERE turn_id=?",
+                (1 if change == "started" else 7, run_id),
+            )
+        changed.append(env.recovery._finance(control, owner, run_id))
+        return release(control, owner, run_id)
+
+    monkeypatch.setattr(env.recovery, "_release_unstarted", race)
+    plan = converge(env, run)
+    assert plan.action == "hold" and plan.settlement_state == "pending"
+    assert plan.reason_code == "release_raced" and events(env, run) == []
+    current = finances(env, run)
+    assert current["turn"] == changed[0]["turn"] and current["calls"] == changed[0]["calls"]
+    assert current["turn"]["state"] in {"reserved", "running"}
+    assert current["turn"]["charged_turn"] == 1
+    monkeypatch.setattr(env.recovery, "_release_unstarted", release)
+    env.clock.now += 31
+    retry = env.recovery.recover(OWNER, run.run_id, proof=run.proof)
+    assert retry.action == "terminal_pending" and finances(env, run) == current
+    assert json.loads(events(env, run)[0]["payload_json"]) == dict(
+        status="failed", settlementState="pending"
+    )
+
+
+@pytest.mark.parametrize("change", ["barrier", "fence"])
+def test_private_change_after_intent_is_not_overwritten_by_unstarted_claim(
+    env, monkeypatch, change
+):
+    run = env.new("prepared")
+    native, changed = recovery_module.ReliableEventWriter, []
+
+    def race(*args, **kwargs):
+        if change == "barrier":
+            with env.kb.transaction(OWNER) as db:
+                meta = env.journal.metadata(db, run.run_id)
+                env.journal.update_metadata(
+                    OWNER,
+                    run.run_id,
+                    eventWriter=meta["eventWriter"] | dict(lease_until=env.clock.now + 100),
+                )
+            run.writer.flush_before_paid_send()
+        else:
+            changed.append(
+                native(
+                    env.journal,
+                    OWNER,
+                    run.run_id,
+                    fence_epoch=2,
+                    lease_until=env.clock.now + 100,
+                )
+            )
+        return native(*args, **kwargs)
+
+    before = finances(env, run)
+    monkeypatch.setattr(recovery_module, "ReliableEventWriter", race)
+    try:
+        plan = converge(env, run)
+        assert plan.action == "hold" and plan.settlement_state == "pending"
+        assert events(env, run) == [] and finances(env, run) == before
+        monkeypatch.setattr(recovery_module, "ReliableEventWriter", native)
+        with env.kb.connection(OWNER) as db:
+            record = env.journal.metadata(db, run.run_id)["eventWriter"]
+        assert record["barrier_id"] == (1 if change == "barrier" else 0)
+        assert record["fence"] == (1 if change == "barrier" else 2)
+        retry = env.recovery.recover(OWNER, run.run_id, proof=run.proof)
+        if change == "barrier":
+            assert retry.action == "terminal_pending" and finances(env, run) == before
+            assert json.loads(events(env, run)[0]["payload_json"])["settlementState"] == "pending"
+        else:
+            assert retry.action == "hold" and retry.reason_code == "fence_replaced"
+    finally:
+        for writer in changed:
+            writer.close()
+
+
+def test_unstarted_private_terminal_survives_control_rollback_and_releases_once(env, monkeypatch):
+    run = env.new("prepared")
+    native = env.control.transaction
+    before = finances(env, run)
+
+    @contextmanager
+    def rollback():
+        with native() as control:
+            yield control
+            raise RuntimeError(CANARY)
+
+    monkeypatch.setattr(env.control, "transaction", rollback)
+    with pytest.raises(ExecutionRecoveryError) as caught:
+        converge(env, run)
+    assert CANARY not in "".join(traceback.format_exception(caught.value))
+    assert finances(env, run) == before
+    frames = events(env, run)
+    assert len(frames) == 1
+    assert json.loads(frames[0]["payload_json"]) == dict(
+        status="cancelled", settlementState="settled"
+    )
+    monkeypatch.setattr(env.control, "transaction", native)
+    plan = env.recovery.recover(OWNER, run.run_id, proof=run.proof)
+    assert plan.action == "release_unstarted" and plan.reason_code == "unstarted_released"
+    assert env.ledger.turn(run.run_id)["state"] == "released" and events(env, run) == frames
+    after = dump(env)
+    assert env.recovery.recover(OWNER, run.run_id, proof=run.proof).action == "none"
+    assert dump(env) == after

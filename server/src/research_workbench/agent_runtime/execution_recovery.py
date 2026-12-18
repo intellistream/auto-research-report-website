@@ -17,7 +17,7 @@ import stat
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future
-from contextlib import suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from subprocess import Popen
@@ -52,6 +52,13 @@ class ExecutionRecoveryError(RuntimeError):
     def __init__(self, code):
         self.code = code if isinstance(code, str) and code in _ERRORS else "storage_unavailable"
         super().__init__(self.code)
+
+
+class _ClaimChanged(EventWriterError):
+    """Abort a stale recovery claim inside the writer's own private transaction."""
+
+    def __init__(self):
+        super().__init__("fence_expired")
 
 
 def _off_loop():
@@ -398,6 +405,20 @@ class ExecutionRecovery:
             return "settled"
         barrier = snapshot["barrier"]
         intent = meta.get("executionRecovery", {})
+        writer = meta.get("eventWriter", {})
+        # A recovery cancellation can survive a control COMMIT failure. Its
+        # sole terminal ACK is not a paid-send intent; every financial zero
+        # condition below still has to hold before replaying the control CAS.
+        unstarted_terminal = (
+            snapshot["state"] == "cancelled"
+            and intent.get("action") == "release_unstarted"
+            and writer.get("turn_or_stage_id") == "execution_recovery"
+            and barrier is not None
+            and barrier.barrier_id == 1
+            and barrier.terminal_seq is not None
+            and barrier.terminal_seq == meta.get("terminalSeq") == writer.get("terminal_seq")
+            and barrier.barrier_seq == barrier.terminal_seq
+        )
         if (
             snapshot["state"] in {"prepared", "cancelled"}
             and turn["state"] == "reserved"
@@ -412,8 +433,11 @@ class ExecutionRecovery:
                     "actual_cost_nusd",
                 )
             )
-            and (barrier is None or barrier.barrier_id == 0)
-            and meta.get("eventWriter", {}).get("barrier_id", 0) == 0
+            and (
+                unstarted_terminal
+                or (barrier is None or barrier.barrier_id == 0)
+                and writer.get("barrier_id", 0) == 0
+            )
             and intent.get("action") not in {"terminal_pending", "terminal_settled"}
         ):
             return "unsent"
@@ -533,6 +557,12 @@ class ExecutionRecovery:
                         )
                         if fresh.action != plan.action:
                             return fresh
+                        plan = fresh
+                        if plan.action == "release_unstarted" and fresh.state in TERMINAL_STATES:
+                            # A previous private terminal survived a control rollback.
+                            # Complete only the guarded control update, never a second terminal.
+                            released = self._release_unstarted(control, owner, run_id)
+                            return self._release_result(plan, released)
                         prior = current.get("executionRecovery")
                         intent = dict(
                             action=plan.action,
@@ -541,6 +571,7 @@ class ExecutionRecovery:
                         )
                         if prior != intent:
                             self.journal.update_metadata(owner, run_id, executionRecovery=intent)
+                        expected = self.journal.metadata(db, run_id)
                     fence = (
                         max(
                             snapshot["meta"].get("eventWriter", {}).get("fence", 0),
@@ -548,42 +579,110 @@ class ExecutionRecovery:
                         )
                         + 1
                     )
-                    writer = ReliableEventWriter(
-                        self.journal,
-                        owner,
-                        run_id,
-                        fence_epoch=fence,
-                        lease_until=self.clock() + self.recovery_lease_seconds,
-                        turn_or_stage_id="execution_recovery",
-                        event_batch="off",
-                    )
-                    if plan.action != "release_unstarted":
-                        try:
-                            writer.emit_terminal("failed", settlement_state=plan.settlement_state)
-                        finally:
-                            writer.close()
-                        self._finish(run_id, snapshot, plan.settlement_state, control)
-                        return replace(
-                            plan,
-                            state="failed",
+                    # The claim must not overwrite a late paid barrier or fence.
+                    # Its CAS runs INSIDE the writer's own transaction; constructing,
+                    # emitting and closing still have no outer private checkout.
+                    journal = self.journal
+                    if plan.action == "release_unstarted":
+                        journal = self._guarded_claim(owner, run_id, expected, fresh.state)
+                    try:
+                        writer = ReliableEventWriter(
+                            journal,
+                            owner,
+                            run_id,
                             fence_epoch=fence,
-                            reason_code="execution_converged",
+                            lease_until=self.clock() + self.recovery_lease_seconds,
+                            turn_or_stage_id="execution_recovery",
+                            event_batch="off",
                         )
-                if plan.action == "release_unstarted":
-                    released = self.ledger.release_if_unstarted(run_id, min_age_seconds=0)
-                    if released:
-                        with suppress(EventWriterError):
-                            writer.close()  # Legacy release already committed its terminal.
+                    except _ClaimChanged:
+                        return self._release_result(plan, False)
+                    try:
+                        if plan.action == "release_unstarted":
+                            # SAME control writer as the final financial classification.
+                            # No other connection/process can add a reservation or call
+                            # between this strict CAS and its outer COMMIT.
+                            released = self._release_unstarted(control, owner, run_id)
+                            if not released:
+                                return self._release_result(plan, False, fence=fence)
+                            writer.emit_terminal("cancelled", settlement_state="settled")
+                        else:
+                            writer.emit_terminal("failed", settlement_state=plan.settlement_state)
+                    finally:
+                        writer.close()
+                    if plan.action == "release_unstarted":
+                        return self._release_result(plan, True, fence=fence)
+                    self._finish(run_id, snapshot, plan.settlement_state, control)
                     return replace(
                         plan,
-                        state="cancelled" if released else plan.state,
+                        state="failed",
                         fence_epoch=fence,
-                        reason_code="unstarted_released" if released else "release_raced",
+                        reason_code="execution_converged",
                     )
         except ExecutionRecoveryError:
             raise
         except Exception:
             raise ExecutionRecoveryError("storage_unavailable") from None
+
+    def _guarded_claim(self, owner, run_id, expected, state):
+        journal = copy.copy(self.journal)
+        claiming = True
+
+        @contextmanager
+        def transaction(account, *, durable=False):
+            nonlocal claiming
+            with self.journal.writer_transaction(account, durable=durable) as db:
+                if claiming:
+                    row = db.execute(
+                        "SELECT state FROM agent_turns WHERE turn_id=?", (run_id,)
+                    ).fetchone()
+                    if (
+                        account != owner
+                        or row is None
+                        or row[0] != state
+                        or self.journal.metadata(db, run_id) != expected
+                    ):
+                        raise _ClaimChanged()
+                yield db
+            claiming = False
+
+        journal.writer_transaction = transaction
+        return journal
+
+    def _release_unstarted(self, control, owner, run_id):
+        """Strict zero-liability CAS on the caller's already-held control writer.
+
+        Retain every accounting amount verbatim: only an all-zero, call-free,
+        unstarted reservation without a live stream lease may stop charging a
+        turn and leave the execution count. Never enter another control writer.
+        """
+        if not control.in_transaction:
+            raise ExecutionRecoveryError("storage_unavailable")
+        now = self.clock()
+        released = control.execute(
+            "UPDATE wb_agent_usage_ledger SET state='released',charged_turn=0,settled_at=? "
+            "WHERE turn_id=? AND owner_user_id=? AND state='reserved' AND started=0 "
+            "AND reserved_tokens=0 AND reserved_cost_nusd=0 "
+            "AND actual_tokens=0 AND actual_cost_nusd=0 "
+            "AND NOT EXISTS (SELECT 1 FROM wb_agent_calls WHERE turn_id=?) "
+            "AND NOT EXISTS (SELECT 1 FROM wb_agent_stream_leases "
+            "WHERE turn_id=? AND lease_until>?)",
+            (now, run_id, owner, run_id, run_id, now),
+        ).rowcount
+        if released:
+            control.execute("DELETE FROM wb_agent_stream_leases WHERE turn_id=?", (run_id,))
+        return bool(released)
+
+    @staticmethod
+    def _release_result(plan, released, *, fence=None):
+        return replace(
+            plan,
+            action="release_unstarted" if released else "hold",
+            state="cancelled" if released else plan.state,
+            fence_epoch=plan.fence_epoch if fence is None else fence,
+            settlement_state="settled" if released else "pending",
+            reason_code="unstarted_released" if released else "release_raced",
+        )
 
     def _finish(self, run_id, snapshot, settlement, control):
         if settlement == "settled" and snapshot["turn"]["state"] != "settled" and snapshot["calls"]:
