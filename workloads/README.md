@@ -14,6 +14,6 @@
 
 ## 更新与回归
 
-在负载研究仓 workload-preparation 目录执行 `python tools/export_report_site.py <审核过的工作台发行包> <本站源码根目录>`。它提取离线统计数据，按工作台入口清单拼接前端代码，生成 workloads 下的 index.html、assets.json 和 public/workload-studio 下的三项资源。网站自有的 portal.js 和 portal.css 负责加载、返回研报以及浏览器内操作。仅提交审核后的派生资源。不得拷贝发行包、原件、私有服务配置或用户报告。
+在负载研究仓 workload-preparation 目录执行 `python tools/export_report_site.py <审核过的工作台发行包> <本站源码根目录>`。它提取离线统计数据，按工作台入口清单拼接前端代码，生成 workloads 下的 index.html、assets.json 和 workloads/assets 下的三项资源。网站自有的 portal.js 和 portal.css 负责加载、返回研报以及浏览器内操作。仅提交审核后的派生资源。不得拷贝发行包、原件、私有服务配置或用户报告。
 
 执行 `npm run test:unit -- workloads`，分别以根路径和 `VITE_BASE_PATH=/auto-research-report-website/` 构建。检查上述入口在宽屏与手机上的操作和返回链接。历史四批数据与原渲染回归保留，旧页面标记只用于测试。回退时一起还原入口、资产和校验清单。

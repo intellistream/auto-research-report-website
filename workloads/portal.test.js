@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import pins from "./assets.json";
 
 it("ships a matched shell and aggregate catalog without local service dependencies", () => {
-  const read = name => readFileSync("public/workload-studio/" + name);
+  const read = name => readFileSync("workloads/assets/" + name);
   const entry = readFileSync("workloads/index.html", "utf8");
   expect(entry).toContain("./portal.js");
   expect(entry).not.toContain("/studio/");

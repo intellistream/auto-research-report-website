@@ -1,17 +1,19 @@
 import hashes from "./assets.json";
-import "./portal.css";
 
-const base = import.meta.env.BASE_URL + "workload-studio/";
-const asset = name => base + name + "?v=" + hashes[name].slice(0,16);
+
+import script from "./assets/app.js?url&no-inline";
+import "./assets/app.css";
+import "./portal.css";
+import snapshot from "./assets/catalog.json.gz?url&no-inline";
+
+const files = {"app.js": script, "catalog.json.gz": snapshot};
+const asset = name => files[name];
 const loader = document.getElementById("studio-loader");
 
-function load(name, style = false) {
-  const tag = document.createElement(style ? "link" : "script");
-  if (style) {
-    tag.href = asset(name);
-    tag.rel = "stylesheet";
-  } else tag.src = asset(name);
-  tag.integrity = "sha256-" + btoa(String.fromCharCode(...hashes[name].match(/../g).map(n => parseInt(n,16))));
+function load(name) {
+  const tag = document.createElement("script");
+  tag.src = asset(name);
+  if (import.meta.env.PROD) tag.integrity = "sha256-" + btoa(String.fromCharCode(...hashes[name].match(/../g).map(n => parseInt(n,16))));
   return new Promise((resolve,reject) => {
     tag.onload = resolve;
     tag.onerror = reject;
@@ -118,8 +120,7 @@ function show(key,id) {
 
 async function start() {
   window.studioSite={show};
-  const [data]=await Promise.all([catalog(),load("app.css",true)]);
-  window.studioSnapshot=data;
+  window.studioSnapshot=await catalog();
   await load("app.js");
   document.querySelector(".app-shell").hidden=false;
   loader.remove();
