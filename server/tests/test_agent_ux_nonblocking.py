@@ -60,6 +60,9 @@ def test_text_event_writes_do_not_stall_session_list_or_detail(env):
     original_emit, original_list = AgentRuntimeService._emit_checked, SessionService.list
     original_sample = engine_module.stage_sample
     writes_by_mode = {False: [], True: []}
+    # Keep the controlled blocking signal larger than shared-runner filesystem
+    # startup noise. All latency, thread, sequence and revocation checks stay strict.
+    event_delay = 0.2
     threaded = False
     threads = {False: set(), True: set()}
 
@@ -70,7 +73,7 @@ def test_text_event_writes_do_not_stall_session_list_or_detail(env):
 
     def slow_emit(self, *args):
         threads[threaded].add(threading.get_ident())
-        time.sleep(0.05)
+        time.sleep(event_delay)
         return original_emit(self, *args)
 
     def slow_list(self, *args):
@@ -123,7 +126,7 @@ def test_text_event_writes_do_not_stall_session_list_or_detail(env):
             "UX_IO_METRICS "
             + json.dumps(
                 dict(
-                    injected_event_delay_ms=50,
+                    injected_event_delay_ms=event_delay * 1000,
                     requests=8,
                     before_loop_p95_ms=p95(before_lag),
                     after_loop_p95_ms=p95(after_lag),

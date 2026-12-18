@@ -35,6 +35,7 @@ from .note_sync import (
     migrate_before_redaction,
 )
 from .note_targets import sanitize_report_target
+from .read_fence import guarded_connection
 from .research_schema import ensure_research_schema
 from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
 from .writer_metrics import writer_attempt
@@ -674,6 +675,9 @@ class UserKBConnectionPool:
                             check_same_thread=False,
                         )
                     try:
+                        # Install once before publishing the fresh handle or
+                        # accepting a caller's authorizer; retain pool identity.
+                        db = guarded_connection(db)
                         db.execute("PRAGMA schema_version").fetchone()
                         sqlite_fd = (
                             _check_kb_inode(directory, identity, previous_fds)
@@ -994,16 +998,9 @@ class UserKBStore:
     def connection(self, owner_user_id):
         fence = self.validation_fence(owner_user_id)
         with self.pool.acquire(owner_user_id) as db:
-            before = db.total_changes
-            try:
-                yield db
-            finally:
-                try:
-                    changed = db.total_changes != before
-                except sqlite3.Error:
-                    changed = True
-                if changed:
-                    fence.changed()
+            view = guarded_connection(db)
+            with view.observing(fence):
+                yield view
 
     @contextmanager
     def read_snapshot(self, owner_user_id):
