@@ -30,35 +30,70 @@
      return ','.join(sorted(allowed))
 
 
-@@ -94,6 +98,40 @@
+@@ -87,12 +91,72 @@
+     return lines[0]
+
+
+-async def close_writer(writer):
++async def close_proxy_writer(writer):
+     if writer is not None:
+         writer.close()
+         with contextlib.suppress(Exception):
              await asyncio.wait_for(writer.wait_closed(), 1)
 
-
++
++async def close_writer(writer):
++    # Direct close hook: never await a protocol-owned Future without protection.
++    if writer is not None:
++        writer.close()
++
++
 +async def direct_writer_closed(writer):
 +    if writer is None:
 +        return True
++
++    def consume_closed(task):
++        if not task.cancelled():
++            task.exception()
++
++    def wait_closed_task():
++        task = asyncio.create_task(writer.wait_closed())
++        task.add_done_callback(consume_closed)
++        return task
++
 +    try:
-+        # Retain the existing close hook, but never trust its suppressed errors.
-+        # The outer timeout bounds even a stalled hook before forcing abort.
-+        await asyncio.wait_for(close_writer(writer), 1)
-+        await asyncio.wait_for(writer.wait_closed(), 1)
++        await close_writer(writer)
++        closed = wait_closed_task()
++        await asyncio.wait_for(asyncio.shield(closed), 1)
 +        return True
++    except asyncio.CancelledError:
++        if asyncio.current_task().cancelling():
++            raise
++        # A cancelled protocol signal is not cancellation of this cleanup task.
 +    except Exception:
-+        try:
-+            writer.transport.abort()
-+            await asyncio.wait_for(writer.wait_closed(), 1)
-+            return True
-+        except Exception:
-+            # abort()/is_closing() alone cannot prove connection_lost completed.
-+            return False
++        pass
++    try:
++        writer.transport.abort()
++        closed = wait_closed_task()
++        await asyncio.wait_for(asyncio.shield(closed), 1)
++        return True
++    except asyncio.CancelledError:
++        if asyncio.current_task().cancelling():
++            raise
++        return False
++    except Exception:
++        # abort()/is_closing() alone cannot prove connection_lost completed.
++        return False
 +
 +
 +async def close_direct(upstream_w, writer, slots):
-+    # Only this shielded cleanup can return the permit, after both proofs.
++    # Separate endpoint failures; only two successful proofs return the permit.
 +    async def cleanup():
-+        upstream_closed = await direct_writer_closed(upstream_w)
-+        client_closed = await direct_writer_closed(writer)
-+        if upstream_closed and client_closed:
++        proofs = await asyncio.gather(
++            direct_writer_closed(upstream_w),
++            direct_writer_closed(writer),
++            return_exceptions=True)
++        if all(proof is True for proof in proofs):
 +            slots.release()
 +    closing = asyncio.create_task(cleanup())
 +    try:
@@ -66,12 +101,10 @@
 +    except asyncio.CancelledError:
 +        await closing
 +        raise
-+
-+
+
  async def relay(left_r, left_w, right_r, right_w, idle_timeout=IDLE_TIMEOUT):
      """Shared inactivity deadline, bounded buffers, and TCP half-close support."""
-     loop = asyncio.get_running_loop()
-@@ -156,13 +194,17 @@
+@@ -156,13 +220,17 @@
 
 
  class Gateway(Connections):
@@ -90,7 +123,7 @@
          self.mode = mode
          self.inode = None
 
-@@ -209,11 +251,12 @@
+@@ -209,11 +277,12 @@
 
      async def handle(self, reader, writer):
          upstream_w = None
@@ -104,7 +137,7 @@
              extra = '' if code == 200 else 'Connection: close\r\nContent-Length: 0\r\n'
              writer.write(f'HTTP/1.1 {code} {reason}\r\n{extra}\r\n'.encode())
              await asyncio.wait_for(writer.drain(), HEADER_TIMEOUT)
-@@ -232,14 +275,32 @@
+@@ -232,14 +301,32 @@
                  return
              allowed, target = True, f'{host}:{port}'
              status = 502
@@ -144,7 +177,7 @@
              await respond(200)
              established = True
              await relay(reader, writer, upstream_r, upstream_w)
-@@ -254,8 +315,11 @@
+@@ -254,8 +341,11 @@
              pass
          finally:
              print(f'{"allowed" if allowed else "denied"} target={target} status={status}', flush=True)
@@ -153,12 +186,12 @@
 +            if gennova_acquired:
 +                await close_direct(upstream_w, writer, self.gennova_slots)
 +            else:
-+                await close_writer(upstream_w)
-+                await close_writer(writer)
++                await close_proxy_writer(upstream_w)
++                await close_proxy_writer(writer)
 
 
  async def serve(service):
-@@ -282,11 +346,12 @@
+@@ -282,11 +372,12 @@
          parser.add_argument('--allow', default=DEFAULT_ALLOW)
          parser.add_argument('--enable-answer-llm-egress', action='store_true')
          parser.add_argument('--enable-decisionrag-egress', action='store_true')

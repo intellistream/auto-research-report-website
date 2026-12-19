@@ -556,6 +556,86 @@ def test_unconfirmed_client_close_also_retains_tunnel_slot(
     asyncio.run(scenario())
 
 
+class ProtocolCloseTransport(asyncio.Transport):
+    """Only the transport is synthetic; StreamWriter and its protocol are real."""
+
+    def __init__(self, protocol, *, abort_closes):
+        super().__init__()
+        self.protocol, self.abort_closes = protocol, abort_closes
+        self.close_requested, self.abort_requested = asyncio.Event(), asyncio.Event()
+        self.aborts = 0
+
+    def close(self):
+        self.close_requested.set()
+
+    def is_closing(self):
+        return self.close_requested.is_set()
+
+    def abort(self):
+        self.aborts += 1
+        self.abort_requested.set()
+        if self.abort_closes:
+            self.protocol.connection_lost(None)
+
+
+@pytest.mark.parametrize("abort_closes", [True, False])
+@pytest.mark.parametrize("external_cancel", [False, True])
+def test_real_streamwriter_timeout_preserves_shared_close_future(
+    gateway, abort_closes, external_cancel
+):
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        errors = []
+        loop.set_exception_handler(lambda _loop, context: errors.append(context))
+        protocol = asyncio.StreamReaderProtocol(asyncio.StreamReader())
+        transport = ProtocolCloseTransport(protocol, abort_closes=abort_closes)
+        destination = asyncio.StreamWriter(transport, protocol, None, loop)
+        client, slots = PeerWriter(), asyncio.Semaphore(2)
+        await slots.acquire()
+        task = asyncio.create_task(gateway.close_direct(destination, client, slots))
+        try:
+            await asyncio.wait_for(transport.close_requested.wait(), 0.5)
+            if external_cancel:
+                task.cancel()
+            await asyncio.wait_for(transport.abort_requested.wait(), 1.5)
+            assert client.closed  # Endpoint cleanup is independent of destination.
+            result = (await asyncio.gather(task, return_exceptions=True))[0]
+            assert isinstance(result, asyncio.CancelledError) is external_cancel
+            assert task.cancelling() == int(external_cancel)
+            assert not protocol._closed.cancelled()
+            assert protocol._closed.done() is abort_closes
+            assert transport.aborts == 1 and destination.is_closing()
+            assert slots._value == (2 if abort_closes else 1)
+            if abort_closes:
+                await destination.wait_closed()  # Repeated real wait remains usable.
+        finally:
+            if not protocol._closed.done():
+                protocol.connection_lost(None)
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.sleep(0)
+        assert not errors  # No unconsumed waiter failure after either timeout.
+
+    asyncio.run(scenario())
+
+
+def test_pre_cancelled_protocol_signal_is_not_external_cleanup_cancellation(gateway):
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        protocol = asyncio.StreamReaderProtocol(asyncio.StreamReader())
+        transport = ProtocolCloseTransport(protocol, abort_closes=True)
+        destination = asyncio.StreamWriter(transport, protocol, None, loop)
+        protocol._closed.cancel()
+        client, slots = PeerWriter(), asyncio.Semaphore(2)
+        await slots.acquire()
+        task = asyncio.create_task(gateway.close_direct(destination, client, slots))
+        await task
+        assert not task.cancelling() and not task.cancelled()
+        assert client.closed and transport.aborts == 1
+        assert slots._value == 1  # A cancelled shared Future is never close proof.
+
+    asyncio.run(scenario())
+
+
 # Read-only host baseline, SHA-256 verified above; never executed before patching.
 ORIGINAL_SOURCE = r'''"""Bounded, allowlisted CONNECT gateway. Never log headers or relayed bytes."""
 import argparse
