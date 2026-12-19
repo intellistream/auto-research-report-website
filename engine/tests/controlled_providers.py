@@ -15,6 +15,12 @@ def start_original_runner(args, token):
 
     events = args.state_dir / "controlled-provider-events.jsonl"
     fixture = FrozenResearchHTTP()
+    font = str(Path(reportlab.__file__).parent / "fonts/Vera.ttf")
+    if args.quality_features:
+        from quality_upgrade_http import QualityUpgradeHTTP, cjk_font
+
+        fixture = QualityUpgradeHTTP()
+        font = cjk_font()
     original_request = httpx.HTTPTransport.handle_request
 
     def provider(transport, request):
@@ -35,7 +41,7 @@ def start_original_runner(args, token):
         "ENGINE_MINIMUM_FREE_BYTES": "0",
         "RESEARCH_MODEL_BACKEND": "opencode-go",
         "OPENCODE_GO_API_KEY": "controlled-no-network-model-key",
-        "TOPIC_PDF_FONT": str(Path(reportlab.__file__).parent / "fonts/Vera.ttf"),
+        "TOPIC_PDF_FONT": font,
     }
     if args.budget_origin:
         settings["ENGINE_SITE_BUDGET_ORIGIN"] = args.budget_origin
