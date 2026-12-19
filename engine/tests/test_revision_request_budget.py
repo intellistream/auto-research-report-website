@@ -8,8 +8,7 @@ import httpx
 import pytest
 import test_site_budget as wallet_fixture
 from research_execution.site_budget import MAX_MODEL_REQUEST_BYTES, ModelRequestRejected
-from sage_vllm_daily.agents import harness
-from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient
+from sage_vllm_daily.agents.harness import Budget, LLMClient, ModelRequestError
 from sage_vllm_daily.config import ModelConfig, ResearchStagePolicy
 from sage_vllm_daily.topics.model_budget import CountedModel
 from sage_vllm_daily.topics.query import _safe_model_metadata
@@ -137,24 +136,21 @@ def test_actual_wallet_rejection_has_unsent_receipt(budget_context, stage):
         ModelConfig.for_report("opencode-go"), api_key="offline-fixture", transport=adapter
     ) as client:
         model = CountedModel(client, Deadline(30))
-        with pytest.raises(HarnessError) as caught:
+        with pytest.raises(ModelRequestError) as caught:
             model.complete(
                 "research", [{"role": "user", "content": "x" * (1024 * 1024)}], Budget(stage)
             )
         record = client.trace.records[-1]
-        if hasattr(harness, "ModelRequestError"):
-            assert caught.value.delivery_state["usage"] == "none"
-            assert record["status"] == "request_rejected" and record["tokens"] == 0
-            assert not record.get("usage_unknown")
-            assert (
-                _safe_model_metadata(record)["errorContext"]["exception_type"]
-                == "ModelRequestRejected"
-            )
-        else:
-            # P2.9 predates local admission receipts. Its lock is upgraded in a
-            # separate producer release; meanwhile it must never resend this.
-            assert record["status"] == "transport_error" and record["usage_unknown"] is True
-            assert record["tokens"] is None
+        assert caught.value.delivery_state == {
+            "stage": "not_sent",
+            "usage": "none",
+            "retry_safe": False,
+        }
+        assert record["status"] == "request_rejected" and record["tokens"] == 0
+        assert not record.get("usage_unknown")
+        assert (
+            _safe_model_metadata(record)["errorContext"]["exception_type"] == "ModelRequestRejected"
+        )
         assert len(model.attempts) == 1
     assert callbacks == [] and budget_context[0].pending() == []
 

@@ -690,7 +690,16 @@ class AgentLedgerManager:
             return row | {"created": True}
 
     def prepare_optional_call(
-        self, turn_id, *, site_tokens, site_cost_nusd, model_id, canonical_id
+        self,
+        turn_id,
+        *,
+        site_tokens,
+        site_cost_nusd,
+        model_id,
+        canonical_id,
+        provider="opencode",
+        price_version=None,
+        attempt=None,
     ):
         """One optional intent per turn, two wallets, one lock and transaction."""
         integer(site_tokens)
@@ -698,13 +707,51 @@ class AgentLedgerManager:
         key = "memory_call:v2:" + turn_id
         with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as db:
             prior = db.execute("SELECT value FROM wb_runtime_meta WHERE key=?", (key,)).fetchone()
-            if prior:
+            if prior and (attempt is None or attempt.sequence == 1):
                 call_id = json.loads(prior[0])["call_id"]
                 return dict(
                     db.execute(
                         "SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)
                     ).fetchone()
                 ) | {"created": False}
+            if attempt is not None:
+                group = json.loads(prior[0]) if prior else None
+                if attempt.sequence == 2 and (
+                    group is None
+                    or group.get("logical_id") != attempt.logical_id
+                    or len(group.get("attempts", [])) != 1
+                ):
+                    raise fail("idempotency_conflict")
+                indexes = [
+                    int(r[0].rsplit(":", 1)[1])
+                    for r in db.execute(
+                        "SELECT call_id FROM wb_agent_calls WHERE turn_id=?", (turn_id,)
+                    )
+                ]
+                call = self.prepare_provider_attempt(
+                    turn_id,
+                    max(indexes, default=0) + 1,
+                    attempt,
+                    site_tokens=site_tokens,
+                    site_cost_nusd=site_cost_nusd,
+                    _db=db,
+                )
+                entry = dict(
+                    call_id=call["call_id"], tokens=site_tokens, cost=site_cost_nusd, released=False
+                )
+                if group is None:
+                    group = entry | dict(
+                        purpose="memory_extraction",
+                        logical_id=attempt.logical_id,
+                        attempts=[entry.copy()],
+                    )
+                else:
+                    group["attempts"].append(entry)
+                db.execute(
+                    "INSERT OR REPLACE INTO wb_runtime_meta(key,value) VALUES(?,?)",
+                    (key, json.dumps(group)),
+                )
+                return call
             indexes = [
                 int(r[0].rsplit(":", 1)[1])
                 for r in db.execute(
@@ -724,6 +771,8 @@ class AgentLedgerManager:
                 index,
                 model_id=model_id,
                 canonical_id=canonical_id,
+                provider=provider,
+                price_version=price_version,
                 site_tokens=site_tokens,
                 site_cost_nusd=site_cost_nusd,
                 _db=db,
@@ -755,14 +804,182 @@ class AgentLedgerManager:
         if row is None:
             return
         data = json.loads(row[0])
-        if data["call_id"] != call_id or data["released"]:
+        entries = data.get("attempts", [data])
+        entry = next((item for item in entries if item["call_id"] == call_id), None)
+        if entry is None or entry["released"]:
             return
         db.execute(
             "UPDATE wb_agent_usage_ledger SET reserved_tokens=reserved_tokens-?,reserved_cost_nusd=reserved_cost_nusd-? WHERE turn_id=?",
-            (data["tokens"], data["cost"], turn[0]),
+            (entry["tokens"], entry["cost"], turn[0]),
         )
-        data["released"] = True
+        entry["released"] = True
         db.execute("UPDATE wb_runtime_meta SET value=? WHERE key=?", (json.dumps(data), key))
+
+    def prepare_provider_attempt(
+        self,
+        turn_id,
+        call_index,
+        attempt,
+        *,
+        site_tokens,
+        site_cost_nusd,
+        reserve_member=True,
+        _db=None,
+    ):
+        """Atomic per-physical budgets, identity and one-use immediate fallback grant."""
+        from .provider_metering import AttemptSpec
+
+        if not isinstance(attempt, AttemptSpec):
+            raise fail("invalid_request")
+        key = "gennova9470:logical:" + turn_id + ":" + attempt.logical_id
+        with (
+            lock_scope(_LEDGER_LOCK),
+            self.control_store.transaction() if _db is None else nullcontext(_db) as db,
+        ):
+            old = db.execute("SELECT value FROM wb_runtime_meta WHERE key=?", (key,)).fetchone()
+            group = json.loads(old[0]) if old else dict(calls=[])
+            if len(group["calls"]) != attempt.sequence - 1:
+                raise fail("idempotency_conflict")
+            except_id = None
+            if attempt.sequence == 2:
+                first = db.execute(
+                    "SELECT * FROM wb_agent_calls WHERE call_id=?", (group["calls"][0],)
+                ).fetchone()
+                if not self._gennova_call(first):
+                    raise fail("idempotency_conflict")
+                if first["state"] == "sent_unknown":
+                    proof = db.execute(
+                        "SELECT value FROM wb_runtime_meta WHERE key=?",
+                        ("gennova9470:proof:" + first["call_id"],),
+                    ).fetchone()
+                    if proof is None or json.loads(proof[0]) != dict(
+                        kind="cloudflare_gateway_html",
+                        logical_id=attempt.logical_id,
+                    ):
+                        raise fail("provider_unavailable")
+                    except_id = first["call_id"]
+                elif first["state"] != "not_started":
+                    raise fail("provider_unavailable")
+            pending = db.execute(
+                "SELECT call_id FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+                (turn_id,),
+            ).fetchall()
+            if any(row[0] != except_id for row in pending):
+                raise fail("provider_unavailable")
+            if reserve_member:
+                self.control_call(
+                    self.control_store.extend_turn_reservation,
+                    turn_id,
+                    additional_tokens=site_tokens,
+                    additional_cost_nusd=site_cost_nusd,
+                    db=db,
+                )
+            call = self.prepare_call(
+                turn_id,
+                call_index,
+                provider=attempt.provider,
+                model_id=attempt.model,
+                canonical_id=attempt.canonical_id,
+                price_version=attempt.price_version,
+                site_tokens=site_tokens,
+                site_cost_nusd=site_cost_nusd,
+                _db=db,
+            )
+            if not call["created"]:
+                raise fail("idempotency_conflict")
+            group["calls"].append(call["call_id"])
+            db.execute(
+                "INSERT OR REPLACE INTO wb_runtime_meta(key,value) VALUES(?,?)",
+                (key, json.dumps(group)),
+            )
+            return call
+
+    def record_provider_unknown(self, call_id, attempt, proof):
+        from .provider_metering import DeliveryEvidence
+
+        if not isinstance(proof, DeliveryEvidence):
+            raise fail("invalid_request")
+        if proof.kind != "cloudflare_gateway_html" or not proof.permits_fallback:
+            return
+        with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as db:
+            row = db.execute("SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)).fetchone()
+            if not self._gennova_call(row) or row["state"] != "sent_unknown":
+                raise fail("idempotency_conflict")
+            key = "gennova9470:logical:" + row["turn_id"] + ":" + attempt.logical_id
+            group = db.execute("SELECT value FROM wb_runtime_meta WHERE key=?", (key,)).fetchone()
+            if group is None or json.loads(group[0])["calls"] != [call_id]:
+                raise fail("idempotency_conflict")
+            db.execute(
+                "INSERT OR REPLACE INTO wb_runtime_meta(key,value) VALUES(?,?)",
+                (
+                    "gennova9470:proof:" + call_id,
+                    json.dumps(dict(kind=proof.kind, logical_id=attempt.logical_id)),
+                ),
+            )
+
+    def record_confirmed_rejection(self, call_id, proof):
+        """Generation did not start; unlike not_sent, the HTTP request WAS sent."""
+        from .provider_metering import DeliveryEvidence
+
+        if (
+            not isinstance(proof, DeliveryEvidence)
+            or proof.kind != "confirmed_rejection"
+            or not proof.permits_fallback
+        ):
+            raise fail("invalid_request")
+        with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as db:
+            row = db.execute("SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)).fetchone()
+            if not self._gennova_call(row) or row["state"] not in {"sent_unknown", "not_started"}:
+                raise fail("idempotency_conflict")
+            self._reject_written_off_call(db, call_id)
+            value = json.dumps(
+                dict(
+                    request_sent=True,
+                    generation_started=False,
+                    reason=proof.reason,
+                    http_status=proof.http_status,
+                )
+            )
+            prior = db.execute(
+                "SELECT value FROM wb_runtime_meta WHERE key=?",
+                ("gennova9470:rejection:" + call_id,),
+            ).fetchone()
+            if row["state"] == "not_started" and (prior is None or prior[0] != value):
+                raise fail("idempotency_conflict")
+            db.execute(
+                "INSERT OR REPLACE INTO wb_runtime_meta(key,value) VALUES(?,?)",
+                ("gennova9470:rejection:" + call_id, value),
+            )
+            db.execute(
+                "UPDATE wb_agent_calls SET state='not_started',updated_at=? WHERE call_id=?",
+                (self.clock(), call_id),
+            )
+            self._settle_site(call_id, 0, 0, not_sent=True, db=db)
+            self._release_optional(db, call_id)
+            if call_id.startswith("nature-skill:"):
+                db.execute(
+                    "INSERT OR IGNORE INTO wb_runtime_meta(key,value) VALUES(?,'true')",
+                    ("nature_unsent:" + call_id,),
+                )
+
+    @staticmethod
+    def _gennova_call(row):
+        from .model_provider_policy import (
+            GENNOVA_CANONICAL_ID,
+            GENNOVA_MODEL,
+            GENNOVA_PRICE_VERSION,
+            GENNOVA_PROVIDER,
+        )
+
+        return row is not None and tuple(
+            row[key]
+            for key in (
+                "provider",
+                "model_id",
+                "canonical_id",
+                "price_version",
+            )
+        ) == (GENNOVA_PROVIDER, GENNOVA_MODEL, GENNOVA_CANONICAL_ID, GENNOVA_PRICE_VERSION)
 
     def _transition(self, call_id, state, **usage):
         with lock_scope(_LEDGER_LOCK), self.control_store.transaction() as db:
@@ -972,26 +1189,30 @@ class AgentLedgerManager:
             ).fetchone()
             if marker is None:
                 return
-            identity = json.loads(marker[0])["call_id"]
-            if db.execute(
-                "SELECT 1 FROM wb_runtime_meta WHERE key=?",
-                (AGENT_CALL_WRITE_OFF_PREFIX + identity,),
-            ).fetchone():
-                return
-            call = db.execute(
-                "SELECT state FROM wb_agent_calls WHERE call_id=? AND turn_id=?",
-                (identity, turn_id),
-            ).fetchone()
-            if call is None or not (
-                call[0] == "prepared" or call[0] == "sent_unknown" and identity in provably_unsent
-            ):
-                return
-            db.execute(
-                "UPDATE wb_agent_calls SET state='not_started',updated_at=? WHERE call_id=?",
-                (self.clock(), identity),
-            )
-            self._settle_site(identity, 0, 0, not_sent=True, db=db)
-            self._release_optional(db, identity)
+            data = json.loads(marker[0])
+            for entry in data.get("attempts", [data]):
+                identity = entry["call_id"]
+                if db.execute(
+                    "SELECT 1 FROM wb_runtime_meta WHERE key=?",
+                    (AGENT_CALL_WRITE_OFF_PREFIX + identity,),
+                ).fetchone():
+                    continue
+                call = db.execute(
+                    "SELECT state FROM wb_agent_calls WHERE call_id=? AND turn_id=?",
+                    (identity, turn_id),
+                ).fetchone()
+                if call is None or not (
+                    call[0] == "prepared"
+                    or call[0] == "sent_unknown"
+                    and identity in provably_unsent
+                ):
+                    continue
+                db.execute(
+                    "UPDATE wb_agent_calls SET state='not_started',updated_at=? WHERE call_id=?",
+                    (self.clock(), identity),
+                )
+                self._settle_site(identity, 0, 0, not_sent=True, db=db)
+                self._release_optional(db, identity)
 
     def mark_execution_finished(self, turn_id, *, _db=None):
         """Release only concurrency, after durable terminal/deletion proof.

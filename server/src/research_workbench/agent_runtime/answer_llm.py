@@ -938,6 +938,24 @@ def deterministic_answer(evidence, tool="kb_decision_search", *, request=None):
     return result
 
 
+def build_configured_answer_client(config, gennova_9470=None, *, client_factory=None):
+    """Keep legacy clients/factory injection exact when the new route is off."""
+    client = (client_factory or OpenAICompatibleAnswerLLMClient)(config)
+    if gennova_9470 is None or gennova_9470.mode == "off":
+        return client
+    from .flash_failover import FlashRouteClient
+    from .model_provider_policy import choose_route
+
+    if choose_route(
+        gennova_9470,
+        base_url=config.base_url,
+        model=config.model,
+        max_output_tokens=config.max_tokens,
+    ).use_primary:
+        return FlashRouteClient(client, gennova_9470)
+    return client
+
+
 def build_answer_generator(client, *, allow_fallback=True):
     if client is None or not client.config.configured:
         return None
@@ -998,9 +1016,45 @@ def build_answer_generator(client, *, allow_fallback=True):
             if client.config.model not in ZDR_MODELS or client.config.base_url not in ZDR_BASE_URLS:
                 raise fail("provider_unavailable")
 
-            def prepare_call(worker, snapshot):
+            from .flash_failover import primary_route
+            from .model_provider_policy import (
+                GENNOVA_CANONICAL_ID,
+                GENNOVA_MODEL,
+                GENNOVA_PRICE_VERSION,
+                GENNOVA_PROVIDER,
+            )
+            from .provider_metering import AttemptSpec
+
+            physical = (
+                AttemptSpec(
+                    uuid4().hex,
+                    1,
+                    GENNOVA_PROVIDER,
+                    GENNOVA_MODEL,
+                    GENNOVA_CANONICAL_ID,
+                    GENNOVA_PRICE_VERSION,
+                    time.monotonic() + client.config.timeout_s,
+                )
+                if primary_route(client, messages)
+                else None
+            )
+
+            def prepare_call(worker, snapshot, attempt=physical):
                 site_tokens = len(encoded) + 1024 + client.config.max_tokens
                 site_cost = max(client.config.max_cost_nusd, site_tokens * 10_000)
+                if attempt is not None:
+                    snapshot.call_index += 1
+                    prepared = worker.ledger.prepare_provider_attempt(
+                        snapshot.turn_id,
+                        snapshot.call_index,
+                        attempt,
+                        site_tokens=site_tokens,
+                        site_cost_nusd=site_cost,
+                    )
+                    if not getattr(snapshot, "local_context_turn", False):
+                        worker.ledger.mark_call_sent_unknown(prepared["call_id"])
+                    snapshot.inflight_calls.add(prepared["call_id"])
+                    return prepared
                 with worker.control_store.connection() as db:
                     if db.execute(
                         "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
@@ -1046,17 +1100,20 @@ def build_answer_generator(client, *, allow_fallback=True):
         reconciled = False
         send_error = None
         send_admitted = False
+        physical_calls = {call["call_id"]} if physical is not None else set()
 
         async def record_diagnostics(receipt, error=None):
             metadata = dict(
                 receipt.diagnostics(),
                 stage="answer",
-                model=client.config.model,
+                model=call["model_id"] if physical is not None else client.config.model,
                 turn_id=state.turn_id,
                 call_id=call["call_id"],
             )
             if error is not None:
                 metadata.update(error_code=error.code, error_kind=error.error_kind)
+            if physical is not None:
+                metadata["provider"] = call["provider"]
             if getattr(state, "local_context_turn", False):
                 from .context_work import context_work
 
@@ -1184,6 +1241,60 @@ def build_answer_generator(client, *, allow_fallback=True):
             turn_id=state.turn_id,
             call_id=call["call_id"],
         )
+        if physical is not None:
+            from .provider_metering import LedgerMeteringHooks
+
+            async def run_ledger(operation, *args, **kwargs):
+                if getattr(state, "local_context_turn", False):
+                    from .context_work import context_work
+
+                    return await context_work(
+                        service,
+                        state,
+                        lambda worker, snapshot: getattr(worker.ledger, operation.__name__)(
+                            *args, **kwargs
+                        ),
+                        content=False,
+                        cancellable=False,
+                    )
+                return operation(*args, **kwargs)
+
+            async def prepare_attempt(attempt):
+                nonlocal call
+                if attempt.sequence == 1:
+                    return call
+                async with state.lock:
+                    if getattr(state, "local_context_turn", False):
+                        from .context_work import context_work
+
+                        call = await context_work(
+                            service,
+                            state,
+                            lambda worker, snapshot: prepare_call(worker, snapshot, attempt),
+                            publish=("call_index", "inflight_calls"),
+                            content=False,
+                        )
+                    else:
+                        service.check_side_effects(state)
+                        service.verify_sources(state, state.source_ids)
+                        call = prepare_call(service, state, attempt)
+                    physical_calls.add(call["call_id"])
+                return call
+
+            async def barrier(attempt, handle):
+                if getattr(state, "local_context_turn", False):
+                    await before_send()
+                else:
+                    before_send_sync()
+
+            hooks = LedgerMeteringHooks(service.ledger, prepare_attempt, barrier, run_ledger)
+            stream = client.metered_stream(
+                messages,
+                hooks=hooks,
+                logical_id=physical.logical_id,
+                deadline=physical.deadline,
+                cancel_event=context.cancel_event,
+            )
         # Keep the first token responsive, then coalesce tiny supplier deltas.
         # Each yield is durably journaled; per-token fsync on mounted storage can
         # otherwise backpressure the paid stream until its absolute deadline.
@@ -1261,7 +1372,9 @@ def build_answer_generator(client, *, allow_fallback=True):
                 service.ledger.mark_call_provably_unsent(call["call_id"])
             raise
         except AnswerLLMError as exc:
-            if exc.delivery_state == "not_sent":
+            if physical is not None and not send_admitted:
+                service.ledger.mark_call_provably_unsent(call["call_id"])
+            if exc.delivery_state == "not_sent" and physical is None:
                 service.ledger.mark_call_provably_unsent(call["call_id"])
             if send_error is not None:
                 raise send_error from None
@@ -1296,6 +1409,8 @@ def build_answer_generator(client, *, allow_fallback=True):
                 await stream.aclose()
             finally:
                 state.inflight_calls.discard(call["call_id"])
+                if physical is not None:
+                    state.inflight_calls.difference_update(physical_calls)
 
     async def plan_query(*, context, query):
         from types import SimpleNamespace

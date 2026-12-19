@@ -603,6 +603,44 @@ class _Entry:
                 os.close(self.directory)
 
 
+_checkout_state = threading.local()
+
+
+def private_db_path(data_dir, owner):
+    """Canonical private-file identity; compute outside writer-lock admission."""
+    return os.path.realpath(Path(data_dir) / "private-agents" / owner / "agent_kb.sqlite3")
+
+
+def private_checkout_conflict(pool, db_path):
+    """O(1), thread-local reads only: no pool lock, SQL, or filesystem access."""
+    return bool(
+        getattr(_checkout_state, "pools", {}).get(id(pool), 0)
+        or getattr(_checkout_state, "paths", {}).get(db_path, 0)
+    )
+
+
+@contextmanager
+def _track_checkout(pool, owner):
+    # Observe only the caller's active checkout. Do not change pool scheduling,
+    # connection guards, writer transactions, backup behavior, or read fences.
+    path = private_db_path(pool.data_dir, owner)
+    pool_id = id(pool)  # The active context retains pool, so its identity cannot be reused.
+    if not hasattr(_checkout_state, "pools"):
+        _checkout_state.pools, _checkout_state.paths = {}, {}
+    pools, paths = _checkout_state.pools, _checkout_state.paths
+    pools[pool_id] = pools.get(pool_id, 0) + 1
+    paths[path] = paths.get(path, 0) + 1
+    try:
+        yield
+    finally:
+        for counts, key in ((pools, pool_id), (paths, path)):
+            counts[key] -= 1
+            if not counts[key]:
+                del counts[key]
+        if not pools and not paths:
+            del _checkout_state.pools, _checkout_state.paths
+
+
 class UserKBConnectionPool:
     """At most 32 handles; checkout owns a connection exclusively across threads."""
 
@@ -899,7 +937,7 @@ class UserKBConnectionPool:
                     raise
             from .optional_work import bounded_sql
 
-            with bounded_sql(entry.connection):
+            with bounded_sql(entry.connection), _track_checkout(self, owner):
                 yield entry.connection
         finally:
             with self._condition:

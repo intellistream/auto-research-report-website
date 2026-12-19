@@ -32,6 +32,150 @@ async def drain_thread(function):
         raise
 
 
+class ExecutionRecoveryWorker:
+    """Explicit opt-in host hook; existing workers/lifespan are not changed.
+
+    Bind the actual executor handle when launching it, revoke ownership when the
+    supervisor loses it, then scan only registered candidates. No death booleans
+    or private bodies are accepted. Default recovery.mode is observe.
+    """
+
+    def __init__(self, recovery, *, interval_seconds=15, batch_size=32):
+        from ..retrieval.transport_security import positive_seconds
+
+        if type(batch_size) is not int or not 1 <= batch_size <= 50:
+            raise ValueError("invalid execution recovery batch size")
+        self.recovery = recovery
+        self.interval_seconds = positive_seconds(interval_seconds)
+        self.batch_size, self._task = batch_size, None
+        self._lock, self._tick_lock = threading.Lock(), threading.Lock()
+        self._jobs, self._owners = {}, {}
+        self._cursor = 0
+        self._last_error, self._processed = None, 0
+
+    def watch(self, owner, run_id, identity, job):
+        from .execution_recovery import (
+            ExecutionIdentity,
+            ExecutionRecoveryError,
+            _uuid,
+            job_supported,
+        )
+
+        _uuid(owner)
+        _uuid(run_id)
+        if not isinstance(identity, ExecutionIdentity):
+            raise ExecutionRecoveryError("invalid_identity")
+        if not job_supported(job):
+            raise ExecutionRecoveryError("invalid_proof")
+        with self._lock:
+            prior = self._owners.get((owner, run_id))
+            if prior is not None and prior.fence_epoch > identity.fence_epoch:
+                raise ExecutionRecoveryError("lease_conflict")
+            key = (owner, run_id, identity)
+            if key in self._jobs and self._jobs[key] is not job:
+                raise ExecutionRecoveryError("invalid_proof")
+            self._jobs[key] = job
+            self._owners[(owner, run_id)] = identity
+
+    def revoke(self, owner, run_id, identity):
+        with self._lock:
+            if self._owners.get((owner, run_id)) == identity:
+                del self._owners[(owner, run_id)]
+                return True
+            return False
+
+    def proof(self, owner, run_id, identity):
+        from .execution_recovery import ExecutionProof
+
+        with self._lock:
+            job = self._jobs.get((owner, run_id, identity))
+        if job is None:
+            return None
+
+        def current():
+            with self._lock:
+                return self._owners.get((owner, run_id)) == identity
+
+        return ExecutionProof(identity, job, current, owner, run_id)
+
+    async def heartbeat(self, owner, run_id, *, identity, expected_revision, lease_until):
+        from .execution_recovery import ExecutionRecoveryError
+
+        def renew():
+            with self._lock:
+                if self._owners.get((owner, run_id)) != identity:
+                    raise ExecutionRecoveryError("lease_conflict")
+            return self.recovery.heartbeat(
+                owner,
+                run_id,
+                identity=identity,
+                expected_revision=expected_revision,
+                lease_until=lease_until,
+            )
+
+        return await asyncio.to_thread(renew)
+
+    def run_once(self, *, startup=False, epoch_guard=None):
+        from .execution_recovery import _off_loop
+
+        _off_loop()
+        with self._tick_lock:
+            self._last_error = None
+            with self._lock:
+                entries = list(self._jobs)
+                start = self._cursor % len(entries) if entries else 0
+                selected = (entries[start:] + entries[:start])[: self.batch_size]
+                self._cursor = start + len(selected)
+            plans = []
+            for owner, run_id, identity in selected:
+                try:
+                    plan = self.recovery.recover(
+                        owner,
+                        run_id,
+                        proof=self.proof(owner, run_id, identity),
+                        startup=startup,
+                        epoch_guard=epoch_guard,
+                    )
+                    plans.append(plan)
+                    if (
+                        plan.action == "none"
+                        or self.recovery.mode == "enforce"
+                        and plan.state in {"completed", "failed", "cancelled"}
+                    ):
+                        with self._lock:
+                            self._jobs.pop((owner, run_id, identity), None)
+                            if self._owners.get((owner, run_id)) == identity:
+                                self._owners.pop((owner, run_id), None)
+                except Exception:
+                    self._last_error = "storage_unavailable"
+            self._processed += len(plans)
+            return plans
+
+    def start(self):
+        if self._task is None:
+            self._task = asyncio.create_task(self._run())
+
+    async def _run(self):
+        while True:
+            await drain_thread(self.run_once)
+            await asyncio.sleep(self.interval_seconds)
+
+    async def stop(self):
+        if self._task is not None:
+            self._task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._task
+            self._task = None
+
+    def health(self):
+        return dict(
+            enabled=self.recovery.mode == "enforce",
+            running=self._task is not None and not self._task.done(),
+            processed_total=self._processed,
+            last_error_code=self._last_error,
+        )
+
+
 class UnstartedTurnReconciler:
     """Bounded, restart-safe cleanup without scheduling answers or exposing content."""
 
