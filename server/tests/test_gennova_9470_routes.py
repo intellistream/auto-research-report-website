@@ -564,3 +564,105 @@ def test_feedback_revocation_before_fallback_prevents_second_consumption(sql_env
 
     asyncio.run(run())
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("mode", ["off", "primary"])
+def test_app_assembly_preserves_legacy_signatures_until_primary(monkeypatch, mode):
+    """Execute actual assembly statements without Linux-only store/watch startup."""
+    import ast
+    import inspect
+
+    from research_workbench import app as host
+    from research_workbench import feedback_ai
+    from research_workbench.agent_runtime.model_provider_policy import Gennova9470Settings
+
+    settings = active_settings() if mode == "primary" else Gennova9470Settings()
+    config = SimpleNamespace(
+        answer_llm=AnswerLLMConfig(api_key="synthetic-assembly-only"),
+        memory_extraction=object(),
+        gennova_9470=settings,
+    )
+    calls = []
+
+    def answer(config):
+        calls.append(("answer", config))
+        return SimpleNamespace(config=config)
+
+    def memory(config, extraction):
+        calls.append(("memory", config, extraction))
+        return object()
+
+    def skill(service, config):
+        calls.append(("skill", service, config))
+        return object()
+
+    if mode == "primary":
+        legacy_answer, legacy_memory, legacy_skill = answer, memory, skill
+
+        def answer(config, *, gennova_9470):
+            assert gennova_9470 is settings
+            return legacy_answer(config)
+
+        def memory(config, extraction, *, gennova_9470):
+            assert gennova_9470 is settings
+            return legacy_memory(config, extraction)
+
+        def skill(service, config, *, gennova_9470):
+            assert gennova_9470 is settings
+            return legacy_skill(service, config)
+
+    def feedback(store, resolver, client, wallet):
+        calls.append(("feedback", store, resolver, client, wallet))
+        return object()
+
+    monkeypatch.setattr(answer_llm, "build_configured_answer_client", answer)
+    monkeypatch.setattr(memory_extraction, "create_client", memory)
+    monkeypatch.setattr(nature, "NatureSkillExecutor", skill)
+    monkeypatch.setattr(feedback_ai, "FeedbackAI", feedback)
+    tree = ast.parse(inspect.getsource(host.create_app))
+    options = next(
+        node
+        for node in tree.body[0].body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "gennova_options"
+            for target in node.targets
+        )
+    )
+    constructors = {
+        "build_configured_answer_client": answer_llm.build_configured_answer_client,
+        "create_client": memory_extraction.create_client,
+        "NatureSkillExecutor": nature.NatureSkillExecutor,
+        "FeedbackAI": feedback_ai.FeedbackAI,
+    }
+    assembly = sorted(
+        (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id in constructors
+        ),
+        key=lambda node: node.lineno,
+    )
+    assert len(assembly) == 5  # Answer, memory, feedback client/AI, skills.
+    service, store, resolver, wallet = object(), object(), object(), object()
+    namespace = dict(
+        constructors,
+        config=config,
+        replace=replace,
+        skill_runs_router=SimpleNamespace(service=service, runner=SimpleNamespace()),
+        runtime_router=SimpleNamespace(service=SimpleNamespace(feedback_store=store)),
+        notes_router=SimpleNamespace(service=SimpleNamespace(public_source_resolver=resolver)),
+        application=SimpleNamespace(state=SimpleNamespace(site_budget=wallet)),
+    )
+    program = ast.Module(body=[options, *assembly], type_ignores=[])
+    exec(compile(program, host.__file__, "exec"), namespace)
+    assert namespace["gennova_options"] == ({"gennova_9470": settings} if mode == "primary" else {})
+    assert [call[0] for call in calls] == ["answer", "memory", "answer", "feedback", "skill"]
+    assert calls[0][1] is config.answer_llm
+    assert calls[1][1:] == (config.answer_llm, config.memory_extraction)
+    assert calls[2][1] == replace(config.answer_llm, max_tokens=4096)
+    assert calls[3][1:] == (store, resolver, namespace["feedback_client"], wallet)
+    assert calls[4][1:] == (service, config.answer_llm)

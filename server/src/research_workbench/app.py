@@ -289,6 +289,9 @@ def create_app(
     from .auth.service import require_agent_member
 
     config = config or WorkbenchConfig.from_env()
+    gennova_options = (
+        {"gennova_9470": config.gennova_9470} if config.gennova_9470.mode == "primary" else {}
+    )
     auth_config = auth_config or authentication_config(config)
     if agent_heartbeat_seconds is None:
         agent_heartbeat_seconds = config.agent.heartbeat_seconds
@@ -442,7 +445,7 @@ def create_app(
                         )
 
                         answer_client = build_configured_answer_client(
-                            config.answer_llm, config.gennova_9470
+                            config.answer_llm, **gennova_options
                         )
                         owned_clients.append(answer_client)
                         answer_generator = build_answer_generator(answer_client)
@@ -479,7 +482,7 @@ def create_app(
                     memory_client = create_client(
                         config.answer_llm,
                         config.memory_extraction,
-                        gennova_9470=config.gennova_9470,
+                        **gennova_options,
                     )
                     if memory_client is not None:
                         owned_clients.append(memory_client)
@@ -527,7 +530,7 @@ def create_app(
                     feedback_client = None
                     if config.answer_llm.configured:
                         feedback_client = build_configured_answer_client(
-                            replace(config.answer_llm, max_tokens=4096), config.gennova_9470
+                            replace(config.answer_llm, max_tokens=4096), **gennova_options
                         )
                         owned_clients.append(feedback_client)
                     feedback_ai = FeedbackAI(
@@ -629,7 +632,7 @@ def create_app(
                         skill_runs_router.runner.executor = NatureSkillExecutor(
                             skill_runs_router.service,
                             config.answer_llm,
-                            gennova_9470=config.gennova_9470,
+                            **gennova_options,
                         )
                     application.state.skill_runs = skill_runs_router
                     application.include_router(skill_runs_router)
