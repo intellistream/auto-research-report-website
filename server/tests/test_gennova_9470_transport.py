@@ -54,6 +54,68 @@ def page(code=502):
     ).encode()
 
 
+@pytest.mark.parametrize(
+    "element",
+    [
+        '<meta charset="utf-8">',
+        '<meta charset="UTF-8">',
+        '<meta name="viewport" content="width=device-width,initial-scale=1">',
+        '<meta content="width=device-width, initial-scale=1" name="viewport">',
+        '<meta name="robots" content="noindex, nofollow">',
+        '<link rel="stylesheet" href="/cdn-cgi/styles/main.css">',
+        '<link href="/cdn-cgi/styles/cf.errors.css" type="text/css" rel="stylesheet">',
+        '<a href="https://www.cloudflare.com/5xx-error-landing">Cloudflare</a>',
+        '<a href="https://www.cloudflare.com/">Cloudflare</a>',
+        '<div class="cf-error-details cf-error-502"></div>',
+        '<span class="cf-ray-id">abcdef1234567890</span>',
+        '<h1 class="cf-error-title">Bad gateway</h1>',
+        '<footer class="cf-error-footer">Cloudflare</footer>',
+    ],
+)
+def test_closed_cloudflare_attribute_templates_remain_eligible(element):
+    body = page().replace(b"</body>", element.encode() + b"</body>")
+    assert cloudflare_gateway_html(502, CF_HEADERS, body)
+
+
+@pytest.mark.parametrize(
+    "element",
+    [
+        '<meta name="description" content="synthetic model answer paragraph">',
+        '<meta name="viewport" content="synthetic model answer paragraph">',
+        '<meta name="robots" content="width=device-width,initial-scale=1">',
+        '<meta content="width=device-width,initial-scale=1">',
+        '<meta charset="synthetic model answer paragraph">',
+        '<meta charset="utf-8" content="synthetic model answer paragraph">',
+        '<meta name="viewport" name="viewport" content="width=device-width,initial-scale=1">',
+        '<meta charset="utf-8" charset="UTF-8">',
+        "<meta charset>",
+        "<meta>",
+        '<a href="https://example.test/synthetic-answer">Cloudflare</a>',
+        '<a href="https://www.cloudflare.com/5xx-error-landing?answer=ordinary-prose">Cloudflare</a>',
+        '<a href="https://www.cloudflare.com/#ordinary-prose">Cloudflare</a>',
+        '<link rel="stylesheet" href="/cdn-cgi/styles/synthetic-answer.css">',
+        '<link rel="synthetic model answer paragraph" href="/cdn-cgi/styles/main.css">',
+        '<link rel="stylesheet" href="/cdn-cgi/styles/main.css" type="synthetic answer">',
+        '<div class="cf-error-details synthetic-answer"></div>',
+        '<div class="synthetic model answer paragraph"></div>',
+        '<div id="synthetic model answer paragraph"></div>',
+        '<div content="synthetic model answer paragraph"></div>',
+        '<div lang="en"></div>',
+        '<div charset="utf-8"></div>',
+        '<div href="https://www.cloudflare.com/"></div>',
+        '<span id="cf-wrapper"></span>',
+        '<p class="cf-ray-id">Cloudflare</p>',
+        '<html lang="synthetic model answer paragraph"></html>',
+        '<a href="https://example.test/%2573ynthetic-answer">Cloudflare</a>',
+    ],
+)
+def test_unknown_or_misplaced_cloudflare_attributes_fail_closed(element):
+    body = page().replace(b"</body>", element.encode() + b"</body>")
+    assert not cloudflare_gateway_html(502, CF_HEADERS, body)
+    proof = classify_rejection(502, CF_HEADERS, body)
+    assert proof.kind == "sent_unknown" and not proof.permits_fallback
+
+
 def sse(*events):
     return b"".join(
         ("event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n").encode()

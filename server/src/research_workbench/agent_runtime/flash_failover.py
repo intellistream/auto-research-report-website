@@ -1,7 +1,9 @@
 """Explicit, metered two-attempt protocol; no hidden transport retry.
 
-Not wired to application callers in baton 1A. The legacy branch returns the
-original client object, and the active protocol requires all durable hooks.
+Answer, query expansion, memory, research skills and feedback use durable hooks.
+Default off returns the original client; primary applies only to OpenCode Flash.
+Skill output above 8192 pre-routes to OpenCode. CF primary debt stays unknown
+even after fallback succeeds. Deployment and live validation remain separate.
 """
 
 import asyncio

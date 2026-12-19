@@ -22,10 +22,16 @@ def gateway(tmp_path):
     patch = str(Path(__file__).with_name("egress-gateway.patch").resolve())
     for args in (("--check",), ()):
         subprocess.run(
-            ["git", "apply", *args, patch], cwd=tmp_path, check=True, capture_output=True
+            ["git", "apply", *args, patch],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
         )
     subprocess.run(
-        ["git", "apply", "--check", "-R", patch], cwd=tmp_path, check=True, capture_output=True
+        ["git", "apply", "--check", "-R", patch],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
     )
     module = types.ModuleType("offline_workbench_egress_gateway")
     module.__file__ = str(script)
@@ -58,14 +64,26 @@ class PeerWriter:
 class Harness:
     """Exercise real CONNECT parsing without any external destination connection."""
 
-    def __init__(self, module, tmp_path, monkeypatch, *, enabled=True, pinned="93.184.216.34:443"):
+    def __init__(
+        self,
+        module,
+        tmp_path,
+        monkeypatch,
+        *,
+        enabled=True,
+        pinned="93.184.216.34:443",
+    ):
         self.module, self.monkeypatch = module, monkeypatch
         self.connections, self.releases = [], []
         self.original_connect = asyncio.open_connection
         self.gateway = module.Gateway(
             tmp_path / "unused.sock",
             gennova9470=enabled,
-            allow=module.phase2d_allow(module.DEFAULT_ALLOW, answer_llm=True, gennova9470=enabled),
+            allow=module.phase2d_allow(
+                module.DEFAULT_ALLOW,
+                answer_llm=True,
+                gennova9470=enabled,
+            ),
         )
 
         async def pin(_host, _port):
@@ -93,7 +111,9 @@ class Harness:
 
     async def tunnel(self, authority):
         reader, writer = await self.original_connect("127.0.0.1", self.port)
-        writer.write(f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode())
+        writer.write(
+            f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode(),
+        )
         await writer.drain()
         status = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 1)
         return status.split(b"\r\n")[0], writer
@@ -105,14 +125,24 @@ class Harness:
 
 
 def test_flag_does_not_widen_base_allowlist(gateway):
-    assert "coder-9470.sage.org.ai:443" not in gateway.phase2d_allow(gateway.DEFAULT_ALLOW)
-    assert set(gateway.phase2d_allow(gateway.DEFAULT_ALLOW, gennova9470=True).split(",")) == {
+    assert "coder-9470.sage.org.ai:443" not in gateway.phase2d_allow(
+        gateway.DEFAULT_ALLOW,
+    )
+    assert set(
+        gateway.phase2d_allow(
+            gateway.DEFAULT_ALLOW,
+            gennova9470=True,
+        ).split(",")
+    ) == {
         "github.com:443",
         "api.github.com:443",
         "coder-9470.sage.org.ai:443",
     }
     with pytest.raises(ValueError):
-        gateway.phase2d_allow(gateway.DEFAULT_ALLOW + ",evil.example.test:443", gennova9470=True)
+        gateway.phase2d_allow(
+            gateway.DEFAULT_ALLOW + ",evil.example.test:443",
+            gennova9470=True,
+        )
 
 
 @pytest.mark.parametrize(
@@ -163,7 +193,10 @@ def test_only_pinned_numeric_target_direct_and_no_second_dns(
             assert status == b"HTTP/1.1 200 Connection Established"
             actual_host, port, kwargs, peer = harness.connections[0]
             assert (actual_host, port) == (host, 443)
-            assert kwargs["family"] == family and kwargs["flags"] == socket.AI_NUMERICHOST
+            assert (
+                kwargs["family"] == family  # Both pinning constraints are required.
+                and kwargs["flags"] == socket.AI_NUMERICHOST
+            )
             assert not peer.data  # No upstream proxy CONNECT and no credential bytes.
             writer.close()
             await writer.wait_closed()
@@ -173,7 +206,11 @@ def test_only_pinned_numeric_target_direct_and_no_second_dns(
     asyncio.run(scenario())
 
 
-def test_opencode_keeps_18080_and_original_pinned_connect(gateway, tmp_path, monkeypatch):
+def test_opencode_keeps_18080_and_original_pinned_connect(
+    gateway,
+    tmp_path,
+    monkeypatch,
+):
     async def scenario():
         harness = Harness(gateway, tmp_path, monkeypatch)
         await harness.start()
@@ -205,7 +242,11 @@ def test_opencode_keeps_18080_and_original_pinned_connect(gateway, tmp_path, mon
         ["2606:4700:4700::1111", "::ffff:127.0.0.1"],
     ],
 )
-def test_real_pinned_resolver_rejects_private_and_mixed_answers(gateway, monkeypatch, addresses):
+def test_real_pinned_resolver_rejects_private_and_mixed_answers(
+    gateway,
+    monkeypatch,
+    addresses,
+):
     async def scenario():
         async def resolve(*_, **__):
             return [
@@ -245,7 +286,10 @@ def test_two_tunnel_limit_bounded_429_and_cleanup(gateway, tmp_path, monkeypatch
             assert harness.gateway.gennova_slots.locked()
             harness.releases[0].set()
             for _ in range(100):
-                if harness.connections[0][3].closed and not harness.gateway.gennova_slots.locked():
+                if (
+                    harness.connections[0][3].closed  # Do not recycle a live peer.
+                    and not harness.gateway.gennova_slots.locked()
+                ):
                     break
                 await asyncio.sleep(0.001)
             assert harness.connections[0][3].closed
@@ -263,7 +307,11 @@ def test_two_tunnel_limit_bounded_429_and_cleanup(gateway, tmp_path, monkeypatch
     asyncio.run(scenario())
 
 
-def test_cancelled_tunnel_releases_only_after_peer_close(gateway, tmp_path, monkeypatch):
+def test_cancelled_tunnel_releases_only_after_peer_close(
+    gateway,
+    tmp_path,
+    monkeypatch,
+):
     async def scenario():
         harness = Harness(gateway, tmp_path, monkeypatch)
         await harness.start()
@@ -284,7 +332,11 @@ def test_cancelled_tunnel_releases_only_after_peer_close(gateway, tmp_path, monk
     asyncio.run(scenario())
 
 
-def test_cancellation_while_closing_does_not_release_live_slot(gateway, tmp_path, monkeypatch):
+def test_cancellation_while_closing_does_not_release_live_slot(
+    gateway,
+    tmp_path,
+    monkeypatch,
+):
     async def scenario():
         harness = Harness(gateway, tmp_path, monkeypatch)
         entered, release = asyncio.Event(), asyncio.Event()
@@ -316,6 +368,190 @@ def test_cancellation_while_closing_does_not_release_live_slot(gateway, tmp_path
         finally:
             release.set()
             await harness.close()
+
+    asyncio.run(scenario())
+
+
+class ClosingProofWriter(PeerWriter):
+    """Requesting close or abort is deliberately distinct from connection_lost."""
+
+    def __init__(self, *, fault="timeout", abort="delayed"):
+        super().__init__()
+        self.fault, self.abort_mode = fault, abort
+        self.close_requested, self.abort_requested = asyncio.Event(), asyncio.Event()
+        self.physically_closed = asyncio.Event()
+        self.abort_count = 0
+        self.transport = None if abort == "unavailable" else self
+
+    def close(self):
+        self.close_requested.set()
+        if self.fault == "close_error":
+            raise OSError("synthetic close failure")
+
+    async def wait_closed(self):
+        if self.fault == "wait_error" and not self.abort_requested.is_set():
+            raise OSError("synthetic wait failure")
+        if self.fault == "abort_wait_error" and self.abort_requested.is_set():
+            raise OSError("synthetic abort wait failure")
+        await self.physically_closed.wait()
+        self.closed = True
+
+    def abort(self):
+        self.abort_count += 1
+        self.abort_requested.set()
+        if self.abort_mode == "raises":
+            raise OSError("synthetic abort failure")
+
+
+async def closing_gateway(gateway, tmp_path, monkeypatch, destination, *, client=None):
+    service = gateway.Gateway(
+        tmp_path / "close-proof.sock",
+        allow=gateway.phase2d_allow(gateway.DEFAULT_ALLOW, gennova9470=True),
+        gennova9470=True,
+    )
+
+    async def pin(*_):
+        return "93.184.216.34:443"
+
+    async def connect(*_, **__):
+        return asyncio.StreamReader(), destination
+
+    async def relay(*_):
+        return
+
+    monkeypatch.setattr(gateway, "pinned_authority", pin)
+    monkeypatch.setattr(gateway.asyncio, "open_connection", connect)
+    monkeypatch.setattr(gateway, "relay", relay)
+    reader = asyncio.StreamReader()
+    request = b"CONNECT coder-9470.sage.org.ai:443 HTTP/1.1\r\n"
+    reader.feed_data(request + b"Host: coder-9470.sage.org.ai:443\r\n\r\n")
+    reader.feed_eof()
+    writer = client if client is not None else PeerWriter()
+    task = asyncio.create_task(service.handle(reader, writer))
+    return service, task, writer
+
+
+@pytest.mark.parametrize("abort", ["unavailable", "stuck", "raises"])
+def test_close_timeout_without_confirmation_keeps_tunnel_slot(
+    gateway, tmp_path, monkeypatch, abort
+):
+    async def scenario():
+        destination = ClosingProofWriter(abort=abort)
+        service, task, client = await closing_gateway(
+            gateway,
+            tmp_path,
+            monkeypatch,
+            destination,
+        )
+        try:
+            await asyncio.wait_for(destination.close_requested.wait(), 0.5)
+            await asyncio.sleep(1.1)
+            assert not destination.physically_closed.is_set()
+            assert service.gennova_slots._value == 1
+            await asyncio.wait_for(task, 2)
+            assert service.gennova_slots._value == 1
+            assert client.closed and not destination.closed
+            assert destination.abort_count == (0 if abort == "unavailable" else 1)
+        finally:
+            destination.physically_closed.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fault", ["timeout", "close_error", "wait_error"])
+def test_abort_returns_tunnel_slot_only_after_closed_confirmation(
+    gateway, tmp_path, monkeypatch, fault
+):
+    async def scenario():
+        destination = ClosingProofWriter(fault=fault)
+        service, task, client = await closing_gateway(
+            gateway,
+            tmp_path,
+            monkeypatch,
+            destination,
+        )
+        try:
+            await asyncio.wait_for(destination.abort_requested.wait(), 1.5)
+            assert destination.close_requested.is_set() and destination.abort_count == 1
+            assert not destination.closed and not destination.physically_closed.is_set()
+            assert service.gennova_slots._value == 1 and not task.done()
+            destination.physically_closed.set()
+            await asyncio.wait_for(task, 0.5)
+            assert destination.closed and client.closed
+            assert service.gennova_slots._value == 2
+        finally:
+            destination.physically_closed.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_abort_wait_exception_does_not_prove_closed(gateway, tmp_path, monkeypatch):
+    async def scenario():
+        destination = ClosingProofWriter(fault="abort_wait_error")
+        service, task, client = await closing_gateway(
+            gateway,
+            tmp_path,
+            monkeypatch,
+            destination,
+        )
+        await asyncio.wait_for(task, 2)
+        assert destination.abort_count == 1 and not destination.closed
+        assert client.closed and service.gennova_slots._value == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancel_stage", ["normal_close", "abort_wait"])
+def test_cancelled_close_and_abort_wait_still_require_closed_proof(
+    gateway, tmp_path, monkeypatch, cancel_stage
+):
+    async def scenario():
+        destination = ClosingProofWriter()
+        service, task, client = await closing_gateway(
+            gateway,
+            tmp_path,
+            monkeypatch,
+            destination,
+        )
+        try:
+            stage = (
+                destination.close_requested
+                if cancel_stage == "normal_close"
+                else destination.abort_requested
+            )
+            await asyncio.wait_for(stage.wait(), 1.5)
+            task.cancel()
+            await asyncio.wait_for(destination.abort_requested.wait(), 1.5)
+            await asyncio.sleep(0)
+            assert service.gennova_slots._value == 1
+            assert not destination.closed and not task.done()
+            destination.physically_closed.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert destination.closed and client.closed
+            assert service.gennova_slots._value == 2
+        finally:
+            destination.physically_closed.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_unconfirmed_client_close_also_retains_tunnel_slot(
+    gateway,
+    tmp_path,
+    monkeypatch,
+):
+    async def scenario():
+        destination, client = PeerWriter(), ClosingProofWriter(abort="unavailable")
+        service, task, _ = await closing_gateway(
+            gateway, tmp_path, monkeypatch, destination, client=client
+        )
+        await asyncio.wait_for(task, 2)
+        assert destination.closed and not client.closed
+        assert service.gennova_slots._value == 1
 
     asyncio.run(scenario())
 

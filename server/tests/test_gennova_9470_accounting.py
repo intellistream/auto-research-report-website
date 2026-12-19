@@ -339,6 +339,44 @@ def test_cf_fallback_preserves_primary_held_and_overall_pending(sql_env, monkeyp
 
 
 @pytest.mark.parametrize(
+    "element",
+    [
+        '<meta name="description" content="synthetic model answer paragraph">',
+        '<meta name="viewport" content="synthetic model answer paragraph">',
+        '<div content="synthetic model answer paragraph"></div>',
+        '<div class="cf-error-details synthetic-answer"></div>',
+        '<a href="https://example.test/synthetic-answer">Cloudflare</a>',
+        '<link href="/synthetic-answer" rel="stylesheet">',
+    ],
+)
+def test_cf_unknown_attributes_never_authorize_second_physical_send(sql_env, monkeypatch, element):
+    env, turn = sql_env, sql_env.reserve()
+    client, sent = route_client(
+        monkeypatch,
+        lambda req: cf_response(element)
+        if req.url.host == "coder-9470.sage.org.ai"
+        else go_response(),
+    )
+
+    async def run():
+        try:
+            with pytest.raises(AnswerLLMError):
+                await paid_stream(env, client, turn)
+        finally:
+            await client.aclose()
+
+    asyncio.run(run())
+    assert len(sent) == 1
+    assert sent[0].url.host == "coder-9470.sage.org.ai"
+    (row,) = physical_rows(env, turn)
+    assert row["provider"] == GENNOVA_PROVIDER and row["state"] == "sent_unknown"
+    assert row["price_version"] == GENNOVA_PRICE_VERSION
+    assert env.wallet.summary()["reserved"] == dict(tokens=1000, cost_nusd=100)
+    assert env.ledger.turn(turn)["reserved_cost_nusd"] == 100
+    assert env.ledger.settle_turn_if_reconciled(turn)["settlement_state"] == "pending"
+
+
+@pytest.mark.parametrize(
     "failure",
     [
         "timeout",

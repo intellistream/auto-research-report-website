@@ -51,13 +51,61 @@ _MODEL_MARKERS = re.compile(
 )
 _ESCAPES = re.compile(r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
 _REMAINING_ESCAPE = re.compile(r"%[0-9a-fA-F]{2}|\\[uUxX]|&#?\w+;")
+_CF_TAG_ATTRIBUTES = {
+    "html": {"lang": {"en", "en-US"}},
+    "div": {
+        "id": {
+            "cf-wrapper",
+            "cf-error-details",
+            "cf-error-overview",
+            "cf-error-header",
+            "cf-error-footer",
+            "cf-browser-status",
+            "cf-cloudflare-status",
+            "cf-host-status",
+        },
+        "class": {
+            "cf-error-details",
+            "cf-error-overview",
+            "cf-error-header",
+            "cf-error-footer",
+            *(f"cf-error-details cf-error-{code}" for code in _CF_CODES),
+        },
+    },
+    "span": {"class": {"cf-ray-id", "cf-error-code"}},
+    "h1": {"class": {"cf-error-title"}},
+    "footer": {"class": {"cf-error-footer"}},
+    "a": {
+        "href": {
+            "https://www.cloudflare.com/",
+            "https://www.cloudflare.com/5xx-error-landing",
+        }
+    },
+}
+_CF_VOID_TEMPLATES = {
+    "meta": {
+        (("charset", "utf-8"),),
+        (("charset", "UTF-8"),),
+        (("content", "width=device-width,initial-scale=1"), ("name", "viewport")),
+        (("content", "width=device-width, initial-scale=1"), ("name", "viewport")),
+        (("content", "noindex, nofollow"), ("name", "robots")),
+    },
+    "link": {
+        tuple(sorted(attributes))
+        for href in ("/cdn-cgi/styles/main.css", "/cdn-cgi/styles/cf.errors.css")
+        for attributes in (
+            (("href", href), ("rel", "stylesheet")),
+            (("href", href), ("rel", "stylesheet"), ("type", "text/css")),
+        )
+    },
+}
 
 
 class _GatewayPage(HTMLParser):
     """A deliberately narrow, reviewed subset of English CF error templates.
 
-    Unknown template text, executable content and comments fail closed. Merely
-    containing Cloudflare branding or an error number is never sufficient.
+    Text and every attribute value must match a closed template for its tag.
+    Branding, an error number or an allowed attribute name is never sufficient.
     """
 
     def __init__(self):
@@ -89,21 +137,19 @@ class _GatewayPage(HTMLParser):
         self.tags.append(tag)
         if tag not in {"meta", "link", "br", "hr"}:
             self.stack.append(tag)
-        for name, value in attrs:
-            if name == "id":
-                self.ids.add(value)
-            if name not in {
-                "id",
-                "class",
-                "lang",
-                "charset",
-                "name",
-                "content",
-                "rel",
-                "href",
-                "type",
-            }:
+        attributes = dict(attrs)
+        if len(attributes) != len(attrs) or any(value is None for value in attributes.values()):
+            self.invalid = True
+        elif tag in _CF_VOID_TEMPLATES:
+            # Validate complete purposes, not independent name/content values.
+            if tuple(sorted(attrs)) not in _CF_VOID_TEMPLATES[tag]:
                 self.invalid = True
+        else:
+            allowed = _CF_TAG_ATTRIBUTES.get(tag, {})
+            if any(value not in allowed.get(name, ()) for name, value in attrs):
+                self.invalid = True
+        if "id" in attributes:
+            self.ids.add(attributes["id"])
 
     def handle_endtag(self, tag):
         if not self.stack or self.stack.pop() != tag:
