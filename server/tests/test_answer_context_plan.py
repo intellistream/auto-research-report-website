@@ -19,6 +19,7 @@ from uuid import uuid4
 import pytest
 import test_agent_runtime_and_sse as real_harness
 
+# isort: split
 from research_workbench.agent_runtime import answer_context
 from research_workbench.agent_runtime.answer_llm import (
     AnswerLLMConfig,
@@ -803,3 +804,103 @@ def test_real_store_lifecycle_never_reintroduces_hidden_history(
             await service.aclose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "1e999"])
+def test_v2_unsafe_history_numbers_are_evicted_without_failing_current_turn(
+    runtime, monkeypatch, literal
+):
+    body = '{"text":"' + "x" * 8000 + '","metric":' + literal + "}"
+    original = dict(role="assistant", content=body)
+    assert compact_message(original) is original
+    runtime.add("previous question", body)
+    runtime.activate()
+    monkeypatch.setenv("WORKBENCH_CONTEXT_MODE", "planned")
+    messages, _, wire = answer_context.request_messages(
+        client(), runtime.context, "safe current question", SimpleNamespace(data={}, citations=())
+    )
+    assert len(messages) == 2 and json.loads(wire)["messages"] == messages
+    assert json.loads(messages[-1]["content"])["query"] == "safe current question"
+    assert runtime.meta["answerContext"]["contextPlan"]["trimmed_turns"] == 1
+
+
+@pytest.mark.parametrize("literal", ["1.0000000000000000001", "1e-999"])
+def test_v2_structured_history_numbers_keep_precision_and_numeric_type(literal):
+    from decimal import Decimal
+
+    body = '{"text":"' + "x" * 8000 + '","metric":' + literal + "}"
+    original = json.loads(body, parse_float=Decimal)
+    compacted = compact_message(dict(role="assistant", content=body))
+    parsed = json.loads(compacted["content"], parse_float=Decimal)
+    assert parsed["historyExcerpt"]["metric"] == original["metric"]
+    assert isinstance(parsed["historyExcerpt"]["metric"], Decimal)
+    assert f'"metric":{literal}' in compacted["content"]
+    plan = ContextPlan(128000, 128000, 2048).history(
+        envelope(), (pair("previous question", body),), encode, max_tokens=6000
+    )
+    retained = json.loads(plan.messages[2]["content"], parse_float=Decimal)
+    assert retained["historyExcerpt"]["metric"] == original["metric"]
+    assert plan.summary.compressed_turns == 1 and plan.summary.trimmed_turns == 0
+    assert plan.summary.request_bytes == len(plan.encoded)
+
+
+@pytest.mark.parametrize("mode", ["planned", "compact"])
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "1e999"])
+def test_v2_real_persisted_special_numbers_do_not_break_later_answers(
+    real_stores, monkeypatch, mode, literal
+):
+    from test_agent_conversation_history import seed
+
+    monkeypatch.setenv("WORKBENCH_CONTEXT_MODE", mode)
+    body = '{"text":"' + "ordinary background " * 500 + '","metric":' + literal + "}"
+
+    async def scenario():
+        service = real_harness.service(real_stores)
+        try:
+            session = real_stores.kb.create_session(
+                real_harness.OWNER, study_id=real_stores.studies[real_harness.OWNER]
+            )
+            previous = seed(real_stores, session, question="previous question", answer=body)
+            context, _ = real_harness.context_for(real_stores, service, session=session)
+            messages, _, wire = answer_context.request_messages(
+                client(), context, "safe current question", SimpleNamespace(data={}, citations=())
+            )
+            assert len(messages) == 2 and json.loads(wire)["messages"] == messages
+            with real_stores.kb.connection(real_harness.OWNER) as db:
+                stored = db.execute(
+                    "SELECT body FROM agent_messages WHERE turn_id=? AND role='assistant'",
+                    (previous,),
+                ).fetchone()[0]
+                meta = service.journal.metadata(db, context.turn_id)
+            assert stored == body
+            assert meta["answerContext"]["contextPlan"]["trimmed_turns"] == 1
+            assert meta["answerContext"]["contextPlan"]["request_bytes"] == len(wire)
+        finally:
+            await service.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "literal",
+    ["true", "false", "null", "9007199254740993", "-0", "-0.0", "1.7976931348623157e308", "5e-324"],
+)
+def test_v2_kept_scalar_types_and_number_spellings_are_not_normalized(literal):
+    body = '{"text":"' + "x" * 1500 + '","metric":' + literal + "}"
+    result = compact_message(dict(role="assistant", content=body))
+    parsed = json.loads(result["content"])["historyExcerpt"]["metric"]
+    original = json.loads(body)["metric"]
+    assert parsed == original and type(parsed) is type(original)
+    assert f'"metric":{literal}' in result["content"]
+
+
+@pytest.mark.parametrize("literal", ["Inf", "-Infinity", "-1e999", "1e", "01", "truefalse"])
+def test_v2_invalid_or_nonfinite_structured_numbers_stay_untouched(literal):
+    message = dict(
+        role="assistant", content='{"text":"' + "x" * 8000 + '","metric":' + literal + "}"
+    )
+    assert compact_message(message) is message
+    result = ContextPlan(128000, 128000, 2048).history(
+        envelope(), (pair("previous question", message["content"]),), encode, max_tokens=6000
+    )
+    assert result.turns == () and result.summary.trimmed_turns == 1

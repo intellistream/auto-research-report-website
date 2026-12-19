@@ -4,6 +4,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from math import isfinite
 
 FRAME_TOKENS = 1024
 MESSAGE_TOKENS = 4
@@ -23,7 +24,35 @@ def input_tokens(messages):
     )
 
 
+@dataclass(frozen=True)
+class _JsonNumber:
+    # A token produced only by the strict JSON number parser, never user text
+    # interpolated as JSON. Keeping its spelling avoids float rounding/underflow.
+    literal: str
+
+
+def _integer(literal):
+    int(literal)  # Retain Python's existing limit on unusually long integers.
+    return _JsonNumber(literal)
+
+
+def _finite_float(literal):
+    if not isfinite(float(literal)):
+        raise ValueError("unsafe_history_number")
+    return _JsonNumber(literal)
+
+
+def _invalid_constant(_literal):
+    raise ValueError("unsafe_history_number")
+
+
 def _json(value):
+    if isinstance(value, _JsonNumber):
+        return value.literal
+    if isinstance(value, list):
+        return "[" + ",".join(_json(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ",".join(_json(key) + ":" + _json(item) for key, item in value.items()) + "}"
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
@@ -81,6 +110,14 @@ ANCHOR = re.compile(
 
 
 def compact_message(message):
+    """Keep original history if parsing or lossless re-encoding is unsafe."""
+    try:
+        return _compact_message(message)
+    except (ValueError, OverflowError, RecursionError):
+        return message
+
+
+def _compact_message(message):
     """Extract complete units, never cut JSON, code, UTF-8 or citation anchors.
 
     This is an explicitly incomplete historical excerpt, not new evidence or a
@@ -88,7 +125,12 @@ def compact_message(message):
     """
     text = message["content"]
     try:
-        value = json.loads(text)
+        value = json.loads(
+            text,
+            parse_int=_integer,
+            parse_float=_finite_float,
+            parse_constant=_invalid_constant,
+        )
     except (ValueError, RecursionError):
         value = None
     omitted = []
