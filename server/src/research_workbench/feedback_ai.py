@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+from time import monotonic
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -127,11 +128,26 @@ class FeedbackAI:
         tokens = len(encoded(payload).encode()) + self.client.config.max_tokens + 1024
         cost = max(self.client.config.max_cost_nusd, tokens * 10000)
         identity = receipts.identity(actor, request_key)
+        from .agent_runtime.flash_failover import primary_route
+
+        routed = primary_route(self.client, messages)
+        logical_key = "gennova9470:feedback:" + identity
         # Reuse the site wallet's durable writer lock; no new wallet or database.
         with self.budget.store.transaction() as db:
             if self.budget._read(db, "call:" + identity) is not None:
                 raise FeedbackError(409, "evaluation_already_requested")
-            self.budget.reserve(identity, tokens=tokens, cost_nusd=cost, track="agent", db=db)
+            prior = self.budget._read(db, logical_key)
+            if prior is not None:
+                raise FeedbackError(
+                    409,
+                    "idempotency_conflict"
+                    if prior["fingerprint"] != fingerprint
+                    else "evaluation_already_requested",
+                )
+            if routed:
+                self.budget._write(db, logical_key, dict(fingerprint=fingerprint, calls=[]))
+            else:
+                self.budget.reserve(identity, tokens=tokens, cost_nusd=cost, track="agent", db=db)
         admitted = False
 
         def revalidate():
@@ -146,19 +162,53 @@ class FeedbackAI:
             admitted = True
 
         try:
-            result = await self.client.complete(messages, before_send=before_send, json_mode=True)
+            if routed:
+                from .agent_runtime.answer_llm import AnswerLLMResult
+
+                hooks = _FeedbackMetering(
+                    self.budget, identity, logical_key, tokens, cost, revalidate
+                )
+                pieces, usage = [], None
+                stream = self.client.metered_stream(
+                    messages,
+                    hooks=hooks,
+                    logical_id=hashlib.sha256(identity.encode()).hexdigest(),
+                    deadline=monotonic() + self.client.config.timeout_s,
+                    json_mode=True,
+                )
+                try:
+                    async for chunk in stream:
+                        pieces.append(chunk.text)
+                        if chunk.done:
+                            usage = chunk
+                finally:
+                    await stream.aclose()
+                if usage is None:
+                    raise AnswerLLMError("usage_unreconciled")
+                result = AnswerLLMResult(
+                    text="".join(pieces),
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    cached_tokens=usage.cached_tokens,
+                    cost_nusd=usage.cost_nusd,
+                )
+            else:
+                result = await self.client.complete(
+                    messages, before_send=before_send, json_mode=True
+                )
             if (
                 result.input_tokens is None
                 or result.output_tokens is None
                 or result.cost_nusd is None
             ):
                 raise AnswerLLMError("usage_unreconciled")
-            self.budget.settle(
-                identity,
-                tokens=result.input_tokens + result.output_tokens,
-                cost_nusd=result.cost_nusd,
-                track="agent",
-            )
+            if not routed:
+                self.budget.settle(
+                    identity,
+                    tokens=result.input_tokens + result.output_tokens,
+                    cost_nusd=result.cost_nusd,
+                    track="agent",
+                )
             try:
                 advice = AdviceSet.model_validate_json(result.text)
             except ValidationError:
@@ -182,7 +232,7 @@ class FeedbackAI:
                 "status": "suggested",
                 "policyVersion": POLICY,
                 "materialSha256": fingerprint,
-                "model": self.client.config.model,
+                "model": hooks.model if routed else self.client.config.model,
                 "requiresHumanApproval": True,
                 "items": advice.model_dump()["items"],
                 "materials": [
@@ -195,9 +245,122 @@ class FeedbackAI:
                     "costNusd": result.cost_nusd,
                 },
             }
+            if routed:
+                response["usage"]["state"] = "pending" if hooks.pending else "settled"
             receipts.save(self.store, actor, request_key, refs, fingerprint, response)
             return response
         except (Exception, asyncio.CancelledError) as exc:
-            if not admitted or isinstance(exc, AnswerLLMError) and exc.delivery_state == "not_sent":
+            if not routed and (
+                not admitted or isinstance(exc, AnswerLLMError) and exc.delivery_state == "not_sent"
+            ):
                 self.budget.settle(identity, tokens=0, cost_nusd=0, not_sent=True, track="agent")
             raise
+
+
+class _FeedbackMetering:
+    """Physical wallet identities in the existing metadata DB; no private content."""
+
+    def __init__(self, budget, identity, logical_key, tokens, cost, revalidate):
+        self.budget, self.identity, self.logical_key = budget, identity, logical_key
+        self.tokens, self.cost, self.revalidate = tokens, cost, revalidate
+        self.model, self.pending = None, False
+
+    def _key(self, handle):
+        return "gennova9470:physical:" + handle
+
+    async def prepare(self, attempt):
+        handle = self.identity + ":" + str(attempt.sequence)
+        with self.budget.store.transaction() as db:
+            group = self.budget._read(db, self.logical_key)
+            if group is None or len(group["calls"]) != attempt.sequence - 1:
+                raise FeedbackError(409, "evaluation_already_requested")
+            if attempt.sequence == 2:
+                first = self.budget._read(db, self._key(group["calls"][0]))
+                if not first.get("allow_fallback"):
+                    raise FeedbackError(409, "evaluation_already_requested")
+            self.budget.reserve(
+                handle, tokens=self.tokens, cost_nusd=self.cost, track="agent", db=db
+            )
+            self.budget._write(
+                db,
+                self._key(handle),
+                dict(
+                    state="prepared",
+                    provider=attempt.provider,
+                    model=attempt.model,
+                    price_version=attempt.price_version,
+                    allow_fallback=False,
+                ),
+            )
+            group["calls"].append(handle)
+            self.budget._write(db, self.logical_key, group)
+        return handle
+
+    async def send_barrier(self, attempt, handle):
+        self.revalidate()
+        with self.budget.store.transaction() as db:
+            row = self.budget._read(db, self._key(handle))
+            if row["state"] != "prepared":
+                raise FeedbackError(409, "evaluation_already_requested")
+            self.budget.sent(handle, track="agent", db=db)
+            row["state"] = "sent_unknown"
+            self.budget._write(db, self._key(handle), row)
+
+    async def settle(self, attempt, handle, receipt):
+        with self.budget.store.transaction() as db:
+            self.budget.settle(
+                handle,
+                tokens=receipt.input_tokens + receipt.output_tokens,
+                cost_nusd=receipt.cost_nusd,
+                track="agent",
+                db=db,
+            )
+            row = self.budget._read(db, self._key(handle))
+            row.update(
+                state="completed",
+                input_tokens=receipt.input_tokens,
+                output_tokens=receipt.output_tokens,
+                cost_nusd=receipt.cost_nusd,
+            )
+            self.budget._write(db, self._key(handle), row)
+        self.model = attempt.model
+
+    async def _refuse(self, attempt, handle, evidence, *, request_sent):
+        with self.budget.store.transaction() as db:
+            row = self.budget._read(db, self._key(handle))
+            if row is None or row["state"] == "completed":
+                raise FeedbackError(409, "evaluation_already_requested")
+            self.budget.settle(handle, tokens=0, cost_nusd=0, not_sent=True, track="agent", db=db)
+            row = self.budget._read(db, self._key(handle))
+            row.update(
+                state="not_started",
+                request_sent=request_sent,
+                reason=evidence.reason,
+                allow_fallback=evidence.permits_fallback,
+            )
+            self.budget._write(db, self._key(handle), row)
+
+    async def record_confirmed_rejection(self, attempt, handle, evidence):
+        if evidence.kind != "confirmed_rejection" or not evidence.permits_fallback:
+            raise FeedbackError(409, "evaluation_already_requested")
+        await self._refuse(attempt, handle, evidence, request_sent=True)
+
+    async def record_provably_unsent(self, attempt, handle, evidence):
+        if evidence.kind != "provably_unsent":
+            raise FeedbackError(409, "evaluation_already_requested")
+        await self._refuse(attempt, handle, evidence, request_sent=False)
+
+    async def record_unknown(self, attempt, handle, evidence):
+        with self.budget.store.transaction() as db:
+            row = self.budget._read(db, self._key(handle))
+            if row["state"] == "completed":
+                return
+            row.update(
+                state="sent_unknown",
+                usage_unknown=True,
+                allow_fallback=(
+                    evidence.kind == "cloudflare_gateway_html" and evidence.permits_fallback
+                ),
+            )
+            self.budget._write(db, self._key(handle), row)
+        self.pending = True

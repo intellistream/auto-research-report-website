@@ -110,6 +110,7 @@ async def metered_flash_stream(
                 raise
 
         failure = None
+        failure_receipt = None
         completed = None
         try:
             async with asyncio.timeout_at(deadline):
@@ -150,6 +151,15 @@ async def metered_flash_stream(
             return
         except ProviderFailure as exc:
             failure = exc.evidence
+            if isinstance(exc.receipt, ProviderReceipt):
+                if attempt.provider != GENNOVA_PROVIDER or exc.receipt.cost_nusd == 0:
+                    try:
+                        await _finalize(hooks.settle(attempt, handle, exc.receipt))
+                    except asyncio.CancelledError:
+                        terminal = True
+                        raise
+                    terminal = True
+                    failure_receipt = exc.receipt
             if produced:
                 failure = DeliveryEvidence(phase="stream")
             if not admitted and failure.kind != "provably_unsent":
@@ -174,7 +184,7 @@ async def metered_flash_stream(
                     # CF records unknown; the old held amount is not refunded.
                     await _finalize(hooks.record_unknown(attempt, handle, evidence))
         if attempt.sequence == 2 or barrier_failed or visible or not failure.permits_fallback:
-            raise ProviderFailure(failure) from None
+            raise ProviderFailure(failure, receipt=failure_receipt) from None
 
 
 async def _finalize(operation):
@@ -184,3 +194,154 @@ async def _finalize(operation):
     except asyncio.CancelledError:
         await task
         raise
+
+
+class OpenCodeAttemptClient:
+    provider_identity = (
+        "opencode",
+        FLASH_MODEL,
+        "opencode/" + FLASH_MODEL,
+        "opencode-go-list-cost-v1",
+    )
+
+    def __init__(self, client, *, json_mode=False):
+        self.client, self.json_mode = client, json_mode
+
+    async def stream(self, messages, *, before_send, deadline, cancel_event, **_):
+        from .answer_llm import AnswerLLMError
+        from .provider_metering import ProviderChunk
+
+        try:
+            async with aclosing(
+                self.client.stream(
+                    messages,
+                    before_send=before_send,
+                    cancel_event=cancel_event,
+                    json_mode=self.json_mode,
+                )
+            ) as stream:
+                async for chunk in stream:
+                    receipt = None
+                    if chunk.done:
+                        receipt = ProviderReceipt(
+                            chunk.input_tokens,
+                            chunk.output_tokens,
+                            chunk.cached_tokens,
+                            chunk.cost_nusd,
+                        )
+                    yield ProviderChunk(
+                        text=chunk.text,
+                        done=chunk.done,
+                        receipt=receipt,
+                        finish_reason=chunk.finish_reason,
+                    )
+        except AnswerLLMError as exc:
+            receipt = None
+            if exc.usage is not None:
+                try:
+                    receipt = ProviderReceipt(
+                        exc.usage.input_tokens,
+                        exc.usage.output_tokens,
+                        exc.usage.cached_tokens,
+                        exc.usage.cost_nusd,
+                    )
+                except (AttributeError, ValueError, TypeError):
+                    pass
+            evidence = DeliveryEvidence()
+            if receipt is None and exc.delivery_state == "not_sent":
+                evidence = (
+                    DeliveryEvidence("provably_unsent", "connect_failed", "connect_failed")
+                    if exc.provably_unsent
+                    else DeliveryEvidence("provably_unsent", "admission_denied", "local")
+                )
+            raise ProviderFailure(evidence, receipt=receipt) from None
+
+
+class FlashRouteClient:
+    """Logical config stays unchanged; only metered_stream can use the primary."""
+
+    def __init__(self, original, settings):
+        self.original, self.settings, self.config = original, settings, original.config
+
+    def payload(self, *args, **kwargs):
+        return self.original.payload(*args, **kwargs)
+
+    def is_primary(self, messages):
+        import json
+
+        return choose_route(
+            self.settings,
+            base_url=self.config.base_url,
+            model=self.config.model,
+            max_output_tokens=self.config.max_tokens,
+            input_tokens=len(json.dumps(self.payload(messages), ensure_ascii=False).encode())
+            + 1024,
+        ).use_primary
+
+    def stream(self, *args, **kwargs):
+        # Callers must explicitly opt into the metered interface after preparation.
+        return self.original.stream(*args, **kwargs)
+
+    async def complete(self, *args, **kwargs):
+        return await self.original.complete(*args, **kwargs)
+
+    async def aclose(self):
+        await self.original.aclose()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        await self.aclose()
+
+    async def metered_stream(
+        self, messages, *, hooks, logical_id, deadline, cancel_event=None, json_mode=False
+    ):
+        from .answer_llm import AnswerLLMError, AnswerLLMStreamChunk
+        from .gennova_9470_client import Gennova9470Client
+
+        primary = Gennova9470Client(self.settings.credential)
+        try:
+            async with aclosing(
+                metered_flash_stream(
+                    logical_id=logical_id,
+                    deadline=deadline,
+                    primary=primary,
+                    fallback=OpenCodeAttemptClient(self.original, json_mode=json_mode),
+                    hooks=hooks,
+                    messages=messages,
+                    max_output_tokens=self.config.max_tokens,
+                    cancel_event=cancel_event,
+                )
+            ) as stream:
+                async for chunk in stream:
+                    usage = chunk.receipt
+                    yield AnswerLLMStreamChunk(
+                        text=chunk.text,
+                        done=chunk.done,
+                        finish_reason=chunk.finish_reason or ("stop" if chunk.done else None),
+                        input_tokens=usage.input_tokens if usage else None,
+                        output_tokens=usage.output_tokens if usage else None,
+                        cached_tokens=usage.cached_tokens if usage else 0,
+                        cost_nusd=usage.cost_nusd if usage else None,
+                    )
+        except ProviderFailure as exc:
+            # Per-attempt hooks already own all receipts/refunds/unknown debt.
+            receipt = exc.receipt
+            usage = (
+                AnswerLLMStreamChunk(
+                    input_tokens=receipt.input_tokens,
+                    output_tokens=receipt.output_tokens,
+                    cached_tokens=receipt.cached_tokens,
+                    cost_nusd=receipt.cost_nusd,
+                )
+                if receipt is not None
+                else None
+            )
+            raise AnswerLLMError("provider_unavailable", retryable=False, usage=usage) from None
+        finally:
+            await primary.aclose()
+
+
+def primary_route(client, messages):
+    return isinstance(client, FlashRouteClient) and client.is_primary(messages)

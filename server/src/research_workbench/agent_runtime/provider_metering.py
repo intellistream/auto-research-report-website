@@ -99,8 +99,9 @@ class DeliveryEvidence:
 
 
 class ProviderFailure(ValueError):
-    def __init__(self, evidence=None):
+    def __init__(self, evidence=None, *, receipt=None):
         self.evidence = evidence or DeliveryEvidence()
+        self.receipt = receipt
         # Never retain raw exception, request, response, body, URL or key.
         super().__init__(self.evidence.reason)
 
@@ -130,6 +131,7 @@ class ProviderChunk:
     text: str = field(default="", repr=False)
     receipt: ProviderReceipt | None = None
     done: bool = False
+    finish_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,3 +191,29 @@ class MeteringHooks(Protocol):
     async def record_unknown(
         self, attempt: AttemptSpec, handle: object, evidence: DeliveryEvidence
     ) -> None: ...
+
+
+class LedgerMeteringHooks:
+    """Application-owned callbacks; all durable operations use the caller's runner."""
+
+    def __init__(self, ledger, prepare, barrier, run):
+        self.ledger, self.prepare, self.send_barrier, self.run = ledger, prepare, barrier, run
+
+    async def settle(self, attempt, handle, receipt):
+        return await self.run(
+            self.ledger.complete_call,
+            handle["call_id"],
+            input_tokens=receipt.input_tokens,
+            output_tokens=receipt.output_tokens,
+            cached_tokens=receipt.cached_tokens,
+            cost_nusd=receipt.cost_nusd,
+        )
+
+    async def record_confirmed_rejection(self, attempt, handle, evidence):
+        await self.run(self.ledger.record_confirmed_rejection, handle["call_id"], evidence)
+
+    async def record_provably_unsent(self, attempt, handle, evidence):
+        await self.run(self.ledger.mark_call_provably_unsent, handle["call_id"])
+
+    async def record_unknown(self, attempt, handle, evidence):
+        await self.run(self.ledger.record_provider_unknown, handle["call_id"], attempt, evidence)
