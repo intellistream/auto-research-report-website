@@ -126,7 +126,7 @@ class WorkflowRunner:
             return False
 
     @staticmethod
-    def _billing(capability, billable, failure=None):
+    def _billing(capability, billable, failure=None, *, store_unknown=False):
         """Only the native executor's receipt/error can establish known cost.
 
         An outcome or bridge exception cannot erase a receipt, invent a charge,
@@ -135,6 +135,15 @@ class WorkflowRunner:
         """
         saved = capability.returned_result if capability is not None else None
         error = capability.execution_error if capability is not None else None
+        # Native/store authority can disprove a claimed receipt. A bridge's
+        # pending label cannot: it is not an authoritative ledger decision.
+        if (
+            store_unknown
+            or isinstance(error, BillingUnknownError)
+            or isinstance(error, StageExecutionError)
+            and error.billing_unknown
+        ):
+            return dict(known_cost_units=None, billing_unknown=True)
         cost = (
             saved.cost_units
             if isinstance(saved, StageResult)
@@ -179,6 +188,7 @@ class WorkflowRunner:
         billable = False
         result = None
         capability = None
+        checking_store = False
         executor = self.executor
         managed = bool(getattr(executor, "manages_admission", False))
         try:
@@ -210,6 +220,7 @@ class WorkflowRunner:
                     continue
                 capability = None
                 attempt = None
+                checking_store = False
                 if (
                     research
                     and result is not None
@@ -341,6 +352,7 @@ class WorkflowRunner:
                 next_stage = stages[index + 1].stageKey if index + 1 < len(stages) else None
                 if not isinstance(result, StageResult):
                     raise StageExecutionError("stage_type_invalid")
+                checking_store = True
                 try:
                     committed = await asyncio.to_thread(
                         self.store.finish_stage, identity, lease, spec, attempt, result, next_stage
@@ -373,6 +385,7 @@ class WorkflowRunner:
                             verification=diagnostic,
                             draft=result.markdown,
                         ) from None
+                checking_store = False
                 if not committed:
                     return
                 view = await asyncio.to_thread(self.store.get_run, identity, run_id)
@@ -437,7 +450,17 @@ class WorkflowRunner:
                     if isinstance(error, StageExecutionError)
                     else None,
                     draft=error.draft if isinstance(error, StageExecutionError) else "",
-                    **self._billing(capability, billable, error),
+                    **self._billing(
+                        capability,
+                        billable,
+                        error,
+                        store_unknown=checking_store
+                        and (
+                            isinstance(error, BillingUnknownError)
+                            or isinstance(error, StageExecutionError)
+                            and error.billing_unknown
+                        ),
+                    ),
                 )
         finally:
             heartbeat.cancel()

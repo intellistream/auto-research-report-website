@@ -590,6 +590,100 @@ class MeteredExecutor(Executor):
         return result
 
 
+def test_actual_finish_stage_settlement_rejection_overrides_returned_cost(tmp_path):
+    class SettlementStore(BillingSqlStore):
+        model_call_key = staticmethod(ArtifactStore.model_call_key)
+        rejection = None
+
+        def __init__(self, path):
+            super().__init__(path)
+            self.db.executescript("""
+                ALTER TABLE agent_skill_artifacts ADD COLUMN kind TEXT;
+                ALTER TABLE agent_skill_artifacts ADD COLUMN revision INTEGER;
+                CREATE TABLE wb_agent_calls(call_id TEXT,turn_id TEXT);
+                CREATE TABLE wb_runtime_meta(key TEXT,value TEXT);
+            """)
+
+        @contextmanager
+        def fenced(self, identity, lease):
+            with super().fenced(identity, lease) as (db, _, row, _):
+                yield db, db, row, SimpleNamespace(materials=[])
+
+        def finish_stage(self, *args):
+            try:
+                return ArtifactStore.finish_stage(self, *args)
+            except StageExecutionError as error:
+                self.rejection = (error.code, error.billing_unknown, error.cost_units)
+                raise
+
+    store = SettlementStore(tmp_path / "settlement.sqlite3")
+
+    class UnreconciledExecutor(Executor):
+        async def __call__(self, stage):
+            result = await super().__call__(stage)
+            store.receipt("unknown_pending", 0)
+            return replace(result, verification={"flagged": 0, "codes": []})
+
+    try:
+        executor = UnreconciledExecutor(billable=True, managed=True)
+        runner = WorkflowRunner(store, executor)
+        assert runner.heavy_backend == "python"
+        identity = SimpleNamespace(owner="owner")
+        asyncio.run(runner.execute(identity, "run-1"))
+        assert store.rejection == ("billing_unknown", True, None)
+        assert store.billing() == ("failed", "unknown_pending", 0)
+        assert store.stops[-1]["known_cost_units"] is None and store.stops[-1]["billing_unknown"]
+        assert (
+            not store.completed
+            and store.db.execute("SELECT count(*) FROM agent_skill_artifacts").fetchone()[0] == 0
+        )
+        store.state = "queued"
+        asyncio.run(runner.execute(identity, "run-1"))
+        assert len(executor.inputs) == 1 and store.unknown
+    finally:
+        store.db.close()
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("code", ["coverage_missing", "draft_not_accepted"])
+def test_sqlite_store_non_unknown_rejection_keeps_native_cost(billing_store, managed, code):
+    store = billing_store
+
+    def reject(*args):
+        if code == "draft_not_accepted":
+            raise HTTPException(409, {"code": code})
+        raise StageExecutionError(code)
+
+    store.finish_stage = reject
+    executor = MeteredExecutor(store, managed)
+    asyncio.run(WorkflowRunner(store, executor).execute("owner", "run-1"))
+    assert store.billing() == ("failed", "settled", 7)
+    assert store.stops[-1]["known_cost_units"] == 7 and not store.stops[-1]["billing_unknown"]
+    assert len(executor.inputs) == 1 and not store.completed
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_sqlite_bridge_unknown_exception_cannot_override_native_known_receipt(
+    engine, billing_store, managed
+):
+    class UnknownBridge(IsolatedBridge):
+        async def run(self, envelope, capabilities, emit, cancellation):
+            await capabilities.execute(envelope)
+            raise StageExecutionError("billing_unknown", billing_unknown=True)
+
+    executor = MeteredExecutor(billing_store, managed)
+    runner = WorkflowRunner(
+        billing_store,
+        executor,
+        heavy_backend="sage",
+        stage_runners={"sage": engine.SageStageRunner(UnknownBridge())},
+    )
+    asyncio.run(runner.execute("owner", "run-1"))
+    assert billing_store.billing() == ("failed", "settled", 7)
+    assert billing_store.stops[-1]["known_cost_units"] == 7
+    assert not billing_store.unknown and not billing_store.completed
+
+
 @pytest.mark.parametrize("managed", [False, True])
 @pytest.mark.parametrize(
     "trigger",
