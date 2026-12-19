@@ -1,5 +1,6 @@
+import TopicCardLink, { TopicReadingLink } from "./TopicCardLink";
 import KvShareLink from "./KvShareLink";
-import { bitWidths, guideLink, loads, platforms, type Bits, type ChangeSelection, type GuideSelection } from "./kv-experiments";
+import { bitWidths, experimentCount, experimentSearch, guideLink, loads, platformCount, platformFilters, platforms, type Bits, type ChangeSelection, type GuideSelection } from "./kv-experiments";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { analysisLink, kvquantPdf } from "./kv-quantization-data";
@@ -60,12 +61,12 @@ function QualityComparison({ selection: { bits }, change }: ComparisonProps) {
 export function KvMethodComparison(props: ComparisonProps) {
   return <section aria-labelledby="kv-methods">
     <h2 id="kv-methods" tabIndex={-1}>同一篇长文，哪种量化方法值得先试？</h2>
-    <p>先决定哪些层要压缩、哪些数共享刻度，再检查读取时要做什么。下表列出五种具体做法，点方法名可查看对应论文或工程改动。</p>
+    <p>前面的长度曲线来自 vLLM 的 H100、Llama-3.1-8B 实验。下面的位宽表来自 KVQuant 的 LLaMA-7B 实验。再往下的硬件案例各自标明模型与负载。切换一处不会改写另一处的结果。点方法名可查看论文或工程改动。</p>
     <table className="kv-methods" aria-label="五种 KV 量化方案的表示、适用条件和代价">
       <thead><tr><th scope="col">方法</th><th scope="col">K 和 V 怎么存</th><th scope="col">什么时候试</th><th scope="col">要付出什么代价</th></tr></thead>
       <tbody>{quantizationMethods.map(row => <tr key={row.name}>
         <th scope="row">
-          <Link to={analysisLink(row.problem, row.card)}>{row.name} <ArrowUpRight size={15} aria-hidden="true" /></Link>
+          <TopicCardLink to={analysisLink(row.problem, row.card)}>{row.name} <ArrowUpRight size={15} aria-hidden="true" /></TopicCardLink>
           <span>{row.scope}</span>
         </th>
         <td>{row.storage}</td>
@@ -75,6 +76,16 @@ export function KvMethodComparison(props: ComparisonProps) {
     </table>
     <QualityComparison {...props} />
   </section>;
+}
+
+export function experimentScope(keyword: string) {
+  const filters = platformFilters(keyword);
+  return <p className="kv-scope-note" data-selection-ignore="true">
+    实验检索共 {experimentCount} 个入口，含导引的 {platformCount} 组平台对照和质量、计时等记录。
+    {filters && <TopicReadingLink to={guideLink(filters, "kv-platforms")}>
+      {keyword.trim() ? "用相同条件看导引" : "查看导引的平台对照"}
+    </TopicReadingLink>}
+  </p>;
 }
 
 export function KvPlatformComparison({ selection, change }: ComparisonProps) {
@@ -101,6 +112,12 @@ export function KvPlatformComparison({ selection, change }: ComparisonProps) {
           <button type="button" onClick={() => filter("", "")} disabled={!platform && !load && opened.length === 0}>重置筛选</button>
         </div>
       </div>
+      <p className="kv-scope-note">
+        导引共 {platformCount} 组平台对照。实验检索还含质量、计时等记录，共 {experimentCount} 个入口。
+        <span data-selection-ignore="true"><TopicReadingLink to={experimentSearch(selection)}>
+          {platform || load ? "用相同条件检索实验" : "查看全部实验"}
+        </TopicReadingLink></span>
+      </p>
       {matches.length === 0 && <p className="kv-case-empty">本页还没有这组条件的公开对照。可放宽一项筛选，其他平台的数字不能直接套用。</p>}
       {matches.map(item => <details key={item.id} className="kv-case" id={"kv-" + item.id} open={opened.includes(item.id)}>
         <summary onClick={event => {
@@ -117,6 +134,7 @@ export function KvPlatformComparison({ selection, change }: ComparisonProps) {
           <p><strong>怎样判断</strong> {item.advice}</p>
           <div className="kv-guide-links">
             <a href={item.url} target="_blank" rel="noreferrer">{item.source} <ArrowUpRight size={15} aria-hidden="true" /></a>
+            {item.platform === "昇腾 A3" && <Link to={analysisLink("serving-benefit") + "#kv-a3-output"}>并排看 A3 吞吐与首字等待</Link>}
             <KvShareLink to={guideLink({ platform, load, opened: [item.id] }, "kv-platforms")} label="复制这组实验链接" />
           </div>
         </div>
@@ -124,8 +142,9 @@ export function KvPlatformComparison({ selection, change }: ComparisonProps) {
     </div>
     <p>每行只比较该实验内的配置。要判断自己的服务能否受益，固定模型、后端、输入和输出长度，只调整并发数。再让模型自然结束，复核实际输出长度、质量和完成时间。</p>
     <div className="kv-guide-links">
+      <KvShareLink to={guideLink(selection, "kv-platforms")} label="复制整套演示和筛选" />
       <Link to={analysisLink("serving-benefit")}>看服务指标与答题质量</Link>
-      <Link to={analysisLink("serving-benefit", "pr-hust-693")}>核对昇腾配置与实测边界</Link>
+      <TopicCardLink to={analysisLink("serving-benefit", "pr-hust-693")}>核对昇腾配置与实测边界</TopicCardLink>
     </div>
   </section>;
 }

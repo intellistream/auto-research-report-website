@@ -48,6 +48,9 @@
 .kv-quality p[role="status"] { font-weight: 650; color: var(--ink-primary); }
 
 .kv-case-tools, .kv-case-count { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: center; }
+.kv-topic .kv-scope-note { margin: 0; color: var(--ink-secondary); font-size: .87rem; line-height: 1.65; }
+.kv-case-list .kv-scope-note { padding: .4rem clamp(.75rem, 2vw, 1.15rem) .85rem; }
+.kv-scope-note a { text-underline-offset: .18rem; font-weight: 650; }
 .kv-case-tools { padding: 0.95rem 1.15rem; font-size: 0.9rem; }
 .kv-case-tools label { display: flex; align-items: center; gap: 0.55rem; font-weight: 600; }
 .kv-case-tools select {

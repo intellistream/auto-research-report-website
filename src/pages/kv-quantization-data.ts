@@ -1,4 +1,9 @@
-import type { AclGraphEvidenceRef, AclGraphProblem } from "./aclgraph-analysis";
+import { baselineRun, batchNumber, int8Run } from "./kv-batch";
+import type { AclGraphProblem } from "./aclgraph-analysis";
+import { budgetProblem } from "./kv-budget-research";
+import { a3Transfer } from "./kv-a3";
+import { evidence } from "./kv-evidence";
+import { fp8Calibration, includeZero, offloadScales, refillScales, tokenHeadScales } from "./kv-engineering";
 
 export const kvTopicPath = "/topics/kv-quantization";
 
@@ -17,7 +22,7 @@ export const kvTunerTable = kvTunerPdf + "#page=9";
 const kitty = "https://proceedings.mlsys.org/paper_files/paper/2026/hash/e4d8d1b5120be349d3fff8878650cf45-Abstract-Conference.html";
 const kittyPdf = "https://proceedings.mlsys.org/paper_files/paper/2026/file/e4d8d1b5120be349d3fff8878650cf45-Paper-Conference.pdf";
 const bitdecoding = "https://ieeexplore.ieee.org/document/11408481/";
-const bitdecodingPdf = "https://arxiv.org/pdf/2503.18773v3";
+export const bitdecodingPdf = "https://arxiv.org/pdf/2503.18773v3";
 const rethink = "https://proceedings.mlsys.org/paper_files/paper/2025/hash/26289c647c6828e862e271ca3c490486-Abstract-Conference.html";
 const rethinkPdf = "https://proceedings.mlsys.org/paper_files/paper/2025/file/26289c647c6828e862e271ca3c490486-Paper-Conference.pdf";
 const perHeadPr = "https://github.com/vllm-project/vllm/pull/30141";
@@ -40,10 +45,12 @@ export const kvAscendBenchmark = {
   mmluRows: [
     ["引擎报告的 KV 容量（token）", "1,293,312", "2,305,832"],
     ["正确题数", "142/200", "145/200"],
-    ["实际输出（token）", "689,141", "705,836"],
-    ["输出速率（token/s）", "1,029.12", "1,051.53"],
-    ["平均首 token 延迟（秒）", "23.65", "29.26"],
-    ["完成整批请求（秒）", "669.64", "671.25"],
+    ["实际输出（token）", batchNumber(baselineRun.tokens, 0), batchNumber(int8Run.tokens, 0)],
+    ["输出速率（token/s）", batchNumber(baselineRun.rate), batchNumber(int8Run.rate)],
+    ["请求完成速率（请求/秒）", batchNumber(baselineRun.requestsPerSecond, 5), batchNumber(int8Run.requestsPerSecond, 5)],
+    ["平均首 token 延迟（TTFT，秒）", "23.65", "29.26"],
+    ["平均后续 token 耗时（TPOT，毫秒）", "96.22", "96.29"],
+    ["完成整批请求（秒）", batchNumber(baselineRun.seconds), batchNumber(int8Run.seconds)],
   ],
 } as const;
 
@@ -65,10 +72,6 @@ export const kvQueryFusionBenchmark = {
   medianTtft: "30.26 → 31.82 ms",
 } as const;
 
-function evidence(refId: string, section: string, sourceUrl: string, summary: string, ...metrics: string[]): AclGraphEvidenceRef {
-  return { refId, section, sourceUrl, quoteExcerpt: `摘要｜${summary}`, metrics };
-}
-
 export const kvQuantizationProblems: readonly AclGraphProblem[] = [
   {
     id: "quantization-granularity", index: 1, slug: "quantization-granularity",
@@ -76,7 +79,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     gap: {
       keyTakeaway: "KIVI 让同一通道的 K 共享刻度，让同一位置的 V 共享刻度。分组方式决定一个异常值会影响哪些数。",
       background: "对象是长上下文注意力层保存的历史 K/V。给定模型、历史激活、缓存预算和任务质量门槛，需为 K、V 各选位宽和共享缩放系数的范围，产出可被后端消费且满足质量门槛的缓存表示。共享范围过大时，异常值会拉大步长，使普通值的量化误差增大。",
-      existingLimitations: "KIVI 分别给 K、V 选择量化轴。KVQuant 在位置旋转前量化 K，还调整了刻度和异常值的保存方式。同一模型的 3 位实验中，几种方法估算容量相同，困惑度却相差很大。工程上，vLLM 用按头校准的 FP8 展示了如何让写入和计算识别更细的缩放范围。",
+      existingLimitations: "KIVI 分别给 K、V 选择量化轴。KVQuant 在位置旋转前量化 K，还调整了刻度和异常值的保存方式。同一模型的 3 位实验中，几种方法估算容量相同，困惑度却相差很大。工程上，vLLM 的按头 FP8 可以提前校准。Triton 另有写入时按 token、按头计算系数的路径，读取时还要找到同一位置的系数。",
       researchOpportunity: "固定模型、后端与有效字节预算，比较按张量、按头及后端支持的更细粒度，同时记录长上下文逐样本质量、缩放元数据与写入代价。结果可用于判断更细粒度在哪些层值得启用。",
     },
     papers: [
@@ -160,8 +163,10 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         },
         evidenceRefs: [
           evidence("vLLM-30141", "PR · Summary / Tests", perHeadPr, "按头系数需贯通 Q 量化、缓存写入和 FA3 的调用。", "NHD、HND · GSM8K 回归"),
+          evidence("vLLM-30141-calibration", "vLLM 文档 · Calibration Using a Dataset", fp8Calibration, "校准样本用来估计各头的范围。具体支持条件随实现和版本变化。"),
         ],
       },
+      tokenHeadScales,
     ],
   },
   {
@@ -170,7 +175,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     gap: {
       keyTakeaway: "平均位宽相同，分配给不同层的精度可以不同。既要看长文里能否找对信息，也要核对原本答对的题。",
       background: "给一批文档和带参考答案的问题，服务希望在限定的缓存预算内读完全文。固定模型、提示词、解码参数和截断规则，以浮点缓存为基线，选择各层 K、V 的位宽与分组方式，使每档长度的任务得分都满足事先约定的容许降幅。只看整批平均分可能漏掉长文中找错段落的请求。",
-      existingLimitations: "KVTuner 在离线样本上比较各层对舍入误差的敏感程度，再分配位宽。Qwen2.5-7B-Instruct 的一组实验中，平均位宽同为 4 位，逐层分配比全层统一 4 位更接近浮点基线。这个平均分不能保证每个长度、每道题都保留原有表现。",
+      existingLimitations: "KVTuner 在离线样本上比较各层对舍入误差的敏感程度，再分配位宽。Qwen2.5-7B-Instruct 的一组实验中，平均位宽同为 4 位，逐层分配比全层统一 4 位更接近浮点基线。平均分无法保证单题表现。反过来，vLLM 修正了 INT4 全正或全负行的截断后，部分行读得更准，GSM8K 仍落后于 BF16。",
       researchOpportunity: "在独立样本上固定总字节预算，分别让敏感层、异常值集中的通道或最近的一段历史保留较高精度。按文档长度和答案所在位置统计答对变答错的比例，并单列截断。若换一批文档后优势消失，就要复查校准样本的代表性。",
     },
     papers: [
@@ -206,7 +211,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         ],
       },
     ],
-    prs: [],
+    prs: [includeZero],
   },
   {
     id: "paged-layout", index: 3, slug: "paged-layout",
@@ -214,7 +219,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     gap: {
       keyTakeaway: "引擎按页回收缓存。页交给下一个请求时，读取方还要找到与新数据匹配的缩放系数。",
       background: "给定引擎的块表、缓存格式和读取内核，物理页要存放 K/V 数据及其对应的 scale 或索引。页重新分给另一请求时，内核仍需按正确地址读取数据及元信息。布局不匹配会增加重排成本，页生命周期处理有误会导致错误恢复。",
-      existingLimitations: "Kitty 将混合位宽 Key 页拆成规则的 2 位张量。vLLM Ascend 的 A3 稀疏 C8 布局 PR 展示合并缓存的容量变化，MXFP8 v2 worker PR 展示页视图重建与静态 V scale 的维护。三者对应不同格式，分别说明布局与页生命周期怎样影响代价和正确性。",
+      existingLimitations: "Kitty 将混合位宽 Key 页拆成规则的 2 位张量。vLLM Ascend 的 A3 稀疏 C8 布局 PR 展示合并缓存的容量变化，MXFP8 v2 worker PR 展示页视图重建与静态 V scale 的维护。逐层卸载时，vLLM 把原先遗漏的系数计入传输量。回收时，Ascend 插件将静态 V 系数的恢复合并为批量写入。不同格式对系数的保存位置和更新时机有各自的要求。",
       researchOpportunity: "在同一后端、同一格式及页大小下，按每有效 token 的总字节核算数据、元信息、填充和页内空槽，并量化追加、复用和回收时的转换成本。",
     },
     papers: [
@@ -288,6 +293,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           evidence("Ascend-18485-diff", "Files changed · worker/v2 和单元测试", `${mxfp8WorkerPr}/files`, "缓存形状、scale 和页清理均有对应变更。"),
         ],
       },
+      offloadScales, refillScales,
     ],
   },
   {
@@ -422,17 +428,19 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         problem: "切换 KV 精度后，较大的缓存预算能容纳更多 token，但模型也可能改变答案和输出长度。给定相同题目与服务配置，怎样区分容量变化、生成速率、请求完成时间和质量变化？",
         optimization: "该 PR 整理已有实验，公开基线与动态 INT8 两组的启动配置、逐题结果和复算入口。在 MMLU-Pro 上按同一批请求的实际输出量和整批墙钟时间计算输出速率，另用独立的 GSM8K 子集检查答题质量。",
         effectsAndLimits: {
-          resultSummary: "MMLU-Pro 固定 200 题中，默认 KV 与动态 INT8 分别答对 142、145 题。INT8 输出速率高 2.18%，整批完成时间从 669.64 增至 671.25 秒。独立的 GSM8K 固定 200 题分别答对 194、195 题。",
+          resultSummary: "MMLU-Pro 固定 200 题中，默认 KV 与动态 INT8 分别答对 142、145 题。INT8 输出速率高 2.18%，每秒完成的请求少约 0.24%，整批完成时间从 669.64 增至 671.25 秒。独立的 GSM8K 固定 200 题分别答对 194、195 题。",
           experimentalConditions: kvAscendBenchmark.conditions + " MMLU-Pro 两组各跑一轮，输出上限 8,192 token。GSM8K 的实际输入为 761–1,654 token，客户端并发 8，输出上限 2,048 token。",
-          limitations: "MMLU-Pro 有 21 题由对变错、24 题由错变对，两组各有 21 题达到长度上限。GSM8K 两组分别有 1、2 题截断，均计入分母。并发 8 的合成输入另行测量性能，无任务评分。质量结论限于各自的固定子集和这一轮配置。",
+          limitations: "MMLU-Pro 有 21 题由对变错、24 题由错变对，两组各有 21 题达到长度上限。GSM8K 两组分别有 1、2 题截断，均计入分母。INT8 组显存采样缺少开头的一段，两组生成长度也不同，无法据此量化同负载下的显存节省。并发 8 的合成输入另行测量性能，无任务评分。两次答题实验均记录了未提交的源码变更，仅凭提交号无法复现。质量结论限于各自的固定子集和这一轮配置。",
         },
         evidenceRefs: [
-          evidence("HUST-693-mmlu", "快速测试 · 同批配对、设备配置与合成负载", kvAscendBenchmark.quickTest, "两组均完成 200 个请求。INT8 输出量增加，平均首 token 延迟与整批耗时也增加。", "MMLU-Pro：142/200 → 145/200", "平均 TTFT：23.65 → 29.26 秒"),
-          evidence("HUST-693-gsm", "GSM8K 独立记录 · 结果、模型与评分配置", kvAscendBenchmark.gsm8k, "严格匹配与宽松提取结果一致，两组均保留截断题。", "BF16：194/200（97.0%）", "动态 INT8：195/200（97.5%）"),
+          evidence("HUST-693-mmlu", "快速测试 · 同批配对、设备配置与合成负载", kvAscendBenchmark.quickTest, "两组均完成 200 个请求。INT8 输出量增加，平均首 token 延迟与整批耗时也增加。", "MMLU-Pro：142/200 → 145/200", "平均 TTFT：23.65 → 29.26 秒", "平均 TPOT：96.22 → 96.29 ms", "完成请求/秒：0.29867 → 0.29795", "容量、实际 HBM 与 C8 负结果 · 两卡同时采样的合计峰值为 113,817 和 113,255 MB，INT8 组起始采样不完整。"),
+          evidence("HUST-693-gsm", "GSM8K 独立记录 · 结果、模型与评分配置", kvAscendBenchmark.gsm8k, "严格匹配与宽松提取结果一致，1 题由错变对，其余 199 题对错一致，两组均保留截断题。", "BF16：194/200（97.0%）", "动态 INT8：195/200（97.5%）"),
           evidence("HUST-693-platform", "技术归档 · 代码与功能身份", `${kvArchive}/README.md`, "初始化时区分动态 INT8 与静态 C8。图回放前须有来自有效数据的校准结果。归档分别列出了修复版本和快速测试实际使用的插件版本。"),
           evidence("HUST-693-integration", "基准仓库 PR #791 · 集成记录", `${benchmarkRepo}/pull/791`, "该集成 PR 将 #693 的材料归入基准仓库主分支。"),
         ],
       },
+      a3Transfer,
     ],
   },
+  budgetProblem,
 ];

@@ -1,3 +1,4 @@
+import { a3Cases } from "./kv-a3";
 import { kiviPdf, kvAscendBenchmark, kvFp8Benchmark } from "./kv-quantization-data";
 
 export const quantizationMethods = [
@@ -46,6 +47,7 @@ const loadConditions = "单张 H100，FlashAttention-3。并发 8，150 个请�
 
 export const platformCases = [
   {
+    conditionsIndex: { formats: ["bf16", "fp8"], lengths: ["4k", "4000", "64k", "64000"], concurrency: 1, metrics: ["itl"] },
     id: "h100-llama-length", platform: "NVIDIA H100", load: "长度扫描", model: "Llama-3.1-8B",
     input: "输入 256 至约 125,000", metric: "生成间隔", result: "并发 1 时，输入超过约 7,000 个 token 后，FP8 生成间隔更短。",
     conditions: kvFp8Benchmark.conditions + "。图 2 对比 BF16 与 FP8，表 3 给出的相邻 token 间隔（ITL）拟合交点为 7,010。",
@@ -53,6 +55,7 @@ export const platformCases = [
     source: "vLLM 图 2、表 3", url: kvFp8Benchmark.url,
   },
   {
+    conditionsIndex: { formats: ["bf16", "fp8"], lengths: ["10k", "10000"], concurrency: 1, metrics: ["itl"] },
     id: "h100-gpt-oss-length", platform: "NVIDIA H100", load: "长度扫描", model: "gpt-oss-20b",
     input: "输入 256 至约 125,000", metric: "分层选择", result: "并发 1 时，跳过滑窗层使生成间隔的交点从 22,109 提前到 7,659 个 token。",
     conditions: "单张 H100，vLLM v0.19.1，FlashAttention-3，输出 128 个 token。两种配置都与全 BF16 对比。全层 FP8 的拟合交点为 22,109，仅将全注意力层改为 FP8 时为 7,659。",
@@ -60,6 +63,7 @@ export const platformCases = [
     source: "vLLM 图 3、表 3", url: kvFp8Benchmark.url,
   },
   {
+    conditionsIndex: { formats: ["bf16", "fp8"], lengths: ["4k", "4000"], metrics: ["itl"] },
     id: "b200-llama-length", platform: "NVIDIA B200", load: "长度扫描", model: "Llama-3.1-8B",
     input: "交点约 4,000", metric: "生成间隔", result: "在 FlashInfer 后端，输入超过约 4,000 个 token 后，FP8 的拟合间隔短于 BF16。",
     conditions: "图 5 按输入长度拟合 ITL。输入每增加一千个 token，BF16 的拟合间隔增加约 0.018 ms，FP8 增加约 0.0097 ms。该节未单列并发数。",
@@ -67,6 +71,7 @@ export const platformCases = [
     source: "vLLM 图 5", url: fp8Article + "#performance-with-flashinfer-on-blackwell-b200-gpus",
   },
   {
+    conditionsIndex: { formats: ["bf16", "fp8"], lengths: ["20k", "20000"], concurrency: 8, metrics: ["ttft", "吞吐"] },
     id: "h100-llama-c8", platform: "NVIDIA H100", load: "并发 8", model: "Llama-3.1-8B",
     input: "输入约 20,000", metric: "输出吞吐", result: "BF16 换成 FP8，每秒输出从 450.3 增至 517.5 个 token。",
     conditions: loadConditions + "整批耗时从 672.6 秒降至 585.2 秒，首 token 延迟中位数从 763.6 ms 降至 742.8 ms。",
@@ -74,6 +79,7 @@ export const platformCases = [
     source: "vLLM 表 4", url: loaded,
   },
   {
+    conditionsIndex: { formats: ["bf16", "fp8"], lengths: ["20k", "20000"], concurrency: 8, metrics: ["ttft", "吞吐"] },
     id: "h100-gpt-oss-c8", platform: "NVIDIA H100", load: "并发 8", model: "gpt-oss-20b",
     input: "输入约 20,000", metric: "分层选择", result: "保留滑窗层为 BF16，吞吐高于所有层都用 FP8。",
     conditions: loadConditions + "滑窗长度为 128。全 BF16、全 FP8、仅全注意力层用 FP8，输出速率依次为 831.6、853.0、871.8 token/s。",
@@ -81,13 +87,16 @@ export const platformCases = [
     source: "vLLM 图 3、表 5", url: loaded,
   },
   {
+    // This ID predates the search index. The HUST run uses dynamic INT8 at concurrency eight.
+    conditionsIndex: { formats: ["bf16", "int8"], lengths: ["4k", "4096", "16k", "16384"], concurrency: 8 },
     id: "910b2-qwen-c8", platform: "昇腾 910B2", load: "并发 8", model: "Qwen3.5-35B-A3B",
     input: "输入 4,096 与 16,384", metric: "输出吞吐", result: "动态 INT8 比默认 BF16 分别低 3.96% 和 12.02%。",
-    conditions: "双卡、张量并行度 2，关闭前缀缓存。使用重复文本，每次输出 512 个 token。预热 60 秒，接收请求 300 秒，计入最后一批完成的时间。两档输出速率分别为 148.58 → 142.70、104.09 → 91.58 token/s。",
+    conditions: "双卡、张量并行度 2，关闭前缀缓存。这里测试的是插件的动态 INT8，和预先设置静态系数的 C8 配置分开。使用重复文本，每次输出 512 个 token。预热 60 秒，接收请求 300 秒，计入最后一批完成的时间。两档输出速率分别为 148.58 → 142.70、104.09 → 91.58 token/s。",
     advice: "即使能放下更多历史数据，也要核对实际吞吐。这两档合成文本只测性能，答题质量另看独立数据集。",
     source: "vLLM-HUST 快速测试 · 两档长输入", url: kvAscendBenchmark.quickTest,
   },
   {
+    conditionsIndex: { formats: ["bf16", "fp8"], lengths: ["1k", "1024"], metrics: ["ttft", "tpot"] },
     id: "b70-sla", platform: "Intel Arc Pro B70", load: "逐档加并发", model: "12 组模型与卡数配置",
     input: "固定输入 1,024", metric: "达标并发", result: "并发从 1 逐档增加，12 组中有 10 组换 FP8 后达标上限不变。",
     conditions: "社区测试固定 FP8 权重、输出 512 个 token，对照 BF16 和 FP8 缓存。并发从 1 开始倍增，最多测到 256，连续两档失败即停止。首 token 延迟和后续每个 token 的平均生成时间（TPOT）都取第 99 百分位，分别不超过 5 秒和 200 ms 才算达标。",
@@ -95,10 +104,12 @@ export const platformCases = [
     source: "Mittal 等 · §3、§5.4 图 8", url: "https://huggingface.co/blog/kushal-mittal/fp8-kvcache-intel-b70#54-sla-concurrency-sweep",
   },
   {
+    conditionsIndex: { formats: ["fp16", "int2"], lengths: ["161"] },
     id: "a100-kivi-batch", platform: "NVIDIA A100", load: "增大批次", model: "Llama-2-7B",
     input: "语料平均输入 161", metric: "批处理吞吐", result: "相近峰值显存下，KIVI 的吞吐为 FP16 的 2.35–3.47 倍。",
     conditions: "单卡 80 GB，按 ShareGPT 构造负载，原文引用的语料平均输入 161、输出 338 个 token。浮点尾部长度取 32 或 128，逐步扩大批次直到显存不足，可容纳的批大小最高为 FP16 的 4 倍。",
     advice: "适合判断显存限制下能否一次处理更多序列。批大小随方案变化，不能把这里的倍数当作固定并发的单请求加速比。",
     source: "KIVI §4.2.4 图 4", url: kiviPdf,
   },
+  ...a3Cases,
 ] as const;

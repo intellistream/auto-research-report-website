@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { attentionExample } from "./KvAttentionError";
 import { caseLink, findExperiments, guideLink, readGuideSelection } from "./kv-experiments";
 import { platformCases } from "./kv-quantization-comparisons";
-import KvQuantizationExample from "./KvQuantizationExample";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createPath, MemoryRouter, NavigationType, Route, Router, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -73,9 +72,11 @@ describe("KV cache quantization topic", () => {
   });
 
   it("keeps the outlier in its own pair and rounds exact half-steps up", () => {
-    render(<KvQuantizationExample />);
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const { container } = render(topicRoute("/topics/kv-quantization"));
+    const example = within(container.querySelector<HTMLElement>(".kv-rounding")!);
     const readRow = (value: string) => {
-      const row = screen.getByRole("rowheader", { name: value }).closest("tr")!;
+      const row = example.getByRole("rowheader", { name: value }).closest("tr")!;
       return within(row).getAllByRole("cell").map(cell => cell.textContent);
     };
     expect(readRow("0.3")).toEqual(["1.143", "0", "0.000", "0.300"]);
@@ -83,7 +84,7 @@ describe("KV cache quantization topic", () => {
     expect(readRow("0.3")).toEqual(["0.043", "7", "0.300", "0.000"]);
     expect(readRow("0.5")).toEqual(["1.143", "0", "0.000", "0.500"]);
     fireEvent.click(screen.getByRole("button", { name: "四个数一组" }));
-    fireEvent.change(screen.getByRole("slider"), { target: { value: "1.4" } });
+    fireEvent.change(example.getByRole("slider"), { target: { value: "1.4" } });
     expect(readRow("0.3")).toEqual(["0.200", "2", "0.400", "0.100"]);
   });
 
@@ -231,7 +232,7 @@ describe("KV cache quantization topic", () => {
     const hardware = panel.getByRole("combobox", { name: "硬件平台" });
     const load = panel.getByRole("combobox", { name: "负载类型" });
     const cases = () => [...container.querySelectorAll(".kv-case")];
-    expect(cases()).toHaveLength(8);
+    expect(cases()).toHaveLength(11);
     expect(cases().every(item => item.querySelector("a")?.getAttribute("href")?.startsWith("https://"))).toBe(true);
     fireEvent.change(hardware, { target: { value: "NVIDIA H100" } });
     fireEvent.change(load, { target: { value: "长度扫描" } });
@@ -247,7 +248,7 @@ describe("KV cache quantization topic", () => {
     expect(cases()).toHaveLength(0);
     expect(panel.getByText(/还没有这组条件的公开对照/)).toBeTruthy();
     fireEvent.click(panel.getByRole("button", { name: "重置筛选" }));
-    expect(cases()).toHaveLength(8);
+    expect(cases()).toHaveLength(11);
     fireEvent.change(load, { target: { value: "逐档加并发" } });
     expect(cases()[0].textContent).toContain("12 组中有 10 组");
     expect(cases()[0].textContent).toContain("第 99 百分位");
@@ -366,7 +367,7 @@ describe("KV reading paths and experiments", () => {
     expect(body.querySelector('a[href$="#52-accuracy-ruler-benchmark-results"]')).toBeTruthy();
     expect(body.querySelector('a[href$="#long-context-evaluations"]')).toBeTruthy();
     expect(body.querySelector('[data-card-id="paper-kvtuner"]')).toBeTruthy();
-    expect(kvQuantizationProblems.map(p => p.index)).toEqual([1, 2, 3, 4, 5]);
+    expect(kvQuantizationProblems.map(p => p.index)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
   it("separates changes to attention weights from changes to the retrieved values", () => {
@@ -444,12 +445,12 @@ describe("KV reading paths and experiments", () => {
     expect(selection.matches).toHaveLength(1);
   });
 
-  it("supports the six entry scenarios and routes to published adjacent topics", () => {
+  it("supports the seven entry scenarios and routes to published adjacent topics", () => {
     const body = document.createElement("div");
     body.innerHTML = renderTopic(root);
-    expect(body.querySelectorAll(".kv-scenarios nav a")).toHaveLength(6);
+    expect(body.querySelectorAll(".kv-scenarios nav a")).toHaveLength(7);
     const adjacent = [...body.querySelectorAll('nav[aria-label="相邻专题"] a')];
-    expect(adjacent).toHaveLength(6);
+    expect(adjacent).toHaveLength(7);
     for (const link of adjacent) {
       expect(index.topics.some(topic => link.getAttribute("href") === "/topics/" + topic.id)).toBe(true);
     }
