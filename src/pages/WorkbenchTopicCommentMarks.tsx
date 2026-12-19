@@ -220,7 +220,7 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
         </button>
       </div>)}
     </div>
-    {createPortal(<WorkbenchCommentPanel open={panel} source={source} blocks={blocks} comments={comments}
+    {createPortal(<WorkbenchCommentPanel open={panel} insideDialog={host !== document.body} source={source} blocks={blocks} comments={comments}
       discussion={discussion} drafts={drafts} sending={sending} onSaving={setSending} unavailable={unavailable}
       hidden={hidden} disabled={savingNote} onToggleMarks={() => { setHidden(!hidden); setDiscussion(undefined); }}
       onOpen={() => { setActive(undefined); setPanel(true); }} onClose={closePanel}

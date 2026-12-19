@@ -3,27 +3,28 @@ import { createPath, Link, useLocation, useNavigate, useNavigationType, useSearc
 import { ArrowDown } from "lucide-react";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import TopicCardLink, { useReadingReturn } from "./TopicCardLink";
-import KvEvidenceReview, { reviewAnchor } from "./KvEvidenceReview";
+import KvEvidenceReview, { opportunityNavigation, reviewAnchor } from "./KvEvidenceReview";
 import KvShareLink from "./KvShareLink";
 import KvQualityEvidence from "./KvQualityEvidence";
 import KvA3Evidence from "./KvA3Evidence";
+import KvBatchDuration from "./KvBatchDuration";
 import KvPageBudget, { PageBoundaryTable } from "./KvPageBudget";
 import KvAttentionError from "./KvAttentionError";
+import KvAttentionReplay, { cacheReadingId } from "./KvAttentionReplay";
 import KvBudgetTradeoff from "./KvBudgetTradeoff";
 import { kvMatcher } from "./kv-search";
-import { findExperiments, inputSizes, guideLink, guideParams, readGuideSelection, type ChangeSelection, type GuideSelection } from "./kv-experiments";
+import { findExperiments, hbmAnchor, inputSizes, guideLink, guideParams, readGuideSelection, type ChangeSelection, type GuideSelection } from "./kv-experiments";
 import KvQuantizationExample, { KvCalibration } from "./KvQuantizationExample";
 import { resolveAclGraphSearch } from "./analysis-search";
 import TopicDetailLayout from "./TopicDetailLayout";
 import type { Topic } from "./TopicPages";
 import { getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";
-import { KvMethodComparison, KvPlatformComparison } from "./KvQuantizationComparisons";
+import { experimentScope, KvMethodComparison, KvPlatformComparison } from "./KvQuantizationComparisons";
 import { analysisLink, kvTopicPath as path, kiviWindowSources, kvAscendBenchmark, kvFp8Benchmark, kvQuantizationProblems, kvQueryFusionBenchmark } from "./kv-quantization-data";
 import "./kv-quantization.css";
 import "./kv-reading.css";
 import "./kv-lab.css";
 
-const cacheReadingId = "kv-cache-reading";
 const guideSteps = [
   { id: "kv-cache-purpose", label: "缓存存什么" },
   { id: "kv-quantize-value", label: "一个数怎么量化" },
@@ -208,6 +209,7 @@ function KvServingEvidence() {
         <strong>669.64 → 671.25 秒</strong>
         <p>双卡 910B2 的 MMLU-Pro 测试中，换用动态 INT8 后，每秒输出的 token 多了 2.18%，实际生成的 token 却多了 2.42%。按原始数据复算，输出量增加得更多，整批耗时增加约 0.24%。</p>
         <a href={kvAscendBenchmark.quickTest} target="_blank" rel="noreferrer">核对 200 题单轮记录</a>
+        <Link to={analysisLink("serving-benefit") + "#kv-batch-observed"}>切换输出量，看整批耗时怎样变</Link>
       </div>
     </div>
     <p>两项实验的模型、缓存格式和请求都不同，无法从中分离硬件的影响。要定位差异，先在同一服务固定输入、输出长度和并发，核实实际算子与回退路径。再允许自然结束，按题复核输出量、质量和耗时。</p>
@@ -219,7 +221,7 @@ function KvServingEvidence() {
       <caption>MMLU-Pro 固定 200 题，每种配置各跑一轮</caption>
       <thead><tr><th scope="col">观察指标</th><th scope="col">默认 KV（BF16）</th><th scope="col">动态 INT8 KV</th></tr></thead>
       <tbody>{kvAscendBenchmark.mmluRows.map(([metric, baseline, int8]) => <tr key={metric}>
-        <th scope="row">{metric}</th><td>{baseline}</td><td>{int8}</td>
+        <th scope="row">{metric}</th><td data-label="BF16">{baseline}</td><td data-label="INT8">{int8}</td>
       </tr>)}</tbody>
     </table>
     <p><strong>每秒生成多少个 token，每秒完成多少个请求？</strong> 两组都完成了 200 个请求。用实际输出量除以整批耗时，INT8 的输出速率高了 2.18%。用完成的请求数除以各自的整批耗时，每秒完成的请求反而少了约 0.24%。</p>
@@ -228,13 +230,15 @@ function KvServingEvidence() {
       <p>从客户端最早提交到最后一条响应收完，不含启动、加载和编译。首 token 延迟（TTFT）计到第一个非空内容到达。后续 token 的平均用时（TPOT）先逐请求计算，再取平均。思考文本也计入输出量。</p>
       <p>每题最多输出 8,192 个 token。两组各有 21 题达到上限，仍计入评分。最大序列数设为 200，实际同时运行的请求数还受调度影响。<a href={kvAscendBenchmark.quickTest} target="_blank" rel="noreferrer">核对未舍入的测试记录</a></p>
     </details>
-    <details className="kv-attention-details">
+    <details className="kv-attention-details" id={hbmAnchor}>
       <summary>KV 容量增加约 78%，显存占用也会相应下降吗？</summary>
       <p>表中容量表示给定内存预算能存下多少个 token。每个 token 占用变小，引擎可以把腾出的空间继续分给缓存页。</p>
       <p>原报告已纠正显存（HBM）读数为零的解析错误。按同一时刻两卡的占用量相加，默认 KV 和 INT8 各自采到的峰值为 113,817 和 113,255 MB。INT8 组漏采了开头一段，两组生成长度也不同，无法据此算出同负载下能省多少显存。<a href={kvAscendBenchmark.quickTest} target="_blank" rel="noreferrer">查阅显存采样和纠错记录</a></p>
+      <KvShareLink to={analysisLink("serving-benefit") + "#" + hbmAnchor} label="复制显存采样说明" />
     </details>
     <p>INT8 这一轮多生成了 16,695 个 token，用户平均多等了 5.61 秒才看到首个 token，整批题晚了 1.61 秒完成。<Link to={analysisLink("model-quality") + "#kv-pairs"}>多答对 3 题，哪些题的对错变了？</Link></p>
     <KvShareLink to={analysisLink("serving-benefit") + "#kv-ascend-results"} label="复制这组计时对照" />
+    <KvBatchDuration />
     <p id="kv-gsm8k" tabIndex={-1}><strong>换一组题看质量。</strong>独立的 GSM8K 前 200 题中，默认 KV 答对 194 题（97.0%），动态 INT8 答对 195 题（97.5%）。实际输入为 761–1,654 个 token，客户端并发 8。仅 1 题从错变对，其余 199 题的对错一致。两组分别有 1、2 题达到输出长度上限，均计入分母。<a href={kvAscendBenchmark.gsm8k} target="_blank" rel="noreferrer">GSM8K 评分与截断记录</a></p>
     <KvShareLink to={analysisLink("serving-benefit") + "#kv-gsm8k"} label="复制 GSM8K 链接" />
     <p><strong>换长输入看速率。</strong>另用重复文本、并发 8、输出 512 个 token 测试。把停止接收请求后等待剩余请求完成的时间也算进去，4,096 和 16,384 个输入 token 下，INT8 的输出速率分别比默认 KV 低 3.96% 和 12.02%。这组合成输入只测了性能。<TopicCardLink to={analysisLink("serving-benefit", "pr-hust-693")}>查看平台适配条件与实验边界</TopicCardLink></p>
@@ -355,53 +359,10 @@ function QuantizationComparison({ selection: { tokens: inputTokens }, change }: 
   </>;
 }
 
-const attentionPaths = [
-  {
-    id: "restore", label: "整段还原",
-    prepare: "把三页都转换成 BF16，写进显存临时区。",
-    multiply: "再从临时区读出这些值，用 BF16 做乘法。",
-    cost: "三页缓存压缩存放，但计算前又写了一份完整的浮点数据，随后还要读回来。",
-  },
-  {
-    id: "tile", label: "分块还原",
-    prepare: "算子每次只把当前小块转换成 BF16。",
-    multiply: "用 BF16 算完这一块，再取下一块。",
-    cost: "可以省去存放全部三页的浮点临时区。每次读入一块，仍要花时间转换。",
-  },
-  {
-    id: "multiply", label: "低精度乘法",
-    prepare: "读入算子支持的低精度数据，准备与它相乘的另一组数。",
-    multiply: "用低精度的 K 或 V 做乘法，按后端要求累加。",
-    cost: "这一步可以直接用低精度数据做乘法。硬件和算子都要支持选定的格式，还要计入准备其他输入的开销。",
-  },
-] as const;
-
-function AttentionPathsFigure({ selection, change }: GuideProps) {
-  const selected = attentionPaths.find(route => route.id === selection.path)!;
-  return <figure className="kv-quant-figure kv-attention-figure">
-    <figcaption>同一份历史 KV，三种用法</figcaption>
-    <div className="kv-size-presets" role="group" aria-label="选择注意力计算路径">
-      {attentionPaths.map(route => <button type="button" key={route.label}
-        aria-pressed={route.id === selected.id} onClick={() => change({ path: route.id }, cacheReadingId)}>{route.label}</button>)}
-    </div>
-    <ol className="kv-quant-flow kv-reading-flow" aria-label="从读缓存到乘法" role="list">
-      <li>
-        <strong>显存里存着低比特 KV</strong>
-        <div className="kv-attention-pages" aria-hidden="true">
-          <span>页 1</span><span>页 2</span><span>页 3</span>
-        </div>
-      </li>
-      <li><strong>准备数据</strong><span>{selected.prepare}</span></li>
-      <li><strong>执行乘法</strong><span>{selected.multiply}</span></li>
-    </ol>
-    <p role="status">{selected.cost}</p>
-  </figure>;
-}
-
-const scenarios = [
-  ["长文放不进显存", "估算缓存大小", path + "#kv-size-latency"],
+const scenarios = (selection: GuideSelection) => [
+  ["长文放不进显存", "估算缓存大小", guideLink(selection, "kv-size-latency")],
   ["首字等得久", "查排队与读入耗时", analysisLink("serving-benefit") + "#kv-serving-metrics-title"],
-  ["越写越慢", "看每步如何读缓存", path + "#kv-cache-reading"],
+  ["越写越慢", "看每步如何读缓存", guideLink(selection, cacheReadingId)],
   ["吞吐提高，整批却更慢", "核对实际输出量", analysisLink("serving-benefit") + "#kv-benefit-cases"],
   ["压缩后仍放不下全文", "比较保留数量和位宽", analysisLink("budget-tradeoff") + "#kv-budget-16"],
   ["长文里找错了信息", "检查不同长度的质量", analysisLink("model-quality")],
@@ -425,7 +386,7 @@ function KvQuantizationGuide({ selection, change }: GuideProps) {
       <details className="kv-scenarios">
         <summary>我的场景适合 KV 量化吗？<span>按现象找答案</span></summary>
         <nav className="kv-reading-grid" aria-label="按现象找答案">
-          {scenarios.map(([symptom, next, to]) => {
+          {scenarios(selection).map(([symptom, next, to]) => {
             const Destination = to.includes("&card=") ? TopicCardLink : Link;
             return <Destination key={symptom} to={to}>
               <strong>{symptom}</strong><span>{next} →</span>
@@ -478,14 +439,9 @@ function KvQuantizationGuide({ selection, change }: GuideProps) {
     </section>
     <section aria-labelledby={cacheReadingId}>
       <h2 id={cacheReadingId} tabIndex={-1}>缓存变小以后，模型怎么算出下一个 token？</h2>
-      <p>写摘要时，推理引擎把历史 K 和 V 分成许多小块存放，每块叫一页。假设这一步要读三页，读出来的低比特数值能直接拿去做乘法吗？</p>
-      <p>缓存用低比特保存，读出来以后有些实现会把数值转换成 BF16 近似值，再做乘法。这个转换叫<strong>反量化</strong>。如果硬件和注意力实现支持对应的低精度乘法，K 或 V 也可以用低精度参与计算。</p>
-      <AttentionPathsFigure selection={selection} change={change} />
-      <p>整段还原会额外读写浮点临时区。分块还原省掉了这份临时区，仍要逐块转换。低精度乘法还取决于后端支持。判断能否加速时，需要知道模型实际走了哪条路径。</p>
-      <details className="kv-attention-details">
-        <summary>进阶：QK 和 PV 分别算什么？</summary>
-        <p>第一步用当前的 Query（Q）与历史 Key（K）做点积，得到各位置的相关性分数。分数经 softmax 转成注意力权重 P。第二步用 P 对历史 Value（V）加权求和。QK 和 PV 可以选用不同精度，乘法的累加也可以使用更高精度。</p>
-      </details>
+      <p>写摘要时，模型用当前的查询 Q 和前文各个位置的键 K 作比较，判断该关注哪些位置，再按关注程度汇总这些位置的值 V。假设这一步需要查三页历史。</p>
+      <p>三页都用 4 位保存。读出来后，可以先把数值还原成近似的浮点数再乘，这一步叫<strong>反量化</strong>。也可以让支持相应格式的算子直接做低精度乘法。切换路径，看看中间多了什么。</p>
+      <KvAttentionReplay selection={selection} change={change} />
       <div className="kv-guide-links">
         <Link to={analysisLink("quantization-granularity")}>K 和 V 怎么分组</Link>
         <Link to={analysisLink("paged-layout")}>量化缓存怎么分页</Link>
@@ -555,7 +511,7 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
     setPendingSelection(updated);
     // Keep the control under the pointer while updating the shareable URL.
     editing.current = true;
-    navigate({ search: params.toString(), hash: "#" + anchor }, { replace: true, preventScrollReset: true });
+    navigate({ search: params.toString(), hash: "#" + anchor }, { replace: true, state: location.state, preventScrollReset: true });
   };
   const restoreReading = useReadingReturn();
   const fragment = location.hash.slice(1);
@@ -569,6 +525,7 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
     if (restoreReading(location, cardId) || cardId || query.has("panel")) return;
     const target = focusId.startsWith("kv-") && document.getElementById(focusId);
     if (target) {
+      if (target instanceof HTMLDetailsElement && focusId === hbmAnchor) target.open = true;
       const heading = target.matches("details") ? target.querySelector("summary") ?? target : target;
       heading.scrollIntoView({ block: "start" });
       heading.focus({ preventScroll: true });
@@ -601,6 +558,7 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
       renderProgressLinks={problem => <Link className="kv-review-jump" to={analysisLink(problem.id) + "#" + reviewAnchor(problem.id)}>
         对照 {problem.papers.length + problem.prs.length} 份材料和原文 <ArrowDown size={14} aria-hidden="true" />
       </Link>}
-      renderRelatedEvidence={RelatedEvidence} />}
+      opportunityNavigation={opportunityNavigation} renderRelatedEvidence={RelatedEvidence}
+      renderExperimentScope={experimentScope} />}
   </TopicDetailLayout>;
 }

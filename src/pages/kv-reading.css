@@ -52,7 +52,26 @@
   color: var(--brand-primary);
 }
 .kv-quant-guide :is(.kv-quality, .kv-error, .kv-case summary), .kv-case { scroll-margin-top: calc(var(--header-height) + 1rem); }
-.kv-problem-inset [tabindex="-1"] { scroll-margin-top: calc(var(--header-height) + 5rem); }
+.kv-problem-inset [tabindex="-1"], #kv-ascend-hbm > summary { scroll-margin-top: calc(var(--header-height) + 5rem); }
+
+/* Keep the shared launcher reachable without covering measurements. The
+   workbench mounts it next to the shell, the public reader inside it. */
+@media screen and (max-width: 768px) {
+  .site-shell-root:has(.kv-topic) :is(.site-header-inner, .site-mirror-banner-inner) {
+    padding-right: calc(48px + max(12px, env(safe-area-inset-right)));
+  }
+  .site-shell-root:has(.kv-topic) > .research-assistant,
+  .site-shell-root:has(.kv-topic) ~ .research-assistant {
+    --assistant-logo-size: 40px;
+    z-index: 91;
+    right: max(12px, env(safe-area-inset-right));
+    top: calc((var(--header-height) - var(--assistant-logo-size)) / 2);
+    bottom: auto;
+  }
+}
+@media screen and (max-width: 435px) {
+  .site-shell-root:has(.kv-topic) .site-brand-text { display: none; }
+}
 .kv-scores tr:last-child, .kv-pairs td:has(strong) { color: var(--brand-primary); background: var(--brand-soft); }
 .kv-scores caption, .kv-pairs caption { margin-bottom: 0.5rem; }
 .kv-error table {

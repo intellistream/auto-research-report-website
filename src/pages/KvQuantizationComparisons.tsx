@@ -1,6 +1,6 @@
-import TopicCardLink from "./TopicCardLink";
+import TopicCardLink, { TopicReadingLink } from "./TopicCardLink";
 import KvShareLink from "./KvShareLink";
-import { bitWidths, guideLink, loads, platforms, type Bits, type ChangeSelection, type GuideSelection } from "./kv-experiments";
+import { bitWidths, experimentCount, experimentSearch, guideLink, loads, platformCount, platformFilters, platforms, type Bits, type ChangeSelection, type GuideSelection } from "./kv-experiments";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { analysisLink, kvquantPdf } from "./kv-quantization-data";
@@ -78,6 +78,16 @@ export function KvMethodComparison(props: ComparisonProps) {
   </section>;
 }
 
+export function experimentScope(keyword: string) {
+  const filters = platformFilters(keyword);
+  return <p className="kv-scope-note" data-selection-ignore="true">
+    实验检索共 {experimentCount} 个入口，含导引的 {platformCount} 组平台对照和质量、计时等记录。
+    {filters && <TopicReadingLink to={guideLink(filters, "kv-platforms")}>
+      {keyword.trim() ? "用相同条件看导引" : "查看导引的平台对照"}
+    </TopicReadingLink>}
+  </p>;
+}
+
 export function KvPlatformComparison({ selection, change }: ComparisonProps) {
   const { platform, load, matches, opened } = selection;
   function filter(newPlatform: string, newLoad: string) {
@@ -102,6 +112,12 @@ export function KvPlatformComparison({ selection, change }: ComparisonProps) {
           <button type="button" onClick={() => filter("", "")} disabled={!platform && !load && opened.length === 0}>重置筛选</button>
         </div>
       </div>
+      <p className="kv-scope-note">
+        导引共 {platformCount} 组平台对照。实验检索还含质量、计时等记录，共 {experimentCount} 个入口。
+        <span data-selection-ignore="true"><TopicReadingLink to={experimentSearch(selection)}>
+          {platform || load ? "用相同条件检索实验" : "查看全部实验"}
+        </TopicReadingLink></span>
+      </p>
       {matches.length === 0 && <p className="kv-case-empty">本页还没有这组条件的公开对照。可放宽一项筛选，其他平台的数字不能直接套用。</p>}
       {matches.map(item => <details key={item.id} className="kv-case" id={"kv-" + item.id} open={opened.includes(item.id)}>
         <summary onClick={event => {

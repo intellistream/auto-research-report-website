@@ -10,7 +10,8 @@ export type KvConditions = {
 
 function normalize(value: string) {
   return value.normalize("NFKC").toLowerCase()
-    .replace(/(\d),(?=\d{3}(?:\D|$))/g, "$1")
+    // Keep thousands together without treating the 2 in "910B2,512" as a number.
+    .replace(/\b\d{1,3}(?:,\d{3})+(?!\d)/g, digits => digits.replaceAll(",", ""))
     .replace(/(\d+)\s+k\b/g, "$1k")
     .replace(/(?:昇腾|ascend)\s*(a[235]|910b2)\b/g, "昇腾 $1")
     .replace(/nvidia\s*([hab][12]00)\b/g, "nvidia $1")
@@ -22,8 +23,13 @@ function normalize(value: string) {
     .replace(/动态\s*int8/g, "动态int8 动态量化");
 }
 
+export function kvTerms(keyword: string) {
+  return normalize(keyword).split(/[\s,、;]+/).filter(Boolean);
+}
+
 export function kvMatcher(keyword: string) {
-  const terms = normalize(keyword).trim().split(/\s+/).filter(Boolean);
+  const terms = kvTerms(keyword);
+  if (!terms.length && keyword.trim()) return () => false;
   return (text: string, conditions?: KvConditions) => {
     const clean = normalize(text.replace(/https?:\/\/\S+|\b(?=[a-f\d]*[a-f])[a-f\d]{7,64}\b/gi, " "));
     const merged = clean.replace(/\s+/g, "");

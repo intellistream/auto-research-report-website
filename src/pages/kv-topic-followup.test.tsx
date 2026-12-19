@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import index from "../../public/word-reports/topics.json";
@@ -12,7 +12,8 @@ import { reviews, reviewAnchor } from "./KvEvidenceReview";
 import { analysisLink, kvQuantizationProblems } from "./kv-quantization-data";
 import { a3Rows } from "./kv-a3";
 import { alignChoices, blockChoices, pageBudget } from "./kv-page-budget";
-import { findExperiments, guideLink, readGuideSelection } from "./kv-experiments";
+import { experimentSearch, findExperiments, guideLink, loads, platformFilters, platforms, readGuideSelection } from "./kv-experiments";
+import { baselineRun, batchCases, breakEvenTokens, int8Run } from "./kv-batch";
 
 const base = "/topics/kv-quantization";
 function Location() {
@@ -33,6 +34,42 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const urls = (q: string) => findExperiments(q).map(hit => hit.to);
 
 describe("KV queries use reported conditions", () => {
+  it("connects the 11 guide comparisons and 22 experiment entries without dropping extra filters", () => {
+    expect(urls("")).toHaveLength(22);
+    expect(readGuideSelection(new URLSearchParams()).matches).toHaveLength(11);
+    for (const platform of ["", ...platforms]) {
+      for (const load of ["", ...loads]) {
+        const search = new URL(experimentSearch({ platform, load }), "https://example.org").searchParams;
+        const q = search.get("q") ?? "";
+        expect(platformFilters(q)).toEqual({ platform, load });
+        const guide = readGuideSelection(new URLSearchParams({ platform, load }));
+        const results = findExperiments(q).map(hit => hit.id).filter(Boolean);
+        expect(results).toEqual(guide.matches.map(row => row.id));
+      }
+    }
+    expect(platformFilters("910B2，16K，并发8")).toBeUndefined();
+    expect(platformFilters("H100 C8")).toBeUndefined();
+    expect(platformFilters("，；")).toBeUndefined();
+    view("?view=analysis&panel=materials&q=910B2， 并发8&kind=experiment");
+    expect(document.querySelectorAll(".acl-experiment-results li")).toHaveLength(2);
+    fireEvent.click(screen.getByText("用相同条件看导引"));
+    expect(document.querySelectorAll(".kv-case")).toHaveLength(1);
+    expect((screen.getByLabelText("硬件平台") as HTMLSelectElement).value).toBe("昇腾 910B2");
+  });
+
+  it("accepts pasted lists of conditions without splitting thousands or changing the C8 filter", () => {
+    const target = urls("910B2 16K 并发8");
+    expect(target).toHaveLength(1);
+    for (const q of ["910B2，16K，并发8", "910B2, 16K, 并发8", "昇腾910B2、16,384；并发 8", "910B2;16，384, 并发：8"]) {
+      expect(urls(q)).toEqual(target);
+    }
+    expect(urls("910B2,512")).toEqual(urls("910B2 512"));
+    expect(urls("910B2，16K，C8")).toEqual([]);
+    expect(urls("H100、C8")).toEqual([]);
+    expect(urls("A3；C8")).toHaveLength(3);
+    expect(urls("，，；")).toEqual([]);
+  });
+
   it("does not index concurrency suffixes or commit hashes as C8 formats", () => {
     expect(urls("C8")).toEqual(urls("昇腾 A3 C8"));
     expect(urls("C8")).toHaveLength(3);
@@ -74,6 +111,20 @@ describe("KV queries use reported conditions", () => {
 });
 
 describe("KV demonstration link", () => {
+  it.each(["kv-size-latency", "kv-cache-reading"])("retains the same selection via scenario and chapter links to %s", id => {
+    const query = "?largest=1.2&group=2&tokens=4000&path=tile&used=129&bits=4&mode=v&platform=" + encodeURIComponent("昇腾") + "+910B2";
+    view(query + "#kv-platforms");
+    const chapter = document.querySelector<HTMLAnchorElement>('.kv-guide-nav a[href$="#' + id + '"]')!;
+    const entry = document.querySelector<HTMLAnchorElement>('.kv-scenarios a[href$="#' + id + '"]')!;
+    expect(entry.href).toBe(chapter.href);
+    fireEvent.click(entry);
+    expect(screen.getByTestId("url").textContent).toBe(query + "#" + id);
+    expect((screen.getByLabelText("摘要输入长度") as HTMLInputElement).value).toBe("4000");
+    expect(screen.getByRole("button", { name: "分块还原" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByText("后退"));
+    expect(screen.getByTestId("url").textContent).toBe(query + "#kv-platforms");
+  });
+
   it("shares the example, reading path and experiment settings together", async () => {
     const copy = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
@@ -255,7 +306,119 @@ describe("Holding the byte budget fixed", () => {
   });
 });
 
+describe("Following the same three pages through attention", () => {
+  it("compares the same step, preserves existing settings and shares a paused frame", async () => {
+    const copy = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+    const start = view("?tokens=4000&used=129#kv-cache-reading");
+    const replay = () => within(document.querySelector<HTMLElement>(".kv-attention-figure")!);
+    const button = (name: string) => replay().getByRole("button", { name });
+    fireEvent.click(button("下一步"));
+    for (const [name, count, message, precision] of [
+      ["整段还原", 3, "完整副本", "FP16"],
+      ["分块还原", 1, "这一小块", "FP16"],
+      ["低精度乘法", 1, "与 K 相乘的 Q", "FP4"],
+    ] as const) {
+      fireEvent.click(button(name));
+      expect(button("2 准备").getAttribute("aria-current")).toBe("step");
+      expect(replay().getByRole("status").textContent).toContain(message);
+      expect(document.querySelectorAll('.kv-replay-pages [data-read="true"]')).toHaveLength(count);
+      expect(document.querySelector(".kv-path-details dl:not([hidden]) dd")?.textContent).toContain(precision);
+    }
+    fireEvent.click(button("3 乘法"));
+    fireEvent.click(button("复制这一步"));
+    await screen.findByText("已复制");
+    const url = new URL(copy.mock.calls[0][0]);
+    expect(url.search + url.hash).toBe("?tokens=4000&path=multiply&step=3&used=129#kv-cache-reading");
+    start.unmount();
+    view(url.search + url.hash);
+    expect(button("播放")).toBeTruthy();
+    expect(button("3 乘法").getAttribute("aria-current")).toBe("step");
+    fireEvent.click(button("下一步"));
+    expect(button("下一步").hasAttribute("disabled")).toBe(true);
+    expect(document.querySelectorAll('.kv-replay-pages [data-read="true"]')).toHaveLength(0);
+    fireEvent.click(button("回到第一步"));
+    expect(screen.getByTestId("url").textContent).not.toContain("step=");
+    for (const step of ["0", "2.5", "5", "nan"]) {
+      expect(readGuideSelection(new URLSearchParams({ step })).step).toBe(1);
+    }
+  });
+
+  it("plays only on request, pauses, ends at release and cancels on navigation", () => {
+    vi.useFakeTimers();
+    try {
+      const first = view("?path=tile#kv-cache-reading");
+      const replay = within(document.querySelector<HTMLElement>(".kv-attention-figure")!);
+      const tick = () => act(() => { vi.advanceTimersByTime(4000); });
+      const click = (name: string) => fireEvent.click(replay.getByRole("button", { name }));
+      const current = () => document.querySelector('[aria-current="step"]')?.textContent;
+      tick();
+      expect(current()).toBe("1 读取");
+      click("播放");
+      tick();
+      click("暂停");
+      tick();
+      expect(current()).toBe("2 准备");
+      click("播放");
+      tick();
+      tick();
+      tick();
+      expect(current()).toBe("4 释放");
+      click("重播");
+      expect(current()).toBe("1 读取");
+      first.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe("Reading an observation and checking its source", () => {
+  it("links every opportunity to its stages and all 20 observation rows back to their stage", () => {
+    let count = 0;
+    for (const problem of kvQuantizationProblems) {
+      const reader = view("?view=analysis&problem=" + problem.id);
+      const { rows, stages } = reviews[problem.id];
+      const links = document.querySelectorAll<HTMLAnchorElement>(".kv-opportunity-links a");
+      expect(links).toHaveLength(stages.length);
+      for (const [i, stage] of stages.entries()) {
+        fireEvent.click(links[i]);
+        expect(document.activeElement?.id).toBe(links[i].hash.slice(1));
+        expect(document.querySelector(".kv-stages a[aria-current]")?.textContent).toBe(stage.label);
+        const panel = document.querySelector(".kv-stage-reading:not([hidden])")!;
+        expect(panel.textContent).toContain(stage.limit);
+        expect(panel.textContent).toContain(stage.test);
+        const refs = rows.filter(row => row.stage === stage.id);
+        expect(refs.length).toBeGreaterThan(0);
+        for (const row of refs) {
+          fireEvent.click(screen.getByText("定位 " + row.name));
+          expect(document.activeElement?.getAttribute("data-evidence")).toBe(row.ref);
+          expect(document.activeElement?.getAttribute("data-matched")).toBe("true");
+          fireEvent.click(document.activeElement!.querySelector("a[href*='#kv-mechanism-']")!);
+          expect(document.activeElement?.id).toBe(links[i].hash.slice(1));
+          count++;
+        }
+        fireEvent.click(screen.getByText(/回到研究机会/));
+        expect(document.activeElement?.id).toBe("kv-opportunity-" + problem.id);
+      }
+      reader.unmount();
+    }
+    expect(count).toBe(20);
+  });
+
+  it("keeps the history and query branches separate on direct entry and after card close", () => {
+    const entry = "?view=analysis&problem=attention-consumption#kv-mechanism-attention-consumption-query";
+    view(entry);
+    expect(document.querySelector(".kv-stage-reading:not([hidden])")?.textContent).toContain("两侧都保留 FP8 缓存");
+    const currentSources = () => [...document.querySelectorAll('[data-matched="true"]')].map(node => node.getAttribute("data-evidence"));
+    expect(currentSources()).toEqual(["vLLM-24914"]);
+    fireEvent.click(screen.getByRole("link", { name: "vLLM #24914" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭卡片详情" }));
+    expect(screen.getByTestId("url").textContent).toBe(entry);
+    expect(currentSources()).toEqual(["vLLM-24914"]);
+    fireEvent.click(document.querySelector(".kv-stages a")!);
+    expect(currentSources()).toEqual(["BitDecoding-mechanism"]);
+  });
+
   it("uses every card exactly once and resolves the cited reference on that card", () => {
     expect(Object.keys(reviews).sort()).toEqual(kvQuantizationProblems.map(p => p.id).sort());
     for (const p of kvQuantizationProblems) {
@@ -380,10 +543,69 @@ describe("Reading an observation and checking its source", () => {
     expect(rows).toContainEqual([0.09621836459523522, 0.09628791624759424].map(t => (t * 1000).toFixed(2)));
     expect(pair.getByText(/TPOT/)).toBeTruthy();
     expect(urls("910B2 TPOT")).toEqual([analysisLink("serving-benefit") + "#kv-ascend-results"]);
-    expect(urls("910B2 HBM")).toEqual(urls("910B2 TTFT"));
+    expect(urls("910B2 TTFT")).toEqual(urls("910B2 TPOT"));
     expect(urls("910B2 并发 200")).toEqual([]);
     expect(screen.getByText(/113,817 和 113,255 MB/).textContent).toContain("漏采");
     expect(urls("910B2 TPOT")).toEqual(urls("910B2 请求完成速率"));
     expect(urls("910B2 TPOT 16K")).toEqual([]);
+  });
+
+  it("uses unrounded observed rates and distinguishes a hypothetical time from a measurement", async () => {
+    expect(int8Run.rate).toBeCloseTo(1051.52811918994, 10);
+    expect(baselineRun.rate).toBeCloseTo(1029.119426830694, 10);
+    expect(int8Run.seconds - baselineRun.seconds).toBeCloseTo(1.60643474, 7);
+    expect(breakEvenTokens).toBeCloseTo(704146.788695, 5);
+    expect(batchCases[1].seconds).toBeCloseTo(655.3709667136, 8);
+    expect(Math.floor(breakEvenTokens) / int8Run.rate).toBeLessThan(baselineRun.seconds);
+    expect(Math.ceil(breakEvenTokens) / int8Run.rate).toBeGreaterThan(baselineRun.seconds);
+    const copy = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+    const start = view("?view=analysis&panel=materials&q=910B2+等输出&kind=experiment");
+    const result = () => screen.getByRole("link", { name: /MMLU-Pro.*等输出/ });
+    fireEvent.click(result());
+    const visible = () => document.querySelector(".kv-duration-case:not([hidden])")!.textContent!;
+    expect(visible()).toContain("早 14.27 秒");
+    expect(visible()).toContain("未实测");
+    fireEvent.click(screen.getByRole("link", { name: "实际输出" }));
+    expect(visible()).toContain("原始实测");
+    expect(visible()).toContain("晚 1.61 秒");
+    fireEvent.click(screen.getByRole("link", { name: "耗时持平点" }));
+    expect(visible()).toContain("约 704,147");
+    expect(visible()).toContain("未实测");
+    fireEvent.click(screen.getByRole("button", { name: "复制整批耗时对照" }));
+    await screen.findByText("已复制");
+    const link = new URL(copy.mock.calls[0][0]);
+    expect(link.hash).toBe("#kv-batch-balance");
+    fireEvent.click(screen.getByText("后退"));
+    expect(document.activeElement).toBe(result());
+    start.unmount();
+    view(link.search + link.hash);
+    expect(document.activeElement?.id).toBe("kv-batch-balance");
+    expect(visible()).toContain("固定速率推算");
+  });
+
+  it("opens the HBM sampling limits, shares that disclosure and restores the filtered result", async () => {
+    const target = analysisLink("serving-benefit") + "#kv-ascend-hbm";
+    for (const q of ["910B2 HBM", "910B2，显存占用", "910B2 显存采样", "ＨＢＭ"]) expect(urls(q)).toEqual([target]);
+    const entry = "?view=analysis&panel=materials&q=910B2+HBM&kind=experiment";
+    const copy = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+    const first = view(entry);
+    const hit = () => screen.getByRole("link", { name: /MMLU-Pro.*HBM/ });
+    fireEvent.click(hit());
+    const details = () => document.querySelector<HTMLDetailsElement>("#kv-ascend-hbm")!;
+    expect(details().open).toBe(true);
+    expect(document.activeElement).toBe(details().querySelector("summary"));
+    fireEvent.click(screen.getByRole("button", {name:"复制显存采样说明"}));
+    await screen.findByText("已复制");
+    const link = new URL(copy.mock.calls[0][0]);
+    expect(link.pathname + link.search + link.hash).toBe(target);
+    fireEvent.click(screen.getByText("后退"));
+    expect(document.activeElement).toBe(hit());
+    expect(screen.getByTestId("url").textContent).toBe(entry);
+    first.unmount();
+    view(link.search + link.hash);
+    expect(details().open).toBe(true);
+    expect(details().textContent).toContain("漏采");
   });
 });

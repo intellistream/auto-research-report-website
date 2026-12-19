@@ -1,9 +1,11 @@
 import { analysisLink, kvTopicPath } from "./kv-quantization-data";
 import { alignChoices, blockChoices } from "./kv-page-budget";
-import { kvMatcher, type KvConditions } from "./kv-search";
+import { kvMatcher, kvTerms, type KvConditions } from "./kv-search";
+import { batchAnchor } from "./kv-batch";
 import { platformCases, qualityByBits } from "./kv-quantization-comparisons";
 
 export const bitWidths = [2, 3, 4] as const;
+export const hbmAnchor = "kv-ascend-hbm";
 export type Bits = keyof typeof qualityByBits;
 export const platforms = [...new Set(platformCases.map(row => row.platform))];
 export const loads = [...new Set(platformCases.map(row => row.load))];
@@ -12,6 +14,7 @@ export type ErrorMode = keyof typeof errorModes;
 
 export const inputSizes = { min: 1_000, max: 120_000, step: 1_000, initial: 64_000 };
 const paths = ["restore", "tile", "multiply"] as const;
+export const replaySteps = ["读取", "准备", "乘法", "释放"] as const;
 
 function rangeValue(value: string | null, min: number, max: number, step: number, fallback: number) {
   if (!value || !/^\d+(\.\d+)?$/.test(value)) return fallback;
@@ -31,20 +34,22 @@ export function readGuideSelection(query: URLSearchParams) {
   const split = query.get("group") === "2";
   const tokens = rangeValue(query.get("tokens"), inputSizes.min, inputSizes.max, inputSizes.step, inputSizes.initial);
   const path = paths.find(option => option === query.get("path")) ?? "restore";
+  const step = rangeValue(query.get("step"), 1, replaySteps.length, 1, 1);
   const occupancy = rangeValue(query.get("used"), 1, 256, 1, 128);
   const block: number = blockChoices.find(n => String(n) === query.get("block")) ?? 128;
   const align: number = alignChoices.find(n => String(n) === query.get("align")) ?? 0;
-  return { platform, load, bits, mode, opened, matches, largest, split, tokens, path, occupancy, block, align };
+  return { platform, load, bits, mode, opened, matches, largest, split, tokens, path, step, occupancy, block, align };
 }
 export type GuideSelection = ReturnType<typeof readGuideSelection>;
 export type ChangeSelection = (changes: Partial<Omit<GuideSelection, "matches">>, anchor: string) => void;
 
-export function guideParams({ bits, mode, platform, load, opened, largest, split, tokens, path, occupancy, block, align }: Partial<GuideSelection>) {
+export function guideParams({ bits, mode, platform, load, opened, largest, split, tokens, path, step, occupancy, block, align }: Partial<GuideSelection>) {
   const params = new URLSearchParams();
   if (largest !== undefined && largest !== 8) params.set("largest", String(largest));
   if (split) params.set("group", "2");
   if (tokens && tokens !== inputSizes.initial) params.set("tokens", String(tokens));
   if (path && path !== "restore") params.set("path", path);
+  if (step && step !== 1) params.set("step", String(step));
   if (occupancy && occupancy !== 128) params.set("used", String(occupancy));
   if (block && block !== 128) params.set("block", String(block));
   if (align) params.set("align", String(align));
@@ -124,7 +129,7 @@ const experiments: Experiment[] = [
   {
     conditionsIndex: { platform: "昇腾 910B2", formats: ["bf16", "int8"], lengths: [], metrics: ["ttft", "tpot", "吞吐"] },
     title: "MMLU-Pro · 输出速度与整批耗时", detail: "昇腾 910B2 · Qwen3.5-35B-A3B · 200 题 · TTFT、TPOT 与请求完成速率",
-    to: analysisLink("serving-benefit") + "#kv-ascend-results", terms: "动态 INT8 BF16 首字延迟 平均后续 token 耗时 输出吞吐 请求吞吐 请求/秒 HBM 显存占用 KV 容量",
+    to: analysisLink("serving-benefit") + "#kv-ascend-results", terms: "动态 INT8 BF16 首字延迟 平均后续 token 耗时 输出吞吐 请求吞吐 请求/秒 HBM 显存占用 显存采样 显存峰值 KV 容量 假设等量 等输出 耗时持平点",
   },
   {
     conditionsIndex: { platform: "昇腾 910B2", formats: ["bf16", "int8"], lengths: [], concurrency: 8 },
@@ -133,10 +138,50 @@ const experiments: Experiment[] = [
   },
 ];
 
+export const experimentCount = experiments.length;
+export const platformCount = platformCases.length;
+
+type Filters = Pick<GuideSelection, "platform" | "load">;
+const platformCode = (platform: string) => platform.split(" ").at(-1) ?? "";
+
+export function experimentSearch({ platform, load }: Filters) {
+  const query = [platformCode(platform), load].filter(Boolean).join(" ");
+  const params = new URLSearchParams({ view: "analysis", panel: "materials" });
+  if (query) params.set("q", query);
+  params.set("kind", "experiment");
+  return kvTopicPath + "?" + params;
+}
+
+// Only offer a reverse shortcut for a complete, representable set of conditions.
+// "910B2 16K" must not silently lose the length when mapped to the two selectors.
+const filterKey = (query: string) => kvTerms(query).sort().join(" ");
+const filters = new Map<string, Filters>();
+for (const platform of ["", ...platforms]) {
+  for (const load of ["", ...loads]) {
+    for (const name of [platform, platformCode(platform)]) filters.set(filterKey(name + " " + load), { platform, load });
+  }
+}
+export function platformFilters(keyword: string) {
+  const key = filterKey(keyword);
+  return key || !keyword.trim() ? filters.get(key) : undefined;
+}
+
 export function findExperiments(keyword: string) {
-  const input = keyword.trim().toLowerCase();
+  const input = keyword.normalize("NFKC").trim().toLowerCase();
   if (input.startsWith("#")) return [];
   const match = kvMatcher(input);
-  return experiments.filter(({ id, title, detail, terms, conditionsIndex }) =>
+  const hits = experiments.filter(({ id, title, detail, terms, conditionsIndex }) =>
     id === input || match([title, detail, terms].join(" "), conditionsIndex));
+  return hits.map(hit => {
+    if (!hit.to.endsWith("#kv-ascend-results")) return hit;
+    const base = analysisLink("serving-benefit") + "#";
+    if (/hbm|显存/.test(input)) return {
+      ...hit, to: base + hbmAnchor, title: "MMLU-Pro · 显存占用与采样限制（HBM）",
+    };
+    if (/等量|等输出|持平/.test(input)) return {
+      ...hit, to: base + batchAnchor(input.includes("持平") ? "balance" : "equal"),
+      title: "MMLU-Pro · 等输出与耗时持平点（固定速率推算）",
+    };
+    return hit;
+  });
 }

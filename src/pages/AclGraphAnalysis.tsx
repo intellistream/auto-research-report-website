@@ -112,11 +112,13 @@ export default function AclGraphAnalysis({
   copy = {},
   renderRelatedEvidence,
   renderProgressLinks,
+  opportunityNavigation,
   renderProblemReading,
   paginateProblems = false,
   browseAllMaterials = false,
   keepReadingHistory = false,
   searchExperiments,
+  renderExperimentScope,
   materialMatcher,
 }: {
   problems?: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string;
@@ -135,12 +137,14 @@ export default function AclGraphAnalysis({
   copy?: AnalysisCopy;
   renderRelatedEvidence?: (problem: AclGraphProblem) => ReactNode;
   renderProgressLinks?: (problem: AclGraphProblem) => ReactNode;
+  opportunityNavigation?: (problem: AclGraphProblem) => { anchor: string; links: ReactNode };
   renderProblemReading?: (problem: AclGraphProblem, openCard: (card: AclGraphCard, context?: EvidenceContext) => void) => ReactNode;
   paginateProblems?: boolean;
   browseAllMaterials?: boolean;
   keepReadingHistory?: boolean;
   materialMatcher?: (keyword: string) => (text: string) => boolean;
   searchExperiments?: (keyword: string) => readonly { title: string; detail: string; to: string }[];
+  renderExperimentScope?: (keyword: string) => ReactNode;
 }) {
   const problems = useMemo(() => problemGroups ? problemGroups.flatMap(group => group.problems) : ungroupedProblems, [problemGroups, ungroupedProblems]);
   const labels: ProblemLabels = {
@@ -364,6 +368,7 @@ export default function AclGraphAnalysis({
   const QuestionSubheading = problemGroups ? "h4" : "h3";
   function renderProblem({ problem, papers, prs }: (typeof filteredProblems)[number]) {
         const reading = selectedProblem === problem ? renderProblemReading?.(problem, openCard) : undefined;
+        const opportunity = !isMaterialSearch ? opportunityNavigation?.(problem) : undefined;
         return <section
         key={problem.id}
         id={`problem-${problem.id}`}
@@ -400,8 +405,10 @@ export default function AclGraphAnalysis({
             </div>
             <div className="acl-gap-step acl-gap-opportunity">
               {copy.showStepTags !== false && <span className="acl-gap-step-tag">03</span>}
-              <QuestionSubheading data-report-pointer={pointerFor(problem, 2)}>{problem.assessment ? "下一步判断" : labels.opportunity}</QuestionSubheading>
+              <QuestionSubheading data-report-pointer={pointerFor(problem, 2)} id={opportunity?.anchor}
+                tabIndex={opportunity ? -1 : undefined}>{problem.assessment ? "下一步判断" : labels.opportunity}</QuestionSubheading>
               <p data-report-pointer={pointerFor(problem, 2, 0)}>{problem.gap.researchOpportunity.trim() || problem.assessment?.reason || "暂无明确研究机会。"}</p>
+              {opportunity?.links}
             </div>
           </div>
           {problem.gap.keyTakeaway && <div className="acl-gap-takeaway"><strong data-report-pointer={pointerFor(problem, 3)}>关键判断</strong><p data-report-pointer={pointerFor(problem, 3, 0)}>{problem.gap.keyTakeaway}</p></div>}
@@ -510,6 +517,7 @@ export default function AclGraphAnalysis({
       <p role="status">{resultLabel}</p>
       {typeFilters}
     </div>}
+    {showMaterialResults && includeExperiments && renderExperimentScope?.(keyword)}
     {experiments.length > 0 && <details className="acl-experiment-results" key={kindFilter + ":" + keyword}
       open={kindFilter === "experiment" || !!keyword.trim()}>
       <summary>实验对照 · {experiments.length} 项</summary>

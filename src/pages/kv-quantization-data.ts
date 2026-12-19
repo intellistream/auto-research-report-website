@@ -1,3 +1,4 @@
+import { baselineRun, batchNumber, int8Run } from "./kv-batch";
 import type { AclGraphProblem } from "./aclgraph-analysis";
 import { budgetProblem } from "./kv-budget-research";
 import { a3Transfer } from "./kv-a3";
@@ -21,7 +22,7 @@ export const kvTunerTable = kvTunerPdf + "#page=9";
 const kitty = "https://proceedings.mlsys.org/paper_files/paper/2026/hash/e4d8d1b5120be349d3fff8878650cf45-Abstract-Conference.html";
 const kittyPdf = "https://proceedings.mlsys.org/paper_files/paper/2026/file/e4d8d1b5120be349d3fff8878650cf45-Paper-Conference.pdf";
 const bitdecoding = "https://ieeexplore.ieee.org/document/11408481/";
-const bitdecodingPdf = "https://arxiv.org/pdf/2503.18773v3";
+export const bitdecodingPdf = "https://arxiv.org/pdf/2503.18773v3";
 const rethink = "https://proceedings.mlsys.org/paper_files/paper/2025/hash/26289c647c6828e862e271ca3c490486-Abstract-Conference.html";
 const rethinkPdf = "https://proceedings.mlsys.org/paper_files/paper/2025/file/26289c647c6828e862e271ca3c490486-Paper-Conference.pdf";
 const perHeadPr = "https://github.com/vllm-project/vllm/pull/30141";
@@ -44,12 +45,12 @@ export const kvAscendBenchmark = {
   mmluRows: [
     ["引擎报告的 KV 容量（token）", "1,293,312", "2,305,832"],
     ["正确题数", "142/200", "145/200"],
-    ["实际输出（token）", "689,141", "705,836"],
-    ["输出速率（token/s）", "1,029.12", "1,051.53"],
-    ["请求完成速率（请求/秒）", "0.29867", "0.29795"],
+    ["实际输出（token）", batchNumber(baselineRun.tokens, 0), batchNumber(int8Run.tokens, 0)],
+    ["输出速率（token/s）", batchNumber(baselineRun.rate), batchNumber(int8Run.rate)],
+    ["请求完成速率（请求/秒）", batchNumber(baselineRun.requestsPerSecond, 5), batchNumber(int8Run.requestsPerSecond, 5)],
     ["平均首 token 延迟（TTFT，秒）", "23.65", "29.26"],
     ["平均后续 token 耗时（TPOT，毫秒）", "96.22", "96.29"],
-    ["完成整批请求（秒）", "669.64", "671.25"],
+    ["完成整批请求（秒）", batchNumber(baselineRun.seconds), batchNumber(int8Run.seconds)],
   ],
 } as const;
 
