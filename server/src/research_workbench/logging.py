@@ -78,7 +78,21 @@ class MetadataOnlyFormatter(logging.Formatter):
     SCALAR_VALUES = {
         "stage": {"answer", "answer_context"},
         "selection_mode": {"full", "relevance", "representative"},
-        "model": {"deepseek-v4.1-flash", "glm-5.3", "kimi-k2.5", "jev-1.14"},
+        "model": {
+            "deepseek-v4.1-flash",
+            "glm-5.3",
+            "kimi-k2.5",
+            "jev-1.14",
+            "DeepSeek-V4.1-Flash-1214-W8A8",
+        },
+        "provider": {"gennova-9470", "opencode"},
+        "provider_outcome": {
+            "completed",
+            "provably_unsent",
+            "confirmed_rejection",
+            "cloudflare_gateway_html",
+            "sent_unknown",
+        },
         "finish_reason": {
             "stop",
             "length",
