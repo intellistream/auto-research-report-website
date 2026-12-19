@@ -1,6 +1,7 @@
 """Engine needs only host factories, never a website/core/SAGE installation."""
 
 import asyncio
+import gc
 import runpy
 import socket
 import subprocess
@@ -174,3 +175,47 @@ def test_failed_stage_does_not_poison_next_independent_stage():
     second = Host()
     assert asyncio.run(runner.run(envelope, second, None, Cancellation())) is second.receipt
     assert second.calls == 1 and bridge.closed == 2
+
+
+def test_preparation_is_consumed_without_second_availability_probe():
+    host, bridge = Host(), Isolated()
+    runner = SageStageRunner(bridge)
+    envelope = SimpleNamespace(heavy_backend="sage")
+    runner.prepare(envelope, host)
+    bridge.available = False
+    assert asyncio.run(runner.run(envelope, host, None, Cancellation())) is host.receipt
+    assert bridge.probes == host.calls == 1
+    assert len(runner._prepared) == 0
+
+
+def test_direct_run_still_fails_closed_without_preparation():
+    host, bridge = Host(), Isolated(available=False)
+    with pytest.raises(HostError, match="^sage_backend_unavailable$"):
+        asyncio.run(
+            SageStageRunner(bridge).run(
+                SimpleNamespace(heavy_backend="sage"), host, None, Cancellation()
+            )
+        )
+    assert bridge.probes == 1 and host.calls == 0
+
+
+def test_preparation_cannot_be_transferred_to_other_capability_or_envelope():
+    host, other, bridge = Host(), Host(), Isolated()
+    runner = SageStageRunner(bridge)
+    envelope = SimpleNamespace(heavy_backend="sage")
+    runner.prepare(envelope, host)
+    bridge.available = False
+    with pytest.raises(HostError, match="^sage_backend_unavailable$"):
+        asyncio.run(runner.run(envelope, other, None, Cancellation()))
+    with pytest.raises(HostError, match="^stage_dispatch_conflict$"):
+        asyncio.run(runner.run(SimpleNamespace(heavy_backend="sage"), host, None, Cancellation()))
+    assert host.calls == other.calls == 0 and bridge.probes == 2
+
+
+def test_abandoned_preparation_does_not_retain_private_capability():
+    host, bridge = Host(), Isolated()
+    runner = SageStageRunner(bridge)
+    runner.prepare(SimpleNamespace(heavy_backend="sage"), host)
+    del host
+    gc.collect()
+    assert len(runner._prepared) == 0

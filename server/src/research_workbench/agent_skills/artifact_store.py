@@ -1227,9 +1227,11 @@ class ArtifactStore(MaterialManifestStore):
                 self._attempt(db, row, lease, spec, attempt)
                 db.execute(
                     "UPDATE agent_skill_stage_attempts SET state=?,billing_state=CASE "
+                    "WHEN billing_state='settled' THEN 'settled' "
                     "WHEN ? IS NOT NULL THEN CASE WHEN billing_state='none' AND ?=0 THEN 'none' ELSE 'settled' END "
                     "WHEN ? THEN 'unknown_pending' WHEN billing_state='reserved' THEN 'none' ELSE billing_state END,"
-                    "cost_units=COALESCE(?,cost_units),finished_at=? WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
+                    "cost_units=CASE WHEN billing_state='settled' THEN cost_units ELSE COALESCE(?,cost_units) END,"
+                    "finished_at=? WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
                     (
                         "timed_out" if state == "partial" else "failed",
                         known_cost_units,

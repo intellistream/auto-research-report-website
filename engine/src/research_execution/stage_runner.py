@@ -7,6 +7,7 @@ the read-only Phase 1g supervisor is not a paid-stage bridge by itself.
 """
 
 from typing import Protocol
+from weakref import WeakKeyDictionary
 
 
 class StageRunner(Protocol):
@@ -44,8 +45,12 @@ class SageStageRunner:
 
     def __init__(self, bridge=None):
         self._bridge = bridge
+        # One preparation per host capability, consumed by run(). Weak keys do
+        # not retain abandoned private capabilities if a host never dispatches.
+        self._prepared = WeakKeyDictionary()
 
     def prepare(self, envelope, capabilities):
+        self._prepared.pop(capabilities, None)
         if envelope.heavy_backend != self.backend:
             capabilities.fail("stage_backend_mismatch")
         bridge = self._bridge
@@ -64,10 +69,18 @@ class SageStageRunner:
             available = False
         if available is not True:
             capabilities.fail("sage_backend_unavailable")
+        self._prepared[capabilities] = (envelope, bridge)
 
     async def run(self, envelope, capabilities, emit, cancellation):
-        self.prepare(envelope, capabilities)
+        prepared = self._prepared.pop(capabilities, None)
+        if prepared is None:
+            # Direct callers still need a closed preflight. The workflow host
+            # already prepared before admission, so it must not probe twice.
+            self.prepare(envelope, capabilities)
+            prepared = self._prepared.pop(capabilities)
+        if prepared[0] is not envelope or prepared[1] is not self._bridge:
+            capabilities.fail("stage_dispatch_conflict")
         cancellation.check()
         # The bridge owns cleanup in finally. Never retry on any exception or
         # swap backends after an unknown send. The host validates every outcome.
-        return await self._bridge.run(envelope, capabilities, emit, cancellation)
+        return await prepared[1].run(envelope, capabilities, emit, cancellation)

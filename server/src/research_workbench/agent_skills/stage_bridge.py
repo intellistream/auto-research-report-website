@@ -81,6 +81,7 @@ class StageCapability:
         self.invoked = False
         self._returned = False
         self._result = None
+        self.execution_error = None
 
     @staticmethod
     def fail(code):
@@ -96,7 +97,11 @@ class StageCapability:
         self._cancellation.check()
         self.invoked = True
         # Set before await: unknown delivery or cancellation cannot be replayed.
-        self._result = await self._execute()
+        try:
+            self._result = await self._execute()
+        except BaseException as error:
+            self.execution_error = error
+            raise
         self._returned = True
         return self._result
 

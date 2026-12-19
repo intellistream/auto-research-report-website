@@ -13,6 +13,7 @@ import sqlite3
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
+from threading import RLock
 from types import SimpleNamespace
 
 import pytest
@@ -448,8 +449,373 @@ def test_invalid_outcome_or_duplicate_dispatch_cannot_commit_or_double_charge(en
     )
     asyncio.run(runner.execute("owner", "run-1"))
     assert not store.completed and store.state == "failed" and len(executor.inputs) <= 1
-    assert store.charged == (0 if corruption in {"pending", "fabricated"} else 7)
-    assert store.unknown == (corruption in {"pending", "fabricated"})
+    assert store.charged == (0 if corruption == "fabricated" else 7)
+    assert not store.unknown
+
+
+class BillingSqlStore(StoreSpy):
+    """Real stop/attempt/fence/terminal SQL; private auth remains Ubuntu integration."""
+
+    _attempt = staticmethod(ArtifactStore._attempt)
+    _fence = ArtifactStore._fence
+    _terminal = ArtifactStore._terminal
+    _unknown = staticmethod(ArtifactStore._unknown)
+    _visible_next_stage = ArtifactStore._visible_next_stage
+
+    def __init__(self, path):
+        super().__init__()
+        self.lock = RLock()
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE agent_skill_runs(
+                run_id TEXT PRIMARY KEY, workflow_version TEXT, checkpoint_json TEXT,
+                state TEXT, lease_epoch INTEGER, lease_token TEXT, lease_until REAL,
+                updated_at REAL, revision INTEGER, event_seq INTEGER
+            );
+            CREATE TABLE agent_skill_stage_attempts(
+                run_id TEXT, workflow_version TEXT, stage TEXT, attempt INTEGER,
+                lease_epoch INTEGER, state TEXT, billing_state TEXT, cost_units INTEGER,
+                finished_at REAL
+            );
+            CREATE TABLE agent_skill_run_events(
+                run_id TEXT, seq INTEGER, event_type TEXT, revision INTEGER,
+                payload_json TEXT, created_at REAL
+            );
+            CREATE TABLE agent_skill_artifacts(run_id TEXT, body TEXT);
+            INSERT INTO agent_skill_runs VALUES(
+                'run-1','v1','{"nextStage":"ingest_evidence"}',
+                'queued',1,'lease',1000,1,1,0
+            );
+        """)
+
+    @staticmethod
+    def clock():
+        return 1.0
+
+    @contextmanager
+    def fenced(self, identity, lease):
+        with self.lock, self.db:
+            self._fence(self.db, lease)
+            row = self.db.execute(
+                "SELECT * FROM agent_skill_runs WHERE run_id=?", (lease.run_id,)
+            ).fetchone()
+            yield self.db, None, row, None
+
+    def acquire_lease(self, identity, run_id, **kwargs):
+        lease = super().acquire_lease(identity, run_id, **kwargs)
+        lease.token = "lease"
+        with self.lock, self.db:
+            self.db.execute("UPDATE agent_skill_runs SET state='running'")
+        return lease
+
+    def start_stage(self, identity, lease, spec, *, billable):
+        attempt, query = super().start_stage(identity, lease, spec, billable=billable)
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT INTO agent_skill_stage_attempts VALUES(?,?,?,?,?,?,?,?,NULL)",
+                (
+                    lease.run_id,
+                    "v1",
+                    spec.stageKey,
+                    attempt,
+                    lease.epoch,
+                    "running",
+                    "reserved" if billable else "none",
+                    0,
+                ),
+            )
+        return attempt, query
+
+    def mark_sent_unknown(self, *args):
+        super().mark_sent_unknown(*args)
+        return ArtifactStore.mark_sent_unknown(self, *args)
+
+    def receipt(self, state, cost):
+        with self.lock, self.db:
+            self.db.execute(
+                "UPDATE agent_skill_stage_attempts SET billing_state=?,cost_units=? WHERE state='running'",
+                (state, cost),
+            )
+
+    def finish_stage(self, identity, lease, spec, attempt, result, next_stage):
+        with self.fenced(identity, lease) as (db, _, row, _):
+            self._attempt(db, row, lease, spec, attempt)
+            db.execute(
+                "UPDATE agent_skill_stage_attempts SET state='completed',billing_state='settled',cost_units=?",
+                (result.cost_units,),
+            )
+            db.execute(
+                "INSERT INTO agent_skill_artifacts VALUES(?,?)", (lease.run_id, result.markdown)
+            )
+        return super().finish_stage(identity, lease, spec, attempt, result, next_stage)
+
+    def stop_stage(self, *args, **kwargs):
+        self.stops.append(kwargs)
+        stopped = ArtifactStore.stop_stage(self, *args, **kwargs)
+        with self.lock:
+            self.state = self.db.execute("SELECT state FROM agent_skill_runs").fetchone()[0]
+            self.unknown = self._unknown(self.db, "run-1")
+            self.charged = self.db.execute(
+                "SELECT SUM(cost_units) FROM agent_skill_stage_attempts"
+            ).fetchone()[0]
+        return stopped
+
+    def billing(self):
+        return tuple(
+            self.db.execute(
+                "SELECT state,billing_state,cost_units FROM agent_skill_stage_attempts"
+            ).fetchone()
+        )
+
+
+@pytest.fixture
+def billing_store(tmp_path):
+    store = BillingSqlStore(tmp_path / "billing.sqlite3")
+    try:
+        yield store
+    finally:
+        store.db.close()
+
+
+class MeteredExecutor(Executor):
+    def __init__(self, store, managed):
+        super().__init__(billable=True, managed=managed)
+        self.store = store
+
+    async def __call__(self, stage):
+        result = await super().__call__(stage)
+        if self.manages_admission:
+            self.store.receipt("settled", result.cost_units)
+        return result
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        "pending",
+        "runtime",
+        "cancel",
+        "external_cancel",
+        "timeout",
+        "timeout_error",
+        "identity",
+        "replacement",
+        "missing",
+    ],
+)
+def test_sqlite_bad_bridge_retains_native_receipt_without_artifact(
+    engine, billing_store, managed, trigger
+):
+    returned = asyncio.Event()
+
+    class BrokenBridge(IsolatedBridge):
+        async def run(self, envelope, capabilities, emit, cancellation):
+            result = await capabilities.execute(envelope)
+            outcome = capabilities.outcome(envelope, result)
+            returned.set()
+            if trigger == "pending":
+                return replace(outcome, settlement_status="pending")
+            if trigger == "runtime":
+                raise RuntimeError("PRIVATE_BRIDGE_FAILURE")
+            if trigger == "cancel":
+                raise asyncio.CancelledError
+            if trigger == "timeout_error":
+                raise TimeoutError
+            if trigger in {"timeout", "external_cancel"}:
+                await asyncio.sleep(10)
+            if trigger == "identity":
+                return replace(outcome, run_id="wrong-run")
+            if trigger == "replacement":
+                return replace(outcome, result=StageResult("reading_note", "untrusted", 999))
+            return None
+
+    store = billing_store
+    executor = MeteredExecutor(store, managed)
+    runner = WorkflowRunner(
+        store,
+        executor,
+        heavy_backend="sage",
+        timeouts={"ingest_evidence": 0.02},
+        stage_runners={"sage": engine.SageStageRunner(BrokenBridge())},
+    )
+    if trigger == "external_cancel":
+
+        async def interrupt():
+            task = asyncio.create_task(runner.execute("owner", "run-1"))
+            await returned.wait()
+            task.cancel()
+            await task
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(interrupt())
+    elif trigger == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(runner.execute("owner", "run-1"))
+    else:
+        asyncio.run(runner.execute("owner", "run-1"))
+    assert len(executor.inputs) == 1 and not store.completed
+    assert store.billing() == (
+        "timed_out" if trigger in {"cancel", "external_cancel", "timeout"} else "failed",
+        "settled",
+        7,
+    )
+    assert store.stops[-1]["known_cost_units"] == 7 and not store.stops[-1]["billing_unknown"]
+    assert store.charged == 7 and not store.unknown
+    assert store.db.execute("SELECT count(*) FROM agent_skill_artifacts").fetchone()[0] == 0
+    assert (
+        store.db.execute(
+            "SELECT count(*) FROM agent_skill_run_events WHERE event_type='run.terminal'"
+        ).fetchone()[0]
+        == 1
+    )
+    # Actual _attempt and the lease fence each reject writes after this stop.
+    with pytest.raises(HTTPException):
+        ArtifactStore._attempt(
+            store.db,
+            {"workflow_version": "v1"},
+            SimpleNamespace(run_id="run-1", epoch=1),
+            workflow("paper_reading", "v1")[0],
+            1,
+        )
+    with pytest.raises(HTTPException):
+        ArtifactStore.stop_stage(
+            store,
+            "owner",
+            SimpleNamespace(run_id="run-1", epoch=1, token="lease"),
+            workflow("paper_reading", "v1")[0],
+            1,
+            state="failed",
+            error_code="stage_execution_failed",
+            known_cost_units=7,
+        )
+    assert store.billing()[1:] == ("settled", 7)
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("failure", ["unknown", "unknown_with_cost", "timeout"])
+def test_sqlite_no_native_receipt_remains_unknown_even_if_bridge_swallows_error(
+    engine, billing_store, managed, failure
+):
+    store = billing_store
+
+    class UnknownExecutor(Executor):
+        async def __call__(self, stage):
+            self.inputs.append(stage)
+            if managed:
+                store.receipt("unknown_pending", 0)
+            if failure == "timeout":
+                await asyncio.sleep(10)
+            if failure == "unknown_with_cost":
+                raise StageExecutionError("billing_unknown", billing_unknown=True, cost_units=7)
+            raise BillingUnknownError()
+
+    class Swallow(IsolatedBridge):
+        async def run(self, envelope, capabilities, emit, cancellation):
+            try:
+                await capabilities.execute(envelope)
+            except Exception:
+                # An untrusted bridge cannot substitute an unsent/zero-cost claim.
+                raise StageExecutionError("stage_output_invalid", cost_units=0) from None
+            return None
+
+    executor = UnknownExecutor(billable=True, managed=managed)
+    runner = WorkflowRunner(
+        store,
+        executor,
+        heavy_backend="sage",
+        timeouts={"ingest_evidence": 0.02},
+        stage_runners={"sage": engine.SageStageRunner(Swallow())},
+    )
+    asyncio.run(runner.execute("owner", "run-1"))
+    assert store.billing()[1:] == ("unknown_pending", 0)
+    assert store.unknown and not store.completed and store.stops[-1]["known_cost_units"] is None
+    store.state = "queued"
+    asyncio.run(runner.execute("owner", "run-1"))
+    assert len(executor.inputs) == 1 and store.charged == 0
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("trigger", ["runtime", "closed", "cancel", "timeout"])
+def test_sqlite_bridge_failure_before_capability_creates_no_unknown_debt(
+    engine, billing_store, managed, trigger
+):
+    class BeforeExecute(IsolatedBridge):
+        async def run(self, envelope, capabilities, emit, cancellation):
+            if trigger == "runtime":
+                raise RuntimeError("pre-dispatch bridge failure")
+            if trigger == "closed":
+                capabilities.fail("stage_outcome_invalid")
+            if trigger == "cancel":
+                raise asyncio.CancelledError
+            await asyncio.sleep(10)
+
+    store = billing_store
+    executor = MeteredExecutor(store, managed)
+    runner = WorkflowRunner(
+        store,
+        executor,
+        heavy_backend="sage",
+        timeouts={"ingest_evidence": 0.02},
+        stage_runners={"sage": engine.SageStageRunner(BeforeExecute())},
+    )
+    if trigger == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(runner.execute("owner", "run-1"))
+    else:
+        asyncio.run(runner.execute("owner", "run-1"))
+    assert not executor.inputs and not store.completed
+    assert store.billing()[1:] == ("none", 0)
+    assert not store.unknown and not any(t[0] == "sent" for t in store.trace)
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_sqlite_preflight_is_single_before_send_intent(engine, billing_store, managed, monkeypatch):
+    from research_workbench.agent_skills import workflow_runner as module
+
+    class ChangingAvailability(IsolatedBridge):
+        checks = 0
+
+        def check_available(self):
+            self.checks += 1
+            assert not any(t[0] == "sent" for t in billing_store.trace)
+            return self.checks == 1
+
+    # One stage isolates the exact reviewed reproduction from the next stage's
+    # legitimate independent preflight. No production workflow is changed.
+    monkeypatch.setattr(module, "workflow", lambda *args, **kwargs: workflow(*args, **kwargs)[:1])
+    bridge = ChangingAvailability()
+    executor = MeteredExecutor(billing_store, managed)
+    runner = WorkflowRunner(
+        billing_store,
+        executor,
+        heavy_backend="sage",
+        stage_runners={"sage": engine.SageStageRunner(bridge)},
+    )
+    asyncio.run(runner.execute("owner", "run-1"))
+    assert bridge.checks == 1 and len(executor.inputs) == 1
+    assert billing_store.state == "completed" and billing_store.billing()[1:] == ("settled", 7)
+
+
+@pytest.mark.parametrize("claimed_cost", [None, 0, 99])
+def test_sqlite_durable_settlement_cannot_be_downgraded_or_overwritten(billing_store, claimed_cost):
+    store = billing_store
+    lease = store.acquire_lease("owner", "run-1")
+    spec = workflow("paper_reading", "v1")[0]
+    attempt, _ = store.start_stage("owner", lease, spec, billable=True)
+    store.receipt("settled", 7)
+    store.stop_stage(
+        "owner",
+        lease,
+        spec,
+        attempt,
+        state="failed",
+        error_code="stage_execution_failed",
+        billing_unknown=True,
+        known_cost_units=claimed_cost,
+    )
+    assert store.billing() == ("failed", "settled", 7)
 
 
 @pytest.mark.parametrize("bad", [None, {}, "not a StageResult"])
