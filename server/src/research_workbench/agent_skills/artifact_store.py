@@ -27,6 +27,7 @@ from .material_manifest import MaterialManifestStore, revoke_manifest_records
 from .output_verification import CAPACITY, LIMIT
 from .run_events import REPLAY_SECONDS, append_event, decode_event
 from .run_revocation import revoke_runs
+from .stage_bridge import backend_name
 from .workflow_runner import StageExecutionError
 from .workflow_specs import WORKFLOWS, workflow
 
@@ -696,6 +697,30 @@ class ArtifactStore(MaterialManifestStore):
                 db, lease.run_id, "run.heartbeat", dict(heartbeatAt=iso(self.clock())), self.clock()
             )
             return True
+
+    def freeze_heavy_backend(self, identity, lease, configured):
+        """Lease-fenced, durable selection; legacy attempted runs stay on Python."""
+        with self.fenced(identity, lease) as values:
+            if values is None:
+                return None
+            db, _, row, _ = values
+            checkpoint = json.loads(row["checkpoint_json"])
+            if "heavy_backend" in checkpoint:
+                return backend_name(checkpoint["heavy_backend"])
+            attempted = db.execute(
+                "SELECT 1 FROM agent_skill_stage_attempts WHERE run_id=? LIMIT 1",
+                (lease.run_id,),
+            ).fetchone()
+            backend = backend_name(
+                "python" if attempted else configured() if callable(configured) else configured
+            )
+            checkpoint["heavy_backend"] = backend
+            # Private metadata only: no new public field/event/revision semantics.
+            db.execute(
+                "UPDATE agent_skill_runs SET checkpoint_json=? WHERE run_id=?",
+                (canonical(checkpoint), lease.run_id),
+            )
+            return backend
 
     def start_stage(self, identity, lease, spec, *, billable=False):
         with self.fenced(identity, lease) as values:

@@ -14,6 +14,16 @@ from time import monotonic
 from fastapi import HTTPException
 
 from ..research_contracts import SkillArtifact
+from .stage_bridge import (
+    PythonStageRunner,
+    StageBridgeError,
+    StageCancellation,
+    StageCapability,
+    StageEnvelope,
+    StageRunner,
+    backend_name,
+    configured_backend,
+)
 from .workflow_specs import StageSpec, request_budget_seconds, workflow
 
 
@@ -69,13 +79,27 @@ class StageExecutionError(Exception):
 
 class WorkflowRunner:
     def __init__(
-        self, store, executor=None, *, timeouts=None, lease_seconds=90, heartbeat_seconds=5
+        self,
+        store,
+        executor=None,
+        *,
+        timeouts=None,
+        lease_seconds=90,
+        heartbeat_seconds=5,
+        heavy_backend=None,
+        stage_runners=None,
     ):
         if not 1 <= lease_seconds <= 3600 or not 0 < heartbeat_seconds < lease_seconds:
             raise ValueError("invalid lease/heartbeat interval")
         self.continuations = set()
         self.store, self.executor, self.timeouts = store, executor, timeouts
         self.lease_seconds, self.heartbeat_seconds = lease_seconds, heartbeat_seconds
+        self.heavy_backend = (
+            configured_backend() if heavy_backend is None else backend_name(heavy_backend)
+        )
+        self._backend_setting = configured_backend if heavy_backend is None else self.heavy_backend
+        self.stage_runners: dict[str, StageRunner] = {"python": PythonStageRunner()}
+        self.stage_runners.update(stage_runners or {})
 
     async def _heartbeat(self, identity, lease):
         while True:
@@ -119,8 +143,19 @@ class WorkflowRunner:
         attempt = None
         billable = False
         result = None
-        managed = bool(getattr(self.executor, "manages_admission", False))
+        executor = self.executor
+        managed = bool(getattr(executor, "manages_admission", False))
         try:
+            backend = await asyncio.to_thread(
+                self.store.freeze_heavy_backend, identity, lease, self._backend_setting
+            )
+            if backend is None:
+                return
+            runner = self.stage_runners.get(backend)
+            if runner is None:
+                raise StageBridgeError("sage_backend_unavailable")
+            if getattr(runner, "backend", None) != backend:
+                raise StageBridgeError("stage_backend_mismatch")
             view = await asyncio.to_thread(self.store.get_run, identity, run_id)
             budget = request_budget_seconds()
             request_deadline = monotonic() + budget - 5
@@ -150,7 +185,7 @@ class WorkflowRunner:
                     return
                 attempt = None
                 result = None
-                billable = bool(spec.billable and getattr(self.executor, "billable", False))
+                billable = bool(spec.billable and getattr(executor, "billable", False))
                 deadline = min(request_deadline, monotonic() + spec.timeoutSeconds)
                 started = await asyncio.to_thread(
                     self.store.start_stage, identity, lease, spec, billable=billable
@@ -200,11 +235,54 @@ class WorkflowRunner:
                     lease,
                     deadline,
                 )
+                envelope = StageEnvelope(
+                    run_id,
+                    view.workflowVersion,
+                    backend,
+                    view.skillKey,
+                    spec.stageKey,
+                    attempt,
+                    lease.epoch,
+                    f"{run_id}:{spec.stageKey}:{attempt}",
+                    deadline,
+                )
+                cancellation = StageCancellation(lambda: heartbeat.done())
+                capability = StageCapability(
+                    envelope, lambda: executor(stage_input), cancellation, billable=billable
+                )
+                # Availability/isolation checks happen before any sent-unknown intent.
+                try:
+                    runner.prepare(envelope, capability)
+                except StageBridgeError:
+                    billable = False  # No send intent or provider invocation yet.
+                    raise
                 if billable and not managed:
                     await asyncio.to_thread(
                         self.store.mark_sent_unknown, identity, lease, spec, attempt
                     )
-                pending = asyncio.create_task(self.executor(stage_input))
+
+                async def dispatch(
+                    envelope=envelope, capability=capability, cancellation=cancellation
+                ):
+                    try:
+                        outcome = await runner.run(
+                            envelope, capability, lambda event: None, cancellation
+                        )
+                        return capability.unwrap(outcome)
+                    except StageBridgeError as error:
+                        saved = capability.returned_result
+                        raise StageExecutionError(
+                            error.code,
+                            cost_units=saved.cost_units
+                            if isinstance(saved, StageResult)
+                            and type(saved.cost_units) is int
+                            and 0 <= saved.cost_units <= 2**63 - 1
+                            and error.code != "billing_reconciliation_required"
+                            else None,
+                            billing_unknown=error.code == "billing_reconciliation_required",
+                        ) from None
+
+                pending = asyncio.create_task(dispatch())
                 done, _ = await asyncio.wait(
                     {pending, heartbeat},
                     timeout=max(0, deadline - monotonic()),
@@ -299,7 +377,13 @@ class WorkflowRunner:
                     known_cost_units=result.cost_units if isinstance(result, StageResult) else None,
                 )
         except Exception as error:
-            if spec is not None:
+            bridge_error = isinstance(error, StageBridgeError)
+            if bridge_error:
+                error = StageExecutionError(
+                    error.code,
+                    billing_unknown=error.code == "billing_reconciliation_required",
+                )
+            if spec is not None or bridge_error:
                 code = (
                     "billing_reconciliation_required"
                     if isinstance(error, BillingUnknownError)
