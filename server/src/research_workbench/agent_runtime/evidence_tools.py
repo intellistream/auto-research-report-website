@@ -32,7 +32,9 @@ _MAX_RESULT_BYTES = 29000
 _MAX_ITEMS_BYTES = 22000
 # Base64 is ASCII: this is both a character and UTF-8 byte limit. Keep it
 # below the complete result budget and share it between producer and reader.
-_MAX_CURSOR_CHARS = 24000
+_MAX_CURSOR_CHARS = 4000
+_MAX_QUERY_UTF8_BYTES = 2048
+_MAX_QUERY_JSON_BYTES = 2050  # Includes the JSON string's two quote bytes.
 _KINDS = {"local_file", "kb_document", "report", "note"}
 _PARAMS = {"page", "segment_range", "line_range", "limit", "mode", "query"}
 
@@ -322,14 +324,44 @@ def _params(supplied, cursor):
         )
     ):
         raise EvidenceRangeError("invalid_request")
+    try:
+        if (
+            len(params["query"].encode()) > _MAX_QUERY_UTF8_BYTES
+            or len(_json(params["query"]).encode()) > _MAX_QUERY_JSON_BYTES
+        ):
+            raise EvidenceRangeError("invalid_request")
+    except UnicodeError:
+        raise EvidenceRangeError("invalid_request") from None
     return params
 
 
-def _bounded(segments, indices, *, preview=False):
+def _effective_items_budget(envelope, segments, indices):
+    # _bounded can return any prefix, whose omission index can differ in size.
+    # Use the actual fixed metadata and the longest possible signed cursor,
+    # reserving the largest omission index among those possible responses.
+    overhead = max(
+        len(
+            _json(
+                dict(
+                    envelope,
+                    omitted_ranges=evidence_range_index(segments, indices[:count])[
+                        "omitted_ranges"
+                    ],
+                )
+            ).encode()
+        )
+        for count in range(len(indices) + 1)
+    )
+    if overhead > _MAX_RESULT_BYTES:
+        raise EvidenceRangeError("range_result_too_large")
+    return min(_MAX_ITEMS_BYTES, _MAX_RESULT_BYTES - overhead)
+
+
+def _bounded(segments, indices, *, budget, preview=False):
     chosen, size = [], 0
     for i in indices:
-        amount = len(_json(dict(segments[i], segment=i + 1)).encode())
-        if size + amount > _MAX_ITEMS_BYTES:
+        amount = len(_json(dict(segments[i], segment=i + 1)).encode()) + bool(chosen)
+        if size + amount > budget:
             if not chosen or preview:
                 raise EvidenceRangeError("segment_too_large")
             break
@@ -430,9 +462,36 @@ def read_evidence_range(
                 preview_indices = evidence_preview_indices(
                     segments, params["query"], context.state, limit=params["limit"]
                 )
-                _bounded(segments, preview_indices, preview=True)
                 excluded = set(preview_indices)
                 indices = [i for i in indices if i not in excluded]
+            envelope = dict(
+                ok=True,
+                source_id=source_id,
+                source_kind=source_kind,
+                source_hash=source_hash,
+                resource_revision=revision,
+                page=params["page"],
+                range={k: params[k] for k in ("segment_range", "line_range")},
+                items=[],
+                next_cursor=(
+                    _encode_cursor(
+                        dict(v=1, binding=binding, params=params, offset=MAX_CONTEXT_SEGMENTS)
+                    )
+                    if indices
+                    else None
+                ),
+                has_more=False,  # "false" is longer than "true" in serialized JSON.
+                content_bytes=MAX_CONTEXT_TEXT_BYTES,
+                **evidence_range_index(segments),
+            )
+            envelope["total_pages"] = max(envelope["total_pages"], coverage.get("totalPages", 0))
+            if preview_indices:
+                _bounded(
+                    segments,
+                    preview_indices,
+                    preview=True,
+                    budget=_effective_items_budget(envelope, segments, preview_indices),
+                )
             offset = saved["offset"] if saved else 0
             if saved and not 0 <= offset < len(indices):
                 raise EvidenceRangeError("invalid_cursor")
@@ -440,7 +499,12 @@ def read_evidence_range(
                 selected = preview_indices
                 consumed = 0
             else:
-                selected = _bounded(segments, indices[offset : offset + params["limit"]])
+                candidates = indices[offset : offset + params["limit"]]
+                selected = _bounded(
+                    segments,
+                    candidates,
+                    budget=_effective_items_budget(envelope, segments, candidates),
+                )
                 consumed = len(selected)
             end = offset + consumed
             next_cursor = (
@@ -449,20 +513,13 @@ def read_evidence_range(
                 else None
             )
             result = dict(
-                ok=True,
-                source_id=source_id,
-                source_kind=source_kind,
-                source_hash=source_hash,
-                resource_revision=revision,
-                page=params["page"],
-                range={k: params[k] for k in ("segment_range", "line_range")},
+                envelope,
                 items=[dict(segments[i], segment=i + 1) for i in selected],
                 next_cursor=next_cursor,
                 has_more=next_cursor is not None,
                 content_bytes=sum(len(segments[i]["text"].encode()) for i in selected),
-                **evidence_range_index(segments, selected),
+                omitted_ranges=evidence_range_index(segments, selected)["omitted_ranges"],
             )
-            result["total_pages"] = max(result["total_pages"], coverage.get("totalPages", 0))
             if len(_json(result).encode()) > _MAX_RESULT_BYTES:
                 raise EvidenceRangeError("range_result_too_large")
             # Reauthorize at disclosure, rejecting any concurrent commit rather

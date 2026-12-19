@@ -814,26 +814,37 @@ def test_cursor_key_rotation_invalidates_old_cursor(rig, monkeypatch):
 @pytest.mark.parametrize(
     "query",
     [
-        "x" * 4096,
-        "研" * 4096,
-        "🙂" * 4096,
-        ('a研🙂\n"\\' * 683)[:4096],
-        ('\n"\\' * 1366)[:4096],
+        "x" * 2048,
+        "研" * 682 + "xx",
+        "🙂" * 512,
+        "a研🙂" * 256,
+        '\n"\\' * 341 + "xx",
+        "\x00" * 341 + "xx",
     ],
-    ids=["ascii-max", "cjk-max", "emoji-max", "mixed-max", "json-escapes-max"],
+    ids=[
+        "ascii-max",
+        "cjk-max",
+        "emoji-max",
+        "mixed-max",
+        "json-escapes-max",
+        "control-escapes-max",
+    ],
 )
 def test_maximum_length_queries_issue_consumable_cursors(rig, mode, query):
+    texts = ["short head", "中" * 2500, "中" * 2500, "short next", "short next", "short tail"] * 4
     source = add_file(
         rig,
-        [
-            dict(text=json.dumps({"part": i, "正文": "证据🙂"}), location=dict(page=i + 1))
-            for i in range(24)
-        ],
+        [dict(text=text, location=dict(page=i + 1)) for i, text in enumerate(texts)],
     )
-    assert len(query) == 4096
+    assert len(query.encode()) <= tools._MAX_QUERY_UTF8_BYTES
+    assert len(tools._json(query).encode()) <= tools._MAX_QUERY_JSON_BYTES
+    assert (
+        len(query.encode()) == tools._MAX_QUERY_UTF8_BYTES
+        or len(tools._json(query).encode()) == tools._MAX_QUERY_JSON_BYTES
+    )
     result = read(rig, source, mode=mode, limit=2, query=query)
     assert result["ok"] and result["next_cursor"], result
-    indices = [item["segment"] for item in result["items"]]
+    items = list(result["items"])
     while result["has_more"]:
         assert len(tools._json(result).encode()) <= tools._MAX_RESULT_BYTES
         cursor = result["next_cursor"]
@@ -841,9 +852,11 @@ def test_maximum_length_queries_issue_consumable_cursors(rig, mode, query):
         assert tools._decode_cursor(cursor)["params"]["query"] == query
         result = read(rig, source, cursor=cursor)
         assert result["ok"], result
-        indices.extend(item["segment"] for item in result["items"])
+        items.extend(result["items"])
     assert len(tools._json(result).encode()) <= tools._MAX_RESULT_BYTES
-    assert sorted(indices) == list(range(1, 25))
+    ordered = sorted(items, key=lambda item: item["segment"])
+    assert [item["segment"] for item in ordered] == list(range(1, 25))
+    assert [item["text"] for item in ordered] == texts
 
 
 def test_exact_encoded_query_budget_reserves_all_later_offsets(rig):
@@ -857,7 +870,7 @@ def test_exact_encoded_query_budget_reserves_all_later_offsets(rig):
     payload = tools._decode_cursor(first["next_cursor"])
 
     def query_for(count):
-        return "\x00" * count + "x" * (4096 - count)
+        return "\x00" * count + "xx"
 
     def reserved_size(count):
         # Independent wire-size oracle: include signature bytes, JSON escaping
@@ -869,14 +882,22 @@ def test_exact_encoded_query_budget_reserves_all_later_offsets(rig):
         ).encode()
         return len(base64.urlsafe_b64encode(bytes(32) + raw).rstrip(b"="))
 
-    low, high = 0, 4096
+    def fits(count):
+        value = query_for(count)
+        return (
+            len(value.encode()) <= tools._MAX_QUERY_UTF8_BYTES
+            and len(json.dumps(value, ensure_ascii=False).encode()) <= tools._MAX_QUERY_JSON_BYTES
+            and reserved_size(count) <= tools._MAX_CURSOR_CHARS
+        )
+
+    low, high = 0, tools._MAX_QUERY_UTF8_BYTES
     while low < high:
         middle = (low + high + 1) // 2
-        if reserved_size(middle) <= tools._MAX_CURSOR_CHARS:
+        if fits(middle):
             low = middle
         else:
             high = middle - 1
-    assert reserved_size(low) <= tools._MAX_CURSOR_CHARS < reserved_size(low + 1)
+    assert fits(low) and not fits(low + 1)
     result = read(rig, source, mode="preview", limit=2, query=query_for(low))
     assert result["ok"] and result["has_more"], result
     indices = [item["segment"] for item in result["items"]]
@@ -888,7 +909,7 @@ def test_exact_encoded_query_budget_reserves_all_later_offsets(rig):
         indices.extend(item["segment"] for item in result["items"])
     assert sorted(indices) == list(range(1, 25))
     assert_denied(
-        read(rig, source, mode="preview", limit=2, query=query_for(low + 1)), "cursor_too_large"
+        read(rig, source, mode="preview", limit=2, query=query_for(low + 1)), "invalid_request"
     )
 
 
@@ -896,18 +917,22 @@ def test_exact_encoded_query_budget_reserves_all_later_offsets(rig):
 @pytest.mark.parametrize(
     "query,code",
     [
-        ("x" * 4097, "invalid_request"),
-        ("研" * 4097, "invalid_request"),
-        ("🙂" * 4097, "invalid_request"),
-        ("\x00" * 4096, "cursor_too_large"),
-        ("\x1f" * 4096, "cursor_too_large"),
+        ("x" * 2049, "invalid_request"),
+        ("研" * 683, "invalid_request"),
+        ("🙂" * 513, "invalid_request"),
+        ("a研🙂" * 256 + "a", "invalid_request"),
+        ('\n"\\' * 341 + "xxx", "invalid_request"),
+        ("\x00" * 342, "invalid_request"),
+        ("🙂" * 4096, "invalid_request"),
     ],
     ids=[
         "ascii-char-overflow",
         "cjk-char-overflow",
         "emoji-char-overflow",
-        "nul-encoding-overflow",
+        "mixed-byte-overflow",
+        "json-encoding-overflow",
         "control-encoding-overflow",
+        "legacy-oversized-emoji",
     ],
 )
 def test_over_budget_query_is_rejected_on_first_request(rig, mode, query, code):
@@ -919,8 +944,65 @@ def test_over_budget_query_is_rejected_on_first_request(rig, mode, query, code):
 
 def test_shared_cursor_limit_and_complete_envelope_remain_bounded(rig):
     source = add_file(rig, [dict(text="x" * 4000, location=dict(page=i + 1)) for i in range(6)])
-    # A valid encoded cursor still must fit the complete response with items.
-    assert_denied(
-        read(rig, source, mode="preview", limit=2, query="🙂" * 4096), "range_result_too_large"
-    )
+    assert len(collect(rig, source, mode="preview", limit=2, query="🙂" * 512)) == 6
+    assert_denied(read(rig, source, mode="preview", limit=2, query="🙂" * 4096), "invalid_request")
     assert_denied(read(rig, source, cursor="A" * (tools._MAX_CURSOR_CHARS + 1)), "invalid_cursor")
+
+
+@pytest.mark.parametrize("mode", ["read", "preview", "index"])
+@pytest.mark.parametrize("response_budget", [29000, 14000])
+@pytest.mark.parametrize(
+    "query",
+    ["研" * 682 + "xx", "🙂" * 512, '\n"\\' * 341 + "xx"],
+    ids=["cjk", "emoji", "json-escapes"],
+)
+def test_dynamic_envelope_budget_splits_medium_segments_before_overflow(
+    rig, monkeypatch, mode, response_budget, query
+):
+    texts = ["short head", "中" * 2500, "中" * 2500, "short next", "short next", "short tail"]
+    source = add_file(
+        rig, [dict(text=text, location=dict(page=i + 1)) for i, text in enumerate(texts)]
+    )
+    # Each middle segment fits with cursor/metadata. Under the tighter envelope,
+    # the pair overflows despite being below the fixed 22000-byte item cap.
+    monkeypatch.setattr(tools, "_MAX_RESULT_BYTES", response_budget)
+    result = read(rig, source, mode=mode, limit=2 if mode == "preview" else 4, query=query)
+    assert result["ok"] and result["has_more"], result
+    items = list(result["items"])
+    while result["has_more"]:
+        assert len(tools._json(result).encode()) <= tools._MAX_RESULT_BYTES
+        result = read(rig, source, cursor=result["next_cursor"])
+        assert result["ok"], result
+        items.extend(result["items"])
+    assert len(tools._json(result).encode()) <= tools._MAX_RESULT_BYTES
+    ordered = sorted(items, key=lambda item: item["segment"])
+    assert [item["segment"] for item in ordered] == list(range(1, 7))
+    assert [item["text"] for item in ordered] == texts
+
+
+def test_items_budget_counts_array_separator_bytes():
+    segments = [dict(text="中"), dict(text="🙂")]
+    two_without_separator = sum(
+        len(tools._json(dict(s, segment=i + 1)).encode()) for i, s in enumerate(segments)
+    )
+    assert tools._bounded(segments, [0, 1], budget=two_without_separator) == [0]
+    assert tools._bounded(segments, [0, 1], budget=two_without_separator + 1) == [0, 1]
+
+
+def test_oversized_query_is_rejected_before_any_service_read():
+    class NoReads:
+        def __getattr__(self, name):
+            raise AssertionError("oversized query must be rejected before service/content access")
+
+    assert_denied(
+        tools.read_evidence_range(
+            NoReads(),
+            NoReads(),
+            user_id="user",
+            project_id="project",
+            source_id="source",
+            source_kind="local_file",
+            query="🙂" * 4096,
+        ),
+        "invalid_request",
+    )
