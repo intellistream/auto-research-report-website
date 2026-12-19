@@ -20,11 +20,11 @@
       },
       "coverage": {
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-17",
-        "days": 57,
-        "prs": 1562,
-        "distinctPrs": 1526,
-        "calendarDays": 57,
+        "lastDay": "2026-12-18",
+        "days": 58,
+        "prs": 1590,
+        "distinctPrs": 1554,
+        "calendarDays": 58,
         "scope": "catalog_current_daily_reports; days=archived days; prs=flow occurrences, not selected candidates"
       },
       "description": "研究昇腾捕获与回放如何削减主机开销，以及动态元数据、执行顺序、图资源和证据归因的边界。",
@@ -2314,7 +2314,7 @@
         "selectionSource": "topics/aclgraph/candidates.json",
         "boundary": "明确选入的日报候选，不是穷尽检索，也不是已核验科研结论。外部固定版本继承 PR1 卡片核验记录，本次只做索引对账，不冒充重新核验上游。",
         "dailyFrom": "2026-11-12",
-        "dailyThrough": "2026-12-17",
+        "dailyThrough": "2026-12-18",
         "analysisCounts": {
           "problems": 6,
           "papers": 26,
@@ -3025,26 +3025,68 @@
     {
       "counts": {
         "byLabel": {
+          "methods": 98,
           "runtime": 38,
-          "methods": 95,
           "verification": 46
         },
         "byRepository": {
-          "vllm-ascend": 70,
-          "vllm": 109
+          "vllm": 111,
+          "vllm-ascend": 71
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 179
+        "total": 182
       },
       "coverage": {
-        "days": 57,
+        "days": 58,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-12-17",
-        "prs": 1562
+        "lastDay": "2026-12-18",
+        "prs": 1590
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-12-18",
+          "label": "methods",
+          "method": "rule",
+          "number": "V19",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "日报待核验线索；需审查原始 PR 和适用条件。",
+          "title": "ROCm 草稿模型按列分权重，缩短低并发解码的一小段开销",
+          "url": "https://github.com/vllm-project/vllm/pull/74677",
+          "version": "d51556f5a2ae96c04b2dbd5bf9098f4c37f2917a6fe1189dd0fb921413869096",
+          "workId": "github:vllm-project/vllm#74677"
+        },
+        {
+          "day": "2026-12-18",
+          "label": "methods",
+          "method": "rule",
+          "number": "V20",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm",
+          "stage": "speculative",
+          "summary": "日报待核验线索；需审查原始 PR 和适用条件。",
+          "title": "动态投机解码只捕获实际会用到的草稿 CUDA 图，减少启动占用",
+          "url": "https://github.com/vllm-project/vllm/pull/74881",
+          "version": "d51556f5a2ae96c04b2dbd5bf9098f4c37f2917a6fe1189dd0fb921413869096",
+          "workId": "github:vllm-project/vllm#74881"
+        },
+        {
+          "day": "2026-12-18",
+          "label": "methods",
+          "method": "rule",
+          "number": "A5",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "日报待核验线索；需审查原始 PR 和适用条件。",
+          "title": "让草稿卡同步工作，省掉每步跨数据并行组投票",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/26966",
+          "version": "d51556f5a2ae96c04b2dbd5bf9098f4c37f2917a6fe1189dd0fb921413869096",
+          "workId": "github:vllm-project/vllm-ascend#26966"
+        },
         {
           "day": "2026-12-17",
           "label": "runtime",
