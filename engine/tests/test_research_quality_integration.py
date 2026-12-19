@@ -62,6 +62,7 @@ def replay(tmp_path, monkeypatch):
                 Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
                 Path("/usr/share/fonts/truetype/arphic/uming.ttc"),
                 Path("/mnt/c/Windows/Fonts/simhei.ttf"),
+                Path("/System/Library/Fonts/STHeiti Light.ttc"),
             )
             if path.is_file()
         ),
@@ -143,7 +144,7 @@ def assert_metered(env, report, fixture):
 
 
 def test_reviewed_wheel_verifies_and_covers_every_stage_a_module():
-    assert producer.verify_producer()["commit"] == "7463944f8cb4f845ef70efeb6ce7c78c9485128b"
+    assert producer.verify_producer()["commit"] == "82d304cb914ef8f07c01c8b090d10cf256556dd4"
     lock = json.loads(Path(producer.__file__).with_name("producer-lock.json").read_text())
     assert {
         "topics/" + name + ".py"

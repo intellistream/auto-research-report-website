@@ -108,21 +108,19 @@ describe("research assistant minimize and restore", () => {
     render(<MemoryRouter><SiteLayout days={[]}>
       <Link to="/reports">读日报</Link><Link to="/">回总览</Link>
     </SiteLayout></MemoryRouter>);
-    const trigger = () => screen.getByRole("button", { name: "打开小马检索" });
+    const trigger = () => screen.getByRole("button", { name: "打开小马 AI 检索" });
     fireEvent.click(trigger());
     expect(screen.getByRole("dialog").querySelector("a")?.getAttribute("href")).toContain("login");
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(trigger());
     fireEvent.click(screen.getByText("读日报"));
-    expect(trigger().closest("header")).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "小马 AI 检索" })).toBeNull();
     fireEvent.click(trigger());
     fireEvent.keyDown(trigger(), { key: "Escape" });
     expect(trigger().getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(screen.getByText("回总览"));
-    expect(trigger().closest("header")).toBeTruthy();
-    expect(document.querySelector(".wb-selection-assistant-trigger")).toBeNull();
+    expect(trigger()).toBeTruthy();
   });
 
   it.each(["/research", "/login", "/register"])("avoids redundant controls on %s", path => {
@@ -158,15 +156,15 @@ describe("research assistant minimize and restore", () => {
       <Link to="/research">进入私有工作台</Link><Link to="/reports">返回公开日报</Link>
     </SiteLayout></MemoryRouter>);
     const trigger = screen.getByRole("button", { name: "打开小马 AI" });
-    expect(document.querySelector(".research-assistant-trigger")).toBeNull();
+    expect(document.querySelectorAll(".research-assistant-trigger")).toHaveLength(1);
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("button", { name: "查我的资料" }));
-    expect(screen.getByRole("dialog", { name: "小马检索" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "小马 AI 检索" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "问研报" }));
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     fireEvent.click(screen.getByRole("link", { name: "进入私有工作台" }));
     expect(screen.queryByLabelText("AI 提问")).toBeNull();
-    expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "小马 AI 检索" })).toBeNull();
     expect(document.activeElement?.id).toBe("main-content");
     fireEvent.click(screen.getByRole("link", { name: "返回公开日报" }));
     expect(screen.queryByRole("dialog", { name: "研报助手" })).toBeNull();

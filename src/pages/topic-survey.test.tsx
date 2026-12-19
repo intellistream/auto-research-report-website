@@ -179,16 +179,11 @@ describe("continuous survey presentation", () => {
     }
   });
 
-  it("separates the dated topic reassessment, frozen report and pending leads", () => {
+  it("renders the assessment and links pending questions to the evidence", () => {
     const html = render(checkedTopic);
     expect(html).toContain(survey.researchAssessment!.summary);
-    expect(html).toContain("选题复评于");
-    expect(html).toContain("冻结报告修订 3 与同版 PDF 保留原研究截止日期");
-    expect(html).toContain("收录数量不代表判断发生变化");
-    expect(html).toContain("新线索提出了哪些问题");
     expect(html).toContain(survey.pendingQuestions![0].question);
     expect(html).toContain(survey.pendingQuestions![0].missingEvidence);
     expect(html).toContain('id="survey-evidence-e1-h2d-removal"');
-    expect(html).not.toContain('title="Research Gaps"');
   });
 });

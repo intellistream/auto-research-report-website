@@ -276,7 +276,7 @@ describe("paper section server rendering", () => {
     const frozenV5Version = "62dba962fda5240ee8b37bdac3d8c877245daabcdab03265e7ef7ead46d0fd86";
     expect(publishedTopic.academicPaper!.version).toBe(frozenV5Version);
     const html = renderPaper("/topics/aclgraph?view=paper&section=section-4-3", publishedTopic);
-    expect(html).toContain('class="academic-paper-page" data-target-section="section-4-3"');
+    expect(html).toContain('data-target-section="section-4-3"');
     expect(html.match(/<iframe\b[^>]*>/)?.[0]).toContain(`src="${archiveBase}topic-papers/aclgraph/${frozenV5Version}/paper.html"`);
     expect(html).toContain('sandbox="allow-same-origin"');
     expect(html).not.toContain('role="alert"');

@@ -5,11 +5,12 @@ import json
 import math
 from dataclasses import dataclass, replace
 from time import monotonic
+from uuid import uuid4
 
 from ..agent_storage.history_refs import history_ref
 from ..agent_storage.memory_records import POLICY, suppressed
 from ..retrieval.transport_security import bounded_integer
-from .answer_llm import ZDR_BASE_URLS, ZDR_MODELS, AnswerLLMError, OpenAICompatibleAnswerLLMClient
+from .answer_llm import ZDR_BASE_URLS, ZDR_MODELS, AnswerLLMError, build_configured_answer_client
 from .answer_send import authorize_answer_send
 from .memory_policy import build_verified_claim_units, parse_candidates, user_assertions
 
@@ -46,7 +47,7 @@ class MemoryExtractionConfig:
             )
 
 
-def create_client(answer_config, config):
+def create_client(answer_config, config, *, gennova_9470=None):
     if (
         not config.enabled
         or not answer_config.configured
@@ -57,7 +58,7 @@ def create_client(answer_config, config):
         or answer_config.base_url not in ZDR_BASE_URLS
     ):
         return None
-    return OpenAICompatibleAnswerLLMClient(
+    return build_configured_answer_client(
         replace(
             answer_config,
             max_tokens=config.max_output_tokens,
@@ -66,7 +67,8 @@ def create_client(answer_config, config):
             max_response_bytes=8192,
             history_max_turns=0,
             history_max_tokens=0,
-        )
+        ),
+        gennova_9470,
     )
 
 
@@ -102,6 +104,7 @@ async def _extract(service, state, *, query, answer, evidence, cited):
         ).fetchone():
             return ()
     call = None
+    routed = False
     admitted = False
     started = False
     try:
@@ -178,12 +181,36 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                 return ()
             tokens = len(encoded) + 1024 + config.max_output_tokens
             cost = max(client.config.max_cost_nusd, tokens * 10_000)
+            from .flash_failover import primary_route
+            from .model_provider_policy import (
+                GENNOVA_CANONICAL_ID,
+                GENNOVA_MODEL,
+                GENNOVA_PRICE_VERSION,
+                GENNOVA_PROVIDER,
+            )
+            from .provider_metering import AttemptSpec, LedgerMeteringHooks
+
+            routed = primary_route(client, messages)
+            physical = (
+                AttemptSpec(
+                    uuid4().hex,
+                    1,
+                    GENNOVA_PROVIDER,
+                    GENNOVA_MODEL,
+                    GENNOVA_CANONICAL_ID,
+                    GENNOVA_PRICE_VERSION,
+                    state.memory_deadline,
+                )
+                if routed
+                else None
+            )
             call = service.ledger.prepare_optional_call(
                 state.turn_id,
                 site_tokens=tokens,
                 site_cost_nusd=cost,
                 model_id=client.config.model,
                 canonical_id="opencode/" + client.config.model,
+                attempt=physical,
             )
             if not call["created"]:
                 return ()
@@ -206,6 +233,46 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                 session_id=state.session_id,
                 before_send=before_send,
             )
+            if routed:
+
+                async def prepare_attempt(attempt):
+                    nonlocal call
+                    if state.cancel_event.is_set() or monotonic() >= state.memory_deadline:
+                        raise asyncio.CancelledError
+                    service.check_side_effects(state)
+                    service.verify_sources(state, state.source_ids)
+                    if attempt.sequence == 1:
+                        return call
+                    call = service.ledger.prepare_optional_call(
+                        state.turn_id,
+                        site_tokens=tokens,
+                        site_cost_nusd=cost,
+                        model_id=attempt.model,
+                        canonical_id=attempt.canonical_id,
+                        attempt=attempt,
+                    )
+                    return call
+
+                async def barrier(attempt, handle):
+                    before_send()
+
+                async def run_ledger(operation, *args, **kwargs):
+                    # Financial finalization must survive the optional work limit.
+                    from ..agent_storage.optional_work import deadline
+
+                    token = deadline.set(None)
+                    try:
+                        return await asyncio.to_thread(operation, *args, **kwargs)
+                    finally:
+                        deadline.reset(token)
+
+                stream = client.metered_stream(
+                    messages,
+                    hooks=LedgerMeteringHooks(service.ledger, prepare_attempt, barrier, run_ledger),
+                    logical_id=physical.logical_id,
+                    deadline=state.memory_deadline,
+                    cancel_event=state.cancel_event,
+                )
             try:
                 async for chunk in stream:
                     if chunk.text:
@@ -217,13 +284,14 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                         and chunk.input_tokens is not None
                         and chunk.cost_nusd is not None
                     ):
-                        service.ledger.complete_call(
-                            call["call_id"],
-                            input_tokens=chunk.input_tokens,
-                            output_tokens=chunk.output_tokens,
-                            cached_tokens=chunk.cached_tokens,
-                            cost_nusd=chunk.cost_nusd,
-                        )
+                        if not routed:
+                            service.ledger.complete_call(
+                                call["call_id"],
+                                input_tokens=chunk.input_tokens,
+                                output_tokens=chunk.output_tokens,
+                                cached_tokens=chunk.cached_tokens,
+                                cost_nusd=chunk.cost_nusd,
+                            )
                         usage = True
             finally:
                 # Closing a cancelled transport shares the same absolute deadline.
@@ -240,6 +308,7 @@ async def _extract(service, state, *, query, answer, evidence, cited):
     except (Exception, asyncio.CancelledError) as exc:
         if (
             call
+            and not routed
             and call["created"]
             and (
                 not admitted or isinstance(exc, AnswerLLMError) and exc.delivery_state == "not_sent"

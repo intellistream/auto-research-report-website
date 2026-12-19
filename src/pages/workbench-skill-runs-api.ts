@@ -171,7 +171,11 @@ export class WorkbenchSkillRunsApi {
       catch (error) {
         check();
         if (error instanceof AgentApiError && [403, 409, 410].includes(error.status)) {
-          if ([error.code, error.details?.reason].some(code => code === "source_revoked" || code === "access_lost" || code === "manifest_revoked"))
+          // A retired confirmation is scoped to one manifest. Let its caller
+          // rebuild or resolve the original key without revoking the whole project.
+          const confirmation = path.endsWith("/confirm-and-start") || path.endsWith("/resolve-start");
+          if ([error.code, error.details?.reason].some(code => code === "source_revoked" || code === "access_lost"
+            || (code === "manifest_revoked" && !confirmation)))
             options.onInvalidated?.({ reason: "source_revoked", runId });
           else if (error.status !== 409) options.onInvalidated?.({ reason: "not_found", runId });
         }
@@ -206,6 +210,16 @@ export class WorkbenchSkillRunsApi {
   }, options: SkillRunRequestOptions = {}): Promise<SkillRunView> {
     return this.http(`/api/agent/sessions/${agentPathId(sessionId)}/material-manifests/${agentPathId(manifestId)}/confirm-and-start`,
       "POST", payload, 202, options, value => runView(value, { sessionId, projectId: options.projectId, manifestId }));
+  }
+  resolveSkillStart(sessionId: string, manifestId: string, payload: Parameters<WorkbenchSkillRunsApi["confirmAndStartSkillRun"]>[2],
+    options: SkillRunRequestOptions = {}): Promise<SkillRunView | null> {
+    return this.http(`/api/agent/sessions/${agentPathId(sessionId)}/material-manifests/${agentPathId(manifestId)}/resolve-start`,
+      "POST", payload, 200, options, value => {
+        if (!value || typeof value !== "object" || !("state" in value) || !("run" in value)) throw invalidResponse();
+        if (value.state === "not_started" && value.run === null) return null;
+        if (value.state !== "started") throw invalidResponse();
+        return runView(value.run, { sessionId, projectId: options.projectId, manifestId });
+      });
   }
   createSkillRun(sessionId: string, payload: CreateSkillRun, options: SkillRunRequestOptions = {}): Promise<SkillRunView> {
     if (!validCreate(payload)) return Promise.reject(new AgentApiError("Invalid create payload.", "invalid_request", 422, { dispatched: false }));

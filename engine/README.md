@@ -6,9 +6,9 @@ daily PR87 at 16a8b5392eeb56e6de9755d2a72e7e3065be454c.
 [Migration provenance and operating boundary](MIGRATION.md) records the exact source.
 
 ResearchWorker, run_query, html_report and render_pdf come from the reviewed daily
-program at 7463944f8cb4f845ef70efeb6ce7c78c9485128b (P2.9). No daily PR87 service package,
+program at 82d304cb914ef8f07c01c8b090d10cf256556dd4 (reviewed through PR #175). No daily PR87 service package,
 website account package or copied generation algorithm is required. The packaged
-producer-lock.json checks all 291 packaged producer code/resource files before opening an
+producer-lock.json checks all 306 packaged producer code/resource files before opening an
 execution database or listener. Modified producers, including an old internal_engine
 package, are refused. The website in ../server installs without this package,
 the daily program or SAGE. Browser requests still go only to the website.
@@ -28,7 +28,7 @@ Or use a clean daily checkout at the fixed baseline:
 ~~~sh
 git -C /absolute/daily-program rev-parse HEAD
 git -C /absolute/daily-program status --porcelain
-# HEAD must be 7463944f8cb4f845ef70efeb6ce7c78c9485128b; status must be empty.
+# HEAD must be 82d304cb914ef8f07c01c8b090d10cf256556dd4; status must be empty.
 /absolute/new/engine-venv/bin/python -m pip install '/absolute/daily-program[api]' ./engine
 /absolute/new/engine-venv/bin/python -m pip check
 /absolute/new/engine-venv/bin/python -I -c 'from research_execution.producer import verify_producer; print(verify_producer())'
@@ -114,6 +114,74 @@ lock does not enable P2 on production.
 
 ## Reproducible producer lock
 
+### Reviewed producer upgrade (2026-12-19)
+
+The fixed revision includes upstream PR #164–#169 and #173–#175. Local request admission remains
+bounded at exactly 1 MiB of encoded JSON. A `ModelRequestRejected` with the exact
+`not_sent / usage=none / retry_safe=false` receipt becomes the producer's
+`ModelRequestError` (`request_rejected`, zero tokens, no unknown usage), without
+reserving, sending or retrying. A possible send without definitive usage remains
+`sent_unknown` in the durable wallet journal; protocol errors, transport ValueError
+and HTTP 503 cannot silently refund that liability.
+
+PR #169 fixes research number normalization and per-quantity entity ownership,
+retains coherent prose and withdrawal history, and protects relevant PR reading
+with a 50% share of the unchanged total reading budget. Relevant background
+baselines retain candidate/reading seats. Neither upgrading the pin nor those
+internal reading allocations increase the website wallet or enable a production
+stage-policy switch.
+
+PR #174 fixes the research model temperature at zero. PR #173 adds an independent
+machine API in the producer; upgrading this package does not mount it on the
+website or execution listener. PR #175 preserves structural table titles,
+source-bound descriptive numbers, explicitly unexecuted validation plans and
+non-negating Chinese connectors such as “不仅/不但”. Unsupported measurements,
+negated validation outcomes and falsely relabeled completed experiments still
+enter withdrawal review. Offline engine replays cover these distinctions through
+the real worker and archived artifacts, without model access.
+
+Reports may add `comparisonTables` and `withdrawnClaims`. The following is a
+**fragment**, not a complete report; all pre-existing report fields still apply:
+
+```json
+{
+  "comparisonTables": [{
+    "title": "机制与工程边界对比",
+    "rows": [{
+      "method": "KV cache",
+      "mechanism": "Decode reuses KV cache for generation.",
+      "implementation": "未证实；暂无已核验的工程实现状态。",
+      "platform": "暂无公开证据；硬件与后端适用条件仍需核查。",
+      "evidenceLevel": "full_text_sections",
+      "sourceIds": ["arxiv-2611.00001"]
+    }]
+  }],
+  "withdrawnClaims": [{
+    "path": "abstract",
+    "reasonCode": "numeric_binding_unverified",
+    "sourceIds": ["arxiv-2611.00001"],
+    "claim": "Measured throughput improves 999%.",
+    "relocationStatus": "withdrawn"
+  }]
+}
+```
+
+Table row evidence levels come from verified readings, and titles and row facts
+pass the same evidence binding. Withdrawal entries are audit history, not claims
+that remain in the abstract/body. Missing or empty arrays retain old-report
+compatibility. The unchanged execution protocol archives JSON/HTML/PDF bytes;
+the website extracts its existing bounded quality projection without stripping
+these optional fields. HTML, Markdown and CJK PDF tables are rendered by the
+verified producer. No producer or SAGE dependency enters `server/`.
+
+`test_producer_upgrade_integration.py` verifies real wallet failure receipts and
+the new fields through the real worker, HTML/Markdown/CJK PDF. The optional
+`quality_features` acceptance fixture controls only external HTTP output;
+`test_site_engine_integration.py` verifies the installed runner, both TCP
+services, all three artifact formats, owner isolation and exact website-wallet
+settlement. Older report fixtures remain unchanged. These are synthetic offline
+receipts, not production/model-quality measurements.
+
 Build the producer wheel from a clean detached checkout outside this repository.
 Only the exact reviewed 40-character commit is accepted, never a moving branch.
 The script hashes raw Git blobs, selects every Python module and the resources
@@ -124,8 +192,8 @@ The only unshipped package-tree file is workflow/README.md (documentation).
 
 ~~~sh
 git clone https://github.com/intellistream/auto-research-report.git /tmp/reviewed-producer
-git -C /tmp/reviewed-producer checkout --detach 7463944f8cb4f845ef70efeb6ce7c78c9485128b
-test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = 7463944f8cb4f845ef70efeb6ce7c78c9485128b
+git -C /tmp/reviewed-producer checkout --detach 82d304cb914ef8f07c01c8b090d10cf256556dd4
+test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = 82d304cb914ef8f07c01c8b090d10cf256556dd4
 ENGINE_PY=/absolute/engine-venv/bin/python
 $ENGINE_PY -m pip wheel --no-deps /tmp/reviewed-producer --wheel-dir /tmp/producer-wheels
 $ENGINE_PY engine/scripts/update-producer-lock.py --source /tmp/reviewed-producer --wheel /tmp/producer-wheels/auto_research_report-2.0.0-py3-none-any.whl
@@ -150,10 +218,12 @@ with configuration_changed before starting. Roll back the compatible website,
 engine/producer wheels, lock and preset together while retaining execution facts,
 budget liabilities, ACKs and tombstones; never restore an old execution database.
 
-The adapter explicitly passes run_query(max_seconds=720), overriding its old 220s
-default. Single model requests retain 65s and 5000 output tokens. All planning,
-reading, synthesis, review, revision and title calls share the injected LLMClient,
-BudgetTransport and producer CountedModel's ten-attempt cap. Public arXiv/GitHub
+The adapter defaults to run_query(max_seconds=1800), overriding its old 220s
+default, and caps configured total time at 2400s. Single model requests default to
+240s and 16384 output tokens. All planning, reading, synthesis, review, revision
+and title calls share the injected LLMClient and BudgetTransport. The default
+stage-policy switch remains off with CountedModel's ten-attempt cap; opting in
+uses the bounded 24–64 attempt configuration documented above. Public arXiv/GitHub
 retrieval retains its separate bounded client and cancellation checkpoints. No
 new provider, model, proxy or security boundary is introduced.
 
@@ -220,6 +290,6 @@ multi-paper/direct-PR reports through the real worker and query adapter, verifie
 the quality gate, short title, citations and JSON/HTML/PDF text, checks every model
 reservation/send/settlement, and forces planning/batches/revision to share ten calls.
 The website environment must not contain sage_vllm_daily or auto-research-report.
-Quality metadata remains inside report.json; website metadata/card projection is
-the next integration stage. Execution complete means files were delivered, while
+Quality metadata remains inside report.json and the website's existing bounded
+metadata/card projection. Execution complete means files were delivered, while
 quality.status independently describes whether the question was answered.

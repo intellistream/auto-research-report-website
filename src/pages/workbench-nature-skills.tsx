@@ -3,6 +3,7 @@ import { WorkbenchResearchTurn } from "./WorkbenchResearchTurn";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider, type StructuredReferenceChip } from "./workbench-agent-contracts";
 import { NATURE_SKILLS, type NatureSkillKey } from "./workbench-agent-skills";
+import { isManifestRebuildError } from "./workbench-material-manifest-api";
 import { accessLoss, LibraryPreviewApi, previewScope, selectionScope, selectedFiles, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
 import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import type { LocalFileRecord } from "./workbench-local-files-types";
@@ -14,17 +15,23 @@ import type { ResearchArtifactsData, ResearchArtifactsTab, WorkbenchResearchArti
 import type { ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
 import type { AgentWorkspaceState } from "./workbench-agent-state";
 
+import type { PendingNatureOperation } from "./workbench-composer-drafts";
+
 type Options = {
   catalog: LocalFileRecord[];
   draft: AgentWorkspaceState["composer"]; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
-  available: boolean; canWrite: boolean;
+  available: boolean; canWrite: boolean; recoveryReady: boolean;
   routineRevalidating?: boolean; sessionExpiresAt?: string; loginGeneration?: number;
   ensureSession: (signal: AbortSignal, onCreated?: (id: string) => void) => Promise<string>;
   request: <T,>(work: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) => Promise<T>;
   onInvalidated: (notice: SkillRunInvalidation) => void | "references_hidden";
   onChooseFiles: () => void;
   onRemoveFile: (id: string) => void;
-  onStarted: () => void;
+  onOpenHistory: () => void;
+
+  pendingOperation?: PendingNatureOperation;
+  onSubmitting: (operation: PendingNatureOperation) => boolean;
+  onSettled: (operation: PendingNatureOperation, started: boolean) => void;
 };
 type Attempt = { session: string | null; scope: string; draft: string; skill: NatureSkillKey; query: string; references: StructuredReferenceChip[]; excludedFileIds: string[]; requestKey: string };
 type Pending = Attempt & { preview: LibraryPreview };
@@ -36,6 +43,11 @@ type Start = {
 const CONFIRMATION_TIMEOUT_MS = 30_000;
 type Retry = Start & { identity: string; login: Options["loginGeneration"]; draft: string };
 const aborted = () => new DOMException("Aborted", "AbortError");
+const quotaRejected = (error: unknown) => error instanceof AgentApiError
+  && error.status === 409 && error.code === "quota_exceeded";
+const keyConflict = (error: unknown) => error instanceof AgentApiError && error.status === 409
+  && [error.code, error.details?.reason].includes("request_key_conflict");
+const needsStartResolution = (error: unknown) => isManifestRebuildError(error) || quotaRejected(error) || keyConflict(error);
 function authorizationIdentity({ authzEpoch, auth }: Pick<Options, "authzEpoch" | "auth">) {
   return JSON.stringify([authzEpoch.replace(/(:[^:]+):\d+:\d+$/, "$1"), auth.currentAuthEpoch?.() ?? auth.getCsrfToken()]);
 }
@@ -284,7 +296,7 @@ export function useWorkbenchNatureSkills(options: Options) {
     evidence: matches ? data.evidence : citationMatches ? citationEvidence.evidence : [], judgments: matches ? data.judgments : [], matrix: matches ? data.matrix : [], runIds };
 
   async function prepare(skill: NatureSkillKey, query: string, references: StructuredReferenceChip[], excludedFileIds: string[] = [], bindId?: string) {
-    if (busy.current || retry || unknownConfirmation || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
+    if (busy.current || latest.current.pendingOperation || retry || unknownConfirmation || !latest.current.canWrite || !latest.current.available || !available || scope !== currentScope.current) return;
     if (!projectId) { setError("请先在左侧选择或新建所属项目"); return; }
     if (!query) { setError("请填写本次科研问题后发送。"); return; }
     const attempt = { session: sessionId, scope, draft: draftSnapshot, skill, query, references, excludedFileIds, requestKey: crypto.randomUUID() };
@@ -404,12 +416,18 @@ export function useWorkbenchNatureSkills(options: Options) {
     status: <>{!projectId && activeTab !== "当前成果" && <p>请选择项目以管理证据和科研产物。</p>}
       </>,
   };
-  async function start(input: Start) {
+  const outstanding = options.pendingOperation && options.pendingOperation.projectId === projectId && options.pendingOperation.sessionId === sessionId
+    ? options.pendingOperation : undefined;
+  async function start(input: PendingNatureOperation) {
     if (busy.current || !latest.current.available || !latest.current.canWrite || scope !== currentScope.current
-      || retry && (!retryMatches || retry !== input || retry.draft !== currentDraft.current
+      || !input.resolveOnly && retry && (!retryMatches || retry !== input || retry.draft !== currentDraft.current
         || retry.identity !== authorizationIdentity(latest.current) || retry.login !== latest.current.loginGeneration)
       || pending && pending.draft !== currentDraft.current
       || input.sessionId !== latest.current.sessionId || input.projectId !== latest.current.projectId) return;
+    const recovering = !!latest.current.pendingOperation || !!retry;
+    if (recovering && !latest.current.recoveryReady) return;
+    if (!latest.current.onSubmitting(input)) return;
+    if (input.resolveOnly) { setRetry(undefined); setPending(undefined); }
     const token = confirmationGuard.capture();
     confirming.current = true; busy.current = true; setPreparing(true); setError("");
     const current = () => token.isCurrent() && scope === currentScope.current && draftSnapshot === currentDraft.current
@@ -430,34 +448,67 @@ export function useWorkbenchNatureSkills(options: Options) {
     const send = async () => {
       const timer = setTimeout(() => deadline.abort(), CONFIRMATION_TIMEOUT_MS);
       try {
-        return await clients.runs.confirmAndStartSkillRun(input.sessionId, input.manifestId, input.payload,
-          { projectId: input.projectId, epoch: token, signal: deadline.signal, onInvalidated: invalidate });
+        const options = { projectId: input.projectId, epoch: token, signal: deadline.signal,
+          onInvalidated: (notice: SkillRunInvalidation) => {
+            if (notice.reason === "not_found") latest.current.onSubmitting({ ...input, resolveOnly: true });
+            return invalidate(notice);
+          } };
+        return input.resolveOnly
+          ? await clients.runs.resolveSkillStart(input.sessionId, input.manifestId, input.payload, options)
+          : await clients.runs.confirmAndStartSkillRun(input.sessionId, input.manifestId, input.payload, options);
       } finally { clearTimeout(timer); }
     };
     try {
       const run = await send();
       while (current() && !latest.current.available) await waitForAuthorization();
       if (!current()) return;
+      setUnknownConfirmation(false);
+      if (!run) {
+        latest.current.onSettled(input, false);
+        setError("原科研运行未启动，旧材料清单已停用。请重新发送以重建确认卡。");
+        return;
+      }
+      if (run.workflowVersion !== input.payload.workflowVersion || run.skillKey !== input.payload.skillKey)
+        throw new AgentApiError("Invalid skill run response.", "invalid_response", 200);
+      if (run.state === "revoked" || run.sourceRedacted) {
+        latest.current.onSettled(input, true);
+        invalidate({ reason: "source_revoked", runId: run.id });
+        return;
+      }
       if (run.workflowVersion === "research-v2") {
         feed.record(run); feed.focus(run.id); void feed.reload(true);
       } else {
         const project = legacyRuns.current[input.projectId] ??= {};
         project[run.sessionId] = [...new Set([...(project[run.sessionId] ?? []), run.id])];
       }
-      setComparison(undefined); focusReport(false); setEvidenceIds([]); setRetry(undefined); setPending(undefined); setTab("当前成果"); latest.current.onStarted();
+      setComparison(undefined); focusReport(false); setEvidenceIds([]); setRetry(undefined); setPending(undefined); setTab("当前成果"); latest.current.onSettled(input, true);
     } catch (error) {
       // A local timeout says nothing about server execution. Don't wait for
       // validation to release the busy lock, or offer another submit button.
       if (deadline.signal.aborted && current()) {
+        latest.current.onSubmitting({ ...input, resolveOnly: true });
         setPending(undefined); setRetry(undefined); setUnknownConfirmation(true); return;
       }
       while (current() && !latest.current.available) await waitForAuthorization();
       if (!current()) return;
+      if (input.resolveOnly) throw error;
+      if (recovering && needsStartResolution(error)) {
+        latest.current.onSubmitting({ ...input, resolveOnly: true });
+        setRetry(undefined); setPending(undefined);
+        setError(quotaRejected(error)
+          ? "当前科研配额不足，请先核实原运行；核实不会启动新任务。"
+          : "原请求状态需要核实；若未启动，将停用旧清单并保留草稿。");
+        return;
+      }
+      if (!recovering && error instanceof AgentApiError && (error.status === 422
+        || error.code === "stage_executor_unavailable" || isManifestRebuildError(error) || quotaRejected(error)))
+        latest.current.onSettled(input, false);
       if (isAgentAbortError(error) || error instanceof AgentApiError && error.code === "invalid_response") {
+        latest.current.onSubmitting({ ...input, resolveOnly: true });
         setPending(undefined); setRetry(undefined); setUnknownConfirmation(true); return;
       }
       if (error instanceof AgentApiError && (error.status === 0 || error.status >= 500 && error.code !== "stage_executor_unavailable")) {
-        if (retry) { setRetry(undefined); setUnknownConfirmation(true); return; }
+        if (recovering) { latest.current.onSubmitting({ ...input, resolveOnly: true }); setRetry(undefined); setUnknownConfirmation(true); return; }
         const hidden = invalidate({ reason: "not_found" }) === "references_hidden";
         const draft = hidden ? { text: options.draft.text, selectedSkill: options.draft.selectedSkill, references: [] } : options.draft;
         setRetry({ ...input, identity: authIdentity, login: options.loginGeneration, draft: composerSnapshot(draft, []) });
@@ -475,9 +526,10 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (token.isCurrent()) { confirming.current = false; busy.current = false; setPreparing(false); }
     }
   }
+  const recoveryDisabled = preparing || !options.canWrite || !available || !options.recoveryReady;
   const manifestCard = !viewAvailable || !options.canWrite ? null : retry && retryMatches ? <section aria-label="材料确认清单">
     <p role="alert">确认结果尚未返回，请检查网络。重试仅核对并提交原确认，可能启动尚未创建的任务。请先查看研究任务记录。</p>
-    <button type="button" disabled={preparing || !options.canWrite || !available} onClick={() => void start(retry)}>重试原确认</button>
+    <button type="button" disabled={recoveryDisabled} onClick={() => void start(retry)}>重试原确认</button>
   </section> : repair && repair.scope === scope && repair.session === sessionId && repair.draft === draftSnapshot ? <section role="alert" className="wb-nature-confirmation">
     <p>该文件目前仅绑定在当前对话，是否加入当前项目并重新检查？</p>
     <strong>{repair.references.find(ref => ref.fileId === repair.fileId)?.label}</strong>
@@ -494,12 +546,34 @@ export function useWorkbenchNatureSkills(options: Options) {
     <button type="button" disabled={preparing} onClick={() => { setComparison(undefined); setPending(undefined); setError(""); }}>取消材料确认</button>
     <small>仅取消本次分析，已存入项目的资料保留</small>
   </div>;
+  // Checking a receipt must never be a disguised paid start. Keep the
+  // existing explicit same-key continuation separate from safe resolution.
+  function recover(operation: PendingNatureOperation) {
+    void start(operation).catch(failure => {
+      if (isAgentAbortError(failure)) return;
+      setError(operation.resolveOnly && keyConflict(failure)
+        ? "运行版本或请求标识冲突，请联系管理员核实原请求；不会自动重新启动。"
+        : skillRunErrorMessage(failure));
+    });
+  }
+  const recoveryCard = viewAvailable && outstanding && <div className="wb-nature-confirmation" role="status">
+    <p>科研运行的启动回执尚未确认。核实不会启动或扣费；若未启动，将停用旧材料清单并保留草稿。</p>
+    {!options.recoveryReady && <p>正在核对会话详情和项目归属，确认后可操作。若加载失败，请刷新状态。</p>}
+    <button type="button" disabled={recoveryDisabled}
+      onClick={() => recover({ ...outstanding, resolveOnly: true })}>
+      {outstanding.resolveOnly ? "核实并处置原科研运行" : "核实原科研运行"}
+    </button>
+    {!outstanding.resolveOnly && outstanding.snapshot === options.draft && !retry && !pending && !unknownConfirmation &&
+      <button type="button" disabled={recoveryDisabled}
+        onClick={() => recover(outstanding)}>沿用原确认继续启动</button>}
+  </div>;
   const showReport = useCallback(() => { focusReport(true); setTab("当前成果"); }, []);
   const researchTurns = feed.items.map(item => <WorkbenchResearchTurn key={scope + item.runId} item={item}
     feed={feed} canWrite={options.canWrite && available} api={clients.runs} open={() => {
-      setTab("当前成果"); focusReport(false); latest.current.onStarted();
+      setTab("当前成果"); focusReport(false); latest.current.onOpenHistory();
     }} />);
-  return { researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: manifestCard || (previous && <ScopeComparison previous={previous} />), preparing,
+  return { researchTurns, prepare, reset, forgetProject, evidenceCounts, panelProps, manifestCard: <>{manifestCard || (previous && <ScopeComparison previous={previous} />)}{recoveryCard}</>,
+    preparing, uncertain: !!outstanding, retryMatches,
     notice: unknownConfirmation ? "确认已发出，暂时无法核实结果。请先查看研究任务记录，不要重复提交。修改问题或材料后可重新核对。" : error, showReport, showHistory: () => { focusReport(true); panelProps.onTabChange?.("项目资料"); } };
 }
 

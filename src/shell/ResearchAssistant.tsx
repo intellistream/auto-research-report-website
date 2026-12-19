@@ -1,5 +1,5 @@
 import LoadingSkeleton from "./LoadingSkeleton";
-import { lazy, Suspense, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { AsyncLoadBoundary } from "./AsyncLoadBoundary";
 import assistantMascot from "./assistant-mascot.webp";
 import { chooseDock, constrainAssistant, viewportSize, type Dock, type Point } from "./assistant-position";
@@ -14,7 +14,15 @@ function Mascot() {
   </span>;
 }
 
-type ReportControl = { open: boolean; close: () => void; switchMode: () => void };
+type ReportControl = {
+  trigger: RefObject<HTMLButtonElement | null>;
+  label: string;
+  expanded: boolean;
+  open: boolean;
+  launch: () => void;
+  close: () => void;
+  switchMode: () => void;
+};
 
 export default function ResearchAssistant({ hidden = false, control }: { hidden?: boolean; control?: ReportControl }) {
   const [open, setOpen] = useState(false);
@@ -22,10 +30,13 @@ export default function ResearchAssistant({ hidden = false, control }: { hidden?
   const [position, setPosition] = useState<Point | null>(null);
   const [dock, setDock] = useState<Dock>({ above: true, right: true });
   const [dialog, setDialog] = useState<HTMLElement | null>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const ownTrigger = useRef<HTMLButtonElement>(null);
+  const trigger = control?.trigger ?? ownTrigger;
   const anchor = useRef<HTMLElement>(null);
   const panelId = useId();
   const visible = (control?.open ?? open) && !hidden;
+  const expanded = control?.expanded ?? visible;
+  const personal = expanded && !visible && !hidden;
   useLayoutEffect(() => { if (visible) setRequested(true); }, [visible]);
   const dragWidget = useFloatingDrag(anchor, (start, delta) => {
     setPosition(constrainAssistant(
@@ -36,14 +47,14 @@ export default function ResearchAssistant({ hidden = false, control }: { hidden?
 
   const alignTrigger = useCallback((panel: HTMLElement | null) => {
     const bounds = anchor.current?.getBoundingClientRect();
-    if (!bounds) return;
+    if (!bounds?.width || !bounds.height) return;
     const point = constrainAssistant(bounds, panel?.getBoundingClientRect(), dock, viewportSize());
     if (point.x !== bounds.x || point.y !== bounds.y) setPosition(point);
   }, [dock]);
 
   useLayoutEffect(() => {
     const button = anchor.current;
-    if (!button || hidden || (control && !visible)) return;
+    if (!button || hidden || personal) return;
     const update = () => alignTrigger(dialog);
     update();
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(update);
@@ -54,7 +65,7 @@ export default function ResearchAssistant({ hidden = false, control }: { hidden?
       window.removeEventListener("resize", update);
       observer?.disconnect();
     };
-  }, [alignTrigger, dialog, hidden, visible]);
+  }, [alignTrigger, dialog, hidden, personal]);
 
   const reset = useCallback(() => setOpen(false), []);
   const close = control?.close ?? reset;
@@ -65,22 +76,23 @@ export default function ResearchAssistant({ hidden = false, control }: { hidden?
   }
 
   function toggle() {
-    if (open) {
+    if (expanded) {
       minimize();
       return;
     }
     const bounds = anchor.current?.getBoundingClientRect();
     if (bounds) setDock(chooseDock(bounds, viewportSize()));
-    setOpen(true);
+    if (control) control.launch();
+    else setOpen(true);
   }
 
   return (
     <aside
       className="research-assistant"
       ref={anchor}
-      aria-label={hidden || control && !visible ? undefined : "AI 提问"}
-      hidden={hidden || !!control && !visible}
-      style={position ? { left: position.x, top: position.y, right: "auto", bottom: "auto" } : undefined}
+      aria-label={hidden ? undefined : "AI 提问"}
+      hidden={hidden}
+      style={position && !personal ? { left: position.x, top: position.y, right: "auto", bottom: "auto" } : undefined}
       data-side={dock.above ? "above" : "below"}
       data-align={dock.right ? "right" : "left"}
     >
@@ -100,16 +112,22 @@ export default function ResearchAssistant({ hidden = false, control }: { hidden?
           </Suspense>
         </AsyncLoadBoundary>
       )}
-      {!hidden && !control && <button
+      {!hidden && <button
         type="button"
         className="research-assistant-trigger"
         ref={trigger}
-        aria-label={visible ? "收起 AI 提问" : "向 AI 提问"}
-        aria-expanded={visible}
+        aria-label={control?.label ?? (visible ? "收起 AI 提问" : "向 AI 提问")}
+        aria-expanded={expanded}
         aria-controls={dialog ? panelId : undefined}
         onClick={toggle}
-        title={visible ? "点击收起，拖动移动" : "点击提问，拖动移动"}
-        {...dragWidget}
+        title={expanded ? "收起" : "小马 AI"}
+        onKeyDown={event => {
+          if (expanded && event.key === "Escape" && !event.nativeEvent.isComposing) {
+            event.stopPropagation();
+            minimize();
+          }
+        }}
+        {...(personal ? {} : dragWidget)}
       >
         <Mascot />
       </button>}

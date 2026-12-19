@@ -175,7 +175,7 @@ class SessionService:
         study = query.get("studyId")
         if study is not None:
             self.runtime.project_settings(owner, study)
-        with self.runtime.kb_store.connection(owner) as db:
+        with self.runtime.kb_store.read_snapshot(owner) as db:
             where = "deleted_at IS NULL"
             args = []
             if study is not None:

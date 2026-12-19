@@ -96,6 +96,8 @@ export class LibraryPreviewApi extends AgentHttpClient {
   }
 }
 
+export const historyReuseNotice = "自动核对项目内已核历史事实，仍按当前授权读取原文。";
+
 // Old receipt strings may predate the visual coverage gate.
 export function coverageReason(reason: string, pending: readonly number[] = []): string {
   return pending.length || /视觉待核页\s*[:：]?\s*\d/.test(reason)

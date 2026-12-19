@@ -130,7 +130,7 @@ export default function WorkbenchWorkspace({ initialQuestion = "", api, availabl
     available={available} selected={!overview && selected === item.id} onChoose={() => choose(item.id)} onChanged={change} onDeleted={conversationDeleted} />; }
   const draftRow = <li className="wb-new-conversation"><button aria-current="page" onClick={() => setMobileList(false)}><span>新对话</span><WorkbenchConversationStatus /></button></li>;
   return <div className="wb-layout wb-workspace-layout wb-conversation-workspace" style={sidebarWidth.style}>
-    <div className="wb-sidebar"><header className="wb-workspace-heading"><span className="wb-eyebrow">个人研究工作台</span><h1>研究查询</h1></header>
+    <div className="wb-sidebar"><header className="wb-workspace-heading"><span className="wb-eyebrow">个人研究工作台</span><h1>研究助手</h1></header>
       <button className="wb-mobile-toggle" aria-label="展开工作区" aria-expanded={mobileList} aria-controls="wb-studies" onClick={() => setMobileList(value => !value)}><List size={17} aria-hidden="true" />工作区 · {overview ? "报告总览" : isNew ? "新对话" : current?.name || "选择对话"}</button>
       <aside id="wb-studies" className={"wb-studies" + (mobileList ? " wb-list-open" : "")} aria-label="项目与对话">
         <div className="wb-workspace-actions"><button aria-label="新建对话" onClick={fresh}><SquarePen size={18} aria-hidden="true" />新建对话</button><button aria-current={overview ? "page" : undefined} onClick={() => navigate({ view: "reports" })}><Files size={18} aria-hidden="true" />报告总览</button></div>

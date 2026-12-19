@@ -7,7 +7,7 @@ afterEach(() => vi.unstubAllEnvs());
 describe("v4 research entry modes", () => {
   it("keeps the public research entry safe until a fixed workbench origin is configured", () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", ""); vi.stubEnv("VITE_WORKBENCH_ORIGIN", "");
-    const html = render("/research"); expect(html).toContain("研究查询"); expect(html).toContain("登录暂不可用");
+    const html = render("/research"); expect(html).toContain("登录暂不可用");
     expect(html).not.toContain("<form"); expect(html).not.toContain("创建调研任务");
   });
   it("links only to an explicit fixed HTTPS origin", () => {

@@ -108,9 +108,9 @@ async function traceLoomLink() {
   fireEvent.click(within(card).getByText("TraceLoom 推理时间线分析"));
   return within(card).findByRole("link", { name: "查看完整说明与依据" });
 }
-function accountMenu() {
-  const menus = screen.getAllByLabelText("账号菜单 researcher").filter(element => !element.closest("[hidden]"));
-  return menus.find(element => element.closest(".wb-agent-sidebar-footer")) || menus[0];
+function openAccountMenu() {
+  fireEvent.click(screen.getByLabelText("账号菜单 researcher"));
+  return within(screen.getByRole("navigation", { name: "账号操作" }));
 }
 async function readyWorkbench(withReport = true) {
   await screen.findByRole("region", { name: "个人 Agent 研究工作区" });
@@ -426,7 +426,7 @@ describe("Phase 2D authenticated three-column Personal Agent compatibility", () 
   });
   it.each(["/research/archives", research])("opens archives from %s and returns to the research context", async path => {
     mount(path);
-    if (path === research) { await readyWorkbench(); fireEvent.click(accountMenu()); fireEvent.click(within(document.querySelector(".wb-agent-sidebar-footer") as HTMLElement).getByRole("link", { name: "已归档报告" })); }
+    if (path === research) { await readyWorkbench(); fireEvent.click(openAccountMenu().getByRole("link", { name: "已归档报告" })); }
     await screen.findByRole("heading", { name: "已归档报告", level: 1 });
     await screen.findByText("Archived Phase 2D project");
     fireEvent.click(screen.getByRole("link", { name: "返回我的研究" })); await readyWorkbench(path === research);
@@ -453,7 +453,7 @@ describe("Phase 2D public/private route round trips and session revocation", () 
     await followNav("组内 MOD"); await traceLoomLink();
     await followNav("日报档案"); await screen.findByRole("heading", { name: "日报档案", level: 1 });
     await app.go(diagnosis); await screen.findByRole("combobox", { name: "选择推理场景" });
-    await followNav("研究查询"); await readyWorkbench(false);
+    await followNav("研究助手"); await readyWorkbench(false);
     fireEvent.click(document.querySelector<HTMLButtonElement>(".wb-agent-session-link")!); await settle();
     await app.go(research); await readyWorkbench(); await structured(); await openNotes(); await openMemory();
     expect(notes).toHaveLength(1); expect(memories[0].state).toBe("committed");
@@ -462,8 +462,7 @@ describe("Phase 2D public/private route round trips and session revocation", () 
     const app = mount(research); await readyWorkbench(); await structured(); await openNotes();
     if (mode === "logout") {
       await openMemory(); await click("关闭我的记忆");
-      fireEvent.click(accountMenu());
-      fireEvent.click(within(accountMenu().parentElement as HTMLElement).getByRole("button", { name: "退出当前设备" })); await settle(); assertWrite("/api/session/logout", "POST");
+      fireEvent.click(openAccountMenu().getByRole("button", { name: "退出当前设备" })); await settle(); assertWrite("/api/session/logout", "POST");
     } else {
       rejectNotes = true; await click("刷新最新笔记");
       expect(calls("/api/notes/v1/items").length).toBeGreaterThan(1);
@@ -477,7 +476,7 @@ describe("Phase 2D public/private route round trips and session revocation", () 
     await followNav("日报档案"); await screen.findByRole("heading", { name: "日报档案", level: 1 });
     await app.go(`${diagnosis}?view=analysis`);
     await screen.findByRole("heading", { name: "从负载与环境出发，用证据定位瓶颈并验证优化" });
-    await followNav("研究查询"); await screen.findByRole("link", { name: "前往登录" });
+    await followNav("研究助手"); await screen.findByRole("link", { name: "前往登录" });
     expect(screen.queryByRole("region", { name: "个人 Agent 研究工作区" })).toBeNull();
   });
 });

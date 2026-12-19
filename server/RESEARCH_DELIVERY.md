@@ -4,7 +4,7 @@ The website owns study/job/report ownership, the one personal research usage
 ledger, all browser access checks, the private file catalog, retention and
 deletion. This repository also owns the separate execution service at
 `engine/src/research_execution`, using the fixed unchanged daily research program
-`intellistream/auto-research-report@7463944f8cb4f845ef70efeb6ce7c78c9485128b`.
+`intellistream/auto-research-report@82d304cb914ef8f07c01c8b090d10cf256556dd4`.
 The website package imports only website modules, standard libraries, FastAPI
 and httpx; it has no local model, upstream workbench, ResearchWorker or run_query
 fallback.
@@ -131,6 +131,17 @@ to Personal Agent conversations, scratchpads or memory; see the
 Report quality, generation status and missing PDF remain separate. JSON/HTML/PDF
 are formats of one report. JSON is served without reserializing archived engine
 bytes. Public Pages/frontend files are outside this module's delivery surface.
+
+The producer reviewed through PR #169 may include optional `comparisonTables`
+(title and evidence-bound method/mechanism/implementation/platform/evidenceLevel/
+sourceIds rows) and `withdrawnClaims` (withdrawn claim/path/source and relocation
+history). They stay in immutable report JSON and producer-rendered HTML/PDF;
+they do not change the v1 execution manifest or website permission/charge model.
+The existing bounded quality projection remains independent of delivery success.
+Old reports without these fields remain readable. The complete synthetic report
+fragment and test entry points are in [engine/README.md](../engine/README.md#reviewed-producer-upgrade-2026-12-19).
+The real dual-service acceptance test checks CJK table rendering, preserved
+withdrawal history, owner-only artifacts and definitive wallet settlement.
 
 ## Acceptance, delivery and accounting
 

@@ -12,7 +12,7 @@ export function PageLoadError({ siteUnavailable = false }: { siteUnavailable?: b
   return <div className="overview-status-card error" role="alert">
     <p>此页面暂时无法打开。</p>
     <p>重新加载前，请先保存未发送的内容。</p>
-    {!siteUnavailable && <p><Link to="/research">返回研究查询</Link></p>}
+    {!siteUnavailable && <p><Link to="/research">返回研究助手</Link></p>}
     <button type="button" onClick={() => window.location.reload()}>重新加载网页</button>
   </div>;
 }

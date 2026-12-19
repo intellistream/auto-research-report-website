@@ -33,7 +33,11 @@ def run_tail(runs, paper, go, tail):
             claims=[dict(role="fact", statement="We evaluate throughput", spanIds=[span["sid"]])]
         )
         return nature.response(
-            "Readable body.\n```research\n" + json.dumps(data) + "\n```\n" + tail
+            fx.reading_body(go, key, "Readable body.")
+            + "\n```research\n"
+            + json.dumps(data)
+            + "\n```\n"
+            + tail
         )
 
     go.failure = respond

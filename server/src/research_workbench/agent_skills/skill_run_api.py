@@ -6,6 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
@@ -31,6 +32,11 @@ class ConfirmAndStart(ConfirmManifest):
     workflowVersion: Literal["v1", "research-v2"]
 
 
+class SkillStartResolution(BaseModel):
+    state: Literal["started", "not_started"]
+    run: SkillRunView | None
+
+
 def build_skill_run_router(
     *,
     runtime_router,
@@ -51,6 +57,9 @@ def build_skill_run_router(
     )
     store = ArtifactStore(runtime_router, research_store, resolver, clock=clock)
     store.paper_window = getattr(getattr(executor, "config", None), "context_window_tokens", 128000)
+    store.paper_request_bytes = getattr(
+        getattr(executor, "config", None), "max_request_bytes", 128 * 1024
+    )
     runner = WorkflowRunner(store, executor, timeouts=timeouts)
     router = APIRouter(prefix="/api/agent", route_class=EvidenceRoute)
     router.service, router.runner = store, runner
@@ -96,6 +105,29 @@ def build_skill_run_router(
             requestKey=confirmation.requestKey,
         )
         return await start(actor, sessionId, payload, background, confirmation)
+
+    @router.post(
+        "/sessions/{sessionId}/material-manifests/{manifestId}/resolve-start",
+        response_model=SkillStartResolution,
+    )
+    async def resolve_start(
+        sessionId: str,
+        manifestId: str,
+        request: Request,
+        member=Depends(member_dependency),
+    ):
+        actor = await identity(request, member, write=True)
+        confirmation = await body(request, ConfirmAndStart)
+        payload = CreateSkillRun(
+            skillKey=confirmation.skillKey,
+            workflowVersion=confirmation.workflowVersion,
+            manifestId=manifestId,
+            requestKey=confirmation.requestKey,
+        )
+        run = await asyncio.to_thread(
+            store.resolve_start, actor, sessionId, payload, confirmation=confirmation
+        )
+        return SkillStartResolution(state="started" if run else "not_started", run=run)
 
     async def start(actor, sessionId, payload, background, confirmation=None):
         if runner.executor is None and not defer_execution:
@@ -161,6 +193,8 @@ def build_skill_run_router(
                 _, text = turns.document(db, row, aid, revision, store.clock())
                 if format == "pptx" and row["state"] != "completed":
                     raise fail(409, "pptx_requires_completed")
+                if format == "pptx":
+                    paper_dossier.require_final(db, rid, aid, revision)
                 return ("全稿数字、引文及幻灯片待重新核验\n\n" if cp.get("recheck") else "") + text
 
         source = await asyncio.to_thread(check)

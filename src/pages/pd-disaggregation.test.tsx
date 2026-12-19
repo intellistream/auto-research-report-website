@@ -48,7 +48,7 @@ describe("PD disaggregation topic", () => {
   it("still opens the HiSparse card from its original cache-reuse link", () => {
     const html = renderTopic("?view=analysis&problem=cache-reuse&card=pr-vllm-66502");
     expect(html).toContain('role="dialog"');
-    expect(html).toContain('class="acl-modal-breadcrumb">问题 03 · KV 交接协议');
+    expect(html).toContain('问题 03 · KV 交接协议');
     expect(html).toContain("https://github.com/vllm-project/vllm/pull/66502/files");
   });
 
@@ -59,7 +59,7 @@ describe("PD disaggregation topic", () => {
     expect(guide).toContain("D₁ 代算，回 D₀ 生成");
     expect(guide).toContain("D₁ 接管后续生成");
     const html = renderTopic(target + "&card=paper-libra");
-    expect(html).toContain('class="acl-modal-breadcrumb">问题 08 · 多轮增量 Prefill 的轮中交接');
+    expect(html).toContain('问题 08 · 多轮增量 Prefill 的轮中交接');
     expect(html).toContain("https://www.usenix.org/conference/nsdi26/presentation/ruan-libra");
     expect(html).toContain("https://arxiv.org/html/2612.07221v1#S3.SS3");
     expect(html).not.toContain("arxiv.org/abs/undefined");

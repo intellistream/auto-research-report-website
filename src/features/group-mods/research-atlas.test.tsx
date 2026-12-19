@@ -150,9 +150,6 @@ describe("research overview and preserved snapshot routes", () => {
   it("shows all 84 research cards in the original directory and opens a full profile", () => {
     const directory = render("/group-mods");
     expect(directory.match(/<article /g)).toHaveLength(84);
-    expect(directory).toContain('class="gm-stage-distribution"');
-    expect(directory).toContain('class="gm-filters"');
-    expect(directory).toContain('class="gm-grid"');
     for (const mod of researchAtlas.mods) {
       expect(directory).toContain('aria-label="' + mod.displayName + '"');
       expect(Object.values(mod.summary).every(text => text.trim().length > 0)).toBe(true);

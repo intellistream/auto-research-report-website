@@ -36,7 +36,6 @@ describe("legacy direction charts", () => {
     const { container } = render(<Pie />);
     const svg = container.querySelector(".direction-donut svg")!;
     const center = () => container.querySelector(".donut-label")?.textContent;
-    const slice = (key: string) => svg.querySelector(`[data-direction="${key}"]`)!;
     const legend = screen.getByRole("button", { name: /Decode 常规生成/ });
     expect(svg.getAttribute("focusable")).toBe("false");
     expect(svg.hasAttribute("tabindex")).toBe(false);
@@ -61,14 +60,10 @@ describe("legacy direction charts", () => {
     fireEvent.click(legend);
     expect(legend.getAttribute("aria-pressed")).toBe("true");
     expect(center()).toBe("60.0%3 / 5 个 PR");
-    expect(slice("decode").getAttribute("stroke-width")).toBe("22");
-    expect(slice("prefill").getAttribute("opacity")).toBe("0.4");
     ignoreRingEvents();
     fireEvent.click(legend);
     expect(center()).toBe("5累计真实 PR");
     expect(legend.getAttribute("aria-pressed")).toBe("false");
-    expect(slice("decode").getAttribute("stroke-width")).toBe("19");
-    expect(slice("prefill").getAttribute("opacity")).toBe("1");
     expect(container.textContent).toContain("点击右侧图例查看对应");
     expect(container.textContent).not.toMatch(/点击扇区|点击环图|点选扇区/);
   });

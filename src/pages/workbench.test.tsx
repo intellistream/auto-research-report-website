@@ -266,8 +266,8 @@ describe("independent management navigation and header account", () => {
   it("puts the only account control in the global header and removes the redundant workspace tabs", async () => {
     session.member.is_admin = true; show(); await screen.findByText("第二份报告问题");
     const trigger = screen.getByLabelText("账号菜单 @controlled-a");
-    expect(trigger.closest(".site-header-actions")).toBeTruthy(); expect(document.querySelectorAll(".wb-header-account")).toHaveLength(1);
-    expect(screen.queryByRole("navigation", { name: "工作台" })).toBeNull(); expect(screen.queryByText("账号与退出")).toBeNull();
+    expect(trigger.closest("header")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "工作台" })).toBeNull();
     fireEvent.click(trigger); expect(screen.getByRole("link", { name: "我的研究" })).toBeTruthy(); expect(screen.getByRole("link", { name: "管理后台" })).toBeTruthy();
     fireEvent.keyDown(trigger, { key: "Escape" }); expect(trigger.closest("details")?.open).toBe(false);
   });
@@ -339,13 +339,13 @@ describe("independent management navigation and header account", () => {
     show("/research/admin"); await screen.findByText(/当前账号没有管理权限/);
     fireEvent.click(screen.getByLabelText(/账号菜单 @/)); expect(screen.queryByRole("link", { name: "管理后台" })).toBeNull();
     expect(fetcher.mock.calls.some(([path]) => path.startsWith("/api/admin/"))).toBe(false);
-    fireEvent.click(screen.getByRole("link", { name: "返回我的研究" })); await screen.findByRole("heading", { name: "研究查询", level: 1 });
+    fireEvent.click(screen.getByRole("link", { name: "返回我的研究" })); await screen.findByRole("heading", { name: "研究助手", level: 1 });
   });
   it("returns from management to the selected report, retaining its reader and scroll position", async () => {
     session.member.is_admin = true; show("/research?study=s1&job=j1"); await screen.findByTitle("当前报告预览");
     Object.defineProperty(window, "scrollY", { configurable: true, value: 627 });
     fireEvent.click(screen.getByLabelText(/账号菜单 @/)); fireEvent.click(screen.getByRole("link", { name: "管理后台" }));
-    await screen.findByRole("heading", { name: "管理后台", level: 1 }); expect(screen.queryByRole("heading", { name: "研究查询", level: 1 })).toBeNull();
+    await screen.findByRole("heading", { name: "管理后台", level: 1 }); expect(screen.queryByRole("heading", { name: "研究助手", level: 1 })).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "返回我的研究" })); await screen.findByRole("heading", { name: "第一份报告问题" });
     await waitFor(() => expect(window.scrollTo).toHaveBeenCalledWith(0, 627));
   });
@@ -373,7 +373,7 @@ describe("independent management navigation and header account", () => {
     expect(fetcher.mock.calls.filter(([path, opts]) => opts.method === "PATCH").map(([path]) => path)).toEqual(["/api/admin/members/member-b"]);
   });
   it("does not request a private session or share account identity in the public build", async () => {
-    vi.stubEnv("VITE_WORKBENCH_MODE", ""); show("/research"); await within(screen.getByRole("region", { name: "研究查询" })).findByText("登录暂不可用，请联系管理员。");
+    vi.stubEnv("VITE_WORKBENCH_MODE", ""); show("/research"); await within(screen.getByRole("region", { name: "研究助手" })).findByText("登录暂不可用，请联系管理员。");
     expect(fetcher.mock.calls.some(([path]) => path === "/api/session")).toBe(false); expect(screen.queryByLabelText(/账号菜单 @/)).toBeNull();
   });
 });
@@ -382,7 +382,7 @@ describe("automatic session checks and failure-only retry", () => {
   const checks = () => fetcher.mock.calls.filter(([path]) => path === "/api/session").length;
   it("shows unified login, registration and GitHub actions after a normal anonymous result", async () => {
     sessionStatus = 401; show("/research"); await screen.findByRole("link", { name: "使用 GitHub 账号登录" });
-    const gate = screen.getByRole("region", { name: "研究查询" });
+    const gate = screen.getByRole("region", { name: "研究助手" });
     expect(within(gate).queryByRole("button")).toBeNull(); expect(within(gate).getAllByRole("link")).toHaveLength(3);
     expect(within(gate).getByRole("link", { name: "前往登录" }).getAttribute("href")).toBe("/login?next=%2Fresearch");
     expect(within(gate).getByRole("link", { name: "注册新账号" }).getAttribute("href")).toBe("/register?next=%2Fresearch");

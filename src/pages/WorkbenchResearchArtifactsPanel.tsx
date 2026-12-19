@@ -1,3 +1,4 @@
+import { Files } from "lucide-react";
 import { useId, useLayoutEffect, useState, type ReactNode } from "react";
 import WorkbenchProjectEvidencePanel, { type ProjectEvidencePanelProps } from "./WorkbenchProjectEvidencePanel";
 import { WorkbenchMechanismMatrix } from "./WorkbenchMechanismMatrix";
@@ -86,8 +87,8 @@ function ArtifactsPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, p
       {index === 0 && <>
         {report && <div className="wb-active-report" hidden={showRun}>{report}</div>}
         {!report && !hasRun && <div className="wb-artifact-guide">
-          <h3>从一个问题开始</h3>
-          <p>在对话中输入 @ 选择精读论文或深度研究，也可以从项目资料打开已有报告。</p>
+          <Files size={30} strokeWidth={1.35} aria-hidden="true" />
+          <span>暂无研究成果</span>
           <button type="button" onClick={() => setTab("项目资料")}>查看项目资料</button>
         </div>}
         {hasRun && !showRun && <button type="button" onClick={onShowRun}>查看本会话成果</button>}

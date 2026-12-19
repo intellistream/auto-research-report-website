@@ -5,6 +5,23 @@ import logging
 import re
 from datetime import datetime, timezone
 
+USAGE_KEYS = frozenset(
+    {
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "prompt_tokens_details",
+        "completion_tokens_details",
+        "opencode",
+        "cost",
+    }
+)
+OPENCODE_KEYS = frozenset({"billing_source", "allowance", "list_cost"})
+BILLING_SOURCES = frozenset({"go", "go-plus", "go-teams", "balance", "free", "byok"})
+PROVIDER_ID = re.compile(
+    r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|req[-_][a-zA-Z0-9_-]{1,64})"
+)
+
 GITHUB_STAGES = {"token_exchange", "user_fetch", "admin_user_lookup"}
 GITHUB_ERROR_KINDS = {
     "proxy_connect_error",
@@ -61,7 +78,21 @@ class MetadataOnlyFormatter(logging.Formatter):
     SCALAR_VALUES = {
         "stage": {"answer", "answer_context"},
         "selection_mode": {"full", "relevance", "representative"},
-        "model": {"deepseek-v4.1-flash", "glm-5.3", "kimi-k2.5", "jev-1.14"},
+        "model": {
+            "deepseek-v4.1-flash",
+            "glm-5.3",
+            "kimi-k2.5",
+            "jev-1.14",
+            "DeepSeek-V4.1-Flash-1214-W8A8",
+        },
+        "provider": {"gennova-9470", "opencode"},
+        "provider_outcome": {
+            "completed",
+            "provably_unsent",
+            "confirmed_rejection",
+            "cloudflare_gateway_html",
+            "sent_unknown",
+        },
         "finish_reason": {
             "stop",
             "length",
@@ -88,6 +119,7 @@ class MetadataOnlyFormatter(logging.Formatter):
             "missing_api_key",
             "usage_unreconciled",
             "non_go_billing_source",
+            "missing_go_billing_metadata",
             "empty_answer",
             "truncated_empty_answer",
         },
@@ -167,6 +199,20 @@ class MetadataOnlyFormatter(logging.Formatter):
                     metadata[key] = value
             return f"{stamp} {record.levelname} {event} {json.dumps(metadata, sort_keys=True)}"
         metadata = {}
+        if event == "answer_llm_request":
+            request_id = getattr(record, "request_id", None)
+            if type(request_id) is str and PROVIDER_ID.fullmatch(request_id):
+                metadata["request_id"] = request_id
+            count = getattr(record, "usage_chunk_count", None)
+            if type(count) is int and 0 <= count < 2**31:
+                metadata["usage_chunk_count"] = count
+            for name, keys in (("usage_keys", USAGE_KEYS), ("opencode_keys", OPENCODE_KEYS)):
+                values = getattr(record, name, None)
+                if type(values) is list:
+                    metadata[name] = sorted({v for v in values if type(v) is str and v in keys})
+            source = getattr(record, "billing_source", None)
+            if type(source) is str and source in BILLING_SOURCES | {"other"}:
+                metadata["billing_source"] = source
         for name, allowed in self.SCALAR_VALUES.items():
             value = getattr(record, name, None)
             if type(value) is str and value in allowed:

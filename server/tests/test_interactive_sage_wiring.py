@@ -28,6 +28,7 @@ from research_workbench.agent_runtime.answer_llm import (
 from research_workbench.agent_runtime.interactive import InteractiveRuntime
 from research_workbench.agent_runtime.interactive_adapter import ExecutorConfig
 from research_workbench.agent_runtime.workers import ColdRetentionScheduler
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.config import WorkbenchConfig
 
 env = harness.env
@@ -188,14 +189,14 @@ def test_http(env, isolated, monkeypatch, scan):
         counts[kind] += 1
         sql.add(tuple((f.name, f.lineno) for f in traceback.extract_stack()[-9:-1]))
 
-    class Connection(sqlite3.Connection):
+    class Connection(_FencedConnection):
         def close(self):
             observe_sql("close")
             return super().close()
 
     def connect(*args, **kwargs):
         observe_sql("connect")
-        kwargs.setdefault("factory", Connection)
+        kwargs["factory"] = Connection
         db = original(*args, **kwargs)
 
         def trace(statement):

@@ -486,13 +486,16 @@ async def _joined_read(function, *args, **kwargs):
 
     task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
     try:
-        return await asyncio.shield(task)
+        # wait() leaves the child alive on caller cancellation without creating
+        # a shield future that can log an unobserved late exception on 3.14.
+        await asyncio.wait((task,))
+        return task.result()
     except asyncio.CancelledError:
         if (stop := kwargs.get("cancelled")) is not None:
             stop.set()
         while not task.done():
-            with suppress(Exception, asyncio.CancelledError):
-                await asyncio.shield(task)
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait((task,))
         # Only our source deadline may yield to a late integrity failure.
         # External cancellation (including one during join) always wins.
         error = None if task.cancelled() else task.exception()
@@ -560,6 +563,8 @@ class SkillRuntime:
         )
 
     def metered_client(self, context):
+        if getattr(context.state, "retrieval_model_blocked", False):
+            return None
         client = self.service.systemone_client
         return MeteredSystemOneClient(context, client) if client is not None else None
 
@@ -1289,9 +1294,22 @@ class SkillRuntime:
         try:
             if hasattr(self.service, "interactive"):
                 return await self._interactive_search(context, query)
-            with self._tree_lease(context) as entry:
-                policy = self._authorize_tree(context, entry)
+            lease = self._tree_lease(context)
+            acquired = []
+
+            def acquire():
+                acquired.append(lease.__enter__())
+
+            try:
+                # Keep proof of acquisition even if cancellation arrives while
+                # the worker is building; _joined_read drains it before finally.
+                await _joined_read(acquire)
+                entry = acquired[0]
+                policy = await context.run_sync(lambda ctx: ctx.runtime._authorize_tree(ctx, entry))
                 return await self._search_tree(context, query, entry.tree, policy, entry.index)
+            finally:
+                if acquired:
+                    await _joined_read(lease.__exit__, *sys.exc_info())
         except TreeCacheCapacityError as exc:
             reason = "snapshot_changed" if isinstance(exc, SnapshotChanged) else "capacity_or_stale"
         return await self._search_owner_fts(context, query, fallback_reason=reason)
@@ -1915,26 +1933,33 @@ class SkillRuntime:
     async def auto_retrieval(self, context, query, automatic=False):
         if type(automatic) is not bool:
             raise fail("invalid_request")
-        settings = self.settings(context)
-        selected = []
-        for chip in context.state.references:
-            if chip["kind"] == "public_selection":
-                if not settings["use_public_daily"]:
-                    raise SkillNotAllowedError()
-                selected.append(self.service.references.public_selection(chip)["highlightText"])
-            elif chip["kind"] == "section" and "anchor" in chip:
-                if not settings["use_reports"]:
-                    raise SkillNotAllowedError()
-                selected.append(
-                    self.service.references.private_selection(
-                        context.owner_user_id, chip, context=context
-                    )["highlightText"]
-                )
+
+        def routing_inputs(ctx):
+            runtime = ctx.runtime
+            settings = runtime.settings(ctx)
+            selected = []
+            for chip in ctx.state.references:
+                if chip["kind"] == "public_selection":
+                    if not settings["use_public_daily"]:
+                        raise SkillNotAllowedError()
+                    selected.append(
+                        runtime.service.references.public_selection(chip)["highlightText"]
+                    )
+                elif chip["kind"] == "section" and "anchor" in chip:
+                    if not settings["use_reports"]:
+                        raise SkillNotAllowedError()
+                    selected.append(
+                        runtime.service.references.private_selection(
+                            ctx.owner_user_id, chip, context=ctx
+                        )["highlightText"]
+                    )
+            return settings, selected
+
+        settings, selected = await context.run_sync(routing_inputs, content=False)
         try:
             plan = plan_retrieval(query, " ".join(selected))
         except ValueError:
             raise fail("invalid_request") from None
-        settings = self.settings(context)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + RETRIEVAL_SECONDS
         expansion = []
@@ -1958,14 +1983,40 @@ class SkillRuntime:
                 plan["warnings"].append("使用模型扩展关键词；来源、状态与权限仍由后端限定。")
             except TimeoutError:
                 planning_failed = True
-                plan["warnings"].append("扩词超时，仅按原词检索，本轮不再请求模型。")
             except ValueError:
+                planning_failed = True
                 plan["warnings"].append("模型查询计划无效，已使用原关键词检索。")
             except AgentRuntimeError as exc:
-                if exc.code != "provider_unavailable":
+                if exc.code not in {
+                    "provider_unavailable",
+                    "answer_timeout",
+                    "answer_stream_interrupted",
+                    "answer_invalid_response",
+                    "answer_empty",
+                }:
                     raise
                 planning_failed = True
-                plan["warnings"].append("模型规划暂不可用，已回退规则检索，本轮不再次请求模型。")
+        answer_blocked = False
+        if planning_failed:
+
+            def unresolved(ctx):
+                with ctx.runtime.service.control_store.connection() as db:
+                    return bool(
+                        db.execute(
+                            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+                            (ctx.turn_id,),
+                        ).fetchone()
+                    )
+
+            answer_blocked = await context.run_sync(unresolved, content=False)
+            # Rule/FTS retrieval is still useful; never add a paid retrieval call
+            # after an expansion failure whose usage is unknown.
+            context.state.retrieval_model_blocked = True
+            plan["warnings"].append(
+                "扩词未完成，已按原词检索；调用费用仍待核对，本轮仅保留检索结果，不追加模型请求。"
+                if answer_blocked
+                else "扩词未完成，已按原词检索，将基于可用证据继续综合回答。"
+            )
         sources, refs, excerpts, citations = [], set(), set(), []
         groups = {}
 
@@ -1981,83 +2032,124 @@ class SkillRuntime:
             steps.extend(variants)
         deadlines = {}
         finished = set()
+        retrieval_slots = asyncio.Semaphore(2)
+
+        async def retrieve_source(source_steps):
+            async with retrieval_slots:
+                for step in source_steps:
+                    tool = step["tool"]
+                    if tool in finished or tool in plan["excluded"]:
+                        continue
+                    enabled = (
+                        settings["use_notes"]
+                        if tool == "note_lookup"
+                        else settings["use_public_daily"]
+                        if tool == "public_daily_search"
+                        else any(
+                            settings[k]
+                            for k in (
+                                "use_reports",
+                                "use_notes",
+                                "use_public_daily",
+                                "use_global_memory",
+                            )
+                        )
+                        if tool == "kb_decision_search"
+                        else True
+                    )
+                    if not enabled:
+                        groups.setdefault(
+                            tool,
+                            dict(tool=tool, label=AUTO_LABELS[tool], status="disabled", pages=[]),
+                        )
+                        continue
+                    arguments = self.reference_arguments(
+                        tool, step["arguments"], context.state.references
+                    )
+                    until = deadlines.setdefault(tool, min(deadline, loop.time() + SOURCE_SECONDS))
+                    try:
+                        if loop.time() >= until:
+                            raise TimeoutError
+                        token = _public_expansions.set(step.get("expansions", ()))
+                        deadline_scope = asyncio.timeout_at(until)
+                        scope_token = _source_timeout.set(deadline_scope)
+                        try:
+                            async with deadline_scope:
+                                await context.checkpoint()
+                                output = await self.call(context.state, tool, arguments)
+                        finally:
+                            _source_timeout.reset(scope_token)
+                            _public_expansions.reset(token)
+                        if any(
+                            len(output.data.get(k) or []) >= 3
+                            for k in ("hits", "results", "notes", "items")
+                        ):
+                            finished.add(tool)
+                    except TimeoutError:
+                        finished.add(tool)
+                        group = groups.setdefault(
+                            tool,
+                            dict(
+                                tool=tool, label=AUTO_LABELS[tool], status="unavailable", pages=[]
+                            ),
+                        )
+                        group["partialFailure"] = True
+                        await context.checkpoint()
+                        plan["warnings"].append(
+                            AUTO_LABELS[tool] + "检索超时，仅包含截止前完成的结果。"
+                        )
+                        continue
+                    except AgentRuntimeError as exc:
+                        # Authorization, cancellation, source revocation and budget failures are fatal.
+                        if exc.code not in {"provider_unavailable", "tool_failed"}:
+                            raise
+                        group = groups.setdefault(
+                            tool,
+                            dict(
+                                tool=tool, label=AUTO_LABELS[tool], status="unavailable", pages=[]
+                            ),
+                        )
+                        group["partialFailure"] = True
+                        continue
+                    group = groups.setdefault(
+                        tool, dict(tool=tool, label=AUTO_LABELS[tool], pages=[])
+                    )
+                    group["status"] = "completed"
+                    group["pages"].append(output.data)
+                    refs.update(output.source_refs)
+                    excerpts.update(output.excerpt_source_ids)
+                    citations.extend(output.citations)
+
+        by_tool = {}
         for step in steps:
-            tool = step["tool"]
-            if tool in finished or tool in plan["excluded"]:
-                continue
-            if (
-                tool == "note_lookup"
-                and not plan["explicit_notes"]
-                and any(
-                    page.get("hits") or page.get("results")
-                    for group in groups.values()
-                    for page in group["pages"]
-                )
+            by_tool.setdefault(step["tool"], []).append(step)
+        implicit_notes = (
+            by_tool.pop("note_lookup", None) if not plan.get("explicit_notes") else None
+        )
+        tasks = [asyncio.create_task(retrieve_source(variants)) for variants in by_tool.values()]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            # A fatal authorization/budget error must stop all sibling sources.
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        if implicit_notes:
+            if any(
+                page.get("hits") or page.get("results")
+                for group in groups.values()
+                for page in group["pages"]
             ):
                 plan["warnings"].append("已有相关来源，未另查笔记。")
-                finished.add(tool)
-                continue
-            enabled = (
-                settings["use_notes"]
-                if tool == "note_lookup"
-                else settings["use_public_daily"]
-                if tool == "public_daily_search"
-                else any(
-                    settings[k]
-                    for k in ("use_reports", "use_notes", "use_public_daily", "use_global_memory")
-                )
-                if tool == "kb_decision_search"
-                else True
-            )
-            if not enabled:
-                groups.setdefault(
-                    tool, dict(tool=tool, label=AUTO_LABELS[tool], status="disabled", pages=[])
-                )
-                continue
-            arguments = self.reference_arguments(tool, step["arguments"], context.state.references)
-            until = deadlines.setdefault(tool, min(deadline, loop.time() + SOURCE_SECONDS))
-            try:
-                if loop.time() >= until:
-                    raise TimeoutError
-                token = _public_expansions.set(step.get("expansions", ()))
-                deadline_scope = asyncio.timeout_at(until)
-                scope_token = _source_timeout.set(deadline_scope)
-                try:
-                    async with deadline_scope:
-                        await context.checkpoint()
-                        output = await self.call(context.state, tool, arguments)
-                finally:
-                    _source_timeout.reset(scope_token)
-                    _public_expansions.reset(token)
-                if any(
-                    len(output.data.get(k) or []) >= 3
-                    for k in ("hits", "results", "notes", "items")
-                ):
-                    finished.add(tool)
-            except TimeoutError:
-                finished.add(tool)
-                group = groups.setdefault(
-                    tool, dict(tool=tool, label=AUTO_LABELS[tool], status="unavailable", pages=[])
-                )
-                group["partialFailure"] = True
-                await context.checkpoint()
-                plan["warnings"].append(AUTO_LABELS[tool] + "检索超时，仅包含截止前完成的结果。")
-                continue
-            except AgentRuntimeError as exc:
-                # Authorization, cancellation, source revocation and budget failures are fatal.
-                if exc.code not in {"provider_unavailable", "tool_failed"}:
-                    raise
-                group = groups.setdefault(
-                    tool, dict(tool=tool, label=AUTO_LABELS[tool], status="unavailable", pages=[])
-                )
-                group["partialFailure"] = True
-                continue
-            group = groups.setdefault(tool, dict(tool=tool, label=AUTO_LABELS[tool], pages=[]))
-            group["status"] = "completed"
-            group["pages"].append(output.data)
-            refs.update(output.source_refs)
-            excerpts.update(output.excerpt_source_ids)
-            citations.extend(output.citations)
+            else:
+                await retrieve_source(implicit_notes)
+        # Completion order must not reorder the evidence shown to the user.
+        groups = {
+            source["tool"]: groups[source["tool"]]
+            for source in plan["sources"]
+            if source["tool"] in groups
+        }
         for group in groups.values():
             pages = group.pop("pages")
             if pages:
@@ -2100,6 +2192,7 @@ class SkillRuntime:
             mode="auto_retrieval",
             routingMode=plan["mode"],
             modelPlanningFailed=planning_failed,
+            modelAnswerBlocked=answer_blocked,
             expandedQueries=expansion,
             sources=sources,
             warnings=plan["warnings"],
@@ -2119,6 +2212,11 @@ class SkillRuntime:
         )
 
     async def feedback_lookup(self, context, **arguments):
+        return await context.run_sync(
+            lambda ctx: ctx.runtime._feedback_lookup(ctx, **arguments), content=False
+        )
+
+    def _feedback_lookup(self, context, **arguments):
         try:
             args = normalize_arguments(**arguments)
         except (ValueError, TypeError):
@@ -2154,7 +2252,8 @@ class SkillRuntime:
         return SkillOutput(data, (key,))
 
     async def public_daily_search(self, context, query, *, catalog_only=False):
-        if not self.settings(context)["use_public_daily"] or not isinstance(query, str):
+        settings = await context.run_sync(lambda ctx: ctx.runtime.settings(ctx), content=False)
+        if not settings["use_public_daily"] or not isinstance(query, str):
             raise SkillNotAllowedError()
         if not query.strip() or len(query) > 4000:
             raise fail("invalid_request")
@@ -3384,40 +3483,49 @@ class AgentRuntimeService:
 
     async def emit(self, state, event_type, payload, *, source_ids=(), retained_source_ids=None):
         first_token_ms = None
-        await self.wait_connected(state)
-        window = getattr(state, "delivery_window", None)
-        if window is not None:
-            with stage("backpressure_wait_ms"):
-                await window.wait()
-        async with state.lock:
-            started = monotonic()
-            if getattr(state, "local_context_turn", False):
+        while True:
+            await self.wait_connected(state)
+            window = getattr(state, "delivery_window", None)
+            if window is not None:
+                with stage("backpressure_wait_ms"):
+                    await window.wait()
+            async with state.lock:
+                # Disconnect can win while this producer waits for the lock.
+                # Release it before waiting again so grace expiry can cancel.
+                if not state.allow_new_side_effects:
+                    continue
+                started = monotonic()
                 from .context_work import context_work
 
-                sequence = await context_work(
-                    self,
-                    state,
-                    lambda worker, snapshot: worker._emit_checked(
-                        snapshot, event_type, payload, source_ids, retained_source_ids
-                    ),
-                    content=False,
-                )
-            else:
-                sequence = self._emit_checked(
-                    state, event_type, payload, source_ids, retained_source_ids
-                )
-            stage_sample("event_write_ms", started)
-            if window is not None:
-                window.published = sequence
-            state.changed.set()
-            if (
-                event_type == "message.delta"
-                and payload.get("text")
-                and not state.first_token_observed
-            ):
-                state.first_token_observed = True
-                if state.execution_began is not None:
-                    first_token_ms = (monotonic() - state.execution_began) * 1000
+                try:
+                    # All progress writes use thread-owned handles, including text-only turns.
+                    sequence = await context_work(
+                        self,
+                        state,
+                        lambda worker, snapshot: worker._emit_checked(
+                            snapshot, event_type, payload, source_ids, retained_source_ids
+                        ),
+                        content=False,
+                    )
+                except AgentRuntimeError as exc:
+                    if exc.code != "stream_conflict":
+                        raise
+                    # _emit_checked's lease gate rejects before append. A remote
+                    # disconnect pauses this local event; no paid call is retried.
+                    continue
+                stage_sample("event_write_ms", started)
+                if window is not None:
+                    window.published = sequence
+                state.changed.set()
+                if (
+                    event_type == "message.delta"
+                    and payload.get("text")
+                    and not state.first_token_observed
+                ):
+                    state.first_token_observed = True
+                    if state.execution_began is not None:
+                        first_token_ms = (monotonic() - state.execution_began) * 1000
+                break
         if first_token_ms is not None:
             runtime = getattr(self, "interactive", None)
             observe_lifecycle(
@@ -3431,8 +3539,16 @@ class AgentRuntimeService:
     def _emit_checked(self, state, event_type, payload, source_ids, retained_source_ids):
         self.check_side_effects(state)
         retained = state.retained_source_ids if retained_source_ids is None else retained_source_ids
-        self.verify_sources(state, state.source_ids)
-        refs, archived = self.verify_sources(state, source_ids, retained_source_ids=retained)
+        # Reuse fresh handles within this event; do not replay the revocation
+        # journal and reopen both databases for each of the two source checks.
+        with (
+            self.kb_store.connection(state.owner_user_id) as db,
+            self.control_store.connection() as control,
+        ):
+            self.verify_sources(state, state.source_ids, db=db, control=control)
+            refs, archived = self.verify_sources(
+                state, source_ids, retained_source_ids=retained, db=db, control=control
+            )
         if event_type in CONTENT_EVENTS and refs:
             payload = dict(payload, sourceArchived=archived)
         return self.journal.append(
@@ -3476,6 +3592,11 @@ class AgentRuntimeService:
                 ).rowcount
                 if not claimed:
                     return None
+                self.journal.update_metadata(
+                    state.owner_user_id,
+                    state.turn_id,
+                    disconnectGraceSeconds=self.streams.disconnect_grace_seconds,
+                )
                 control.execute(
                     "UPDATE wb_agent_usage_ledger SET state='running',started=1 WHERE turn_id=?",
                     (state.turn_id,),
@@ -3488,6 +3609,17 @@ class AgentRuntimeService:
             pieces=pieces, paragraphs=paragraphs, citations=saved_citations
         )
         try:
+            from .turn_loop import (
+                check_unified_completion,
+                in_unified_turn,
+                notify_unified_failure,
+                run_unified_tail,
+                run_unified_turn,
+                turn_loop_mode,
+            )
+
+            if not in_unified_turn(state) and turn_loop_mode() == "unified":
+                return await run_unified_turn(self, state, AgentRuntimeService._execute)
             if state.execution_began is None:
                 state.execution_began = monotonic()
                 observe_lifecycle(
@@ -3764,7 +3896,7 @@ class AgentRuntimeService:
             if self.answer_generator is None or (
                 tool == "auto_retrieval"
                 and not getattr(state, "full_file_context", None)
-                and (evidence.data.get("clarification") or evidence.data.get("modelPlanningFailed"))
+                and (evidence.data.get("clarification") or evidence.data.get("modelAnswerBlocked"))
             ):
                 answer = (
                     dict(text="暂时无法生成回答。", paragraphIndex=0)
@@ -3966,14 +4098,18 @@ class AgentRuntimeService:
                 raise answer_error
             from .memory_extraction import extract
 
-            candidates = await extract(
-                self,
+            candidates = await run_unified_tail(
                 state,
-                query=query,
-                answer="".join(pieces),
-                evidence=evidence,
-                cited={c["resourceId"] for c in saved_citations if "resourceId" in c},
+                lambda: extract(
+                    self,
+                    state,
+                    query=query,
+                    answer="".join(pieces),
+                    evidence=evidence,
+                    cited={c["resourceId"] for c in saved_citations if "resourceId" in c},
+                ),
             )
+            check_unified_completion(state)
             async with state.lock:
                 if not state.terminal:
                     if getattr(state, "local_context_turn", False):
@@ -3998,6 +4134,7 @@ class AgentRuntimeService:
                 if code in {"unauthenticated", "authz_stale", "forbidden"}:
                     await self.cancel_turn(state.turn_id)
                 else:
+                    await notify_unified_failure(state)
                     async with state.lock:
                         if paragraphs and "".join(pieces).strip():
                             try:

@@ -1,6 +1,7 @@
 """Real stores and metered client; only supplier HTTP is synthetic."""
 
 # ruff: noqa: F811
+import asyncio
 import json
 
 import httpx
@@ -13,6 +14,7 @@ from test_public_content_source import sealed  # noqa: F401
 
 from research_workbench.agent_runtime.answer_llm import (
     AnswerLLMConfig,
+    AnswerLLMError,
     OpenAICompatibleAnswerLLMClient,
     build_answer_generator,
 )
@@ -46,6 +48,7 @@ def stream_response(text):
         '{"queries":["KV cache"],"owner":"other"}',
         "not JSON",
         "unavailable",
+        "empty_reconciled",
     ],
 )
 def test_expansion_uses_real_notes_and_metered_model(feedback_world, plan):
@@ -87,6 +90,8 @@ def test_expansion_uses_real_notes_and_metered_model(feedback_world, plan):
             assert "KV cache compression saves memory" not in request.content.decode()
             if plan == "unavailable":
                 return httpx.Response(503, json={"error": {"message": "unavailable"}})
+            if plan == "empty_reconciled":
+                return stream_response("")
             return stream_response(plan)
         assert "rewrite keywords" not in payload["messages"][0]["content"]
         evidence = json.loads(payload["messages"][-1]["content"])["evidence"]
@@ -110,9 +115,14 @@ def test_expansion_uses_real_notes_and_metered_model(feedback_world, plan):
         assert {s["tool"] for s in data["sources"]} == {"note_lookup"}
         if plan == "unavailable":
             assert len(calls) == 1 and data["modelPlanningFailed"]
+            assert data["modelAnswerBlocked"]
             assert "BASED_ON_REAL_RETRIEVED_NOTES" not in response.text
         else:
             assert len(calls) == 2
+            assert not data["modelAnswerBlocked"]
+            assert "BASED_ON_REAL_RETRIEVED_NOTES" in response.text
+            if plan == "empty_reconciled":
+                assert data["modelPlanningFailed"]
             usage = [e for e in matrix.frames(response.content) if "usageId" in e["payload"]]
             assert len(usage) == 2
             assert data["routingMode"] == (
@@ -128,6 +138,111 @@ def test_expansion_uses_real_notes_and_metered_model(feedback_world, plan):
             assert len(queries) == 3
     finally:
         world.client.portal.call(client.aclose)
+
+
+def test_safely_unsent_planner_timeout_still_synthesizes(feedback_world):
+    world, _ = feedback_world
+    source = world.seed_evidence("safe planning failure")
+    world.kb.upsert_highlight_note(
+        matrix.OWNER,
+        source_app="model-test",
+        external_note_id="safe",
+        source_id=source,
+        version=1,
+        note_markdown="KV cache saves repeated computation.",
+    )
+    requests = []
+
+    def provider(request):
+        requests.append(json.loads(request.content))
+        return stream_response("DIRECT_CONCLUSION_WITH_EVIDENCE")
+
+    client = OpenAICompatibleAnswerLLMClient(
+        AnswerLLMConfig(api_key="synthetic-model-key"), transport=httpx.MockTransport(provider)
+    )
+    original = client.stream
+    attempts = 0
+
+    async def stream(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise AnswerLLMError("timeout", delivery_state="not_sent", error_kind="timeout")
+        async for chunk in original(*args, **kwargs):
+            yield chunk
+
+    client.stream = stream
+    world.runtime.answer_generator = build_answer_generator(client)
+    try:
+        turn, response = world.run_turn("解释我的笔记中 KV cache 的机制", tool="auto_retrieval")
+        data = auto_data(response)
+        assert data["modelPlanningFailed"] and not data["modelAnswerBlocked"]
+        assert attempts == 2 and len(requests) == 1
+        assert "DIRECT_CONCLUSION_WITH_EVIDENCE" in response.text
+        with world.control.connection() as db:
+            states = [
+                r[0]
+                for r in db.execute(
+                    "SELECT state FROM wb_agent_calls WHERE turn_id=? ORDER BY call_id",
+                    (turn["turnId"],),
+                )
+            ]
+        assert states == ["not_started", "completed"]
+    finally:
+        world.client.portal.call(client.aclose)
+
+
+@pytest.mark.parametrize("fatal", [False, True])
+def test_independent_sources_overlap_and_fatal_error_cancels_siblings(
+    feedback_world, monkeypatch, fatal
+):
+    from research_workbench.agent_runtime.engine import SkillContext, SkillOutput, SkillRuntime
+    from research_workbench.agent_runtime.sse import AgentRuntimeError, fail
+
+    world, _ = feedback_world
+    turn = world.reserve("查询我的笔记和反馈关于 KV cache 的内容", tool="auto_retrieval")
+    runtime = world.runtime
+
+    async def scenario():
+        state = await runtime.load_state(matrix.OWNER, turn["turnId"])
+        state.allow_new_side_effects = True
+        context = SkillContext(runtime.skills, state)
+        active = peak = 0
+        cancelled = asyncio.Event()
+        both = asyncio.Event()
+
+        async def source(self, state, name, arguments):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            if active == 2:
+                both.set()
+            try:
+                await asyncio.wait_for(both.wait(), 1)
+                if fatal and name == "note_lookup":
+                    raise fail("forbidden")
+                if fatal:
+                    await asyncio.Event().wait()
+                await asyncio.sleep(0.03)
+                return SkillOutput(dict(notes=[] if name == "note_lookup" else None, items=[]))
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            finally:
+                active -= 1
+
+        monkeypatch.setattr(SkillRuntime, "call", source)
+        operation = runtime.skills.auto_retrieval(context, "查询我的笔记和反馈关于 KV cache 的内容")
+        if fatal:
+            with pytest.raises(AgentRuntimeError, match="forbidden"):
+                await operation
+            assert cancelled.is_set()
+        else:
+            result = await operation
+            assert [s["tool"] for s in result.data["sources"]] == ["note_lookup", "feedback_lookup"]
+        assert peak == 2 and active == 0
+
+    world.client.portal.call(scenario)
 
 
 @pytest.mark.parametrize(

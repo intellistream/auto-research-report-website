@@ -72,13 +72,13 @@ it.each(["503", "missing tail", "wrong length", "missing metadata", "lost record
   }));
   const retry = await screen.findByText("仅重试读取正文");
   expect(screen.getByText(/正文或核验信息读取失败/)).toBeTruthy();
-  expect(screen.queryByText(/精读最终报告|导出 .md/)).toBeNull();
+  expect(screen.queryByText(/阶段草稿|导出 .md/)).toBeNull();
   expect(screen.queryByRole("button", { name: "复制 Markdown" })).toBeNull();
   expect(getStageContent).toHaveBeenCalledTimes(mode === "missing tail" ? 1 : 0);
   failed = false;
   fireEvent.click(retry);
   await screen.findByText(tail.replace("\0", "␀").replace("\n", " "));
-  expect(screen.getByText(/精读最终报告/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "阶段草稿 v1" })).toBeTruthy();
   expect(screen.getByText("导出 .md")).toBeTruthy();
   const writeText = vi.fn();
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
@@ -129,7 +129,7 @@ it("blocks a v2 retry from the matching feed receipt when the legacy diagnostic 
   } as unknown as ResearchFeed;
   render(createElement(WorkbenchSkillRunPanel, { api, feed, projectId: "p1", runIds: [run.id], authzEpoch: 1, canWrite: true }));
   const warning = await screen.findByText("费用待核销，已禁止自动重跑");
-  expect(warning.title).toContain("系统不会自动重发，实际费用暂未知");
+  expect(warning.closest("[role=alert]")?.textContent).toContain("实际费用暂未知");
   const retry = screen.getByRole("button", { name: "重试本阶段" }) as HTMLButtonElement;
   expect(retry.disabled).toBe(true);
   fireEvent.click(retry);

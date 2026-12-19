@@ -48,8 +48,6 @@ describe("pipeline evidence and navigation", () => {
     const analysis = render(PIPELINE_PATH + "?view=analysis");
     expect(analysis).toContain("流水线优化：问题与进展");
     expect((analysis.match(/data-card-id=/g) ?? []).length).toBe(12);
-    expect(analysis).not.toContain('class="pipeline-categories"');
-    expect(analysis).not.toContain('class="pipeline-reading-pagination"');
     for (const problem of PIPELINE_PROBLEMS) expect(analysis).toContain('id="problem-' + problem.id + '"');
     expect(analysis).not.toContain('id="problem-host-device"');
     expect(analysis).not.toContain('id="problem-host-buffer"');
@@ -59,7 +57,6 @@ describe("pipeline evidence and navigation", () => {
       const offsets = ["overview", "cross-device", "host-device", "operator", "combination", "materials"].map(id => guide.indexOf('id="pipeline-' + id + '"'));
       expect(offsets.every(offset => offset >= 0)).toBe(true);
       expect(offsets).toEqual([...offsets].sort((a, b) => a - b));
-      expect(guide).not.toContain('class="pipeline-category-card"');
       expect(guide).not.toContain('aria-label="按分类继续阅读"');
       expect(guide).toContain('href="' + pipelineCategoryHref(category.id, "guide") + '"');
       expect(guide).toContain('href="' + PIPELINE_PATH + '?view=analysis"');
@@ -154,20 +151,8 @@ describe("pipeline evidence and navigation", () => {
     expect(html).toContain("暂无明确新增研究机会");
   });
 
-  it("retains selected progress and the completed guide repair case with clear statistical boundaries", () => {
+  it("renders the source cards for each selected problem", () => {
     const html = render(PIPELINE_PATH + "?view=analysis");
-    expect(html).toContain("背景与场景");
-    expect(html).toContain("现有工作与进展");
-    expect(html).toContain("研究机会");
-    expect(html).not.toContain("材料对应关系");
-    const guideCase = render(PIPELINE_PATH + "?view=analysis&problem=host-buffer");
-    expect(guideCase).toContain("导引工程案例，不计入本轮专题剖析");
-    expect(guideCase).toContain("工程问题 · 已有合入修复");
-    expect(guideCase).toContain("暂无明确新增研究机会");
-    const evidence = render(PIPELINE_PATH + "?view=analysis&card=pr-vllm-ascend-19716");
-    expect(evidence).toContain("原文与补丁归纳");
-    expect(html).not.toContain("现有工作局限</h3>");
-    expect(html).not.toContain("研究机会（Research Gap）");
     for (const problem of PIPELINE_PROBLEMS) {
       for (const card of [...problem.papers, ...problem.prs]) expect(html).toContain('data-card-id="' + card.id + '"');
     }

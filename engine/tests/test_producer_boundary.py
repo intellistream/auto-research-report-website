@@ -15,9 +15,27 @@ from research_execution import producer
 
 def test_fixed_program_has_no_old_internal_service_or_website_package():
     proof = producer.verify_producer()
-    assert proof["commit"] == producer.PRODUCER_COMMIT and proof["files"] > 200
+    assert proof == {
+        "commit": "82d304cb914ef8f07c01c8b090d10cf256556dd4",
+        "sourceTree": "6c93a4b3687d0853c84dbe45a5ba48a1ba51eed7",
+        "files": 306,
+    }
     assert importlib.util.find_spec("sage_vllm_daily.internal_engine") is None
     assert importlib.util.find_spec("research_workbench") is None
+
+
+def test_pre_upgrade_lock_is_rejected_before_loading_producer(tmp_path, monkeypatch):
+    lock = json.loads(Path(producer.__file__).with_name("producer-lock.json").read_text())
+    lock["commit"] = "fb58b5e89d4479257e3994b2ed9f7634fb9598c7"
+    (tmp_path / "producer-lock.json").write_text(json.dumps(lock))
+    monkeypatch.setattr(producer, "files", lambda _: tmp_path)
+    monkeypatch.setattr(
+        producer.importlib.util,
+        "find_spec",
+        lambda _: pytest.fail("an old lock must fail before producer resolution"),
+    )
+    with pytest.raises(ValueError, match="lock does not match the reviewed revision"):
+        producer.verify_producer()
 
 
 @pytest.mark.parametrize("change", ["modify_query", "old_internal_engine"])

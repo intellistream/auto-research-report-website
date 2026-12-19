@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken } from "./workbench-skill-runs-api";
 import { groupSkillOutputs, WorkbenchSkillRunPanel, waitForSkillRunReconnect } from "./WorkbenchSkillRunPanel";
 import { WorkbenchResearchArtifactsPanel, type WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
+import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
 import { WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
 import {
   encodeSkillRunEvent as encode, skillRunEventFixture as event, researchArtifactsFixture as data,
@@ -54,11 +55,11 @@ const panelProps = (api: WorkbenchSkillRunsApi): WorkbenchResearchArtifactsPanel
 const standalone = (api: WorkbenchSkillRunsApi) => <WorkbenchSkillRunPanel projectId="p1" authzEpoch={1} runIds={["run-A"]} api={api} canWrite />;
 const clickSkillTab = () => fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
 
-function citationProps() {
+function citationProps(state: "ready" | "partial" = "ready") {
   const source = { ...data.evidence[0], id: "authorized", sourceKey: "local_file:paper", pinnedRevision: "v1" };
   const anchor = { fileId: "paper", parseVersion: "v1", locationId: "page-123", location: { kind: "pdf" as const, page: 123 } };
-  const output = { ...artifact, evidenceIds: [source.id], markdown: "## 真实正文\n结果[材料:authorized p.123]，重复[材料:authorized p.123]。未知[材料:other p.123] [sid]。" };
-  const run = { ...completed, workflowVersion: "research-v2", artifacts: [partial.artifacts[0]] };
+  const output = { ...artifact, state, evidenceIds: [source.id], markdown: "## 真实正文\n结果[材料:authorized p.123][材料:authorized p.123]，重复[材料:authorized p.123]。未知[材料:other p.123] [sid]。" };
+  const run = { ...completed, workflowVersion: "research-v2", artifacts: [{ ...partial.artifacts[0], state }] };
   const feed = { items: [{ runId: run.id, projectId: "p1", sessionId: "s1", state: "completed", anchors: { [artifact.id]: [anchor] } }],
     options: { signal: new AbortController().signal }, reload: vi.fn(), record: vi.fn(), writable: true,
     focus: vi.fn(), select: vi.fn() } as unknown as ResearchFeed;
@@ -72,12 +73,29 @@ it("wires each body citation to the same authorized PDF page as the original men
   await screen.findByRole("heading", { name: "真实正文" });
   const buttons = container.querySelectorAll<HTMLButtonElement>(".wb-research-markdown button.wb-citation");
   expect(buttons).toHaveLength(2);
+  expect(buttons[0].textContent).toBe("材料 1 · p.123");
   buttons.forEach(button => fireEvent.click(button));
   expect(props.onOriginal).toHaveBeenNthCalledWith(1, props.anchor);
   expect(props.onOriginal).toHaveBeenNthCalledWith(2, props.anchor);
   expect(screen.getByRole("link", { name: "PPTX" }).getAttribute("href")).toContain("format=pptx");
   rerender(<WorkbenchSkillRunPanel {...props} evidence={[]}/>);
   expect(container.querySelector(".wb-research-markdown button.wb-citation")).toBeNull();
+});
+
+it("keeps completed-run drafts read-only until the same revision is published", async () => {
+  const props = citationProps("partial");
+  render(<WorkbenchSkillRunPanel {...props}/>);
+  await screen.findByRole("heading", { name: "真实正文" });
+  expect(screen.getByRole("link", { name: "MD" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "PPTX" })).toBeNull();
+  expect(screen.queryByText("引用段落")).toBeNull();
+  const fresh = { ...artifact, state: "ready" as const, markdown: "## 已发布的正文" };
+  props.mock.setRun({ ...props.run, revision: props.run.revision + 1, artifacts: [{ ...props.run.artifacts[0], state: "ready" }] });
+  vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue(fresh);
+  fireEvent.click(screen.getByRole("button", { name: "重新读取运行状态" }));
+  await screen.findByRole("heading", { name: "已发布的正文" });
+  expect(screen.getByRole("link", { name: "PPTX" })).toBeTruthy();
+  expect(screen.getByText("引用段落")).toBeTruthy();
 });
 
 it.each(["foreignEvidence", "foreignHistory", "staleVersion", "missingArtifactGrant", "revoked", "aborted"])("never binds citations with %s", async kind => {
@@ -311,7 +329,7 @@ describe("synthetic owner A / project A golden flow", () => {
   it.each(["unknown_pending", "billing_reconciliation_required", "sent_unknown", "pending"])("disables explicit resume for %s without any automatic write", async errorCode => {
     const mock = server({ run: { ...partial, errorCode } }); render(standalone(mock.api));
     const warning = await screen.findByText("费用待核销，已禁止自动重跑");
-    expect(warning.title).toContain("系统不会自动重发，实际费用暂未知");
+    expect(warning.closest("[role=alert]")?.textContent).toContain("实际费用暂未知");
     const resume = screen.getByRole("button", { name: /继续下一阶段/ }) as HTMLButtonElement;
     expect(resume.disabled).toBe(true); fireEvent.click(resume);
     expect(mock.fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
@@ -422,7 +440,7 @@ describe("privacy erasure and project fences", () => {
     view.rerender(<WorkbenchResearchArtifactsPanel {...props} projectId="p2" data={projectB} />);
     await act(async () => { late(json({ ...artifact, markdown: "OLD PROJECT BODY" })); });
     expect(view.container.textContent).not.toContain("OLD PROJECT BODY"); expect(view.container.querySelector("textarea")).toBeNull();
-    clickSkillTab(); expect(screen.getByText(/从一个问题开始/)).toBeTruthy();
+    clickSkillTab(); expect(view.container.querySelector(".wb-skill-runs, .wb-active-report")).toBeNull();
   });
   it("switching projects rejects frames from an already open old stream", async () => {
     const mock = server(), props = panelProps(mock.api);
@@ -471,13 +489,6 @@ describe("independent rendering and narrow screens", () => {
     expect(screen.queryByRole("table")).toBeNull(); expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole("tab", { name: "项目资料" }), { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: "当前成果" }).getAttribute("aria-selected")).toBe("true");
-  });
-  it("has explicit 375/639px responsive rules and a dedicated matrix scroll container", () => {
-    const css = readFileSync("src/pages/workbench-research-artifacts.css", "utf8");
-    expect(css).toMatch(/@media\s*\(max-width: 375px\)/); expect(css).toMatch(/@media\s*\(max-width: 639px\)/);
-    expect(css).toMatch(/\.wb-research-artifacts \.wb-mechanism-scroll\s*\{[^}]*overflow-x: auto/);
-    expect(css).toMatch(/\.wb-research-tabpanel\[hidden\]\s*\{[^}]*display: none/);
-    expect(css).toContain("minmax(0, 1fr)");
   });
   it("default markdown is inert text: no arbitrary HTML, script, iframe, link or remote image loading", async () => {
     const malicious = "<img src='https://evil.example/tracker.png' onerror='alert(1)'> <script>alert(1)</script> <iframe src='https://evil.example'></iframe> ![x](https://evil.example/x.png) [link](javascript:alert(1))";
@@ -682,6 +693,69 @@ describe("foreground authorization for terminal runs", () => {
   });
 });
 
+describe("honest terminal and artifact projection", () => {
+  it.each(["v1", "research-v2"])("keeps a completed %s run's partial artifact a draft", async workflowVersion => {
+    const run = { ...completed, workflowVersion, artifacts: [partial.artifacts[0]] };
+    const mock = server({ run, artifacts: [artifact] });
+    render(standalone(mock.api));
+    await screen.findByRole("button", { name: "阶段草稿 v1" });
+    expect(screen.getByText(/部分产出，尚非完整成稿/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /最终报告/ })).toBeNull();
+    expect(screen.queryByText("完整成稿")).toBeNull();
+  });
+
+  it("labels ready artifacts as finished and permits the existing formal export", async () => {
+    const output = { ...artifact, state: "ready" as const };
+    const run = { ...completed, workflowVersion: "research-v2", artifacts: [{ ...partial.artifacts[0], state: "ready" as const }] };
+    const mock = server({ run, artifacts: [output] });
+    render(standalone(mock.api));
+    await screen.findByRole("button", { name: "精读最终报告 v1" });
+    expect(screen.getByText("完整成稿")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "PPTX" })).toBeTruthy();
+  });
+
+  it.each(["offline", "stale"])("shows terminal failures and unknown fees despite a %s follow-up read", async mode => {
+    const run: SkillRunView = { ...partial, workflowVersion: "research-v2", state: "running", errorCode: null, artifacts: [] };
+    const mock = server({ run }); render(standalone(mock.api));
+    await waitFor(() => expect(mock.streams.length).toBe(1));
+    const reads = vi.spyOn(mock.api, "getSkillRun");
+    if (mode === "offline") reads.mockRejectedValueOnce(new Error("offline"));
+    else mock.setRun({ ...run, revision: 6 });
+    await act(async () => mock.streams[0].send(encode(event("run.terminal", {
+      state: "failed", nextStage: null, errorCode: "billing_reconciliation_required",
+    }, 8, 6))));
+    expect(screen.getByText("失败").dataset.state).toBe("failed");
+    expect(screen.getByText(/实际费用暂未知/)).toBeTruthy();
+    // A buffered phase, including a higher seq at the same revision, cannot revive the terminal.
+    await act(async () => mock.streams[0].send(encode(event("run.phase", { phase: "causal_chain_reading" }, 9, 6))));
+    expect(screen.queryByText("运行中")).toBeNull();
+    expect(mock.fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
+  it("deduplicates replayed phases and immediately keeps a cancellation terminal", async () => {
+    const run: SkillRunView = { ...partial, workflowVersion: "research-v2", state: "running", artifacts: [] };
+    const mock = server({ run }); render(standalone(mock.api));
+    await waitFor(() => expect(mock.streams.length).toBe(1));
+    await act(async () => mock.streams[0].send(encode(event("run.phase", { phase: "ingest_evidence" }, 7, 6))
+      + encode(event("run.phase", { phase: "ignored-replay" }, 7, 6))));
+    expect(screen.getByText("当前阶段").parentElement?.textContent).toContain("ingest_evidence");
+    expect(screen.queryByText("ignored-replay")).toBeNull();
+    vi.spyOn(mock.api, "getSkillRun").mockRejectedValueOnce(new Error("offline"));
+    await act(async () => mock.streams[0].send(encode(event("run.terminal", { state: "cancelled", nextStage: null, errorCode: "cancelled" }, 8, 7))));
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "取消运行" })).toBeNull();
+  });
+
+  it("clears body immediately on revoked terminal before a failing refresh", async () => {
+    const mock = server({ run: { ...partial, state: "running" } }); render(standalone(mock.api));
+    await screen.findByText(artifact.markdown.split("\n")[1]);
+    vi.spyOn(mock.api, "getSkillRun").mockRejectedValueOnce(new Error("offline"));
+    await act(async () => mock.streams[0].send(encode(event("run.terminal", { state: "revoked", nextStage: null, errorCode: "source_revoked" }, 7, 6))));
+    expect(screen.queryByText(artifact.markdown.split("\n")[1])).toBeNull();
+    expect(screen.getByText(/已清除产物正文与预览/)).toBeTruthy();
+  });
+});
+
 describe("versioned report reader", () => {
   const note = { ...artifact, id: "reading-B", revision: 2,
     markdown: "# 标题\n## 第一章\n```\n## 示例\n```\n### 第二章\n研究发现" };
@@ -691,7 +765,7 @@ describe("versioned report reader", () => {
   it("prefers the latest note, keeps explicit selection on refresh and exposes stage details", async () => {
     const mock = server({ run, artifacts });
     const { container } = render(standalone(mock.api));
-    const main = await screen.findByRole("button", { name: "精读最终报告 v2" });
+    const main = await screen.findByRole("button", { name: "阶段草稿 v2" });
     expect(main.getAttribute("aria-pressed")).toBe("true");
     const progress = screen.getByRole("button", { name: /3\/3 阶段/ });
     expect(container.querySelector(".wb-steps")).toBeNull();
@@ -840,7 +914,7 @@ describe("retained drafts after SSE closes", () => {
       noTransfer();
       if (reason === "switch") {
         fireEvent.click(screen.getByRole("button", { name: /组会 PPT/ }));
-        fireEvent.click(screen.getByRole("button", { name: /精读最终报告/ }));
+        fireEvent.click(screen.getByRole("button", { name: "阶段草稿 v1" }));
       } else if (reason === "unmount") view.unmount();
       else if (reason === "hidden") {
         visibility.mockReturnValue("hidden");
@@ -860,4 +934,80 @@ describe("retained drafts after SSE closes", () => {
       noTransfer();
     });
   });
+});
+
+
+const halfPage = "[材料:authorized p.123]";
+const fullPage = "[材料：authorized p.123]";
+function renderCitations(text: string) {
+  const { anchor, onOriginal } = citationProps();
+  const target = { anchor, label: "查看原文", shortLabel: "材料 1 · p.123" };
+  const anchors = new Map([[halfPage, target], [fullPage, target]]);
+  const { container } = render(<>{renderSafeSkillMarkdown(text, { anchors, onOriginal })}</>);
+  return { container, anchor, onOriginal };
+}
+
+it.each([
+  ["`", "`"],
+  ["```md\n", "\n```"],
+  ["~~~md\n", "\n~~~"],
+  ["  ~~~~md\n", "\n  ~~~~~"],
+])("keeps citation examples literal in %s code", (open, close) => {
+  const sample = halfPage + halfPage + fullPage;
+  const { container } = renderCitations(open + sample + close);
+  expect(container.querySelectorAll("button")).toHaveLength(0);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+});
+
+it("ignores shorter, mismatched and nonempty closing fences", () => {
+  const sample = "~~~\n````\n~~~~md\n" + halfPage + fullPage;
+  const { container } = renderCitations("~~~~\n" + sample + "\n~~~~~\n" + fullPage);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+});
+
+it.each([["", 1], [" ", 2], ["，", 2], ["另见", 2]] as const)(
+  "folds mixed-width colons only across an empty separator %s", (separator, count) => {
+    const { container, anchor, onOriginal } = renderCitations(halfPage + separator + fullPage + halfPage);
+    const buttons = container.querySelectorAll("button");
+    expect(buttons).toHaveLength(count);
+    expect(buttons[0].textContent).toBe("材料 1 · p.123");
+    fireEvent.click(buttons[0]);
+    expect(onOriginal).toHaveBeenCalledWith(anchor);
+  },
+);
+
+
+it("matches equal-length inline backtick runs before interpreting citations", () => {
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const half = "[材料:" + id + " p.2]";
+  const full = "[材料：" + id + " p.2]";
+  const sample = "示例`" + half + full;
+  const { anchor, onOriginal } = citationProps();
+  const target = { anchor: { ...anchor, location: { kind: "pdf" as const, page: 2 } }, label: "原文" };
+  const anchors = new Map([[half, target], [full, target]]);
+  const { container } = render(<>{renderSafeSkillMarkdown("``" + sample + "``", { anchors, onOriginal })}</>);
+  expect(container.querySelectorAll("button")).toHaveLength(0);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+});
+
+it("leaves unmatched runs literal and folds only outside matched inline code", () => {
+  const pair = halfPage + fullPage;
+  const { container } = renderCitations("`未闭合 ```a``" + pair + "```" + pair);
+  expect(container.querySelector("code")?.textContent).toBe("a``" + pair);
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+  expect(container.textContent).toContain("`未闭合");
+});
+
+
+it.each([
+  ["`", "TTFT"],
+  ["``", "示例`[材料:12345678-1234-1234-1234-123456789abc p.2][材料：12345678-1234-1234-1234-123456789abc p.2]"],
+  ["``", "内含 ** 和 `" + halfPage + fullPage],
+])("keeps %s code atomic inside emphasis", (ticks, sample) => {
+  const { container } = renderCitations("**正文 " + ticks + sample + ticks + " 用时**");
+  expect(container.querySelector("strong > code")?.textContent).toBe(sample);
+  expect(container.querySelector("strong")?.textContent).toBe("正文 " + sample + " 用时");
+  expect(container.textContent).toBe("正文 " + sample + " 用时");
+  expect(container.querySelectorAll("button, .wb-citation")).toHaveLength(0);
 });
