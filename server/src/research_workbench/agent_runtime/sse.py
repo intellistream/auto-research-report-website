@@ -13,6 +13,7 @@ import logging
 import math
 import re
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from time import monotonic, time
@@ -764,99 +765,168 @@ class EventJournal:
     ):
         validate_event(event_type, payload)
         with self.kb_store.transaction(owner) as db:
-            row = db.execute(
-                "SELECT t.state,t.session_id FROM agent_turns t JOIN agent_sessions s ON s.session_id=t.session_id WHERE t.turn_id=? AND s.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.permanently_blocked=1 AND ((k.source_type='session' AND k.source_id=s.session_id) OR (k.source_type='turn' AND k.source_id=t.turn_id)))",
-                (turn_id,),
-            ).fetchone()
-            if row is None:
-                raise fail("not_found")
-            meta = self.metadata(db, turn_id)
-            if row[0] in TERMINAL_STATES and not (
-                event_type == "turn.completed"
-                and meta.get("completionPending") is True
-                and row[0] == payload["status"]
-                or _memory_completion
-                and row[0] == "completed"
-                and event_type == "memory.updated"
-                and meta.get("answerPersisted") is True
-            ):
-                raise fail("idempotency_conflict")
-            if db.execute(
-                "SELECT 1 FROM agent_turn_events WHERE turn_id=? AND event_type='turn.completed'",
-                (turn_id,),
-            ).fetchone():
-                raise fail("idempotency_conflict")
-            max_seq = db.execute(
-                "SELECT COALESCE(MAX(seq),0) FROM agent_turn_events WHERE turn_id=?", (turn_id,)
-            ).fetchone()[0]
-            high = max(meta.get("lastSeq", max_seq), max_seq)
-            if high != max_seq and event_type not in {"error", "turn.completed"}:
-                raise fail("stream_resume_unavailable")
-            now, seq = self.clock(), high + 1
-            encode_sse_frame(turn_id, seq, event_type, payload, at=now)
-            self.kb_store._session(db, row["session_id"])
-            source_ids, _ = self.persist_refs(
-                owner,
+            return self._append_event(
                 db,
-                source_ids,
-                "event",
-                f"{turn_id}:{seq}",
-                session_id=row["session_id"],
-                retained_source_ids=retained_source_ids,
-            )
-            db.execute(
-                "INSERT INTO agent_turn_events VALUES(?,?,?,?,?,?)",
-                (
-                    turn_id,
-                    seq,
-                    event_type,
-                    json_line(payload),
-                    json_line(sorted(set(source_ids))),
-                    now,
-                ),
-            )
-            if event_type == "turn.completed":
-                db.execute(
-                    "UPDATE agent_turns SET state=?,completed_at=? WHERE turn_id=?",
-                    (payload["status"], now, turn_id),
-                )
-            db.execute(
-                "UPDATE agent_sessions SET last_active_at=? WHERE session_id=?",
-                (now, row["session_id"]),
-            )
-            self.kb_store._bump(db)
-            actual = seq
-            expired = db.execute(
-                "SELECT COALESCE(MAX(seq),0) FROM agent_turn_events WHERE turn_id=? AND created_at<?",
-                (turn_id, now - REPLAY_SECONDS),
-            ).fetchone()[0]
-            floor = max(meta.get("firstSeq", 1), seq - REPLAY_EVENTS + 1, expired + 1)
-            self.update_metadata(
                 owner,
                 turn_id,
-                lastSeq=actual,
-                firstSeq=floor,
-                retainedEvents={
-                    k: v
-                    for k, v in (
-                        meta.get("retainedEvents", {})
-                        | (
-                            {str(seq): sorted(set(retained_source_ids))}
-                            if retained_source_ids
-                            else {}
-                        )
-                    ).items()
-                    if int(k) >= floor
-                },
-                **({"completionPending": False} if event_type == "turn.completed" else {}),
+                event_type,
+                payload,
+                source_ids=source_ids,
+                retained_source_ids=retained_source_ids,
+                _memory_completion=_memory_completion,
             )
+
+    @contextmanager
+    def writer_transaction(self, owner, *, durable=False):
+        """A durable ACK requires an outer COMMIT on a file-backed, FULL-sync DB.
+
+        Ordinary append keeps its original transaction behavior. Reliable writers
+        must call this off-loop; no savepoint release may masquerade as an ACK.
+        All writes still pass through the store's PR #371 fenced connection.
+        """
+        with self.kb_store.connection(owner) as db:
+            previous = None
+            if durable:
+                if db.in_transaction or not db.execute("PRAGMA database_list").fetchone()[2]:
+                    raise fail("state_conflict")
+                previous = db.execute("PRAGMA synchronous").fetchone()[0]
+                if previous < 2:
+                    db.execute("PRAGMA synchronous=FULL")
+                if db.execute("PRAGMA synchronous").fetchone()[0] < 2:
+                    raise fail("state_conflict")
+            try:
+                with self.kb_store.transaction(owner) as transaction:
+                    yield transaction
+            finally:
+                if previous is not None and previous < 2:
+                    db.execute(f"PRAGMA synchronous={previous}")
+
+    def append_many(self, owner, turn_id, events):
+        """Atomically append a bounded batch, retaining every per-event check.
+
+        Items have event_type/payload and optional seq/source_ids/retained_source_ids.
+        Explicit seq is a compare-and-append guard, never an INSERT OR REPLACE.
+        This method returns after its transaction; an outer caller owns its ACK.
+        """
+        events = tuple(events)
+        if not events or len(events) > REPLAY_EVENTS:
+            raise fail("invalid_request")
+        with self.kb_store.transaction(owner) as db:
+            return tuple(self._append_event(db, owner, turn_id, **event) for event in events)
+
+    def _append_event(
+        self,
+        db,
+        owner,
+        turn_id,
+        event_type,
+        payload,
+        *,
+        seq=None,
+        source_ids=(),
+        retained_source_ids=(),
+        _memory_completion=False,
+    ):
+        validate_event(event_type, payload)
+        expected_seq = seq
+        row = db.execute(
+            "SELECT t.state,t.session_id FROM agent_turns t JOIN agent_sessions s ON s.session_id=t.session_id WHERE t.turn_id=? AND s.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.permanently_blocked=1 AND ((k.source_type='session' AND k.source_id=s.session_id) OR (k.source_type='turn' AND k.source_id=t.turn_id)))",
+            (turn_id,),
+        ).fetchone()
+        if row is None:
+            raise fail("not_found")
+        meta = self.metadata(db, turn_id)
+        if row[0] in TERMINAL_STATES and not (
+            event_type == "turn.completed"
+            and meta.get("completionPending") is True
+            and row[0] == payload["status"]
+            or _memory_completion
+            and row[0] == "completed"
+            and event_type == "memory.updated"
+            and meta.get("answerPersisted") is True
+        ):
+            raise fail("idempotency_conflict")
+        if (
+            meta.get("terminalSeq") is not None
+            or db.execute(
+                "SELECT 1 FROM agent_turn_events WHERE turn_id=? AND event_type='turn.completed'",
+                (turn_id,),
+            ).fetchone()
+        ):
+            raise fail("idempotency_conflict")
+        max_seq = db.execute(
+            "SELECT COALESCE(MAX(seq),0) FROM agent_turn_events WHERE turn_id=?", (turn_id,)
+        ).fetchone()[0]
+        high = max(meta.get("lastSeq", max_seq), max_seq)
+        if high != max_seq and event_type not in {"error", "turn.completed"}:
+            raise fail("stream_resume_unavailable")
+        now, seq = self.clock(), high + 1
+        if expected_seq is not None and (type(expected_seq) is not int or expected_seq != seq):
+            raise fail("idempotency_conflict")
+        encode_sse_frame(turn_id, seq, event_type, payload, at=now)
+        self.kb_store._session(db, row["session_id"])
+        source_ids, _ = self.persist_refs(
+            owner,
+            db,
+            source_ids,
+            "event",
+            f"{turn_id}:{seq}",
+            session_id=row["session_id"],
+            retained_source_ids=retained_source_ids,
+        )
+        db.execute(
+            "INSERT INTO agent_turn_events VALUES(?,?,?,?,?,?)",
+            (
+                turn_id,
+                seq,
+                event_type,
+                json_line(payload),
+                json_line(sorted(set(source_ids))),
+                now,
+            ),
+        )
+        if event_type == "turn.completed":
             db.execute(
-                # Citation cards are durable history, not just the short SSE replay
-                # window. Existing source erasure and archive handlers still scrub them.
-                "DELETE FROM agent_turn_events WHERE turn_id=? AND event_type!='citation.attached' AND (created_at<? OR seq<=?)",
-                (turn_id, now - REPLAY_SECONDS, seq - REPLAY_EVENTS),
+                "UPDATE agent_turns SET state=?,completed_at=? WHERE turn_id=?",
+                (payload["status"], now, turn_id),
             )
-            return actual
+        db.execute(
+            "UPDATE agent_sessions SET last_active_at=? WHERE session_id=?",
+            (now, row["session_id"]),
+        )
+        self.kb_store._bump(db)
+        actual = seq
+        expired = db.execute(
+            "SELECT COALESCE(MAX(seq),0) FROM agent_turn_events WHERE turn_id=? AND created_at<?",
+            (turn_id, now - REPLAY_SECONDS),
+        ).fetchone()[0]
+        floor = max(meta.get("firstSeq", 1), seq - REPLAY_EVENTS + 1, expired + 1)
+        self.update_metadata(
+            owner,
+            turn_id,
+            lastSeq=actual,
+            firstSeq=floor,
+            retainedEvents={
+                k: v
+                for k, v in (
+                    meta.get("retainedEvents", {})
+                    | ({str(seq): sorted(set(retained_source_ids))} if retained_source_ids else {})
+                ).items()
+                if int(k) >= floor
+            },
+            **(
+                {"completionPending": False, "terminalSeq": seq}
+                if event_type == "turn.completed"
+                else {}
+            ),
+        )
+        db.execute(
+            # Citation cards are durable history, not just the short SSE replay
+            # window. Existing source erasure and archive handlers still scrub them.
+            "DELETE FROM agent_turn_events WHERE turn_id=? AND event_type!='citation.attached' AND (created_at<? OR seq<=?)",
+            (turn_id, now - REPLAY_SECONDS, seq - REPLAY_EVENTS),
+        )
+        return actual
 
     def page(self, owner, turn_id, after):
         with self.kb_store.connection(owner) as db:
@@ -868,7 +938,15 @@ class EventJournal:
                 ).fetchall()
             ]
 
-    def validate_replay(self, owner, turn_id, last_event_id=None, *, verify_window=True):
+    def validate_replay(
+        self, owner, turn_id, last_event_id=None, *, verify_window=True, after_seq=None
+    ):
+        # The wire Last-Event-ID grammar stays unchanged (in particular :0 is
+        # invalid). Internal adapters may explicitly request after_seq=0.
+        if after_seq is not None and (
+            type(after_seq) is not int or after_seq < 0 or last_event_id is not None
+        ):
+            raise fail("stream_resume_unavailable")
         cutoff = self.clock() - REPLAY_SECONDS
         with self.kb_store.connection(owner) as db:
             maximum = db.execute(
@@ -877,20 +955,21 @@ class EventJournal:
             meta = self.metadata(db, turn_id)
             if maximum != meta.get("lastSeq", maximum):
                 raise fail("stream_resume_unavailable")
-            if last_event_id is not None:
-                if not isinstance(last_event_id, str) or not re.fullmatch(
-                    re.escape(turn_id) + r":[1-9][0-9]{0,18}", last_event_id
+            if last_event_id is not None or after_seq is not None:
+                if after_seq is None and (
+                    not isinstance(last_event_id, str)
+                    or not re.fullmatch(re.escape(turn_id) + r":[1-9][0-9]{0,18}", last_event_id)
                 ):
                     raise fail("stream_resume_unavailable")
-                after = int(last_event_id.rsplit(":", 1)[1])
+                after = after_seq if after_seq is not None else int(last_event_id.rsplit(":", 1)[1])
                 if after > maximum or maximum - after > REPLAY_EVENTS:
                     raise fail("stream_resume_unavailable")
                 cursor = db.execute(
                     "SELECT * FROM agent_turn_events WHERE turn_id=? AND seq=?", (turn_id, after)
                 ).fetchone()
-                if cursor is None or cursor["created_at"] < cutoff:
+                if after and (cursor is None or cursor["created_at"] < cutoff):
                     raise fail("stream_resume_unavailable")
-                if verify_window:
+                if after and verify_window:
                     self.frame(owner, turn_id, dict(cursor))
             else:
                 first = db.execute(
@@ -1611,6 +1690,12 @@ class StreamCoordinator:
                     db, snapshot.turn_id
                 )
 
+        def eof_read(worker, snapshot):
+            validation = worker.kb_store.validation_fence(snapshot.owner_user_id)
+            revision = validation.snapshot()
+            private, high = private_read(worker, snapshot)
+            return validation, revision, private, high
+
         try:
             while not superseded.is_set():
                 # Settlement may commit the private state before appending its
@@ -1620,8 +1705,17 @@ class StreamCoordinator:
                 def page_read(worker, snapshot):
                     if not authorized(worker, snapshot, renew=True):
                         return None
-                    page = worker.journal.page(snapshot.owner_user_id, snapshot.turn_id, after)
-                    private, high = private_read(worker, snapshot)
+                    with worker.kb_store.connection(snapshot.owner_user_id) as db:
+                        # A cursor at/past a terminal must never expose later
+                        # rows, even if an older/corrupt writer left such rows.
+                        if db.execute(
+                            "SELECT 1 FROM agent_turn_events WHERE turn_id=? "
+                            "AND event_type='turn.completed' AND seq<=? LIMIT 1",
+                            (snapshot.turn_id, after),
+                        ).fetchone():
+                            return None
+                        page = worker.journal.page(snapshot.owner_user_id, snapshot.turn_id, after)
+                        private, high = private_read(worker, snapshot)
                     return page, private, high
 
                 poll = await read(page_read)
@@ -1683,8 +1777,13 @@ class StreamCoordinator:
                     # yield was suspended. Re-read before deciding to close.
                     if private in TERMINAL_STATES and high <= after:
                         settling = state.task and not state.task.done()
-                        private, high = await read(private_read)
-                        if private in TERMINAL_STATES and high <= after and not settling:
+                        validation, revision, private, high = await read(eof_read)
+                        if (
+                            private in TERMINAL_STATES
+                            and high <= after
+                            and not settling
+                            and validation.unchanged(revision)
+                        ):
                             return
                     continue
                 # A takeover/revocation wakes the old iterator without waiting for
