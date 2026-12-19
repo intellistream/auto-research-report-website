@@ -6,13 +6,22 @@ import { AgentSkillBadge } from "./WorkbenchAgentMessage";
 import type { NoteLookupPage } from "./agent-note-results";
 import type { Study } from "./workbench-api";
 import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
-import { THINKING_PHASE_LABELS, RESEARCH_DAYS, researchReportAvailability, normalizeResearchQuery, validResearchQuery, type AgentFailureRecord, type LocalResearchDraft } from "./workbench-agent-state";
+import { THINKING_PHASE_LABELS, RESEARCH_DAYS, researchReportAvailability, normalizeResearchQuery, validResearchQuery, type AgentFailureRecord, type AgentToolCallState, type LocalResearchDraft } from "./workbench-agent-state";
+import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import { dateText } from "./workbench-ui";
 import { parseResearchQuality, researchQualityCopy, researchReasonLabel, researchRequirementLabel, researchTitle } from "./workbench-quality";
 
 export function ThinkingPhaseCard({ phase, status }: { phase: AgentThinkingPhase; status?: AgentThinkingStatus }) {
   if (!Object.hasOwn(THINKING_PHASE_LABELS, phase)) return null;
   return <div className="wb-agent-thinking-card assistant-thinking" role="status">{THINKING_PHASE_LABELS[phase]}{status === "completed" ? " · 已完成" : "…"}</div>;
+}
+export function ToolStepCard({ call }: { call: AgentToolCallState }) {
+  const skill = normalizeRequestedSkill(call.tool);
+  // Unknown execution tools get fixed copy, not their name, arguments or output.
+  const label = skill ? AGENT_SKILL_LABELS[skill] : "读取资料";
+  return <p className="wb-agent-meta" role="status" data-state={call.status}>
+    {label} · {call.status === "started" ? "进行中" : call.status === "pending_confirmation" ? "等待确认" : "已返回"}
+  </p>;
 }
 export function RetrievalTraceCard({ hits, sourceArchived, summary, onOpenReport, onOpenLocalFile }: {
   hits?: RetrievalTraceHit[]; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; sourceArchived?: boolean; summary?: string; onOpenReport?: (id: string, sectionId?: string) => void;
@@ -97,15 +106,21 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
   const { phase: reportedPhase, archived, deleted, complete, readableId } = researchReportAvailability(card);
   const phase = /^supplementing(?:_\d+)?$/.test(reportedPhase) ? "supplementing" : reportedPhase;
   const quality = parseResearchQuality(card), copy = researchQualityCopy[quality.qualityStatus];
+  // Delivery and review are separate. Never promote a needs_revision receipt
+  // just because the file exists or question-coverage metrics say sufficient.
+  const disclosure = card.resultState ?? card.job?.resultState;
+  const resultCopy = disclosure === "needs_revision" ? { status: "正文待修订", description: "已有正文仍待修订，尚未通过复核。", open: "查看待修订稿" }
+    : disclosure === "evidence_only" ? { status: "仅有证据摘录", description: "综合正文未达标，已有材料可供核对。", open: "查看已有材料" }
+    : disclosure === "quality_unverified" ? { status: "成品质量尚未确认", description: "请核对正文与证据边界。", open: "查看已有结果" } : copy;
   const title = researchTitle(card.title, card.query);
   const [draft, setDraft] = useState<{ query: string; days: ResearchDays; action: string } | null>(null);
   return <section className="wb-agent-research-progress" aria-label="研究进度" data-call-id={card.callId} tabIndex={-1} data-quality={complete ? quality.qualityStatus : undefined}><h3 style={{ overflowWrap: "anywhere" }}>{title}</h3>
     <AgentSkillBadge skill={card.toolName} />
     {title !== card.query && <details><summary>完整原提问</summary><p style={{ overflowWrap: "anywhere" }}>{card.query}</p></details>}
-    <p role="status">{archived ? "已归档" : deleted ? "已删除" : complete ? copy.status : Object.hasOwn(progressLabels, phase) ? progressLabels[phase] : "等待服务端更新进度"}</p>
+    <p role="status">{archived ? "已归档" : deleted ? "已删除" : complete ? resultCopy.status : Object.hasOwn(progressLabels, phase) ? progressLabels[phase] : "等待服务端更新进度"}</p>
     {card.jobStatus === "running" && typeof card.job?.updatedAt === "string" && Number.isFinite(Date.parse(card.job.updatedAt)) && <p className="wb-agent-meta">最近更新：{dateText(card.job.updatedAt)}</p>}
     {complete && <div aria-label="研究质量">
-      <p>{copy.description}</p>
+      <p>{resultCopy.description}</p>
       {quality.bodyProduced === false && <p>本次未形成有证据支持的实质正文。</p>}
       {quality.missingRequirements.length > 0 && <div role="note" aria-label="未回答项与缺项"><strong>未回答项与缺项</strong><ul>{quality.missingRequirements.map(code => <li key={code}>{researchRequirementLabel(code)}</li>)}</ul></div>}
       {quality.reasonCodes.length > 0 && <div aria-label="研究限制与停止原因"><strong>研究限制与停止原因</strong><ul>{quality.reasonCodes.map(code => <li key={code}>{researchReasonLabel(code)}</li>)}</ul></div>}
@@ -117,7 +132,7 @@ export function ResearchProgressCard({ card, onOpenReport, onRefresh }: { card: 
       {(card.reportArchived || phase === "archived") && <span className="wb-agent-archived-badge">原文已归档</span>}</div>
     {(card.errorCode || card.lastErrorCode) && <><p role="alert">报告生成暂时失败，请刷新查看任务状态。</p><details><summary>诊断详情</summary>{card.errorCode || card.lastErrorCode}</details></>}
     {card.reason && <p>{/[\u3400-\u9fff]/.test(card.reason) ? card.reason : "任务未能完成，请稍后重试。"}</p>}
-    {readableId && <button className="wb-agent-open-report" onClick={() => onOpenReport(readableId)}>{copy.open}</button>}
+    {readableId && <button className="wb-agent-open-report" onClick={() => onOpenReport(readableId)}>{resultCopy.open}</button>}
     {complete && quality.nextActions.length > 0 && <div aria-label="后续研究建议"><p>后续建议（仅准备草稿）</p>{quality.nextActions.map(item => <button key={item.action} onClick={() => setDraft({ query: card.query,
       days: item.action === "expand_days" ? RESEARCH_DAYS.find(days => days > card.days) ?? 365 : card.days, action: item.action })}>{item.label}</button>)}</div>}
     {complete && draft && <section aria-label="新研究草稿"><h4>新研究草稿</h4>
