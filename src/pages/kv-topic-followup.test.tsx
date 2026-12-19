@@ -314,16 +314,17 @@ describe("Following the same three pages through attention", () => {
     const replay = () => within(document.querySelector<HTMLElement>(".kv-attention-figure")!);
     const button = (name: string) => replay().getByRole("button", { name });
     fireEvent.click(button("下一步"));
-    for (const [name, count, message, precision] of [
-      ["整段还原", 3, "完整副本", "FP16"],
-      ["分块还原", 1, "这一小块", "FP16"],
-      ["低精度乘法", 1, "与 K 相乘的 Q", "FP4"],
+    for (const [name, count, message, precision, reference] of [
+      ["整段还原", 3, "完整副本", "FP16", "cache_utils.py#L704-L710"],
+      ["分块还原", 1, "这一小块", "FP16", "2503.18773v3#page=8"],
+      ["低精度乘法", 1, "与 K 相乘的 Q", "FP4", "2503.18773v3#page=9"],
     ] as const) {
       fireEvent.click(button(name));
       expect(button("2 准备").getAttribute("aria-current")).toBe("step");
       expect(replay().getByRole("status").textContent).toContain(message);
       expect(document.querySelectorAll('.kv-replay-pages [data-read="true"]')).toHaveLength(count);
       expect(document.querySelector(".kv-path-details dl:not([hidden]) dd")?.textContent).toContain(precision);
+      expect(document.querySelector(".kv-path-details p:not([hidden]) a")?.getAttribute("href")).toContain(reference);
     }
     fireEvent.click(button("3 乘法"));
     fireEvent.click(button("复制这一步"));

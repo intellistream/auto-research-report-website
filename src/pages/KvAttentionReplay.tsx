@@ -6,7 +6,7 @@ import KvShareLink from "./KvShareLink";
 import "./kv-replay.css";
 
 export const cacheReadingId = "kv-cache-reading";
-const transformersCache = "https://github.com/huggingface/transformers/blob/v4.49.0/src/transformers/cache_utils.py#L638-L643";
+const transformersCache = "https://github.com/huggingface/transformers/blob/a22a4378d97d06b7a1d9abad6e0086d30fdea199/src/transformers/cache_utils.py#L704-L710";
 const paths = {
   restore: {
     name: "整段还原", work: "三页浮点副本", compute: "浮点乘法",
@@ -44,8 +44,8 @@ const paths = {
     ],
     cost: "只在格式匹配的步骤省去还原。Q 和注意力权重的转换、缩放与累加仍需单独核对。",
     qk: "假设 Q、K 均为算子支持的 FP4 格式，使用配套的分块刻度。", pv: "若 P、V 也能用 FP4，可继续低精度乘法。若只支持前一步，仍可能要还原 V。",
-    evidence: "BitDecoding 在 Blackwell 上验证了 MXFP4、NVFP4 原生低精度矩阵乘。论文的内核结果不能证明所有后端的两步都用 FP4，更不能据此推断昇腾 INT8 的执行路径。",
-    source: "查看 BitDecoding 第 V-D 节及图 8", url: bitdecodingPdf + "#page=8",
+    evidence: "BitDecoding 第 V-D 节介绍了 Blackwell 上的 MXFP4 和 NVFP4 指令路径。图 8 的曲线标注为 MXFP4，不能据此认定所有后端的两步都用 FP4，也不能推断昇腾 INT8 的执行路径。",
+    source: "查看 BitDecoding 图 8 的 MXFP4 对照", url: bitdecodingPdf + "#page=9",
   },
 } as const;
 
