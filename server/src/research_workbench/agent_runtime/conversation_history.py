@@ -179,3 +179,68 @@ def conversation_history(service, state, *, max_turns, max_tokens, max_bytes=128
             service.track_sources(state, refs, retained)
             history.append(message)
     return history
+
+
+def planned_conversation_turns(service, state, *, max_turns):
+    """Read live authorized pairs without registering trial/evicted sources.
+
+    Unlike legacy replay, a partially hidden or unfinished turn is omitted as a
+    unit. Only ContextPlan's final retained pairs become send dependencies.
+    """
+    if not max_turns:
+        return ()
+    from types import SimpleNamespace
+
+    from ..local_files.retrieval import filter_refs
+    from .context_plan import HistoryTurn
+    from .context_work import check_cancelled
+    from .engine import SkillContext
+
+    owner, session_id = state.owner_user_id, state.session_id
+    settings = service.skills.settings(SkillContext(service.skills, state))
+    if service.live_session(owner, session_id)["archived_at"] is not None:
+        raise fail("stream_resume_unavailable")
+    selected = []
+    with service.kb_store.connection(owner) as db:
+        try:
+            service.kb_store._session(db, session_id)
+        except ValueError:
+            raise fail("stream_resume_unavailable") from None
+        turns = db.execute(
+            "SELECT t.* FROM agent_turns t JOIN agent_turns current ON current.turn_id=? "
+            "AND current.session_id=t.session_id WHERE t.session_id=? "
+            "AND (t.created_at,t.rowid)<(current.created_at,current.rowid) "
+            "ORDER BY t.created_at DESC,t.rowid DESC LIMIT ?",
+            (state.turn_id, session_id, max_turns),
+        ).fetchall()
+        for turn in turns:
+            check_cancelled(state)
+            if turn["state"] != "completed":
+                continue
+            entries, sources, retained_sources = [], set(), set()
+            for message in db.execute(
+                "SELECT * FROM agent_messages WHERE session_id=? AND turn_id=? "
+                "AND role IN ('user','assistant') "
+                "ORDER BY CASE role WHEN 'user' THEN 0 ELSE 1 END,created_at,rowid",
+                (session_id, turn["turn_id"]),
+            ):
+                if not message["body"].strip():
+                    break
+                try:
+                    refs, retained = message_sources(service, owner, session_id, db, message)
+                    filter_refs(SimpleNamespace(state=state), db, refs)
+                except AgentRuntimeError:
+                    break
+                if not enabled_history_sources(db, refs, settings) or refs & getattr(
+                    state, "memory_replacements", set()
+                ):
+                    break
+                entries.append(dict(role=message["role"], content=message["body"]))
+                sources.update(refs | {service.journal.history_ref(db, message)})
+                retained_sources.update(retained)
+            else:
+                if tuple(message["role"] for message in entries) == ("user", "assistant"):
+                    selected.append(
+                        HistoryTurn(tuple(entries), frozenset(sources), frozenset(retained_sources))
+                    )
+    return tuple(reversed(selected))
