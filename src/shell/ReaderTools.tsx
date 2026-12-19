@@ -12,7 +12,9 @@ export function ReaderTools({ children }: { children: ReactNode }) {
 }
 
 /** Only move the launcher. The drawer and its draft stay in their original reader. */
-export function ReaderTool({ children, local = false }: { children: ReactNode; local?: boolean }) {
-  const host = useContext(ToolHost);
-  return host && !local ? createPortal(children, host) : children;
+export function ReaderTool({ children, local = false, dialog }: { children: ReactNode; local?: boolean; dialog?: Element | null }) {
+  const page = useContext(ToolHost);
+  // A modal owns its focus order. Keep its tabs local even if it has no toolbar.
+  const host = dialog ? dialog.querySelector("[data-reader-tools]") : local ? null : page;
+  return host ? createPortal(children, host) : children;
 }

@@ -461,6 +461,29 @@
 .acl-modal-position { padding: 0.3rem 0.6rem; border: 1px solid var(--border-default); border-radius: var(--radius-pill); color: var(--ink-secondary); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
 .acl-modal-close { display: grid; place-items: center; flex-shrink: 0; width: 2.25rem; height: 2.25rem; margin-left: auto; padding: 0; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--bg-surface); color: var(--ink-secondary); font-size: 1.65rem !important; line-height: 1; }
 .acl-modal-close:hover { background: var(--bg-hover); color: var(--ink-primary); }
+.acl-modal-topbar [data-reader-tools]:empty { display: none; }
+.acl-modal-topbar:has(.public-notes-tab) { column-gap: .5rem; }
+.acl-modal-topbar [data-reader-tools]:not(:empty) {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+.acl-modal-topbar [data-reader-tools] > .public-notes-tab {
+  position: static;
+  width: auto;
+  height: 36px;
+  writing-mode: horizontal-tb;
+  padding: 4px .55rem;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+  font-size: 13px;
+  letter-spacing: normal;
+}
+.acl-modal-topbar [data-reader-tools] > [aria-expanded="true"] {
+  color: var(--brand-primary);
+  background: var(--brand-soft);
+}
 .acl-modal-card-heading { padding: 1.3rem 1.8rem 1.4rem; }
 .acl-modal-repository { display: inline-block; margin-bottom: 0.6rem; color: var(--acl-modal-accent); font-size: 0.85rem; font-weight: 750; }
 .acl-modal-card-heading h2 { margin: 0 0 0.9rem; color: var(--ink-primary); font-size: clamp(1.2rem, 2.6vw, 1.8rem); font-weight: 800; line-height: 1.55; overflow-wrap: anywhere; }

@@ -71,6 +71,27 @@ try {
       });
       assert.ok(reachable, width + "px, assistant launcher");
     }
+    if (signedIn && [320, 390, 1440].includes(width)) {
+      // Card details use an ARIA dialog. A tab left in the page toolbar is
+      // present in the DOM but unreachable below the backdrop.
+      const card = page.locator('[data-card-id="pr-hust-693"]');
+      await card.press("Enter");
+      const dialog = page.locator('.acl-card-modal[aria-modal="true"]');
+      await dialog.waitFor();
+      for (const [name, panel] of [["评论", ".wb-comments"], ["笔记", ".public-notes-drawer[data-open=true]"]]) {
+        const tab = dialog.getByRole("button", { name, exact: true });
+        await tab.waitFor();
+        await tab.click();
+        await dialog.locator(panel).waitFor();
+        await page.keyboard.press("Escape");
+        await dialog.locator(panel).waitFor({ state: "hidden" });
+        await dialog.locator("[data-reader-tools] button:focus").waitFor();
+        assert.ok(await tab.evaluate(el => el === document.activeElement), width + "px, " + name);
+      }
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      await page.locator('[data-card-id="pr-hust-693"]:focus').waitFor();
+    }
     await page.close();
   }
 } finally {

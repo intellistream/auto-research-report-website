@@ -11,7 +11,7 @@ export default function OriginalNotesDrawer({ open, onOpen, onClose, onCollapse,
   const generatedId = useId(), id = suppliedId || generatedId;
   const panel = useRef<HTMLElement>(null), ownTab = useRef<HTMLButtonElement>(null), closeButton = useRef<HTMLButtonElement>(null);
   const tab = triggerRef || ownTab;
-  const [insideDialog, setInsideDialog] = useState(false);
+  const [dialog, setDialog] = useState<Element | null>(null);
   const [width, setWidth] = useState(380), [viewport, setViewport] = useState(() => typeof window === "undefined" ? 1024 : window.innerWidth);
   const resize = useRef<{ id: number; x: number; width: number } | null>(null), restore = useRef(true);
   const callbacks = useRef({ onClose, onCollapse, onEscape }); callbacks.current = { onClose, onCollapse, onEscape };
@@ -19,7 +19,7 @@ export default function OriginalNotesDrawer({ open, onOpen, onClose, onCollapse,
   const changeWidth = (next: number) => setWidth(Math.max(minimum, Math.min(limit, next)));
   useEffect(() => {
     const parentDialog = panel.current?.parentElement?.closest("dialog[open],[role=dialog]");
-    setInsideDialog(Boolean(parentDialog));
+    setDialog(parentDialog ?? null);
     const measure = () => setViewport(parentDialog?.clientWidth || window.innerWidth);
     measure(); window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
@@ -38,14 +38,15 @@ export default function OriginalNotesDrawer({ open, onOpen, onClose, onCollapse,
       if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); (callbacks.current.onEscape || callbacks.current.onClose)(); }
     };
     const feedback = () => { restore.current = false; callbacks.current.onCollapse(); };
-    document.addEventListener("pointerdown", outside, true); window.addEventListener("keydown", key, inline);
+    const capture = inline || !!dialog;
+    document.addEventListener("pointerdown", outside, true); window.addEventListener("keydown", key, capture);
     document.addEventListener("public-feedback-open", feedback);
     return () => {
-      document.removeEventListener("pointerdown", outside, true); window.removeEventListener("keydown", key, inline);
+      document.removeEventListener("pointerdown", outside, true); window.removeEventListener("keydown", key, capture);
       document.removeEventListener("public-feedback-open", feedback);
       if (restore.current) (previous?.isConnected ? previous : tab.current)?.focus({ preventScroll: true });
     };
-  }, [open, tab]);
+  }, [open, tab, inline, dialog]);
   const trigger = <button ref={ownTab} type="button" disabled={disabled} className={`public-notes-tab${inline ? " public-notes-tab--inline" : ""}`} data-selection-ignore="true" aria-expanded={open} aria-controls={id}
       onClick={() => {
         if (open) return onClose();
@@ -53,7 +54,7 @@ export default function OriginalNotesDrawer({ open, onOpen, onClose, onCollapse,
         onOpen();
       }}>笔记{count > 0 && <span className="public-notes-count">{count}</span>}</button>;
   return <>
-    {inline ? triggerContainer && createPortal(trigger, triggerContainer) : <ReaderTool local={insideDialog}>{trigger}</ReaderTool>}
+    {inline ? triggerContainer && createPortal(trigger, triggerContainer) : <ReaderTool dialog={dialog}>{trigger}</ReaderTool>}
     <aside ref={panel} id={id} className={`public-notes-drawer${inline ? " public-notes-drawer--inline" : ""}`} data-open={open} style={inline ? undefined : { width: displayed }}
       role="dialog" aria-labelledby={`${id}-title`} aria-hidden={!open} inert={!open} data-selection-ignore="true">
       {!inline && <div className="public-notes-resizer" role="separator" tabIndex={0} aria-label="调整笔记面板宽度" aria-orientation="vertical"

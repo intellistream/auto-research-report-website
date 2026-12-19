@@ -162,6 +162,7 @@ export default function AclGraphCardModal({
         <div className="acl-modal-topbar">
           <span className="acl-modal-breadcrumb">{groupLabel} {problemNumber} · {problem.shortTitle}</span>
           <span className="acl-modal-position">{position}</span>
+          <span data-reader-tools="" data-selection-ignore="true" />
           <button type="button" className="acl-modal-close" aria-label="关闭卡片详情" onClick={onClose}>×</button>
         </div>
         <div className="acl-modal-card-heading">
