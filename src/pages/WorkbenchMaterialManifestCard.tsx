@@ -1,4 +1,4 @@
-import { coverageReason, previewScope, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
+import { coverageReason, historyReuseNotice, previewScope, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
 import { ResearchSource } from "./WorkbenchResearchSource";
 import type { ProjectEvidenceItem } from "./workbench-research-contracts";
 import { useRef, useState } from "react";
@@ -127,6 +127,7 @@ function Card({ skill, preview, previous, evidence, view, feeSummary, onConfirm,
       <button disabled={disabled || pending} onClick={() => void rebuild()}>重建确认卡</button>
     </div> : manifest && <>
       {previous && preview && <ScopeComparison previous={previous} current={previewScope(preview)} />}
+      {preview?.workflowVersion === "research-v2" && <p>{historyReuseNotice}</p>}
       {preview && <p>预计最多调用 {preview.estimatedMaxCalls} 次</p>}
       <p className="wb-question">{manifest.query}</p>
       {local && <>

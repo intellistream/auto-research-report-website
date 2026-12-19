@@ -13,6 +13,7 @@ import test_nature_skill_executor as n
 import test_research_schema_v2 as old
 
 from research_workbench.agent_skills.output_verification import PENDING, verify
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.agent_storage.recovery import _verify_private
 from research_workbench.agent_storage.research_schema import ensure_research_schema
 
@@ -125,7 +126,7 @@ def test_verified_save_and_revocation(runs, env, go, monkeypatch):
             return
         counts[i] += 1
 
-    class Traced(sqlite3.Connection):
+    class Traced(_FencedConnection):
         def execute(self, *args, **kwargs):
             probe(1)
             return super().execute(*args, **kwargs)
@@ -138,7 +139,7 @@ def test_verified_save_and_revocation(runs, env, go, monkeypatch):
 
     def connect(*args, **kwargs):
         probe(0)
-        kwargs.setdefault("factory", Traced)
+        kwargs["factory"] = Traced
         return original(*args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", connect)
@@ -225,7 +226,7 @@ def test_supplementary_prompt_is_incremental_and_budget_is_relevant():
     from research_workbench.agent_skills.nature_skill_prompts import build_prompt
 
     for skill, stages in n.WORKFLOWS.items():
-        read = schedule(stages, 1)[-2]
+        read = schedule(stages, 1)[1]
         stage = SimpleNamespace(
             stage=read, skillKey=skill, workflowVersion="research-v2", query="check", materials=()
         )
@@ -657,3 +658,27 @@ def test_material_micromark_rendering():
         assert output == expected, raw
         assert links == ([["指南", href]] if href else []), raw
         assert text == visible, raw
+
+
+def test_v2_fold_pages_after_verification():
+    from research_workbench.agent_skills.output_verification import compact_pages
+
+    stage = SimpleNamespace(
+        stage=n.WORKFLOWS["review_diagnosis"][0],
+        attempt=1,
+        skillKey="review_diagnosis",
+        workflowVersion="research-v2",
+    )
+    materials = [
+        dict(evidenceId=k, text="text", page=p) for k, p in [("id", 1), ("id", 2), ("other", 1)]
+    ]
+    a, b, c = "[材料:id p.1]", "[材料:id p.2]", "[材料:other p.1]"
+    code = "`" + a * 2 + "`\n```python\n" + a * 2 + "\n```"
+    body = a * 3 + b + c + "分开" + a + PENDING + "\n" + code
+    result, diag = verify(stage, body, materials)
+    assert result == a + b + c + "分开" + a + PENDING + "\n" + code
+    assert diag["located"] == 6 and diag["charsStored"] == len(result)
+    assert diag["foldedPageLabels"] == 2
+    assert compact_pages(result) == result
+    appendix = '\n```research\n{"claims":[],"example":"' + a * 2 + '"}\n```'
+    assert compact_pages(body + appendix) == result + appendix

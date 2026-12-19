@@ -59,7 +59,7 @@ export default function WorkbenchReport({ api, job, available, readReport, enfor
           onCreateHighlight={dualView.onCreateHighlight}
           onSelectionDismiss={dualView.onSelectionDismiss}
           onSelectionIntentReset={dualView.onSelectionIntentReset}
-          onAskSection={dualView.onAskSection}
+          askDisabled={dualView.askDisabled} onAskSection={dualView.onAskSection}
           onAskSelection={dualView.onAskSelection}
           onDeriveResearch={dualView.onDeriveResearch}
           onOpenSectionNotes={dualView.onOpenSectionNotes}

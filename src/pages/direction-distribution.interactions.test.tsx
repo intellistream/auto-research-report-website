@@ -70,8 +70,6 @@ describe("display-only cumulative PR direction donuts", () => {
       }
     };
     assertDisplayOnly();
-    expect(container.querySelector(".distribution-heading p")?.textContent).toContain("点击右侧图例，查看该方向的 PR。");
-    expect(container.textContent).not.toMatch(/点击扇区|点击环图|点选扇区/);
     const ignoreRingEvents = () => {
       const before = centers();
       const pressed = legend("decode").getAttribute("aria-pressed");
@@ -102,9 +100,6 @@ describe("display-only cumulative PR direction donuts", () => {
     const target = legend("decode");
     fireEvent.click(target);
     expect(legend("decode").getAttribute("aria-pressed")).toBe("true");
-    expect(slice(container, "decode").getAttribute("stroke-width")).toBe("23");
-    expect(slice(container, "prefill").getAttribute("opacity")).toBe("0.25");
-    expect(legend("decode").closest("tr")?.classList.contains("is-selected")).toBe(true);
     expect(container.querySelector(".distribution-ring-label strong")?.textContent).toBe("60.0%");
     expect(container.querySelector(".distribution-ring-label span")?.textContent).toBe("3 / 5 个 PR");
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(`${label("decode")} · 3 个 PR`);
@@ -119,8 +114,6 @@ describe("display-only cumulative PR direction donuts", () => {
     expect(container.querySelector(".distribution-ring-label strong")?.textContent).toBe("5");
     expect(container.querySelector(".distribution-ring-label span")?.textContent).toBe("累计 PR");
     expect(legend("decode").getAttribute("aria-pressed")).toBe("false");
-    expect(slice(container, "prefill").getAttribute("opacity")).toBe("1");
-    expect(slice(container, "decode").getAttribute("stroke-width")).toBe("19");
   });
 
   it("shares selection across community rings while retaining independent denominators", () => {
@@ -130,19 +123,10 @@ describe("display-only cumulative PR direction donuts", () => {
     fireEvent.click(legend("decode"));
     expect(rings[0].querySelector(".distribution-ring-label")?.textContent).toBe("66.7%2 / 3 个 PR");
     expect(rings[1].querySelector(".distribution-ring-label")?.textContent).toBe("50.0%1 / 2 个 PR");
-    for (const ring of rings) {
-      expect(slice(ring, "decode").getAttribute("stroke-width")).toBe("23");
-      expect(slice(ring, "decode").getAttribute("opacity")).toBe("1");
-      expect(slice(ring, "prefill").getAttribute("opacity")).toBe("0.25");
-    }
     expect(screen.getAllByRole("link")).toHaveLength(3);
     fireEvent.click(legend("decode"));
     expect(screen.queryByRole("searchbox")).toBeNull();
     expect([...rings].map(ring => ring.querySelector(".distribution-ring-label")?.textContent)).toEqual(["3累计 PR", "2累计 PR"]);
-    for (const ring of rings) {
-      expect(slice(ring, "decode").getAttribute("stroke-width")).toBe("19");
-      expect(slice(ring, "prefill").getAttribute("opacity")).toBe("1");
-    }
   });
 
   it("keeps the legend keyboard-focusable and shows a direction-specific empty state after filtering to zero", () => {

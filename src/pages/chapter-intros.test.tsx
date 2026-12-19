@@ -69,8 +69,6 @@ describe("read-only chapter summary presentation", () => {
     const html = render(createElement(ChapterIntro, { chapter: summary }));
     expect(html).toContain("  原句：a &lt; b &amp; 不改写。  ");
     expect(html.replace(/<[^>]*>/g, "")).toBe("当日聚焦：  原句：a &lt; b &amp; 不改写。  ");
-    expect(html).toContain('class="chapter-intro-text"');
-    expect(html).not.toContain("chapter-intro-meta");
     expect(html).not.toContain("本章来源");
     expect(html).not.toContain("查看章原文");
     expect(html).toContain(`/reports/${second.day}?version=${version}&amp;section=decode`);

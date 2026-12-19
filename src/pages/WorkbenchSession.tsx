@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { createComposerDraftStore, type ComposerDraftStore } from "./workbench-composer-drafts";
 import { WorkbenchApi, WorkbenchError, isAbort, type Session } from "./workbench-api";
 import { adminLocation, researchPath, type ResearchContext } from "./workbench-navigation";
 
@@ -18,6 +19,7 @@ export type WorkbenchSessionState = {
   notifyAuthRejected?: (error: WorkbenchError) => void;
   /** Synchronously abort streams and clear private memory before React rerenders. */
   onClearMemory?: (listener: () => void) => () => void;
+  composerDraftStore?: ComposerDraftStore;
 };
 const Context = createContext<WorkbenchSessionState | null>(null);
 export const useWorkbenchSession = () => useContext(Context);
@@ -73,15 +75,17 @@ function EnabledSession({ children }: { children: ReactNode }) {
   }, []);
   const authOp = useRef(0), authAbort = useRef<AbortController | null>(null);
   const clearListeners = useRef(new Set<() => void>());
+  const [composerDraftStore] = useState(createComposerDraftStore);
   const onClearMemory = useCallback((listener: () => void) => {
     clearListeners.current.add(listener);
     return () => { clearListeners.current.delete(listener); };
   }, []);
   const clearMemory = useCallback(() => {
+    composerDraftStore.clear();
     for (const listener of [...clearListeners.current]) {
       try { listener(); } catch { /* One consumer cannot prevent the others from clearing. */ }
     }
-  }, []);
+  }, [composerDraftStore]);
   const cancelLocalAuth = useCallback(() => {
     authOp.current++; authAbort.current?.abort(); authAbort.current = null; api.cancelAuth();
   }, [api]);
@@ -243,5 +247,5 @@ function EnabledSession({ children }: { children: ReactNode }) {
   const connection = session && checkError ? `${checkError} 已暂停新的操作，已接收的生成继续。` : "";
   const routineRevalidating = !!session?.authenticated && !checking && validating && !checkError && Date.parse(session.expires_at) > Date.now();
   const sessionValidation = { loginGeneration: generation.current, ...validation };
-  return <Context.Provider value={{ api, session, checking, validating, routineRevalidating, sessionValidation, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch, acceptSession, loginLocal, registerLocal, cancelLocalAuth, notifyAuthRejected, onClearMemory, loginDiagnosticId, clearLoginResult }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ api, session, checking, validating, routineRevalidating, sessionValidation, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch, acceptSession, loginLocal, registerLocal, cancelLocalAuth, notifyAuthRejected, onClearMemory, composerDraftStore, loginDiagnosticId, clearLoginResult }}>{children}</Context.Provider>;
 }

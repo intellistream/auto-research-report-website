@@ -1,0 +1,170 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import WorkbenchAgentConversation, { type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
+import { ResearchProgressCard } from "./WorkbenchAgentToolCard";
+import type { AgentSSEEvent, AgentTurn, ResearchCard } from "./workbench-agent-contracts";
+import { agentWorkspaceReducer, createInitialAgentWorkspaceState, type AgentWorkspaceState } from "./workbench-agent-state";
+import { parseAgentSSEFrame, streamAgentTurn } from "./workbench-agent-stream";
+
+afterEach(cleanup);
+const at = "2026-12-19T00:00:00Z";
+const receipt: AgentTurn = { turnId: "t", sessionId: "s", state: "running", errorCode: null, retryable: false,
+  settlementState: "pending", lastEventId: null, eventsUrl: "/api/agent/turns/t/events", createdAt: at, completedAt: null,
+  userMessageId: null, references: [], referencesUnavailable: false, replayStartSeq: 1, retryInput: null };
+function start() {
+  let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", projectId: "p", sessionId: "s" });
+  state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: {
+    sessionId: "s", title: "离线测试", studyId: "p", memoryMode: "confirm_first", messages: [], turns: [receipt],
+  } });
+  return agentWorkspaceReducer(state, { type: "TURN_START", turn: receipt });
+}
+function wire(event: AgentSSEEvent["event"], seq: number, payload: unknown) {
+  return `id: t:${seq}\nevent: ${event}\ndata: ${JSON.stringify({ v: 1, turnId: "t", seq, at, payload })}\n\n`;
+}
+function apply(state: AgentWorkspaceState, event: AgentSSEEvent["event"], seq: number, payload: unknown) {
+  return agentWorkspaceReducer(state, { type: "SSE_EVENT", event: parseAgentSSEFrame(wire(event, seq, payload), "t")! });
+}
+function conversation(state: AgentWorkspaceState) {
+  const noop = vi.fn();
+  const props: WorkbenchAgentConversationProps = { state, onOpenReport: noop, onToggleReader: noop, examples: null,
+    knowledgeCount: 0, onAvailableSources: noop, onRenameTitle: async () => {}, onToggleDrawer: noop, onRefresh: noop,
+    onRefreshFailure: noop, onRetrySupersede: noop, onRetryUncertainTurn: noop, onPrepareResearch: noop,
+    onConfirmResearch: noop, onRejectResearch: noop, onRefreshResearch: noop, onStartResearch: noop,
+    memoryProposalProps: () => { throw new Error("Unexpected memory"); } };
+  return <MemoryRouter><WorkbenchAgentConversation {...props} /></MemoryRouter>;
+}
+function response(text: string) {
+  return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(text)); controller.close();
+  } }), { headers: { "Content-Type": "text/event-stream" } });
+}
+
+describe("real v1 tool event projection", () => {
+  it("keeps old streams without tools compatible", () => {
+    let state = apply(start(), "message.delta", 1, { messageId: "a", text: "旧版正文" });
+    state = apply(state, "turn.completed", 2, { status: "completed", settlementState: "settled" });
+    expect(state.activeTurn).toMatchObject({ streamingBody: "旧版正文", terminalStatus: "completed", toolCalls: [] });
+    render(conversation(state));
+    expect(screen.getByText("旧版正文")).toBeTruthy();
+    expect(screen.queryByText(/费用待结算/)).toBeNull();
+  });
+
+  it("renders a live local search and its returned step without exposing extra payload fields", () => {
+    let state = apply(start(), "tool.called", 1, { callId: "search", tool: "kb_decision_search", status: "started",
+      raw: "PRIVATE_CANARY", apiKey: "KEY_CANARY" });
+    const view = render(conversation(state));
+    expect(screen.getByText(/检索知识库 · 进行中/)).toBeTruthy();
+    // Legacy frames can omit sourceArchived; the current producer includes it.
+    state = apply(state, "tool.result", 2, { callId: "search", status: "completed", result: { hits: [] } });
+    view.rerender(conversation(state));
+    expect(screen.getByText(/检索知识库 · 已返回/)).toBeTruthy();
+    expect(screen.queryByText(/检索知识库 · 进行中/)).toBeNull();
+    expect(JSON.stringify(state.activeTurn)).not.toContain("CANARY");
+  });
+
+  it("projects future execution tools through the existing envelope with fixed, safe copy", () => {
+    // Synthetic future tool, not a claim that the frozen backend registers it.
+    let state = apply(start(), "tool.called", 1, { callId: "range", tool: "PRIVATE_TOOL_CANARY", status: "started", arguments: { page: 3 } });
+    state = apply(state, "tool.result", 2, { callId: "range", status: "completed", sourceArchived: false,
+      result: { summary: "PRIVATE_OUTPUT_CANARY", raw: "PRIVATE_BODY_CANARY", hits: [{ title: "PRIVATE_HIT_CANARY" }] } });
+    const view = render(conversation(state));
+    expect(screen.getByText(/读取资料 · 已返回/)).toBeTruthy();
+    expect(view.container.textContent).not.toContain("CANARY");
+    expect(state.activeTurn?.toolCalls[0].resultSummary).toBeUndefined();
+    expect(state.activeTurn?.toolCalls[0].hits).toBeUndefined();
+  });
+
+  it.each([
+    ["tool.called", { callId: "c", tool: "kb_decision_search", status: "failed" }],
+    ["tool.result", { callId: "c", status: "completed", result: [], sourceArchived: false }],
+    ["tool.result", { callId: "c", status: "completed", result: {}, sourceArchived: "false" }],
+    ["turn.completed", { status: "failed", settlementState: "sent_unknown" }],
+  ] as const)("rejects non-contract %s fields rather than inventing states", (event, payload) => {
+    expect(() => parseAgentSSEFrame(wire(event, 1, payload), "t")).toThrow();
+  });
+
+  it("reconnects with a monotonic cursor, deduplicates tool/message replay and applies the terminal once", async () => {
+    let state = start();
+    const called = wire("tool.called", 1, { callId: "c", tool: "kb_decision_search", status: "started" });
+    const result = wire("tool.result", 2, { callId: "c", status: "completed", result: { hits: [] }, sourceArchived: false });
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(response(called + result)).mockResolvedValueOnce(response(
+      called + result + wire("message.delta", 3, { messageId: "a", text: "恢复正文" })
+      + wire("turn.completed", 4, { status: "completed", settlementState: "settled" })));
+    const seqs: number[] = [];
+    const handle = streamAgentTurn({ getCsrfToken: () => "offline" }, { turnId: "t", fetchImpl,
+      sleep: async () => {}, onEvent: event => { seqs.push(event.seq); state = agentWorkspaceReducer(state, { type: "SSE_EVENT", event }); } });
+    await expect(handle.done).resolves.toMatchObject({ lastEventId: "t:4" });
+    expect(seqs).toEqual([1, 2, 3, 4]);
+    expect(fetchImpl.mock.calls[1][1]?.headers).toMatchObject({ "Last-Event-ID": "t:2" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: 4, terminalStatus: "completed", streamingBody: "恢复正文" });
+    expect(state.activeTurn?.toolCalls).toHaveLength(1);
+    expect(apply(state, "tool.called", 1, { callId: "c", tool: "kb_decision_search", status: "started" })).toBe(state);
+    expect(fetchImpl.mock.calls.every(([, init]) => !init?.body)).toBe(true);
+  });
+
+  it("does not conceal missing deltas after a seq gap", () => {
+    const state = apply(start(), "message.delta", 3, { messageId: "a", text: "不能假装完整" });
+    expect(state.activeTurn).toMatchObject({ replayIncomplete: true, streamingBody: "", lastEventId: null });
+    render(conversation(state));
+    expect(screen.getByText(/部分过程无法回放/)).toBeTruthy();
+    expect(screen.queryByText("不能假装完整")).toBeNull();
+  });
+
+  it("cancels once, keeps the terminal receipt and drops unfinished progress", () => {
+    let state = apply(start(), "tool.called", 1, { callId: "c", tool: "report_section_reader", status: "started" });
+    state = apply(state, "turn.completed", 2, { status: "cancelled", settlementState: "pending" });
+    render(conversation(state));
+    expect(state.activeTurn?.terminalStatus).toBe("cancelled");
+    expect(state.activeTurn?.toolCalls).toEqual([]);
+    expect(screen.getByRole("heading", { name: "已取消" })).toBeTruthy();
+    expect(screen.getByText(/实际消费暂未知/)).toBeTruthy();
+    expect(screen.queryByText(/进行中/)).toBeNull();
+  });
+
+  it("shows failed execution with pending fees (including internal sent_unknown) despite a settled usage receipt", () => {
+    // The real backend exposes unresolved calls as settlementState=pending, not sent_unknown.
+    let state = apply(start(), "usage.recorded", 1, { usageId: "u1", inputTokens: 1, outputTokens: 1, cachedTokens: 0,
+      tokens: 2, costNusd: 100, currency: "USD", priceVersion: "offline", state: "settled" });
+    state = apply(state, "turn.completed", 2, { status: "failed", settlementState: "pending" });
+    render(conversation(state));
+    const status = screen.getByRole("region", { name: "请求状态" });
+    expect(within(status).getByRole("heading", { name: "失败" })).toBeTruthy();
+    expect(within(status).getByText(/费用待结算.*实际消费暂未知/)).toBeTruthy();
+    expect(within(status).queryByRole("button", { name: "重试" })).toBeNull();
+    expect(within(status).queryByText("已结算")).toBeNull();
+    expect(state.activeTurn?.usageRecords[0].costNusd).toBe(100);
+  });
+});
+
+const card: ResearchCard = {
+  callId: "c", sessionId: "s", turnId: "t", toolName: "research_query", createdAt: 1,
+  projectId: "p", query: "公开问题", days: 30, draft: { projectId: "p", query: "公开问题", days: 30 },
+  status: "confirmed", draftVersion: 1, authzVersion: 1, argumentsDigest: "digest", confirmationExpiresAt: 2,
+  confirmationHash: "hash", researchIdempotencyKey: "key", quota: { dailyGenerationLimit: 1, charged: 1, active: 0,
+    activeJobLimit: 1, day: "2026-12-19", resetsAt: at, remainingDaily: 0, remainingActive: 1, timezone: "Asia/Shanghai" },
+  jobId: "job", jobStatus: "complete", reportReady: true, qualityStatus: "sufficient", bodyProduced: true,
+  evidence: { papersRetrieved: 1, papersRead: 1, directSources: 1, relatedSources: 0 }, missingRequirements: [], reasonCodes: [], nextActions: [],
+};
+describe("delivery is separate from review", () => {
+  it.each(["top", "job"])("keeps %s needs_revision distinct even with sufficient coverage", placement => {
+    const input = placement === "top" ? { ...card, resultState: "needs_revision" as const }
+      : { ...card, job: { resultState: "needs_revision" } };
+    render(<ResearchProgressCard card={input} onOpenReport={vi.fn()} />);
+    expect(screen.getByText("正文待修订")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "查看待修订稿" })).toBeTruthy();
+    expect(screen.queryByText("研究完成，可打开报告")).toBeNull();
+  });
+  it("keeps ready delivery and old cards working", () => {
+    const view = render(<ResearchProgressCard card={{ ...card, resultState: "ready" }} onOpenReport={vi.fn()} />);
+    expect(screen.getByText("研究完成，可打开报告")).toBeTruthy();
+    view.rerender(<ResearchProgressCard card={card} onOpenReport={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "打开报告" })).toBeTruthy();
+  });
+  it.each(["evidence_only", "quality_unverified"] as const)("does not promote %s to an approved result", resultState => {
+    render(<ResearchProgressCard card={{ ...card, resultState }} onOpenReport={vi.fn()} />);
+    expect(screen.queryByText("研究完成，可打开报告")).toBeNull();
+    expect(screen.getByRole("button", { name: /查看已有/ })).toBeTruthy();
+  });
+});

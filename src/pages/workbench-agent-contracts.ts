@@ -124,6 +124,8 @@ export function agentTurnErrorMessage(code: string | null): string {
   return code && Object.hasOwn(SAFE_ERROR_MESSAGES, code) ? SAFE_ERROR_MESSAGES[code] : SAFE_ERROR_MESSAGES.internal_error;
 }
 export type AgentSkillName = "auto_retrieval" | "kb_decision_search" | "report_section_reader" | "note_lookup" | "feedback_lookup" | "public_daily_search" | "research_query" | "decompose_report" | "compare_reports";
+// Execution tools may grow independently of the user-selectable skills.
+export type AgentToolName = AgentSkillName | (string & {});
 export type StructuredReferenceKind = "report" | "section" | "note" | "daily_report" | "public_selection" | "local_file";
 // Selection-time UI metadata. Symbol keys survive composer copies but never enter JSON requests.
 export const selectionPageCount = Symbol("selectionPageCount");
@@ -157,9 +159,9 @@ export type AgentSSEEventType = typeof AGENT_SSE_EVENT_TYPES[number];
 export interface AgentSSEPayloads {
   "turn.started": { sessionId: string; messageId: string; reservationId: string; requestedSkill?: AgentSkillName | null };
   "thinking.delta": { phase: AgentThinkingPhase; status: AgentThinkingStatus };
-  "tool.called": { callId: string; tool: AgentSkillName; status: "started" | "pending_confirmation";
+  "tool.called": { callId: string; tool: AgentToolName; status: "started" | "pending_confirmation";
     confirmationHash?: string; argumentsDigest?: string; projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number };
-  "tool.result": { callId: string; status: "completed" | "pending_confirmation"; result: Record<string, unknown> & { hits?: RetrievalTraceHit[]; mode?: string; sourceArchived?: boolean }; sourceArchived: boolean };
+  "tool.result": { callId: string; status: "completed" | "pending_confirmation"; result: Record<string, unknown> & { hits?: RetrievalTraceHit[]; mode?: string; sourceArchived?: boolean }; sourceArchived?: boolean };
   "message.delta": { answerKind?: AnswerKind; messageId: string; text: string; sourceArchived?: boolean; paragraphIndex?: number };
   "citation.attached": AgentCitation & { paragraphIndex?: number };
   "memory.proposed": { proposalId: string; body: string; memoryType?: AgentMemoryType; sourceRefs?: string[] };
@@ -202,6 +204,9 @@ export interface ResearchDraft {
   estimatedDurationBasis?: string | null;
 }
 export interface ResearchCard extends ResearchDraft, Partial<ResearchQuality> {
+  // research.quality.result_disclosure; absent on older servers.
+  resultState?: "archived" | "evidence_only" | "needs_revision" | "ready" | "quality_unverified" | null;
+  resultNotice?: string | null;
   title?: string;
   jobId?: string; studyId?: string; reportId?: string | null; reused?: boolean;
   job?: Record<string, unknown>; jobStatus?: string; stage?: string | null; stageHistory?: string[];
@@ -292,7 +297,7 @@ export interface DeriveSubResearchPayload { projectId?: string; queryDraft: stri
 export interface NotesChangedEvent { action: "upsert" | "delete"; reportId?: string; projectId?: string; noteId?: string; externalNoteId?: string; }
 export interface WorkbenchReportPanelAgentProps {
   enabled: boolean; projectId?: string; memberRole?: AgentRole; notesApi?: NotesClientLike;
-  defaultStructured?: boolean;
+  defaultStructured?: boolean; askDisabled?: boolean;
   activeTab?: ReportPanelTab; activeSectionId?: string; onTabChange?: (tab: ReportPanelTab) => void;
   onSelectSection?: (reference: StructuredReferenceChip) => void;
   onAskAgentAboutSection?: (payload: AskAgentSectionPayload) => void;

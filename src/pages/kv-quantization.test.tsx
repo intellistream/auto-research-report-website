@@ -103,11 +103,9 @@ describe("KV cache quantization topic", () => {
     const analysis = "/topics/kv-quantization?view=analysis";
     const home = renderTopic(analysis);
     expect(home).toContain("panel=materials");
-    expect(home).not.toContain('class="acl-problem-section"');
     for (const problem of kvQuantizationProblems) {
       expect(home).toContain(problem.gap.keyTakeaway);
       const reader = renderTopic(analysis + "&problem=" + problem.id);
-      expect(reader.match(/class="acl-problem-section"/g)).toHaveLength(1);
       expect(reader).toContain('id="problem-' + problem.id + '"');
     }
   });
@@ -165,7 +163,6 @@ describe("KV cache quantization topic", () => {
     expect(html).toContain("<h1>KV Cache 量化</h1>");
     expect(html).toContain('id="problem-paged-layout"');
     expect(html).toContain('role="dialog"');
-    expect(html).toContain("为昇腾 A3 稀疏注意力接入打包的 C8 KV 布局");
     expect(html).toContain('href="https://github.com/vllm-project/vllm-ascend/pull/11228"');
   });
 

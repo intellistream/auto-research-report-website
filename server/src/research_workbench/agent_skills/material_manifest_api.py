@@ -30,7 +30,13 @@ class ConfirmManifest(ResumeSkillRun):
 
 
 def build_material_manifest_router(
-    *, runtime_router, member_dependency, research_store, public_resolver=None, clock
+    *,
+    runtime_router,
+    member_dependency,
+    research_store,
+    public_resolver=None,
+    clock,
+    packet_config=None,
 ):
     resolver = EvidenceResolver(
         runtime_router.service.kb_store,
@@ -39,6 +45,7 @@ def build_material_manifest_router(
         clock=clock,
     )
     service = MaterialManifestStore(runtime_router, research_store, resolver, clock=clock)
+    service.packet_config = packet_config
     router = APIRouter(prefix="/api/agent", route_class=EvidenceRoute)
     router.service = service
 

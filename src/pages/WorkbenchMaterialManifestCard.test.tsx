@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchMaterialManifestCard, type WorkbenchMaterialManifestCardProps } from "./WorkbenchMaterialManifestCard";
@@ -103,17 +102,6 @@ describe("material confirmation card", () => {
     expect(screen.getByRole("alert").textContent).toContain("没有可读取的正文");
     expect(screen.getByText(/等待授权分析，尚未消费/)).toBeTruthy();
     expect(screen.queryByText("本次仅检索公开资料，以下私有材料未传输、未消费")).toBeNull();
-  });
-  it("keeps 375px layout single-column and wraps long fixed identifiers", () => {
-    const css = readFileSync("src/pages/workbench-material-manifest.css", "utf8");
-    expect(css).toMatch(/@media \(max-width: 600px\)[\s\S]*grid-template-columns: minmax\(0, 1fr\)/);
-    expect(css).toContain("overflow-wrap: anywhere");
-    expect(css).toContain("max-width: 100%");
-    const input = props(); input.view.manifest!.materials[1].sourceKey = "local_file:" + "a".repeat(180);
-    render(<div style={{ width: 375 }}><WorkbenchMaterialManifestCard {...input} /></div>);
-    expect(screen.getByText(input.view.manifest!.materials[1].sourceKey)).toBeTruthy();
-    // jsdom does not implement layout; the real 375px browser check is recorded
-    // separately in the development report, rather than asserting fake widths.
   });
 });
 

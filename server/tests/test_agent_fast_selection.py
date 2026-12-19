@@ -268,7 +268,6 @@ def test_scan_once(publication, monkeypatch):
 @pytest.mark.parametrize("count,expected", [(0, 3), (3, 1), (None, 1)])
 def test_bounded_sources(monkeypatch, count, expected):
     async def check():
-        ctx = SimpleNamespace(state=SimpleNamespace(references=[]), checkpoint=AsyncMock())
         generator = SimpleNamespace(
             plan_query=AsyncMock(return_value='{"queries":["alpha","beta"]}')
         )
@@ -290,6 +289,8 @@ def test_bounded_sources(monkeypatch, count, expected):
             call=lookup,
             reference_arguments=engine.SkillRuntime.reference_arguments,
         )
+        ctx = engine.SkillContext(runtime, SimpleNamespace(references=[]))
+        ctx.checkpoint = AsyncMock()
         monkeypatch.setattr(engine, "SOURCE_SECONDS", 0.05)
         before = asyncio.all_tasks()
         result = await engine.SkillRuntime.auto_retrieval(runtime, ctx, "公开资料 GPU")
@@ -537,7 +538,6 @@ def test_explicit_note_scope(intent, expected):
 
 
 async def _source_calls(query, count):
-    ctx = SimpleNamespace(state=SimpleNamespace(references=[]), checkpoint=AsyncMock())
     calls = []
 
     async def lookup(state, tool, args):
@@ -552,6 +552,8 @@ async def _source_calls(query, count):
         call=lookup,
         reference_arguments=engine.SkillRuntime.reference_arguments,
     )
+    ctx = engine.SkillContext(runtime, SimpleNamespace(references=[]))
+    ctx.checkpoint = AsyncMock()
     await engine.SkillRuntime.auto_retrieval(runtime, ctx, query)
     return calls
 

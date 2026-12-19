@@ -1,7 +1,7 @@
 import { DailyReportReader } from "../pages/reader-pages";
 import { useReaderIntent } from "../pages/useReaderIntent";
 import { memo, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUpRight, Search } from "lucide-react";
+import { ArrowRight, ArrowUpRight, MessageSquare } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
 import type { FlowIndex } from "../pages/chapter-intros";
@@ -99,15 +99,15 @@ export function AskResearch() {
     <section className="home-ask" aria-labelledby="home-ask-title">
       <div className="research-kicker" lang="en">EXPLORE FURTHER</div>
       <h2 id="home-ask-title">你想研究什么？</h2>
-      <form onSubmit={submit} role="search" aria-label="研究查询">
-        <Search size={21} aria-hidden />
-        <input type="search" aria-label="研究问题" placeholder="输入技术问题、PR 编号或论文关键词"
+      <form onSubmit={submit} aria-label="研究助手">
+        <MessageSquare size={21} aria-hidden />
+        <input type="text" aria-label="研究问题" placeholder="输入技术问题、PR 编号或论文关键词"
           maxLength={120} value={question} onChange={e => setQuestion(e.target.value)} />
-        <button type="submit" aria-label="进入研究查询"><ArrowRight size={21} aria-hidden /></button>
+        <button type="submit" aria-label="进入研究助手"><ArrowRight size={21} aria-hidden /></button>
       </form>
       <div className="home-suggestions">
         {suggestions.map(word => (
-          <button type="button" key={word} aria-label={"研究查询 · " + word} onClick={() => open(word)}>{word}</button>
+          <button type="button" key={word} aria-label={"研究助手 · " + word} onClick={() => open(word)}>{word}</button>
         ))}
       </div>
     </section>

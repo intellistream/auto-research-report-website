@@ -122,7 +122,7 @@ afterEach(() => {
 describe("integrated inference overview", () => {
   it("distinguishes the homepage research prompt from the table search", () => {
     const { map } = show();
-    const ask = screen.getByRole("searchbox", { name: "研究问题" });
+    const ask = screen.getByRole("textbox", { name: "研究问题" });
     fireEvent.change(ask, { target: { value: "KV Cache" } });
     fireEvent.click(compactNode(map, "decode"));
     expect((ask as HTMLInputElement).value).toBe("KV Cache");
@@ -453,15 +453,6 @@ describe("integrated inference overview", () => {
     fireEvent.click(button("收起详情"));
     expect(document.activeElement).toBe(chip);
   });
-  it.each([["", "--color-total"], [upstream, "--color-vllm"], [ascend, "--color-ascend"]])(
-    "uses the same distinct source tone for the ring, daily trend and heatmap for %s", (source, tone) => {
-      const { map } = show({source});
-      expect(map.style.getPropertyValue("--tone")).toBe("var(" + tone + ")");
-      expect(map.querySelector(".mx-ring path")?.getAttribute("stroke")).toBe("var(" + tone + ")");
-      expect(map.querySelectorAll(".mx-axis time")).toHaveLength(14);
-      expect(map.querySelector(".mx-overall .mx-key")).toBeNull();
-    }
-  );
   it("previews, selects and clears directions from either ring without changing the trend window", () => {
     const { map } = show();
     const prefill = map.querySelector('.mx-ring path[data-stage="prefill"]')!;

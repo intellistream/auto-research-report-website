@@ -115,7 +115,7 @@ def wait_job(client, study, identity, status="complete"):
 
 
 class Engine:
-    def __init__(self, root, *, original_query=False, budget_origin=None):
+    def __init__(self, root, *, original_query=False, budget_origin=None, quality_features=False):
         interpreter = os.getenv("RESEARCH_ENGINE_PYTHON")
         if not interpreter or not Path(interpreter).is_file():
             pytest.fail("RESEARCH_ENGINE_PYTHON must name the separately installed engine Python")
@@ -124,6 +124,7 @@ class Engine:
         self.script = self.repo / "engine/tests/serve_internal_engine_acceptance.py"
         assert self.script.is_file()
         self.original_query = original_query
+        self.quality_features = quality_features
         self.budget_origin = budget_origin
         self.root = root
         self.state = root / "execution-state"
@@ -154,6 +155,8 @@ class Engine:
             command.append("--resume-isolated")
         if self.original_query:
             command.append("--original-query")
+        if self.quality_features:
+            command.append("--quality-features")
         if self.budget_origin:
             command.extend(["--budget-origin", self.budget_origin])
         self.proc = subprocess.Popen(
@@ -748,6 +751,51 @@ def test_installed_runner_uses_unmodified_query_html_pdf_and_website_archive(pai
 @pytest.fixture
 def deadline_env(tmp_path):
     yield from source_env.__wrapped__(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "pair", [{"original_query": True, "quality_features": True}], indirect=True
+)
+def test_producer_tables_and_withdrawals_keep_private_artifacts_and_exact_billing(pair):
+    import io
+
+    from pypdf import PdfReader
+
+    owner, other, admin = pair["alice"], pair["bob"], pair["admin"]
+    study = create_study(owner)
+    query = "Compare Prefill Decode KV cache engineering mechanisms"
+    identity = submit(owner, study, query, key="controlled-producer-quality-upgrade")
+    row = wait_job(owner, study, identity)
+    assert row["status"] == "complete" and set(row["report"]) == {"json", "html", "pdf"}
+    artifacts = {fmt: owner.get(path) for fmt, path in row["report"].items()}
+    assert all(response.status_code == 200 for response in artifacts.values())
+    report = artifacts["json"].json()
+    title = report["comparisonTables"][0]["title"]
+    assert title == "机制与工程边界对比"
+    assert report["comparisonTables"][0]["rows"][0]["sourceIds"] == ["arxiv-2611.00001"]
+    assert report["withdrawnClaims"] and "999" not in report["abstract"]
+    assert all(w["relocationStatus"] == "withdrawn" for w in report["withdrawnClaims"])
+    assert row["qualityStatus"] == report["quality"]["status"] == "limited"
+    assert "<table" in artifacts["html"].text and title in artifacts["html"].text
+    text = "".join(
+        "".join(
+            page.extract_text() for page in PdfReader(io.BytesIO(artifacts["pdf"].content)).pages
+        ).split()
+    )
+    assert title in text
+    for fmt, path in row["report"].items():
+        assert owner.get(path + "?download=1").content == artifacts[fmt].content
+        assert owner.head(path).status_code == 200
+        assert other.get(path).status_code == admin.get(path).status_code == 404
+    with httpx.Client(base_url=owner.base_url, trust_env=False) as anonymous:
+        assert anonymous.get(row["report"]["json"]).status_code == 401
+    assert submit(owner, study, query, key="controlled-producer-quality-upgrade") == identity
+    assert owner.get("/api/research/usage").json()["charged"] == 1
+    count = report["researchProcess"]["model_attempts"]
+    assert 0 < count <= 10
+    budget = admin.get("/api/admin/site-budget").json()
+    assert budget["used"] == {"tokens": count * 30, "cost_nusd": count * 10000}
+    assert budget["reserved"] == {"tokens": 0, "cost_nusd": 0}
 
 
 @pytest.mark.parametrize("engine_clock_offset", [0, -2, -300])

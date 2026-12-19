@@ -16,6 +16,7 @@ export interface WorkbenchReportOutlineProps {
   activeSectionPointer?: string | null;
   noteCountBySection?: Readonly<Record<string, number>>;
   canAskAgent?: boolean;
+  askDisabled?: boolean;
   canDeriveResearch?: boolean;
   initialFilters?: ReportOutlineFilters;
   onFiltersChange?: (filters: ReportOutlineFilters) => void;
@@ -49,10 +50,10 @@ function claimTarget(claim: DerivedClaimProjection): ReportSectionActionTarget {
 }
 
 type OutlineActionProps = Pick<WorkbenchReportOutlineProps,
-  "canAskAgent" | "canDeriveResearch" | "onJumpToSection" | "onAskSection" | "onDeriveResearch" | "onOpenSectionNotes"
+  "askDisabled" | "canAskAgent" | "canDeriveResearch" | "onJumpToSection" | "onAskSection" | "onDeriveResearch" | "onOpenSectionNotes"
 >;
 
-function OutlineActions({ target, noteCount, canAskAgent, canDeriveResearch, onJumpToSection, onAskSection, onDeriveResearch, onOpenSectionNotes }: OutlineActionProps & {
+function OutlineActions({ target, noteCount, askDisabled, canAskAgent, canDeriveResearch, onJumpToSection, onAskSection, onDeriveResearch, onOpenSectionNotes }: OutlineActionProps & {
   target: ReportSectionActionTarget;
   noteCount?: number;
 }) {
@@ -61,7 +62,7 @@ function OutlineActions({ target, noteCount, canAskAgent, canDeriveResearch, onJ
       if (target.blockPointer === undefined) onJumpToSection?.(target.sectionId);
       else onJumpToSection?.(target.sectionId, target.blockPointer);
     }}>定位原文</button>
-    {onAskSection && canAskAgent !== false && <button type="button" onClick={() => onAskSection(target)}>就这节提问</button>}
+    {onAskSection && canAskAgent !== false && <button type="button" disabled={askDisabled} onClick={() => onAskSection(target)}>就这节提问</button>}
     {onDeriveResearch && canDeriveResearch !== false && <WorkbenchSectionResearchUnavailable />}
     {onOpenSectionNotes && <button type="button" onClick={() => onOpenSectionNotes(target.sectionId)}>关联笔记 ({noteCount ?? 0})</button>}
   </div>;
@@ -173,7 +174,7 @@ function OutlineSnapshot({ field, value }: { field: string; value: unknown }) {
 }
 
 export function WorkbenchReportOutline({
-  report, activeSectionPointer, noteCountBySection, canAskAgent, canDeriveResearch,
+  report, activeSectionPointer, noteCountBySection, askDisabled, canAskAgent, canDeriveResearch,
   onJumpToSection, onAskSection, onDeriveResearch, onOpenSectionNotes, initialFilters, onFiltersChange,
 }: WorkbenchReportOutlineProps) {
   const [{ filter, query }, setFilters] = useState(initialFilters ?? DEFAULT_FILTERS);
@@ -236,7 +237,7 @@ export function WorkbenchReportOutline({
       .join("\n").toLocaleLowerCase().includes(keyword);
   });
 
-  const actions: OutlineActionProps = { canAskAgent, canDeriveResearch, onJumpToSection, onAskSection, onDeriveResearch };
+  const actions: OutlineActionProps = { askDisabled, canAskAgent, canDeriveResearch, onJumpToSection, onAskSection, onDeriveResearch };
   const snapshots: readonly (readonly [string, unknown])[] = [
     ["taxonomy", report.taxonomy], ["gaps", report.gaps], ["prProgress", report.prProgress],
     ["papers", report.papers], ["pullRequests", report.pullRequests], ["coverage", report.coverage], ["review", report.review],

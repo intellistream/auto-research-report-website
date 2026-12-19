@@ -317,21 +317,21 @@ def build_agent_runtime_router(
             session = db.execute(
                 "SELECT * FROM wb_auth_sessions WHERE token_hash=?", (session_hash,)
             ).fetchone()
-        if (
-            session is None
-            or session["user_id"] != owner
-            or session["revoked_at"] is not None
-            or type(session["expires_at"]) not in (int, float)
-            or not math.isfinite(session["expires_at"])
-            or session["expires_at"] <= clock()
-        ):
-            raise fail("unauthenticated")
-        epoch = member_field(member, "authz_version", None)
-        if epoch is None:
-            epoch = session["authz_version"]
-        authoritative = service.ledger.authorize(
-            owner, epoch, write=write, auth_session_hash=session_hash
-        )
+            if (
+                session is None
+                or session["user_id"] != owner
+                or session["revoked_at"] is not None
+                or type(session["expires_at"]) not in (int, float)
+                or not math.isfinite(session["expires_at"])
+                or session["expires_at"] <= clock()
+            ):
+                raise fail("unauthenticated")
+            epoch = member_field(member, "authz_version", None)
+            if epoch is None:
+                epoch = session["authz_version"]
+            authoritative = service.ledger.authorize(
+                owner, epoch, write=write, auth_session_hash=session_hash, db=db
+            )
         # CurrentMember.role is intentionally not an authorization authority.
         request.state.agent_authz_version = authoritative["authz_version"]
         request.state.agent_auth_session_hash = session_hash
@@ -527,11 +527,20 @@ def build_agent_runtime_router(
 
     @router.get("/sessions/{session_id}")
     async def session_detail(session_id: str, request: Request, member=Depends(member_dependency)):
-        owner, _, _ = authenticate(request, member)
-        result = service.session_detail(owner, session_id, **turns_query(request.query_params))
-        authenticate(request, member)
-        service.revalidate_session_detail(owner, result)
-        return JSONResponse(result)
+        from .context_work import context_work
+        from .sse import TurnRuntimeState
+
+        detached = detached_request(request)
+        pending = TurnRuntimeState("session-read", member_field(member, "user_id"), "", 0)
+
+        def read(worker, snapshot):
+            owner, _, _ = authenticate(detached, member)
+            result = worker.session_detail(owner, session_id, **turns_query(detached.query_params))
+            authenticate(detached, member)
+            worker.revalidate_session_detail(owner, result)
+            return result
+
+        return JSONResponse(await context_work(service, pending, read, content=False, index=True))
 
     @router.post("/sessions/{session_id}/turns", status_code=201)
     async def create_turn(session_id: str, request: Request, member=Depends(member_dependency)):

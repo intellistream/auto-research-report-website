@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 
 CONFIG_KEYS = {
+    "WORKBENCH_GENNOVA_9470_MODE",
+    "WORKBENCH_GENNOVA_9470_API_KEY_FILE",
     "WORKBENCH_LOCAL_ONLY",
     "WORKBENCH_READ_ONLY_USER_IDS",
     "WORKBENCH_FEEDBACK_REVIEWER_IDS",
@@ -169,6 +171,20 @@ def read_private_file(path, *, max_bytes, exact_mode=True):
             os.close(directory)
 
 
+def read_gennova_9470_key(path):
+    """Only the dedicated private file can supply this provider's credential."""
+    try:
+        if not isinstance(path, str) or not path:
+            raise ValueError
+        key = read_private_file(path, max_bytes=8194, exact_mode=True).decode("ascii")
+        key = key.removesuffix("\n").removesuffix("\r")
+        if not key or len(key) > 8192 or any(not 33 <= ord(c) <= 126 for c in key):
+            raise ValueError
+        return key
+    except (ValueError, UnicodeError, TypeError):
+        raise ValueError("invalid_gennova_key_file") from None
+
+
 def load_configuration(path):
     config = json.loads(
         read_private_file(path, max_bytes=1024 * 1024, exact_mode=False).decode("utf-8")
@@ -182,6 +198,11 @@ def load_configuration(path):
         )
     ):
         raise ValueError("unsupported configuration")
+    mode = config.get("WORKBENCH_GENNOVA_9470_MODE", "off")
+    if mode not in {"off", "primary"}:
+        raise ValueError("invalid_gennova_mode")
+    if mode == "primary":
+        read_gennova_9470_key(config.get("WORKBENCH_GENNOVA_9470_API_KEY_FILE"))
     for key in (
         "WORKBENCH_RESEARCH_V2",
         "WORKBENCH_STAGE_VERIFICATION",

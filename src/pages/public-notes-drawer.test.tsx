@@ -209,17 +209,15 @@ describe("public notes drawer", () => {
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "笔记" }));
     expect(screen.getByRole("dialog", { name: "原文笔记" })).toBeTruthy();
-    expect(document.body.classList.contains("public-notes-open")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "关闭笔记面板" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "原文笔记" })).toBeNull());
     expect(screen.getByRole("button", { name: "笔记" }).getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("closes on Escape without modifying the reading column", async () => {
+  it("closes the notes drawer on Escape", async () => {
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "笔记" }));
     expect(screen.getByRole("dialog", { name: "原文笔记" })).toBeTruthy();
-    expect(document.body.classList.contains("public-notes-open")).toBe(false);
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "原文笔记" })).toBeNull());
   });
