@@ -31,18 +31,22 @@ env, files, no_network = h.env, h.files, h.no_network
 
 class SQLiteLivenessBudget:
     # Only these exact, segment-independent callbacks may leave the QA budget.
-    # Control opens cost 4 execute calls (schema/foreign_keys/replay checks),
-    # authorize adds 3, and lease reads/writes add 1/2. An initialized owner open
-    # costs 21 plus at most 9 WAL retries. Hence page <= 7+6+30+1+2+2 = 48,
-    # reconcile <= 6+30+1+2 = 39 (cap 40), and private_read <= 30+2 = 32.
+    # Linux control open = 5 SQL: schema_version, database_list, foreign_keys,
+    # and 2 replay checks. Authorization adds 3; lease reads/writes add 1/2.
+    # Initialized private open = 21 SQL; pool reuse validates owner/replay with 2.
+    # EACH private connection scope adds 4 native read-fence version PRAGMAs
+    # (read_fence.py: observing/_check_native_changes), even on a reused handle.
+    # Allow the exact 9 extra WAL attempts in UserKBConnectionPool._open; native
+    # commit()/rollback() do not call execute. Metadata updates use 9 SQL each
+    # (4 fence probes + SAVEPOINT/RELEASE + 3 queries); reconcile can perform 2.
     limits = {
         "/healthz": (0, 0),
         "/readyz": (1, 1),
-        "AgentRuntimeService._monitor.<locals>.<lambda>": (1, 7),
-        "StreamCoordinator._reconcile_locked.<locals>.reconcile": (2, 40),
-        "StreamCoordinator.stream.<locals>.page_read": (3, 48),
-        "StreamCoordinator.stream.<locals>.authorized": (2, 12),
-        "StreamCoordinator.stream.<locals>.private_read": (1, 32),
+        "AgentRuntimeService._monitor.<locals>.<lambda>": (1, 8),  # 5+3
+        "StreamCoordinator._reconcile_locked.<locals>.reconcile": (2, 62),  # 7+21+4+3+18+9
+        "StreamCoordinator.stream.<locals>.page_read": (3, 58),  # 8+7+21+4+1+2+4+2+9
+        "StreamCoordinator.stream.<locals>.authorized": (2, 14),  # 8+6
+        "StreamCoordinator.stream.<locals>.private_read": (1, 36),  # 21+4+2+9
     }
 
     def __init__(self):
@@ -73,12 +77,20 @@ class SQLiteLivenessBudget:
 
     @classmethod
     def business_counts(cls, total, samples):
+        maxima = {}
+        for name, sample in samples:
+            peak = maxima.setdefault(name, {})
+            for kind in ("connect", "execute"):
+                key = "max_" + kind
+                peak[key] = max(peak.get(key, 0), sample.get(kind, 0))
         excluded = Counter()
         for name, sample in samples:
             for kind, limit in zip(("connect", "execute"), cls.limits[name]):
-                assert 0 <= sample.get(kind, 0) <= limit, (name, sample)
-                if name in {"/healthz", "/readyz"}:
-                    assert sample.get(kind, 0) == limit, (name, sample)
+                # Explicit raise preserves the full map under pytest rewriting.
+                if not 0 <= sample.get(kind, 0) <= limit or (
+                    name in {"/healthz", "/readyz"} and sample.get(kind, 0) != limit
+                ):
+                    raise AssertionError((name, sample, maxima))
                 excluded[kind] += sample.get(kind, 0)
         result = dict(total)
         for kind in ("connect", "execute"):
@@ -122,6 +134,52 @@ def test_sqlite_liveness_budget_rejects_one_overbudget_poll(name, kind, index):
 def test_sqlite_liveness_budget_rejects_missing_readiness_sql(sample):
     with pytest.raises(AssertionError):
         SQLiteLivenessBudget.business_counts(Counter(sample), [("/readyz", sample)])
+
+
+def test_sqlite_liveness_first_failure_also_reports_later_helper_peaks():
+    budget = SQLiteLivenessBudget()
+    first = "AgentRuntimeService._monitor.<locals>.<lambda>"
+    later = "StreamCoordinator.stream.<locals>.page_read"
+    samples = [
+        (first, dict(connect=1, execute=budget.limits[first][1] + 1)),
+        (later, dict(connect=3, execute=budget.limits[later][1] + 2)),
+        (later, dict(connect=2, execute=1)),
+    ]
+    with pytest.raises(AssertionError) as error:
+        budget.business_counts(dict(connect=6, execute=1000), samples)
+    name, sample, maxima = error.value.args[0]
+    assert name == first and sample == samples[0][1]
+    assert maxima[first] == dict(max_connect=1, max_execute=budget.limits[first][1] + 1)
+    assert maxima[later] == dict(max_connect=3, max_execute=budget.limits[later][1] + 2)
+
+
+def test_sqlite_liveness_counts_real_private_read_fence_version_probes():
+    from research_workbench.agent_storage.read_fence import ReadFence
+
+    budget, statements = SQLiteLivenessBudget(), []
+
+    class CountedConnection(_FencedConnection):
+        def execute(self, sql, *args, **kwargs):
+            statements.append(sql)
+            budget.record("execute")
+            return super().execute(sql, *args, **kwargs)
+
+    db = sqlite3.connect(":memory:", factory=CountedConnection)
+    try:
+        with budget.scope("StreamCoordinator.stream.<locals>.private_read"):
+            budget.record("connect")
+            with db.observing(ReadFence()):
+                assert db.execute("SELECT 1").fetchone() == (1,)
+    finally:
+        db.close()
+    assert statements == [
+        "PRAGMA data_version",
+        "PRAGMA schema_version",
+        "SELECT 1",
+        "PRAGMA data_version",
+        "PRAGMA schema_version",
+    ]
+    assert budget.snapshot()[0][1] == dict(connect=1, execute=5)
 
 
 def test_sqlite_liveness_scope_follows_to_thread_without_excluding_other_tasks():
