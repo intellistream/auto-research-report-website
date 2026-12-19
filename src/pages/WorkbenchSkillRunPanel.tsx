@@ -312,8 +312,12 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
     if (isRevoked(view)) {
       erase({ reason: "source_revoked", runId: view.id }); return false;
     }
-    if (onlyChanges && currentRuns.current[view.id]?.revision === view.revision) return false;
-    if ((currentRuns.current[view.id]?.revision ?? 0) > view.revision) return false;
+    const previous = currentRuns.current[view.id];
+    if (onlyChanges && previous?.revision === view.revision) return false;
+    if ((previous?.revision ?? 0) > view.revision) return false;
+    // A delayed GET must not revive an execution whose terminal event arrived first.
+    if (previous?.revision === view.revision && !["queued", "running"].includes(previous.state)
+      && ["queued", "running"].includes(view.state)) return false;
     for (const [id, index] of Object.entries(artifactIndexes.current)) {
       if (index.runId === view.id && !view.artifacts.some(artifact => artifact.id === id)) artifactIndexes.current[id] = { ...index, state: "revoked" };
     }
@@ -463,15 +467,19 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
       for (const index of missing) void loadArtifact(view.id, index.id);
     }
     async function refresh(id: string) { const view = await api.getSkillRun(id, options); await receive(view); return view; }
+    const appliedSeq = new Map<string, number>();
     function event(frame: SkillSseEnvelope) {
       check();
       const previous = currentRuns.current[frame.runId];
       if (!previous) return;
-      if (frame.type === "artifact.updated" && frame.data.state === "revoked") {
+      if ((frame.type === "artifact.updated" || frame.type === "run.terminal") && frame.data.state === "revoked") {
         erase({ reason: "source_revoked", runId: frame.runId }); return;
       }
+      if (frame.seq <= (appliedSeq.get(frame.runId) ?? 0)) return;
+      appliedSeq.set(frame.runId, frame.seq);
       if (frame.revision < previous.revision) return;
       if (frame.type === "run.phase" || frame.type === "run.heartbeat") {
+        if (frame.revision === previous.revision && !["queued", "running"].includes(previous.state)) return;
         const next = { ...previous, revision: frame.revision,
           ...(frame.type === "run.phase" ? { phase: frame.data.phase, state: "running" as const } : { heartbeatAt: frame.data.heartbeatAt }) };
         liveFeed.current?.record(next);
@@ -480,7 +488,14 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         if ((artifactIndexes.current[frame.data.artifactId]?.revision ?? 0) > frame.data.artifactRevision) return;
         artifactIndexes.current[frame.data.artifactId] = { runId: frame.runId, revision: frame.data.artifactRevision, state: frame.data.state };
         void loadArtifact(frame.runId, frame.data.artifactId);
-      } else if (frame.type === "run.terminal") void refresh(frame.runId).catch(report);
+      } else if (frame.type === "run.terminal") {
+        // Terminal state is already durable. Show it even if the follow-up GET fails.
+        const next = { ...previous, ...frame.data, revision: frame.revision };
+        liveFeed.current?.record(next);
+        currentRuns.current = { ...currentRuns.current, [frame.runId]: next }; setRuns(currentRuns.current);
+        if (next.state === "failed") void loadFailure(next).catch(() => undefined);
+        void refresh(frame.runId).catch(report);
+      }
       function report(error: unknown) {
         if (active() && !isAgentAbortError(error)) setErrors(previous => ({ ...previous, [frame.runId]: skillRunErrorMessage(error) }));
       }
@@ -621,7 +636,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
         const selectedReady = outputs.some(item => item.id === selectedId);
         const historicalSelection = history.find(item => item.id === selectedId);
         function switchButton(item: SkillArtifactIndex, historical = false) {
-          const finishedNote = item.kind === "reading_note" && run.state === "completed" && (!v2 || item.state === "ready");
+          const finishedNote = item.kind === "reading_note" && run.state === "completed" && item.state === "ready";
           const label = !outputs.some(output => output.id === item.id) ? "正文待读取" : historical ? artifactLabels[item.kind] + (item.state === "partial" ? " · 阶段草稿" : " · 历史版")
             : item.kind === "ppt_outline" ? artifactLabels[item.kind]
             : finishedNote ? "精读最终报告" : item.state === "ready" ? "最终报告" : "阶段草稿";
@@ -644,7 +659,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
           {errors[run.id] && <p role="alert">{errors[run.id]}</p>}
           <div className="wb-output-switch" role="group" aria-label="研究产物">
             {main.map(item => switchButton(item))}
-            {blocked && <div className="wb-run-toolbar"><span role="alert" className="wb-stage-failure" title="费用待核销，已禁止自动重跑。系统不会自动重发，实际费用暂未知。">费用待核销，已禁止自动重跑</span></div>}
+            {blocked && <div className="wb-run-toolbar"><span role="alert" className="wb-stage-failure" title="系统不会自动重发。"><span>费用待核销，已禁止自动重跑</span> · 实际费用暂未知</span></div>}
             {!!history.length && <details><summary>阶段记录{historicalSelection && " · v" + historicalSelection.revision}</summary>
               {history.map(item => switchButton(item, true))}
             </details>}
@@ -679,6 +694,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
               }
             }
             return <section hidden={artifact.id !== selectedId} key={artifact.id} className="wb-skill-artifact" aria-label={artifactLabels[artifact.kind]}>
+              {!unavailable && <p className="wb-draft-boundary" role="status" data-state={artifact.state}>{artifact.state === "partial" ? "阶段草稿 · 部分产出，尚非完整成稿" : "完整成稿"}</p>}
               {unavailable ? <p>正文已撤销或超过保留期，当前无法读取。</p> :
                 <ArtifactReader tools={v2 ? focused === run.id && artifact.id === selectedId && <ResearchTools artifact={artifact} run={run} feed={feed} onQuote={onQuote} onOriginal={onOriginal} canWrite={canWrite}/> : undefined} key={artifact.revision} artifact={artifact} renderMarkdown={renderMarkdown}
                   citations={{ anchors, onOriginal }}

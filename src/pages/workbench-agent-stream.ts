@@ -89,6 +89,14 @@ export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent
   if (event === "turn.completed" && (Object.keys(payload).length !== 2
     || !["completed", "cancelled", "failed"].includes(String(payload.status))
     || !["pending", "settled"].includes(String(payload.settlementState)))) throw invalidFrame();
+  if (event === "tool.called" && (typeof payload.callId !== "string" || !payload.callId
+    || typeof payload.tool !== "string" || !payload.tool.trim()
+    || !["started", "pending_confirmation"].includes(String(payload.status)))) throw invalidFrame();
+  if (event === "tool.result" && (typeof payload.callId !== "string" || !payload.callId
+    || !["completed", "pending_confirmation"].includes(String(payload.status))
+    || !agentObject(payload.result)
+    // Older producers may omit this flag; an explicit flag must still be boolean.
+    || (payload.sourceArchived !== undefined && typeof payload.sourceArchived !== "boolean"))) throw invalidFrame();
   if (event === "message.delta" && (typeof payload.messageId !== "string" || typeof payload.text !== "string"
     || (payload.answerKind !== undefined && !isAnswerKind(payload.answerKind)))) throw invalidFrame();
   if ((event === "message.delta" || event === "citation.attached") && payload.paragraphIndex !== undefined
