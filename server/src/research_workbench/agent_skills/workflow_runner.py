@@ -126,12 +126,13 @@ class WorkflowRunner:
             return False
 
     @staticmethod
-    def _billing(capability, billable, failure=None, *, store_unknown=False):
+    def _billing(capability, billable, managed, *, store_unknown=False):
         """Only the native executor's receipt/error can establish known cost.
 
         An outcome or bridge exception cannot erase a receipt, invent a charge,
         or turn a never-invoked capability into an unknown provider request.
-        The store separately preserves any already durable settled receipt.
+        Managed executors own delivery status; invocation alone is not a send.
+        The store preserves their durable unknown/settled state on generic exits.
         """
         saved = capability.returned_result if capability is not None else None
         error = capability.execution_error if capability is not None else None
@@ -157,15 +158,8 @@ class WorkflowRunner:
             cost is None
             and capability is not None
             and capability.invoked
-            and (
-                billable
-                or isinstance(error, BillingUnknownError)
-                or isinstance(error, StageExecutionError)
-                and error.billing_unknown
-                or isinstance(failure, BillingUnknownError)
-                or isinstance(failure, StageExecutionError)
-                and failure.billing_unknown
-            )
+            and billable
+            and not managed
         )
         return dict(known_cost_units=cost, billing_unknown=bool(unknown))
 
@@ -345,7 +339,7 @@ class WorkflowRunner:
                         attempt,
                         state="partial",
                         error_code="stage_timeout",
-                        **self._billing(capability, billable),
+                        **self._billing(capability, billable, managed),
                     )
                     return
                 result = pending.result()
@@ -401,7 +395,7 @@ class WorkflowRunner:
                     attempt,
                     state="partial",
                     error_code="worker_interrupted",
-                    **self._billing(capability, billable),
+                    **self._billing(capability, billable, managed),
                 )
             raise
         except HTTPException as error:
@@ -418,7 +412,7 @@ class WorkflowRunner:
                     attempt,
                     state="failed",
                     error_code=code,
-                    **self._billing(capability, billable),
+                    **self._billing(capability, billable, managed),
                 )
         except Exception as error:
             bridge_error = isinstance(error, StageBridgeError)
@@ -453,7 +447,7 @@ class WorkflowRunner:
                     **self._billing(
                         capability,
                         billable,
-                        error,
+                        managed,
                         store_unknown=checking_store
                         and (
                             isinstance(error, BillingUnknownError)

@@ -10,6 +10,7 @@ import importlib.util
 import json
 import socket
 import sqlite3
+import time
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
@@ -588,6 +589,122 @@ class MeteredExecutor(Executor):
         if self.manages_admission:
             self.store.receipt("settled", result.cost_units)
         return result
+
+
+def test_sqlite_managed_prepare_deadline_before_http_is_resumable(billing_store):
+    store = billing_store
+    store.db.execute("CREATE TABLE prepared_calls(state TEXT,reserved INTEGER)")
+
+    class PreparingExecutor(Executor):
+        http_calls = 0
+        drained = False
+
+        def _prepare(self):
+            time.sleep(0.2)
+            with store.lock, store.db:
+                store.db.execute("INSERT INTO prepared_calls VALUES('not_started',7)")
+
+        async def __call__(self, stage):
+            self.inputs.append(stage)
+            preparing = asyncio.create_task(asyncio.to_thread(self._prepare))
+            try:
+                try:
+                    await asyncio.shield(preparing)
+                except asyncio.CancelledError:
+                    # Match Nature: drain reservation setup, then close/release
+                    # the provably-unsent call before returning cancellation.
+                    await preparing
+                    raise
+                self.http_calls += 1
+                return StageResult(stage.stage.requiredOutputKind, "result", 7)
+            except asyncio.CancelledError:
+                with store.lock, store.db:
+                    store.db.execute("UPDATE prepared_calls SET reserved=0")
+                store.receipt("none", 0)
+                self.drained = True
+                raise
+
+    executor = PreparingExecutor(billable=True, managed=True)
+    runner = WorkflowRunner(store, executor, timeouts={"ingest_evidence": 0.15})
+    asyncio.run(runner.execute("owner", "run-1"))
+    row = store.db.execute("SELECT state,checkpoint_json FROM agent_skill_runs").fetchone()
+    assert row["state"] == "partial"
+    assert (
+        store._visible_next_stage(store.db, "run-1", json.loads(row["checkpoint_json"]))
+        == "ingest_evidence"
+    )
+    assert store.billing() == ("timed_out", "none", 0)
+    assert executor.http_calls == 0 and executor.drained and len(executor.inputs) == 1
+    assert store.db.execute("SELECT SUM(reserved) FROM prepared_calls").fetchone()[0] == 0
+    assert store.db.execute("SELECT state FROM prepared_calls").fetchone()[0] == "not_started"
+    assert not store.stops[-1]["billing_unknown"] and not store.unknown
+
+
+@pytest.mark.parametrize("persisted", ["reserved", "none", "unknown_pending", "settled"])
+@pytest.mark.parametrize("trigger", ["timeout", "cancel", "runtime", "stage_error"])
+def test_sqlite_managed_exit_preserves_executor_delivery_state(billing_store, persisted, trigger):
+    store = billing_store
+
+    class ManagedExecutor(Executor):
+        async def __call__(self, stage):
+            self.inputs.append(stage)
+            if persisted != "reserved":
+                store.receipt(persisted, 7 if persisted == "settled" else 0)
+            if trigger == "timeout":
+                await asyncio.sleep(10)
+            if trigger == "cancel":
+                raise asyncio.CancelledError
+            if trigger == "stage_error":
+                raise StageExecutionError("stage_timeout", partial=True)
+            raise RuntimeError("synthetic managed failure")
+
+    executor = ManagedExecutor(billable=True, managed=True)
+    runner = WorkflowRunner(store, executor, timeouts={"ingest_evidence": 0.02})
+    if trigger == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(runner.execute("owner", "run-1"))
+    else:
+        asyncio.run(runner.execute("owner", "run-1"))
+    row = store.db.execute("SELECT state,checkpoint_json FROM agent_skill_runs").fetchone()
+    assert row["state"] == ("failed" if trigger == "runtime" else "partial")
+    expected = "none" if persisted == "reserved" else persisted
+    assert store.billing()[1:] == (expected, 7 if persisted == "settled" else 0)
+    assert not store.stops[-1]["billing_unknown"]
+    assert store._visible_next_stage(store.db, "run-1", json.loads(row["checkpoint_json"])) == (
+        None if persisted == "unknown_pending" else "ingest_evidence"
+    )
+    assert len(executor.inputs) == 1 and not store.completed
+    assert not any(t[0] == "sent" for t in store.trace)
+
+
+@pytest.mark.parametrize("trigger", ["timeout", "cancel", "runtime", "stage_error"])
+def test_sqlite_runner_managed_exit_without_receipt_keeps_unknown(billing_store, trigger):
+    store = billing_store
+
+    class UnmanagedExecutor(Executor):
+        async def __call__(self, stage):
+            self.inputs.append(stage)
+            if trigger == "timeout":
+                await asyncio.sleep(10)
+            if trigger == "cancel":
+                raise asyncio.CancelledError
+            if trigger == "stage_error":
+                raise StageExecutionError("stage_timeout", partial=True)
+            raise RuntimeError("synthetic runner-managed failure")
+
+    executor = UnmanagedExecutor(billable=True, managed=False)
+    runner = WorkflowRunner(store, executor, timeouts={"ingest_evidence": 0.02})
+    if trigger == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(runner.execute("owner", "run-1"))
+    else:
+        asyncio.run(runner.execute("owner", "run-1"))
+    assert store.billing()[1:] == ("unknown_pending", 0) and store.unknown
+    assert store.stops[-1]["billing_unknown"] and store.stops[-1]["known_cost_units"] is None
+    assert sum(t[0] == "sent" for t in store.trace) == 1
+    store.state = "queued"
+    asyncio.run(runner.execute("owner", "run-1"))
+    assert len(executor.inputs) == 1 and not store.completed
 
 
 def test_actual_finish_stage_settlement_rejection_overrides_returned_cost(tmp_path):
