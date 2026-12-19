@@ -7,6 +7,8 @@ import sqlite3
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from types import SimpleNamespace
 from urllib.parse import quote
 from uuid import uuid4
@@ -25,6 +27,125 @@ from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.local_files.full_context import selected_context
 
 env, files, no_network = h.env, h.files, h.no_network
+
+
+class SQLiteLivenessBudget:
+    # Only these exact, segment-independent callbacks may leave the QA budget.
+    # Control opens cost 4 execute calls (schema/foreign_keys/replay checks),
+    # authorize adds 3, and lease reads/writes add 1/2. An initialized owner open
+    # costs 21 plus at most 9 WAL retries. Hence page <= 7+6+30+1+2+2 = 48,
+    # reconcile <= 6+30+1+2 = 39 (cap 40), and private_read <= 30+2 = 32.
+    limits = {
+        "/healthz": (0, 0),
+        "/readyz": (1, 1),
+        "AgentRuntimeService._monitor.<locals>.<lambda>": (1, 7),
+        "StreamCoordinator._reconcile_locked.<locals>.reconcile": (2, 40),
+        "StreamCoordinator.stream.<locals>.page_read": (3, 48),
+        "StreamCoordinator.stream.<locals>.authorized": (2, 12),
+        "StreamCoordinator.stream.<locals>.private_read": (1, 32),
+    }
+
+    def __init__(self):
+        self.current = ContextVar("sqlite_liveness_sample", default=None)
+        self.lock, self.samples = threading.Lock(), []
+
+    @contextmanager
+    def scope(self, name):
+        assert name in self.limits, name
+        sample = Counter()
+        with self.lock:
+            self.samples.append((name, sample))
+        token = self.current.set(sample)
+        try:
+            yield
+        finally:
+            self.current.reset(token)
+
+    def record(self, kind):
+        sample = self.current.get()
+        if sample is not None:
+            with self.lock:
+                sample[kind] += 1
+
+    def snapshot(self):
+        with self.lock:
+            return [(name, dict(sample)) for name, sample in self.samples]
+
+    @classmethod
+    def business_counts(cls, total, samples):
+        excluded = Counter()
+        for name, sample in samples:
+            for kind, limit in zip(("connect", "execute"), cls.limits[name]):
+                assert 0 <= sample.get(kind, 0) <= limit, (name, sample)
+                if name in {"/healthz", "/readyz"}:
+                    assert sample.get(kind, 0) == limit, (name, sample)
+                excluded[kind] += sample.get(kind, 0)
+        result = dict(total)
+        for kind in ("connect", "execute"):
+            assert excluded[kind] <= total.get(kind, 0), (total, excluded)
+            result[kind] = total.get(kind, 0) - excluded[kind]
+        # Even ONE extra connection per PDF segment must fail, regardless of
+        # elapsed time or the number of concurrent probes/monitor ticks.
+        assert result["connect"] < 800 and result["execute"] < 20000, result
+        return result
+
+
+@pytest.mark.parametrize("rounds", [540, 1080, 1620])
+def test_sqlite_liveness_budget_rejects_n_plus_one_even_with_more_polls(rounds):
+    budget = SQLiteLivenessBudget()
+    total = Counter(connect=799, execute=19999)
+    for _ in range(rounds):
+        for name, limits in budget.limits.items():
+            with budget.scope(name):
+                for kind, limit in zip(("connect", "execute"), limits):
+                    for _ in range(limit):
+                        budget.record(kind)
+                    total[kind] += limit
+    samples = budget.snapshot()
+    assert budget.business_counts(total, samples) == dict(connect=799, execute=19999)
+    for kind, extra in (("connect", 1), ("connect", 800), ("execute", 1)):
+        with pytest.raises(AssertionError):
+            budget.business_counts(total + Counter({kind: extra}), samples)
+    with pytest.raises(AssertionError):
+        budget.business_counts(Counter(), samples)  # Never subtract uncounted SQL.
+
+
+@pytest.mark.parametrize("name", SQLiteLivenessBudget.limits)
+@pytest.mark.parametrize("kind,index", [("connect", 0), ("execute", 1)])
+def test_sqlite_liveness_budget_rejects_one_overbudget_poll(name, kind, index):
+    sample = {kind: SQLiteLivenessBudget.limits[name][index] + 1}
+    with pytest.raises(AssertionError):
+        SQLiteLivenessBudget.business_counts(Counter(sample), [(name, sample)])
+
+
+@pytest.mark.parametrize("sample", [{}, {"connect": 1}, {"execute": 1}])
+def test_sqlite_liveness_budget_rejects_missing_readiness_sql(sample):
+    with pytest.raises(AssertionError):
+        SQLiteLivenessBudget.business_counts(Counter(sample), [("/readyz", sample)])
+
+
+def test_sqlite_liveness_scope_follows_to_thread_without_excluding_other_tasks():
+    budget = SQLiteLivenessBudget()
+
+    async def probe():
+        with budget.scope("/readyz"):
+            await asyncio.to_thread(budget.record, "connect")
+            await asyncio.to_thread(budget.record, "execute")
+
+    async def business():
+        await asyncio.to_thread(budget.record, "connect")
+        await asyncio.to_thread(budget.record, "execute")
+
+    async def scenario():
+        await asyncio.gather(probe(), business())
+        await business()  # Reused executor threads must not retain probe scope.
+        assert budget.current.get() is None
+
+    asyncio.run(scenario())
+    assert budget.snapshot() == [("/readyz", dict(connect=1, execute=1))]
+    assert budget.business_counts(dict(connect=3, execute=3), budget.snapshot()) == dict(
+        connect=2, execute=2
+    )
 
 
 class GCPauses:
@@ -610,8 +731,11 @@ def test_readyz_busy_grace_expires_and_never_covers_invalid_role(files, env, mon
 
 
 def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
+    import importlib
+
     mount_health_routes(files, env)
     counts, gate_counts = Counter(), Counter()
+    liveness = SQLiteLivenessBudget()
     guard, phase = threading.Lock(), threading.local()
     loop_thread = [None]
     connect = sqlite3.connect
@@ -620,6 +744,7 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
         def execute(self, *args, **kwargs):
             with guard:
                 counts["execute"] += 1
+                liveness.record("execute")
                 if threading.get_ident() == loop_thread[0]:
                     counts["loop_execute"] += 1
                 if getattr(phase, "batch", False):
@@ -629,6 +754,7 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
     def counted_connect(*args, **kwargs):
         with guard:
             counts["connect"] += 1
+            liveness.record("connect")
             if threading.get_ident() == loop_thread[0]:
                 counts["loop_connect"] += 1
             if getattr(phase, "batch", False):
@@ -654,6 +780,24 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
         return single(self, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", counted_connect)
+    context_module = importlib.import_module("research_workbench.agent_runtime.context_work")
+    run_context = context_module.context_work
+
+    async def counted_context(service, state, function, *args, **kwargs):
+        name = function.__qualname__
+        if name in liveness.limits:
+            # ContextVars propagate through asyncio.to_thread; thread-local
+            # labels or global before/after deltas would mix concurrent work.
+            with liveness.scope(name):
+                return await run_context(service, state, function, *args, **kwargs)
+        return await run_context(service, state, function, *args, **kwargs)
+
+    monkeypatch.setattr(context_module, "context_work", counted_context)
+
+    async def measured_health(scope, receive, send):
+        with liveness.scope(scope["path"]):
+            await files[0].app(scope, receive, send)
+
     # Install counting handles BEFORE ingestion, then clear setup counters.
     # Keep the normal warmed owner pool during QA, as in the baseline; replacing
     # it after upload would introduce an artificial cold DB open on the loop.
@@ -708,7 +852,7 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
     async def start_probes():
         loop_thread[0] = threading.get_ident()
         task = asyncio.gather(
-            health_probes(files[0].app, stop, windows), heartbeat(stop, windows, stall_cpu)
+            health_probes(measured_health, stop, windows), heartbeat(stop, windows, stall_cpu)
         )
         await asyncio.sleep(0.01)
         return task
@@ -746,7 +890,12 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
             files[0].portal.call(client.aclose)
     # Stop liveness/counter sampling at SSE completion, before unrelated history
     # and status UI reads. The baseline report also includes those extra reads.
-    measured_counts, measured_gate_counts = dict(counts), dict(gate_counts)
+    with guard:
+        raw_counts, measured_gate_counts = dict(counts), dict(gate_counts)
+        liveness_samples = liveness.snapshot()
+    measured_counts = liveness.business_counts(raw_counts, liveness_samples)
+    for path in ("/healthz", "/readyz"):
+        assert sum(name == path for name, _ in liveness_samples) == len(windows[path])
     status = files[0].get("/api/agent/turns/" + turn["turnId"]).json()
     messages = [
         m
@@ -760,6 +909,19 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
     assert len(sent) == 1 and len(sent[0]) <= 124928
     metrics = dict(
         measured_counts,
+        raw_sqlite=raw_counts,
+        liveness_sqlite={
+            name: dict(
+                rounds=sum(label == name for label, _ in liveness_samples),
+                connect=sum(
+                    sample.get("connect", 0) for label, sample in liveness_samples if label == name
+                ),
+                execute=sum(
+                    sample.get("execute", 0) for label, sample in liveness_samples if label == name
+                ),
+            )
+            for name in liveness.limits
+        },
         batch_sqlite=measured_gate_counts,
         elapsed_seconds=elapsed,
         input_bytes=len(sent[0]),
@@ -793,8 +955,8 @@ def test_800_segment_pdf_real_asgi_budget_and_liveness(files, env, monkeypatch):
     assert measured_counts.get("loop_connect", 0) == 0
     assert measured_counts.get("loop_execute", 0) == 0
     assert measured_gate_counts["connect"] <= 4
-    # Total includes continuous readiness SQL and lease/replay gates, independent
-    # of segment count; the document validation itself must use <= 4 connects.
+    # The original QA limits remain; liveness has separate per-call caps above,
+    # and business_counts additionally rejects even 800 business connections.
     assert measured_counts["connect"] < 1200 and measured_counts["execute"] < 20000
     for values in samples.values():
         assert_latency_gate(values)
