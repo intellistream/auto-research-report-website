@@ -24,6 +24,8 @@
     "indexLoader": "src/pages/DocxPreview.tsx",
     "indexRequest": "topics.json",
     "staticJson": [
+      "src/inference-stages.json",
+      "data/group-research/inference-stage-mapping.v1.json",
       "data/group-research/research-atlas.v1.json",
       "src/pages/aclgraph-data/problems-1-2.json",
       "src/pages/aclgraph-data/problems-3-4.json",
@@ -38,6 +40,20 @@
     "globs": []
   },
   "topicSources": [
+    {
+      "id": "inference-stage-labels",
+      "path": "src/inference-stages.json",
+      "adapter": "navigation_only",
+      "include": [],
+      "boundary": "The MOD directory uses these labels to validate stage filters. Labels do not identify community PRs."
+    },
+    {
+      "id": "mod-stage-navigation",
+      "path": "data/group-research/inference-stage-mapping.v1.json",
+      "adapter": "navigation_only",
+      "include": [],
+      "boundary": "The atlas filters MODs by inference stage. Mapping evidence is not a source of community PR observations."
+    },
     {
       "id": "research-atlas-navigation",
       "path": "data/group-research/research-atlas.v1.json",

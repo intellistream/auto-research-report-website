@@ -14,31 +14,60 @@ import re
 from copy import copy
 from dataclasses import replace
 from time import monotonic
+from uuid import uuid4
 
 from ..agent_runtime.answer_llm import (
     ZDR_BASE_URLS,
     ZDR_MODELS,
     AnswerLLMError,
     OpenAICompatibleAnswerLLMClient,
+    build_configured_answer_client,
 )
 from ..agent_runtime.sse import AgentRuntimeError
 from .claim_checks import extract, research_block
-from .evidence_packet import frozen_spec
+from .evidence_packet import REQUEST_BYTES, context_fits, frozen_spec, schedule
 from .nature_skill_prompts import build_prompt, normalize_output
-from .output_verification import LIMIT, verify
+from .output_verification import LIMIT, complete_reading, text_nodes, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
+from .workflow_specs import WORKFLOWS
+
+
+def _planned_read(stage, plan):
+    key = stage.stage.stageKey
+    if stage.stage.turn or not re.search(r"_read_[1-9][0-9]*\Z", key):
+        return False
+    stages = schedule(WORKFLOWS[stage.skillKey], plan["extra"], legacy="requestBytes" not in plan)
+    return any(spec.stageKey == key for spec in stages[1:-1])
+
+
+def _empty_read_failure(planned_read, body, diagnostic):
+    # Preserve the provider failure in codes and issues. Never override
+    # billing reconciliation or a transport limit.
+    if (
+        planned_read
+        and not body.strip()
+        and diagnostic.get("recovery")
+        and diagnostic["finish"] in {"output_length", "provider_error"}
+    ):
+        diagnostic.update(finish="empty_output", nextAction="retry")
+        diagnostic["codes"].append(dict(code="empty_output", count=1))
+        diagnostic["flagged"] += 1
 
 
 class NatureSkillExecutor:
     billable = True
     manages_admission = True
 
-    def __init__(self, store, config, *, client_factory=OpenAICompatibleAnswerLLMClient):
+    def __init__(
+        self, store, config, *, client_factory=OpenAICompatibleAnswerLLMClient, gennova_9470=None
+    ):
         self.verification = os.getenv("WORKBENCH_STAGE_VERIFICATION") == "1"
         store.paper_window = config.context_window_tokens
+        store.paper_request_bytes = getattr(config, "max_request_bytes", REQUEST_BYTES)
         self.store, self.config, self.client_factory = store, config, client_factory
+        self.gennova_9470 = gennova_9470
 
-    def _prepare(self, stage, encoded, config):
+    def _prepare(self, stage, encoded, config, physical=None):
         store, ledger = self.store, self.store.ledger
         session = store.model_context(stage.identity, stage.lease, stage.stage, stage.attempt)
         key = store.model_call_key(
@@ -63,11 +92,25 @@ class NatureSkillExecutor:
             reserved_cost_nusd=cost,
             price_version="opencode-go-list-cost-v1",
         )
-        return self._physical(turn, 1, config, tokens, cost)
+        if physical is None:
+            return self._physical(turn, 1, config, tokens, cost)
+        return self._physical(turn, 1, config, tokens, cost, physical)
 
-    def _physical(self, turn, index, config, tokens, cost):
+    def _physical(self, turn, index, config, tokens, cost, physical=None):
         store, ledger = self.store, self.store.ledger
         try:
+            if physical is not None:
+                call = ledger.prepare_provider_attempt(
+                    turn,
+                    index,
+                    physical,
+                    site_tokens=tokens,
+                    site_cost_nusd=cost,
+                    reserve_member=index > 1,
+                )
+                if not call["created"]:
+                    raise BillingUnknownError()
+                return call | dict(verification=self.verification, gennova_logical=True)
             call = ledger.prepare_call(
                 turn,
                 index,
@@ -109,6 +152,21 @@ class NatureSkillExecutor:
             elif not_sent:
                 ledger.mark_call_provably_unsent(call["call_id"], finish_nature=True)
                 cost = 0
+            if call.get("gennova_logical"):
+                with self.store.control.connection() as db:
+                    rows = db.execute(
+                        "SELECT state,cost_nusd FROM wb_agent_calls WHERE turn_id=?",
+                        (call["turn_id"],),
+                    ).fetchall()
+                cost = (
+                    sum(row[1] for row in rows)
+                    if all(row[0] in {"completed", "not_started"} for row in rows)
+                    else None
+                )
+                not_sent = all(row[0] == "not_started" for row in rows)
+                if not_sent:
+                    with self.store.control.transaction() as db:
+                        self.store.control.release_unsent_nature(db, call["call_id"])
             ledger.settle_turn_if_reconciled(call["turn_id"])
             # The HTTP producer is now closed. Release concurrency only; unknown
             # member/site financial reservations remain fully held for audit.
@@ -162,6 +220,7 @@ class NatureSkillExecutor:
         previous_receipts = ()
         if self.config.base_url not in ZDR_BASE_URLS or self.config.model not in ZDR_MODELS:
             raise StageExecutionError("stage_admission_denied", cost_units=0)
+        require_reading = planned_read = False
         if stage.workflowVersion == "research-v2":
 
             def frozen():
@@ -169,9 +228,16 @@ class NatureSkillExecutor:
                     if not values:
                         raise StageExecutionError("source_revoked", cost_units=0)
                     plan = json.loads(values[2]["checkpoint_json"])["paper"]
-                    return replace(stage, stage=frozen_spec(stage.stage, plan))
+                    return (
+                        replace(stage, stage=frozen_spec(stage.stage, plan)),
+                        "requestBytes" in plan,
+                        _planned_read(stage, plan),
+                    )
 
-            stage = await asyncio.to_thread(frozen)
+            stage, new_plan, planned_read = await asyncio.to_thread(frozen)
+            require_reading = (
+                new_plan and stage.stage.stageKey == "causal_chain_reading" and not stage.stage.turn
+            )
         context = build_prompt(stage)
         remaining = (stage.deadline - monotonic()) if stage.deadline else stage.stage.timeoutSeconds
         if remaining <= 0:
@@ -184,7 +250,38 @@ class NatureSkillExecutor:
             max_tokens=stage.stage.max_output_tokens,
             accept_json_completion=True,
         )
-        client = self.client_factory(config)
+        client = build_configured_answer_client(
+            config, self.gennova_9470, client_factory=self.client_factory
+        )
+        from ..agent_runtime.flash_failover import primary_route
+        from ..agent_runtime.model_provider_policy import (
+            GENNOVA_CANONICAL_ID,
+            GENNOVA_MODEL,
+            GENNOVA_PRICE_VERSION,
+            GENNOVA_PROVIDER,
+        )
+        from ..agent_runtime.provider_metering import AttemptSpec, LedgerMeteringHooks
+
+        routed = primary_route(client, context.messages)
+        failover_mode = (
+            self.gennova_9470 is not None
+            and self.gennova_9470.mode == "primary"
+            and config.model == "deepseek-v4.1-flash"
+            and config.base_url in ZDR_BASE_URLS
+        )
+        physical = (
+            AttemptSpec(
+                uuid4().hex,
+                1,
+                GENNOVA_PROVIDER,
+                GENNOVA_MODEL,
+                GENNOVA_CANONICAL_ID,
+                GENNOVA_PRICE_VERSION,
+                min(stage.deadline or float("inf"), monotonic() + config.timeout_s),
+            )
+            if routed
+            else None
+        )
         truncated = False
         pieces, chars = [], 0
         network = 1
@@ -198,18 +295,30 @@ class NatureSkillExecutor:
                 await task
                 raise
 
-        async def prepare():
-            nonlocal call, send_error, sent, digest
+        async def prepare(attempt=None):
+            nonlocal call, send_error, sent, digest, network
+            if attempt is not None:
+                network = attempt.sequence
             encoded = json.dumps(
                 client.payload(context.messages), ensure_ascii=False, separators=(",", ":")
             ).encode()
-            if len(encoded) + config.max_tokens + 1024 > config.context_window_tokens:
+            if (
+                not context_fits(context.messages, config.max_tokens, config.context_window_tokens)
+                if stage.workflowVersion == "research-v2"
+                else len(encoded) + config.max_tokens + 1024 > config.context_window_tokens
+            ):
                 raise AnswerLLMError("invalid_request", delivery_state="not_sent")
             # Shield the short, synchronous reservation: if cancelled while its
             # thread is running, obtain its identity before releasing it below.
             if network == 1:
                 digest = hashlib.sha256(encoded).digest()
-                prepare_call = asyncio.to_thread(self._prepare, stage, encoded, config)
+                prepare_call = asyncio.to_thread(
+                    self._prepare,
+                    stage,
+                    encoded,
+                    config,
+                    *((attempt,) if attempt is not None else ()),
+                )
             else:
                 if digest != hashlib.sha256(encoded).digest():
                     raise AnswerLLMError("invalid_request", delivery_state="not_sent")
@@ -221,6 +330,7 @@ class NatureSkillExecutor:
                     config,
                     tokens,
                     max(config.max_cost_nusd, tokens * 10_000),
+                    *((attempt,) if attempt is not None else ()),
                 )
             task = asyncio.create_task(prepare_call)
             try:
@@ -231,6 +341,12 @@ class NatureSkillExecutor:
             except Exception as error:
                 send_error = error
                 raise
+            if attempt is not None:
+                return call
+            await admission()
+
+        async def admission():
+            nonlocal send_error, sent
             try:
                 await worker(self.store.ledger.mark_call_sent_unknown, call["call_id"])
 
@@ -270,19 +386,66 @@ class NatureSkillExecutor:
             while True:
                 try:
                     async with client:
-                        async for chunk in client.stream(
-                            context.messages, before_send=prepare, call_id=None, turn_id=None
-                        ):
-                            truncated |= getattr(chunk, "finish_reason", None) == "length"
-                            if chunk.done:
-                                receipt = chunk
-                            if chunk.text and chars < LIMIT:
-                                pieces.append(chunk.text[: LIMIT - chars])
-                            chars += len(chunk.text)
+                        if routed:
+
+                            async def barrier(attempt, handle):
+                                await admission()
+
+                            class StageHooks(LedgerMeteringHooks):
+                                async def record_provably_unsent(hooks, attempt, handle, evidence):
+                                    await super().record_provably_unsent(attempt, handle, evidence)
+                                    await restore_receipts()
+
+                                async def record_confirmed_rejection(
+                                    hooks, attempt, handle, evidence
+                                ):
+                                    await super().record_confirmed_rejection(
+                                        attempt, handle, evidence
+                                    )
+                                    await restore_receipts()
+
+                            async def restore_receipts():
+                                await worker(
+                                    lambda: self.store.record_model_billing(
+                                        stage.identity,
+                                        stage.lease,
+                                        stage.stage,
+                                        stage.attempt,
+                                        cost=0,
+                                        not_sent=True,
+                                        previous_receipts=previous_receipts,
+                                        interim=True,
+                                    )
+                                )
+
+                            async def run_ledger(operation, *args, **kwargs):
+                                return await worker(lambda: operation(*args, **kwargs))
+
+                            stream = client.metered_stream(
+                                context.messages,
+                                hooks=StageHooks(self.store.ledger, prepare, barrier, run_ledger),
+                                logical_id=physical.logical_id,
+                                deadline=physical.deadline,
+                            )
+                        else:
+                            stream = client.stream(
+                                context.messages, before_send=prepare, call_id=None, turn_id=None
+                            )
+                        try:
+                            async for chunk in stream:
+                                truncated |= getattr(chunk, "finish_reason", None) == "length"
+                                if chunk.done:
+                                    receipt = chunk
+                                if chunk.text and chars < LIMIT:
+                                    pieces.append(chunk.text[: LIMIT - chars])
+                                chars += len(chunk.text)
+                        finally:
+                            await stream.aclose()
                     break
                 except AnswerLLMError as exc:
                     if not (
                         self.verification
+                        and not failover_mode
                         and sent
                         and network == 1
                         and exc.provably_unsent
@@ -355,8 +518,9 @@ class NatureSkillExecutor:
                     chars=chars,
                     elapsed=int((monotonic() - start) * 1000),
                 )
+                _empty_read_failure(planned_read, draft, diag)
                 raise StageExecutionError(
-                    code,
+                    diag["finish"],
                     cost_units=cost,
                     billing_unknown=cost is None,
                     verification=diag,
@@ -414,7 +578,7 @@ class NatureSkillExecutor:
             recovery = None
             if stage.workflowVersion == "research-v2" and finish == "stop":
                 spans = {s["sid"]: s for s in context.materials}
-                _, _, _, recovery = research_block(raw)
+                original_body, _, _, recovery = research_block(raw)
                 raw, claims = extract(
                     raw,
                     spans,
@@ -422,11 +586,18 @@ class NatureSkillExecutor:
                     stage.stage.order,
                     len({s["sourceKey"] for s in spans.values()}) == 1,
                     warnings,
+                    allow_supplement=planned_read
+                    and getattr(receipt, "finish_reason", None) == "stop",
                 )
-                if recovery and recovery["retryRequired"]:
+                if recovery and recovery["retryRequired"] and (raw.strip() or not planned_read):
                     finish = "stage_output_invalid"
-                if not raw.strip() and finish == "stop":
+                elif not raw.strip():
                     finish = "empty_output"
+                elif recovery and not original_body.strip():
+                    recovery["bodySource"] = "verified_research_appendix"
+
+                if require_reading and finish == "stop" and not complete_reading(raw, spans):
+                    finish = "stage_output_invalid"
 
                 def citation(match):
                     s = spans.get(match[1])
@@ -436,7 +607,12 @@ class NatureSkillExecutor:
                     page = f" p.{s['page']}" if s["page"] else ""
                     return f"[材料:{s['evidenceId']}{page}]"
 
-                raw = re.sub(r"\[([0-9a-f]{16})\]", citation, raw)
+                visible = text_nodes(raw)
+                raw = re.sub(
+                    r"\[([0-9a-f]{16})\]",
+                    lambda m: citation(m) if visible[m.start()] == "[" else m[0],
+                    raw,
+                )
             markdown, diag = verify(
                 stage,
                 raw if raw.strip() else "",
@@ -445,6 +621,14 @@ class NatureSkillExecutor:
                 elapsed=int((monotonic() - start) * 1000),
                 chars=chars,
             )
+            _empty_read_failure(planned_read, markdown, diag)
+            synthesized = recovery and recovery.get("bodySource") == "verified_research_appendix"
+            if (
+                (require_reading or synthesized)
+                and diag["finish"] == "stop"
+                and not diag["located"]
+            ):
+                diag.update(finish="stage_output_invalid", nextAction="retry")
             for code in warnings:
                 diag["codes"].append(dict(code=code, count=1))
                 diag["flagged"] += 1

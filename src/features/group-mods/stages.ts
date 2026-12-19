@@ -7,7 +7,7 @@ export { inferenceStageNames };
 export const stageMappingVersion=mappingDocument.version;
 export const isInferenceStage=(id:string)=>Object.hasOwn(inferenceStageNames,id);
 export const sourcePhaseLabels:Record<string,string>={
- offline_preparation:"离线准备",service_startup:"服务启动",request_admission:"请求准入",prefill:"Prefill",decode:"Decode",
+ offline_preparation:"离线准备",service_startup:"服务启动",request_admission:"接收请求",prefill:"Prefill",decode:"Decode",
  state_lifecycle:"状态生命周期",service_lifecycle:"服务生命周期",observability:"可观测与评测",
 };
 export const legacyStageLabels:Record<string,string>={state_management:"KV / 状态管理",observability:"可观测与评测",service_support:"服务支撑",unclassified:"待明确环节"};

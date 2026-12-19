@@ -66,7 +66,8 @@ it("opens private selections in their owning project before applying the referen
 });
 it("anonymous users get a login state without mounting the private workspace", () => {
   fixture.state = null; render(tree()); fireEvent.click(screen.getByRole("button", { name: "送入" }));
-  expect(screen.getByRole("link", { name: "登录工作台" })).toBeTruthy(); expect(fixture.mounts).not.toHaveBeenCalled();
+  expect(screen.getByRole("link", { name: "登录并返回此处" }).getAttribute("href")).toContain("/login?next=");
+  expect(screen.queryByRole("link", { name: "完整工作台" })).toBeNull(); expect(fixture.mounts).not.toHaveBeenCalled();
 });
 it("account changes discard the previous selection before the next workspace opens", async () => {
   const view = render(tree()); fireEvent.click(screen.getByRole("button", { name: "送入" }));

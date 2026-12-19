@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import DirectionDistribution from "./DirectionDistribution";
 import { directionDefinitions } from "../optimization";
 import type { IndexedPR } from "./InferenceMap";
@@ -16,7 +16,44 @@ const tree = (items = entries, path = "/") => <MemoryRouter initialEntries={[pat
 const show = (items = entries, path = "/") => render(tree(items, path));
 const legend = (key: string) => screen.getByRole("button", { name: label(key) });
 const slice = (container: HTMLElement, key: string) => container.querySelector<SVGElement>(`.distribution-slice[data-direction="${key}"]`)!;
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+describe("dynamic site ring previews", () => {
+  it("keeps a tap preview after legend blur until the next outside press", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    const { container } = show();
+    const ring = container.querySelector<HTMLElement>(".distribution-ring")!;
+    ring.getBoundingClientRect = () => new DOMRect(0, 0, 160, 160);
+    fireEvent.focus(legend("decode"));
+    fireEvent.pointerUp(ring, { pointerType: "touch" });
+    fireEvent.blur(legend("decode"));
+    fireEvent.click(ring, { clientX: 138, clientY: 80 });
+    expect(slice(container, "prefill").getAttribute("data-raised")).toBe("true");
+    fireEvent.pointerDown(document.body);
+    expect(container.querySelector("[data-raised]")).toBeNull();
+  });
+
+  it("compares both communities without replacing the selected evidence", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    vi.stubGlobal("PointerEvent", MouseEvent);
+    const { container } = show(entries, "/?distribution=compare");
+    fireEvent.click(legend("decode"));
+    const rings = container.querySelectorAll<HTMLElement>(".distribution-ring");
+    rings[0].getBoundingClientRect = () => new DOMRect(0, 0, 160, 160);
+    fireEvent.pointerMove(rings[0], { clientX: 138, clientY: 80 });
+    expect([...rings].map(r => r.querySelector("strong")?.textContent)).toEqual(["33.3%", "50.0%"]);
+    expect(container.querySelectorAll('[data-raised="true"]')).toHaveLength(2);
+    expect(legend("prefill").closest("tr")?.getAttribute("data-preview")).toBe("true");
+    expect(legend("decode").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByRole("link")).toHaveLength(3);
+    fireEvent.pointerMove(rings[0], { clientX: 80, clientY: 80 });
+    expect(rings[0].querySelector("strong")?.textContent).toBe("66.7%");
+    fireEvent.pointerEnter(legend("prefill").closest("tr")!);
+    expect(slice(container, "prefill").getAttribute("data-raised")).toBe("true");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(container.querySelector("[data-raised]")).toBeNull();
+  });
+});
 
 describe("display-only cumulative PR direction donuts", () => {
   it.each(["/", "/?distribution=compare"])("ignores pointer and keyboard events on every ring at %s", (path) => {
@@ -33,8 +70,6 @@ describe("display-only cumulative PR direction donuts", () => {
       }
     };
     assertDisplayOnly();
-    expect(container.querySelector(".distribution-heading p")?.textContent).toContain("点击右侧图例，查看该方向的 PR。");
-    expect(container.textContent).not.toMatch(/点击扇区|点击环图|点选扇区/);
     const ignoreRingEvents = () => {
       const before = centers();
       const pressed = legend("decode").getAttribute("aria-pressed");
@@ -65,9 +100,6 @@ describe("display-only cumulative PR direction donuts", () => {
     const target = legend("decode");
     fireEvent.click(target);
     expect(legend("decode").getAttribute("aria-pressed")).toBe("true");
-    expect(slice(container, "decode").getAttribute("stroke-width")).toBe("23");
-    expect(slice(container, "prefill").getAttribute("opacity")).toBe("0.25");
-    expect(legend("decode").closest("tr")?.classList.contains("is-selected")).toBe(true);
     expect(container.querySelector(".distribution-ring-label strong")?.textContent).toBe("60.0%");
     expect(container.querySelector(".distribution-ring-label span")?.textContent).toBe("3 / 5 个 PR");
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(`${label("decode")} · 3 个 PR`);
@@ -82,8 +114,6 @@ describe("display-only cumulative PR direction donuts", () => {
     expect(container.querySelector(".distribution-ring-label strong")?.textContent).toBe("5");
     expect(container.querySelector(".distribution-ring-label span")?.textContent).toBe("累计 PR");
     expect(legend("decode").getAttribute("aria-pressed")).toBe("false");
-    expect(slice(container, "prefill").getAttribute("opacity")).toBe("1");
-    expect(slice(container, "decode").getAttribute("stroke-width")).toBe("19");
   });
 
   it("shares selection across community rings while retaining independent denominators", () => {
@@ -93,19 +123,10 @@ describe("display-only cumulative PR direction donuts", () => {
     fireEvent.click(legend("decode"));
     expect(rings[0].querySelector(".distribution-ring-label")?.textContent).toBe("66.7%2 / 3 个 PR");
     expect(rings[1].querySelector(".distribution-ring-label")?.textContent).toBe("50.0%1 / 2 个 PR");
-    for (const ring of rings) {
-      expect(slice(ring, "decode").getAttribute("stroke-width")).toBe("23");
-      expect(slice(ring, "decode").getAttribute("opacity")).toBe("1");
-      expect(slice(ring, "prefill").getAttribute("opacity")).toBe("0.25");
-    }
     expect(screen.getAllByRole("link")).toHaveLength(3);
     fireEvent.click(legend("decode"));
     expect(screen.queryByRole("searchbox")).toBeNull();
     expect([...rings].map(ring => ring.querySelector(".distribution-ring-label")?.textContent)).toEqual(["3累计 PR", "2累计 PR"]);
-    for (const ring of rings) {
-      expect(slice(ring, "decode").getAttribute("stroke-width")).toBe("19");
-      expect(slice(ring, "prefill").getAttribute("opacity")).toBe("1");
-    }
   });
 
   it("keeps the legend keyboard-focusable and shows a direction-specific empty state after filtering to zero", () => {

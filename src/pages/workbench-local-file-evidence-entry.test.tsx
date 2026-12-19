@@ -81,7 +81,7 @@ describe.each([{ name: "text selections", citations: textCitations }, { name: "P
     const attached = citations.map(citation => ({ ...citation, messageId: "answer" }));
     const props = conversationProps(state, open);
     const view = render(<MemoryRouter><WorkbenchAgentConversation {...props} /></MemoryRouter>);
-    expect(screen.getByText("助手 · 正在回答")).toBeTruthy();
+    expect(screen.getByRole("article", { name: "助手消息" }).getAttribute("aria-busy")).toBe("true");
     assertAnswerClicks(open, attached);
 
     state = emit(state, "turn.completed", { status: "completed", settlementState: "settled" });

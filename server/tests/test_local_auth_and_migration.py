@@ -743,6 +743,12 @@ def test_me_is_read_only_and_does_not_consume_notice(site):
         ({"next": "/x#y"}, "/research"),
         ({"next": "/%2f/evil.example"}, "/#/%2f/evil.example"),
         ({"next": "/x\\y"}, "/research"),
+        (
+            {
+                "return_to": "/#/reports/2026-12-14?readerSource=ascend&readerQuery=%2325916&version=abc&section=chapter-3"
+            },
+            "/#/reports/2026-12-14?readerSource=ascend&readerQuery=%2325916&version=abc&section=chapter-3",
+        ),
         ({"return_to": "/old#path", "next": "/new"}, "/old#path"),
         ({"return_to": "", "next": "/new"}, "/research"),
     ],
@@ -755,6 +761,13 @@ def test_oauth_next_and_return_to_compatibility(site, params, expected):
         assert connection.execute(
             "SELECT return_to FROM wb_auth_oauth WHERE state_hash=?", (fingerprint(state),)
         ).fetchone() == (expected,)
+
+
+@pytest.mark.parametrize("query", ["%23+25916", "%2325916+", "++%23++a1++"])
+def test_github_callback_keeps_daily_reader_number_spacing(site, query):
+    target = f"/#/reports/2026-12-14?version=abc&section=A1&readerSource=ascend&readerQuery={query}"
+    # The offline login helper checks the callback's 303 Location byte for byte.
+    assert login(site.device(), site.github, "admin", return_to=target).status_code == 200
 
 
 def test_admin_member_updates_mixed_last_admin_and_audit_filters(site):

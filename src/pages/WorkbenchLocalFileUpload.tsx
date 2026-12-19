@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import { localFileError, type WorkbenchLocalFilesApi } from "./workbench-local-files-api";
@@ -23,7 +24,7 @@ export default function WorkbenchLocalFileUpload({ api, disabled, label = "选�
   }, [api, revision]);
   return <section className="wb-file-upload" aria-label="本地文献上传">
     <FileQuota quota={quota} />
-    {!quota && !quotaError && <p role="status">正在读取上传限制…</p>}
+    {!quota && !quotaError && <LoadingSkeleton layout="inline" label="正在读取上传限制…" />}
     {(error || quotaError) && <p role="alert">{error || quotaError}</p>}
     <input ref={input} type="file" tabIndex={-1} multiple accept=".pdf,.txt,.md,.html,.htm" aria-label="选择本地文献文件" disabled={disabled || busy || !quota} onChange={event => {
       const files = Array.from(event.target.files || []); event.target.value = ""; if (!files.length || disabled || busy || check.current) return;

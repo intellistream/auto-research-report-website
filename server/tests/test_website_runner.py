@@ -104,6 +104,7 @@ def assert_research_flags(*, v2, verification, reuse):
         store, SimpleNamespace(context_window_tokens=4096), client_factory=client_factory
     )
     assert executor.verification is verification
+    assert store.paper_request_bytes == 128 * 1024
     client_factory.assert_not_called()
     db = Mock()
     db.execute.return_value = ()

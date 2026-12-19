@@ -13,7 +13,7 @@ export function External({href,children}:{href:string;children:React.ReactNode})
 export function PyramidKvMmluEvidence() {
  return <section className="gm-mod-questions">
     <h2>MMLU-Pro · 短输入未触发 PyramidKV 压缩</h2>
-    <p>Qwen3.5-35B-A3B BF16、910B2、TP2。12,032 条提示长度为 898–2,910 token，低于该配置超过 4,096 token 的准入条件。固定 70 题上，关闭与开启压缩分别答对 56 题和 55 题，两组压缩提交均为 0。</p>
+    <p>Qwen3.5-35B-A3B BF16、910B2、TP2。12,032 条提示长度为 898–2,910 token，这项配置只对超过 4,096 token 的提示生效。固定 70 题上，关闭与开启压缩分别答对 56 题和 55 题，两组压缩提交均为 0。</p>
     <p>该配对用于核对未触发条件。单题答案变化的原因尚未确定。</p>
     <a className="gm-back" href="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/a9598f74a4dad857e9cce6a55821bce2ef1347db/reports/pyramidkv-rc2-mmlu-20261201/contract.json">负载版本与运行契约</a>
     {" · "}<a className="gm-back" href="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/tree/a9598f74a4dad857e9cce6a55821bce2ef1347db/reports/pyramidkv-rc2-mmlu-20261201">公开配对实测</a>

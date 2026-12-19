@@ -35,6 +35,7 @@ from .note_sync import (
     migrate_before_redaction,
 )
 from .note_targets import sanitize_report_target
+from .read_fence import _FencedConnection, guarded_connection
 from .research_schema import ensure_research_schema
 from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
 from .writer_metrics import writer_attempt
@@ -602,6 +603,44 @@ class _Entry:
                 os.close(self.directory)
 
 
+_checkout_state = threading.local()
+
+
+def private_db_path(data_dir, owner):
+    """Canonical private-file identity; compute outside writer-lock admission."""
+    return os.path.realpath(Path(data_dir) / "private-agents" / owner / "agent_kb.sqlite3")
+
+
+def private_checkout_conflict(pool, db_path):
+    """O(1), thread-local reads only: no pool lock, SQL, or filesystem access."""
+    return bool(
+        getattr(_checkout_state, "pools", {}).get(id(pool), 0)
+        or getattr(_checkout_state, "paths", {}).get(db_path, 0)
+    )
+
+
+@contextmanager
+def _track_checkout(pool, owner):
+    # Observe only the caller's active checkout. Do not change pool scheduling,
+    # connection guards, writer transactions, backup behavior, or read fences.
+    path = private_db_path(pool.data_dir, owner)
+    pool_id = id(pool)  # The active context retains pool, so its identity cannot be reused.
+    if not hasattr(_checkout_state, "pools"):
+        _checkout_state.pools, _checkout_state.paths = {}, {}
+    pools, paths = _checkout_state.pools, _checkout_state.paths
+    pools[pool_id] = pools.get(pool_id, 0) + 1
+    paths[path] = paths.get(path, 0) + 1
+    try:
+        yield
+    finally:
+        for counts, key in ((pools, pool_id), (paths, path)):
+            counts[key] -= 1
+            if not counts[key]:
+                del counts[key]
+        if not pools and not paths:
+            del _checkout_state.pools, _checkout_state.paths
+
+
 class UserKBConnectionPool:
     """At most 32 handles; checkout owns a connection exclusively across threads."""
 
@@ -658,6 +697,7 @@ class UserKBConnectionPool:
                             timeout=30,
                             isolation_level=None,
                             check_same_thread=False,
+                            factory=_FencedConnection,
                         )
                     else:
                         guard.enable_entries()
@@ -672,8 +712,12 @@ class UserKBConnectionPool:
                             timeout=30,
                             isolation_level=None,
                             check_same_thread=False,
+                            factory=_FencedConnection,
                         )
                     try:
+                        # Install once before publishing the fresh handle or
+                        # accepting a caller's authorizer; retain pool identity.
+                        db = guarded_connection(db)
                         db.execute("PRAGMA schema_version").fetchone()
                         sqlite_fd = (
                             _check_kb_inode(directory, identity, previous_fds)
@@ -893,7 +937,7 @@ class UserKBConnectionPool:
                     raise
             from .optional_work import bounded_sql
 
-            with bounded_sql(entry.connection):
+            with bounded_sql(entry.connection), _track_checkout(self, owner):
                 yield entry.connection
         finally:
             with self._condition:
@@ -985,8 +1029,37 @@ class UserKBStore:
         if self.pool.data_dir != self.data_dir:
             raise ValueError("pool directory mismatch")
 
+    def validation_fence(self, owner_user_id):
+        from .read_fence import read_fence
+
+        return read_fence(self.data_dir, validate_strict_user_id(owner_user_id))
+
+    @contextmanager
     def connection(self, owner_user_id):
-        return self.pool.acquire(owner_user_id)
+        fence = self.validation_fence(owner_user_id)
+        with self.pool.acquire(owner_user_id) as db:
+            view = guarded_connection(db)
+            with view.observing(fence):
+                yield view
+
+    @contextmanager
+    def read_snapshot(self, owner_user_id):
+        """Pin related reads after replay, without taking a writer lock."""
+        with self.connection(owner_user_id) as db:
+            # The pool allows reentry. Never commit a caller's transaction or
+            # leave query_only enabled for the next borrower.
+            query_only = db.execute("PRAGMA query_only").fetchone()[0]
+            db.execute("PRAGMA query_only=ON")
+            try:
+                if db.in_transaction:
+                    yield db
+                else:
+                    with db:
+                        db.execute("BEGIN")
+                        yield db
+            finally:
+                if not query_only:
+                    db.execute("PRAGMA query_only=OFF")
 
     @contextmanager
     def existing_readonly_connection(self, owner_user_id):
@@ -1000,7 +1073,7 @@ class UserKBStore:
 
     @contextmanager
     def transaction(self, owner_user_id):
-        with self.connection(owner_user_id) as db:
+        with self.connection(owner_user_id) as db, self.validation_fence(owner_user_id).writing():
             nested = db.in_transaction
             savepoint = "kb_" + uuid4().hex
             with nullcontext() if nested else writer_attempt(db):

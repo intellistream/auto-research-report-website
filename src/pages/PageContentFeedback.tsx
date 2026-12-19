@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import PublicPageNotes, {type PageNotesDocument} from "./PublicPageNotes";
 import PublicNotesDrawer from "./PublicNotesDrawer";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -11,6 +12,7 @@ import {
   sourceIdentity,
   type PublicSelection,
 } from "./public-content-source";
+import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
 import PublicContentSelection from "./PublicContentSelection";
 import {
   byteHash,
@@ -62,12 +64,9 @@ export function PinnedPublicPage() {
   }, [version]);
   const doc = result?.version === version && result.doc?.page === id ? result.doc : undefined;
   const blocks = useMemo(() => (doc ? projection(doc) : new Map<string, string>()), [doc]);
-  if (!doc)
-    return (
-      <p role="status">
-        {result?.version === version ? "该版本的页面原文暂不可用。" : "正在读取固定版本原文…"}
-      </p>
-    );
+  if (!doc) return result?.version === version
+    ? <p role="status">该版本的页面原文暂不可用。</p>
+    : <LoadingSkeleton label="正在读取固定版本原文…" layout="page" />;
   return (
     <PublicContentSelection source={{ kind: "page", id: doc.page, version }} blocks={blocks} onAddNote={setNoteSelection} onOpenNotes={setRequestedNotes}>
       <article className="feedback-card page-feedback-source">
@@ -122,21 +121,25 @@ function boundary(blocks: RenderedBlock[], node: Node, offset: number, end: bool
 
 const emptySource = {kind: "page" as const, id: "pending", version: "0".repeat(64)};
 const emptyBlocks = new Map<string, string>();
-type Candidate = { selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
+type Candidate = { feedbackOnly?: boolean; cardRange?: Range; selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
 export function PageContentFeedback() {
   const location = useLocation();
-  const route = publicPageRoute(location.pathname + location.search);
+  // The archive is a dynamic index, not a versioned reading surface.
+  const route = /^\/reports\/*$/.test(location.pathname) ? null : publicPageRoute(location.pathname + location.search);
+  const reader = workbench && /^\/(?:topics|reports)(?:[/?]|$)/.test(route ?? "");
   const state = useWorkbenchSession();
   const owner = state?.session?.member.user_id;
   const cancelCapture = useRef(() => {});
   const [notePage,setNotePage]=useState<(PageNotesDocument & {route:string;owner?:string})>();
   const [noteSelection,setNoteSelection]=useState<PublicSelection|null>(null);
+  const [locating, setLocating] = useState<Range>();
   const [candidate, setCandidate] = useState<Candidate>();
   const [notice, setNotice] = useState("");
   const [host, setHost] = useState<Element>();
   const [pageChoice, setPageChoice] = useState<Candidate>();
   useEffect(() => {
     setCandidate(undefined);
+    setLocating(undefined);
     setNotePage(undefined); setNoteSelection(null);
     setNotice("");
     setHost(undefined);
@@ -172,10 +175,12 @@ export function PageContentFeedback() {
         throw e;
       }));
     }
-    // Reuse the adapter's verified publication; restore topic notes without requiring a new selection.
+    // Reuse the adapter's verified publication; restore notes without requiring a new selection.
     const preload=requestAnimationFrame(()=>{
       const root=publicPageRoot();
-      if(workbench && route?.startsWith("/topics/") && root instanceof HTMLElement && !root.querySelector("[data-report-pointer]")){
+      // DailyReportReader owns the versioned notes and comments. Its lazy fallback
+      // has no report pointers yet, so DOM detection alone can mount a second tab.
+      if(reader && !route?.startsWith("/reports/") && root instanceof HTMLElement && !root.querySelector("[data-report-pointer]")){
         void published(root).then(({doc,version})=>{
           if(!controller.signal.aborted) {
             setNotePage({source:{kind:"page",id:doc.page,version},doc,container:root,route,owner});
@@ -197,8 +202,22 @@ export function PageContentFeedback() {
           el(range.endContainer)?.closest("[data-page-feedback],[data-selection-ignore=true]"))
       )
         return;
+      // Only a single card's description is annotatable in the topic directory.
+      // Keep other text in the published document so historical links stay valid.
+      if (location.pathname === "/topics") {
+        const description = range && el(range.startContainer)?.closest(".topic-directory-description");
+        if (!range || !description || !description.contains(range.endContainer)) {
+          cancelCapture.current();
+          setCandidate(undefined);
+          setLocating(undefined);
+          setNotice("");
+          setPageChoice(undefined);
+          return;
+        }
+      }
       if (range && usesReportSelection(range, root)) {
         ++generation;
+        setLocating(undefined);
         setCandidate(undefined);
         setNotice("");
         return;
@@ -212,7 +231,10 @@ export function PageContentFeedback() {
       const last = range
         ? boundary(rendered, range.endContainer, range.endOffset, true)
         : { index: imageIndex, offset: Array.from(rendered[imageIndex]?.text ?? "").length };
-      if (!first || !last || first.index < 0 || last.index < first.index) return;
+      if (!first || !last || first.index < 0 || last.index < first.index) {
+        setLocating(undefined);
+        return;
+      }
       const rangeId = [
         first.index,
         first.offset,
@@ -230,13 +252,17 @@ export function PageContentFeedback() {
         setPageChoice(undefined);
       }
       setHost(root.matches("dialog,[role=dialog]") ? root : document.body);
+      const cardRange = workbench ? range?.cloneRange() ?? document.createRange() : undefined;
+      if (cardRange && graphic) cardRange.selectNode(graphic);
+      setNotice("");
+      setLocating(cardRange);
       let fallback: Candidate | undefined;
       try {
         const { version, doc } = await published(root);
         if (controller.signal.aborted || generation !== serial) return;
         const source = { kind: "page" as const, id: doc.page, version };
         const blocks = projection(doc);
-        if(workbench && route?.startsWith("/topics/") && root instanceof HTMLElement)
+        if (reader && route && root instanceof HTMLElement && !root.querySelector('[data-report-pointer]'))
           setNotePage({source,doc,container:root,route,owner});
         const heading = doc.blocks.findIndex((b) => b.text.trim() === doc.title);
         if (heading >= 0) {
@@ -246,6 +272,7 @@ export function PageContentFeedback() {
             anchor: encodePublicAnchor(pointer(heading), 0, Array.from(title).length),
           };
           fallback = {
+            feedbackOnly: true, cardRange,
             selection: resolvePublicSelection(source, blocks, target, title),
             blocks, container: root as HTMLElement,
             context: "整页反馈 · " + doc.title,
@@ -254,7 +281,7 @@ export function PageContentFeedback() {
         if (rendered.slice(first.index, last.index + 1).some((b) => b.element.checkVisibility?.() === false))
           throw Error("选区中有隐藏段落，请展开后重新选取。");
         const start = matchPageRange(rendered, first.index, last.index, doc.blocks);
-        if (start < 0) throw Error("当前选区与已发布原文不一致，请刷新或缩短选区后重试。");
+        if (start < 0) throw Error(workbench ? "这段内容暂时无法定位，请重新选取正文。" : "当前选区与已发布原文不一致，请刷新或缩短选区后重试。");
         const end = start + last.index - first.index,
           block = doc.blocks[start];
         for (let i = first.index; i <= last.index; i++) {
@@ -276,8 +303,10 @@ export function PageContentFeedback() {
         setPageChoice(undefined);
         setNotice("");
         completedRange = rangeId;
+        setLocating(undefined);
         setCandidate({
           selection, blocks, container: root as HTMLElement,
+          feedbackOnly: Boolean(graphic), cardRange,
           context: block.context,
           media: graphic ? block.media : undefined,
           imageUrl: graphic ? block.imageUrl : undefined,
@@ -286,6 +315,7 @@ export function PageContentFeedback() {
         if (!controller.signal.aborted && generation === serial) {
           setCandidate(undefined);
           setPageChoice(fallback);
+          if (cardRange) completedRange = rangeId;
           setNotice(e instanceof Error ? e.message : "原文暂不可用。");
         }
       }
@@ -318,6 +348,7 @@ export function PageContentFeedback() {
         return;
       }
       ++generation;
+      setLocating(undefined);
     }
     function click(e: MouseEvent) {
       if (draggedButton && e.target instanceof Node && draggedButton.contains(e.target)) {
@@ -330,7 +361,10 @@ export function PageContentFeedback() {
     function down(event: Event) {
       draggedButton = null;
       pointerStart = event instanceof MouseEvent ? {x: event.clientX, y: event.clientY} : undefined;
-      if (event.target instanceof Element && !event.target.closest("[data-selection-ignore=true]")) ++generation;
+      if (event.target instanceof Element && !event.target.closest("[data-selection-ignore=true]")) {
+        ++generation;
+        setLocating(undefined);
+      }
     }
     function focusImages() {
       const root = publicPageRoot();
@@ -371,6 +405,7 @@ export function PageContentFeedback() {
     const unregister = state?.onClearMemory?.(() => {
       ++generation;
       setCandidate(undefined);
+      setLocating(undefined);
       setNoteSelection(null);
       setPageChoice(undefined);
       setNotice("");
@@ -393,22 +428,27 @@ export function PageContentFeedback() {
       document.removeEventListener("click", click, true);
       document.removeEventListener("keydown", keyboard, true);
     };
-  }, [route, owner, location.key, state?.onClearMemory]);
+  }, [reader, route, owner, location.key, state?.onClearMemory]);
   const notes=notePage?.route===route && notePage.owner===owner ? <PublicPageNotes key={route} document={notePage} selection={noteSelection} onSelectionHandled={()=>setNoteSelection(null)}/> : null;
   if (!host) return notes;
   const selected = candidate ?? pageChoice;
   const container = selected?.container ?? publicPageRoot();
   if (!(container instanceof HTMLElement)) return notes;
-  return <>{notes}{createPortal(<PublicContentSelection
-    onAddNote={workbench && route?.startsWith("/topics/") && candidate && !candidate.media && !candidate.imageUrl && !container.querySelector('[data-report-pointer]') ? setNoteSelection : undefined}
+  return <>{notes}
+    {locating && <WorkbenchTopicSelection range={locating} selection={null} message={notice}
+      onPageFeedback={pageChoice ? () => { setLocating(undefined); setCandidate(pageChoice); setPageChoice(undefined); setNotice(""); } : undefined}
+      onDismiss={() => { cancelCapture.current(); setLocating(undefined); setNotice(""); setPageChoice(undefined); }} onCopy={() => {}} />}
+    {createPortal(<PublicContentSelection
+    onAddNote={reader && candidate && !candidate.feedbackOnly && !container.querySelector('[data-report-pointer]') ? setNoteSelection : undefined}
     source={selected?.selection.source ?? (notePage?.route===route && notePage.owner===owner ? notePage.source : emptySource)}
     blocks={selected?.blocks ?? emptyBlocks}
     external={{container, selection: candidate?.selection ?? null, message: notice,
+      range: candidate?.cardRange,
       context: candidate?.context, media: candidate?.media, imageUrl: candidate?.imageUrl,
-      allowAI: Boolean(route?.startsWith("/topics/") && !candidate?.media && !candidate?.imageUrl),
+      feedbackOnly: !reader || candidate?.feedbackOnly,
       onMessage: setNotice,
       onDismiss: () => { cancelCapture.current(); setCandidate(undefined); setNotice(""); setPageChoice(undefined); },
-      additionalActions: !candidate && pageChoice ? <button type="button" onClick={() => {
+      additionalActions: !workbench && !candidate && pageChoice ? <button type="button" onClick={() => {
         setCandidate(pageChoice); setPageChoice(undefined); setNotice("");
       }}>改为反馈整页（引用页面标题）</button> : undefined,
     }}

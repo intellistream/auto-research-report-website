@@ -150,7 +150,7 @@ it("restores a pinned deep link without a manual verification step", async () =>
   </MemoryRouter>);
   await screen.findByText("已定位到该版本的原文");
   expect(window.getSelection()!.toString()).toBe("😀");
-  fireEvent.click(screen.getByRole("button", { name: "展开选文面板" }));
+  expect(screen.queryByRole("button", { name: "展开选文面板" })).toBeNull();
   expect(screen.queryByRole("button", { name: "核验原文" })).toBeNull();
   expect(screen.getByRole("button", { name: "复制选文链接" })).toBeTruthy();
   expect(request).not.toHaveBeenCalled();
@@ -172,15 +172,14 @@ it("keeps notes in the unified selection panel alongside existing actions", asyn
     </PublicContentSelection>
   </MemoryRouter>);
   await screen.findByText("已定位到该版本的原文");
-  fireEvent.click(screen.getByRole("button",{name:"展开选文面板"}));
-  const panel=screen.getByRole("complementary",{name:"原文选取"});
-  expect(within(panel).getByRole("button",{name:"反馈意见"})).toBeTruthy();
-  expect(within(panel).queryByRole("button",{name:"核验原文"})).toBeNull();
-  expect(within(panel).getByRole("button",{name:"复制选文链接"})).toBeTruthy();
-  fireEvent.click(within(panel).getByRole("button",{name:"添加笔记"}));
-  expect(add).toHaveBeenCalledWith(expect.objectContaining({target,highlightText:"😀"}));
-  fireEvent.click(screen.getByRole("button",{name:"展开选文面板"}));
-  expect(screen.getByLabelText("选取的原文").textContent).toBe("😀");
+  expect(screen.queryByRole("button", { name: "展开选文面板" })).toBeNull();
+  const panel = screen.getByRole("complementary", { name: "专题选文" });
+  expect(within(panel).getByRole("button", { name: "反馈问题" })).toBeTruthy();
+  expect(within(panel).getByRole("button", { name: "复制选文链接" })).toBeTruthy();
+  const note = within(panel).getByRole("button", { name: "记笔记" });
+  fireEvent.click(note);
+  expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(add).not.toHaveBeenCalled();
 });
 
 it("keeps compact selections reachable, preserves them on collapse, and clears them on cancel", async () => {
@@ -193,20 +192,14 @@ it("keeps compact selections reachable, preserves them on collapse, and clears t
   </MemoryRouter>);
   const text = container.querySelector("p[data-report-pointer]")!.firstChild!;
   select(text, 0, text, 2); fireEvent.pointerUp(text.parentElement!);
-  const trigger = screen.getByRole("button", { name: "展开选文面板" });
-  expect(trigger.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.queryByRole("complementary")).toBeNull();
-  fireEvent.click(trigger);
-  const excerpt = screen.getByLabelText("选取的原文");
-  expect(excerpt.textContent).toBe("摘要");
-  expect(document.activeElement).toBe(excerpt);
-  fireEvent.keyUp(excerpt, { key: "Escape" });
-  expect(screen.queryByRole("complementary")).toBeNull();
-  expect(document.activeElement).toBe(trigger);
+  const feedback = screen.getByRole("button", { name: "反馈问题" });
+  fireEvent.click(feedback);
+  expect(feedback.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(feedback.getAttribute("aria-pressed")).toBe("false");
+  expect(document.activeElement).toBe(feedback);
   expect(changed.mock.lastCall![0].highlightText).toBe("摘要");
-  fireEvent.click(trigger);
-  expect(screen.getByLabelText("选取的原文").textContent).toBe("摘要");
-  fireEvent.click(screen.getByRole("button", { name: "收起并清除选文" }));
+  fireEvent.click(screen.getByRole("button", { name: "清除选文" }));
   expect(screen.queryByRole("button", { name: "展开选文面板" })).toBeNull();
   expect(changed.mock.lastCall![0]).toBeNull();
 });
@@ -230,7 +223,6 @@ it.each([true, false])("keeps the last clipboard result when a previous attempt 
     </MemoryRouter>);
     const text = container.querySelector("p[data-report-pointer]")!.firstChild!;
     select(text, 0, text, 2); fireEvent.pointerUp(text.parentElement!);
-    fireEvent.click(screen.getByRole("button", { name: "展开选文面板" }));
     const copy = screen.getByRole("button", { name: "复制选文链接" });
     fireEvent.click(copy); fireEvent.click(copy);
     const expected = latestSucceeds ? "选文链接已复制" : "复制失败，请允许剪贴板访问后重试";
@@ -243,7 +235,7 @@ it.each([true, false])("keeps the last clipboard result when a previous attempt 
   }
 });
 
-it("keeps feedback independent of the toolbar and pinned to its original selection", async () => {
+it("keeps collapsed feedback pinned to its original selection", async () => {
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
   vi.spyOn(sessionModule, "useWorkbenchSession").mockReturnValue({
     api: new WorkbenchApi(), session: {member: {user_id:"reader",role:"researcher"}},
@@ -253,20 +245,18 @@ it("keeps feedback independent of the toolbar and pinned to its original selecti
   const paragraph = container.querySelector("[data-report-pointer]")!;
   const highlight = () => { select(paragraph.firstChild!, 0, paragraph.firstChild!, 2); fireEvent.pointerUp(paragraph); };
   const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-  highlight(); click("展开选文面板"); click("反馈意见");
+  highlight(); click("反馈问题");
   const note = await screen.findByLabelText("补充说明");
   fireEvent.change(note, {target:{value:"还有一个问题"}});
   fireEvent.keyUp(note, {key:"ArrowLeft", shiftKey:true});
   expect(note.closest(".public-selection-tools")).toBeNull();
   expect(screen.getByLabelText("反馈对应的原文").textContent).toBe("摘要");
-  click("关闭反馈面板"); click("继续编辑反馈");
-  expect((screen.getByLabelText("补充说明") as HTMLTextAreaElement).value).toBe("还有一个问题");
-  click("关闭反馈面板"); click("展开选文面板"); click("收起并清除选文"); click("继续编辑反馈");
+  click("收起"); click("反馈问题");
   expect((screen.getByLabelText("补充说明") as HTMLTextAreaElement).value).toBe("还有一个问题");
   // Choosing a different quote explicitly starts a different editor.
-  click("关闭反馈面板");
+  click("收起");
   select(paragraph.firstChild!, 2, paragraph.firstChild!, 4); fireEvent.pointerUp(paragraph);
-  click("展开选文面板"); click("反馈意见");
+  click("反馈问题");
   expect(screen.getByLabelText("反馈对应的原文").textContent).toBe("😀");
   expect(((await screen.findByLabelText("补充说明")) as HTMLTextAreaElement).value).toBe("");
 });

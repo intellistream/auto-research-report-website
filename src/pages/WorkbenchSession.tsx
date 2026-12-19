@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { createComposerDraftStore, type ComposerDraftStore } from "./workbench-composer-drafts";
 import { WorkbenchApi, WorkbenchError, isAbort, type Session } from "./workbench-api";
 import { adminLocation, researchPath, type ResearchContext } from "./workbench-navigation";
 
@@ -18,6 +19,7 @@ export type WorkbenchSessionState = {
   notifyAuthRejected?: (error: WorkbenchError) => void;
   /** Synchronously abort streams and clear private memory before React rerenders. */
   onClearMemory?: (listener: () => void) => () => void;
+  composerDraftStore?: ComposerDraftStore;
 };
 const Context = createContext<WorkbenchSessionState | null>(null);
 export const useWorkbenchSession = () => useContext(Context);
@@ -73,15 +75,17 @@ function EnabledSession({ children }: { children: ReactNode }) {
   }, []);
   const authOp = useRef(0), authAbort = useRef<AbortController | null>(null);
   const clearListeners = useRef(new Set<() => void>());
+  const [composerDraftStore] = useState(createComposerDraftStore);
   const onClearMemory = useCallback((listener: () => void) => {
     clearListeners.current.add(listener);
     return () => { clearListeners.current.delete(listener); };
   }, []);
   const clearMemory = useCallback(() => {
+    composerDraftStore.clear();
     for (const listener of [...clearListeners.current]) {
       try { listener(); } catch { /* One consumer cannot prevent the others from clearing. */ }
     }
-  }, []);
+  }, [composerDraftStore]);
   const cancelLocalAuth = useCallback(() => {
     authOp.current++; authAbort.current?.abort(); authAbort.current = null; api.cancelAuth();
   }, [api]);
@@ -190,7 +194,6 @@ function EnabledSession({ children }: { children: ReactNode }) {
     signingOut.current = true; logoutPending.current = true; current.current = undefined;
     clearMemory();
     setSession(undefined); setChecking(true); setValidating(false); setLogoutRetry(null); setCheckError("");
-    let logoutRequested = false;
     try {
       let needsRevocation = hadSessionOrCsrf;
       if (!hadSessionOrCsrf && logoutNeedsServerCheck.current) {
@@ -200,18 +203,23 @@ function EnabledSession({ children }: { children: ReactNode }) {
           if (!(error instanceof WorkbenchError && error.status === 401 && (anonymousCodes.has(error.code) || expiredCodes.has(error.code)))) throw error;
         }
       }
-      if (needsRevocation) { logoutRequested = true; await api.logout(all); }
+      let revoked = false;
+      if (needsRevocation) {
+        try { await api.logout(all); revoked = true; }
+        catch (error) {
+          // A 401 on revocation also confirms there is no current session.
+          if (!(error instanceof WorkbenchError && error.status === 401)) throw error;
+        }
+      }
       if (!alive.current) return;
       logoutPending.current = false; logoutNeedsServerCheck.current = false; api.clear();
-      loginResult.current = all ? "已退出所有设备。" : "已退出当前设备。"; setMessage(loginResult.current);
-    } catch (error) {
-      if (!alive.current) return;
-      if (!(logoutRequested && error instanceof WorkbenchError && error.status === 401)) {
-        setMessage("退出请求尚未确认，页面中的私人内容已清除。请重试退出以确认会话撤销。"); setLogoutRetry(all);
-      } else {
-        logoutPending.current = false; logoutNeedsServerCheck.current = false; api.clear();
-        loginResult.current = "登录会话已失效，请重新登录。"; setMessage(loginResult.current);
+      if (all && !revoked) {
+        loginResult.current = "当前会话已失效，其他设备可能仍在线。请重新登录后再次退出所有设备。";
+        setMessage(loginResult.current);
       }
+    } catch {
+      if (!alive.current) return;
+      setMessage("退出请求尚未确认，页面中的私人内容已清除。请重试退出以确认会话撤销。"); setLogoutRetry(all);
     } finally { if (alive.current) setChecking(false); signingOut.current = false; }
   }
 
@@ -239,5 +247,5 @@ function EnabledSession({ children }: { children: ReactNode }) {
   const connection = session && checkError ? `${checkError} 已暂停新的操作，已接收的生成继续。` : "";
   const routineRevalidating = !!session?.authenticated && !checking && validating && !checkError && Date.parse(session.expires_at) > Date.now();
   const sessionValidation = { loginGeneration: generation.current, ...validation };
-  return <Context.Provider value={{ api, session, checking, validating, routineRevalidating, sessionValidation, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch, acceptSession, loginLocal, registerLocal, cancelLocalAuth, notifyAuthRejected, onClearMemory, loginDiagnosticId, clearLoginResult }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ api, session, checking, validating, routineRevalidating, sessionValidation, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch, acceptSession, loginLocal, registerLocal, cancelLocalAuth, notifyAuthRejected, onClearMemory, composerDraftStore, loginDiagnosticId, clearLoginResult }}>{children}</Context.Provider>;
 }

@@ -12,7 +12,7 @@ import { parseResearchQuality, researchQualityCopy, researchReasonLabel, researc
 
 export function ThinkingPhaseCard({ phase, status }: { phase: AgentThinkingPhase; status?: AgentThinkingStatus }) {
   if (!Object.hasOwn(THINKING_PHASE_LABELS, phase)) return null;
-  return <details className="wb-agent-thinking-card"><summary role="status">{THINKING_PHASE_LABELS[phase]}{status === "completed" ? " · 已完成" : "…"}</summary></details>;
+  return <div className="wb-agent-thinking-card assistant-thinking" role="status">{THINKING_PHASE_LABELS[phase]}{status === "completed" ? " · 已完成" : "…"}</div>;
 }
 export function RetrievalTraceCard({ hits, sourceArchived, summary, onOpenReport, onOpenLocalFile }: {
   hits?: RetrievalTraceHit[]; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; sourceArchived?: boolean; summary?: string; onOpenReport?: (id: string, sectionId?: string) => void;

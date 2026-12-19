@@ -3,8 +3,6 @@
 .auth-heading { text-align: center; margin-bottom: 1.6rem; }
 .auth-emblem { display: inline-grid; place-items: center; width: 3rem; height: 3rem; border-radius: 50%; background: var(--brand-soft); color: var(--brand-primary); }
 .auth-heading h1 { margin: .4rem 0 .6rem; font-size: 1.65rem; line-height: 1.3; }
-.auth-heading p { color: var(--ink-secondary); margin: .5rem 0; font-size: .9rem; line-height: 1.65; }
-.auth-heading .auth-eyebrow { margin-top: 1rem; color: var(--brand-primary); font-size: .75rem; letter-spacing: .1em; font-weight: 650; }
 .auth-form, .auth-field { display: grid; gap: .5rem; }
 .auth-form { gap: 1.1rem; }
 .auth-field label { font-size: .9rem; font-weight: 650; }

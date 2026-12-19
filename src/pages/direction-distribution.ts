@@ -1,3 +1,4 @@
+import { donutColor } from "../donut";
 import { directionDefinitions, type DirectionKey } from "../optimization";
 import type { IndexedPR } from "./InferenceMap";
 
@@ -19,8 +20,9 @@ export function directionDistribution(entries: readonly IndexedPR[]) {
   }
   return {
     total: entries.length,
-    directions: directionDefinitions.map((d) => ({
+    directions: directionDefinitions.map((d, index) => ({
       ...d,
+      color: donutColor(index, d.color),
       count: counts.get(d.key) ?? 0,
       share: entries.length
         ? ((counts.get(d.key) ?? 0) / entries.length) * 100

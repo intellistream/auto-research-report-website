@@ -388,11 +388,15 @@ def test_streaming_adapter_and_log_guard(usage, caplog):
         async with OpenAICompatibleAnswerLLMClient(
             AnswerLLMConfig(api_key=SECRET), transport=httpx.MockTransport(upstream)
         ) as client:
-            result = await client.complete([dict(role="user", content=PRIVATE)])
-            assert result.text == "hello world"
-            assert result.cost_nusd == (12000 if usage else None)
-            assert result.input_tokens == (10 if usage else None)
-            assert "hello" not in repr(result)
+            if not usage:
+                with pytest.raises(AnswerLLMError, match="^missing_go_billing_metadata$"):
+                    await client.complete([dict(role="user", content=PRIVATE)])
+            else:
+                result = await client.complete([dict(role="user", content=PRIVATE)])
+                assert result.text == "hello world"
+                assert result.cost_nusd == 12000
+                assert result.input_tokens == 10
+                assert "hello" not in repr(result)
         assert PRIVATE not in caplog.text and SECRET not in caplog.text
 
     with caplog.at_level(logging.DEBUG):
@@ -417,9 +421,10 @@ def test_opencode_paid_go_billing_guard(billing_source, caplog):
             if billing_source in {"go", "go-plus", "go-teams"}:
                 assert (await client.complete([])).cost_nusd == 12000
             else:
-                with pytest.raises(AnswerLLMError, match="^non_go_billing_source$") as caught:
+                code = "non_go_billing_source" if billing_source else "missing_go_billing_metadata"
+                with pytest.raises(AnswerLLMError, match=f"^{code}$") as caught:
                     await client.complete([])
-                assert caught.value.code == "non_go_billing_source"
+                assert caught.value.code == code
                 assert not caught.value.retryable
                 assert caught.value.__context__ is None
 
@@ -543,15 +548,19 @@ def test_answer_generator_metering_and_fallback(env, mode):
                 state, auth_session_hash=runtime_tests.fingerprint(env.tokens[runtime_tests.OWNER])
             )
             data = runtime_tests.frames(await runtime_tests.consume(handle))
-            assert data[-1]["payload"]["status"] == "completed"
+            assert data[-1]["payload"]["status"] == (
+                "failed" if mode == "no_usage" else "completed"
+            )
             text = "".join(
                 item["payload"].get("text", "") for item in data if "text" in item["payload"]
             )
             if mode == "transient":
                 # An unavailable model must not turn raw tool data into an answer.
                 assert text == "暂时无法生成回答。"
-            else:
+            elif mode == "usage":
                 assert "hello world" in text
+            else:
+                assert data[-1]["payload"]["settlementState"] == "pending"
             with env.control.connection() as db:
                 call = dict(
                     db.execute(

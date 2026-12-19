@@ -13,7 +13,7 @@ import KvBudgetTradeoff from "./KvBudgetTradeoff";
 import { kvMatcher } from "./kv-search";
 import { findExperiments, inputSizes, guideLink, guideParams, readGuideSelection, type ChangeSelection, type GuideSelection } from "./kv-experiments";
 import KvQuantizationExample, { KvCalibration } from "./KvQuantizationExample";
-import { resolveAclGraphSearch } from "./AclGraphTopic";
+import { resolveAclGraphSearch } from "./analysis-search";
 import TopicDetailLayout from "./TopicDetailLayout";
 import type { Topic } from "./TopicPages";
 import { getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";

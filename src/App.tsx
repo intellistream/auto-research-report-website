@@ -1,3 +1,4 @@
+import LoadingSkeleton from "./shell/LoadingSkeleton";
 import "./style.css";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import Dashboard from "./Dashboard";
@@ -29,6 +30,7 @@ import {
   GitPullRequest,
   Layers,
   Menu,
+  MessageSquare,
   Search,
   ShieldCheck,
   X,
@@ -229,8 +231,8 @@ export default function App() {
             日报档案
           </NavLink>
           <NavLink to="/research">
-            <Search size={18} />
-            研究查询
+            <MessageSquare size={18} />
+            研究助手
           </NavLink>
           <NavLink to={"/reports/" + currentReportId}>
             <BookOpen size={18} />
@@ -311,7 +313,7 @@ export default function App() {
             </Link>{" "}
             <ChevronRight size={13} />
             <span>
-              {research ? "研究查询" : location.pathname === "/"
+              {research ? "研究助手" : location.pathname === "/"
                 ? "优化总览"
                 : location.pathname === "/reports"
                   ? "日报档案"
@@ -333,7 +335,7 @@ export default function App() {
         </header>
         <main id="main-content" tabIndex={-1}>
           {authRoute ? (
-            <Suspense fallback={<div className="loading">正在打开登录页面…</div>}>
+            <Suspense fallback={<LoadingSkeleton layout="form" label="正在打开登录页面…" />}>
               <Routes><Route path="/login" element={<AuthLoginPage />} /><Route path="/register" element={<AuthRegisterPage />} /></Routes>
             </Suspense>
           ) : workbenchRoute ? <ResearchQuery /> : error ? (
@@ -341,7 +343,7 @@ export default function App() {
               {error}
             </State>
           ) : !catalog ? (
-            <div className="loading">正在加载日报档案…</div>
+            <LoadingSkeleton layout="page" label="正在加载日报档案…" />
           ) : (
             <Routes>
               <Route path="/" element={<Dashboard catalog={catalog} />} />
@@ -713,7 +715,7 @@ function Reader({ catalog }: { catalog: Catalog }) {
         {error}
       </State>
     );
-  if (!report) return <div className="loading">正在校验并加载报告…</div>;
+  if (!report) return <LoadingSkeleton layout="page" label="正在校验并加载报告…" />;
   const toc = [
     { key: "summary", title: "一 本日归纳" },
     { key: "flow", title: "二 推理流程与优化位置" },
@@ -963,7 +965,7 @@ function Evidence({ catalog }: { catalog: Catalog }) {
   if (!item) return <State title="报告不存在">请返回档案选择报告。</State>;
   if (item.status !== "available") return <ReportState item={item} />;
   if (!report || !run)
-    return <div className="loading">正在加载条目与来源…</div>;
+    return <LoadingSkeleton layout="page" label="正在加载条目与来源…" />;
   const entry = entriesOf(report).find((e) => e.card.work_id === work);
   if (!entry)
     return (
@@ -1155,7 +1157,7 @@ function Run({ catalog }: { catalog: Catalog }) {
   if (!item)
     return <State title="运行记录不存在">请从日报档案选择版本。</State>;
   if (item.status !== "available") return <ReportState item={item} />;
-  if (!report || !run) return <div className="loading">正在加载处理记录…</div>;
+  if (!report || !run) return <LoadingSkeleton layout="page" label="正在加载处理记录…" />;
   const es = entriesOf(report),
     shown = es.filter(
       (e) =>

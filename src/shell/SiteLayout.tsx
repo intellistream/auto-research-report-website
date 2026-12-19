@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   ChartColumn,
@@ -10,19 +10,23 @@ import {
   Github,
   Menu,
   Moon,
+  MessageSquare,
   Search,
   Sun,
-  Users,
   X,
 } from "lucide-react";
-import { Link, NavLink, useLocation } from "react-router-dom";
+import { clearHomeQuestion } from "../pages/research-prefill";
+import { Link, NavLink, useLocation, useNavigationType } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
-import { preloadTopicDirectory } from "../pages/topic-directory-loader";
+import { TopicDirectoryRoute } from "../pages/reader-pages";
 import { workbenchEntry } from "../pages/workbench-api";
 import DeferredCommandSearch from "./DeferredCommandSearch";
+import { ReaderTools } from "./ReaderTools";
 import ResearchAssistant from "./ResearchAssistant";
 import WorkbenchSelectionAssistant from "./WorkbenchSelectionAssistant";
 import "./shell.css";
+import "../styles/edition.css";
+import "../styles/directories.css";
 import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
 
 function getPublicMirrorOrigin(): { href: string; host: string } | undefined {
@@ -42,6 +46,17 @@ function getInitialTheme(): "light" | "dark" {
   return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
 }
 
+const searchShortcut = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+
+function InferenceLabLink() {
+  return (
+    <a className="site-inference-lab" href="https://ws.sage.org.ai/" target="_blank" rel="noopener noreferrer"
+      aria-label="推理实验室（在新标签页打开）">
+      推理实验室 <ArrowUpRight size={14} aria-hidden />
+    </a>
+  );
+}
+
 export default function SiteLayout({
   catalog,
   days,
@@ -53,29 +68,65 @@ export default function SiteLayout({
   wide?: boolean;
   children: ReactNode;
 }) {
-  const { pathname } = useLocation();
-  const previousPath = useRef(pathname);
   const mainRef = useRef<HTMLElement>(null);
+  const { pathname, search } = useLocation();
+  useEffect(() => {
+    const params = new URLSearchParams(search);
+    const day = pathname.match(/^\/reports\/\d{4}-(\d{2})-(\d{2})$/);
+    const views: Record<string,string> = { analysis: "专题剖析", evidence: "PR 与趋势", report: "研究报告" };
+    const titles: Record<string,string> = { "/reports": "日报档案", "/topics": "技术专题", "/contributors": "贡献者", "/research": "研究助手", "/login": "登录", "/register": "注册" };
+    const update = () => {
+      let title = titles[pathname];
+      if (day) title = Number(day[1]) + " 月 " + Number(day[2]) + " 日日报";
+      if (pathname.startsWith("/topics/")) {
+        const name = pathname.endsWith("/speculative-decoding") ? "推测解码" : mainRef.current?.querySelector("h1")?.textContent?.trim();
+        title = [name || "技术专题", views[params.get("view") ?? ""]].filter(Boolean).join(" · ");
+      }
+      if (pathname.startsWith("/group-mods")) {
+        const name = mainRef.current?.querySelector("h1")?.textContent?.trim();
+        title = name && name !== "组内 MOD" ? name + " · 组内 MOD" : "组内 MOD";
+      }
+      const next = title ? title + " · 推理性能研报" : "推理性能研报";
+      if (document.title !== next) document.title = next;
+    };
+    update();
+    if (!mainRef.current || !/^\/(topics|group-mods)/.test(pathname)) return;
+    const observer = new MutationObserver(update);
+    observer.observe(mainRef.current, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, [pathname, search]);
+  const navigation = useNavigationType();
+  const previousPath = useRef(pathname);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [assistantHidden, setAssistantHidden] = useState(false);
+  const menuToggle = useRef<HTMLButtonElement>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
 
   useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
 
   const legacyWorkbenchChat = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && import.meta.env.VITE_CHAT_API_URL?.trim() === "/api/chat";
+  const workbenchAssistant = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const privateResearch = /^\/research(?:\/|$)/.test(pathname) && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
-  const reading = pathname.startsWith("/reports/");
-  const latestDay = days[0];
+  const authPage = pathname === "/login" || pathname === "/register";
+  const showLauncher = !privateResearch && !authPage;
   const mirrorOrigin = getPublicMirrorOrigin();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!["/research", "/login", "/register"].includes(pathname)) clearHomeQuestion();
     setMobileMenuOpen(false);
     if (previousPath.current === pathname) return;
     previousPath.current = pathname;
-    window.scrollTo(0, 0);
-    mainRef.current?.focus({ preventScroll: true });
-  }, [pathname]);
+    // The overview restores its position after the asynchronous index loads.
+    if (pathname !== "/" || navigation !== "POP") {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    }
+    const main = mainRef.current;
+    if (main) {
+      // A route change moves the reading cursor. Explicit skip-link focus keeps its indicator.
+      main.dataset.routeFocus = "true";
+      main.focus({ preventScroll: true });
+    }
+  }, [pathname, navigation]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -101,6 +152,21 @@ export default function SiteLayout({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest(".site-nav-mobile, .site-mobile-toggle")) setMobileMenuOpen(false);
+    };
+    const largeScreen = window.matchMedia?.("(min-width: 1441px)");
+    const closeOnResize = () => { if (largeScreen.matches) setMobileMenuOpen(false); };
+    document.addEventListener("pointerdown", outside);
+    largeScreen?.addEventListener?.("change", closeOnResize);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      largeScreen?.removeEventListener?.("change", closeOnResize);
+    };
+  }, [mobileMenuOpen]);
+
   function toggleTheme() {
     const next = theme === "light" ? "dark" : "light";
     setTheme(next);
@@ -113,13 +179,18 @@ export default function SiteLayout({
   }
 
   return (
-    <WorkbenchSelectionAssistant hideLauncher={privateResearch} hidden={assistantHidden || pathname === "/login" || pathname === "/register"}>
+    <WorkbenchSelectionAssistant
+      showLauncher={showLauncher}
+      reportChat={legacyWorkbenchChat}
+      hidden={authPage || searchOpen || mobileMenuOpen}
+    >
     <div className="docx-preview site-shell-root">
       <a
         className="docx-skip"
         href="#main-content"
         onClick={(event) => {
           event.preventDefault();
+          if (mainRef.current) delete mainRef.current.dataset.routeFocus;
           mainRef.current?.focus();
         }}
       >
@@ -136,14 +207,19 @@ export default function SiteLayout({
         </div>
       )}
 
-      <header className="site-header">
+      <header className="site-header" onKeyDown={event => {
+        if (event.key === "Escape" && mobileMenuOpen) {
+          setMobileMenuOpen(false);
+          menuToggle.current?.focus({ preventScroll: true });
+        }
+      }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setMobileMenuOpen(false); }}>
         <div className="site-header-inner">
           <Link className="site-brand" to="/" aria-label="社区研报首页">
             <span className="site-brand-emblem" aria-hidden="true">
-              <Activity size={19} strokeWidth={2.3} />
+              <BrandMark size={19} />
             </span>
             <span className="site-brand-text">
-              <strong>推理性能研报</strong>
+              <strong>推理<span className="brand-detail">性能</span>研报</strong>
               <small translate="no">SAGE · INFERENCE RESEARCH</small>
             </span>
           </Link>
@@ -153,28 +229,21 @@ export default function SiteLayout({
               <Compass size={15} aria-hidden />
               优化总览
             </NavLink>
-            <NavLink to="/reports" end>
+            <NavLink to="/reports">
               <CalendarDays size={15} aria-hidden />
               日报档案
             </NavLink>
-            <NavLink to="/topics" onPointerEnter={preloadTopicDirectory} onFocus={preloadTopicDirectory}>
+            <NavLink to="/topics" onPointerEnter={TopicDirectoryRoute.preload} onFocus={TopicDirectoryRoute.preload}>
               <BookOpen size={15} aria-hidden />
               技术专题
             </NavLink>
             <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
             <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
-            <NavLink to="/research">
-              <Search size={15} aria-hidden />
-              研究查询
+            <NavLink className="primary-research" to="/research">
+              <MessageSquare size={15} aria-hidden />
+              研究助手
             </NavLink>
-            <Link to="/reports/latest" aria-current={reading ? "page" : undefined}>
-              <Activity size={15} aria-hidden />
-              研报阅读
-            </Link>
-            <NavLink to="/contributors">
-              <Users size={15} aria-hidden />
-              贡献者
-            </NavLink>
+            <InferenceLabLink />
           </nav>
 
           <div className="site-header-actions">
@@ -182,11 +251,11 @@ export default function SiteLayout({
               type="button"
               className="site-search-trigger"
               onClick={() => setSearchOpen(true)}
-              aria-label="全局检索 PR、日报、专题与 MOD（快捷键 Ctrl+K）"
+              aria-label="全站搜索"
             >
               <Search size={15} aria-hidden />
-              <span className="site-search-placeholder">检索 PR / 日报 / 专题 / MOD…</span>
-              <kbd aria-hidden="true">Ctrl K</kbd>
+              <span className="site-search-placeholder">全站搜索</span>
+              <kbd aria-hidden="true">{searchShortcut}</kbd>
             </button>
 
             <button
@@ -201,45 +270,40 @@ export default function SiteLayout({
 
             <button
               type="button"
+              ref={menuToggle}
               className="site-icon-btn site-mobile-toggle"
+              aria-controls={mobileMenuOpen ? "site-nav-menu" : undefined}
               aria-expanded={mobileMenuOpen}
               aria-label={mobileMenuOpen ? "收起导航菜单" : "展开导航菜单"}
               onClick={() => setMobileMenuOpen((v) => !v)}
             >
-              {mobileMenuOpen ? <X size={19} aria-hidden /> : <Menu size={19} aria-hidden />}
+              <span className="more-label">更多</span>{mobileMenuOpen ? <X size={19} aria-hidden /> : <Menu size={19} aria-hidden />}
             </button>
             <WorkbenchAccount />
           </div>
         </div>
 
         {mobileMenuOpen && (
-          <nav className="site-nav-mobile" aria-label="移动端主导航">
+          <nav id="site-nav-menu" onClick={() => setMobileMenuOpen(false)} className="site-nav-mobile" aria-label="移动端主导航">
             <NavLink to="/" end>
               <Compass size={16} aria-hidden />
               优化总览
             </NavLink>
-            <NavLink to="/reports" end>
+            <NavLink to="/reports">
               <CalendarDays size={16} aria-hidden />
               日报档案
             </NavLink>
-            <NavLink to="/topics" onPointerEnter={preloadTopicDirectory} onFocus={preloadTopicDirectory}>
+            <NavLink to="/topics" onPointerEnter={TopicDirectoryRoute.preload} onFocus={TopicDirectoryRoute.preload}>
               <BookOpen size={16} aria-hidden />
               技术专题
             </NavLink>
             <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
             <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
-            <NavLink to="/research">
-              <Search size={16} aria-hidden />
-              研究查询
+            <NavLink className="primary-research" to="/research">
+              <MessageSquare size={16} aria-hidden />
+              研究助手
             </NavLink>
-            <Link to="/reports/latest" aria-current={reading ? "page" : undefined}>
-              <Activity size={16} aria-hidden />
-              研报阅读{latestDay ? `（${latestDay}）` : ""}
-            </Link>
-            <NavLink to="/contributors">
-              <Users size={16} aria-hidden />
-              贡献者
-            </NavLink>
+            <InferenceLabLink />
           </nav>
         )}
       </header>
@@ -247,14 +311,17 @@ export default function SiteLayout({
       <WorkbenchSessionNotice />
 
       <div className="docx-workspace site-workspace">
-        <main
-          className={wide ? "docx-main docx-main-wide" : "docx-main"}
-          id="main-content"
-          ref={mainRef}
-          tabIndex={-1}
-        >
-          {children}
-        </main>
+        <ReaderTools>
+          <main
+            className={wide ? "docx-main docx-main-wide" : "docx-main"}
+            id="main-content"
+            ref={mainRef}
+            onBlur={event => { delete event.currentTarget.dataset.routeFocus; }}
+            tabIndex={-1}
+          >
+            {children}
+          </main>
+        </ReaderTools>
       </div>
 
       <footer className="site-footer">
@@ -262,13 +329,10 @@ export default function SiteLayout({
           <div className="site-footer-brand">
             <div className="site-footer-logo">
               <span className="site-brand-emblem small" aria-hidden="true">
-                <Activity size={15} strokeWidth={2.3} />
+                <BrandMark size={15} />
               </span>
               <strong>SAGE · 推理性能研报</strong>
             </div>
-            <p>
-              持续追踪 <code>vLLM</code> 与 <code>vLLM Ascend</code> 社区工程改动及前沿论文，按推理全生命周期定位优化机制、性能边界与原始代码证据。
-            </p>
             <div className="site-footer-communities" aria-label="覆盖来源">
               <span>
                 <i className="dot-vllm" /> vLLM Upstream
@@ -290,13 +354,16 @@ export default function SiteLayout({
                   <Link to="/">推理优化总览</Link>
                 </li>
                 <li>
-                  <Link to="/reports">历史日报档案</Link>
+                  <Link to="/reports">日报档案</Link>
+                </li>
+                <li>
+                  <Link to="/reports/latest">最新一期</Link>
                 </li>
                 <li>
                   <Link to="/topics">技术专题综述</Link>
                 </li>
                 <li>
-                  <Link to="/contributors">项目贡献者</Link>
+                  <Link to="/group-mods">组内 MOD</Link>
                 </li>
               </ul>
             </div>
@@ -327,19 +394,14 @@ export default function SiteLayout({
                     vLLM Ascend GitHub <ArrowUpRight size={13} aria-hidden />
                   </a>
                 </li>
+                <li>
+                  <Link to="/contributors">贡献者</Link>
+                </li>
               </ul>
             </div>
           </div>
         </div>
 
-        <div className="site-footer-bottom">
-          <span>每一条工程进展均保留原始 PR 链接与版本校验 · 只读研究门户</span>
-          <span>北京时间 (Asia/Shanghai){latestDay ? ` · 最新收录至 ${latestDay}` : ""}</span>
-          <button className="research-assistant-visibility" type="button"
-            aria-pressed={!assistantHidden} onClick={() => setAssistantHidden(value => !value)}>
-            {assistantHidden ? "显示浮动提问入口" : "隐藏浮动提问入口"}
-          </button>
-        </div>
       </footer>
 
       <DeferredCommandSearch
@@ -348,8 +410,16 @@ export default function SiteLayout({
         days={days}
         catalog={catalog}
       />
-      <ResearchAssistant raised={legacyWorkbenchChat} hidden={(import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat) || assistantHidden || privateResearch || pathname === "/login" || pathname === "/register"} />
+      {!workbenchAssistant && <ResearchAssistant hidden={!showLauncher || searchOpen || mobileMenuOpen} />}
     </div>
     </WorkbenchSelectionAssistant>
   );
+}
+
+function BrandMark({ size }: { size: number }) {
+  if (import.meta.env.VITE_WORKBENCH_MODE !== "enabled") return <Activity size={size} strokeWidth={2.3} />;
+  return <svg viewBox="0 0 36 36" width="100%" height="100%" focusable="false">
+    <path fill="#577bff" d="M1 10 18 1l17 9-17 9z"/>
+    <path fill="currentColor" d="m1 18 6-3 11 6 11-6 6 3-17 9zm0 8 6-3 11 6 11-6 6 3-17 9z"/>
+  </svg>;
 }

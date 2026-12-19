@@ -1,3 +1,4 @@
+import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-problems";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -11,7 +12,6 @@ import index from "../../../public/group-research/index.json";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
 import { modTopicProblems, relatedResearchMods, researchTopicLinks } from "./research-topics";
 import TopicDetailLayout from "../../pages/TopicDetailLayout";
-import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-analysis";
 import { directions } from "../../pages/control-plane-directions";
 import parallelProblems from "../../pages/distributed-parallel-data/problems.json";
 import { INFERENCE_DIAGNOSIS_PROBLEMS } from "../../pages/inference-diagnosis";
@@ -143,7 +143,6 @@ describe("research overview and preserved snapshot routes", () => {
       "e4488783eb1150f030094058feec8feae5337082/MOD_METADATA.json", "problem=shared-prefix-hbm-reads", "problem=p2"])
       expect(detail).toContain(text);
     expect(render("/group-mods?researchMod=" + id + "&section=compare")).toContain("没有同条件对测");
-    expect(render("/group-mods?snapshot=" + index.currentSnapshotId)).toContain("正在核验并打开组内 MOD 数据");
     const superload = render("/group-mods?researchMod=superload");
     for (const text of ["打包前的连接器入口", "固定 8 页", "378 MiB", "192 个计时请求", "增 16.6%"]) expect(superload).toContain(text);
   });
@@ -151,9 +150,6 @@ describe("research overview and preserved snapshot routes", () => {
   it("shows all 84 research cards in the original directory and opens a full profile", () => {
     const directory = render("/group-mods");
     expect(directory.match(/<article /g)).toHaveLength(84);
-    expect(directory).toContain('class="gm-stage-distribution"');
-    expect(directory).toContain('class="gm-filters"');
-    expect(directory).toContain('class="gm-grid"');
     for (const mod of researchAtlas.mods) {
       expect(directory).toContain('aria-label="' + mod.displayName + '"');
       expect(Object.values(mod.summary).every(text => text.trim().length > 0)).toBe(true);
@@ -279,4 +275,13 @@ describe("research overview and preserved snapshot routes", () => {
     const core = render("/group-mods?researchMod=core-attention-boundary&section=compare");
     for (const text of ["24,696 → 27,814", "67.98 → 70.52", "10/10 → 8/10", "双 rank 搜索分支生效待证"]) expect(core).toContain(text);
   });
+});
+
+it("treats 投机解码 and 推测解码 as aliases without renaming research projects", () => {
+  const ids = (search: string) => filterResearchMods(researchAtlas, new URLSearchParams({ search })).map(mod => mod.id);
+  expect(ids("投机解码").length).toBeGreaterThan(0);
+  expect(ids("推测解码")).toEqual(ids("投机解码"));
+  const category = researchAtlas.categories.find(item => item.name === "投机解码");
+  expect(category).toBeDefined();
+  expect(render("/group-mods?category=" + category!.id)).toContain("查看 " + researchAtlas.mods.filter(m => m.classification === category!.id).length + " 项");
 });

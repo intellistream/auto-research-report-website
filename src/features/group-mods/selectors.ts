@@ -8,8 +8,9 @@ export const questionKinds:Record<string,string>={evidence_gap:"证据缺口",va
 export const normalize=(s:string)=>s.normalize("NFKC").trim().toLocaleLowerCase();
 
 export function searchMods(rows:ModSearch[],query:string) {
- const q=normalize(query);
- return rows.filter(m=>normalize([m.displayName,...m.aliases,m.problemSummary,...m.maintainerNames,...(m.relatedWorks||[])].join(" ")).includes(q));
+ const canonical = (value: string) => normalize(value).replaceAll("投机解码", "推测解码");
+ const q=canonical(query);
+ return rows.filter(m=>canonical([m.displayName,m.eligibilityLabel,...m.aliases,m.problemSummary,...m.maintainerNames,...(m.relatedWorks||[])].join(" ")).includes(q));
 }
 export function relationState(bundle:Bundle,modId:string) {
  const rows=bundle.payload.relations.filter(r=>r.modId===modId);

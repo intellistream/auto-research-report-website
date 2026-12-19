@@ -1,4 +1,3 @@
-export const agentStyles: string;
 export interface LiveFixture {
   origin: string; version: number; tableCount?: number; sqliteVersion?: string;
   studyId: string; reports: string[]; reportVersions: Record<string, string>;

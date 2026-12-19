@@ -17,17 +17,18 @@ type FileProps = {
   state: AgentWorkspaceState;
   localFiles: ReturnType<typeof useScopedLocalFiles>;
   localFilesApi: WorkbenchLocalFilesApi;
+  prefillDisabled: boolean;
   dispatch: (action: AgentWorkspaceAction) => void;
   setComposerNotice: (notice: string) => void;
 };
 
-export function ComposerFiles({ dialogs: { fileUpload, filesChanged }, state, localFiles, localFilesApi, dispatch, setComposerNotice }: FileProps) {
+export function ComposerFiles({ dialogs: { fileUpload, filesChanged }, state, localFiles, localFilesApi, dispatch, setComposerNotice, prefillDisabled }: FileProps) {
   return <>
           {!fileUpload && <FileTransfers transfers={localFiles.transfers} onRetry={item => void localFiles.retryTransfer(item)} onDismiss={localFiles.dismissTransfer} />}
           {localFiles.error && <p role="alert" className="wb-agent-composer-notice">{localFiles.error}<button type="button" onClick={localFiles.refresh}>重试读取文件</button></p>}
           <div className="wb-composer-files">{localFiles.files.filter(file => file.state === "processing" || file.state === "failed" || state.composer.excludedFileIds?.includes(file.fileId)).map(file => <article key={file.fileId}>
             <strong>{file.filename}</strong><WorkbenchLocalFileStatus file={file} />
-            {file.state !== "failed" && <label><input type="checkbox" checked={state.composer.excludedFileIds?.includes(file.fileId) || false} onChange={event => {
+            {file.state !== "failed" && <label><input type="checkbox" disabled={prefillDisabled} checked={state.composer.excludedFileIds?.includes(file.fileId) || false} onChange={event => {
               const ids = new Set(state.composer.excludedFileIds); if (event.target.checked) ids.add(file.fileId); else ids.delete(file.fileId);
               dispatch({ type: "COMPOSER", patch: { excludedFileIds: [...ids], references: state.composer.references.filter(ref => !ids.has(ref.fileId || "")) } });
             }} />本轮略过</label>}
@@ -36,7 +37,7 @@ export function ComposerFiles({ dialogs: { fileUpload, filesChanged }, state, lo
   </>;
 }
 
-export function WorkbenchFileDialogs({ dialogs, state, localFiles, localFilesApi, dispatch, setComposerNotice,
+export function WorkbenchFileDialogs({ dialogs, state, localFiles, localFilesApi, dispatch, setComposerNotice, prefillDisabled,
   floating, rawNotesApi, canWrite, focusComposer, onNotesChanged }: FileProps & {
   floating?: boolean;
   rawNotesApi: NotesClientLike;
@@ -61,7 +62,7 @@ export function WorkbenchFileDialogs({ dialogs, state, localFiles, localFilesApi
         onReturn={returnFromUpload} onUpload={uploadFiles} onRetry={item => void localFiles.retryTransfer(item)} onDismiss={localFiles.dismissTransfer} onChanged={uploadsChanged} />
       : <>
         {fileReader && <div hidden={!readingFile} className="wb-file-reader-view"><WorkbenchLocalFileReader key={fileReader.fileId} api={localFilesApi} notesApi={rawNotesApi} fileId={fileReader.fileId} context={fileReader.context} anchor={fileReader.anchor} backLabel={fileReader.fromAnswer ? "返回回答" : filesMode === "manage" ? "文件管理" : "返回选材"} active={readingFile} canWrite={canWrite()}
-          onSelectSegment={floating ? undefined : (segment, filename) => {
+          onSelectSegment={floating || prefillDisabled ? undefined : (segment, filename) => {
             setFilesMode(null); setFileReader(undefined);
             if (!state.activeProjectId) { setComposerNotice("请先在左侧选择或新建所属项目"); return; }
             if (state.composer.excludedFileIds?.includes(segment.fileId)) { setComposerNotice("该文件已选择本轮略过，请先取消略过。"); return; }
@@ -79,9 +80,9 @@ export function WorkbenchFileDialogs({ dialogs, state, localFiles, localFilesApi
         <div hidden={readingFile}>{fileListOpened && <>
         <WorkbenchLocalFilesPanel key={filesMode} api={localFilesApi} context={filesMode === "manage" ? { manage: true } : filesMode === "study" && state.activeProjectId ? { studyId: state.activeProjectId } : { sessionId: state.activeSessionId! }}
           projects={state.projects} sessions={state.sessions} canWrite={canWrite()} onChanged={filesChanged} onOpen={openManagedFile} onUpload={() => void openFileUpload(filesMode)} uploadDisabled={!uploadTargetReady(uploadScope(filesMode))}
-          selectedIds={state.composer.references.flatMap(ref => ref.fileId ? [ref.fileId] : [])} onSelect={selectLocalFileReference} selectionScope={{ sessionId: state.activeSessionId, studyId: state.activeProjectId }} />
+          selectedIds={state.composer.references.flatMap(ref => ref.fileId ? [ref.fileId] : [])} onSelect={prefillDisabled ? undefined : selectLocalFileReference} selectionScope={{ sessionId: state.activeSessionId, studyId: state.activeProjectId }} />
           {filesMode === "manage" && <WorkbenchLocalNotesLibrary key={filesRevision} api={rawNotesApi} onOpen={(anchor, sessionId) => setFileReader({ fileId: anchor.fileId, anchor, context: { sessionId } })} />}
-          {filesMode === "session" && state.activeSessionId && <WorkbenchNoteReferencePicker notesApi={rawNotesApi} sessionId={state.activeSessionId} projectId={state.activeProjectId || undefined} onSelect={reference => { dispatch({ type: "ADD_REFERENCE", reference }); setFilesMode(null); focusComposer(); }} />}
+          {filesMode === "session" && !prefillDisabled && state.activeSessionId && <WorkbenchNoteReferencePicker notesApi={rawNotesApi} sessionId={state.activeSessionId} projectId={state.activeProjectId || undefined} onSelect={reference => { dispatch({ type: "ADD_REFERENCE", reference }); setFilesMode(null); focusComposer(); }} />}
         </>}
         </div>
       </>}

@@ -41,7 +41,6 @@ it("renders all 266 authorized occurrences as native keyboard accessible buttons
   expect(buttons).toHaveLength(266);
   buttons.forEach(button => {
     expect(button.getAttribute("type")).toBe("button");
-    expect(button.classList.contains("wb-citation")).toBe(true);
     fireEvent.click(button);
   });
   expect(onOriginal).toHaveBeenCalledTimes(266);

@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { identityText } from "./workbench-admin-model";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { errorMessage, isAbort, type AdminRecord, type AdminReport, type Job, type Member, type ResearchFilters, type WorkbenchApi } from "./workbench-api";
@@ -79,10 +80,10 @@ export default function WorkbenchAdminResearch({ api, available }: { api: Workbe
         {record.status === "failed" && <Notice>{generationFailureLabel(record.errorCode)}；本记录{record.reportId ? "有关联报告" : "没有报告"}。</Notice>}{!!record.stageHistory?.length && <details><summary>执行阶段记录</summary><ol>{record.stageHistory.map((stage,index) => <li key={index}>{workbenchStageLabels[stage] || "阶段未提供"}</li>)}</ol></details>}{record.reportId ? <><button disabled={!available} aria-expanded={expandedRecord === record.id} aria-controls={`wb-record-report-${record.id}`} onClick={() => setExpandedRecord(old => old === record.id ? undefined : record.id)}>{expandedRecord === record.id ? "收起报告" : "查看报告"}</button>
           {expandedRecord === record.id && <section className="wb-record-report" id={`wb-record-report-${record.id}`} aria-label="本条记录的报告"><InlineAdminReport key={record.reportId} api={api} id={record.reportId} available={available} /></section>}</> : <p className="wb-meta">尚无报告。</p>}</>
         : report ? <><p className="wb-meta">所属成员：{identityText(report.userId, report.githubLogin, report.username)} · 原研究：{report.studyName || report.studyId}</p><AdminReportContent api={api} report={report} available={available} /></>
-          : <Notice>正在读取记录…</Notice>}
+          : <LoadingSkeleton layout="inline" label="正在读取记录…" />}
     </section> : kind === "records" ? records.length ? <AllGenerationTable entries={records.map(row => ({ ...row, ownerId: row.userId, error: row.status === "failed" ? generationFailureLabel(row.errorCode) : undefined }))} available={available} onRecord={id => setSelected({type:"record",id})} /> : !loading && !error && <p className="wb-empty">当前筛选没有生成记录</p>
       : reports.length ? <ReportArchiveTable entries={reports.map(row => ({ ...row, ownerId:row.userId, readableUntil:row.userReadableUntil, archived:row.reportArchived, contentReady:row.contentState === "ready" }))} available={available} onReport={id => setSelected({type:"report",id})} /> : !loading && !error && <p className="wb-empty">当前筛选没有报告</p>}
-    {loading && <Notice>正在读取{kind === "records" ? "生成记录" : "报告存档"}…</Notice>}{!selected && cursor && <button disabled={!available || loading} onClick={() => void more()}>加载更多</button>}
+    {loading && <LoadingSkeleton layout="inline" label={kind === "records" ? "正在读取生成记录…" : "正在读取报告存档…"} />}{!selected && cursor && <button disabled={!available || loading} onClick={() => void more()}>加载更多</button>}
   </section>;
 }
 
@@ -102,5 +103,5 @@ function InlineAdminReport({ api, id, available }: { api: WorkbenchApi; id: stri
     return () => controller.abort();
   }, [api, id, available, attempt]);
   if (error) return <Notice error>{error}<button disabled={!available} onClick={() => setAttempt(value => value + 1)}>重新读取报告信息</button></Notice>;
-  return report ? <AdminReportContent api={api} report={report} available={available} /> : <Notice>正在读取报告信息…</Notice>;
+  return report ? <AdminReportContent api={api} report={report} available={available} /> : <LoadingSkeleton layout="inline" label="正在读取报告信息…" />;
 }

@@ -550,7 +550,7 @@ def test_v3_upgrade_preserves_feedback_and_enables_results(feedback_env):
     migrated = FeedbackStore(store.path.parent.parent)
     assert migrated.receipt("owner", "seed")["id"] == fid
     with migrated.transaction() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
     assert save_advice((migrated, resolver, fid, budget))["status"] == "suggested"
 
 

@@ -8,6 +8,13 @@ import { publicDailyIntro } from "./public-reader-notes";
 export const PUBLIC_PROJECTION = "public-text-v1";
 const HASH = /^[a-f0-9]{64}$/;
 export type PublicSource = { kind: "daily" | "topic" | "page"; id: string; version: string; surface?: "analysis" };
+/** Native articles and their archived page projections share reader capabilities. */
+export function readerKind(source: PublicSource): PublicSource["kind"] {
+  if (source.kind !== "page") return source.kind;
+  if (/^topics(?:-|$)/.test(source.id)) return "topic";
+  if (/^reports-/.test(source.id)) return "daily";
+  return "page";
+}
 export type PublicTarget = { dailyReportId: string; anchor: string; title?: string };
 export type PublicSelection = { source: PublicSource; target: PublicTarget; highlightText: string; blockPointer: string; endBlockPointer?: string; start: number; end: number };
 export type PublicProjection = ReadonlyMap<string, string>;

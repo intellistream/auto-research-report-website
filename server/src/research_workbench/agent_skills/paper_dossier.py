@@ -9,10 +9,63 @@ from ..project_evidence.resolver import fail
 from .claim_checks import verified_fact
 from .evidence_packet import coverage, fully_read
 from .paper_index import VERSION, digest, index
+from .workflow_specs import WORKFLOWS
 
 
 def reject():
     raise fail(409, "source_unavailable")
+
+
+def require_final(db, run, aid, revision):
+    """Authorize the exact durable output, never a cumulative draft cursor."""
+    row = db.execute(
+        "SELECT r.skill_key,r.checkpoint_json,a.kind FROM agent_skill_runs r "
+        "JOIN agent_skill_artifacts a ON a.run_id=r.run_id "
+        "WHERE r.run_id=? AND r.state='completed' AND r.workflow_version='research-v2' "
+        "AND a.artifact_id=? AND a.revision=? AND a.state='ready' "
+        "AND json_extract(a.body_json,'$.state')='ready' "
+        "AND json_extract(a.body_json,'$.id')=a.artifact_id "
+        "AND json_extract(a.body_json,'$.revision')=a.revision "
+        "AND json_extract(a.body_json,'$.runId')=r.run_id "
+        "AND json_extract(a.body_json,'$.kind')=a.kind",
+        (run, aid, revision),
+    ).fetchone()
+    if not row:
+        raise fail(409, "draft_not_accepted")
+    skill, raw, kind = row
+    cp = json.loads(raw)
+    if "turn" in cp:
+        turn = cp["turn"]
+        if (
+            cp.get("accepted") == aid
+            and turn["kind"] == kind
+            and turn["intent"] in ("revise", "append_ablation")
+            and revision == turn["ref"]["revision"] + 1
+        ):
+            return
+        raise fail(409, "draft_not_accepted")
+    # Legacy plans published only their terminal stage. In particular the
+    # last partial note might be a supplementary fragment, never promote it.
+    stages = WORKFLOWS[skill]
+    role = stages[-1]
+    if skill == "paper_reading" and kind == "reading_note" and "requestBytes" in cp["paper"]:
+        role = stages[1]
+    if (
+        kind != role.requiredOutputKind
+        or not db.execute(
+            "SELECT 1 FROM research_stage_record WHERE run_id=? AND artifact_id=? AND stage=? AND part=-2",
+            (run, aid, role.stageKey),
+        ).fetchone()
+    ):
+        raise fail(409, "draft_not_accepted")
+
+
+def require_turn_base(db, cp):
+    ref = cp["turn"]["ref"]
+    edge = [ref["runId"], ref["artifactId"], ref["revision"]]
+    if cp["parents"] != [edge]:
+        raise fail(409, "draft_not_accepted")
+    require_final(db, *edge)
 
 
 def validate(store, db, control, identity, row, manifest):
@@ -147,12 +200,38 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
         for m in manifest.materials
         if m.selected
     ]
+    # A turn is a single, explicitly scoped reread. Require both a complete
+    # original dossier and exact delivery of the frozen target. Never add
+    # parent SIDs to this call's cursor or label it as a new full reading.
+    scoped = spans
+    if "turn" in cp:
+        require_turn_base(db, cp)
+        target = cp["turn"]["spanIds"]
+        if not target or packet["spanIds"] != target or len(cp["parents"]) != 1:
+            reject()
+        original = db.execute(
+            "SELECT body_json FROM research_dossier WHERE run_id=? AND id=? AND revision=?",
+            cp["parents"][0],
+        ).fetchone()
+        if not original or not coverage(spans, json.loads(original[0])["sent"])["full"]:
+            reject()
+        scoped = {sid: spans[sid] for sid in target}
     stats = {
-        eid: coverage({i: s for i, s in spans.items() if s["evidenceId"] == eid}, sent, cited)
+        eid: coverage({i: s for i, s in scoped.items() if s["evidenceId"] == eid}, sent, cited)
         | issue
         for eid, issue in issues.items()
     }
-    for stat in stats.values():
+    for eid, stat in stats.items():
+        # The same parent sentence can appear at multiple stage revisions.
+        stat["inheritedFacts"] = len(
+            {
+                _fact_identity(claim, scoped)
+                for claim in inherited.values()
+                if all(i in scoped and scoped[i]["evidenceId"] == eid for i in claim["spanIds"])
+            }
+        )
+        if "turn" in cp:
+            stat["restricted"] = True
         stat["full"] = fully_read(stat)
     body = dict(
         key=key,
@@ -191,6 +270,15 @@ def save(db, row, manifest, artifact, attempt, packet, spans, issues, claims, un
     return stats
 
 
+def _fact_identity(claim, spans):
+    span = spans[claim["spanIds"][0]]
+    return (
+        (span["sourceKey"], span["page"]),
+        claim["statement"],
+        tuple(sorted(claim["conditions"].items())),
+    )
+
+
 def public_facts(body, spans):
     """No partial quotes: truncation could remove a qualifier or reverse polarity."""
     remaining = {}
@@ -208,7 +296,7 @@ def public_facts(body, spans):
         span = spans[sid]
         key = (span["sourceKey"], span["page"])
         statement = claim["statement"]
-        identity = (key, statement, tuple(sorted(claim["conditions"].items())))
+        identity = _fact_identity(claim, spans)
         if identity in seen:
             continue
         seen.add(identity)

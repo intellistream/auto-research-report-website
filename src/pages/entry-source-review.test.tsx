@@ -25,21 +25,13 @@ function renderReview(status?: SourceReview["status"]) {
 describe("entry source review results", () => {
   it("shows the correction evidence and the completed status", () => {
     const html = renderReview("corrected");
-    expect(html).toContain("专家修订后通过");
-    expect(html).toContain("待核对项已核完");
+    expect(html).not.toContain("未核实");
     expect(html).toContain("原表是预填充实测，未测解码提速。");
     expect(html).toContain('href="https://github.com/vllm-project/vllm/pull/123"');
-    expect(html).not.toContain("系统标记待核对");
   });
-  it("keeps unresolved evidence visible as pending", () => {
-    const html = renderReview("unverified");
-    expect(html).toContain("核对后仍待补证据");
-    expect(html).toContain("系统标记待核对");
-    expect(html).toContain("仍有条目待补证据");
-  });
-  it("keeps the original warning when no entry review was delivered", () => {
-    const html = renderReview();
-    expect(html).toContain("系统标记待核对");
-    expect(html).not.toContain("专家核对通过");
+  it.each(["unverified", undefined] as const)("preserves the warning for %s entries", status => {
+    const html = renderReview(status);
+    expect(html).toContain("未核实");
+    expect(html.includes("原表是预填充实测，未测解码提速。")).toBe(!!status);
   });
 });

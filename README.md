@@ -2,7 +2,7 @@
 
 本仓库用于 WMASTER123 的公开内容反馈开发，起点为 KazzeMaru 网站代码。查看[反馈开发计划与进展](docs/contracts/content-feedback/PLAN.md)和[接口与联调说明](docs/contracts/content-feedback/README.md)。
 
-主站：[社区研报与研究工作台](https://workbench.sage.org.ai/)。最新日报、技术专题和研究查询请使用此入口。
+主站：[社区研报与研究工作台](https://workbench.sage.org.ai/)。最新日报、技术专题和研究助手请使用此入口。
 
 [GitHub Pages 公开档案镜像](https://lab.sage.org.ai/auto-research-report-website/)继续保留，用于公开内容浏览。
 
@@ -45,9 +45,9 @@ npm run dev
 
 展示数据来自 [负载与 MOD 证据仓](https://github.com/intellistream/llm-workload-mod-evidence/tree/aba5b7de8c2056dd9b42c275cb22cbc3f2d8f095)。`public/workload-data/catalog.json` 记录已导入的批次、版本与结果摘要。需要更新数据时，运行 `python scripts/import-workload-bundles.py <原仓检出目录>`；常规构建直接使用仓内数据。原站源端接入、任务派发和私有日志读取依赖采集端，本页只提供已导入观测的浏览与下载。
 
-### 研究查询
+### 研究助手
 
-公开站的“研究查询”进入固定 HTTPS 工作台；工作台在同一个网站后端提供页面、
+公开站的“研究助手”进入固定 HTTPS 工作台；工作台在同一个网站后端提供页面、
 GitHub 回调和浏览器 API。管理员开通后，成员登录即可新建多项本人研究，在同一研究中
 多次生成报告并保留旧报告。退出、停用和所有格式读取均由网站后端校验；普通成员路由
 始终校验本人归属。Archive v3 仅通过显式、审计的管理员只读路由提供未删除研究记录及
@@ -69,7 +69,7 @@ Personal Agent 的私人对话与记忆不在此监督范围内。旧匿名任�
 `VITE_PUBLIC_SELECTION_PREVIEW=true` 可在 `VITE_WORKBENCH_MODE=public` 下独立开启选文界面，无需部署后端。
 支持已接入的日报正文和固定版本专题报告：选取同一段内的文字、展示选文、复制固定版本定位链接、重新打开链接回放选区。
 保留右侧面板、窄屏入口和淡入淡出效果；核验按钮禁用并提示预览状态，不开启登录会话、后台核验或私域保存。
-研究查询的私人报告及尚未接入的专题导引不在该开关覆盖范围内。真正的工作台仍使用 `VITE_WORKBENCH_MODE=enabled`，其核验流程不受预览开关影响。
+研究助手的私人报告及尚未接入的专题导引不在该开关覆盖范围内。真正的工作台仍使用 `VITE_WORKBENCH_MODE=enabled`，其核验流程不受预览开关影响。
 
 GitHub Pages：开发 fork `KazzeMaru/auto-research-report-website` 默认开启选文预览，合并到 `main` 后自动构建部署。
 组员直接访问 `https://kazzemaru.github.io/auto-research-report-website/#/reports/latest`，无需下载代码、安装依赖或运行本地服务。
@@ -296,7 +296,7 @@ ACL Graph 的问题路线、证据判断与研究反馈由 [`topics/aclgraph/sur
 
 ## 已知范围
 
-本版支持统计首页、阅读与归档、下载、显式导入日报和研究查询。浏览器 UI 检查与上游交接说明见上游仓库的 `docs/website-preview.md`。
+本版支持统计首页、阅读与归档、下载、显式导入日报和研究助手。浏览器 UI 检查与上游交接说明见上游仓库的 `docs/website-preview.md`。
 
 ## 组内 MOD 与社区进展对照
 

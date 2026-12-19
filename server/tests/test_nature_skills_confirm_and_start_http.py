@@ -330,6 +330,92 @@ def test_explicit_cas_and_permissions(site, start):
     empty_ledger(site)
 
 
+@pytest.mark.parametrize("workflow", ["v1", "research-v2"])
+def test_resolve_unstarted_manifest_fences_delayed_start(site, pdf, workflow):
+    mid, body = draft(site, pdf)
+    url = route(site, mid)
+    payload = body | SKILL | {"workflowVersion": workflow}
+    resolved = site.client.post(url.replace("/confirm", "/resolve-start"), json=payload)
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json() == {"state": "not_started", "run": None}
+    # A delayed original POST, even with still-readable evidence, must not start.
+    assert site.client.post(url + "-and-start", json=payload).status_code == 409
+    assert read(site, mid)["state"] == "revoked"
+    again = site.client.post(url.replace("/confirm", "/resolve-start"), json=payload)
+    assert again.json() == resolved.json()
+    empty_ledger(site)
+
+
+def test_resolve_started_run_after_material_revocation(runs, env):
+    selection = nature.mm.selection(
+        nature.pins.pin(runs, **nature.pins.report_source(runs, env)), "private_context"
+    )
+    view = nature.mm.draft(runs, items=[selection], mode="local_skill")
+    payload = SKILL | dict(
+        expectedDigest=view["manifest"]["digest"],
+        expectedRevision=1,
+        requestKey="lost-start",
+        confirmExplicit=True,
+    )
+    url = f"{AGENT}/sessions/{runs.session}/material-manifests/{view['id']}"
+    start = nature.pins.call(runs, "POST", url + "/confirm-and-start", json=payload)
+    assert start.status_code == 202, start.text
+    first = nature.pins.call(runs, "POST", url + "/resolve-start", json=payload)
+    assert first.status_code == 200, first.text
+    assert first.json()["run"]["id"] == start.json()["id"]
+    from research_workbench.agent_skills.material_manifest import revoke_manifest_records
+
+    with env.kb.transaction(nature.OWNER) as db:
+        revoke_manifest_records(db, [view["id"]], reason="source_revision_changed")
+    replay = nature.pins.call(runs, "POST", url + "/confirm-and-start", json=payload)
+    assert replay.status_code == 409, replay.text
+    assert replay.json()["detail"]["code"] == "request_key_conflict"
+    clash = nature.pins.call(
+        runs, "POST", url + "/resolve-start", json=payload | {"skillKey": "method_design"}
+    )
+    assert clash.status_code == 409, clash.text
+    assert clash.json()["detail"]["code"] == "request_key_conflict"
+    retry = nature.pins.call(runs, "POST", url + "/resolve-start", json=payload)
+    assert retry.status_code == 200, retry.text
+    result = retry.json()
+    assert result["state"] == "started"
+    assert result["run"]["id"] == start.json()["id"]
+    assert result["run"]["state"] == "revoked"
+    assert result["run"]["sourceRedacted"]
+    assert result["run"]["receipts"] == []
+    with env.kb.connection(nature.OWNER) as db:
+        assert db.execute("SELECT COUNT(*) FROM agent_skill_runs").fetchone()[0] == 1
+    assert not nature.calls(runs)
+
+
+def test_resolve_start_checks_scope_and_original_confirmation(site):
+    mid, body = draft(site)
+    url = route(site, mid).replace("/confirm", "/resolve-start")
+    payload = body | SKILL
+    assert site.client.post(url.replace(site.path, site.session()), json=payload).status_code == 404
+    assert site.client.post(url, json=payload, headers=site.headers(OTHER)).status_code == 404
+    assert site.client.post(url, json=payload | dict(expectedRevision=2)).status_code == 409
+    assert read(site, mid)["state"] == "draft"
+    empty_ledger(site)
+
+
+def test_resolve_start_cannot_retire_another_confirmation(site, pdf):
+    mid, body = draft(site, pdf)
+    url = route(site, mid)
+    confirmed = site.client.post(url, json=body)
+    assert confirmed.status_code == 200, confirmed.text
+    resolve = url.replace("/confirm", "/resolve-start")
+    wrong = site.client.post(resolve, json=body | SKILL | {"requestKey": str(uuid4())})
+    assert wrong.status_code == 409, wrong.text
+    assert wrong.json()["detail"]["code"] == "request_key_conflict"
+    assert read(site, mid)["state"] == "confirmed"
+    right = site.client.post(resolve, json=body | SKILL)
+    assert right.status_code == 200, right.text
+    assert right.json() == {"state": "not_started", "run": None}
+    assert read(site, mid)["state"] == "revoked"
+    empty_ledger(site)
+
+
 def test_quota_rollback(site, pdf):
     mid, body = draft(site, pdf)
     with site.store.control.transaction() as db:
@@ -337,6 +423,15 @@ def test_quota_rollback(site, pdf):
     resp = site.client.post(route(site, mid) + "-and-start", json=body | SKILL)
     assert resp.status_code == 409 and resp.json()["detail"]["code"] == "quota_exceeded", resp.text
     assert read(site, mid)["state"] == "draft"
+    empty_ledger(site)
+    payload = body | SKILL
+    url = route(site, mid)
+    resolved = site.client.post(url.replace("/confirm", "/resolve-start"), json=payload)
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json() == {"state": "not_started", "run": None}
+    with site.store.control.transaction() as db:
+        db.execute("UPDATE wb_agent_meta SET daily_turn_limit=200 WHERE owner_user_id=?", (OWNER,))
+    assert site.client.post(url + "-and-start", json=payload).status_code == 409
     empty_ledger(site)
 
 

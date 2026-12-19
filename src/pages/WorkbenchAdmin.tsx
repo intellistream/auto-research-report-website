@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import WorkbenchLocalFileLimits from "./WorkbenchLocalFileLimits";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { WorkbenchError, errorMessage, isAbort, validUsageDay, type WorkbenchApi, type MemberPatch, type Member, type MemberResolution, type QueueItem, type AdminUsage } from "./workbench-api";
@@ -142,7 +143,7 @@ export default function WorkbenchAdmin({ api, available, readOnly = false }: { a
       {tab === "members" && <button type="button" aria-expanded={showUploadSettings} aria-controls="wb-default-upload-settings" onClick={() => setShowUploadSettings((value) => !value)}>默认上传设置</button>}
       <button disabled={!available || loading || uploadLoading || defaultsBusy} onClick={refresh}>刷新</button></div></div>}
     {error && <Notice error>{error} <button disabled={!available || loading || defaultsBusy} onClick={refresh}>重试</button></Notice>}
-    {loading && <Notice>正在读取{titles[tab]}…</Notice>}
+    {loading && <LoadingSkeleton layout="inline" label={`正在读取${titles[tab]}…`} />}
     <div hidden={tab !== "members"}>
       {uploadError && <Notice error>默认上传设置读取失败：{uploadError} 请点击刷新重试。</Notice>}
       <div id="wb-default-upload-settings" hidden={!showUploadSettings}>

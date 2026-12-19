@@ -1,6 +1,9 @@
-import { ArrowUpRight } from "lucide-react";
-import type { ReactNode } from "react";
+import { navigationTerm } from "../navigation-terms";
+import { ArrowRight } from "lucide-react";
+import { useCallback, type ReactNode } from "react";
+import { preloadTopicReader } from "./BrowserTopicPages";
 import { Link } from "react-router-dom";
+import { useReaderIntent } from "./useReaderIntent";
 
 type Props = {
   title: string;
@@ -20,6 +23,11 @@ export default function TopicDirectoryCard({
   title, description, path, status = "技术专题", summary, detail, repositories,
   repositoryLabels = { vllm: "vLLM", "vllm-ascend": "vLLM Ascend" }, sections,
 }: Props) {
+  const preload = useCallback(() => { if (path) preloadTopicReader(path); }, [path]);
+  const intent = {
+    ...useReaderIntent(preload),
+    state: { topicPath: path, topicTitle: title },
+  };
   const breakdown = repositories && Object.entries(repositoryLabels).map(([id, label], index) => ({
     id,
     label,
@@ -33,14 +41,16 @@ export default function TopicDirectoryCard({
       }
     }
   }
+  const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+  const tagline = workbench ? status.replace(/^技术专题(?: · )?/, "") : status;
   return (
     <li className="topic-directory-card">
       <div className="topic-directory-card-top">
-        <span className="survey-status">{status}</span>
+        {tagline && <span className="survey-status">{tagline}</span>}
         {summary && <span className="topic-meta">{summary}</span>}
       </div>
       <h2>
-        {path ? <Link to={path}>{title} <ArrowUpRight size={16} aria-hidden="true" /></Link> : title}
+        {path ? <Link to={path} {...intent}>{workbench ? navigationTerm(title) : title} <ArrowRight size={16} aria-hidden="true" /></Link> : title}
       </h2>
       <div className="topic-directory-content">
         <p className="topic-directory-description">{description}</p>
@@ -59,7 +69,7 @@ export default function TopicDirectoryCard({
       {path && sections?.length ? (
         <div className="topic-section-links">
           {sections.map(({ label, search }) => (
-            <Link key={search ?? ""} to={{ pathname: path, search }}>{label}</Link>
+            <Link key={search ?? ""} {...intent} to={{ pathname: path, search }}>{label}</Link>
           ))}
         </div>
       ) : null}

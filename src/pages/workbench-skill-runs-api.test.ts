@@ -30,6 +30,19 @@ describe("PR-5 SkillRun HTTP contract", () => {
     expect(onInvalidated).toHaveBeenCalledTimes(1);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    [404, "not_found", "not_found"], [409, "manifest_revoked", null],
+    [409, "request_key_conflict", null], [409, "source_revoked", "source_revoked"],
+  ] as const)("scopes a v2 resolution failure to its actual authority (%s, %s)", async (status, code, reason) => {
+    const { api, fetchImpl } = setup(json({ detail: { code } }, status));
+    const onInvalidated = vi.fn(), payload = { ...confirmation, workflowVersion: "research-v2" as const };
+    await expect(api.resolveSkillStart("s1", "m1", payload, { projectId: "p1", onInvalidated })).rejects.toMatchObject({ status });
+    if (reason) expect(onInvalidated).toHaveBeenCalledWith({ reason, runId: undefined });
+    else expect(onInvalidated).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledWith("/api/agent/sessions/s1/material-manifests/m1/resolve-start",
+      expect.objectContaining({ method: "POST", body: JSON.stringify(payload) }));
+  });
   it("rejects an unexpected confirmation status or mismatched manifest", async () => {
     const { api } = setup(json(partial, 200), json({ ...partial, manifestId: "m2" }, 202));
     for (let i = 0; i < 2; i++) {

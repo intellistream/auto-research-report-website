@@ -31,7 +31,7 @@ from .journal import (
     sync_directory,
     validate_fact,
 )
-from .quality import quality_projection, short_title
+from .quality import quality_projection, result_disclosure, short_title
 from .schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, JOB_SELECT, SCHEMA, WORKSPACE_SCHEMA
 from .workspace import WorkspaceStoreMixin
 
@@ -540,7 +540,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             if readable and values.get("quality_summary_json")
             else None
         )
-        return dict(
+        result = dict(
             id=row["id"],
             studyId=row["study_id"],
             number=row["number"],
@@ -577,6 +577,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             error=FAILURES.get(row["error_code"]),
             retryable=bool(row["retryable"]),
         )
+        return result | result_disclosure(result)
 
     def _key(self, key):
         if (
@@ -648,7 +649,10 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         self._page(limit, offset)
         if not isinstance(search, str) or len(search) > 120:
             raise ResearchError("invalid_input", "搜索条件过长。", 422)
-        with self._connection() as conn:
+        with self._connection() as conn, conn:
+            # Pin count, page and payload reads to one WAL snapshot without a writer lock.
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
             owner = _field(self._member(conn, user), "user_id")
             # SQL filters owner and visibility before returning any row to the caller.
             predicate = """NOT EXISTS (SELECT 1 FROM wb_research_independent_roots z WHERE z.study_id=wb_research_studies.id) AND owner_user_id=? AND instr(lower(name),lower(?))>0 AND

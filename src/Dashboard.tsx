@@ -1,3 +1,4 @@
+import LoadingSkeleton from "./shell/LoadingSkeleton";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -111,7 +112,7 @@ export default function Dashboard({ catalog }: { catalog: Catalog }) {
     (i) => (!from || i.day >= from) && (!to || i.day <= to),
   );
   if (state.loading)
-    return <div className="loading">正在汇总真实 PR 的一级分类…</div>;
+    return <LoadingSkeleton layout="page" label="正在汇总真实 PR 的一级分类…" />;
   return (
     <div className="page dashboard optimization-dashboard">
       <div className="page-eyebrow">

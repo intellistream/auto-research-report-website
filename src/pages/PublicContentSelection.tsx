@@ -12,7 +12,7 @@ import { workbenchLoginEntry } from "./workbench-api";
 import { capturePublicSelection, publicSelectionPath, resolvePublicSelection, sourceIdentity,
   type PublicProjection, type PublicSelection, type PublicSource, type PublicTarget } from "./public-content-source";
 import "./public-content-selection.css";
-import PublicSelectionAIAction from "./PublicSelectionAIAction";
+import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
 
 /** A source adapter may supply verified coordinates; presentation stays in this component. */
 export interface ExternalPublicSelection {
@@ -22,7 +22,8 @@ export interface ExternalPublicSelection {
   context?: string;
   media?: string;
   imageUrl?: string;
-  allowAI?: boolean;
+  feedbackOnly?: boolean;
+  range?: Range;
   onDismiss: () => void;
   onMessage: (message: string) => void;
   additionalActions?: ReactNode;
@@ -40,6 +41,7 @@ export interface PublicContentSelectionProps {
 function PublicSourceSelection({ source, blocks, children, onSelectionChange, external, onAddNote, onOpenNotes }: PublicContentSelectionProps) {
   const identity = sourceIdentity(source);
   const [query] = useSearchParams();
+  const [textRange, setTextRange] = useState<Range>();
   const anchor = query.get("selection");
   const root = useRef<HTMLDivElement>(null);
   const state = useWorkbenchSession();
@@ -65,7 +67,11 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   const enabled = workbenchEnabled || previewOnly || Boolean(external && workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN));
   const currentSelection = external ? external.selection : selected;
   const active = currentSelection?.target.dailyReportId === identity ? currentSelection : null;
-  const toolsOpen = enabled && Boolean(active || message);
+  // Only the read-only public mirror has a separate preview. In the workbench
+  // both native articles and page projections use the same anchored editor.
+  const selectionRange = workbenchEnabled ? (external ? external.range : textRange) : undefined;
+  const mirror = enabled && !workbenchEnabled;
+  const toolsOpen = mirror && Boolean(active || message);
   const panelOpen = toolsOpen && (railWidth !== null || compactExpanded);
   const toolsContent = toolsOpen ? { selection: active, message } : fadingContent;
   useEffect(() => {
@@ -73,7 +79,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   }, [compactExpanded, railWidth, toolsOpen]);
   // Measure existing whitespace; the toolbar must never take width from the report.
   useEffect(() => {
-    if (!enabled || !root.current) return;
+    if (!mirror || !root.current) return;
     const container = external?.container ?? root.current;
     const measure = () => {
       const rect = container.getBoundingClientRect();
@@ -88,7 +94,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
     window.addEventListener("resize", measure);
     window.addEventListener("scroll", measure, true);
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
-  }, [enabled, identity, external?.container]);
+  }, [mirror, identity, external?.container]);
   // Retain the last frame while fading out; version/session resets clear it immediately.
   useEffect(() => {
     if (toolsOpen) { setFadingContent({ selection: active, message }); return; }
@@ -99,7 +105,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   // A passive reset can otherwise undo the first click after snapshot verification.
   useLayoutEffect(() => {
     const clear = () => {
-      generation.current++; setSelected(null); setLocalMessage("");
+      generation.current++; setSelected(null); setTextRange(undefined); setLocalMessage("");
       setFadingContent(null);
       setCompactExpanded(false);
       callbacks.current.onSelectionChange?.(null);
@@ -114,6 +120,8 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
       try {
         const restored = resolvePublicSelection(source, blocks, { dailyReportId: identity, anchor });
         if (!root.current || !revealPublicSelection(root.current, restored, blocks)) throw new Error("原文暂不可见，请清除筛选或展开正文后重试");
+        const native = window.getSelection();
+        if (native?.rangeCount) setTextRange(native.getRangeAt(0).cloneRange());
         setSelected(restored); setMessage("已定位到该版本的原文");
         callbacks.current.onSelectionChange?.(restored);
       } catch (error) { setMessage(error instanceof Error ? error.message : "无法定位原文"); }
@@ -123,6 +131,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
 
   function dismiss() {
     external?.onDismiss();
+    setTextRange(undefined);
     generation.current++; setSelected(null); setMessage("");
     setCompactExpanded(false);
     callbacks.current.onSelectionChange?.(null);
@@ -141,6 +150,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
     if(document.documentElement.hasAttribute("data-page-feedback-enabled") && native?.rangeCount && !native.isCollapsed && !usesReportSelection(native.getRangeAt(0),root.current)) {
       setSelected(null); setMessage(""); callbacks.current.onSelectionChange?.(null); return;
     }
+    setTextRange(native?.rangeCount && !native.isCollapsed ? native.getRangeAt(0).cloneRange() : undefined);
     try {
       const next = capturePublicSelection(root.current, source, blocks);
       setSelected(next); callbacks.current.onSelectionChange?.(next);
@@ -210,7 +220,13 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   }}>
     {!enabled && mirrorHref && <p data-selection-ignore="true"><a href={mirrorHref}>去工作台选取原文</a></p>}
     <div className="public-selection-body">{children}{workbenchEnabled && onOpenNotes && <PublicNotesMarks source={source} blocks={blocks} onOpenNotes={onOpenNotes} />}</div>
-    {enabled && <div className="public-selection-rail" data-present={Boolean(toolsContent)}
+    {selectionRange && (active || message) && <WorkbenchTopicSelection
+      key={JSON.stringify([identity, active?.target.anchor, state?.session?.member?.user_id, state?.session?.member?.authz_version])}
+      feedbackOnly={external?.feedbackOnly} media={external?.media} imageUrl={external?.imageUrl} context={external?.context}
+      range={selectionRange} selection={active} message={message} onDismiss={dismiss}
+      onCopy={() => active && void copy(active.target)} canNote={!!onAddNote} />}
+    {workbenchEnabled && !external && !selectionRange && message && <p role="status">{message}</p>}
+    {mirror && <div className="public-selection-rail" data-present={Boolean(toolsContent)}
       data-selection-ignore="true" data-placement={railWidth === null ? "compact" : "right"}
       style={railWidth === null ? undefined : { width: railWidth, ...(external ? {left: railLeft} : {}) }}>
       {railWidth === null && toolsOpen && <button className="public-selection-trigger" ref={compactTrigger}
@@ -229,16 +245,13 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
           <div className="public-selection-actions" role="group" aria-label="选文操作">
             {toolsContent?.selection && <>
               <button type="button" aria-label="复制选文链接" disabled={!panelOpen} onClick={() => active && void copy(active.target)}>复制选文链接</button>
-                {active && onAddNote && <button type="button" disabled={!panelOpen || !workbenchEnabled} onClick={() => { onAddNote(active); setCompactExpanded(false); }}>添加笔记</button>}
-                {active && (!external || external.allowAI) && <PublicSelectionAIAction selection={active} disabled={!panelOpen}
-                  onPrepared={() => { if (railWidth === null) setCompactExpanded(false); }} />}
             </>}
-            <SelectionFeedback key={identity} sourceId={identity} persistent={!external || !external.container.querySelector("[data-report-pointer]")} selection={active} preview={!workbenchEnabled} disabled={!panelOpen}
+            <SelectionFeedback key={identity} sourceId={identity} persistent={!external || !external.container.querySelector("[data-report-pointer]")} selection={active} preview disabled={!panelOpen}
               onOpened={() => setCompactExpanded(false)} />
           </div>
           {external?.imageUrl && /^https?:\/\//.test(external.imageUrl) && <a href={external.imageUrl} target="_blank" rel="noreferrer">查看原图</a>}
           {external?.additionalActions}
-          {external && active && !workbenchEnabled && login && <a href={new URL(login).origin + "/#" + publicSelectionPath(active.target)}>去工作台反馈</a>}
+          {external && active && login && <a href={new URL(login).origin + "/#" + publicSelectionPath(active.target)}>去工作台反馈</a>}
           {previewOnly && <p>选文预览：可复制选文链接；保存笔记和提交反馈需进入工作台。</p>}
           <p role="status">{toolsContent?.message}</p>
         </div>

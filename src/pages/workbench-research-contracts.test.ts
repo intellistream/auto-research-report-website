@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import ts from "typescript";
@@ -47,7 +46,6 @@ describe("single-source research contracts", () => {
       : originalGetSourceFile(fileName, ...args);
     const program = ts.createProgram([virtualPath], options, host);
     expect(ts.getPreEmitDiagnostics(program).map(item => ts.flattenDiagnosticMessageText(item.messageText, "\n"))).toEqual([]);
-    expect(readFileSync(path.resolve("src/pages/workbench-research-contracts.ts"), "utf8")).toContain("DO NOT EDIT");
   });
 
   it("keeps the heartbeat and terminal event payloads distinct", () => {

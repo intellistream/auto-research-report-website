@@ -23,6 +23,7 @@ SAFE_CODES = {
     "endpoint_blocked",
     "zdr_policy_violation",
     "non_go_billing_source",
+    "missing_go_billing_metadata",
     "response_too_large",
     "source_unavailable",
     "source_changed",

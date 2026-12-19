@@ -14,7 +14,6 @@ describe("SpecDec live PR trends", () => {
   it("uses the daily-report index, ignoring retired weekly snapshot selectors", () => {
     const live = render("view=evidence");
     expect(live).toContain("PR 收录趋势");
-    expect(live).toContain('class="specdec-trend-scroll"');
     expect(live).not.toContain("每周研究报告");
     expect(live).not.toContain("周报期次");
     expect(liveSpecDecEntries(spec, new URLSearchParams("week=2026-11-22"))).toEqual(liveSpecDecEntries(spec, new URLSearchParams()));

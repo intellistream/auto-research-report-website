@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { ArrowUp, GripHorizontal, Minus, MoveDiagonal2, Plus, Square } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { ArrowUp, GripHorizontal, Minus, MoveDiagonal2, Plus, RotateCcw, Square } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { useWorkbenchSession } from "../pages/WorkbenchSession";
 import { loginRouteFor } from "../pages/workbench-navigation";
@@ -28,7 +28,8 @@ type PanelProps = {
   open: boolean;
   id: string;
   dock: Dock;
-  trigger: RefObject<HTMLButtonElement | null>;
+  trigger: RefObject<HTMLElement | null>;
+  onSwitch?: () => void;
   mascot: ReactNode;
   dragWidget: ReturnType<typeof useFloatingDrag>;
   onMinimize: () => void;
@@ -38,7 +39,7 @@ type PanelProps = {
 };
 
 export default function ResearchAssistantPanel({
-  open, id, dock, trigger, mascot, dragWidget, onMinimize, onClose, onPanelChange, alignTrigger,
+  open, id, dock, trigger, mascot, onSwitch, dragWidget, onMinimize, onClose, onPanelChange, alignTrigger,
 }: PanelProps) {
   const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const endpoint = workbench && configuredEndpoint !== "/api/chat" ? "" : configuredEndpoint;
@@ -87,9 +88,7 @@ export default function ResearchAssistantPanel({
       (canAsk ? input.current : panel.current)?.focus({ preventScroll: true });
     }
   }, [open, canAsk]);
-  useLayoutEffect(() => {
-    if (expanded && open) transcript.current?.focus({ preventScroll: true });
-  }, [expanded, open]);
+
   const scrollToLatest = useCallback(() => {
     if (follow.current && transcript.current) {
       transcript.current.scrollTop = transcript.current.scrollHeight;
@@ -123,9 +122,8 @@ export default function ResearchAssistantPanel({
     input.current?.focus({ preventScroll: true });
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const prompt = question.trim();
+  async function send(retry?: Turn) {
+    const prompt = retry?.question ?? question.trim();
     if (!prompt || !canAsk || inFlight.current) return;
 
     const history = turns.filter((turn) => turn.status === "done" && turn.answer);
@@ -133,9 +131,12 @@ export default function ResearchAssistantPanel({
     const controller = new AbortController();
     inFlight.current = { id, controller };
     follow.current = true;
-    setQuestion("");
-    setTurns((current) => [...current, { id, question: prompt, answer: "", status: "streaming" }]);
-    input.current?.blur();
+    if (!retry) setQuestion("");
+    const pending: Turn = { id, question: prompt, answer: "", status: "streaming" };
+    setTurns(current => retry
+      ? current.map(turn => turn.id === retry.id ? pending : turn)
+      : [...current, pending]);
+    input.current?.focus({ preventScroll: true });
 
     try {
       const result = await askAssistant(endpoint, prompt, history, controller.signal, (text) => {
@@ -153,7 +154,6 @@ export default function ResearchAssistantPanel({
         const note = error instanceof Error && !(error instanceof TypeError || error instanceof SyntaxError)
           ? error.message : "无法连接提问服务，请稍后重试。";
         updateTurn(id, (turn) => ({ ...turn, status: "error", note }));
-        setQuestion((draft) => draft || prompt);
       }
     } finally {
       if (inFlight.current?.id === id) inFlight.current = null;
@@ -172,7 +172,7 @@ export default function ResearchAssistantPanel({
       aria-labelledby={titleId}
       tabIndex={-1}
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
           event.stopPropagation();
           onMinimize();
         }
@@ -184,6 +184,7 @@ export default function ResearchAssistantPanel({
           <GripHorizontal size={18} aria-hidden />
         </div>
         <div className="research-assistant-actions">
+          {onSwitch && <button type="button" className="assistant-mode-link" onClick={onSwitch}>查我的资料</button>}
           {expanded && (
             <button type="button" title="新对话" aria-label="新对话" onClick={reset}>
               <Plus size={19} aria-hidden />
@@ -211,35 +212,38 @@ export default function ResearchAssistantPanel({
               <article className="research-assistant-turn" key={turn.id}>
                 <p className="research-assistant-question">{turn.question}</p>
                 {turn.answer && <ResearchAssistantAnswer text={turn.answer} onReady={scrollToLatest} />}
-                {turn.status === "streaming" && (
-                  <p className="research-assistant-status" role="status">正在生成回答…</p>
+                {turn.status === "streaming" && !turn.answer && (
+                  <p className="research-assistant-status assistant-thinking" role="status">思考中</p>
                 )}
                 {turn.status === "stopped" && <p className="research-assistant-status">已停止生成。</p>}
-                {turn.note && <p className="research-assistant-status" role={turn.status === "error" ? "alert" : "status"}>{turn.note}</p>}
+                {turn.note && <p className="research-assistant-status" role={turn.status === "error" ? "alert" : "status"}>
+                  {turn.note}
+                  {turn.status === "error" && turn === turns.at(-1) && canAsk &&
+                    <button type="button" onClick={() => void send(turn)}><RotateCcw size={14} aria-hidden />重试</button>}
+                </p>}
               </article>
             ))}
           </div>
         )}
 
-        <form className="research-assistant-form" onSubmit={submit}>
+        <form className="research-assistant-form" onSubmit={event => { event.preventDefault(); void send(); }}>
           {(!expanded || !canAsk) && (
             <p className="research-assistant-hint">
               {!endpoint ? "提问服务暂未连接。" : !workbench || canAsk
-                ? "可粘贴研报片段一起提问。问题将发送给 DeepSeek。"
+                ? "问题将发送给 DeepSeek。"
                 : state?.checking ? "正在确认登录状态…"
                 : session ? "当前账号没有提问权限。"
                 : <Link to={loginRouteFor(location.pathname, location.search)}>登录后提问</Link>}
             </p>
           )}
-          <div className="research-assistant-compose">
+          {canAsk && <div className="research-assistant-compose">
             <textarea
               ref={input}
               aria-label="输入你的问题"
               placeholder={expanded ? "继续提问…" : "输入你的问题…"}
               maxLength={maxQuestionLength}
-              rows={expanded ? 2 : 3}
+              rows={1}
               value={question}
-              disabled={!canAsk}
               onChange={(event) => setQuestion(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing &&
@@ -251,14 +255,14 @@ export default function ResearchAssistantPanel({
             />
             {streaming ? (
               <button type="button" aria-label="停止生成" title="停止生成" onClick={stop}>
-                <Square size={17} aria-hidden />
+                <Square size={14} fill="currentColor" aria-hidden />
               </button>
             ) : (
               <button type="submit" title="发送问题" aria-label="发送问题" disabled={!canAsk || !question.trim()}>
                 <ArrowUp size={20} aria-hidden />
               </button>
             )}
-          </div>
+          </div>}
         </form>
       </div>
       <button

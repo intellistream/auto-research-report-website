@@ -289,6 +289,9 @@ def create_app(
     from .auth.service import require_agent_member
 
     config = config or WorkbenchConfig.from_env()
+    gennova_options = (
+        {"gennova_9470": config.gennova_9470} if config.gennova_9470.mode == "primary" else {}
+    )
     auth_config = auth_config or authentication_config(config)
     if agent_heartbeat_seconds is None:
         agent_heartbeat_seconds = config.agent.heartbeat_seconds
@@ -437,11 +440,13 @@ def create_app(
                         owned_clients.append(decision_client)
                     if answer_generator is None and config.answer_llm.configured:
                         from .agent_runtime.answer_llm import (
-                            OpenAICompatibleAnswerLLMClient,
                             build_answer_generator,
+                            build_configured_answer_client,
                         )
 
-                        answer_client = OpenAICompatibleAnswerLLMClient(config.answer_llm)
+                        answer_client = build_configured_answer_client(
+                            config.answer_llm, **gennova_options
+                        )
                         owned_clients.append(answer_client)
                         answer_generator = build_answer_generator(answer_client)
                     resolver = integration_secret_resolver
@@ -474,7 +479,11 @@ def create_app(
                     skills_bridge = ResearchSkillBridge(control_store, kb_store, store, clock=clock)
                     from .agent_runtime.memory_extraction import create_client
 
-                    memory_client = create_client(config.answer_llm, config.memory_extraction)
+                    memory_client = create_client(
+                        config.answer_llm,
+                        config.memory_extraction,
+                        **gennova_options,
+                    )
                     if memory_client is not None:
                         owned_clients.append(memory_client)
                     runtime_router = build_agent_runtime_router(
@@ -515,13 +524,13 @@ def create_app(
                     )
                     from dataclasses import replace
 
-                    from .agent_runtime.answer_llm import OpenAICompatibleAnswerLLMClient
+                    from .agent_runtime.answer_llm import build_configured_answer_client
                     from .feedback_ai import FeedbackAI
 
                     feedback_client = None
                     if config.answer_llm.configured:
-                        feedback_client = OpenAICompatibleAnswerLLMClient(
-                            replace(config.answer_llm, max_tokens=4096)
+                        feedback_client = build_configured_answer_client(
+                            replace(config.answer_llm, max_tokens=4096), **gennova_options
                         )
                         owned_clients.append(feedback_client)
                     feedback_ai = FeedbackAI(
@@ -595,6 +604,9 @@ def create_app(
 
                     application.include_router(
                         build_material_manifest_router(
+                            packet_config=getattr(
+                                agent_skill_stage_executor, "config", config.answer_llm
+                            ),
                             runtime_router=runtime_router,
                             member_dependency=require_agent_member,
                             research_store=store,
@@ -618,7 +630,9 @@ def create_app(
                         from .agent_skills.nature_skill_executor import NatureSkillExecutor
 
                         skill_runs_router.runner.executor = NatureSkillExecutor(
-                            skill_runs_router.service, config.answer_llm
+                            skill_runs_router.service,
+                            config.answer_llm,
+                            **gennova_options,
                         )
                     application.state.skill_runs = skill_runs_router
                     application.include_router(skill_runs_router)

@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import feedback_ai_jobs, feedback_handoff, feedback_improvements
+from . import feedback_ai_jobs, feedback_handoff, feedback_improvements, topic_comments
 from .agent_runtime.answer_llm import AnswerLLMError
 from .auth.service import require_member
 from .feedback_batches import BatchSourceError
@@ -35,6 +35,13 @@ class Evaluation(StrictInput):
 class Create(Evaluation):
     target: Target
     highlightText: str = Field(min_length=1, max_length=20000)
+
+
+class Comment(StrictInput):
+    source: str = Field(min_length=1, max_length=300)
+    anchor: str = Field(min_length=1, max_length=1000)
+    quote: str = Field(min_length=1, max_length=20000)
+    text: str = Field(min_length=1, max_length=2000)
 
 
 class Revision(StrictInput):
@@ -153,6 +160,26 @@ def build_feedback_router(store, resolver, reviewer_ids, *, ai=None):
     @router.get("/access")
     def access(member=Depends(require_member)):
         return {"canReview": member.user_id in reviewer_ids and member.role != "viewer"}
+
+    @router.get("/topic-comments")
+    def comments(
+        source: Annotated[str, Query(max_length=300)],
+        anchor: Annotated[str | None, Query(max_length=1000)] = None,
+        before: UUID | None = None,
+        preview: bool = False,
+        member=Depends(require_member),
+    ):
+        return guarded(topic_comments.read, store, source, anchor, before, preview=preview)
+
+    @router.post("/topic-comments", status_code=201)
+    def comment(
+        body: Comment,
+        idempotency_key: Annotated[str, Header(min_length=1, max_length=128)],
+        member=Depends(writer),
+    ):
+        return guarded(
+            topic_comments.post, store, resolver, member, idempotency_key, **body.model_dump()
+        )
 
     @router.post("/items", status_code=201)
     def create(

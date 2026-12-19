@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useState } from "react";
 import { ArrowUpRight } from "lucide-react";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
@@ -59,11 +60,11 @@ export default function WorkbenchAgentExamples({ projectName, reports, status, d
         : status === "error" ? button("重新加载项目资料", onRetry)
         : online && latest && button(prompts.summary, () => start("summary"))}
       {online && reports.length >= 2 && button(prompts.compare, () => start("compare"))}
-    <p className="wb-agent-meta" role="status">{!projectName ? "总结或对比报告前，请先选择项目。"
-      : status === "loading" ? `正在读取「${projectName}」的项目资料…`
+    {projectName && status === "loading" ? <LoadingSkeleton layout="inline" label={`正在读取「${projectName}」的项目资料…`} />
+      : <p className="wb-agent-meta" role="status">{!projectName ? "总结或对比报告前，请先选择项目。"
       : status === "error" ? `暂时无法读取「${projectName}」的项目资料。`
       : status === "excluded" ? `在「${projectName}」的可用资料中开启项目报告，即可引用。`
-      : `「${projectName}」可引用 ${reports.length} 份在线报告，归档原文不参与总结或对比。${!latest ? "请先生成一份报告。" : reports.length === 1 ? "对比需要第二份报告。" : ""}`}</p>
+      : `「${projectName}」可引用 ${reports.length} 份在线报告，归档原文不参与总结或对比。${!latest ? "请先生成一份报告。" : reports.length === 1 ? "对比需要第二份报告。" : ""}`}</p>}
       </details>
     </div>
     {pending && (!reportAction || online) && <WorkbenchAgentDialog title={pending === "compare" ? "选择对比报告" : "替换现有草稿"} onClose={() => setPending(null)}>

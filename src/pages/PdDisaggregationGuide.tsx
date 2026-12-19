@@ -99,7 +99,7 @@ export default function PdDisaggregationGuide() {
     <section>
       <h2>把 B 分给两组实例后，请求怎样接力？</h2>
       <ol className="pd-handoff-flow">
-        <li><strong>选址与准入。</strong> 代理选择可承担 B 的 P 和 D，两端可以一起选，也可以先后选。需要知道 P 是否能及时处理输入，D 是否有足够接收页、执行槽和继续生成的显存。</li>
+        <li><strong>选择可用实例。</strong> 代理选择可承担 B 的 P 和 D，两端可以一起选，也可以先后选。需要知道 P 是否能及时处理输入，D 是否有足够接收页、执行槽和继续生成的显存。</li>
         <li><strong>生成状态。</strong> P 补算未命中的输入后缀，保留已完成的 KV。P 的页号和 D 的页号分别由各自的内存分配器产生。同一逻辑 token 在两端也可能分布到不同层、设备或 KV 头。</li>
         <li><strong>传数据与通知。</strong> 控制消息传递请求身份、布局、块位置和完成状态，连接器实际移动 KV。常见设计是 D 发 READ 从 P 拉取，或在收到目的页信息后由 P 发 WRITE。两种方式的主要 KV 流向都是 P→D，注册和通知顺序由协议定义。</li>
         <li><strong>接续和释放。</strong> D 等足够的 KV 可用后恢复请求。P 的源页需活到搬运结束，D 的接收页要等消费结束或取消清理后释放。若协议允许把缓存保留给下一轮，还要管理保留期限和命中身份。</li>

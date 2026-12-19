@@ -20,6 +20,18 @@ RESERVATION_NUSD_PER_TOKEN = {
     "kimi-k2.5": 10_000,
     "kimi-k3.1-pro": 10_000,
 }
+# Research revisions carry the verified evidence plus the prior draft/review.
+# Keep a finite envelope without clipping that context. Every encoded byte is
+# still pre-reserved below at the same conservative rate before provider I/O.
+MAX_MODEL_REQUEST_BYTES = 1024 * 1024
+
+
+class ModelRequestRejected(httpx.LocalProtocolError):
+    """Admission failed before reserving or entering any provider transport."""
+
+    def __init__(self, message, *, request):
+        super().__init__(message, request=request)
+        self.delivery_state = {"stage": "not_sent", "usage": "none", "retry_safe": False}
 
 
 class BudgetTransport(httpx.BaseTransport):
@@ -111,14 +123,14 @@ class BudgetTransport(httpx.BaseTransport):
             or not isinstance(model, str)
             or model not in self.allowed_models
             or payload.get("stream") is not False
-            or len(encoded) > 128 * 1024
+            or len(encoded) > MAX_MODEL_REQUEST_BYTES
             or type(output) is not int
             or not 1 <= output <= 16384
         ):
-            raise ValueError("unbounded model request")
+            raise ModelRequestRejected("unbounded model request", request=request)
         # UTF-8 bytes plus framing bounds text tokens; no image/audio tools accepted.
         if any(not isinstance(m.get("content"), str) for m in payload.get("messages", [])):
-            raise ValueError("text-only model budget required")
+            raise ModelRequestRejected("text-only model budget required", request=request)
         tokens = len(encoded) + 1024 + output
         cost_nusd = tokens * RESERVATION_NUSD_PER_TOKEN[model]
         identity = self.journal.create(self.execution_id, tokens=tokens, cost_nusd=cost_nusd)

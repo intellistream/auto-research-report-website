@@ -16,11 +16,15 @@ export function validSectionParam(value: string): boolean {
 export function researchPath(search = "") {
   const params = new URLSearchParams(search), studies = params.getAll("study"), conversations = params.getAll("conversation"), jobs = params.getAll("job");
   const projects = params.getAll("project"), sessions = params.getAll("session"), tabs = params.getAll("tab"), sections = params.getAll("section");
+  // Only the fixed new-conversation marker is a coordinate. Other draft values
+  // are untrusted/private input, stripped just like unknown query parameters.
+  const drafts = params.getAll("draft").filter(value => value === "new");
   const views = params.getAll("view"), overview = views.length === 1 && views[0] === "reports";
-  if ([studies, conversations, jobs, projects, sessions, tabs, sections, views].some(values => values.length > 1)
+  if ([studies, conversations, jobs, projects, sessions, tabs, sections, views, drafts].some(values => values.length > 1)
     || (studies.length > 0 && conversations.length > 0)
     || ((studies.length > 0 || conversations.length > 0) && (projects.length > 0 || sessions.length > 0))
     || [...studies, ...conversations, ...jobs, ...projects, ...sessions].some(id => !validId(id))
+    || (drafts.length > 0 && (sessions.length > 0 || studies.length > 0 || conversations.length > 0))
     || views.some(view => view !== "reports") || tabs.some(tab => !agentReportTabs.has(tab)) || sections.some(section => !validSectionParam(section))
     || (jobs.length > 0 && !studies.length && !conversations.length && !projects.length && !sessions.length && !overview)
     || ((tabs.length > 0 || sections.length > 0) && !jobs.length)) return "/research";
@@ -29,6 +33,7 @@ export function researchPath(search = "") {
   if (conversations[0]) next.set("conversation", conversations[0]);
   if (projects[0]) next.set("project", projects[0]);
   if (sessions[0]) next.set("session", sessions[0]);
+  if (drafts[0]) next.set("draft", drafts[0]);
   if (jobs[0]) next.set("job", jobs[0]);
   if (tabs[0]) next.set("tab", tabs[0]);
   if (sections[0]) next.set("section", sections[0]);
@@ -39,7 +44,7 @@ export function researchPath(search = "") {
 /** Share the return-path allowlist; invalid or conflicting coordinates yield defaults. */
 export function parseAgentResearchParams(search: string): {
   projectId?: string; sessionId?: string; jobId?: string; tab: AgentReportTab; section?: string; overview: boolean;
-  legacyStudyId?: string; legacyConversationId?: string; invalid: boolean;
+  legacyStudyId?: string; legacyConversationId?: string; newDraft: boolean; invalid: boolean;
 } {
   const path = researchPath(search);
   const params = new URLSearchParams(path.split("?")[1]);
@@ -56,6 +61,7 @@ export function parseAgentResearchParams(search: string): {
     tab: (params.get("tab") || "original") as AgentReportTab,
     section: params.get("section") || undefined,
     overview: params.get("view") === "reports",
+    newDraft: params.get("draft") === "new",
   };
 }
 export function safeResearchContext(value: unknown): ResearchContext | undefined {
@@ -73,18 +79,8 @@ export function siteLoginReturn(pathname: string, search = ""): string {
   if (pathname === adminLocation || pathname === archivesLocation) return "/#" + pathname;
   if (pathname === "/research") return "/#" + researchPath(search);
   if (!/^\/(?:$|(?:feedback-source|reports|topics|group-mods|contributors|statistics|items|runs)(?:\/|$))/.test(pathname)) return "/#/";
-  const safe = (path: string) => {
-    if (path.length > 2048 || !path.startsWith("/#/")) return false;
-    try {
-      let decoded = path;
-      for (let i = 0; i < 3; i++) decoded = decodeURIComponent(decoded);
-      return !/[\\\u0000-\u0020\u007f]/.test(decoded) && !decoded.slice(2).includes("#");
-    } catch { return false; }
-  };
-  const base = "/#" + pathname;
-  if (!safe(base)) return "/#/";
-  const full = base + search;
-  return (!search || search.startsWith("?")) && safe(full) ? full : base;
+  const base = safeNextPath(pathname, "/");
+  return "/#" + (search.startsWith("?") ? safeNextPath(pathname + search, base) : base);
 }
 
 /** Validate every decoding layer before handing a target to the hash router or OAuth. */
@@ -95,7 +91,13 @@ export function safeNextPath(raw: string | null | undefined, fallback = "/resear
   // Only single-encoded query spaces normalize safely through the backend's unquote.
   const search = question < 0 ? "" : raw.slice(question).replace(/%20/gi, "+");
   const normalized = pathname + search;
-  let decoded = normalized;
+  // The reader trims spaces around a number and after its optional #. URLSearchParams
+  // writes those spaces as +. Only mask the encoded # in a daily PR or entry number
+  // (A1, V7, P12) during validation, keeping the original filter for both login paths.
+  const validationSearch = /^\/reports\/\d{4}-\d{2}-\d{2}$/.test(pathname)
+    ? search.replace(/((?:^\?|&)readerQuery=\+*)%23(?=\+*[AaVvPp]?\d+\+*(?:&|$))/, "$1")
+    : search;
+  let decoded = pathname + validationSearch;
   for (let i = 0; i <= 3; i++) {
     if (!decoded.startsWith("/") || decoded.startsWith("//") || /[\\\u0000-\u0020\u007f#]|\s/u.test(decoded)) return fallback;
     const pathname = decoded.split("?")[0];

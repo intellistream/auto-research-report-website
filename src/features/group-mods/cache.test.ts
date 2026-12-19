@@ -49,7 +49,6 @@ describe.each(["/", "/auto-research-report-website/"])("group JSON fetch caching
     fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { resolveBundle = resolve; }));
     const requested = snapshot.aliases?.[0] || snapshot.snapshotId;
     const view = render(createElement(MemoryRouter, { initialEntries: ["/group-mods?snapshot=" + requested] }, createElement(GroupMods)));
-    expect(screen.getByRole("status").textContent).toContain("正在核验");
     expect(view.container.querySelector("[data-public-reader-version]")).toBeNull();
     resolveIndex(new Response(JSON.stringify(index), { status: 200 }));
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
@@ -59,7 +58,6 @@ describe.each(["/", "/auto-research-report-website/"])("group JSON fetch caching
     const reader = view.container.querySelector("[data-public-reader-version]")!;
     expect(reader.getAttribute("data-public-reader-kind")).toBe("group");
     expect(reader.getAttribute("data-public-reader-id")).toBe("/group-mods");
-    expect(screen.queryByText("正在核验并打开组内 MOD 数据…")).toBeNull();
   });
 
   it.each(["index-unavailable", "bundle-unavailable", "bundle-corrupt", "snapshot-missing", "snapshot-withdrawn"])("does not publish a reader version for %s", async failure => {

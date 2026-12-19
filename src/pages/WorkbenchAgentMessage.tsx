@@ -83,10 +83,10 @@ export default function WorkbenchAgentMessage({ message, onOpenReport, onOpenLoc
   message: AgentMessage; onOpenLocalFile?: (anchor: LocalFileAnchor) => void; onOpenReport?: (id: string, sectionId?: string) => void; streaming?: boolean;
 }) {
   const paragraphAnswer = message.role === "assistant" && message.paragraphs !== undefined;
-  return <article className={`wb-agent-message wb-agent-message-${message.role}`} data-message-id={message.messageId} aria-label={message.role === "user" ? "你的消息" : "助手消息"}>
-    <div className="wb-agent-message-label">{message.role === "user" ? "你" : message.role === "system" ? "系统" : "助手"}{streaming && " · 正在回答"}
-      {message.role === "user" && !message.sourceRedacted && <AgentSkillBadge skill={message.requestedSkill} />}
-    </div>
+  return <article className={`wb-agent-message wb-agent-message-${message.role}`} data-message-id={message.messageId} aria-busy={streaming || undefined} aria-label={message.role === "user" ? "你的消息" : "助手消息"}>
+    {message.role === "system" && <div className="wb-agent-message-label">系统</div>}
+    {message.role === "user" && !message.sourceRedacted && message.requestedSkill &&
+      <div className="wb-agent-message-label"><AgentSkillBadge skill={message.requestedSkill} /></div>}
     {message.sourceRedacted ? <><p>该消息引用的原始来源已过期或删除，正文已隐藏。</p>{(message.citations?.some(citation => citation.sourceDeleted) || message.paragraphs?.some(paragraph => paragraph.citations.some(citation => citation.sourceDeleted))) && <p>来源已删除</p>}</> : <>
       {message.role === "assistant" && message.answerKind === "retrieval_only" && <aside className="wb-agent-stream-warning">
         <strong>未生成综合回答，以下仅为检索材料。</strong>
