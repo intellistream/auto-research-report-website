@@ -808,3 +808,119 @@ def test_cursor_key_rotation_invalidates_old_cursor(rig, monkeypatch):
     assert first["ok"], first
     monkeypatch.setattr(tools, "_CURSOR_KEY", b"replacement-process-key-for-test")
     assert_denied(read(rig, source, cursor=first["next_cursor"]), "invalid_cursor")
+
+
+@pytest.mark.parametrize("mode", ["read", "preview", "index"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "x" * 4096,
+        "研" * 4096,
+        "🙂" * 4096,
+        ('a研🙂\n"\\' * 683)[:4096],
+        ('\n"\\' * 1366)[:4096],
+    ],
+    ids=["ascii-max", "cjk-max", "emoji-max", "mixed-max", "json-escapes-max"],
+)
+def test_maximum_length_queries_issue_consumable_cursors(rig, mode, query):
+    source = add_file(
+        rig,
+        [
+            dict(text=json.dumps({"part": i, "正文": "证据🙂"}), location=dict(page=i + 1))
+            for i in range(24)
+        ],
+    )
+    assert len(query) == 4096
+    result = read(rig, source, mode=mode, limit=2, query=query)
+    assert result["ok"] and result["next_cursor"], result
+    indices = [item["segment"] for item in result["items"]]
+    while result["has_more"]:
+        assert len(tools._json(result).encode()) <= tools._MAX_RESULT_BYTES
+        cursor = result["next_cursor"]
+        assert len(cursor) == len(cursor.encode()) <= tools._MAX_CURSOR_CHARS
+        assert tools._decode_cursor(cursor)["params"]["query"] == query
+        result = read(rig, source, cursor=cursor)
+        assert result["ok"], result
+        indices.extend(item["segment"] for item in result["items"])
+    assert len(tools._json(result).encode()) <= tools._MAX_RESULT_BYTES
+    assert sorted(indices) == list(range(1, 25))
+
+
+def test_exact_encoded_query_budget_reserves_all_later_offsets(rig):
+    import base64
+
+    source = add_file(
+        rig, [dict(text=f"Evidence {i}", location=dict(page=i + 1)) for i in range(24)]
+    )
+    first = read(rig, source, mode="preview", limit=2)
+    assert first["ok"], first
+    payload = tools._decode_cursor(first["next_cursor"])
+
+    def query_for(count):
+        return "\x00" * count + "x" * (4096 - count)
+
+    def reserved_size(count):
+        # Independent wire-size oracle: include signature bytes, JSON escaping
+        # and worst-case offset digits, then perform actual unpadded base64.
+        candidate = dict(payload, params=dict(payload["params"], query=query_for(count)))
+        candidate["offset"] = tools.MAX_CONTEXT_SEGMENTS
+        raw = json.dumps(
+            candidate, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode()
+        return len(base64.urlsafe_b64encode(bytes(32) + raw).rstrip(b"="))
+
+    low, high = 0, 4096
+    while low < high:
+        middle = (low + high + 1) // 2
+        if reserved_size(middle) <= tools._MAX_CURSOR_CHARS:
+            low = middle
+        else:
+            high = middle - 1
+    assert reserved_size(low) <= tools._MAX_CURSOR_CHARS < reserved_size(low + 1)
+    result = read(rig, source, mode="preview", limit=2, query=query_for(low))
+    assert result["ok"] and result["has_more"], result
+    indices = [item["segment"] for item in result["items"]]
+    while result["has_more"]:
+        assert len(result["next_cursor"]) <= tools._MAX_CURSOR_CHARS
+        assert len(tools._json(result).encode()) <= tools._MAX_RESULT_BYTES
+        result = read(rig, source, cursor=result["next_cursor"])
+        assert result["ok"], result
+        indices.extend(item["segment"] for item in result["items"])
+    assert sorted(indices) == list(range(1, 25))
+    assert_denied(
+        read(rig, source, mode="preview", limit=2, query=query_for(low + 1)), "cursor_too_large"
+    )
+
+
+@pytest.mark.parametrize("mode", ["read", "preview", "index"])
+@pytest.mark.parametrize(
+    "query,code",
+    [
+        ("x" * 4097, "invalid_request"),
+        ("研" * 4097, "invalid_request"),
+        ("🙂" * 4097, "invalid_request"),
+        ("\x00" * 4096, "cursor_too_large"),
+        ("\x1f" * 4096, "cursor_too_large"),
+    ],
+    ids=[
+        "ascii-char-overflow",
+        "cjk-char-overflow",
+        "emoji-char-overflow",
+        "nul-encoding-overflow",
+        "control-encoding-overflow",
+    ],
+)
+def test_over_budget_query_is_rejected_on_first_request(rig, mode, query, code):
+    source = add_file(
+        rig, [dict(text=f"Evidence {i}", location=dict(page=i + 1)) for i in range(6)]
+    )
+    assert_denied(read(rig, source, mode=mode, limit=2, query=query), code)
+
+
+def test_shared_cursor_limit_and_complete_envelope_remain_bounded(rig):
+    source = add_file(rig, [dict(text="x" * 4000, location=dict(page=i + 1)) for i in range(6)])
+    # A valid encoded cursor still must fit the complete response with items.
+    assert_denied(
+        read(rig, source, mode="preview", limit=2, query="🙂" * 4096), "range_result_too_large"
+    )
+    assert_denied(read(rig, source, cursor="A" * (tools._MAX_CURSOR_CHARS + 1)), "invalid_cursor")

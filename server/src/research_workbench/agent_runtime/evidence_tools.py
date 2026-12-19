@@ -30,6 +30,9 @@ from .sse import AgentRuntimeError
 _CURSOR_KEY = secrets.token_bytes(32)
 _MAX_RESULT_BYTES = 29000
 _MAX_ITEMS_BYTES = 22000
+# Base64 is ASCII: this is both a character and UTF-8 byte limit. Keep it
+# below the complete result budget and share it between producer and reader.
+_MAX_CURSOR_CHARS = 24000
 _KINDS = {"local_file", "kb_document", "report", "note"}
 _PARAMS = {"page", "segment_range", "line_range", "limit", "mode", "query"}
 
@@ -40,13 +43,19 @@ def _json(value):
 
 def _encode_cursor(value):
     raw = _json(value).encode()
+    # Reserve the largest source offset now, so later digit growth cannot turn
+    # an accepted query into a cursor that no longer fits the same contract.
+    largest = _json(dict(value, offset=MAX_CONTEXT_SEGMENTS)).encode()
+    signed_bytes = 32 + max(len(raw), len(largest))
+    if (4 * signed_bytes + 2) // 3 > _MAX_CURSOR_CHARS:
+        raise EvidenceRangeError("cursor_too_large")
     signature = hmac.digest(_CURSOR_KEY, raw, "sha256")
     return base64.urlsafe_b64encode(signature + raw).decode().rstrip("=")
 
 
 def _decode_cursor(value):
     try:
-        if not isinstance(value, str) or not 1 <= len(value) <= 16000:
+        if not isinstance(value, str) or not 1 <= len(value) <= _MAX_CURSOR_CHARS:
             raise ValueError
         raw = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
         if base64.urlsafe_b64encode(raw).decode().rstrip("=") != value:
