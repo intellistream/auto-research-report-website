@@ -31,22 +31,26 @@ env, files, no_network = h.env, h.files, h.no_network
 
 class SQLiteLivenessBudget:
     # Only these exact, segment-independent callbacks may leave the QA budget.
-    # Linux control open = 5 SQL: schema_version, database_list, foreign_keys,
-    # and 2 replay checks. Authorization adds 3; lease reads/writes add 1/2.
-    # Initialized private open = 21 SQL; pool reuse validates owner/replay with 2.
-    # EACH private connection scope adds 4 native read-fence version PRAGMAs
-    # (read_fence.py: observing/_check_native_changes), even on a reused handle.
-    # Allow the exact 9 extra WAL attempts in UserKBConnectionPool._open; native
-    # commit()/rollback() do not call execute. Metadata updates use 9 SQL each
-    # (4 fence probes + SAVEPOINT/RELEASE + 3 queries); reconcile can perform 2.
+    # answer_send._legacy_send_fence creates an EMPTY private deletion journal.
+    # Thereafter revocation_log's bounded_rows/snapshot/cursor checks add 19 SQL
+    # per control checkout and 13 per private checkout, even without revocations.
+    # Thus control open = 24, initialized private open = 34, private reuse = 15;
+    # each private scope also needs 4 read-fence PRAGMAs. Reproduced Linux peaks:
+    # monitor=27, reconcile=67, page_read=113, authorized=52. Forced private=40.
+    # Cover 9 extra WAL attempts and 2 nested metadata updates (9 SQL each) in
+    # reconcile: worst 94/122/49 for reconcile/page/private, plus fixed margins.
+    # Upload initializes schema BEFORE counting; event pages use one SELECT.
     limits = {
         "/healthz": (0, 0),
         "/readyz": (1, 1),
-        "AgentRuntimeService._monitor.<locals>.<lambda>": (1, 8),  # 5+3
-        "StreamCoordinator._reconcile_locked.<locals>.reconcile": (2, 62),  # 7+21+4+3+18+9
-        "StreamCoordinator.stream.<locals>.page_read": (3, 58),  # 8+7+21+4+1+2+4+2+9
-        "StreamCoordinator.stream.<locals>.authorized": (2, 14),  # 8+6
-        "StreamCoordinator.stream.<locals>.private_read": (1, 36),  # 21+4+2+9
+        "AgentRuntimeService._monitor.<locals>.<lambda>": (1, 32),  # 24+3 + margin 5
+        "StreamCoordinator._reconcile_locked.<locals>.reconcile": (2, 128),  # 67+18+9 + margin 34
+        "StreamCoordinator.stream.<locals>.page_read": (
+            3,
+            160,
+        ),  # 27+26+34+4+1+15+4+2+9 + margin 38
+        "StreamCoordinator.stream.<locals>.authorized": (2, 64),  # 27+25 + margin 12
+        "StreamCoordinator.stream.<locals>.private_read": (1, 64),  # 34+4+2+9 + margin 15
     }
 
     def __init__(self):
@@ -128,6 +132,28 @@ def test_sqlite_liveness_budget_rejects_one_overbudget_poll(name, kind, index):
     sample = {kind: SQLiteLivenessBudget.limits[name][index] + 1}
     with pytest.raises(AssertionError):
         SQLiteLivenessBudget.business_counts(Counter(sample), [(name, sample)])
+
+
+@pytest.mark.parametrize(
+    "helper,connects,executes",
+    [
+        ("AgentRuntimeService._monitor.<locals>.<lambda>", 1, 27),
+        ("StreamCoordinator._reconcile_locked.<locals>.reconcile", 2, 67),
+        ("StreamCoordinator._reconcile_locked.<locals>.reconcile", 2, 94),
+        ("StreamCoordinator.stream.<locals>.page_read", 3, 113),
+        ("StreamCoordinator.stream.<locals>.page_read", 3, 122),
+        ("StreamCoordinator.stream.<locals>.authorized", 2, 52),
+        ("StreamCoordinator.stream.<locals>.private_read", 1, 40),
+        ("StreamCoordinator.stream.<locals>.private_read", 1, 49),
+    ],
+)
+def test_sqlite_liveness_accepts_linux_replay_and_wal_retry_samples(helper, connects, executes):
+    # Frozen CI/SQL-trace observations, independent of the configured ceilings.
+    sample = dict(connect=connects, execute=executes)
+    total = dict(connect=connects + 17, execute=executes + 200)
+    assert SQLiteLivenessBudget.business_counts(total, [(helper, sample)]) == dict(
+        connect=17, execute=200
+    )
 
 
 @pytest.mark.parametrize("sample", [{}, {"connect": 1}, {"execute": 1}])
