@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import httpx
 import pytest
+
 from research_workbench import runner
 from research_workbench.agent_runtime import model_provider_policy as policy
 from research_workbench.agent_runtime.flash_failover import metered_flash_stream, route_client
