@@ -123,7 +123,9 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     fireEvent.click(screen.getByRole("button", { name: "放入AI助手" }));
     const dialog = await screen.findByRole("dialog", { name: "小马 AI 检索" });
     fireEvent.click(within(dialog).getByRole("button", { name: "查看选文原文" }));
-    await within(screen.getByRole("complementary", { name: "小马选文原文" })).findByText(block.slice(0, 2));
+    // The panel opens before the lazy agent workspace mounts its selection preview.
+    await within(screen.getByRole("complementary", { name: "小马选文原文" }))
+      .findByText(block.slice(0, 2), {}, { timeout: LIVE_UI_TIMEOUT });
     expect(within(dialog).queryByText(block.slice(0, 2))).toBeNull();
     const input = within(dialog).getByRole("textbox", { name: "消息" });
     await waitFor(() => expect((input as HTMLTextAreaElement).disabled).toBe(false));
@@ -141,7 +143,8 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(reference).toMatchObject({ kind: "public_selection", anchor, dailyReportId: `${kind}:${source.id}@${source.version}` });
     expect(reference).not.toHaveProperty("quote");
     expect(within(dialog).getAllByRole("link").some(link => link.getAttribute("href")?.includes("selection="))).toBe(true);
-  });
+  // Allow the cold workspace load plus the existing 15s live search wait.
+  }, 30000);
   it("keeps retrieval-only material and its sources after remount without resending (#238)", async () => {
     const { agent } = clients();
     const session = await agent.createSession({ studyId: v4.studyId, title: "Answer outcome #238" });
@@ -176,7 +179,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
   }, 30000);
   it("hands a precise private selection to the floating workspace and completes authenticated HTTP/SSE without sending client quote text", async () => {
     const mounted = mountWorkbench(`/research?project=${v4.studyId}&session=${v4.sessionId}&job=${v4.reports[0]}`, true);
-    await readyAgent(); await screen.findByRole("article", { name: "结构化报告" });
+    await readyAgent(LIVE_UI_TIMEOUT); await screen.findByRole("article", { name: "结构化报告" });
     const before = jar.requests(/\/turns$/, "POST").length;
     expect(selectNestedText()).toBe("📝乙🚀𠀀");
     // The reader loads notes independently; selection actions stay disabled until it settles.
