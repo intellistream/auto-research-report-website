@@ -14,6 +14,7 @@ import { a3Rows } from "./kv-a3";
 import { alignChoices, blockChoices, pageBudget } from "./kv-page-budget";
 import { experimentSearch, findExperiments, guideLink, loads, platformFilters, platforms, readGuideSelection } from "./kv-experiments";
 import { baselineRun, batchCases, breakEvenTokens, int8Run } from "./kv-batch";
+import { matchPageRange, pageBlocks } from "./public-page-dom";
 
 const base = "/topics/kv-quantization";
 function Location() {
@@ -55,6 +56,30 @@ describe("KV queries use reported conditions", () => {
     fireEvent.click(screen.getByText("用相同条件看导引"));
     expect(document.querySelectorAll(".kv-case")).toHaveLength(1);
     expect((screen.getByLabelText("硬件平台") as HTMLSelectElement).value).toBe("昇腾 910B2");
+  });
+
+  it("matches filtered metrics to the same archived experiment even when the destination changes", () => {
+    const { container } = view("?view=analysis&panel=materials");
+    const published = pageBlocks(container).map(({ text, context }) => ({ text, context }));
+    const row = published.findIndex(b => b.text.includes("MMLU-Pro · 输出速度"));
+    expect(row).toBeGreaterThan(-1);
+    const input = screen.getByRole("searchbox");
+    fireEvent.click(screen.getByRole("button", { name: "实验" }));
+    for (const [metric, label, anchor] of [
+      ["TPOT", "TPOT", "kv-ascend-results"], ["显存占用", "HBM", "kv-ascend-hbm"],
+      ["HBM", "HBM", "kv-ascend-hbm"], ["等输出", "等输出推算", "kv-batch-equal"],
+      ["持平", "耗时持平点", "kv-batch-balance"],
+    ]) {
+      fireEvent.change(input, { target: { value: "910B2 " + metric } });
+      const link = container.querySelector(".acl-experiment-results a")!;
+      expect(link.querySelector("mark")?.textContent).toContain(label);
+      expect(link.getAttribute("href")).toBe(analysisLink("serving-benefit") + "#" + anchor);
+      const visible = pageBlocks(container);
+      const at = visible.findIndex(block => block.element === link.closest("li"));
+      expect(at).toBeGreaterThan(-1);
+      expect(matchPageRange(visible, at, at, published)).toBe(row);
+      expect(visible.some(block => block.text.includes("实验对照 · 1 项"))).toBe(false);
+    }
   });
 
   it("accepts pasted lists of conditions without splitting thousands or changing the C8 filter", () => {

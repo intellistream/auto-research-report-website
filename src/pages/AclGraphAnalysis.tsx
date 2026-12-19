@@ -28,6 +28,16 @@ import { lifecycleBrief, type EvidenceContext } from "./aclgraph-lifecycle-brief
 
 export type AclGraphCardFilter = "all" | "paper" | "pr";
 
+type ExperimentHit = { title: string; detail: string; to: string; highlight?: string };
+
+// Filtering must leave the selectable text identical to the archived result.
+function experimentDetail({ detail, highlight }: ExperimentHit) {
+  if (!highlight) return detail;
+  const start = detail.indexOf(highlight);
+  if (start < 0) return detail;
+  return <>{detail.slice(0, start)}<mark>{highlight}</mark>{detail.slice(start + highlight.length)}</>;
+}
+
 export function formatProblemNumber(index: number): string {
   return String(index).padStart(2, "0");
 }
@@ -143,7 +153,7 @@ export default function AclGraphAnalysis({
   browseAllMaterials?: boolean;
   keepReadingHistory?: boolean;
   materialMatcher?: (keyword: string) => (text: string) => boolean;
-  searchExperiments?: (keyword: string) => readonly { title: string; detail: string; to: string }[];
+  searchExperiments?: (keyword: string) => readonly ExperimentHit[];
   renderExperimentScope?: (keyword: string) => ReactNode;
 }) {
   const problems = useMemo(() => problemGroups ? problemGroups.flatMap(group => group.problems) : ungroupedProblems, [problemGroups, ungroupedProblems]);
@@ -520,9 +530,9 @@ export default function AclGraphAnalysis({
     {showMaterialResults && includeExperiments && renderExperimentScope?.(keyword)}
     {experiments.length > 0 && <details className="acl-experiment-results" key={kindFilter + ":" + keyword}
       open={kindFilter === "experiment" || !!keyword.trim()}>
-      <summary>实验对照 · {experiments.length} 项</summary>
+      <summary data-selection-ignore="true">实验对照 · {experiments.length} 项</summary>
       <ul>{experiments.map(hit => <li key={hit.to}><ExperimentLink to={hit.to}>
-        <strong>{hit.title}</strong> <span>{hit.detail}</span>
+        <strong>{hit.title}</strong> <span>{experimentDetail(hit)}</span>
       </ExperimentLink></li>)}</ul>
     </details>}
 

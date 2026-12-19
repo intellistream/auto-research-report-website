@@ -80,6 +80,10 @@ type Experiment = {
   conditionsIndex: KvConditions;
 };
 
+const timing = "TTFT、TPOT 与请求完成速率";
+const memory = "显存采样（HBM）";
+const equal = "等输出推算";
+const balance = "耗时持平点";
 const experiments: Experiment[] = [
   ...platformCases.map(row => ({
     title: row.platform + " · " + row.model,
@@ -128,7 +132,8 @@ const experiments: Experiment[] = [
   },
   {
     conditionsIndex: { platform: "昇腾 910B2", formats: ["bf16", "int8"], lengths: [], metrics: ["ttft", "tpot", "吞吐"] },
-    title: "MMLU-Pro · 输出速度与整批耗时", detail: "昇腾 910B2 · Qwen3.5-35B-A3B · 200 题 · TTFT、TPOT 与请求完成速率",
+    title: "MMLU-Pro · 输出速度与整批耗时",
+    detail: ["昇腾 910B2", "Qwen3.5-35B-A3B", "200 题", timing, memory, equal, balance].join(" · "),
     to: analysisLink("serving-benefit") + "#kv-ascend-results", terms: "动态 INT8 BF16 首字延迟 平均后续 token 耗时 输出吞吐 请求吞吐 请求/秒 HBM 显存占用 显存采样 显存峰值 KV 容量 假设等量 等输出 耗时持平点",
   },
   {
@@ -175,13 +180,9 @@ export function findExperiments(keyword: string) {
   return hits.map(hit => {
     if (!hit.to.endsWith("#kv-ascend-results")) return hit;
     const base = analysisLink("serving-benefit") + "#";
-    if (/hbm|显存/.test(input)) return {
-      ...hit, to: base + hbmAnchor, title: "MMLU-Pro · 显存占用与采样限制（HBM）",
-    };
-    if (/等量|等输出|持平/.test(input)) return {
-      ...hit, to: base + batchAnchor(input.includes("持平") ? "balance" : "equal"),
-      title: "MMLU-Pro · 等输出与耗时持平点（固定速率推算）",
-    };
-    return hit;
+    if (/hbm|显存/.test(input)) return { ...hit, to: base + hbmAnchor, highlight: memory };
+    if (input.includes("持平")) return { ...hit, to: base + batchAnchor("balance"), highlight: balance };
+    if (/等量|等输出/.test(input)) return { ...hit, to: base + batchAnchor("equal"), highlight: equal };
+    return input ? { ...hit, highlight: timing } : hit;
   });
 }
