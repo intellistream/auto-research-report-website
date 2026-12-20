@@ -1,6 +1,8 @@
 """Real session cookies, separate browser and terminal clients. No inference or external I/O."""
 
 import hashlib
+import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -55,7 +57,11 @@ def members(tmp_path):
     settings = SimpleNamespace(
         database=path, origin=auth.ORIGIN, maintenance=False, feedback_reviewer_ids={root}
     )
+    with closing(sqlite3.connect(path)) as control:
+        schema = list(control.execute("SELECT name,sql FROM sqlite_master ORDER BY name"))
     app.include_router(build_workload_router(settings))
+    with closing(sqlite3.connect(path)) as control:
+        assert schema == list(control.execute("SELECT name,sql FROM sqlite_master ORDER BY name"))
     return a, b, cli
 
 
@@ -114,3 +120,25 @@ def test_proof_alone_cannot_write_and_browser_must_confirm(members):
     assert take(b).json()["state"] == "saved"
     assert transfer({}).json() == {"state": "saved"}
     assert len(b.get(ROOT + "/records").json()["items"]) == 1
+
+
+def test_receipts_do_not_change_control_tables(members, tmp_path):
+    _, user, _ = members
+    path = tmp_path / "workload-receipts.sqlite3"
+    url = ROOT + "/records"
+    assert user.get(url).json()["items"] == []
+    assert not path.exists()
+    assert user.post(url, json=receipt(), headers=auth.csrf(user)).status_code == 200
+    assert path.stat().st_mode & 0o777 == 0o600
+    with closing(sqlite3.connect(tmp_path / "workbench.sqlite3")) as db:
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='wb_workload_receipts'"
+        ).fetchone()
+    assert user.get(url).json()["items"][0]["receipt"] == receipt()
+
+
+def test_receipt_store_refuses_alias_of_main_database(members, tmp_path):
+    _, user, _ = members
+    path = tmp_path / "workload-receipts.sqlite3"
+    path.symlink_to(tmp_path / "workbench.sqlite3")
+    assert user.post(ROOT + "/records", json=receipt(), headers=auth.csrf(user)).status_code == 503

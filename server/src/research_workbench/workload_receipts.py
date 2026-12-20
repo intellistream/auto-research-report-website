@@ -1,8 +1,10 @@
 """Owner-bound workload summaries. Only an authenticated browser can persist an item."""
 
 import json
+import os
 import re
 import sqlite3
+import stat
 import time
 from contextlib import closing
 from hashlib import sha256
@@ -128,14 +130,40 @@ class Mailbox:
                 item["state"] = "saved"
 
 
-def connect(path):
+def connect(path, *, create=False):
+    if create:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        # An empty listing must not create files, including during maintenance.
+        return None
+    if (
+        not stat.S_ISREG(st.st_mode)
+        or st.st_uid != os.geteuid()
+        or st.st_nlink != 1
+        or st.st_mode & 0o077
+    ):
+        raise HTTPException(503)
     return sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)
 
 
 def save(path, owner, receipt):
     payload = json.dumps(receipt.model_dump(), sort_keys=True, allow_nan=False)
-    with closing(connect(path)) as db, db:
+    connection = connect(path, create=True)
+    if connection is None:
+        raise HTTPException(503)
+    with closing(connection) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS wb_workload_receipts (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, run TEXT NOT NULL,
+          created_ms INTEGER NOT NULL, payload TEXT NOT NULL, UNIQUE(owner,run))""")
+        db.execute("CREATE INDEX IF NOT EXISTS wb_receipt_owner ON wb_workload_receipts(owner,seq)")
         prior = db.execute(
             "SELECT payload FROM wb_workload_receipts WHERE owner=? AND run=?",
             (owner, receipt.run),
@@ -157,12 +185,8 @@ def save(path, owner, receipt):
 def build_workload_router(config):
     router = APIRouter(prefix="/api/workloads/v1")
     transfers = Mailbox()
-    path = config.database
-    with closing(connect(path)) as db, db:
-        db.execute("""CREATE TABLE IF NOT EXISTS wb_workload_receipts (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, run TEXT NOT NULL,
-          created_ms INTEGER NOT NULL, payload TEXT NOT NULL, UNIQUE(owner,run))""")
-        db.execute("CREATE INDEX IF NOT EXISTS wb_receipt_owner ON wb_workload_receipts(owner,seq)")
+    # The main database has a closed table contract. Never open it for receipt storage.
+    path = config.database.with_name("workload-receipts.sqlite3")
 
     def writer(member=Depends(require_member)):
         if member.role not in {"researcher", "maintainer", "admin"} or config.maintenance:
@@ -177,7 +201,22 @@ def build_workload_router(config):
     ):
         if review and member.user_id not in config.feedback_reviewer_ids:
             raise HTTPException(403)
-        with closing(connect(path)) as db:
+        connection = connect(path)
+        if connection is None:
+            return {
+                "items": [],
+                "before": None,
+                "reviewer": member.user_id in config.feedback_reviewer_ids,
+            }
+        with closing(connection) as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_workload_receipts'"
+            ).fetchone():
+                return {
+                    "items": [],
+                    "before": None,
+                    "reviewer": member.user_id in config.feedback_reviewer_ids,
+                }
             query = "SELECT seq,created_ms,payload,owner FROM wb_workload_receipts WHERE seq < ?"
             args = (before,)
             if not review:
@@ -204,7 +243,10 @@ def build_workload_router(config):
 
     @router.delete("/records/{run}")
     def withdraw(run: Key, member=Depends(writer)):
-        with closing(connect(path)) as db, db:
+        connection = connect(path)
+        if connection is None:
+            raise HTTPException(404)
+        with closing(connection) as db, db:
             removed = db.execute(
                 "DELETE FROM wb_workload_receipts WHERE owner=? AND run=?", (member.user_id, run)
             )
