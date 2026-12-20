@@ -6,11 +6,13 @@ import json
 from importlib.resources import files
 from pathlib import Path
 
-PRODUCER_COMMIT = "82d304cb914ef8f07c01c8b090d10cf256556dd4"
+PRODUCER_COMMIT = "466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8"
 
 
 def verify_producer():
-    lock = json.loads(files("research_execution").joinpath("producer-lock.json").read_text())
+    lock = json.loads(
+        files("research_execution").joinpath("producer-lock.json").read_text(encoding="utf-8")
+    )
     if lock["commit"] != PRODUCER_COMMIT:
         raise ValueError("producer lock does not match the reviewed revision")
     spec = importlib.util.find_spec("sage_vllm_daily")
