@@ -9,3 +9,84 @@ html[data-mode="snapshot"] .mast .studio-mode,[hidden].app-shell{display:none!im
 .portal-output:not(:empty){margin-top:20px;padding-top:18px;border-top:1px solid #d8e3f0}
 .portal-form summary{padding-block:12px;cursor:pointer;font-weight:600;color:#1943ae}
 @media(max-width:680px){.portal-form{margin:10px 0;padding:16px}.mast .site-back{font-size:14px}}
+
+.portal-form [hidden]{display:none!important}
+.portal-form{margin-top:18px;max-width:1040px;color:#183055;font-size:16px}
+.portal-form h1{font-size:clamp(24px,3vw,32px);margin:0;letter-spacing:-.03em}
+.portal-form h2{font-size:21px;border-top:1px solid #e1e8f3;padding-top:22px;margin:24px 0 12px}
+.portal-form p,.portal-form small{color:#465f80;line-height:1.75}
+.portal-form p{margin:8px 0 14px}
+.portal-form small{font-size:14px}
+.portal-form label{margin-block:10px}
+.portal-form textarea,.site-build select{font:inherit;border:1px solid #a6bbdb;border-radius:8px;resize:vertical;color:#183055;background:#fff;padding:12px;min-width:0;max-width:100%;box-sizing:border-box}
+.portal-form textarea{width:100%;line-height:1.6}
+.portal-form form.builder{display:block}
+.portal-form a,.site-build a{color:#1548bc;font-weight:600}
+.portal-form .site-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:6px 18px;align-items:end}
+.portal-form .site-grid>div{background:#f1f6fc;border-radius:10px;padding:16px}
+.portal-form .site-grid strong{display:block;font-size:18px}
+.site-line,.site-build{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}
+.site-line label:first-child{flex:1 1 240px}
+.site-line .weight{flex:0 1 120px}
+.site-source>.site-line{align-items:end;margin:0}
+.site-source .site-line button{margin-bottom:10px}
+.site-source,.summary,.portal-form .previous:not(:empty){padding:14px 18px;background:#f4f8ff;border-radius:12px;margin:12px 0}
+.portal-form .summary>div{padding:8px 0}
+.portal-form progress{display:block;width:100%;height:12px;accent-color:#3161c9}
+.portal-form .bars>div{display:grid;grid-template-columns:64px 1fr 65px 1fr 140px;align-items:center;gap:10px}
+.portal-form .bars progress+progress{accent-color:#008477}
+.portal-form button,.site-build button{border:1px solid transparent;font-size:15px;line-height:1.4;padding:11px 16px;min-height:44px;cursor:pointer;border-radius:9px}
+.site-build button,.portal-form button.minor{background:#fff!important;border-color:#b4caef!important;color:#164096!important;font-weight:600}
+.portal-form button:hover,.site-build button:hover{box-shadow:0 0 0 3px #d4e4ff}
+.portal-form button:disabled{background:#e1e9f4!important;color:#415875!important;cursor:default}
+.portal-form .experiment-review{box-shadow:none;border:0;padding:0;margin:0}
+.portal-form .experiment-review>h2{display:none}
+.portal-form input[type=checkbox]{width:18px;min-height:18px}
+.portal-form .ex-table{overflow:auto}
+.portal-form .history>details{border-bottom:1px solid #dbe5f1}
+.portal-form .local-guide{margin-top:24px;border-top:1px solid #d9e5f7}
+.portal-form :is(pre,code){white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;max-width:100%}
+.portal-form :is(.message,.saved,#intent):not(:empty){background:#eaf3ff;padding:12px;border-radius:8px;color:#16448a}
+.portal-form details{min-width:0}
+@media(max-width:680px){
+  .portal-form{margin:8px 0;font-size:15px}
+  .site-source,.portal-form .summary{padding:10px}
+  .site-line,.site-build{gap:8px}
+  .portal-form .bars>div{grid-template-columns:48px 1fr 65px;gap:4px;font-size:14px}
+  .portal-form .bars progress+progress{grid-column:2}
+  .portal-form button,.site-build button{font-size:14px;padding:10px 12px}
+  .site-build select{width:100%}
+}
+
+.task-paths{margin:12px 0 16px;gap:12px 20px}
+.task-paths a,.growth-actions a,.site-link{color:#1748af;font-size:15px;font-weight:650;text-decoration:underline;text-underline-offset:4px}
+.growth-actions{max-width:1140px;margin:12px auto}
+.portal-form .flag{display:flex;align-items:center;gap:10px}
+.portal-form .flag input{flex:0 0 19px}
+.studio-local[open]{position:fixed;inset:0;margin:auto;max-width:min(540px,92vw);max-height:88vh;z-index:50;overflow:auto}
+.studio-local::backdrop{background:#071c3d75}
+.studio-local form{display:block;float:right}
+.studio-local a,.studio-local small{display:block;overflow-wrap:anywhere}
+.studio-local small{margin-top:10px}
+.studio-local a.site-link[href]{padding:12px 14px;background:#1948b6;color:white;border-radius:9px}
+.mast .open-local{flex-shrink:0;min-height:42px;padding:8px 11px;border:1px solid #a9bfe3;border-radius:8px;background:white;color:#18408b;cursor:pointer;font-weight:650;white-space:nowrap}
+.verified-board{margin:14px 0;overflow-wrap:anywhere}
+.verified-board [role=status],.traffic-controls .pressure{background:#eef4fe;color:#1e3a62;border-radius:9px;padding:12px;margin:10px 0}
+.verified-board label{display:grid;gap:4px;margin:8px 0;font-weight:600}
+.verified-board :is(select,input){max-width:100%;min-width:0;min-height:40px}
+.verified-board button{min-height:44px;margin-right:12px}
+.verified-board pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.portal-form table{width:100%;border-collapse:collapse;font-size:14px;text-align:left}
+.portal-form :is(th,td){padding:10px;border-bottom:1px solid #dce4f0}
+.portal-form th{background:#eff5ff}
+.incoming article{padding:10px 0;border-bottom:1px solid #dce4f0}
+.incoming b{display:block;margin-top:10px}
+.slot-plot{height:110px;display:grid;grid-template-columns:repeat(10,minmax(0,1fr));align-items:end;text-align:center;gap:5px}
+.slot-plot i{background:#2d60c4;min-height:2px;border-radius:5px 5px 0 0;display:block}
+.slot-plot:last-child i{background:#047f7b}
+.portal-form :is(button,input,a,select,summary,textarea):focus-visible{outline:3px solid #088577;outline-offset:3px}
+.portal-form :is(section,article,.history,.entry,.portal-output,form){scroll-margin-top:132px}
+@media(max-width:780px){.mast .open-local{font-size:13px;padding:6px}.studio-local[open]{width:90vw}.task-paths{gap:9px}.site-line a{min-height:36px;display:flex;align-items:center}.verified-board button{white-space:normal}}
+@media(prefers-color-scheme:dark){
+  .portal-form,.verified-board,.site-build,.task-paths,.mast .open-local{color-scheme:light}
+}

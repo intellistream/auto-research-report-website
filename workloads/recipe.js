@@ -1,0 +1,288 @@
+import {links,goLocal} from "./bridge.js";
+import {esc, localGuide, copyButton, configId, help} from "./shared.js";
+const base = ["GSM8K","LOCOMO","LONGALPACA","LONGBENCH","NATURALQUESTIONS","XLSUM","HUMANEVAL","MBPP","BIGCODEBENCH","DS1000","REPOBENCH","XSUM","MULTINEWS","LONGWRITER","QASPER"];
+const visual = ["CHARTQA","DOCVQA"];
+const withReference = ["LONGALPACA","XLSUM","HUMANEVAL","MBPP","BIGCODEBENCH","DS1000","REPOBENCH","XSUM"];
+const times = {uniform:"匀速",poisson:"泊松到达",burst:"突发"};
+const presets = [
+  "GSM8K 20条，输入 20 到 512 token，每秒2条，泊松到达，输出最多128 token",
+  "GSM8K 60%，LongBench 40%，共20条，每秒4条，突发，输出上限256",
+  "DocVQA 和 ChartQA 各 4 条，匀速，每秒1条，输出最多64 token",
+  "LoCoMo 8条，共享前缀32 token，共享4对，每秒2条"
+];
+const options = () => [...new Set([...base,...visual,...Object.keys(window.studioSnapshot.length_pair.sources),...Object.keys(window.studioSnapshot.length_pair.views)])];
+const initial = pool => ({mode:"pool_recipe",pool,filters:{},count:4,max_new_tokens:128,seed:42,timing:"uniform",rate_rps:1});
+const grid = (name,title,value="",min=0,max=32768,attrs="") =>
+  '<label>'+title+'<input type="number" name="'+name+'" min="'+min+'" max="'+max+'" value="'+esc(value)+'" '+attrs+'></label>';
+const inputFields = (source=false) => grid("min_input_tokens","输入下限（token）")+grid("max_input_tokens","输入上限（token）")+
+  grid("max_new_tokens","每条输出上限（token）","",1,32767,source?"":"required")+
+  grid("rate_rps","计划速率（请求/秒）","",0.001,100000,'step="any" '+(source?"":"required"))+
+  '<label>到达方式<select name="timing">'+(source?'<option value="">跟随整批</option>':'')+
+  Object.entries(times).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join("")+'</select></label>';
+
+export function parseIntent(raw, keys, current=initial("GSM8K")){
+  let text=raw.normalize("NFKC").trim().toUpperCase();
+  if(!text)throw Error("先写一句要求，或选下方的例子。");
+  const values={}, fields={}, filters={}, seen=[];
+  const put=(o,k,v)=>{if(o[k]!=null&&o[k]!==v)throw Error("同一项出现不同的要求，请保留一种。");o[k]=v;};
+  const take=(re,fn)=>{text=text.replace(re,(...a)=>{fn(...a);return " ";});};
+  take(/(?:每秒|速率(?:为)?|RPS\s*=?)[ ]*(\d+(?:\.\d+)?)\s*(?:条|次|个|请求|RPS)?/g,(_,n)=>put(fields,"rate_rps",+n));
+  take(/(\d+(?:\.\d+)?)\s*(?:RPS|(?:个?请求|条|次)\/秒)/g,(_,n)=>put(fields,"rate_rps",+n));
+  take(/(?:输入|上下文)(?:长度)?\s*(\d+)\s*(?:到|至|[-~–])\s*(\d+)/g,(_,x,y)=>{put(filters,"min_input_tokens",+x);put(filters,"max_input_tokens",+y);});
+  take(/输入(?:长度)?\s*(至少|不低于|下限|>=|不超过|最多|上限|<=)\s*(\d+)/g,(_,op,n)=>put(filters,(/至少|不低于|下限|>=/.test(op)?"min":"max")+"_input_tokens",+n));
+  take(/(?:每条|每次|单条)?\s*(?:最大)?输出(?:长度)?\s*(?:上限|最多|不超过|限制|<=|为)?\s*(\d+)/g,(_,n)=>put(fields,"max_new_tokens",+n));
+  take(/(?:随机)?种子\s*(\d+)/g,(_,n)=>put(fields,"seed",+n));
+  take(/(匀速|均匀|泊松|突发)(?:到达|发送)?/g,(_,t)=>put(fields,"timing",({"泊松":"poisson","突发":"burst"})[t]||"uniform"));
+  let width,pairs,each,unit;
+  take(/共享前缀\s*(\d+)/g,(_,n)=>{width=+n;});
+  take(/共享\s*(\d+)\s*对/g,(_,n)=>{pairs=+n;});
+  take(/各\s*(\d+)\s*(?:条|个|次)/g,(_,n)=>{each=+n;});
+  const ids=[...keys].sort((a,b)=>b.length-a.length);
+  const names=new Map(ids.map(k=>[k.toUpperCase(),k]));
+  const pattern=ids.map(k=>k.toUpperCase().replace(/[^\w~]/g,"\\$&")).join("|");
+  take(new RegExp("("+pattern+")(?:\\s*(?:占)?\\s*(\\d+)\\s*(%|条|次|个))?","g"),(_,id,n,u)=>{
+    const name=names.get(id);
+    if(seen.includes(name))throw Error("同一来源请只填写一次。");
+    seen.push(name);
+    if(n){if(unit&&unit!==(u==="%"?"percent":"count"))throw Error("比例和条数请选择一种。");unit=u==="%"?"percent":"count";values[name]=+n;}
+  });
+  take(/(?:一共|总共|共|总计|总数|数量|改成)?\s*(\d+)\s*(?:条|个|次)/g,(_,n)=>put(fields,"count",+n));
+  const rest=text.replace(/TOKENS?|一批|帮我|构造|生成|创建|我要|使用|用|数据集|混合|请求|请|到达|发送|负载|改成|改为|和|与|加上|的|[ \n，、,;。.:]/g,"");
+  if(rest||(!seen.length&&!Object.keys(fields).length&&!Object.keys(filters).length&&pairs==null&&width==null))
+    throw Error("未能完整识别"+(rest?"“"+rest.slice(0,56)+"”":"这句话")+"。原条件未改变。请按例句修改或手动设置。");
+  if(seen.length===1&&unit==="percent"&&values[seen[0]]!==100)throw Error("单一来源应占 100%。");
+  const spec=seen.length?initial(seen.join("+")):structuredClone(current);
+  const keysUsed=spec.pool.split("+");
+  if(each!==undefined){
+    if(unit)throw Error("请只用各组条数或各组相同数量。");
+    put(fields,"count",each*keysUsed.length);
+  }
+  if(unit){
+    if(Object.keys(values).length!==seen.length)throw Error("每个来源都要写比例或条数。");
+    if(unit==="count")put(fields,"count",Object.values(values).reduce((a,b)=>a+b,0));
+  }
+  Object.assign(spec,fields);Object.assign(spec.filters,filters);
+  if(keysUsed.length>1||unit||width!=null||pairs!=null||each!=null){
+    if(!spec.mix||unit||each!=null)spec.mix={unit:unit||"equal",values:unit?values:Object.fromEntries(keysUsed.map(k=>[k,1]))};
+    if(width!=null||pairs!=null){
+      if(width==null||pairs==null||![16,32,64,128,3840].includes(width))throw Error("请同时写共享前缀长度（16、32、64、128 或 3840 token）和共享对数。");
+      spec.mix.sharing={tokens:width,pairs,extra:32};
+    }
+  }
+  return spec;
+}
+
+export function allocate(spec){
+  const ids=spec.pool.split("+"), mix=spec.mix||{unit:"equal",values:{[spec.pool]:1}};
+  const v=ids.map(id=>mix.values[id]);
+  if(new Set(ids).size!==ids.length)throw Error("同一个数据范围只选一次。");
+  const sum=v.reduce((a,b)=>a+b,0);
+  if(v.some(n=>!Number.isInteger(n)||n<=0)||sum!==({count:spec.count,percent:100,equal:ids.length})[mix.unit])
+    throw Error("各来源配额要大于零。百分比合计 100%，按条数分配时合计应等于总请求数。");
+  const counts=v.map(n=>Math.floor(n*spec.count/sum));
+  const order=v.map((_,i)=>i).sort((a,b)=>(v[b]*spec.count%sum)-(v[a]*spec.count%sum));
+  const left=spec.count-counts.reduce((a,b)=>a+b,0);
+  for(const i of order.slice(0,left))counts[i]++;
+  if(counts.includes(0))throw Error("有来源分不到一条请求，请增加总数或调整比例。");
+  if(mix.sharing?.pairs>spec.count*(spec.count-1)/2)throw Error("共享对数超过所有可能的请求对。");
+  return ids.map((id,i)=>[id,counts[i]]);
+}
+let next, draft;
+export function useSpec(spec,note="已带入所选要求。请核对并调整。"){
+  spec=structuredClone(spec);delete spec.authorized;
+  next={spec,note};window.Studio.router.go("recipe");
+}
+export function dataset(body,id){
+  const keys=options().filter(k=>k.split("~")[0]===id);
+  if(!keys.length)return;
+  const bar=document.createElement("div");bar.className="site-build";
+  if(keys.length>1){
+    const select=document.createElement("select");select.setAttribute("aria-label","用于构造的数据范围");
+    for(const k of keys)select.add(new Option(k.replace("~"," · "),k));
+    bar.append(select);
+  }
+  const key=()=>bar.querySelector("select")?.value||keys[0];
+  const button=document.createElement("button");button.textContent="用这个数据集构造负载";
+  button.onclick=()=>useSpec(initial(key()),"已选择 "+key()+" 的固定构造范围。请按需设置长度和比例。");bar.append(button);
+  if(draft&&!draft.selection&&!("min_reference_tokens" in draft.filters)&&!("max_reference_tokens" in draft.filters)){
+    const more=document.createElement("button");more.textContent="加入当前混合负载";
+    more.onclick=()=>{
+      const ids=[...new Set([...draft.pool.split("+"),key()])];
+      const spec=structuredClone(draft);
+      spec.pool=ids.join("+");spec.count=Math.max(ids.length,spec.count);
+      spec.mix={...spec.mix,unit:"equal",values:Object.fromEntries(ids.map(k=>[k,1]))};
+      useSpec(spec,"已加入 "+key()+"，按来源均分，请核对或调整比例。");
+    };
+    bar.append(more);
+  }
+  (body.querySelector(".at-head")||body.firstElementChild)?.after(bar);
+}
+
+export function build(root,selected){
+  const keys=options(), id=keys.find(k=>k.toUpperCase()===selected?.toUpperCase());
+  const start=next||{spec:id?initial(id):draft||initial("GSM8K")};next=null;
+  root.innerHTML='<section class="portal-form"><h1>构造负载</h1>'+
+    '<p>用一句话描述需求、从示例开始，或直接手动填写。核对分配后复制命令，在服务器选取真实材料。</p>'+
+    links([["recipe/own","导入文本与会话"],["preview","专用对照模板"]])+goLocal("recipe","使用在线助手与原件筛选")+
+    '<label>用自然语言描述负载<textarea id="request" maxlength="1000" rows="2" placeholder="'+presets[1]+'"></textarea></label>'+
+    '<div class="site-line"><button id="parse">填入条件</button><button id="edit" class="minor">直接手动设置</button><a href="#instances">从已有负载选择 →</a></div>'+
+    '<div class="site-line examples">'+["长度与到达","多源混合","图文问答","共享前缀"].map((k,i)=>'<button class="minor" data-example="'+i+'">'+k+'</button>').join("")+'</div>'+
+    '<small>浏览器按规则识别，不调用模型。写明来源会新建一份配置，只写参数会修改当前配置。</small><p id="intent" role="status"></p>'+
+    '<form class="builder"><h2 id="r-pool-scope">数据来源与配比</h2><div id="scope-rule"></div><div id="parts"></div><div class="site-line"><button class="minor" type="button" id="more">＋ 添加来源</button>'+
+    '<label id="ratio">分配方式<select name="unit"><option value="equal">均分</option><option value="percent">按百分比</option><option value="count">按条数</option></select></label></div>'+
+    '<h2>请求与发送计划</h2><div class="site-grid main-params">'+grid("count","请求总数","",1,5000,"required")+inputFields()+grid("seed","随机种子","",0,2147483647,"required")+'</div>'+
+    '<details id="r-visual" hidden><summary>图文处理参数</summary><div class="site-grid">'+grid("min_visual","视觉 token 下限",0,0,16384,"required")+grid("max_visual","视觉 token 上限",16384,0,16384,"required")+
+    '<label>每批请求数<select name="batch_size">'+[1,2,4,8,16].map(n=>'<option>'+n+'</option>').join("")+'</select></label></div><label class="flag"><input type="checkbox" name="unique">每张原图仅选一次</label></details>'+
+    '<details class="refs"><summary>按参考答案长度筛选</summary><div class="site-grid">'+grid("min_reference_tokens","参考长度下限","",0,1e12)+grid("max_reference_tokens","参考长度上限","",0,1e12)+'</div></details>'+
+    '<details class="share"><summary>控制共享前缀</summary><p>例如填 4 对，要求恰有 4 对请求的前 32 个 token 相同。留空不设此约束。是否满足要由服务器核验。</p>'+
+    '<div class="site-grid"><label>共享长度（token）<select name="width">'+[16,32,64,128,3840].map(n=>'<option>'+n+'</option>').join("")+'</select></label>'+
+    grid("pairs","共享对数","",0,12497500)+grid("extra","每源额外候选数",32,0,5000,"required")+'</div></details>'+
+    '<div class="summary" aria-live="polite"></div><button type="submit">确认条件，生成服务器命令</button></form>'+
+    '<div class="portal-output" aria-live="polite"></div>'+
+    localGuide("recipe","自带材料、在线助手和原件预览怎么用？")+'</section>';
+  const $=s=>root.querySelector(s), form=$("form"), out=$(".portal-output"), parts=$("#parts"), unit=$("[name=unit]");
+  const rows=()=>[...parts.children];
+  const values=node=>Object.fromEntries([...node.querySelectorAll("input,select")].filter(e=>e.value!=="").map(e=>[e.name,e.type==="number"?+e.value:e.value]));
+  const fill=(node,data)=>node.querySelectorAll("input,select").forEach(e=>{e.value=data[e.name]??"";});
+  function add(key,value=1,opt={}){
+    const row=document.createElement("div");row.className="site-source";
+    row.innerHTML='<div class="site-line"><label>数据范围<select name="pool"></select></label><label class="weight">配额<input type="number" name="quota" min="1" max="5000"></label><button type="button" class="minor">移除</button></div>'+
+      '<details><summary>单独设置这一组的长度与发送时间</summary><div class="site-grid">'+inputFields(true)+grid("offset_ms","开始时间（毫秒）","",0,604800000)+'</div></details>';
+    const pool=row.querySelector("select");
+    for(const k of keys)pool.add(new Option(k.replace("~"," · "),k));
+    fill(row,{...opt,pool:key,quota:value});row.querySelector("details").open=Object.keys(opt).length>0;
+    row.querySelector("button").onclick=()=>{row.remove();update();};
+    parts.append(row);
+  }
+  let binding=null;
+  function set(spec){
+    binding=spec.selection||null;
+    const panel=$("#scope-rule"),image=$("#r-visual");
+    image.hidden=!(binding&&visual.includes(spec.pool));image.open=!image.hidden;
+    const v=spec.visual||{min_visual:0,max_visual:16384,distinct_images:true,batch_size:4};
+    fill(image,v);image.querySelector("input[type=checkbox]").checked=v.distinct_images;
+    for(const el of image.querySelectorAll("input,select"))el.disabled=image.hidden;
+    panel.replaceChildren();
+    $("#more").hidden=!!binding;
+    if(binding){
+      if(!keys.includes(spec.pool))keys.push(spec.pool);
+      const conditions=binding.conditions.map(c=>c.field+" "+(c.mode==="missing"?"缺失":c.mode==="is"?String(c.value):(c.low??"不限")+" 至 "+(c.high??"不限")+"（不含上限）"));
+      panel.innerHTML='<p>沿用 '+esc(spec.pool)+' 数据页范围 · '+esc(binding.view)+' · '+esc(conditions.join("、")||"完整视图")+
+        '。来源和版本已固定，实际可选数由服务器复核。</p><button type="button" class="minor">解除范围，重新选择来源</button>';
+      panel.querySelector("button").onclick=()=>{if(!options().includes(spec.pool))keys.splice(keys.indexOf(spec.pool),1);set(initial(options().includes(spec.pool)?spec.pool:"GSM8K"));};
+    }
+    const ids=spec.pool.split("+");
+    if(!ids.every(k=>keys.includes(k)))throw Error("当前范围没有通用构造入口。请从负载库选择专用配置。");
+    fill($(".main-params"),{...spec,...spec.filters});fill($(".refs"),spec.filters);
+    $(".refs").open="min_reference_tokens" in spec.filters||"max_reference_tokens" in spec.filters;
+    unit.value=spec.mix?.unit||"equal";parts.replaceChildren();
+    for(const k of ids)add(k,spec.mix?.values[k],spec.mix?.options?.[k]);
+    if(binding){parts.querySelector("select").disabled=true;parts.querySelector("details").hidden=true;}
+    $(".share").hidden=!!binding;
+    const share=spec.mix?.sharing;
+    fill($(".share"),{width:share?.tokens??32,pairs:share?.pairs,extra:share?.extra??32});
+    $(".share").open=!!share;update();
+  }
+  function read(){
+    const data=rows().map(values), keys=data.map(x=>x.pool);
+    const {count,seed,timing,rate_rps,max_new_tokens,...filters}=values($(".main-params"));
+    const spec={mode:"pool_recipe",pool:keys.join("+"),count,seed,timing,rate_rps,max_new_tokens,filters};
+    const {width,pairs,extra}=values($(".share"));
+    const mix={unit:unit.value,values:{}}, opts={};
+    for(const {pool,quota,...opt} of data){
+      mix.values[pool]=unit.value==="equal"?1:quota;
+      if(Object.keys(opt).length)opts[pool]=opt;
+    }
+    if(Object.keys(opts).length)mix.options=opts;
+    if(pairs!=null)mix.sharing={tokens:+width,pairs,extra};
+    if(binding){
+      spec.selection=structuredClone(binding);
+      if(spec.pool!==binding.source)throw Error("请先解除数据页范围。");
+      if(!$("#r-visual").hidden){
+        const {min_visual,max_visual,batch_size}=values($("#r-visual"));
+        if(min_visual>max_visual)throw Error("请核对视觉长度范围。");
+        spec.visual={min_visual,max_visual,batch_size:+batch_size,distinct_images:$("#r-visual input[type=checkbox]").checked};
+      }
+    }else if(keys.length>1||mix.sharing||mix.options||!base.includes(spec.pool))spec.mix=mix;
+    const refs=values($(".refs"));
+    if(Object.keys(refs).length){
+      if(spec.mix||!withReference.includes(spec.pool))throw Error("参考长度仅适用于支持该字段的单源文本。请先清空参考长度条件。");
+      if(refs.min_reference_tokens>refs.max_reference_tokens)throw Error("参考长度上下限相反。");
+      Object.assign(filters,refs);
+    }
+    return spec;
+  }
+
+  let version=0, blocked=false;
+  function update(){
+    version++;out.replaceChildren();draft=null;
+    const single=rows().length===1;
+    $("#ratio").hidden=single;
+    if(single)unit.value="equal";
+    for(const row of rows()){
+      row.querySelector("button").hidden=single;
+      const weight=row.querySelector(".weight");
+      weight.hidden=unit.value==="equal";weight.querySelector("input").disabled=weight.hidden;
+      weight.firstChild.textContent=unit.value==="percent"?"占比（%）":"请求条数";
+    }
+    const summary=$(".summary"), send=$('[type="submit"]');send.disabled=true;
+    try{
+      if(blocked)throw Error("请先将文字填入条件，或选择手动设置。");
+      if(!form.checkValidity())throw Error("请按字段范围补齐数字。");
+      const spec=read(), {sources,views}=window.studioSnapshot.length_pair;
+      $(".refs").hidden=!Object.keys(values($(".refs"))).length&&(spec.mix||!withReference.includes(spec.pool));
+      const counts=allocate(spec);
+      const lines=counts.map(([key,n])=>{
+        const opt={...spec.filters,max_new_tokens:spec.max_new_tokens,...spec.mix?.options?.[key]};
+        const lo=opt.min_input_tokens??0, hi=Math.min(opt.max_input_tokens??32768,32768-opt.max_new_tokens);
+        if(lo>hi)throw Error(key+" 的长度范围冲突。请降低输入下限或输出上限，合计不超过 32,768 token。");
+        if(visual.includes(key)&&n>128)throw Error("每个图文来源最多取 128 条。");
+        const hist=spec.selection?null:(sources[key]||views[key])?.hist;
+        const available=hist?.reduce((a,[x,m])=>a+(x>=lo&&x<=hi?m:0),0);
+        if(!base.includes(key)&&available<n)throw Error(key+" 索引中只有 "+available+" 条符合长度要求。请降低数量或放宽范围。");
+        return '<div><strong>'+esc(key)+' · '+n+' 条</strong>　输入 '+lo+'–'+hi+' token，输出上限 '+opt.max_new_tokens+
+          '，'+times[opt.timing||spec.timing]+'，每秒 '+(opt.rate_rps||spec.rate_rps)+' 条'+(opt.offset_ms?"，从 "+opt.offset_ms+" 毫秒开始":"")+
+          (available==null?"":"。索引中 "+available+" 条落在长度范围内")+
+          '<progress max="'+spec.count+'" value="'+n+'"></progress></div>';
+      });
+      summary.innerHTML='<strong>预计分配 '+spec.count+' 条请求</strong>'+lines.join("")+
+        '<small>这里显示计划。服务器复核原件、分词器、去重和材料是否足够，缺少材料时停止。'+
+        (counts.some(([k])=>visual.includes(k))?"图文使用固定视觉处理器，执行端需另行确认多模态支持。":"")+'</small>';
+      draft=spec;send.disabled=false;
+    }catch(e){summary.textContent=e.message;}
+  }
+  function apply(){
+    blocked=true;update();
+    try{
+      const spec=parseIntent($("#request").value,keys,read());
+      blocked=false;set(spec);
+      $("#intent").textContent=draft?"已填入下方表单，请核对来源、数量和长度。":"请检查下方标出的冲突。";
+    }catch(e){$("#intent").textContent=e.message;}
+  }
+  $("#parse").onclick=apply;
+  $("#request").oninput=()=>{blocked=!!$("#request").value.trim();$("#intent").textContent="";update();};
+  $("#edit").onclick=()=>{blocked=false;$("#request").value="";$("#intent").textContent="";update();form.scrollIntoView();};
+  root.querySelectorAll("[data-example]").forEach(b=>b.onclick=()=>{$("#request").value=presets[+b.dataset.example];apply();});
+  $("#more").onclick=()=>{
+    const key=keys.find(k=>!rows().some(row=>row.querySelector("select").value===k));
+    if(key){add(key);update();}
+  };
+  form.oninput=()=>{if(!blocked)$("#intent").textContent="";update();};
+  form.onsubmit=async e=>{
+    e.preventDefault();update();if(!draft)return;
+    const spec=draft, revision=version;
+    const cmd=window.Studio.recipe.serverCommand(spec);
+    try {
+      const config=await configId(spec);
+      if(version!==revision||!root.contains(out))return;
+      out.innerHTML='<h2>在服务器构造与核验</h2><p>在有权使用原件且<a target="_blank" rel="noopener" href="'+help+'">已安装工作台和 benchmark</a> 的 Bash 环境执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
+        '<button type="button">复制构造命令</button><details><summary>查看命令</summary><pre></pre></details>';
+      out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button"),out.querySelector("pre"));
+      window.Studio.experiment.mount(out,{custom:true,config,recipe:spec});
+      out.querySelector(".experiment-steps").open=true;
+      out.scrollIntoView({block:"start"});
+    }catch{if(version===revision)out.textContent="无法计算配置摘要，请通过 HTTPS 或本机地址访问。";}
+  };
+  $("#intent").textContent=start.note||"";
+  set(start.spec);
+}

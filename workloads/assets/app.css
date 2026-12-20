@@ -3805,7 +3805,6 @@ body .trial-panel button.trial-submit:focus-visible,body button.server-copy:focu
 .experiment-review>button{margin:14px 0}
 .mm-grid article>button{align-self:flex-start;border:1px solid #b5cbed!important;background:#f1f6ff!important;color:#12439c!important;border-radius:8px;padding:9px 13px;font-weight:650;margin:10px 0}
 .mm-grid article>button:hover{background:#dfeaff!important}
-
 .pk-screen,.pk-calc{display:grid;gap:8px;min-width:0;margin:10px 0;padding:14px;border-radius:12px;background:#f1f6ff;color:#173662;line-height:1.55;overflow-wrap:anywhere}
 .pk-screen{font-size:14px}
 .pk-screen b{color:#0f635c}

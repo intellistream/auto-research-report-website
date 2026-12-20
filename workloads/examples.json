@@ -1,0 +1,203 @@
+{
+  "sessions": {
+    "schema": "studio-session-observations/1",
+    "clock": "single_ms",
+    "execution": "demo",
+    "tokenizer": "example-v1",
+    "sessions": [
+      {
+        "id": "s1",
+        "open_ms": 0,
+        "close_ms": 1000,
+        "complete": true,
+        "events": [
+          {
+            "id": "a",
+            "round": 1,
+            "kind": "endpoint",
+            "start_ms": 10,
+            "end_ms": 110,
+            "input_tokens": 700,
+            "output_tokens": 0,
+            "stop": "error"
+          },
+          {
+            "id": "b",
+            "round": 1,
+            "kind": "endpoint",
+            "start_ms": 120,
+            "end_ms": 200,
+            "input_tokens": 650,
+            "output_tokens": 15,
+            "stop": "eos"
+          },
+          {
+            "id": "tool",
+            "round": 1,
+            "kind": "tool",
+            "start_ms": 150,
+            "end_ms": 250
+          },
+          {
+            "id": "cached",
+            "round": 2,
+            "kind": "cache",
+            "start_ms": 500,
+            "end_ms": 515
+          }
+        ]
+      },
+      {
+        "id": "s2",
+        "open_ms": 0,
+        "close_ms": 600,
+        "complete": true,
+        "events": [
+          {
+            "id": "x",
+            "round": 1,
+            "kind": "cache",
+            "start_ms": 10,
+            "end_ms": 20
+          }
+        ]
+      },
+      {
+        "id": "s3",
+        "open_ms": 0,
+        "close_ms": null,
+        "complete": false,
+        "events": [
+          {
+            "id": "x",
+            "round": 1,
+            "kind": "endpoint",
+            "start_ms": 10,
+            "end_ms": 30,
+            "input_tokens": 200,
+            "output_tokens": 5,
+            "stop": "limit"
+          }
+        ]
+      }
+    ]
+  },
+  "agent": {
+    "clock": "single_ms",
+    "complete": true,
+    "calls": [
+      {
+        "task_id": "task-A",
+        "call_id": "plan",
+        "parent_id": null,
+        "predecessors": [],
+        "kind": "model",
+        "start_ms": 0,
+        "end_ms": 100
+      },
+      {
+        "task_id": "task-A",
+        "call_id": "lookup",
+        "parent_id": "plan",
+        "predecessors": [
+          "plan"
+        ],
+        "kind": "tool",
+        "start_ms": 100,
+        "end_ms": 150
+      },
+      {
+        "task_id": "task-A",
+        "call_id": "search",
+        "parent_id": "plan",
+        "predecessors": [
+          "plan"
+        ],
+        "kind": "tool",
+        "start_ms": 110,
+        "end_ms": 200
+      },
+      {
+        "task_id": "task-A",
+        "call_id": "finish",
+        "parent_id": "plan",
+        "predecessors": [
+          "lookup",
+          "search"
+        ],
+        "kind": "model",
+        "start_ms": 210,
+        "end_ms": 260
+      }
+    ]
+  },
+  "local": {
+    "views": [
+      {
+        "id": "sample-119/report",
+        "units": {
+          "input": "tokens",
+          "images": "items"
+        },
+        "rows": [
+          {
+            "id": "a",
+            "input": 11000,
+            "images": 1
+          },
+          {
+            "id": "b",
+            "input": 8192,
+            "images": null
+          },
+          {
+            "id": "c",
+            "input": 64,
+            "images": 2
+          }
+        ]
+      }
+    ],
+    "rules": [
+      {
+        "id": "long-visual-input",
+        "minimum": 1,
+        "all": {
+          "input": {
+            "unit": "tokens",
+            "min": 8192
+          },
+          "images": {
+            "unit": "items",
+            "min": 1
+          }
+        }
+      },
+      {
+        "id": "need-two",
+        "minimum": 2,
+        "all": {
+          "input": {
+            "unit": "tokens",
+            "min": 8192
+          },
+          "images": {
+            "unit": "items",
+            "min": 1
+          }
+        }
+      },
+      {
+        "id": "no-long-images",
+        "minimum": 1,
+        "all": {
+          "input": {
+            "unit": "tokens",
+            "min": 16384
+          }
+        }
+      }
+    ],
+    "revision": "example-v1"
+  }
+}

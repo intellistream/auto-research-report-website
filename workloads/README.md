@@ -6,15 +6,15 @@
 
 - `#library` 搜索 FrontierScience 或 GSM8K，切换数据集并进入相关负载。
 - `#instances/detail/catalog%2FE02%2Feviction` 查看推荐与仓库，展开「选择实验方案与获取服务器命令」，选择实现后核对两组命令。
-- `#recipe` 生成单来源构造命令，材料核验与构造在授权服务器完成。完整本地工作台提供多源构造与材料预览。
-- `#report` 分析只有 arrival_ms 和 input_tokens 两列的匿名 JSONL。按从零开始的秒窗比较两个高峰。
-- `#runs` 本地读取一至四份 studio-report.json，可以从不同目录分两次选取同名文件。数据不上传。不同实验条件的报告不能配对，未经核验的结果不会进入排名。
+- `#recipe` 选择自然语言、手动输入或例句。用 GSM8K 和 LongBench 做 60% 与 40% 的混合，20 条应分为 12 和 8 条。还可配置共享前缀、图文、分来源长度和发送时间。在获准服务器独立核验和构造。
+- `#report` 下载采集器，运行 `python capture_trace.py --demo demo.jsonl`，导入示例。检查 CSV、JSONL、网关文件以及不允许的原文列。流量只在浏览器临时处理。带入构造仅使用一秒内的峰值数量和平均速率。
+- `#runs` 从负载详情或构造计划带入实验组，填写预期，保存后刷新并补录一到四份报告。检查触发状态、效果、复测建议，以及修订、撤回和有效反馈导出。只在当前浏览器保存计划和摘要，手工反馈须人工复核。
 
 执行环境安装配套的工作台、固定读取器和 [benchmark](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/pull/839)。网页不启动模型、不切换 MOD、不连个人电脑。原件与受控资源保留在授权环境。
 
 ## 更新与回归
 
-在负载研究仓 workload-preparation 目录执行 `python tools/export_report_site.py <审核过的工作台发行包> <本站源码根目录>`。它提取离线统计数据，按工作台入口清单拼接前端代码，生成 workloads 下的 index.html、assets.json 和 workloads/assets 下的三项资源。网站自有的 portal.js 和 portal.css 负责加载、返回研报以及浏览器内操作。仅提交审核后的派生资源。不得拷贝发行包、原件、私有服务配置或用户报告。
+在负载研究仓 workload-preparation 目录执行 `python tools/export_report_site.py <审核过的工作台发行包> <本站源码根目录>`。它提取离线统计数据，按工作台入口清单拼接前端代码，生成 workloads 下的 index.html、assets.json 和 workloads/assets 下的四项资源（含公开采集器）。网站自有的 portal.js、portal.css、recipe.js、traffic.js、notebook.js 和 shared.js 负责加载、返回研报以及浏览器内操作。仅提交审核后的派生资源。不得拷贝发行包、原件、私有服务配置或用户报告。
 
 执行 `npm run test:unit -- workloads`，分别以根路径和 `VITE_BASE_PATH=/auto-research-report-website/` 构建。检查上述入口在宽屏与手机上的操作和返回链接。历史四批数据与原渲染回归保留，旧页面标记只用于测试。回退时一起还原入口、资产和校验清单。
 
@@ -25,7 +25,7 @@
 - 负载对照需要同一环境和 MOD 状态下的两组输入。
 - 优化对照支持同一输入下的 MOD 关闭与开启，也支持两个不同实现的开启结果。
 - 交互实验要求两组输入分别运行关闭和开启，共四份报告。结果按两组开关差值之差展示，单次差值不能证明机制已生效。未评分时质量未知。
-- 配套新版执行器从配置索引读回 1,241 份可预检配置、2,729 个组。103 份需要事先绑定模型或 LoRA 别名。旧报告可沿用原开关对照。新增比较需要新版环境和输入摘要。导入只在本机完成，不会自动保存到历史库。
+- 配套新版执行器从配置索引读回 1,241 份可预检配置、2,729 个组。103 份需要事先绑定模型或 LoRA 别名。旧报告可沿用原开关对照。新增比较需要新版环境和输入摘要。导入只在本机完成，使用者可选择将摘要保存在浏览器中。
 
 ### 更新时复查
 
@@ -46,3 +46,13 @@
 进入 `#catalog/mods/pyramidkv-ascend-migration`，用 4,096、4,097 和未知长度三种示例核对门槛，展开历史反例与三种选择方法的比较。输入只在浏览器中计算。负载详情按当前组的实际提示长度显示合格比例；直方图分箱跨过门槛时仅使用已核对的文件摘要查表，不从箱内插值。DuReader 前一篇文档对照的两组应分别显示 11/99 与 0/99。
 
 [复算与限制](https://github.com/intellistream/llm-workload-mod-evidence/tree/main/workload-preparation/docs/pyramidkv-screen)列出源码版本、历史实验对照、分组去重与缺失值处理。重新导出时一起核对 `pyramidkv-index.js` 和统计快照。不同版本与不同环境的变化率不合并排名。
+
+### 公开范围与完整工作台
+
+只从标注为公开的来源生成主站、Pages 和离线版。当前基线有 110 个目录条目，59 个用途对应 6,490 个筛选位置。发布时核对目录、前端图表、逐用途筛选、历史案例、材料指纹以及压缩资源。不要只隐藏页面选项。换版本时重新导出并运行目录一致性测试。自行导入只在浏览器和本机工作台中处理。
+
+- 从数据集按视图筛选后带入构造。进入 `#recipe/own` 核对自有文本或完整会话，进入 `#preview` 对照图文突发或长前缀重访。
+- 在 `#report` 读取采集器产生的匿名文件，再选择按原时刻选配或回测。另有 `#report/sessions` 和 `#report/agent` 分别检查会话和调用依赖。
+- 在 `#growth/self` 按时间顺序回测，保留缺测和末段四期。将符合条件的预测保存到实验记录，到期后补录实际值。
+- 从 `#runs` 导入服务器清单或合并多份组员反馈。实测排名在各负载组单独核对。网页不会把个人意见或单次报告升级为实测榜。
+- 已安装完整工作台时，从右上角输入本机服务端口，可前往相应操作页。在线助手、原件读取、服务器历史和审核库留在授权环境。[使用手册](https://github.com/intellistream/llm-workload-mod-evidence/blob/main/workload-preparation/docs/workload-studio.md)列出了启动、回传及回读命令。
