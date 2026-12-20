@@ -89,6 +89,7 @@ function report(changes, run = {}) {
   };
   const payload = JSON.stringify({
     schema: "studio-experiment/1", run: "b".repeat(32), arm: "off", mod: "baseline",
+    columns: "input planned_ns submitted_ns first_ns last_ns finished_ns output cached status",
     config: digest, plan: digest, conditions: digest, result_sha256: digest,
     journal_sha256: digest, responses: digest, activation_verified: false, ranking_eligible: false,
     rows: [
@@ -174,3 +175,97 @@ it("compares only compatible groups, including an unordered complete 2x2 design"
     assert.equal(await read(invalid), null);
   }
 });
+
+function importer() {
+  const holder = win.document.createElement("div");
+  holder.append(win.document.createElement("div"));
+  studio.experiment.intake(holder.firstChild);
+  holder.querySelector("button").click();
+  const fields = holder.querySelectorAll("input");
+  const output = holder.querySelector("[aria-live]");
+  async function add(file, first = false) {
+    const input = fields[first ? 0 : 1];
+    Object.defineProperty(input, "files", { configurable: true, value: [file] });
+    await input.onchange({ target: input });
+    return output;
+  }
+  return { add, holder };
+}
+
+function permutations(list) {
+  return list.length ? list.flatMap((item,i) =>
+    permutations(list.filter((_,j) => i !== j)).map(rest => [item,...rest])) : [[]];
+}
+
+it("accepts all 24 incremental import orders in auto mode", async () => {
+  const { add } = importer();
+  const groups = ["a","b"].flatMap((group,i) => ["off","on"].map((arm,j) => report({},{
+    run: String(i*2+j+1).repeat(32), group, arm, mod: "pyramidkv-ascend-migration",
+    inputs: group.repeat(64), plan: group.repeat(64), environment: "e".repeat(64),
+    conditions: group.repeat(64),
+  })));
+  let complete = 0;
+  const summaries = new Set();
+  for (const order of permutations(groups)) {
+    let out;
+    for (const [i,file] of order.entries()) out = await add(file, i === 0);
+    if (out.querySelectorAll("th").length === 8) {
+      complete++;
+      summaries.add(out.textContent);
+    }
+  }
+  assert.equal(complete, 24);
+  assert.equal(summaries.size, 1);
+});
+
+it("keeps compatible partial designs and rejects unrelated runs without losing progress", async () => {
+  const { add, holder } = importer();
+  const cell = (id,group,arm,extra={}) => report({}, {
+    run:id.repeat(32),group,arm,mod:"pyramidkv-ascend-migration",inputs:group.repeat(64),
+    plan:group.repeat(64),environment:"e".repeat(64),conditions:group.repeat(64),...extra,
+  });
+  await add(cell("1","a","off"), true);
+  const pending = await add(cell("2","b","on"));
+  assert.match(pending.textContent,/2\s*\/\s*4/);
+  assert.equal(pending.querySelector("table"),null);
+  for (const bad of [cell("3","a","off"),cell("4","c","on"),
+    cell("5","a","on",{conditions:"f".repeat(64)}), cell("6","a","on",{mod:"other"}),
+    cell("7","b","off",{environment:"f".repeat(64)})]) {
+    assert.match((await add(bad)).textContent, /核对失败/);
+  }
+  assert.match((await add(cell("8","a","on"))).textContent,/3\s*\/\s*4/);
+  assert.equal((await add(cell("9","b","off"))).querySelectorAll("th").length,8);
+  select(holder.querySelector("select"),"load");
+  await add(cell("1","a","off"),true);
+  assert.match((await add(cell("2","b","on"))).textContent,/核对失败/);
+});
+
+it("rejects a rehashed column swap, missing definitions and extra columns", async () => {
+  const { add } = importer();
+  const columns = "input planned_ns submitted_ns first_ns last_ns finished_ns output cached status";
+  const rows = [[42,0,1,2,3,4,2,1,"ok"]];
+  const valid = {rows,score:null,columns};
+  assert.ok((await add(report({},valid),true)).querySelector("table"));
+  for (const changed of [
+    {columns:columns.replace("output cached","cached output"),rows:[[42,0,1,2,3,4,1,2,"ok"]]},
+    {columns:undefined}, {columns:columns+" other"}, {columns:columns.split(" ")},
+  ]) {
+    const out = await add(report({}, {...valid,...changed}),true);
+    assert.equal(out.querySelector("table"), null);
+    assert.match(out.textContent,/列/);
+  }
+});
+
+for(const [key,max] of [["visual_control_pair/DOCVQA/A05","5,214"],["visual_control_pair/frames","10,396"]]) {
+  it("refreshes MOD evidence without a generic runner for "+key, () => {
+    const root = open(studio.instanceFinder.entries.find(r => r.key === key));
+    const plot = root.querySelector(".wp-arm");
+    const recommendation = () => root.querySelector('.mm-grid [data-mod="pyramidkv-ascend-migration"]');
+    assert.ok(recommendation().textContent.includes(max));
+    select(plot,"1");
+    assert.equal(!!recommendation(),false);
+    assert.equal(root.querySelector(".ex-commands"),null);
+    select(plot,"0");
+    assert.ok(recommendation().textContent.includes(max));
+  });
+}

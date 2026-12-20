@@ -26161,8 +26161,15 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
       ["baseline","candidate","contrast"].forEach((name,i)=>groupLabels[name+".plan.jsonl"]=labels[i]);
     }
     const select=Studio.experiment.mount(section,{config:key,selectFile,eligible,groups,groupLabels});
-    if(!select)showChoices(items);
-    else plot?.addEventListener("change",()=>select(groups[plot.selectedIndex].file));
+    // Specialized groups still have evidence, even without a generic command picker.
+    if(!select){
+      if(plot)selectFile();
+      else showChoices(items);
+    }
+    plot?.addEventListener("change",()=>{
+      if(select)select(groups[plot.selectedIndex].file);
+      else selectFile();
+    });
     if(window.studioSnapshot){
       if(window.studioSite){
         node(section,"p","暂无经过核验的同条件实测排名。");
@@ -29737,6 +29744,8 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
       q.correct_fraction!==(q.outcomes.correct??0)/rows.length)
      throw Error("评分与请求状态不一致，请重新导出实验报告。");
  }
+ // studio-experiment/1 rows are positional, even when the envelope digest is valid.
+ const columns="input planned_ns submitted_ns first_ns last_ns finished_ns output cached status";
  async function parse(file){
    check(file.size>0&&file.size<=8388608);
    const {payload,sha256}=JSON.parse(await file.text());
@@ -29748,6 +29757,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      [r.config,r.plan,r.conditions,r.result_sha256,r.journal_sha256,r.responses].every(hex)&&
      /^[a-f0-9]{32}$/.test(r.run)&&["off","on"].includes(r.arm)&&typeof r.mod==="string"&&/^[a-z0-9-]+$/.test(r.mod)&&
      Array.isArray(r.rows)&&r.rows.length>0&&r.rows.length<=5000);
+   if(r.columns!==columns)throw Error("报告列定义或顺序不符，请用配套执行器重新导出。");
    check(r.arm!=="on"||r.mod!=="baseline");
    if("environment" in r||"group" in r||"inputs" in r)
      check(hex(r.environment)&&hex(r.inputs)&&(r.group===null||typeof r.group==="string"&&/^[a-zA-Z0-9_.-]{1,128}$/.test(r.group)));
@@ -29828,7 +29838,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    choice.onchange();
  }
  const types={auto:"按报告识别",single:"单次结果",load:"负载对照",optimization:"优化对照 · MOD 开关",implementation:"优化对照 · 两个实现",interaction:"交互实验"};
- function compare(rows,expected,out){
+ function compare(rows,expected,out,planned){
    const fail=text=>{throw Error("无法比较。"+text);};
    const [a,b]=rows;
    const size=rows.length;
@@ -29841,7 +29851,10 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      return x.arm==="off"?[x,y]:[y,x];
    };
    if(rows.some(x=>x.score?.extractor!==a.score?.extractor))fail("请使用相同评分方式。");
-   const kind=size===1?"single":size===4?"interaction":same(a,b)?
+   // Opposite switches on different loads are the diagonal of a possible 2 × 2.
+   const partial=expected==="interaction"||size>=3||
+     (expected==="auto"&&size===2&&!same(a,b)&&a.arm!==b.arm);
+   const kind=partial?"interaction":size===1?"single":same(a,b)?
      (a.mod===b.mod?"optimization":"implementation"):"load";
    if(expected!=="auto"&&expected!==kind)fail("报告和所选实验类型不符。");
    if(kind==="single"){render(a,null,out);return;}
@@ -29853,10 +29866,29 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      fail("请选两个不同实现的开启组。");
    let ordered=rows;
    if(kind==="interaction"){
-     if(rows.some(x=>x.mod!==a.mod))fail("四次运行必须使用同一 MOD。");
-     const one=rows.filter(x=>same(a,x)),two=rows.filter(x=>!same(a,x));
-     if(one.length!==2||two.length!==2)fail("需要两组不同负载，每组各两个开关结果。");
-     ordered=[...checkPair(...one),...checkPair(...two)];
+     if(a.mod==="baseline"||rows.some(x=>x.mod!==a.mod))fail("交互实验需要同一个 MOD。");
+     const groups=[];
+     for(const r of rows){
+       let group=groups.find(g=>same(g[0],r));
+       if(!group){
+         if(groups.length===2)fail("交互实验只允许两组负载。");
+         group=[];
+         groups.push(group);
+       }
+       if(group.some(x=>x.arm===r.arm))fail("同一负载的开关状态重复。");
+       if(group.length)checkPair(group[0],r);
+       group.push(r);
+     }
+     if(size<4){
+       out.textContent="交互实验已核对 "+size+" / 4 份。请补齐两组负载各自的关闭和开启报告。";
+       return;
+     }
+     // Preserve the selected design. Without a plan, fix the subtraction order across imports.
+     if(!planned){
+       const key=([r])=>JSON.stringify([r.group,r.config,r.plan,r.inputs,r.rows.map(v=>[v[0],v[1]])]);
+       if(key(groups[0])>key(groups[1]))groups.reverse();
+     }
+     ordered=groups.flatMap(([off,on])=>checkPair(off,on));
    }
    const m=ordered.map(r=>stats(r.rows));
    const metrics=[["输入中位数 · token","input"],["首字中位数 · ms","ttft"],["逐 token 中位数 · ms","tpot"],["端到端 P95 · ms","tail"],["成功输出 · token/s","rate"],["已报告缓存 · %","cache"]];
@@ -29918,11 +29950,11 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
            throw Error("无法比较。报告与选定的负载组或 MOD 不一致。");
          next.sort((a,b)=>index(a)-index(b));
        }
-       if(count&&next.length<count||next.length===3)out.textContent="已核对 "+next.length+" / "+(count||4)+" 份，请继续添加。";
-       else compare(next,type.value,out);
+       if(count===2&&next.length===1)out.textContent="已核对 "+next.length+" / "+(count||4)+" 份，请继续添加。";
+       else compare(next,type.value,out,!!intent);
        records=next;
      }catch(e){
-       if(id===version)out.textContent=/^(无法比较|请选择|评分与)/.test(e.message)?"报告核对失败。"+e.message:"报告核对失败。请检查文件是否完整、版本是否匹配。";
+       if(id===version)out.textContent=/^(无法比较|请选择|评分与|报告列)/.test(e.message)?"报告核对失败。"+e.message:"报告核对失败。请检查文件是否完整、版本是否匹配。";
      }finally{
        if(id===version){other.value="";other.parentElement.hidden=!records.length||records.length>=(count||4);}
      }
