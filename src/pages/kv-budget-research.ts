@@ -44,7 +44,7 @@ const moreTokens: AclGraphPaperCard = {
   evidenceRefs: [
     evidence("MoreTokens-table", "§7.1 · 表 2 · Llama-3-8B-Instruct", pruningTable, "同一筛选策略下对照三组保留数量与位宽，取 RULER-8K 和 Code 两列。", "RULER 67.5 / 74.9 / 82.2", "Code 57.6 / 58.0 / 57.6"),
     evidence("MoreTokens-setup", "附录 B · Memory Budgets 和 KV quantization", pruning + ".pdf#page=13", "Llama 的完整预算参考 8K × 16 位。分组与保留窗口需要另行核对。"),
-    evidence("MoreTokens-code", "作者代码 · README · LongBench 和 RULER", "https://github.com/zhzihao/QPruningKV/blob/43687a27ebc327b58baacdb310d08cd848d0478b/README.md", "两个基准分别有评测入口。运行前要同时指定保留数量、筛选策略、量化方法和位宽。"),
+    evidence("MoreTokens-code", "作者代码 · README 第 44–105 行 · LongBench 和 RULER", "https://github.com/zhzihao/QPruningKV/blob/43687a27ebc327b58baacdb310d08cd848d0478b/README.md", "两个基准分别有评测入口。运行前要同时指定保留数量、筛选策略、量化方法和位宽。"),
   ],
 };
 
@@ -79,7 +79,7 @@ const hqeKv: AclGraphPaperCard = {
     evidence("HqeKV-method", "§3.2–3.5 · 式 3 和解码更新", hybrid + ".pdf#page=4", "先搜索不同位宽和丢弃的比例，再根据块的重要性分配。"),
     evidence("HqeKV-tables", "§4.2–4.3 · 表 4 和表 5", hybridTable, "分别读取 Qwen3-8B 的 LongBench 平均分和 Llama 的首 token 延迟。", "KIVI-2 与 HqeKV-2 均分 50.36 / 51.37", "首 token 延迟 9.35 / 10.64 秒"),
     evidence("HqeKV-setup", "附录 A.2 与 A.6 · 校准集和超参数", hybrid + ".pdf#page=12", "WikiText-2 用于校准，长文质量用 LongBench。下一页给出各方法参数。", "组大小 32，间隔 32 个 token"),
-    evidence("HqeKV-code", "作者代码 · README · 评测入口", "https://github.com/skywclouds/HqeKV/blob/90bd47cd97222df0129adb9b063dc73e3622065b/README.md", "推理、离线比例搜索和批量测试分别提供入口。"),
+    evidence("HqeKV-code", "作者代码 · README 第 23–44 行 · 评测入口", "https://github.com/skywclouds/HqeKV/blob/90bd47cd97222df0129adb9b063dc73e3622065b/README.md", "推理、离线比例搜索和批量测试分别提供入口。"),
   ],
 };
 
@@ -89,7 +89,7 @@ const kvPareto: AclGraphPaperCard = {
   authors: ["Sai Gokhale", "Devleena Das", "Rajeev Patwari", "Ashish Sirasao", "Elliott Delaye"],
   url: pareto + "/", venueOrYear: "EACL 2026 Industry Track", venueName: "EACL Industry Track",
   venueTier: "peer_reviewed", publicationStatus: "accepted", readDepth: "sections",
-  summaryLine: "对照整机内存预算与缓存预算。权重、预填充分块和 KV 位宽都会改变能否放下长文的判断。",
+  summaryLine: "把权重、KV 缓存和峰值激活加起来，估算一次长文推理需要多少显存。预填充分块大小也会改变结果。",
   problem: {
     question: "当显存还要装下模型和计算中的临时数据时，能否在指定任务质量下选出总内存更小的配置？",
     inputs: "模型、任务、上下文长度、预填充分块、权重量化选项以及 K 和 V 各自的位宽。",
@@ -104,14 +104,14 @@ const kvPareto: AclGraphPaperCard = {
     ],
   },
   effectsAndLimits: {
-    performanceSummary: "图 4 的 128K、W4A16、普通 MHA、1K 分块条件下，K8V8 与 K4V4 的总内存估算为 46.76 GB 与 34.72 GB。固定 K8V8，把分块从 4K 改为 1K，估算由 69.64 GB 降至 46.76 GB。",
+    performanceSummary: "图 4 的 128K、W4A16、普通 MHA、1K 分块条件下，K8V8 与 K4V4 的显存估算为 46.76 GB 与 34.72 GB，均计入权重、KV 缓存和峰值激活。固定 K8V8，把分块从 4K 改为 1K，估算由 69.64 GB 降至 46.76 GB。",
     experimentalConditions: "论文报告 AMD MI-210 与 MI-325 平台。图 4 取普通注意力一组柱，不与 Flash MHA 混算。W4A16 指 4 位权重和 16 位激活。",
     limitations: "图中单位按原文为 GB。128K 结果是容量分析，论文将该长度的质量验证留待后续。内存估算不等于运行时的实际峰值或吞吐量。",
     engineeringApplicability: "在实际引擎上另记已分配页、预留池、临时区与峰值时刻。固定模型权重和分块，只改变 KV 位宽，才能比较 KV 本身的影响。",
   },
   evidenceRefs: [
     evidence("KVPareto-chart", "§6.3 · 图 4 下半图", pareto + ".pdf#page=6", "固定普通 MHA 和 W4A16 后，分别比较分块大小和 KV 位宽。", "128K · 1K 分块 · K8V8 46.76 GB / K4V4 34.72 GB"),
-    evidence("KVPareto-model", "§4–5 · QDQ 与硬件设置", pareto + ".pdf#page=4", "用量化再反量化模拟 KV 效果，权重可独立使用 AWQ。"),
+    evidence("KVPareto-model", "§4–5 · 量化模拟（第 3 页）与硬件（第 4 页）", pareto + ".pdf#page=3", "用量化再反量化模拟 KV 效果，权重可独立使用 AWQ。"),
     evidence("KVPareto-memory", "附录 I · 式 6–8", pareto + ".pdf#page=12", "按模型参数、KV 缓存和峰值激活合计估算内存。"),
   ],
 };

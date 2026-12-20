@@ -1,5 +1,6 @@
 .kv-quant-guide {
   display: grid;
+  overflow-wrap: anywhere;
   gap: 2rem;
   min-width: 0;
   color: var(--ink-primary);
@@ -146,6 +147,8 @@
 .kv-series-bf16 { --kv-series-color: var(--ink-secondary); }
 .kv-series-fp8 { --kv-series-color: var(--brand-primary); }
 
+.kv-compare-grid > figure { container: kv-figure / inline-size; }
+
 .kv-size-bars {
   display: grid;
   gap: 0.8rem;
@@ -273,12 +276,27 @@
   font-weight: 700;
 }
 
-.kv-itl-figure p[role="status"] {
-  color: var(--ink-primary);
-  font-weight: 650;
+@container kv-figure (max-width: 14rem) {
+  .kv-size-bars > div { grid-template-columns: auto minmax(0, 1fr); row-gap: .25rem; }
+  .kv-size-bars .kv-size-track { grid-area: 2 / 1 / 3 / -1; }
+  .kv-itl-x:nth-child(even of .kv-itl-x) { display: none; }
+  .kv-itl-values > div { flex-wrap: wrap; row-gap: 0; }
+  .kv-itl-values dd { white-space: nowrap; }
 }
 
-.kv-guide-links, .kv-progress-links {
+.kv-size-delta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .2rem 1.4rem;
+  font-variant-numeric: tabular-nums;
+}
+.kv-size-delta strong { color: var(--brand-primary); white-space: nowrap; }
+.kv-size-picker > .kv-share { align-self: center; }
+.kv-size-picker > .kv-share button { min-height: 2.5rem; }
+.kv-size-picker .kv-size-control input { min-height: 1.75rem; }
+
+.kv-quant-links, .kv-progress-links {
   display: flex;
   flex-wrap: wrap;
   gap: 0.3rem 1.15rem;
@@ -347,6 +365,8 @@
 
 .kv-problem-inset {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   min-width: 0;
   gap: 0.75rem;
   margin: 0.85rem 0 0;
@@ -508,7 +528,7 @@
   background: var(--bg-subtle);
   border-radius: var(--radius-sm);
 }
-.kv-ruler {
+.kv-quant-ruler {
   position: relative;
   display: flex;
   align-items: flex-start;
@@ -584,6 +604,7 @@
 @media (max-width: 640px) {
   .kv-guide-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kv-quant-guide .kv-guide-nav a { padding: 0.65rem 0.5rem; font-size: 0.82rem; }
+  .kv-topic .acl-filter-types { flex-wrap: wrap; }
   .kv-rounding-table, .kv-quant-guide .kv-size-presets { font-size: 0.8rem; }
   .kv-rounding-table :is(td, th) { padding: 0.35rem 0.08rem; }
   .kv-quant-guide .kv-size-presets button { padding-inline: 0.45rem; }

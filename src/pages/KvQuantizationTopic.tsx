@@ -2,18 +2,20 @@ import { useEffect, useRef, useState } from "react";
 import { createPath, Link, useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router-dom";
 import { ArrowDown } from "lucide-react";
 import AclGraphAnalysis from "./AclGraphAnalysis";
-import TopicCardLink, { useReadingReturn } from "./TopicCardLink";
+import TopicCardLink, { TopicReadingLink, useReadingReturn } from "./TopicCardLink";
 import KvEvidenceReview, { opportunityNavigation, reviewAnchor } from "./KvEvidenceReview";
 import KvShareLink from "./KvShareLink";
 import KvQualityEvidence from "./KvQualityEvidence";
 import KvA3Evidence from "./KvA3Evidence";
+import { KvAscendDiagnosis, KvQfaComparison } from "./KvAscendEvidence";
+import { qfaCase } from "./kv-qfa";
 import KvBatchDuration from "./KvBatchDuration";
 import KvPageBudget, { PageBoundaryTable } from "./KvPageBudget";
 import KvAttentionError from "./KvAttentionError";
-import KvAttentionReplay, { cacheReadingId } from "./KvAttentionReplay";
+import KvAttentionReplay, { cacheReadingId, vectorReadingId } from "./KvAttentionReplay";
 import KvBudgetTradeoff from "./KvBudgetTradeoff";
 import { kvMatcher } from "./kv-search";
-import { findExperiments, hbmAnchor, inputSizes, guideLink, guideParams, readGuideSelection, type ChangeSelection, type GuideSelection } from "./kv-experiments";
+import { a3Case, findExperiments, hbmAnchor, inputSizes, guideLink, guideParams, readGuideSelection, type ChangeSelection, type GuideSelection } from "./kv-experiments";
 import KvQuantizationExample, { KvCalibration } from "./KvQuantizationExample";
 import { resolveAclGraphSearch } from "./analysis-search";
 import TopicDetailLayout from "./TopicDetailLayout";
@@ -161,6 +163,9 @@ function KvPageLifecycleFigure() {
     <div className="kv-problem-example">
       <p><strong>昇腾 MXFP8 的做法。</strong>v2 worker 清零旧 K/V 时保留静态 V 缩放系数，重新分配页时恢复该系数。<TopicCardLink to={analysisLink("paged-layout", "pr-ascend-18485")}>看 PR #18485 的实现和验证</TopicCardLink></p>
     </div>
+    <p>另一种做法见昇腾的分组查询注意力（GQA）。K、K 的反量化系数与 V 分区存放。读一页时同时定位这三段，V 的系数来自检查点。
+      {" "}<TopicCardLink to={analysisLink("serving-benefit", "pr-ascend-21570")}>看 #21570 的分页约定</TopicCardLink>
+    </p>
     <PageBoundaryTable />
     <p><a href="https://arxiv.org/pdf/2309.06180#page=6" target="_blank" rel="noreferrer">块表原理见 PagedAttention 图 6</a></p>
   </figure>;
@@ -214,7 +219,9 @@ function KvServingEvidence() {
     </div>
     <p>两项实验的模型、缓存格式和请求都不同，无法从中分离硬件的影响。要定位差异，先在同一服务固定输入、输出长度和并发，核实实际算子与回退路径。再允许自然结束，按题复核输出量、质量和耗时。</p>
     <KvShareLink to={analysisLink("serving-benefit") + "#kv-benefit-cases"} label="复制收益案例链接" />
+    <KvAscendDiagnosis />
     <KvA3Evidence />
+    <KvQfaComparison />
     <h4 id="kv-ascend-results" tabIndex={-1}>同一批题换成 INT8，双卡昇腾 910B2 上发生了什么？</h4>
     <p>{kvAscendBenchmark.conditions}</p>
     <table className="kv-serving-table kv-result-table kv-service-pair">
@@ -256,8 +263,10 @@ function ProblemExample({ problem }: { problem: AclGraphProblem }) {
   if (problem.id === "budget-tradeoff") return <KvBudgetTradeoff />;
   if (problem.id === "model-quality") return <KvQualityEvidence />;
   if (problem.id === "quantization-granularity") return <KvGroupingFigure />;
-  if (problem.id === "attention-consumption") return <p className="kv-guide-links">
+  if (problem.id === "attention-consumption") return <p className="kv-quant-links">
     <Link to={`${path}#${cacheReadingId}`}>看同一份缓存的三种计算路径</Link>
+    <TopicReadingLink to={guideLink({ path: "tile" }, vectorReadingId)}>看同样 8 字节怎样分次读取</TopicReadingLink>
+    <TopicCardLink to={analysisLink("serving-benefit", "pr-ascend-21570")}>昇腾 GQA 读取 INT8 页要满足什么条件？</TopicCardLink>
   </p>;
   if (problem.id === "serving-benefit") return <KvServingEvidence />;
   return null;
@@ -271,15 +280,17 @@ function cacheSizeLabel(gib: number) {
     : `${gib.toLocaleString("en", { maximumFractionDigits: 2 })} GiB`;
 }
 
-function CacheSizeFigure({ inputTokens }: { inputTokens: number }) {
+function cacheSize(inputTokens: number) {
   // Llama-3.1-8B has 32 layers, each with 8 KV heads of size 128, for K and V.
   const bf16GiB = inputTokens * 32 * 8 * 128 * 2 * 2 / 1024 ** 3;
-  const fp8GiB = bf16GiB / 2;
-  const width = inputTokens / maxInputTokens * 100;
+  return { bf16GiB, fp8GiB: bf16GiB / 2, width: inputTokens / maxInputTokens * 100 };
+}
+
+function CacheSizeFigure({ bf16GiB, fp8GiB, width }: ReturnType<typeof cacheSize>) {
   return <figure className="kv-quant-figure">
     <figcaption>输入处理完，要存多少 K/V？</figcaption>
-    <p>按 Llama-3.1-8B 的 32 层、8 个 KV 头和每头 128 个元素估算。</p>
-    <div className="kv-size-bars">
+    <p>Llama-3.1-8B 有 32 层，每层有 8 个 KV 头，每头 128 维。每个输入 token 的 K 和 V 合计占 128 KiB（BF16）或 64 KiB（FP8）。</p>
+    <div className="kv-size-bars" data-selection-ignore="true">
       <div className="kv-series-bf16"><span>BF16</span><span className="kv-size-track" aria-hidden="true"><i style={{ width: `${width}%` }} /></span><strong>{cacheSizeLabel(bf16GiB)}</strong></div>
       <div className="kv-series-fp8"><span>FP8</span><span className="kv-size-track" aria-hidden="true"><i style={{ width: `${width / 2}%` }} /></span><strong>{cacheSizeLabel(fp8GiB)}</strong></div>
     </div>
@@ -292,20 +303,17 @@ const tokenTicks = [minInputTokens, 30_000, 60_000, 90_000, maxInputTokens];
 const plotX = (tokens: number) => (tokens - minInputTokens) / (maxInputTokens - minInputTokens) * 100;
 const plotY = (ms: number) => (12 - ms) / 6 * 100;
 
-function DecodeLatencyFigure({ inputTokens }: { inputTokens: number }) {
-  const series = kvFp8Benchmark.fits.map(fit => ({
+function fittedIntervals(inputTokens: number) {
+  return kvFp8Benchmark.fits.map(fit => ({
     format: fit.format,
     className: `kv-series-${fit.format.toLowerCase()}`,
     latency: fit.intercept + fit.slope * inputTokens,
     startY: plotY(fit.intercept + fit.slope * minInputTokens),
     endY: plotY(fit.intercept + fit.slope * maxInputTokens),
   }));
-  const bf16 = series[0].latency.toFixed(2);
-  const fp8 = series[1].latency.toFixed(2);
-  const difference = Number(fp8) - Number(bf16);
-  const faster = difference < 0 ? "FP8 间隔更短。" : difference > 0
-    ? "BF16 间隔略短。" : "两者间隔接近。";
-  const selectedX = plotX(inputTokens);
+}
+
+function DecodeLatencyFigure({ series, selectedX }: { series: ReturnType<typeof fittedIntervals>; selectedX: number }) {
   return <figure className="kv-quant-figure kv-itl-figure">
     <figcaption>开始生成后，每个 token 要等多久？</figcaption>
     <p>{kvFp8Benchmark.conditions}</p>
@@ -326,21 +334,32 @@ function DecodeLatencyFigure({ inputTokens }: { inputTokens: number }) {
       </div>
       <span className="kv-itl-x-title">输入 token 数</span>
     </div>
-    <dl className="kv-itl-values" aria-label="所选长度的 ITL 拟合值">
+    <dl className="kv-itl-values" aria-label="所选长度的 ITL 拟合值" data-selection-ignore="true">
       {series.map(({ format, className, latency }) => <div key={format} className={className}>
         <dt>{format}</dt><dd>{latency.toFixed(2)} ms</dd>
       </div>)}
     </dl>
-    <p role="status">{faster}</p>
-    <p>曲线和读数来自 vLLM 公开的拟合系数。虚线标出原报告约 7,000 输入 token 的交点，适用于图示配置。</p>
+    <p>虚线是两条拟合线的交点，约为 7,000 个输入 token。换模型或硬件，交点会变。</p>
+    <details className="kv-attention-details">
+      <summary>怎样复算这两条线？</summary>
+      <p>把输入 token 数除以 1,000 得到 x。按 vLLM 图 2 公布的系数，BF16 的间隔约为 6.44 + 0.0437 × x 毫秒，FP8 约为 6.58 + 0.0237 × x 毫秒。用这些舍入后的系数算得交点为 7,000，原文表 3 报告 7,010。</p>
+      <p>滑块显示按拟合曲线推算的间隔。它只描述开始生成后的等待，不含首字延迟。</p>
+    </details>
   </figure>;
 }
 
-function QuantizationComparison({ selection: { tokens: inputTokens }, change }: GuideProps) {
+function QuantizationComparison({ selection, change }: GuideProps) {
+  const { tokens: inputTokens } = selection;
+  const size = cacheSize(inputTokens);
+  const series = fittedIntervals(inputTokens);
+  const [bf16, fp8] = series;
+  const difference = Math.round((fp8.latency - bf16.latency) * 100);
+  const interval = difference === 0 ? "两者接近" :
+    (difference > 0 ? "增加 " : "缩短 ") + (Math.abs(difference) / 100).toFixed(2) + " ms";
   const setInputTokens = (tokens: number) => change({ tokens }, "kv-size-latency");
   const length = inputTokens.toLocaleString("zh-CN");
   return <>
-    <div className="kv-size-picker">
+    <div className="kv-size-picker" data-selection-ignore="true">
       <label className="kv-size-control">
         <span>摘要输入长度 <strong>{length} tokens</strong></span>
         <input type="range" min={minInputTokens} max={maxInputTokens} step={inputSizes.step} value={inputTokens}
@@ -351,10 +370,15 @@ function QuantizationComparison({ selection: { tokens: inputTokens }, change }: 
         {inputExamples.map(({ label, tokens }) => <button key={tokens} type="button" aria-pressed={inputTokens === tokens}
           onClick={() => setInputTokens(tokens)}>{label} · {tokens / 1000}K</button>)}
       </div>
+      <div className="kv-size-delta" role="status" aria-atomic="true">
+        <span>K/V 估算 <strong>少占 {cacheSizeLabel(size.bf16GiB - size.fp8GiB)}</strong></span>
+        <span>间隔拟合 <strong>{interval}</strong></span>
+      </div>
+      <KvShareLink to={guideLink(selection, "kv-size-latency")} label="复制长度对照" />
     </div>
     <div className="kv-compare-grid">
-      <CacheSizeFigure inputTokens={inputTokens} />
-      <DecodeLatencyFigure inputTokens={inputTokens} />
+      <CacheSizeFigure {...size} />
+      <DecodeLatencyFigure series={series} selectedX={plotX(inputTokens)} />
     </div>
   </>;
 }
@@ -366,7 +390,7 @@ const scenarios = (selection: GuideSelection) => [
   ["吞吐提高，整批却更慢", "核对实际输出量", analysisLink("serving-benefit") + "#kv-benefit-cases"],
   ["压缩后仍放不下全文", "比较保留数量和位宽", analysisLink("budget-tradeoff") + "#kv-budget-16"],
   ["长文里找错了信息", "检查不同长度的质量", analysisLink("model-quality")],
-  ["换到昇腾没有提速", "核对配置与负载", analysisLink("serving-benefit", "pr-hust-693")],
+  ["换到昇腾没有提速", "按平台和目标排查", analysisLink("serving-benefit") + "#kv-ascend-diagnosis"],
 ];
 
 const relatedTopics = [
@@ -386,12 +410,9 @@ function KvQuantizationGuide({ selection, change }: GuideProps) {
       <details className="kv-scenarios">
         <summary>我的场景适合 KV 量化吗？<span>按现象找答案</span></summary>
         <nav className="kv-reading-grid" aria-label="按现象找答案">
-          {scenarios(selection).map(([symptom, next, to]) => {
-            const Destination = to.includes("&card=") ? TopicCardLink : Link;
-            return <Destination key={symptom} to={to}>
-              <strong>{symptom}</strong><span>{next} →</span>
-            </Destination>;
-          })}
+          {scenarios(selection).map(([symptom, next, to]) => <TopicReadingLink key={symptom} to={to}>
+            <strong>{symptom}</strong><span>{next} →</span>
+          </TopicReadingLink>)}
         </nav>
       </details>
       <div className="kv-guide-actions">
@@ -426,11 +447,14 @@ function KvQuantizationGuide({ selection, change }: GuideProps) {
       <KvAttentionError mode={selection.mode} change={change} />
     </section>
     <section aria-labelledby="kv-size-latency">
-      <h2 id="kv-size-latency" tabIndex={-1}>同一份文档，缓存减半后生成会更快吗？</h2>
-      <p>下面看另一种格式。把摘要请求的 K/V 从 16 位浮点数（BF16）改成 8 位浮点数（FP8），每个元素占用的空间减半。拖动输入长度，容量图计算文档占用的缓存，延迟图用公开的同模型实验对照相邻两个输出 token 之间的时间（ITL）。</p>
+      <h2 id="kv-size-latency" tabIndex={-1}>缓存减半，生成也会快一倍吗？</h2>
+      <p>用单张 H100 写一份摘要，把 K/V 从 16 位浮点数（BF16）换成 8 位（FP8）。拖动输入长度，看缓存大小和相邻两个输出 token 的间隔（ITL）各变多少。</p>
       <QuantizationComparison selection={selection} change={change} />
-      <p>短文就能少占缓存空间。随着输入变长，每轮生成要读更多历史 K/V，图中 ITL 增长较慢的 FP8 开始占优。要判断用户是否更快拿到完整摘要，还要看首 token 延迟（TTFT）和实际输出长度。</p>
-      <div className="kv-guide-links">
+      <p>短文也能省一半 K/V 空间，但生成间隔可能略长。输入越长，每步要读的历史越多，FP8 的间隔增长较慢。要判断整份摘要多久写完，还得看首字等待（TTFT）和实际输出长度。</p>
+      <div className="kv-quant-links">
+        <TopicReadingLink to={guideLink({ ...selection, platform: "NVIDIA H100", load: "并发 8", opened: ["h100-llama-c8"] }, "kv-platforms")}>
+          看 H100 并发 8、输入约 20K 的实测
+        </TopicReadingLink>
         <Link to={analysisLink("serving-benefit")}>进入「服务收益」</Link>
         <TopicCardLink to={analysisLink("serving-benefit", "pr-hust-693")}>看双卡昇腾的答题与时延对照</TopicCardLink>
         <a href={kvFp8Benchmark.url} target="_blank" rel="noreferrer">查看 vLLM 原图与实验条件</a>
@@ -442,7 +466,7 @@ function KvQuantizationGuide({ selection, change }: GuideProps) {
       <p>写摘要时，模型用当前的查询 Q 和前文各个位置的键 K 作比较，判断该关注哪些位置，再按关注程度汇总这些位置的值 V。假设这一步需要查三页历史。</p>
       <p>三页都用 4 位保存。读出来后，可以先把数值还原成近似的浮点数再乘，这一步叫<strong>反量化</strong>。也可以让支持相应格式的算子直接做低精度乘法。切换路径，看看中间多了什么。</p>
       <KvAttentionReplay selection={selection} change={change} />
-      <div className="kv-guide-links">
+      <div className="kv-quant-links">
         <Link to={analysisLink("quantization-granularity")}>K 和 V 怎么分组</Link>
         <Link to={analysisLink("paged-layout")}>量化缓存怎么分页</Link>
         <Link to={analysisLink("attention-consumption")}>不同后端怎么计算</Link>
@@ -496,6 +520,11 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
     guideParams(urlSelection).forEach((value, name) => normalizedParams.append(name, value));
   } else if (normalizedParams.has("panel") && query.get("kind") === "experiment") {
     normalizedParams.set("kind", "experiment");
+  } else if (problemId === "serving-benefit" && !cardId && !normalizedParams.has("panel")) {
+    const id = query.get("case");
+    const selected = location.hash === "#kv-qfa" ? qfaCase(id)
+      : /^#kv-a3-(output|ttft|tpot)$/.test(location.hash) ? a3Case(id) : undefined;
+    if (selected) normalizedParams.set("case", selected.id);
   }
   const canonical = normalizedParams.toString();
   const change: ChangeSelection = (fields, anchor) => {
@@ -527,12 +556,20 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
     if (target) {
       if (target instanceof HTMLDetailsElement && focusId === hbmAnchor) target.open = true;
       const heading = target.matches("details") ? target.querySelector("summary") ?? target : target;
-      heading.scrollIntoView({ block: "start" });
+      const metricRow = heading.matches(".kv-h100-service tr");
+      const reveal = () => heading.scrollIntoView({ block: metricRow ? "center" : "start" });
       heading.focus({ preventScroll: true });
+      // On history traversal a browser can restore the old scroll position after
+      // focus has landed on the linked row, e.g. after copying below the table.
+      if (metricRow && navigationType === "POP") {
+        const frame = requestAnimationFrame(() => { if (document.activeElement === heading) reveal(); });
+        return () => cancelAnimationFrame(frame);
+      }
+      reveal();
     } else if (!problemId) {
       window.scrollTo(0, 0);
     }
-  }, [location.key, focusId, problemId, cardId, query]);
+  }, [location.key, focusId, problemId, cardId, query, navigationType]);
   useEffect(() => {
     if (canonical !== query.toString()) navigate({ search: canonical, hash: location.hash }, { replace: true, state: location.state });
   }, [canonical, query, navigate, location.hash, location.state]);

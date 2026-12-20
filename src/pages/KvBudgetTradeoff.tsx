@@ -67,7 +67,7 @@ export default function KvBudgetTradeoff() {
       </tr>)}</tbody>
     </table>
     <p>检索在保留 2,048 个位置时最高。代码补全在 1,024 个位置时高出 0.4 分，差距很小。这组论文结果不能说明所有任务都适合某一档，也没有证明三种配置在引擎里占用相同字节。</p>
-    <div className="kv-guide-links">
+    <div className="kv-quant-links">
       <a href={pruningTable} target="_blank" rel="noreferrer">核对论文表 2</a>
       <TopicCardLink to={analysisLink(problem, "paper-more-tokens")}>读实验条件</TopicCardLink>
       <KvShareLink to={link("table")} label="复制任务对照" />
@@ -75,10 +75,10 @@ export default function KvBudgetTradeoff() {
     <h4 id="kv-budget-joint" tabIndex={-1}>让不同段用不同位宽，能同时保住质量和速度吗？</h4>
     <p>HqeKV 允许丢弃部分块，把省下的位数留给其他块。在 Qwen3-8B 的 LongBench 测试中，KIVI-2 和 HqeKV-2 均分为 50.36 和 51.37，FP16 为 51.24。这里的 2 指目标平均位宽。</p>
     <p>同文的首 token 延迟改用 Llama-3.1-8B，WikiText-2 输入 161、生成 338 个 token。两种压缩方案依次为 9.35 秒、10.64 秒。模型与任务换了，无法据此推算上面那批长文的等待时间。<a href={hybridTable} target="_blank" rel="noreferrer">核对表 4 与表 5</a></p>
-    <div className="kv-guide-links">
+    <div className="kv-quant-links">
       <TopicCardLink to={analysisLink(problem, "paper-hqekv")}>查看 HqeKV 的联合分配</TopicCardLink>
       <Link to={kvTopicPath + "?used=129#kv-page-budget"}>把页内空槽和系数算回来</Link>
-      <TopicCardLink to={analysisLink(problem, "paper-kv-pareto")}>整机还要预留多少内存？</TopicCardLink>
+      <TopicCardLink to={analysisLink(problem, "paper-kv-pareto")}>除了 KV 缓存，显存还要留给谁？</TopicCardLink>
     </div>
     <p><strong>沿着一段历史继续看。</strong> <Link to="/topics/sparse-kv">稀疏 KV</Link> 选择本次读哪些位置，暂时跳过的内容可能还在。<Link to="/topics/kv-eviction">KV 驱逐</Link> 决定腾出哪些缓存空间。<Link to="/topics/kv-reuse">KV 复用</Link> 还要判断下一个请求能否沿用已保存的结果。</p>
   </section>;

@@ -102,13 +102,13 @@ export const reviews: Record<string, Review> = {
     check: "这些工作覆盖不同格式。验证某一种布局时，让新请求复用旧页，对照全新页的读回结果。先确认值和系数一致，再比较实际传输字节与回填耗时。",
   },
   "attention-consumption": {
-    question: "两种融合分别省去了哪一步？",
+    question: "读历史和准备当前 Q，分别能省掉什么？",
     join: "两路输入在 QK 点积处汇合，得到权重 P 后再与 V 相乘。",
     stages: [
       {
         id: "history", label: "读取历史 K/V",
-        change: "BitDecoding 把历史块的还原与矩阵乘放进同一内核，减少完整浮点副本的写回与再读取。",
-        limit: "论文还改了布局和流水调度。Blackwell 原生 FP4 另走一条路径，不能用总加速比估计还原单项开销。",
+        change: "BitDecoding 融合历史块的还原与乘法，减少完整浮点副本的写回与再读取。vLLM #69170 保留原布局，让一条指令多读几个字节。",
+        limit: "论文还改了布局和流水调度。向量化读取只减少加载指令，无法据此判断显存总线少传了多少数据。",
         test: "固定 Q 和乘法精度，只换整段或分块还原。若临时读写减少但时延不降，就要检查转换是否占满了计算时间。",
         example: ["回放第 2 步的分块还原", guideLink({ path: "tile", step: 2 }, "kv-cache-reading")],
       },
@@ -121,6 +121,7 @@ export const reviews: Record<string, Review> = {
     ],
     rows: [
       { stage: "history", card: "paper-bitdecoding", ref: "BitDecoding-mechanism", name: "BitDecoding", sourceLabel: "§III–V · 计算路径", finding: "读取历史 K/V 时，把分块反量化和矩阵乘放进同一内核。Blackwell 上另有原生低精度乘法路径。" },
+      { stage: "history", card: "pr-vllm-69170", ref: "vLLM-69170-width", name: "vLLM #69170", sourceLabel: "对齐宽度示例", finding: "头维度 128 的示例中，每次读 K 的 8 字节或 V 的 4 字节。两种实现的缓存占用相同。" },
       { stage: "query", card: "pr-vllm-24914", ref: "vLLM-24914", name: "vLLM #24914", sourceLabel: "改动说明与实测", finding: "每次生成都要准备当前的 Q。保持 FP8 缓存不变，把 Q 的量化改写成编译器能融合的操作。" },
     ],
     check: "固定输出长度，逐档增加历史长度，分别计时 Q 的准备和历史 K/V 的读取。若只优化了 Q，就不能用总时延变化估计 K/V 反量化的成本。",
@@ -131,7 +132,7 @@ export const reviews: Record<string, Review> = {
       {
         id: "load", label: "对齐负载",
         change: "输入是否共用前缀、计时是否包括预填充，都会改变单位时间内需要完成的工作。",
-        limit: "A3 两组记录的在途请求数和计时范围同时变化，无法从它们直接分离并发的影响。",
+        limit: "A3 的 128K 对照改变了在途请求数与计时范围。另一组 GQA 的 64K 对照同时改变前缀缓存与并发。都无法单独说明并发的影响。",
         test: "固定到达率、前缀策略和计时范围。若首字等待超标，单看稳定阶段的吞吐无法说明服务达标。",
         example: ["核对 A3 首字时延", analysisLink("serving-benefit") + "#kv-a3-ttft"],
       },
@@ -154,6 +155,7 @@ export const reviews: Record<string, Review> = {
       { stage: "finish", card: "pr-hust-693", ref: "HUST-693-mmlu", name: "HUST #693", sourceLabel: "MMLU-Pro 配对记录", finding: "双卡 910B2 的两种配置各完成 200 个请求。动态 INT8 每秒生成的 token 更多，每秒完成的请求却略少。" },
       { stage: "token", card: "pr-vllm-33695", ref: "vLLM-33695", name: "vLLM #33695", sourceLabel: "生成间隔对照表", finding: "单卡 H100 的 gpt-oss-20b 长输入测试中，短滑窗层保留 BF16 比全层使用 FP8 的生成间隔更短。" },
       { stage: "load", card: "pr-ascend-25441", ref: "A3-load", name: "Ascend #25441", sourceLabel: "A3 的两组 128K 数据", finding: "A3 的两组 128K 实验中，一组只统计稳定生成阶段，另一组包含输入处理并共享了前缀。两组的在途请求数也不同。" },
+      { stage: "load", card: "pr-ascend-21570", ref: "QFA-rows", name: "Ascend #21570", sourceLabel: "GQA 四组负载", finding: "相对各自的 BF16 基线，64K 无前缀缓存、并发 2 的 TPOT 增加 3.0%，前缀缓存 90%、并发 7 的 TPOT 降低 7.9%。" },
     ],
     check: "若目标是让用户更快收到完整回答，先在相同到达率下检查首字和整条请求的耗时。还要核对输出长度和排队时间，才能解释总耗时的变化。",
   },

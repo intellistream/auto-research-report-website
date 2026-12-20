@@ -75,6 +75,22 @@
   cursor: pointer;
 }
 .kv-case-count button:disabled { color: var(--ink-secondary); cursor: default; text-decoration: none; }
+.kv-a3-links, .kv-relax { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .8rem; }
+.kv-a3-links { flex-basis: 100%; }
+.kv-a3-links a { padding-block: .5rem; }
+.kv-relax { margin-top: .65rem; }
+.kv-relax button {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  padding: .55rem .75rem;
+  font: inherit;
+  font-weight: 600;
+  background: var(--bg-surface);
+  color: var(--brand-primary);
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+.kv-relax button:is(:hover, :focus-visible) { border-color: var(--border-accent); background: var(--brand-soft); }
 
 .kv-case, .kv-case-empty { border-top: 1px solid var(--border-default); font-size: 0.94rem; }
 .kv-case summary {
@@ -118,6 +134,34 @@
 }
 .kv-case-body strong { margin-inline-end: 0.6rem; }
 
+.kv-case-body:has(.kv-h100-service) { container: kv-h100 / inline-size; }
+.kv-h100-service { font-variant-numeric: tabular-nums; }
+.kv-h100-service caption { text-align: start; padding-block: .35rem; }
+.kv-h100-service tr[aria-current] { scroll-margin-top: var(--header-height); background: var(--brand-soft); }
+.kv-h100-service tr[aria-current] th { box-shadow: inset 3px 0 var(--brand-primary); padding-left: .65rem; }
+.kv-h100-service tr[aria-current] th::before { content: "所选"; margin-right: .4em; color: var(--brand-primary); }
+.kv-h100-service small { font-weight: normal; color: var(--ink-secondary); }
+.kv-h100-service tr > :not(:first-child) { text-align: end; }
+.kv-h100-service td { white-space: nowrap; }
+@container kv-h100 (max-width: 21rem) {
+  .kv-h100-service thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .kv-h100-service tbody tr { display: flex; flex-wrap: wrap; }
+  .kv-h100-service tbody th { flex: 1 0 100%; border: none; padding-bottom: 0; }
+  .kv-h100-service tbody td { flex: 1 1 0; padding: .25rem .12rem .45rem; font-size: .84rem; }
+  .kv-h100-service td::before { content: attr(data-label); display: block; color: var(--ink-secondary); font-size: .78rem; }
+}
+@container kv-h100 (max-width: 13rem) {
+  .kv-h100-service tbody tr { line-height: 1.4; }
+  .kv-h100-service tbody td {
+    flex-basis: 100%;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: .1rem .35rem;
+  }
+}
+
 @media (max-width: 880px) {
   .kv-methods :is(th, td) { padding-inline: 0.55rem; }
   .kv-case summary { gap: 0.5rem 0.85rem; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: start; }
@@ -136,6 +180,7 @@
   .kv-mobile-label { display: inline; }
   .kv-quality { grid-template-columns: minmax(0, 1fr); }
   .kv-quality .kv-size-presets { grid-area: auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .kv-quality .kv-size-presets button { min-width: 0; }
   .kv-quality table { font-size: 0.84rem; }
   .kv-quality :is(th, td) { padding-inline: 0.15rem; }
   .kv-quality thead th:first-child { width: 37%; }
@@ -152,8 +197,12 @@
   .kv-case-platform span, .kv-case-input span { font-size: 0.8rem; }
 }
 
-@media (max-width: 370px) {
+@media (max-width: 540px) {
   .kv-case-tools { grid-template-columns: minmax(0, 1fr); }
   .kv-case-tools label { grid-template-columns: auto minmax(0, 1fr); gap: 0.6rem; }
+  .kv-case-tools select { min-height: 2.75rem; }
+}
+@media (max-width: 370px) {
+  .kv-case-tools label { grid-template-columns: minmax(0, 1fr); gap: .2rem; }
   .kv-case summary { gap: 0.45rem; font-size: 0.88rem; }
 }

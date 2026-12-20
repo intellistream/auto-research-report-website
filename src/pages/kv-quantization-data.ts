@@ -2,6 +2,8 @@ import { baselineRun, batchNumber, int8Run } from "./kv-batch";
 import type { AclGraphProblem } from "./aclgraph-analysis";
 import { budgetProblem } from "./kv-budget-research";
 import { a3Transfer } from "./kv-a3";
+import { qfaCache } from "./kv-qfa";
+import { vectorLoads } from "./kv-vector-loads";
 import { evidence } from "./kv-evidence";
 import { fp8Calibration, includeZero, offloadScales, refillScales, tokenHeadScales } from "./kv-engineering";
 
@@ -38,13 +40,16 @@ export const kiviWindowSources = {
   ascend: `${kvArchive}/quality-originals/README.md`,
 } as const;
 
+// Default BF16 then dynamic INT8. Truncated answers stay in the denominator.
+export const pairedScores = { mmlu: ["142/200", "145/200"], gsm8k: ["194/200", "195/200"] } as const;
+
 export const kvAscendBenchmark = {
   quickTest: `${kvArchive}/quick-test-20261116/README.md`,
   gsm8k: `${benchmarkRepo}/blob/87b2c10325f9ca763925a98c05941741a0b0ea84/reports/a3-int8-kv-20261104/quality-gsm8k-200-20261105/README.md`,
   conditions: "Qwen3.5-35B-A3B，BF16 权重，两张昇腾 910B2，张量并行度 2。启用分块预填充与仅解码阶段的整图回放（FULL_DECODE_ONLY），关闭前缀缓存。",
   mmluRows: [
     ["引擎报告的 KV 容量（token）", "1,293,312", "2,305,832"],
-    ["正确题数", "142/200", "145/200"],
+    ["正确题数", ...pairedScores.mmlu],
     ["实际输出（token）", batchNumber(baselineRun.tokens, 0), batchNumber(int8Run.tokens, 0)],
     ["输出速率（token/s）", batchNumber(baselineRun.rate), batchNumber(int8Run.rate)],
     ["请求完成速率（请求/秒）", batchNumber(baselineRun.requestsPerSecond, 5), batchNumber(int8Run.requestsPerSecond, 5)],
@@ -109,9 +114,9 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           engineeringApplicability: "论文给出 GPU 实现。若接到分页引擎，需要核验分组与页边界、追加及读取的支持。",
         },
         evidenceRefs: [
-          evidence("KIVI-method", "§3.2–3.3 · 量化轴与流式缓存", kiviPdf, "K 的通道异常值和 V 的 token 误差分别驱动两种分组。"),
+          evidence("KIVI-method", "§3.2–3.3 · 量化轴与流式缓存（第 4–5 页）", kiviPdf + "#page=4", "K 的通道异常值和 V 的 token 误差分别驱动两种分组。"),
           evidence("KIVI-window", "作者的 Llama 实现 · llama_kivi.py 第 425–452 行", kiviWindowSources.authors, "首次处理输入时，K 按窗口对长度取余，V 单独保留最近一个窗口。136 个 token 的例子由这两个切分条件推得。"),
-          evidence("KIVI-batch", "§4.2.4 · 图 4", kiviPdf, "相近显存下允许更大的批，作者按批大小扫吞吐。", "A100 80 GB · Llama-2-7B · FP16 对照 · 2.35–3.47× 吞吐"),
+          evidence("KIVI-batch", "§4.2.4 · 图 4 与正文 · PDF 第 7–8 页", kiviPdf + "#page=7", "相近显存下允许更大的批，作者按批大小扫吞吐。", "A100 80 GB · Llama-2-7B · FP16 对照 · 2.35–3.47× 吞吐"),
         ],
       },
       {
@@ -140,9 +145,9 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           engineeringApplicability: "论文 §3.7、§4.4 给出专用 GPU 内核。迁移需匹配 RoPE 位置、码本和稀疏数据的消费路径。",
         },
         evidenceRefs: [
-          evidence("KVQuant-method", "§3.1–3.4 · 表示方法", kvquantPdf, "将粒度、RoPE 位置、权重敏感度码本和异常值存储一起设计。"),
+          evidence("KVQuant-method", "§3.1–3.4 · 表示方法（第 4–5 页）", kvquantPdf + "#page=4", "将粒度、RoPE 位置、权重敏感度码本和异常值存储一起设计。"),
           evidence("KVQuant-bits", "表 1、§4.1 · 同模型横向对照", kvquantPdf + "#page=7", "比较 LLaMA-7B 的 2、3、4 位均匀整数、NormalFloat、KVQuant 及另存 1% 异常值的版本。", "3 位等容量三组 PPL：10.87、7.33、5.87"),
-          evidence("KVQuant-size", "表 1 · 困惑度与缓存估算", kvquantPdf, "LLaMA-7B 的两行对照。", "WikiText-2 PPL：5.68 → 5.75", "128K 估算缓存：64.0 → 13.3 GB"),
+          evidence("KVQuant-size", "表 1 · 困惑度与缓存估算", kvquantPdf + "#page=7", "LLaMA-7B 的两行对照。", "WikiText-2 PPL：5.68 → 5.75", "128K 估算缓存：64.0 → 13.3 GB"),
         ],
       },
     ],
@@ -243,14 +248,14 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           ],
         },
         effectsAndLimits: {
-          performanceSummary: "作者报告固定显存预算下与 FP16 对比，批大小最高约 8 倍、吞吐约 2.1–4.1 倍。",
-          experimentalConditions: "§5 与图 5。吞吐图使用单张 A100 80 GB、Qwen3-8B、约百 token 输入及 8192 token 输出，随批大小扫描直至显存不足。",
-          limitations: "图 5 属于长输出、以 decode 为主的工况，收益包含可容纳更大批带来的影响。",
+          performanceSummary: "图 5 中，同一显存预算下，Kitty-Pro 能容纳的批大小最高约为 FP16 的 8 倍，吞吐约为 FP16 的 2.1–4.1 倍。",
+          experimentalConditions: "单张 A100 80 GB 运行 Qwen3-8B，输入约 100 个 token，图注标明生成 8,192 个 token。作者逐档增大批次，直到显存不足。",
+          limitations: "这组长输出实验以生成阶段为主，吞吐收益包含扩大批次的影响。若固定并发或换用基础版 Kitty，需要重新核对。",
           engineeringApplicability: "论文使用 Triton 及专用页协议。接入其他引擎时需对应物理页、索引元数据和内核布局。",
         },
         evidenceRefs: [
-          evidence("Kitty-layout", "§4.1–4.3 · 图 3、图 4", kittyPdf, "页内低位密集存储，敏感通道高位紧凑存储，读取时按索引恢复。", "论文示例分组 128 tokens"),
-          evidence("Kitty-throughput", "摘要与 §5 · 图 5", kittyPdf, "作者演示相同显存预算下压缩允许更大的批，继而提高吞吐。", "A100 80 GB · Qwen3-8B · 8192 输出 tokens"),
+          evidence("Kitty-layout", "§4.1–4.3 · 图 3、算法 1（第 7–8 页）", kittyPdf + "#page=7", "页内低位密集存储，敏感通道高位紧凑存储，读取时按索引恢复。", "论文示例分组 128 tokens"),
+          evidence("Kitty-throughput", "§5 · 图 5（第 11–12 页）", kittyPdf + "#page=12", "图 5 比较 Kitty-Pro 与 FP16 在不同批大小下的显存与吞吐。", "A100 80 GB · Qwen3-8B · 8,192 个输出 token · 吞吐为 FP16 的 2.1–4.1 倍"),
         ],
       },
     ],
@@ -302,7 +307,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     gap: {
       keyTakeaway: "低比特缓存可以先还原再计算，也可以直接参与低精度乘法。后端决定转换发生在哪里。",
       background: "生成每个 token 都要读取历史 K/V。如果先把整段 KV 转成 BF16 并写进显存临时区，计算前还要把它再读一遍。某些 FP8 路径还要单独调用算子量化当前 Query，给每步生成增加一笔基本不随上下文长度变化的开销。缓存虽然变小了，这两类开销仍会拖慢生成。问题是如何在满足质量要求的前提下，减少转换和额外读写的时间。",
-      existingLimitations: "BitDecoding 在部分 GPU 上融合分块反量化与 Tensor Core 计算，并在 Blackwell 上利用原生 FP4 格式。vLLM 的 Query 量化融合 PR 处理另一处开销，把 FP8 Q 的量化改成编译器可融合的操作。两项证据各自说明读取侧和 Query 准备侧的优化机制。",
+      existingLimitations: "BitDecoding 在部分 GPU 上融合分块反量化与矩阵乘，在 Blackwell 上还利用原生 FP4 格式。即使缓存格式保持不变，也有两处开销可改。vLLM 的向量化读取让 Triton 用更少的指令读取历史块，Q 量化融合则让编译器有机会把当前 Q 的 FP8 量化并入前序计算。两项工程对照都不能单独给出降低缓存位宽的净收益。",
       researchOpportunity: "固定模型权重、质量门槛、输入形状与后端，在可用路径之间比较实际 QK/PV 精度、量化或还原成本、临时显存和端到端时延，分别观察继续 Prefill 和单 token Decode。",
     },
     papers: [
@@ -326,14 +331,14 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           ],
         },
         effectsAndLimits: {
-          performanceSummary: "作者报告单卡 A100、LLaMA-3.1-8B、128K 上下文时，单批 decode 对非融合注意力基线最高约 3.3 倍。",
-          experimentalConditions: "第 VI-B 节与图 12，采用通道级量化变体。Blackwell 的原生 FP4 内核测试属另一组实验。",
-          limitations: "结果随缓存长度、批大小、基线与 GPU 变化。此处的指标是 decode，继续 Prefill 的收益需单独核对。",
+          performanceSummary: "作者在单张 A100 上运行 LLaMA-3.1-8B，批大小为 1、上下文长 128K 时，报告生成阶段加速最高约 3.3 倍。",
+          experimentalConditions: "第 VI-B 节与图 12(a) 使用通道级量化，横轴是上下文长度，纵轴是时延加速比。Blackwell 上的原生 FP4 内核属于另一组实验。",
+          limitations: "KIVI 在 128K 处因显存不足未完成，无法用图中数据计算两者在该长度下的时延比。继续预填充的收益需要单独测量。",
           engineeringApplicability: "GPU 原型对布局和 Tensor Core 指令有具体假设，设备与后端选路以实验口径为准。",
         },
         evidenceRefs: [
-          evidence("BitDecoding-mechanism", "§III–V · 架构与硬件优化", bitdecodingPdf, "通过布局与流水把低比特缓存解码接到矩阵乘，Blackwell 的原生 FP4 是独立路径。"),
-          evidence("BitDecoding-e2e", "§VI-B · 图 12 · 单批延迟", bitdecodingPdf, "作者对照非融合注意力基线，长上下文单批 decode 加速随缓存长度变化。", "A100 · LLaMA-3.1-8B · 128K · 最高约 3.3×"),
+          evidence("BitDecoding-mechanism", "§III–V · 架构与硬件优化（第 3–8 页）", bitdecodingPdf + "#page=3", "通过布局与流水把低比特缓存解码接到矩阵乘，Blackwell 的原生 FP4 是独立路径。"),
+          evidence("BitDecoding-e2e", "§VI-B · 图 12(a) · PDF 第 10–11 页", bitdecodingPdf + "#page=11", "批大小为 1 时，作者报告的生成加速比随上下文长度变化。128K 处两种 KIVI 配置均标有 OOM，缺少同长度下的对照时延。", "A100 · LLaMA-3.1-8B · 128K · 最高约 3.3×"),
         ],
       },
     ],
@@ -356,6 +361,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           evidence("vLLM-24914", "PR · Purpose / Test Plan / Test Result", queryFusionPr, "保持 FP8 缓存配置，对比 Q 量化变得可融合前后的服务观测。", `中位 ITL：${kvQueryFusionBenchmark.medianItl}`, `中位 TTFT：${kvQueryFusionBenchmark.medianTtft}`),
         ],
       },
+      vectorLoads,
     ],
   },
   {
@@ -364,7 +370,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     gap: {
       keyTakeaway: "同一批题的输出速率提高，整批耗时仍可能增加。要一起看实际输出量、首 token 延迟和答题质量。",
       background: "长文摘要服务可能因缓存页不够而接不进更多请求，也可能已成功接纳请求，但 Decode 的 token 间隔偏长。给定模型、后端、请求到达过程、显存预算和质量门槛，要判断低精度缓存能增加多少可用并发，或在同一负载下缩短多少延迟。",
-      existingLimitations: "H100 上 Llama-3.1-8B 的单请求生成间隔在约 7,000 个输入 token 后开始受益于 FP8。并发 8 的长文测试中，FP8 也缩短了整批耗时。B70 逐档加并发时，多数组合的达标并发上限未变。双卡昇腾 910B2 上，动态 INT8 在两档合成输入中吞吐下降，在 MMLU-Pro 上则生成更多 token、输出速率升高，整批用时也更长。各组的模型、后端和负载须分别看待。",
+      existingLimitations: "H100 上 Llama-3.1-8B 的单请求拟合曲线在约 7,000 个输入 token 处相交，更长时 FP8 的生成间隔更短。并发 8 的长文实测中，FP8 缩短了整批耗时。B70 上多数组合的达标并发上限未变。双卡 910B2 的动态 INT8 在两档合成输入中吞吐下降，在 MMLU-Pro 上则输出更多、速率升高，整批用时更长。A3 上另一套 GQA 实现的可用缓存块接近翻倍，两组 64K 的吞吐都提高，后续生成耗时却一升一降。各组的模型、后端与负载须分别核对。",
       researchOpportunity: "固定模型、后端和显存预算，对每档输入长度分别固定生成长度、逐步增加并发。比较满足首 token 和后续生成延迟要求的最高并发，再让真实请求自然结束，核对答题质量和整批耗时。",
     },
     papers: [
@@ -394,8 +400,8 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           engineeringApplicability: "评价流程可用于其他服务框架。迁移时保留目标设备上的优化基线和负载分布。",
         },
         evidenceRefs: [
-          evidence("Rethinking-throughput", "§4.1–4.2 · 图 1、表 3", rethinkPdf, "同一压缩方法相对优化基线的收益随阶段与并行度变化。", "KIVI-4、TP=1：Prefill 1.06×，Decode 0.98×"),
-          evidence("Rethinking-length", "§4.3 · 输出长度分布", rethinkPdf, "部分输入生成更长的回复，因此需要用真实输出长度核算请求完成时间。"),
+          evidence("Rethinking-throughput", "§4.1–4.2 · 图 1、表 3（第 7–8 页）", rethinkPdf + "#page=8", "同一压缩方法相对优化基线的收益随阶段与并行度变化。", "KIVI-4、TP=1：Prefill 1.06×，Decode 0.98×"),
+          evidence("Rethinking-length", "§4.3 · 输出长度分布与图 4（第 8–9 页）", rethinkPdf + "#page=8", "部分输入生成更长的回复，因此需要用真实输出长度核算请求完成时间。"),
         ],
       },
     ],
@@ -433,13 +439,14 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
           limitations: "MMLU-Pro 有 21 题由对变错、24 题由错变对，两组各有 21 题达到长度上限。GSM8K 两组分别有 1、2 题截断，均计入分母。INT8 组显存采样缺少开头的一段，两组生成长度也不同，无法据此量化同负载下的显存节省。并发 8 的合成输入另行测量性能，无任务评分。两次答题实验均记录了未提交的源码变更，仅凭提交号无法复现。质量结论限于各自的固定子集和这一轮配置。",
         },
         evidenceRefs: [
-          evidence("HUST-693-mmlu", "快速测试 · 同批配对、设备配置与合成负载", kvAscendBenchmark.quickTest, "两组均完成 200 个请求。INT8 输出量增加，平均首 token 延迟与整批耗时也增加。", "MMLU-Pro：142/200 → 145/200", "平均 TTFT：23.65 → 29.26 秒", "平均 TPOT：96.22 → 96.29 ms", "完成请求/秒：0.29867 → 0.29795", "容量、实际 HBM 与 C8 负结果 · 两卡同时采样的合计峰值为 113,817 和 113,255 MB，INT8 组起始采样不完整。"),
-          evidence("HUST-693-gsm", "GSM8K 独立记录 · 结果、模型与评分配置", kvAscendBenchmark.gsm8k, "严格匹配与宽松提取结果一致，1 题由错变对，其余 199 题对错一致，两组均保留截断题。", "BF16：194/200（97.0%）", "动态 INT8：195/200（97.5%）"),
+          evidence("HUST-693-mmlu", "快速测试 · 同批配对、设备配置与合成负载", kvAscendBenchmark.quickTest, "两组均完成 200 个请求。INT8 输出量增加，平均首 token 延迟与整批耗时也增加。", "MMLU-Pro：" + pairedScores.mmlu.join(" → "), "配对准确率差（INT8 减 BF16）：+1.50 个百分点，近似 95% 区间为 −5.09 至 +8.09 个百分点", "平均 TTFT：23.65 → 29.26 秒", "平均 TPOT：96.22 → 96.29 ms", "完成请求/秒：0.29867 → 0.29795", "容量、实际 HBM 与 C8 负结果 · 两卡同时采样的合计峰值为 113,817 和 113,255 MB，INT8 组起始采样不完整。"),
+          evidence("HUST-693-gsm", "GSM8K 独立记录 · 结果、模型与评分配置", kvAscendBenchmark.gsm8k, "严格匹配与宽松提取结果一致，1 题由错变对，其余 199 题对错一致，两组均保留截断题。", "BF16：" + pairedScores.gsm8k[0] + "（97.0%）", "动态 INT8：" + pairedScores.gsm8k[1] + "（97.5%）"),
           evidence("HUST-693-platform", "技术归档 · 代码与功能身份", `${kvArchive}/README.md`, "初始化时区分动态 INT8 与静态 C8。图回放前须有来自有效数据的校准结果。归档分别列出了修复版本和快速测试实际使用的插件版本。"),
           evidence("HUST-693-integration", "基准仓库 PR #791 · 集成记录", `${benchmarkRepo}/pull/791`, "该集成 PR 将 #693 的材料归入基准仓库主分支。"),
         ],
       },
       a3Transfer,
+      qfaCache,
     ],
   },
   budgetProblem,

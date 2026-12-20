@@ -54,6 +54,25 @@
 .kv-quant-guide :is(.kv-quality, .kv-error, .kv-case summary), .kv-case { scroll-margin-top: calc(var(--header-height) + 1rem); }
 .kv-problem-inset [tabindex="-1"], #kv-ascend-hbm > summary { scroll-margin-top: calc(var(--header-height) + 5rem); }
 
+/* On the public mirror the wrapping banner pushes the sticky header over
+   the compact selection trigger. Leave dialog and other topics' rails alone. */
+body:has(.site-mirror-banner):has(.kv-topic) > .public-content-selection--external .public-selection-rail[data-placement="compact"] {
+  --kv-selection-edge: max(1rem, env(safe-area-inset-bottom));
+  --kv-selection-right: 6.5rem;
+  @media (max-width: 768px) { --kv-selection-right: 1rem; }
+  & .public-selection-trigger {
+    top: auto;
+    right: var(--kv-selection-right);
+    bottom: var(--kv-selection-edge);
+  }
+  & .public-selection-tools {
+    top: auto;
+    right: var(--kv-selection-right);
+    bottom: calc(var(--kv-selection-edge) + 3.25rem);
+    max-height: calc(100dvh - var(--header-height) - var(--kv-selection-edge) - 8rem);
+  }
+}
+
 /* Keep the shared launcher reachable without covering measurements. The
    workbench mounts it next to the shell, the public reader inside it. */
 @media screen and (max-width: 768px) {
@@ -74,6 +93,27 @@
 }
 .kv-scores tr:last-child, .kv-pairs td:has(strong) { color: var(--brand-primary); background: var(--brand-soft); }
 .kv-scores caption, .kv-pairs caption { margin-bottom: 0.5rem; }
+/* Keep numbers and their units together when zoom leaves too little room for columns. */
+.kv-quant-reading, .kv-error, .kv-quality { container: kv-numbers / inline-size; }
+@container kv-numbers (max-width: 13rem) {
+  .kv-ruler-panel { padding-inline: .2rem; }
+  :is(.kv-quant-reading, .kv-error, .kv-quality) thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  :is(.kv-quant-reading, .kv-error, .kv-quality) tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  :is(.kv-quant-reading, .kv-error, .kv-quality) tbody th { grid-column: 1 / -1; text-align: start; }
+  :is(.kv-quant-reading, .kv-error, .kv-quality) tbody [data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: .75rem;
+    color: var(--ink-secondary);
+    font-weight: normal;
+  }
+}
+
 .kv-error table {
   border-spacing: 0;
   width: 100%;
@@ -111,10 +151,61 @@
 .kv-share button:hover { text-decoration: underline; }
 .kv-share input { width: 100%; min-width: 0; font: inherit; }
 .kv-share span { color: var(--ink-secondary); }
-.kv-guide-links { align-items: baseline; }
+/* Keep compact labels legible on cards, the page background and the dialog footer. */
+.kv-topic :is(.acl-problem-count, .acl-problem-index-number, .acl-summary-authors, .acl-summary-orig,
+  .acl-modal-orig-title, .acl-modal-keyboard-hint, .acl-v2-design-item .acl-v2-challenge) {
+  color: var(--ink-secondary);
+}
+.kv-topic .acl-modal-keyboard-hint { font-size: .78rem; }
+.kv-topic .kv-quant-guide p > a { text-decoration-line: underline; }
+
+/* Keep reverse Tab navigation clear of the header and the extra row of
+   problem tabs. The dialog has its own scrolling panels. */
+.kv-topic .acl-problem-tabs ~ * { --kv-focus-gap: 5rem; }
+/* Leave room for the search field above the filter buttons on reverse Tab.
+   On narrow screens the result count occupies its own row. */
+.kv-topic .acl-material-results-toolbar { --kv-focus-gap: 8rem; }
+.kv-topic :where(a[href], button, input, select, textarea, summary, [tabindex="0"]):not(:where(.acl-card-modal *)) {
+  scroll-margin-block-start: calc(var(--header-height) + var(--kv-focus-gap, 1rem));
+}
+
+.kv-topic .kv-quant-links { align-items: baseline; }
+.kv-topic :is(.kv-quant-links, .topic-related-mods-list) a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.kv-topic :is(.kv-quant-links, .topic-related-mods-list) a:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: .12rem;
+}
+@media (pointer: coarse), (max-width: 40rem) {
+  .kv-topic :is(.kv-quant-links, .topic-related-mods-list) a { min-height: 44px; }
+}
 .acl-experiment-results { margin-block: 1rem; padding-block: 0.65rem; border-block: 1px solid var(--border-default); }
 .acl-experiment-results ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .acl-experiment-results a { height: 100%; }
+.kv-topic .acl-experiment-results li:has(.acl-experiment-action) { display: grid; grid-template-rows: 1fr auto; }
+.kv-topic .acl-experiment-results li:has(.acl-experiment-action) > a { border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+.kv-topic .acl-experiment-action a {
+  align-content: center;
+  min-height: 2.75rem;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  border-top: none;
+  color: var(--brand-primary);
+  font-weight: 600;
+  background: var(--brand-soft);
+}
+.kv-metric-comparison .kv-serving-table tr[aria-current] th { box-shadow: inset 3px 0 var(--brand-primary); padding-left: .7rem; }
+/* The reader uses the row header's textContent for every cell's archived context. */
+.kv-metric-comparison .kv-serving-table tr[aria-current] th::before {
+  content: "所选";
+  margin-right: .45rem;
+  color: var(--brand-primary);
+  font-size: .85em;
+}
 .kv-topic .acl-experiment-results mark {
   color: var(--brand-primary);
   background: transparent;
@@ -143,6 +234,17 @@
   .kv-reading-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+.kv-diagnosis, .kv-diagnosis dl { display: grid; gap: .55rem; margin: 0; }
+.kv-diagnosis dl > div {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1fr);
+  gap: .35rem .8rem;
+  border-top: 1px solid var(--border-default);
+  padding-top: .6rem;
+}
+.kv-diagnosis dt { font-weight: 680; color: var(--ink-primary); }
+.kv-diagnosis dd { margin: 0; }
+.kv-diagnosis .kv-quant-links { margin-top: .3rem; }
 .kv-outcomes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.85rem; }
 .kv-outcomes > div {
   display: grid;
@@ -156,7 +258,18 @@
 .kv-outcomes strong { font-size: 1.2rem; color: var(--ink-primary); font-variant-numeric: tabular-nums; }
 .kv-outcomes a { justify-self: start; }
 @media (max-width: 680px) {
-  .kv-outcomes { grid-template-columns: minmax(0, 1fr); }
+  .kv-outcomes, .kv-diagnosis dl > div { grid-template-columns: minmax(0, 1fr); }
+  .kv-topic .acl-problem-tabs { flex-wrap: wrap; justify-content: space-between; }
   .kv-topic .acl-problem-tabs a { padding-inline: 0.25rem; }
+  .kv-topic .acl-problem-select { flex-basis: 6.8rem; width: 100%; min-height: max(44px, 2.35rem); }
+  .kv-topic :is(.acl-problem-select, .kv-case-tools select) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .kv-topic .acl-problem-select { padding-inline: 0.25rem; }
+}
+@media (max-width: 440px) {
+  .kv-topic .acl-modal-footer { padding: 0.45rem 0.6rem; }
+  .kv-topic .acl-modal-controls { display: contents; }
+  .kv-topic .acl-scope-toggle { grid-area: 1 / 1 / 2 / -1; }
+  .kv-topic .acl-scope-toggle button { flex: 1; min-height: 44px; padding-block: 0.2rem; }
+  .kv-topic .acl-modal-step { min-height: 44px; padding-block: 0.35rem; }
+  .kv-topic .acl-modal-keyboard-hint { display: none; }
 }

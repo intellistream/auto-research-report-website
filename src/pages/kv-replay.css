@@ -1,12 +1,42 @@
 .kv-attention-figure { container: kv-attention / inline-size; }
-.kv-replay {
+.kv-loads:not([hidden]) {
+  display: grid;
+  gap: .65rem;
+  border-block: 1px solid var(--border-default);
+  padding-block: .8rem;
+  scroll-margin-top: calc(var(--header-height) + 1rem);
+}
+.kv-loads h3 { margin: 0; font-size: 1em; color: var(--ink-primary); }
+.kv-load-diagram { display: grid; gap: .45rem; font-size: .88rem; font-variant-numeric: tabular-nums; }
+.kv-load-diagram > div {
+  display: grid;
+  grid-template-columns: 4.4rem minmax(0, 1fr) 2.4rem;
+  align-items: center;
+  gap: .45rem;
+}
+.kv-load-diagram > div > div { display: flex; gap: .23rem; color: var(--brand-primary); }
+.kv-load-diagram > div:first-child > div { color: var(--ink-secondary); }
+.kv-load-diagram > div > div > span {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  padding: 3px;
+}
+.kv-load-diagram i { flex: 1; height: .95rem; background: currentColor; opacity: .68; }
+@container kv-attention (max-width: 340px) {
+  .kv-load-diagram > div { grid-template-columns: 1fr auto; row-gap: .15rem; }
+  .kv-load-diagram > div > div { grid-column: 1 / -1; grid-row: 2; }
+}
+.kv-quant-replay {
   display: grid;
   gap: .8rem;
   padding: clamp(.65rem, 2vw, 1.15rem);
   background: var(--bg-subtle);
   border-radius: var(--radius-md);
 }
-.kv-replay button {
+.kv-quant-replay button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -82,7 +112,7 @@
   white-space: nowrap;
 }
 .kv-replay-pages [data-read="true"], .kv-replay-diagram [data-active="true"],
-.kv-replay button:enabled:hover {
+.kv-quant-replay button:enabled:hover {
   background: var(--brand-soft);
   color: var(--brand-primary);
   border-color: var(--border-accent);
@@ -97,7 +127,7 @@
 .kv-replay-controls button:nth-child(2) { min-width: 5rem; color: var(--brand-primary); }
 .kv-replay-controls button:disabled { opacity: .45; cursor: default; }
 .kv-replay-controls svg { width: 1rem; height: 1rem; }
-.kv-replay [role="status"] { min-height: 3.6em; }
+.kv-quant-replay [role="status"] { min-height: 3.6em; }
 .kv-path-details dl:not([hidden]) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -120,5 +150,5 @@
   .kv-replay-controls { gap: .25rem; }
   .kv-replay-controls button { min-width: 38px; padding: .25rem; }
   .kv-replay-controls button:nth-child(2) { min-width: 4.5rem; }
-  .kv-replay [role="status"] { min-height: 5.4em; }
+  .kv-quant-replay [role="status"] { min-height: 5.4em; }
 }

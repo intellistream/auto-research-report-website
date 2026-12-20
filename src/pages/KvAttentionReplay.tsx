@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from "lucide-react";
 import { guideLink, replaySteps, type ChangeSelection, type GuideSelection } from "./kv-experiments";
-import { bitdecodingPdf } from "./kv-quantization-data";
+import { analysisLink, bitdecodingPdf } from "./kv-quantization-data";
+import { vectorLoads, vectorRate } from "./kv-vector-loads";
+import TopicCardLink from "./TopicCardLink";
 import KvShareLink from "./KvShareLink";
 import "./kv-replay.css";
 
 export const cacheReadingId = "kv-cache-reading";
+export const vectorReadingId = "kv-vector-loads";
 const transformersCache = "https://github.com/huggingface/transformers/blob/a22a4378d97d06b7a1d9abad6e0086d30fdea199/src/transformers/cache_utils.py#L704-L710";
 const paths = {
   restore: {
@@ -69,6 +72,28 @@ function PathDetails({ path }: { path: Path }) {
   </details>;
 }
 
+function VectorLoads({ active }: { active: boolean }) {
+  return <section id={vectorReadingId} className="kv-loads" hidden={!active} tabIndex={-1} aria-labelledby="kv-loads-title">
+    <h3 id="kv-loads-title">同样读 8 字节，为什么能用更少的指令？</h3>
+    <p>把上面的 4 位演示换成一个真实的 INT8 例子。头维度为 128、地址满足对齐要求时，Triton 原来每次读 1 字节，优化后一次能读 K 的 8 字节或 V 的 4 字节。下图每格 1 字节，每个框代表一条加载指令。</p>
+    <div className="kv-load-diagram" aria-hidden="true">
+      {([["原来", 1], ["现在读 K", 8], ["现在读 V", 4]] as const).map(([name, width]) => <div key={name}>
+        <span>{name}</span>
+        <div>{Array.from({ length: 8 / width }, (_, i) => <span key={i}>
+          {Array.from({ length: width }, (_, j) => <i key={j} />)}
+        </span>)}</div>
+        <strong>{8 / width} 条</strong>
+      </div>)}
+    </div>
+    <p>读完同样的 8 字节，从 8 条指令减到读 K 用 1 条、读 V 用 2 条。页大小、布局和缓存占用都没变，不能按指令数推算显存流量。</p>
+    <p><strong>总 token 吞吐 {vectorRate}。</strong>单张 A100 跑 Qwen3-14B，两版都用按 token 和头量化的 INT8。每条输入 8,192 个 token，只输出 1 个。作者将输入和输出合计，每版取两轮均值。这组数据只比较读取实现，无法回答从 BF16 换成 INT8 能快多少。</p>
+    <div className="kv-quant-links">
+      <TopicCardLink to={analysisLink("quantization-granularity", "pr-vllm-38378")}>写入时怎样保存刻度？</TopicCardLink>
+      <TopicCardLink to={analysisLink("attention-consumption", vectorLoads.id)}>看 #69170 的读取实现和测试版本</TopicCardLink>
+    </div>
+  </section>;
+}
+
 export default function KvAttentionReplay({ selection, change }: { selection: GuideSelection; change: ChangeSelection }) {
   const { path, step } = selection;
   const route = paths[path];
@@ -93,7 +118,7 @@ export default function KvAttentionReplay({ selection, change }: { selection: Gu
       {choices.map(id => <button type="button" key={id} aria-pressed={id === path}
         onClick={() => seek(step, id)}>{paths[id].name}</button>)}
     </div>
-    <div className="kv-replay" data-selection-ignore="true">
+    <div className="kv-quant-replay" data-selection-ignore="true">
       <div className="kv-replay-steps" role="group" aria-label="定位回放步骤">
         {replaySteps.map((name, i) => <button key={name} type="button" aria-current={step === i + 1 ? "step" : undefined}
           onClick={() => seek(i + 1)}>{i + 1} {name}</button>)}
@@ -127,6 +152,7 @@ export default function KvAttentionReplay({ selection, change }: { selection: Gu
     </div>
     {/* Keep each path's selectable text at a stable position in the public archive. */}
     {choices.map(id => <p key={id} hidden={id !== path}><strong>{paths[id].name}的逻辑开销</strong>　{paths[id].cost}</p>)}
+    <VectorLoads active={path === "tile"} />
     <PathDetails path={path} />
     <KvShareLink to={guideLink(selection, cacheReadingId)} label="复制这一步" />
   </figure>;

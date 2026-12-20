@@ -15,14 +15,14 @@ export const a3Rows = [
     advice: "实际在途数也提高了。这里只统计 AISBench 稳态阶段，不能据此判断同并发下单个请求会快多少。",
   },
   {
-    id: "a3-e2e-128k", length: "128K", stage: "端到端", prefix: "90% 共享前缀",
+    id: "a3-e2e-128k", length: "128K", stage: "端到端", prefix: "90% 共享前缀", sharedPrefixPercent: 90,
     limit: [99, 164], rate: "2.0800 → 2.0733", inFlight: [43, 45.30], output: [1819.89, 1891.54], ttft: [5.431, 6.825], tpot: [18.40, 17.30],
     result: "整条请求的输出吞吐增长 3.9%，平均首 token 延迟从 5.431 增至 6.825 秒。",
     advice: "预填充、前缀复用和排队都影响结果。两组的请求到达率分别为 2.0800 和 2.0733 请求/秒。",
   },
   {
-    id: "a3-e2e-16k", length: "16K", stage: "端到端", prefix: "无共享前缀",
-    limit: [87, 165], rate: "1.5341 → 1.8500", inFlight: [23.02, 32.14], output: [1448.47, 1783.19], ttft: [1.972, 2.100], tpot: [14.00, 16.00],
+    id: "a3-e2e-16k", length: "16K", stage: "端到端", prefix: "无共享前缀", sharedPrefixPercent: 0,
+    requests: 660, limit: [87, 165], rate: "1.5341 → 1.8500", inFlight: [23.02, 32.14], output: [1448.47, 1783.19], ttft: [1.972, 2.100], tpot: [14.00, 16.00],
     result: "输出吞吐增长 23.1%，但 C8 三轮平均首 token 延迟均超过 2 秒目标。",
     advice: "请求到达率也从每秒 1.5341 增至 1.8500。若目标是首字等待低于 2 秒，要看相同到达过程下的达标情况。",
   },
@@ -31,8 +31,14 @@ export const a3Rows = [
 export const a3Cases = a3Rows.map(row => ({
   id: row.id, platform: "昇腾 A3", load: row.stage, model: "Qwen3.8-Flash-Next",
   input: "输入 " + row.length + "，输出 1K", metric: "输出吞吐", result: row.result,
-  conditionsIndex: { formats: ["c8", "int8", "bf16"], lengths: [row.length.toLowerCase()], metrics: ["ttft", "tpot", "吞吐"] },
-  conditions: a3Conditions + row.prefix + "。客户端在途数（含排队）" + row.inFlight.join(" → ")
+  conditionsIndex: {
+    formats: ["c8", "int8", "bf16"], inputs: [row.length.toLowerCase()], outputs: ["1k"],
+    deviceCount: 8, sharedPrefixPercent: "sharedPrefixPercent" in row ? row.sharedPrefixPercent : undefined,
+    ...("requests" in row ? { requests: row.requests, requestScope: { label: "C8 每轮", formats: ["c8", "int8"] } } : {}),
+    limits: row.limit, inFlight: row.inFlight, metrics: ["ttft", "tpot", "吞吐"],
+  },
+  conditions: a3Conditions + row.prefix + "。" + ("requests" in row ? "C8 每轮 " + row.requests + " 个请求。" : "")
+    + "客户端在途数（含排队）" + row.inFlight.join(" → ")
     + "，输出速率 " + row.output.join(" → ") + " token/s。平均 TTFT " + row.ttft.join(" → ")
     + " 秒，平均 TPOT " + row.tpot.join(" → ") + " ms。",
   advice: row.advice, source: "vLLM Ascend #25441 · A3 性能表", url: a3Url,

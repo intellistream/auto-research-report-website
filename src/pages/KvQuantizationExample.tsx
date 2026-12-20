@@ -20,14 +20,16 @@ export function roundingExample(largest: number, split: boolean, fixed = false) 
   });
 }
 
-export default function KvQuantizationExample({ selection: { largest, split }, change }: Props) {
+export default function KvQuantizationExample({ selection, change }: Props) {
+  const { largest, split } = selection;
   const rows = roundingExample(largest, split);
   const target = rows[1];
 
   return <figure className="kv-quant-figure kv-rounding">
     <figcaption>旁边的大数会怎样影响 0.3？</figcaption>
     <p>这是一个简化的 4 位对称整数量化示例。编号从 −7 到 7，图中只用非负值。拖动滑块改变第四个数，或者切换分组，看看 0.3 最接近哪个刻度。</p>
-    <div className="kv-rounding-controls">
+    {/* Only the fixed explanation is part of the published reader. Share changing numbers via the demo URL. */}
+    <div className="kv-rounding-controls" data-selection-ignore="true">
       <label className="kv-size-control">
         <span>第四个数 <strong>{largest.toFixed(1)}</strong></span>
         <input type="range" min="0.5" max="8" step="0.1" value={largest} aria-label="第四个数"
@@ -41,7 +43,7 @@ export default function KvQuantizationExample({ selection: { largest, split }, c
     <div className="kv-quant-reading">
       <div className="kv-ruler-panel">
         <strong>0.3 所在组的刻度</strong>
-        <div className="kv-ruler" aria-hidden="true">
+        <div className="kv-quant-ruler" aria-hidden="true">
           <span className="kv-ruler-value" style={{ left: `${target.value / (7 * target.step) * 100}%` }}>0.3</span>
           {codes.map(code => <span className="kv-ruler-tick" key={code} data-nearest={code === target.code}>
             {code}
@@ -49,12 +51,13 @@ export default function KvQuantizationExample({ selection: { largest, split }, c
         </div>
         <p role="status">每格约 {target.step.toFixed(3)}。0.3 编码为 <strong>{target.code}</strong>，读回 <strong>{target.restored.toFixed(3)}</strong>，误差为 {target.error.toFixed(3)}。</p>
       </div>
-      <table className="kv-rounding-table">
+      <table className="kv-rounding-table" data-selection-ignore="true">
         <caption>四个数的写入与读回</caption>
         <thead><tr><th scope="col">原值</th><th scope="col">间距</th><th scope="col">编号</th><th scope="col">读回</th><th scope="col">绝对误差</th></tr></thead>
         <tbody>{rows.map((row, index) => <tr key={index} data-focus={index === 1} data-new-group={split && index === 2}>
-          <th scope="row">{row.value.toFixed(1)}</th>
-          <td>{row.step.toFixed(3)}</td><td>{row.code}</td><td>{row.restored.toFixed(3)}</td><td>{row.error.toFixed(3)}</td>
+          <th scope="row" data-label="原值">{row.value.toFixed(1)}</th>
+          <td data-label="间距">{row.step.toFixed(3)}</td><td data-label="编号">{row.code}</td>
+          <td data-label="读回">{row.restored.toFixed(3)}</td><td data-label="绝对误差">{row.error.toFixed(3)}</td>
         </tr>)}</tbody>
       </table>
     </div>
@@ -63,6 +66,7 @@ export default function KvQuantizationExample({ selection: { largest, split }, c
       <p>每组的间距等于组内最大绝对值除以 7。原值除以间距，四舍五入得到编号。读回值等于编号乘以间距。表里保留三位小数，计算使用未舍入的间距。</p>
       <p>例如第四个数是 8 时，四个数共用一把尺子，每格约 1.143，前三个数都落在 0。改成每两个数一组，前两个数的间距约为 0.043，0.3 可以准确读回。0.5 仍和 8 共用刻度，读回值仍是 0。</p>
     </details>
+    <KvShareLink to={guideLink(selection, "kv-quantize-value")} label="复制舍入示例" />
   </figure>;
 }
 
@@ -90,7 +94,7 @@ export function KvCalibration({ selection, change }: Props) {
       {([["提前定好", fixed], ["写入时重算", dynamic]] as const).map(([name, rows]) =>
         <div key={name}>
           <strong>{name}</strong>
-          {([1, 3] as const).map(i => <div key={i} className="kv-readback">
+          {([1, 3] as const).map(i => <div key={i} className="kv-readback" data-selection-ignore="true">
             <span>{rows[i].value.toFixed(1)} → <b>{rows[i].restored.toFixed(3)}</b></span>
             <small>每格 {rows[i].step.toFixed(3)}</small>
           </div>)}
@@ -109,7 +113,7 @@ export function KvCalibration({ selection, change }: Props) {
       <p><TopicCardLink to={analysisLink("quantization-granularity", "pr-vllm-30141")}>预先校准的 FP8</TopicCardLink> 可以让一个头的不同位置共用一份系数，由引擎加载。<TopicCardLink to={analysisLink("quantization-granularity", "pr-vllm-38378")}>Triton 的逐位置方案</TopicCardLink> 在写入时给每个位置的每个 KV 头单独计算 K、V 系数，读取时还要按页和槽位找到它们。</p>
       <p><TopicCardLink to={analysisLink("model-quality", "pr-vllm-70427")}>另一种截断发生在非对称 INT4</TopicCardLink>。即使逐行重算，若零点编号放不下，也有可能丢掉一端的值。</p>
     </details>
-    <div className="kv-guide-links">
+    <div className="kv-quant-links">
       <Link to={guideLink(selection, "kv-quantize-value")}>回到上图调整第四个数</Link>
       <KvShareLink to={guideLink(selection, calibrationId)} label="复制校准示例" />
     </div>

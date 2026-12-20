@@ -11,6 +11,9 @@ import { contractExample } from "./KvBudgetTradeoff";
 import { reviews, reviewAnchor } from "./KvEvidenceReview";
 import { analysisLink, kvQuantizationProblems } from "./kv-quantization-data";
 import { a3Rows } from "./kv-a3";
+import { kvMatcher } from "./kv-search";
+import { qfaCache, qfaRows } from "./kv-qfa";
+import { vectorLoads, vectorRate, vectorRuns } from "./kv-vector-loads";
 import { alignChoices, blockChoices, pageBudget } from "./kv-page-budget";
 import { experimentSearch, findExperiments, guideLink, loads, platformFilters, platforms, readGuideSelection } from "./kv-experiments";
 import { baselineRun, batchCases, breakEvenTokens, int8Run } from "./kv-batch";
@@ -35,9 +38,295 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const urls = (q: string) => findExperiments(q).map(hit => hit.to);
 
 describe("KV queries use reported conditions", () => {
-  it("connects the 11 guide comparisons and 22 experiment entries without dropping extra filters", () => {
-    expect(urls("")).toHaveLength(22);
-    expect(readGuideSelection(new URLSearchParams()).matches).toHaveLength(11);
+  it("matches only known physical card counts and keeps them apart from concurrency or TP", () => {
+    const h100 = urls("H100");
+    expect(h100).toHaveLength(4);
+    for (const q of ["单卡 H100", "单张 H100", "H100 一张卡", "NVIDIA H100 1卡", "单卡H100"]) {
+      expect(urls(q), q).toEqual(h100);
+    }
+    const double = urls("910B2");
+    expect(double).toHaveLength(4);
+    for (const q of ["双卡 910B2", "2 张卡 910B2", "2 张 910B2", "两张昇腾 910B2", "910B2 卡数为 2", "双卡昇腾910B2"]) {
+      expect(urls(q), q).toEqual(double);
+    }
+    const eight = urls("A3 TTFT");
+    expect(eight).toHaveLength(3);
+    for (const q of ["A3 8卡", "八卡 A3", "A3 八张卡", "A3 8 张", "8 张物理 A3 卡", "A3 8 张物理卡", "A3 卡数 8"]) {
+      expect(urls(q), q).toEqual(eight);
+    }
+    expect(urls("A3 八卡 128K/1K")).toHaveLength(2);
+    expect(urls("单卡 A100")).toEqual(urls("A100"));
+    expect(urls("单卡 B70")).toEqual(urls("B70 RULER"));
+    for (const q of ["A3 4 张", "A3 双卡", "A3 八卡 并发 8", "8卡 H100", "910B2 八卡", "A100 80卡", "A3 16 卡"]) {
+      expect(urls(q), q).toEqual([]);
+    }
+  });
+
+  it("keeps total request count separate from output length, card count and concurrency", () => {
+    const load = urls("H100 并发8");
+    for (const q of ["H100 卡数 1，150 个请求", "H100 150个请求", "H100 请求数 150", "H100 150 请求", "单卡 H100 并发 8，150 个请求", "H100 150 requests"]) {
+      expect(urls(q), q).toEqual(load);
+    }
+    expect(urls("A100 128个请求")).toEqual(urls("a100-int8-loads"));
+    expect(urls("A3 660 个请求")).toEqual(urls("a3-e2e-16k"));
+    expect(urls("A3 C8 660 个请求")).toEqual(urls("a3-e2e-16k"));
+    expect(urls("A3 BF16 660 个请求")).toEqual([]);
+    expect(findExperiments("A3 660 个请求")[0].detail).toContain("C8 每轮 660 个请求");
+    expect(urls("双卡 910B2 并发8，200个请求")).toEqual(urls("GSM8K"));
+    expect(urls("H100 输出128")).toHaveLength(2);
+    expect(urls("910B2 两张 200 题")).toEqual(urls("910B2 200 题"));
+    for (const q of ["H100 128个请求", "H100 8个请求", "H100 并发150", "A3 164 个请求", "A100 128 卡", "GSM8K 8个请求"]) {
+      expect(urls(q), q).toEqual([]);
+    }
+  });
+
+  it("separates shared prompts from prefix caching and matches only whole percentages", () => {
+    const shared = urls("a3-e2e-128k");
+    const separate = urls("a3-e2e-16k");
+    const cached = urls("A3 前缀缓存 90%");
+    expect(cached).toHaveLength(2);
+    expect(findExperiments("A3 0% 共享前缀")[0].detail).toContain("无共享前缀");
+    expect(findExperiments("A3 90% 共享前缀")[0].detail).toContain("90% 共享前缀");
+    for (const q of ["A3 共享前缀 90%", "A3 90%共享前缀", "共享前缀比例为 90 % A3"]) {
+      expect(urls(q), q).toEqual(shared);
+    }
+    for (const q of ["A3 0% 共享前缀", "A3 共享前缀0%", "A3 无共享前缀"]) {
+      expect(urls(q), q).toEqual(separate);
+    }
+    expect(urls("A3 90% 前缀缓存")).toEqual(cached);
+    expect(urls("A3 0%")).toEqual([...separate, ...urls("A3 前缀缓存0%")]);
+    expect(urls("A3 90%")).toEqual([...shared, ...cached]);
+    expect(urls("A3 0.9%")).toEqual(urls("qfa-16k-c9"));
+    expect(urls("A3 -7.9%")).toEqual(urls("qfa-64k-c7"));
+    for (const q of ["A3 9%", "A3 1%", "A3 共享前缀 9%", "A3 共享前缀 0.9%", "A3 +7.9%", "A3 16K 共享前缀 90%"]) {
+      expect(urls(q), q).toEqual([]);
+    }
+  });
+
+  it("finds paired task scores from the source without confusing fractions and input/output lengths", () => {
+    const mmlu = urls("MMLU-Pro 逐题");
+    const gsm = urls("GSM8K");
+    expect(mmlu).toHaveLength(1);
+    expect(urls("MMLU-Pro 95% 区间")).toEqual(mmlu);
+    expect(gsm).toHaveLength(1);
+    for (const q of ["142/200", "MMLU-Pro 145 / 200", "双卡 910B2 142／200 → 145／200"]) {
+      expect(urls(q), q).toEqual(mmlu);
+    }
+    for (const q of ["194/200", "GSM8K 195 / 200", "GSM8K １９４／２００，１９５／２００"]) {
+      expect(urls(q), q).toEqual(gsm);
+    }
+    expect(urls("MMLU-Pro BF16：142 / 200 → INT8：145 / 200")).toEqual(mmlu);
+    expect(urls("GSM8K INT8 答对 195/200")).toEqual(gsm);
+    for (const wrong of ["BF16 145/200", "INT8 142/200", "GSM8K INT8：194/200", "BF16 答对 195/200"]) {
+      expect(urls(wrong), wrong).toEqual([]);
+    }
+    expect(findExperiments("145 / 200")[0]).toHaveProperty("highlight", "145/200");
+    expect(findExperiments("194/200 → 195/200")[0]).not.toHaveProperty("highlight");
+    for (const q of ["42/200", "142/20", "142/201", "GSM8K 142/200", "200/200", "输入/输出 142/200", "A3 142/200", "MMLU-Pro 并发200"]) {
+      expect(urls(q), q).toEqual([]);
+    }
+  });
+
+  it("matches complete metric names, even with units and the abbreviation in parentheses", () => {
+    for (const [metric, ...aliases] of [
+      ["TTFT", "首字耗时", "首 token 时间", "首字等待（TTFT）", "首个 token 耗时", "首 token 延迟（TTFT）"],
+      ["TPOT", "每个后续 token 的平均用时", "后续每个 token 的平均生成时间（TPOT）"],
+      ["ITL", "生成间隔", "相邻 token 间隔（ITL）", "相邻两个输出 token 之间的时间"],
+    ]) {
+      expect(urls(metric).length).toBeGreaterThan(0);
+      for (const q of aliases) expect(urls(q), q).toEqual(urls(metric));
+    }
+    expect(urls("A3 64K 首字耗时")).toEqual([]);
+    expect(urls("H100 生成间隔 TPOT")).toEqual([]);
+    expect(urls("()")).toEqual([]);
+  });
+
+  it("accepts the units readers paste without moving a number between roles", () => {
+    const a3 = urls("A3 输入 128K 输出 1K");
+    expect(a3).toHaveLength(3);
+    for (const q of ["A3 输入长度 128K tokens，输出长度 1K tokens", "A3 输入 128 K 个 token 输出 1K 词元"]) {
+      expect(urls(q), q).toEqual(a3);
+    }
+    expect(urls("A3 输入 1K tokens 输出 128K tokens")).toEqual([]);
+    expect(urls("A3 16K并发9")).toEqual(urls("qfa-16k-c9"));
+    expect(urls("A3 16K最大并发87")).toEqual(urls("a3-e2e-16k"));
+    expect(urls("A3 16K并发87")).toEqual([]);
+    expect(urls("A3 并发上限 7")).toEqual([]);
+    expect(urls("910B2 输入 4,096 tokens 输出 512 个 token")).toEqual(urls("910b2-qwen-c8"));
+    expect(urls("GSM8K 并发数为8，200道题")).toEqual(urls("GSM8K"));
+    expect(urls("并发8，201道题")).toEqual([]);
+    expect(urls("A100 输出1 tokens")).toEqual(urls("a100-int8-loads"));
+    expect(urls("A100 输出 8,192 tokens")).toEqual([]);
+  });
+
+  it("retains the input/output order in benchmark shorthand without treating scores as lengths", () => {
+    const long = urls("A3 输入128K 输出1K");
+    for (const q of ["A3 128K/1K", "A3 输入/输出 128K / 1K", "A3 输入128K／输出1K", "A3 输入长度为128K 输出长度是1K"]) {
+      expect(urls(q), q).toEqual(long);
+    }
+    expect(urls("A3 1K/128K")).toEqual([]);
+    expect(urls("A3 64K/1K 前缀缓存比例为90%")).toEqual(urls("qfa-64k-c7"));
+    expect(urls("A3 在途请求 23.02")).toEqual(urls("a3-e2e-16k"));
+    expect(urls("A3 128K/1K 并发 164")).toEqual([]);
+    expect(urls("910B2 输入/输出 4,096/512")).toEqual(urls("910b2-qwen-c8"));
+    expect(urls("A100 输入/输出 8192/1")).toEqual(urls("a100-int8-loads"));
+    expect(urls("H100 20K/2K")).toEqual(urls("H100 并发8"));
+    expect(urls("GSM8K 题数 200 并发数是 8")).toEqual(urls("GSM8K 200题"));
+    expect(urls("GSM8K 题数 201")).toEqual([]);
+    expect(urls("KVQuant 128K/1K")).toEqual([]);
+    expect(kvMatcher("142/200")("正确 142/200", { formats: [] })).toBe(true);
+  });
+
+  it.each([
+    ["首字等待", "ttft", "763.6", "468.9"],
+    ["生成间隔", "itl", "15.18", "8.09"],
+    ["整批耗时", "seconds", "672.6", "364.2"],
+    ["输出吞吐", "output", "450.3", "831.6"],
+  ])("jumps to the H100 %s row in either model and restores the search link", (metric, key, llama, hybrid) => {
+    const query = "H100 并发8 " + metric;
+    view("?view=analysis&panel=materials&q=" + encodeURIComponent(query) + "&kind=experiment");
+    for (const [id, value] of [["h100-llama-c8", llama], ["h100-gpt-oss-c8", hybrid]]) {
+      const hash = "#kv-" + id + "-" + key;
+      const direct = document.querySelector<HTMLAnchorElement>('.acl-experiment-action a[href$="' + hash + '"]');
+      expect(direct).toBeTruthy();
+      expect(direct!.closest("li")?.querySelector("mark")).toBeTruthy();
+      fireEvent.click(direct!);
+      const row = document.querySelector(hash);
+      expect(row?.closest("details")?.open).toBe(true);
+      expect(row?.getAttribute("aria-current")).toBe("true");
+      expect(row?.textContent).toContain(value);
+      expect(document.activeElement).toBe(row);
+      fireEvent.click(screen.getByRole("button", { name: "后退" }));
+      expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe(query);
+      expect(document.activeElement?.getAttribute("href")).toBe(direct!.getAttribute("href"));
+    }
+  });
+
+  it("keeps an overview for multi-metric queries and single-request fits", () => {
+    for (const query of ["H100 TTFT ITL", "H100 整批耗时 输出吞吐", "H100 拟合 ITL"]) {
+      const hits = findExperiments(query);
+      expect(hits).toHaveLength(2);
+      expect(hits.every(hit => !("comparison" in hit))).toBe(true);
+    }
+  });
+
+  it("distinguishes H100 median service ITL from the two single-request fits", () => {
+    const measured = findExperiments("H100 20K 并发8 ITL");
+    expect(measured.map(hit => hit.id)).toEqual(["h100-llama-c8", "h100-gpt-oss-c8"]);
+    expect(measured.map(hit => hit.to)).toEqual(urls("H100 实测 ITL"));
+    expect(urls("H100 拟合 ITL")).toEqual(urls("H100 并发 1 ITL"));
+    expect(urls("H100 拟合 ITL")).toHaveLength(2);
+    expect(urls("H100 并发 8 TPOT")).toEqual([]);
+    for (const row of measured) {
+      expect(row.detail).toContain("ITL");
+      expect(row).toMatchObject({ highlight: "ITL" });
+    }
+    view("?platform=NVIDIA+H100&load=并发+8&case=h100-llama-c8&case=h100-gpt-oss-c8#kv-platforms");
+    const llama = document.getElementById("kv-h100-llama-c8")!;
+    const hybrid = document.getElementById("kv-h100-gpt-oss-c8")!;
+    expect(llama.textContent).toContain("15.18");
+    expect(llama.textContent).toContain("12.93");
+    for (const v of ["8.09", "7.90", "7.70", "468.9", "451.7", "456.4"]) expect(hybrid.textContent).toContain(v);
+    for (const row of [llama, hybrid]) {
+      expect(row.textContent).toContain("中位数");
+      expect(row.querySelector("a[href*='#throughput-under-load']")).toBeTruthy();
+    }
+  });
+
+  it("finds the same measurements by their displayed wording and metric alias", () => {
+    for (const term of ["首 token 延迟", "首个 token 时延", "首字等待", "首词元延时", "首Token延迟"]) {
+      expect(urls(term), term).toEqual(urls("TTFT"));
+      expect(urls("910B2 " + term)).toEqual(urls("910B2 TTFT"));
+    }
+    expect(urls("B70 P99")).toEqual(urls("B70 第 99 百分位"));
+    expect(urls("后续 token 耗时")).toEqual(urls("TPOT"));
+    expect(urls("P99")).toHaveLength(1);
+    expect(urls("H100 P99")).toEqual([]);
+    expect(urls("FP8 KV")).toEqual(urls("FP8"));
+    expect(urls("KV cache INT8")).toEqual(urls("INT8"));
+    expect(urls("MMLU-Pro 截断")).toContainEqual(expect.stringContaining("kv-pairs"));
+    expect(urls("MMLU-Pro 准确率")).toContainEqual(expect.stringContaining("kv-pairs"));
+    expect(urls("GSM8K 200")).toEqual(urls("GSM8K 200 题"));
+    expect(urls("GSM8K 200")).toHaveLength(1);
+    expect(urls("GSM8K 并发 200")).toEqual([]);
+    expect(urls("910B2 16K 首 token 延迟")).toEqual([]);
+  });
+
+  it("can retrieve every experiment using its own title or unfiltered visible detail", () => {
+    for (const row of findExperiments("")) {
+      for (const query of [row.title, row.detail, row.title + " " + row.detail]) {
+        const hits = findExperiments(query);
+        expect(hits.some(hit => hit.to === row.to && hit.detail === row.detail), query).toBe(true);
+      }
+    }
+  });
+
+  it("binds labeled conditions to input, output, concurrency limit, in-flight count or questions", () => {
+    expect(urls("A3 输入 128K 输出 1K")).toEqual(urls("A3 128K 1K"));
+    expect(urls("A3 128K 1K")).toHaveLength(3);
+    expect(urls("A3 输入 1K 输出 128K")).toEqual([]);
+    expect(urls("A3 输入1K")).toEqual([]);
+    expect(urls("A3 输出 1K")).toHaveLength(7);
+    expect(urls("H100 2K")).toEqual(urls("H100 2000"));
+    expect(urls("H100 输出 2K")).toHaveLength(2);
+    expect(urls("H100 输入 2000")).toEqual([]);
+    expect(urls("H100 输入 4096")).toEqual([]);
+    expect(urls("H100 输入 4,000")).toHaveLength(1);
+    expect(urls("910B2 输入 4000")).toEqual([]);
+    expect(urls("910B2 输入：4,096，输出=512，并发8")).toEqual(urls("910b2-qwen-c8"));
+    expect(urls("910B2 输入512")).toEqual([]);
+    expect(urls("A3 16K 并发上限 87")).toHaveLength(1);
+    expect(urls("A3 16K 在途 23.02")).toHaveLength(1);
+    expect(urls("A3 16K 并发87")).toEqual([]);
+    expect(urls("A3 在途 87")).toEqual([]);
+    expect(urls("A3 并发 8")).toEqual([]);
+    expect(urls("KVQuant 输入128K")).toEqual([]);
+    expect(urls("KVQuant 128K")).toHaveLength(3);
+  });
+
+  it("shows counts before filtering and lets the reader relax just one condition on an empty link", () => {
+    const entry = "?bits=4&platform=昇腾+910B2&load=长度扫描#kv-platforms";
+    view(entry);
+    const platform = screen.getByLabelText("硬件平台") as HTMLSelectElement;
+    const load = screen.getByLabelText("负载类型") as HTMLSelectElement;
+    const count = (select: HTMLSelectElement, value: string) =>
+      Array.from(select.options).find(o => o.value === value)?.textContent;
+    expect(count(load, "并发 8")).toMatch(/1 组/);
+    expect(count(load, "长度扫描")).toMatch(/0 组/);
+    expect(count(platform, "NVIDIA H100")).toMatch(/2 组/);
+    expect(load.value).toBe("长度扫描");
+    expect(platform.value).toBe("昇腾 910B2");
+    fireEvent.click(screen.getByRole("button", { name: /只看.*910B2/ }));
+    expect(load.value).toBe("");
+    expect(platform.value).toBe("昇腾 910B2");
+    expect(document.querySelectorAll(".kv-case:not([hidden])")).toHaveLength(1);
+    fireEvent.change(load, { target: { value: "长度扫描" } });
+    fireEvent.click(screen.getByRole("button", { name: /只看长度扫描/ }));
+    expect(platform.value).toBe("");
+    expect(load.value).toBe("长度扫描");
+    expect(document.querySelectorAll(".kv-case:not([hidden])")).toHaveLength(3);
+    expect(screen.getByTestId("url").textContent).toContain("bits=4");
+  });
+
+  it.each([["TTFT", "ttft", "a3-e2e-16k"], ["TPOT", "tpot", "a3-e2e-128k"], ["输出吞吐", "output", "a3-decode-128k"]])(
+    "opens the matching %s comparison row, keeping the source query on Back", (metric, anchor, id) => {
+      const query = "A3 " + (id.endsWith("16k") ? "16K" : "128K") + " " + metric;
+      view("?view=analysis&panel=materials&q=" + encodeURIComponent(query) + "&kind=experiment");
+      const row = Array.from(document.querySelectorAll<HTMLElement>(".acl-experiment-results li"))
+        .find(node => node.querySelector("a")?.getAttribute("href")?.includes(id))!;
+      expect(row.querySelector("mark")?.textContent).toContain(metric);
+      const direct = row.querySelector<HTMLAnchorElement>('a[href$="#kv-a3-' + anchor + '"]')!;
+      fireEvent.click(direct);
+      expect(document.querySelector(".kv-a3-switch [aria-current]")?.getAttribute("href")).toContain("#kv-a3-" + anchor);
+      expect(document.querySelector(".kv-a3 table:not([hidden]) [aria-current=true]")?.getAttribute("data-case")).toBe(id);
+      fireEvent.click(screen.getByRole("button", { name: "后退" }));
+      expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe(query);
+      expect(document.activeElement?.getAttribute("href")).toBe(direct.getAttribute("href"));
+    });
+
+  it("connects all 16 guide comparisons and 27 experiment entries without dropping extra filters", () => {
+    expect(urls("")).toHaveLength(27);
+    expect(readGuideSelection(new URLSearchParams()).matches).toHaveLength(16);
     for (const platform of ["", ...platforms]) {
       for (const load of ["", ...loads]) {
         const search = new URL(experimentSearch({ platform, load }), "https://example.org").searchParams;
@@ -54,8 +343,34 @@ describe("KV queries use reported conditions", () => {
     view("?view=analysis&panel=materials&q=910B2， 并发8&kind=experiment");
     expect(document.querySelectorAll(".acl-experiment-results li")).toHaveLength(2);
     fireEvent.click(screen.getByText("用相同条件看导引"));
-    expect(document.querySelectorAll(".kv-case")).toHaveLength(1);
+    expect(document.querySelectorAll(".kv-case:not([hidden])")).toHaveLength(1);
     expect((screen.getByLabelText("硬件平台") as HTMLSelectElement).value).toBe("昇腾 910B2");
+  });
+
+  it("keeps repeated experiment paragraphs at their published positions through filtering and empty results", () => {
+    view();
+    const panel = document.querySelector(".kv-case-list")!;
+    const snapshot = () => pageBlocks(panel).map(({ text, context }) => ({ text, context }));
+    const published = snapshot();
+    fireEvent.change(screen.getByLabelText("硬件平台"), { target: { value: "昇腾 A3" } });
+    expect(snapshot()).toEqual(published);
+    fireEvent.change(screen.getByLabelText("负载类型"), { target: { value: "长度扫描" } });
+    expect(panel.querySelectorAll(".kv-case:not([hidden])")).toHaveLength(0);
+    expect(snapshot()).toEqual(published);
+  });
+
+  it.each([
+    ["a3-e2e-16k", "kv-a3-ttft"],
+    ["qfa-64k-c7", "kv-qfa"],
+  ])("keeps the published row context when highlighting %s", (id, section) => {
+    const path = "?view=analysis&problem=serving-benefit";
+    const snapshot = () => pageBlocks(document.getElementById(section)!).map(({ text, context }) => ({ text, context }));
+    const initial = view(path + "#" + section);
+    const published = snapshot();
+    initial.unmount();
+    view(path + "&case=" + id + "#" + section);
+    expect(document.querySelector("tr[aria-current=true]")?.getAttribute("data-case")).toBe(id);
+    expect(snapshot()).toEqual(published);
   });
 
   it("matches filtered metrics to the same archived experiment even when the destination changes", () => {
@@ -68,6 +383,7 @@ describe("KV queries use reported conditions", () => {
     for (const [metric, label, anchor] of [
       ["TPOT", "TPOT", "kv-ascend-results"], ["显存占用", "HBM", "kv-ascend-hbm"],
       ["HBM", "HBM", "kv-ascend-hbm"], ["等输出", "等输出推算", "kv-batch-equal"],
+      ["KV 容量", "KV 容量", "kv-ascend-results"],
       ["持平", "耗时持平点", "kv-batch-balance"],
     ]) {
       fireEvent.change(input, { target: { value: "910B2 " + metric } });
@@ -93,6 +409,21 @@ describe("KV queries use reported conditions", () => {
     expect(urls("H100、C8")).toEqual([]);
     expect(urls("A3；C8")).toHaveLength(3);
     expect(urls("，，；")).toEqual([]);
+  });
+
+  it("keeps a labeled value separate from a following three-digit question count", () => {
+    const gsm = urls("GSM8K 200 题");
+    expect(gsm).toHaveLength(1);
+    for (const q of ["并发 8，200 题", "并发度：８,２００题", "200题，并发数8"]) {
+      expect(urls(q), q).toEqual(gsm);
+    }
+    expect(urls("并发8,201题")).toEqual([]);
+    const row = { formats: [], inputs: ["4096"], outputs: ["512"], limits: [128], inFlight: [23.02], questions: 200 };
+    for (const q of ["输入4,096，200题", "输出512,200题", "并发上限128，200题", "在途23.02，200题"]) {
+      expect(kvMatcher(q)("", row), q).toBe(true);
+    }
+    expect(kvMatcher("1,200 题")("", { ...row, questions: 1200 })).toBe(true);
+    expect(kvMatcher("1,200 题")("", row)).toBe(false);
   });
 
   it("does not index concurrency suffixes or commit hashes as C8 formats", () => {
@@ -135,7 +466,131 @@ describe("KV queries use reported conditions", () => {
   });
 });
 
+describe("GQA and Triton engineering comparisons", () => {
+  it("indexes only the measured platform, roles and metrics of each workload", () => {
+    const ids = (q: string) => findExperiments(q).map(hit => hit.id);
+    expect(ids("A3 GQA TPOT")).toEqual(qfaRows.map(row => row.id));
+    expect(ids("A3 64K 前缀缓存 0%")).toEqual(["qfa-64k-c2"]);
+    expect(ids("A3 64K 前缀90%")).toEqual(["qfa-64k-c7"]);
+    expect(ids("A3 64K 无前缀缓存")).toEqual(["qfa-64k-c2"]);
+    expect(ids("A3 64K 并发2 输出1K")).toEqual(["qfa-64k-c2"]);
+    expect(ids("A3 64K 并发7 输出1K")).toEqual(["qfa-64k-c7"]);
+    expect(ids("A3 128K TTFT")).toEqual(["a3-decode-128k", "a3-e2e-128k"]);
+    expect(ids("A3 128K 输出 1K")).toEqual([...ids("A3 128K TTFT"), "qfa-128k-c4"]);
+    expect(ids("A100 8K INT8")).toEqual(["a100-int8-loads"]);
+    expect(ids("A100 输入 8,192 输出 1 总吞吐")).toEqual(["a100-int8-loads"]);
+    for (const query of ["A2 GQA", "A3 64K C8", "A3 64K TTFT", "910B2 QFA", "A3 64K 前缀 9%",
+      "A100 输出8192", "A100 8K 输出吞吐", "A100 8192 并发128", "A100 8192 TPOT", "A100 8K BF16"]) {
+      expect(ids(query), query).toEqual([]);
+    }
+  });
+
+  it("shows four separate baselines and preserves the selected prefix and concurrency after closing a card", () => {
+    view("?view=analysis&panel=materials&kind=experiment&q=A3+64K+并发7+TPOT");
+    const direct = screen.getByRole("link", { name: "并排看四组吞吐与 TPOT" });
+    expect(direct.getAttribute("href")).toBe(base + "?view=analysis&problem=serving-benefit&case=qfa-64k-c7#kv-qfa");
+    fireEvent.click(direct);
+    const section = document.getElementById("kv-qfa")!;
+    expect(document.activeElement).toBe(section);
+    expect(section.textContent).toContain("8,799 增至 17,459");
+    expect(section.textContent).toContain("前缀缓存比例和并发同时变化");
+    expect(section.querySelector("tr[aria-current=true]")?.getAttribute("data-case")).toBe("qfa-64k-c7");
+    expect([...section.querySelectorAll("tbody tr")].map(row => [...row.querySelectorAll("td")].map(cell => cell.textContent)))
+      .toEqual([["9", "+0.9%", "持平"], ["2", "+2.5%", "+3.0%变慢"], ["7", "+10.3%", "−7.9%变快"], ["4", "+16.1%", "−13.3%变快"]]);
+    fireEvent.click(within(section).getByText("核对 GQA 的量化与算子条件"));
+    expect(screen.getByTestId("url").textContent).toContain("card=" + qfaCache.id);
+    expect(screen.getByRole("dialog").textContent).toContain("quant_mode=12");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.activeElement?.textContent).toBe("核对 GQA 的量化与算子条件");
+    expect(document.querySelector("#kv-qfa [aria-current=true]")?.getAttribute("data-case")).toBe("qfa-64k-c7");
+    fireEvent.click(screen.getByText("后退"));
+    expect(document.activeElement?.getAttribute("href")).toBe(direct.getAttribute("href"));
+  });
+
+  it.each(["case=qfa-64k-c2#kv-a3-ttft", "case=a3-e2e-16k#kv-qfa", "case=qfa-64k-c7#kv-a3-unknown"])(
+    "drops a case for a different source or an invalid view (%s)", input => {
+      view("?view=analysis&problem=serving-benefit&" + input);
+      expect(screen.getByTestId("url").textContent).not.toContain("case=");
+      expect(document.querySelector("tr[aria-current=true]")).toBeNull();
+    });
+
+  it("keeps 8 bytes across all widths, and presents total traffic separately from generation speed", () => {
+    const rounded = (values: readonly number[]) => Math.round(values.reduce((a, b) => a + b, 0) / values.length);
+    expect([rounded(vectorRuns.before), rounded(vectorRuns.after)]).toEqual([3536, 4701]);
+    expect(vectorRate).toBe("3,536 → 4,701 token/s");
+    view("?path=tile#kv-vector-loads");
+    const figure = document.getElementById("kv-vector-loads")!;
+    expect(document.activeElement).toBe(figure);
+    expect(figure.hidden).toBe(false);
+    expect([...figure.querySelectorAll(".kv-load-diagram > div")].map(row =>
+      [row.querySelectorAll("i").length, row.querySelectorAll("div > span:has(i)").length])).toEqual([[8, 8], [8, 1], [8, 2]]);
+    expect(figure.textContent).toContain("总 token 吞吐 " + vectorRate);
+    expect(figure.textContent).toContain("只输出 1 个");
+    expect(figure.querySelector('a[href*="pr-vllm-38378"]')).toBeTruthy();
+    fireEvent.click(within(figure).getByText(/看 #69170/));
+    const body = screen.getByRole("dialog").textContent!;
+    for (const value of ["cc00267752", "bb50346e57", "未重跑", "eb42ba63", "A100", "int8_per_token_head"]) expect(body).toContain(value);
+    expect(vectorLoads.ascendApplicability).toBe("unverified");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.activeElement?.textContent).toContain("#69170");
+    fireEvent.click(screen.getByRole("button", { name: "整段还原" }));
+    expect(document.getElementById("kv-vector-loads")!.hidden).toBe(true);
+  });
+});
+
 describe("KV demonstration link", () => {
+  it("preserves the archived text and repeated citations when demo controls change", () => {
+    const snapshot = () => pageBlocks(document.querySelector(".kv-quant-guide")!)
+      .map(({ text, context }) => ({ text, context }));
+    const guide = view();
+    const published = snapshot();
+    expect(published.some(block => block.text.includes("QFA"))).toBe(true);
+    expect(published.some(block => block.text === "15.18")).toBe(true);
+    guide.unmount();
+    for (const setting of ["tokens=66000", "group=2&largest=0.7", "mode=both", "block=16&used=243&align=64",
+      "mode=k&largest=1.3&tokens=6000&block=64&used=129&bits=4&group=2&path=tile"]) {
+      const selection = view("?" + setting);
+      const current = pageBlocks(document.querySelector(".kv-quant-guide")!);
+      const i = current.findIndex(block => block.text.includes("QFA"));
+      expect(matchPageRange(current, i, i, published), setting).toEqual(i);
+      expect(snapshot(), setting).toEqual(published);
+      selection.unmount();
+    }
+  });
+
+  it("shows the size estimate and the fitted change next to the length control, including the crossover", async () => {
+    const copy = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+    view("?tokens=66000&used=129#kv-size-latency");
+    const picker = within(document.querySelector<HTMLElement>(".kv-size-picker")!);
+    const slider = picker.getByRole("slider");
+    const outcome = () => picker.getByRole("status").textContent;
+    expect(outcome()).toContain("4.03 GiB");
+    expect(outcome()).toContain("缩短 1.18 ms");
+    expect(outcome()).toContain("拟合");
+    await act(async () => { fireEvent.click(picker.getByRole("button", { name: "复制长度对照" })); });
+    expect(copy.mock.calls[0][0]).toContain("tokens=66000&used=129#kv-size-latency");
+    fireEvent.change(slider, { target: { value: "4000" } });
+    expect(outcome()).toContain("250 MiB");
+    expect(outcome()).toContain("增加 0.06 ms");
+    fireEvent.change(slider, { target: { value: "7000" } });
+    expect(outcome()).toContain("接近");
+    expect(outcome()).not.toMatch(/缩短|增加/);
+    fireEvent.change(slider, { target: { value: "8000" } });
+    expect(outcome()).toContain("缩短 0.02 ms");
+  });
+
+  it("links the fitted curve to the separate load test without changing the single-request example", () => {
+    view("?tokens=66000#kv-size-latency");
+    const load = screen.getByRole("link", { name: /看 H100 并发 8/ });
+    fireEvent.click(load);
+    expect(document.querySelector<HTMLDetailsElement>("#kv-h100-llama-c8")?.open).toBe(true);
+    expect(document.querySelector("#kv-h100-llama-c8")?.textContent).toContain("20,000");
+    fireEvent.click(screen.getByText("后退"));
+    expect(screen.getByTestId("url").textContent).toBe("?tokens=66000#kv-size-latency");
+    expect(document.activeElement).toBe(load);
+  });
+
   it.each(["kv-size-latency", "kv-cache-reading"])("retains the same selection via scenario and chapter links to %s", id => {
     const query = "?largest=1.2&group=2&tokens=4000&path=tile&used=129&bits=4&mode=v&platform=" + encodeURIComponent("昇腾") + "+910B2";
     view(query + "#kv-platforms");
@@ -225,13 +680,13 @@ describe("A3 benchmark operating points", () => {
   it("reports stage-specific throughput and never labels a changing load as fixed concurrency", () => {
     expect(a3Rows.map(row => ((row.output[1] / row.output[0] - 1) * 100).toFixed(1))).toEqual(["72.0", "3.9", "23.1"]);
     expect(urls("A3 C8 128K")).toHaveLength(2);
-    expect(urls("A3 16K")).toHaveLength(1);
+    expect(urls("A3 16K")).toHaveLength(2);
     expect(urls("A3 并发8")).toHaveLength(0);
     expect(urls("A3 128K 端到端")).toHaveLength(1);
     expect(urls("昇腾A3 128 K TTFT")).toEqual(urls("A3 128K 首字延迟"));
-    expect(urls("A3 128K TPOT")).toHaveLength(2);
+    expect(urls("A3 128K TPOT")).toHaveLength(3);
     expect(urls("A3 ITL")).toHaveLength(0);
-    expect(urls("H100 ITL")).toHaveLength(2);
+    expect(urls("H100 ITL")).toHaveLength(4);
     expect(urls("H100 B200")).toEqual([]);
     expect(urls("H100")).toHaveLength(4);
     expect(urls("NVIDIAH100")).toEqual(urls("H100"));
@@ -315,7 +770,17 @@ describe("Holding the byte budget fixed", () => {
     expect(urls("HqeKV 161")).toEqual([]);
     const results = findExperiments("");
     expect(new Set(results.map(row => row.to)).size).toBe(results.length);
-    expect(results).toHaveLength(22);
+    expect(results).toHaveLength(27);
+    const paperRefs = kvQuantizationProblems.flatMap(p => p.papers.flatMap(card => card.evidenceRefs));
+    for (const ref of paperRefs) {
+      const url = new URL(ref.sourceUrl ?? "");
+      if (url.pathname.endsWith(".pdf") || url.pathname.startsWith("/pdf/")) {
+        expect(url.hash, ref.refId).toMatch(/^#page=[1-9]\d*$/);
+      }
+    }
+    const figure = paperRefs.find(ref => ref.refId === "BitDecoding-e2e");
+    expect(figure?.sourceUrl).toContain("2503.18773v3#page=11");
+    expect(figure?.quoteExcerpt).toContain("OOM");
     const cards = kvQuantizationProblems.flatMap(p => [...p.papers, ...p.prs]);
     expect(new Set(cards.flatMap(c => c.evidenceRefs.map(e => e.refId))).size)
       .toBe(cards.flatMap(c => c.evidenceRefs).length);
@@ -399,6 +864,35 @@ describe("Following the same three pages through attention", () => {
 });
 
 describe("Reading an observation and checking its source", () => {
+  it("cycles Tab through visible dialog controls even when the browser skips links", () => {
+    view("?view=analysis&problem=attention-consumption&card=paper-bitdecoding");
+    const root = screen.getByRole("dialog");
+    const close = within(root).getByRole("button", { name: "关闭卡片详情" });
+    const source = root.querySelector<HTMLAnchorElement>(".acl-modal-source-link")!;
+    const scope = within(root).getByRole("button", { name: "全专题" });
+    // jsdom has no layout. Give only these three controls a visible box.
+    for (const el of [close, source, scope]) {
+      Object.defineProperty(el, "getClientRects", { value: () => [el.getBoundingClientRect()] });
+    }
+    close.focus();
+    for (const target of [source, scope, close]) {
+      fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+      expect(document.activeElement).toBe(target);
+    }
+    for (const target of [scope, source, close]) {
+      fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
+      expect(document.activeElement).toBe(target);
+    }
+  });
+
+  it("exposes the design steps as a named group in the paper dialog", () => {
+    view("?view=analysis&problem=attention-consumption&card=paper-bitdecoding");
+    const dialog = within(screen.getByRole("dialog"));
+    const designs = dialog.getByRole("group", { name: "核心设计" });
+    const paper = kvQuantizationProblems.flatMap(p => p.papers).find(p => p.id === "paper-bitdecoding")!;
+    expect(within(designs).getAllByRole("heading")).toHaveLength(paper.method.designPoints.length);
+  });
+
   it("links every opportunity to its stages and all 20 observation rows back to their stage", () => {
     let count = 0;
     for (const problem of kvQuantizationProblems) {
@@ -428,7 +922,7 @@ describe("Reading an observation and checking its source", () => {
       }
       reader.unmount();
     }
-    expect(count).toBe(20);
+    expect(count).toBe(22);
   });
 
   it("keeps the history and query branches separate on direct entry and after card close", () => {
@@ -442,7 +936,7 @@ describe("Reading an observation and checking its source", () => {
     expect(screen.getByTestId("url").textContent).toBe(entry);
     expect(currentSources()).toEqual(["vLLM-24914"]);
     fireEvent.click(document.querySelector(".kv-stages a")!);
-    expect(currentSources()).toEqual(["BitDecoding-mechanism"]);
+    expect(currentSources()).toEqual(["BitDecoding-mechanism", "vLLM-69170-width"]);
   });
 
   it("uses every card exactly once and resolves the cited reference on that card", () => {
@@ -517,14 +1011,40 @@ describe("Reading an observation and checking its source", () => {
     expect(screen.getByTestId("url").textContent).toBe("?view=analysis&problem=budget-tradeoff");
   });
 
-  it("returns from a guide link to its controls, including an expanded scenario", () => {
+  it("separates estimates, fitted intervals and measured service results before opening details", () => {
+    view("?bits=2#kv-quality");
+    const note = document.getElementById("kv-quality-scope")!;
+    expect(note.closest("details, [hidden]")).toBeNull();
+    expect(note.textContent).toContain("128K 只用于估算缓存容量");
+    expect(note.textContent).toContain("WikiText-2 的独立评测");
+    expect(document.querySelector(".kv-quality table:not([hidden])")?.getAttribute("aria-describedby")).toBe(note.id);
+    expect(findExperiments("KVQuant 128K").map(hit => hit.detail)).toEqual(
+      Array(3).fill(expect.stringContaining("128K 只估算缓存容量")));
+    expect(urls("LLaMA-7B · WikiText-2 困惑度与容量估算")).toEqual(urls("KVQuant 128K"));
+    expect(urls("H100 ITL 拟合")).toEqual(urls("H100 长度扫描"));
+    expect(urls("H100 服务实测")).toEqual(urls("H100 并发8"));
+  });
+
+  it("returns through the Ascend checklist to the expanded guide scenario and its controls", () => {
     const entry = "?largest=2&group=2&bits=4#kv-calibration";
     view(entry);
     const details = document.querySelector<HTMLDetailsElement>(".kv-scenarios")!;
     details.open = true;
     fireEvent.click(screen.getByRole("link", { name: /换到昇腾没有提速/ }));
+    const diagnosis = document.getElementById("kv-ascend-diagnosis")!;
+    expect(document.activeElement).toBe(diagnosis);
+    expect(diagnosis.textContent).toContain("1.61 秒");
+    expect(diagnosis.textContent).toContain("1.972 秒增至 2.100 秒");
+    const menu = within(diagnosis);
+    fireEvent.click(menu.getByRole("link", { name: "对照 16K 首字等待" }));
+    expect(document.querySelector(".kv-a3 [aria-current=true][data-case]")?.getAttribute("data-case")).toBe("a3-e2e-16k");
+    fireEvent.click(screen.getByRole("button", { name: "后退" }));
+    expect(document.activeElement?.textContent).toBe("对照 16K 首字等待");
+    fireEvent.click(menu.getByRole("link", { name: "核对 910B2 配置" }));
     expect(screen.getByTestId("url").textContent).toContain("card=pr-hust-693");
     fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.activeElement?.textContent).toBe("核对 910B2 配置");
+    fireEvent.click(screen.getByRole("button", { name: "后退" }));
     expect(screen.getByTestId("url").textContent).toBe(entry);
     expect(document.querySelector<HTMLDetailsElement>(".kv-scenarios")!.open).toBe(true);
     expect(document.activeElement?.textContent).toContain("换到昇腾没有提速");

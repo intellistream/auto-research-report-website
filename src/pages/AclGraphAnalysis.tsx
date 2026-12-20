@@ -28,7 +28,10 @@ import { lifecycleBrief, type EvidenceContext } from "./aclgraph-lifecycle-brief
 
 export type AclGraphCardFilter = "all" | "paper" | "pr";
 
-type ExperimentHit = { title: string; detail: string; to: string; highlight?: string };
+type ExperimentHit = {
+  title: string; detail: string; to: string; highlight?: string;
+  comparison?: { to: string; label: string };
+};
 
 // Filtering must leave the selectable text identical to the archived result.
 function experimentDetail({ detail, highlight }: ExperimentHit) {
@@ -531,9 +534,14 @@ export default function AclGraphAnalysis({
     {experiments.length > 0 && <details className="acl-experiment-results" key={kindFilter + ":" + keyword}
       open={kindFilter === "experiment" || !!keyword.trim()}>
       <summary data-selection-ignore="true">实验对照 · {experiments.length} 项</summary>
-      <ul>{experiments.map(hit => <li key={hit.to}><ExperimentLink to={hit.to}>
-        <strong>{hit.title}</strong> <span>{experimentDetail(hit)}</span>
-      </ExperimentLink></li>)}</ul>
+      <ul>{experiments.map(hit => <li key={hit.to}>
+        <ExperimentLink to={hit.to}>
+          <strong>{hit.title}</strong> <span>{experimentDetail(hit)}</span>
+        </ExperimentLink>
+        {hit.comparison && <div className="acl-experiment-action" data-selection-ignore="true">
+          <ExperimentLink to={hit.comparison.to}>{hit.comparison.label}</ExperimentLink>
+        </div>}
+      </li>)}</ul>
     </details>}
 
     {isProblemOverview && problems.length > 0 && <nav className="acl-problem-index" aria-label={labels.navigation}>

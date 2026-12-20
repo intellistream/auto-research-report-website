@@ -231,8 +231,8 @@ describe("KV cache quantization topic", () => {
     const panel = within(container.querySelector<HTMLElement>(".kv-case-list")!);
     const hardware = panel.getByRole("combobox", { name: "硬件平台" });
     const load = panel.getByRole("combobox", { name: "负载类型" });
-    const cases = () => [...container.querySelectorAll(".kv-case")];
-    expect(cases()).toHaveLength(11);
+    const cases = () => [...container.querySelectorAll(".kv-case:not([hidden])")];
+    expect(cases()).toHaveLength(16);
     expect(cases().every(item => item.querySelector("a")?.getAttribute("href")?.startsWith("https://"))).toBe(true);
     fireEvent.change(hardware, { target: { value: "NVIDIA H100" } });
     fireEvent.change(load, { target: { value: "长度扫描" } });
@@ -248,7 +248,7 @@ describe("KV cache quantization topic", () => {
     expect(cases()).toHaveLength(0);
     expect(panel.getByText(/还没有这组条件的公开对照/)).toBeTruthy();
     fireEvent.click(panel.getByRole("button", { name: "重置筛选" }));
-    expect(cases()).toHaveLength(11);
+    expect(cases()).toHaveLength(16);
     fireEvent.change(load, { target: { value: "逐档加并发" } });
     expect(cases()[0].textContent).toContain("12 组中有 10 组");
     expect(cases()[0].textContent).toContain("第 99 百分位");

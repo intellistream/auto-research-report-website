@@ -19,7 +19,7 @@ export default function KvPageBudget({ selection, change }: { selection: GuideSe
     <figcaption>多写 1 个 token，为什么会多占一整页？</figcaption>
     <p>先装满一页，再多放一个 token。这里单独看一层，设有 8 个 KV 头、每头 128 维。INT8 的 K 和 V 各按位置、按头保存一份 FP32 缩放系数。</p>
     <div className="kv-budget-tools">
-      <label className="kv-size-control">
+      <label className="kv-size-control" data-selection-ignore="true">
         <span>已写入 <strong>{occupancy} 个 token</strong></span>
         <input aria-label="已写入的 token 数" type="range" min={1} max={256} value={occupancy}
           onChange={e => change({ occupancy: Number(e.target.value) }, anchor)} />
@@ -37,7 +37,7 @@ export default function KvPageBudget({ selection, change }: { selection: GuideSe
           {n} · {["差一个", "刚好满", "多一个"][i]}
         </button>)}
     </div>
-    <div className="kv-budget-pages" aria-hidden="true">
+    <div className="kv-budget-pages" aria-hidden="true" data-selection-ignore="true">
       {Array.from({ length: Math.max(2, budget.pages) }, (_, i) => {
         const used = Math.max(0, Math.min(block, occupancy - i * block));
         return <div key={i} data-empty={!used}>
@@ -54,15 +54,16 @@ export default function KvPageBudget({ selection, change }: { selection: GuideSe
     <div className="kv-budget-stack" aria-hidden="true">
       {parts.map(([label, bytes]) => <i key={label} style={{width: (100 * bytes / budget.int8) + "%"}} />)}
     </div>
-    <dl className="kv-budget-key" aria-label="INT8 分项用量">
+    <dl className="kv-budget-key" aria-label="INT8 分项用量" data-selection-ignore="true">
       {parts.map(([label, bytes]) => <div key={label}><dt>{label}</dt><dd>{kib(bytes)}</dd></div>)}
     </dl>
     <details className="kv-attention-details">
       <summary>这些字节是怎样算的？</summary>
       <p>每个槽位有 2 × 8 × 128 个数。BF16 每个数占 2 字节，INT8 占 1 字节。INT8 的每个槽位另留 2 × 8 × 4 = 64 字节给系数，空槽的系数也算在内。每页把数据和系数相加，再按所选粒度向上取整。1 KiB 等于 1,024 字节。</p>
-      <p>这里按需整页分配，第 {budget.nextPage} 个 token 要再分一页。对齐是教学假设。未计预分配、共享前缀、模型权重和临时区，不能据此推断整卡显存或请求速度。</p>
+      <p data-selection-ignore="true">按当前设置，第 {budget.nextPage} 个 token 要再分一页。</p>
+      <p>按需整页分配时，每页若有 128 个槽位，写入第 129 个 token 就需要第二页。对齐是教学假设。未计预分配、共享前缀、模型权重和临时区，不能据此推断整卡显存或请求速度。</p>
     </details>
-    <div className="kv-guide-links">
+    <div className="kv-quant-links">
       <a href={pageSource} target="_blank" rel="noreferrer">核对页大小公式</a>
       <TopicCardLink to={analysisLink("paged-layout", "pr-vllm-48411")}>搬运缓存时少算系数会怎样？</TopicCardLink>
       <Link to={analysisLink("budget-tradeoff") + "#kv-budget-16"}>固定预算，少存几段还是少用几位？</Link>
