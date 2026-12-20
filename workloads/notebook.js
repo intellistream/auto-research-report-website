@@ -1,4 +1,4 @@
-import {esc,download,localGuide,help} from "./shared.js";
+import {esc,download,localGuide} from "./shared.js";
 import {previous} from "./growth.js";
 import {inbound} from "./exchange.js";
 import {useSpec} from "./recipe.js";
@@ -30,7 +30,7 @@ export function records(root, prior=null){
   root.innerHTML='<section class="portal-form notebook"><h1>实验记录</h1>'+
     '<p>先记下要验证的优化和预期。跑完后回来打开同一条记录，导入报告，检查优化有没有触发、性能与质量是否符合预期。</p>'+
     '<div class="site-line"><a href="#instances">从负载库选方案 →</a><a href="#recipe">自己构造负载 →</a></div>'+
-    '<h2>我的实验</h2><p>仅保存在当前浏览器。服务器历史在原工作台查看。导出后请先核对脱敏，再交研究组复核。</p>'+
+    '<div class="site-line guide-shortcuts"><button class="minor" type="button" data-guide="server">服务器安装</button><button class="minor" type="button" data-guide="results">如何回传结果</button><button type="button" data-guide="mcp">安装 MCP</button></div><h2>我的实验</h2><p>仅保存在当前浏览器。服务器历史在原工作台查看。导出后请先核对脱敏，再交研究组复核。</p>'+
     '<div class="history"></div><div role="status" class="saved"></div>'+
     '<div class="site-line"><button class="minor" id="fresh">新建记录</button><button class="minor" id="export">导出有效记录与反馈</button></div>'+
     '<section class="entry"><h2>1　计划验证什么</h2><p class="plan-name"></p>'+
@@ -46,7 +46,7 @@ export function records(root, prior=null){
     '<p>此处是个人观察。报告只核对格式和可比性，无法确认真实执行或机制触发。请勿填写密钥、原文或个人信息。反馈待人工核实，不直接改推荐或实测排名。</p>'+
     '<button id="save-note">保存实验记录与反馈</button><p class="message" role="status"></p></section>'+
     localGuide("runs","查看本地工作台的原有历史、反馈修订和复验")+
-    '<a href="'+help+'" target="_blank" rel="noopener">服务器安装、结果回传与 MCP 使用说明 ↗</a></section>';
+    '</section>';
   const $=s=>root.querySelector(s), field=name=>$('[name="'+name+'"]'), note=$(".message");
   const keys=["name","expect","outcome","trigger","observed","followup"];
   const fillTitle=()=>{if(!field("name").value||field("name").dataset.auto==="1"){

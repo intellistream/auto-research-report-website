@@ -1,4 +1,4 @@
-import {help,esc} from "./shared.js";
+import {esc} from "./shared.js";
 
 const places=[
   ["recipe","材料构造与在线助手"],["preview","图文突发、前缀重访"],["report","流量保真与公开材料选配"],
@@ -20,7 +20,7 @@ export function initBridge(){
     '<p>读取本机原件、查看服务器历史或使用在线助手时，打开你自己运行的工作台。页面不会自动连接或提交请求。</p>'+
     '<label>要打开的功能<select></select></label><label>本机端口<input type="number" min="1024" max="65535" step="1" required value="8765"></label>'+
     '<a class="site-link" target="_blank" rel="noopener noreferrer">在新标签页打开</a><small role="status"></small>'+
-    '<details><summary>第一次使用，怎样启动？</summary><p>在已按<a href="'+help+'" target="_blank" rel="noopener noreferrer">安装手册</a>准备工作台、固定读取器和所需资源的环境执行。没有授权时请勿启用在线模型。</p>'+
+    '<details><summary>第一次使用，怎样启动？</summary><p>在已按<button type="button" class="text-action" data-guide="server">安装手册</button>准备工作台、固定读取器和所需资源的环境执行。没有授权时请勿启用在线模型。</p>'+
     '<pre></pre><p>如果服务运行在服务器上，先通过 SSH 将它转发到本机。上方填写本机端口。确认端口属于自己的工作台。</p></details>';
   document.body.append(dialog);
   const port=dialog.querySelector("input"),select=dialog.querySelector("select"),link=dialog.querySelector("a");

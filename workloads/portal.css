@@ -90,3 +90,31 @@ html[data-mode="snapshot"] .mast .studio-mode,[hidden].app-shell{display:none!im
 @media(prefers-color-scheme:dark){
   .portal-form,.verified-board,.site-build,.task-paths,.mast .open-local{color-scheme:light}
 }
+
+.portal-form .text-action{display:inline;border:0;padding:0 3px!important;min-height:0!important;color:#1547ab!important;background:transparent!important;text-decoration:underline;text-underline-offset:3px;font:inherit}
+.guide-shortcuts{margin:14px 0}
+.help-sheet[open]{position:fixed;inset:0;margin:auto;width:min(905px,94vw);max-width:94vw;max-height:90vh;overflow:auto;box-sizing:border-box;padding:0;color:#17345d;background:white;overscroll-behavior:contain}
+.help-sheet::backdrop{background:rgba(8,27,60,.5)}
+.help-sheet header{position:sticky;inset:0 0 auto;z-index:3;background:white;display:flex;align-items:center;justify-content:space-between;padding:16px 26px;border-bottom:1px solid #dce6f2}
+.help-sheet header h1{font-size:23px}
+.help-sheet header form{display:block;margin:0}
+.help-sheet :is(.guide-nav,.client-set){display:flex;gap:8px;flex-wrap:wrap}
+.help-sheet .guide-nav{padding:14px 26px;background:#f1f5fc}
+.help-sheet .instructions{padding:20px 26px 28px}
+.help-sheet .instructions h2{margin:0;padding:0;border:0}
+.help-sheet h3{margin-top:18px;font-size:18px}
+.help-sheet .instruction{margin:10px 0 16px;border-radius:10px;background:#f3f7ff;padding:6px 12px 10px}
+.help-sheet .instruction pre{margin:0 0 4px;padding:8px 0}
+.help-sheet .client-set{margin:10px 0 14px}
+.help-sheet button[aria-pressed="true"]{background:#163fab!important;color:white!important;border-color:#163fab!important}
+.help-sheet .mcp-action{border-top:1px solid #dee5ef;padding-top:2px}
+.help-sheet .mcp-link{display:inline-flex;align-items:center;min-height:44px;background:#2049c5;color:white!important;padding:8px 15px;border-radius:9px;text-decoration:none;box-sizing:border-box}
+.help-sheet :is(button,.mcp-link){font-size:15px;line-height:1.45;min-height:44px;white-space:normal}
+.help-sheet pre{max-height:235px;overflow:auto;word-break:break-word}
+@media(max-width:680px){
+ .help-sheet[open]{max-height:92dvh;width:96vw;max-width:96vw}
+ .help-sheet :is(header,.guide-nav,.instructions){padding:12px 14px}
+ .help-sheet .guide-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+ .help-sheet .guide-nav button{padding:5px;font-size:13px}
+ .help-sheet .client-set button{padding:7px 10px;font-size:14px}
+}

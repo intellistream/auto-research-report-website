@@ -1,9 +1,8 @@
 export const esc = value => String(value??"").replace(/[&<>"']/g, c =>
   ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
-export const help = 'https://github.com/intellistream/llm-workload-mod-evidence/blob/main/workload-preparation/docs/workload-studio.md';
 export function localGuide(route, title) {
   return '<details class="local-guide"><summary>'+title+'</summary>'+
-    '<p>在有材料权限的电脑上，按<a href="'+help+'" target="_blank" rel="noopener">安装说明</a>准备工作台和数据。在该环境执行</p>'+
+    '<p>在有材料权限的电脑上，按<button type="button" class="text-action" data-guide="server">安装说明</button>准备工作台和数据。在该环境执行</p>'+
     '<pre>python -I -m llm_serving_workloads.studio serve --port 0</pre>'+
     '<p>用本机浏览器打开终端打印的工作台地址。可在下方填写该服务端口直达对应功能。研报站不会读取你的服务、材料和实验数据库。</p><button type="button" data-open-local="'+route+'" class="minor">打开对应功能 ↗</button></details>';
 }
@@ -17,7 +16,7 @@ export function download(name, content, type="application/json") {
 export function copyButton(button,pre){
   button.onclick=async()=>{
     try {await navigator.clipboard.writeText(pre.textContent);button.textContent="已复制";}
-    catch {pre.closest("details").open=true;button.textContent="请手动复制下方命令";}
+    catch {const wrap=pre.closest("details");if(wrap)wrap.open=true;button.textContent="请手动复制命令";}
   };
 }
 export function canonical(o) {

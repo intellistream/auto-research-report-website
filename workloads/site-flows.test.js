@@ -76,3 +76,30 @@ it("separates overlapping tools, missing periods and observed spans",()=>{
   expect(portURL("8765@remote","runs")).toBe("");
   expect(portURL("8765","https://example.com/")).toBe("");
 });
+
+import {installPlan,installer} from "./install.js";
+import {createHash} from "node:crypto";
+it("launches a pinned read-only MCP with matching editor and terminal options",()=>{
+  const vs=installPlan("vscode");
+  const cfg=JSON.parse(decodeURIComponent(vs.link.split("?")[1]));
+  expect(cfg.name).toBe("workload-public");
+  expect(cfg.args).toEqual(vs.cfg.args);
+  expect(cfg.command).toBe("uv");
+  const cursor=new URL(installPlan("cursor").link);
+  const decoded=JSON.parse(Buffer.from(cursor.searchParams.get("config"),"base64").toString("utf8"));
+  expect(decoded).toEqual(vs.cfg);
+  expect(/^https:\/\/raw\.githubusercontent\.com\/intellistream\/auto-research-report-website\/[a-f0-9]{40}\/workloads\/workload_mcp\.py$/.test(cfg.args.at(-1))).toBe(true);
+  for(const client of ["codex","gemini","claude"]){
+    expect(installer(client,true)).toContain(installPlan(client).cli);
+    expect(installer(client,false)).toContain(installPlan(client).cli);
+  }
+  expect(()=>installPlan("codex","local","x;echo invalid")).toThrow();
+  expect(installPlan("codex","full","/opt/studio/python").cfg.args).toEqual(["-I","-m","llm_serving_workloads.studio.mcp_server"]);
+  const raw=readFileSync("workloads/workload_mcp.py");
+  const digest=createHash("sha256").update(raw).digest("hex");
+  expect(readFileSync("workloads/install.js","utf8")).toContain(digest);
+  const embedded=JSON.parse(gunzipSync(Buffer.from(raw.toString().match(/^BLOB = b'(.+)'$/m)[1],"base64")));
+  expect(embedded.source.length).toBe(110);
+  expect(embedded.workload.length).toBe(1397);
+  expect(embedded.source.map(r=>r.id).sort()).toEqual(JSON.parse(gunzipSync(readFileSync("workloads/assets/catalog.json.gz"))).sources.map(s=>s.id).sort());
+});

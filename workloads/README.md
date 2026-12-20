@@ -55,4 +55,12 @@
 - 在 `#report` 读取采集器产生的匿名文件，再选择按原时刻选配或回测。另有 `#report/sessions` 和 `#report/agent` 分别检查会话和调用依赖。
 - 在 `#growth/self` 按时间顺序回测，保留缺测和末段四期。将符合条件的预测保存到实验记录，到期后补录实际值。
 - 从 `#runs` 导入服务器清单或合并多份组员反馈。实测排名在各负载组单独核对。网页不会把个人意见或单次报告升级为实测榜。
-- 已安装完整工作台时，从右上角输入本机服务端口，可前往相应操作页。在线助手、原件读取、服务器历史和审核库留在授权环境。[使用手册](https://github.com/intellistream/llm-workload-mod-evidence/blob/main/workload-preparation/docs/workload-studio.md)列出了启动、回传及回读命令。
+- 已安装完整工作台时，从右上角输入本机服务端口，可前往相应操作页。在线助手、原件读取、服务器历史和审核库留在授权环境。[使用手册](./index.html#guide/server)列出了启动、回传及回读命令。
+
+### 网页自带使用指南和 MCP 安装
+
+`#guide/server`、`#guide/results`、`#guide/mcp` 分别打开安装、结果回传和智能体接入说明。弹窗不清空当前实验。无需访问私有仓库。完整环境的依赖和材料仍由其管理员提供。
+
+- 公开只读服务内嵌公开目录。使用 `uv run --no-config --no-project --script workloads/workload_mcp.py` 通过 stdio 启动。首次运行需要解析固定版本的 MCP SDK。它不读取工作目录、服务器历史和用户输入文件，也不调用模型。页面可下载同一份脚本并选择本地路径。
+- Cursor 和 VS Code 使用客户端原生安装链接。Codex、Claude Code、Gemini CLI 使用客户端注册命令或由用户确认运行的脚本。支持 uv 类型的 MCPB 0.4 客户端可直接安装扩展包。保留已有配置，不要自动授权执行。
+- 维护时先更新已审核的公开目录，再运行 `python workloads/build_public_mcp.py`。单独提交生成的脚本后，将 `install.js` 的 revision 固定到该提交，将 scriptPin 更新为生成器输出的摘要。核对远端文件、站内下载文件和扩展包内脚本的 SHA-256 一致，并用外部客户端复查 `studio_status`、双向检索和拒绝路径。

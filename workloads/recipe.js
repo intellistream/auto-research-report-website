@@ -1,5 +1,5 @@
 import {links,goLocal} from "./bridge.js";
-import {esc, localGuide, copyButton, configId, help} from "./shared.js";
+import {esc, localGuide, copyButton, configId} from "./shared.js";
 const base = ["GSM8K","LOCOMO","LONGALPACA","LONGBENCH","NATURALQUESTIONS","XLSUM","HUMANEVAL","MBPP","BIGCODEBENCH","DS1000","REPOBENCH","XSUM","MULTINEWS","LONGWRITER","QASPER"];
 const visual = ["CHARTQA","DOCVQA"];
 const withReference = ["LONGALPACA","XLSUM","HUMANEVAL","MBPP","BIGCODEBENCH","DS1000","REPOBENCH","XSUM"];
@@ -275,9 +275,9 @@ export function build(root,selected){
     try {
       const config=await configId(spec);
       if(version!==revision||!root.contains(out))return;
-      out.innerHTML='<h2>在服务器构造与核验</h2><p>在有权使用原件且<a target="_blank" rel="noopener" href="'+help+'">已安装工作台和 benchmark</a> 的 Bash 环境执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
+      out.innerHTML='<h2>在服务器构造与核验</h2><p>在有权使用原件且<button type="button" class="text-action" data-guide="server">已安装工作台和 benchmark</button> 的 Bash 环境执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
         '<button type="button">复制构造命令</button><details><summary>查看命令</summary><pre></pre></details>';
-      out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button"),out.querySelector("pre"));
+      out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button:not(.text-action)"),out.querySelector("pre"));
       window.Studio.experiment.mount(out,{custom:true,config,recipe:spec});
       out.querySelector(".experiment-steps").open=true;
       out.scrollIntoView({block:"start"});

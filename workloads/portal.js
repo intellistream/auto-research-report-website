@@ -1,3 +1,4 @@
+import {guide} from "./guide.js";
 import hashes from "./assets.json";
 
 
@@ -44,7 +45,7 @@ import {board} from "./exchange.js";
 function sections(){
   const growth=document.getElementById("view-growth");
   growth.insertAdjacentHTML("afterbegin",'<div class="site-build growth-actions"><a href="#growth/self">导入业务历史，检验预测 →</a></div>');
-  initBridge();
+  initBridge();guide();
 }
 function sources(body){
   const anchor=body.querySelector(".at-head")||body.firstElementChild;
