@@ -4,7 +4,11 @@ The website owns study/job/report ownership, the one personal research usage
 ledger, all browser access checks, the private file catalog, retention and
 deletion. This repository also owns the separate execution service at
 `engine/src/research_execution`, using the fixed unchanged daily research program
-`intellistream/auto-research-report@82d304cb914ef8f07c01c8b090d10cf256556dd4`.
+`intellistream/auto-research-report@466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8`.
+This producer pin includes upstream PR #178–#182: optional hypothesis exports,
+source-local withdrawal and PR failure isolation, and bounded PR status snapshots.
+Machine-channel exports remain separate; a merged snapshot is not evidence of
+code verification, release support, Ascend compatibility or reproduced performance.
 The website package imports only website modules, standard libraries, FastAPI
 and httpx; it has no local model, upstream workbench, ResearchWorker or run_query
 fallback.

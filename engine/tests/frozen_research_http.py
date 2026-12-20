@@ -144,7 +144,7 @@ class FrozenResearchHTTP:
                         {
                             "title": "Evidence limits",
                             "paragraphs": [
-                                "Only abstracts and author descriptions are available. Missing paired benchmarks prevent claims about hardware gains."
+                                "Only supplied excerpts were read. Missing paired benchmarks prevent claims about hardware gains."
                             ],
                             "sourceIds": [PAPER_ID],
                         },

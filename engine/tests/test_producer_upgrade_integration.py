@@ -1,5 +1,6 @@
 """Real verified producer, wallet and report artifacts; only HTTP replies are synthetic."""
 
+import html
 import io
 import json
 from uuid import uuid4
@@ -10,8 +11,10 @@ import test_research_quality_integration as quality_fixture
 import test_site_budget as wallet_fixture
 from pypdf import PdfReader
 from quality_upgrade_http import QualityUpgradeHTTP
+from research_execution import producer
 from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient
 from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.topics import research_synthesis
 from sage_vllm_daily.topics.agent_markdown import render_agent_markdown
 from sage_vllm_daily.topics.evidence_reading import _unknown_reading_usage
 from sage_vllm_daily.topics.model_budget import CountedModel
@@ -146,6 +149,222 @@ def test_precise_withdrawal_preserves_real_excerpts_and_unexecuted_plans(replay,
         quality_fixture.assert_metered(env, report, fixture)
 
 
+class PinnedProducerHTTP(WithdrawalPrecisionHTTP):
+    """PR #180/#181/#182 replays through the installed execution service."""
+
+    ascend_id = "pr-vllm-ascend-73555"
+    bad_id = "pr-vllm-702"
+    platform = (
+        "Ascend 910B4-1、Qwen4-35B-A3B-w4a8、MTP K=2、c=1/4/8、56.8K coding "
+        "workload；混合 spec/decode/prefill batches 中 warning 1→0。"
+    )
+    observation = (
+        "验证范围必须保留：作者在 Ascend 910B4-1、Qwen4-35B-A3B-w4a8、MTP K=2、c=1/4/8 和 "
+        "56.8K coding workload 的 mixed spec/decode/prefill batches 中报告 "
+        "ArgSortKernelNpuOpApi warning count 从 1 到 0。"
+    )
+
+    def __init__(self, failure=None):
+        super().__init__("Ascend 吞吐提升 3.8x。")
+        self.failure = failure
+        self.pr_batches, self.research_payloads = [], []
+        self.github_calls = []
+        self.github_repositories = set()
+        self.rate_limits = 0
+
+    def source(self, request):
+        if request.url.host != "api.github.com":
+            return super().source(request)
+        self.github_calls.append(str(request.url))
+        if self.failure == "github_rate_limit" and len(self.github_repositories) == 2:
+            self.rate_limits += 1
+            self.events.append("github")
+            return httpx.Response(
+                429, headers={"retry-after": "60"}, json={"message": "fixture rate limit"}
+            )
+        response = super().source(request)
+        rows = response.json()["items"]
+        ascend = "repo:vllm-project/vllm-ascend" in request.url.params["q"]
+        repository = "vllm-project/vllm-ascend" if ascend else "vllm-project/vllm"
+        self.github_repositories.add(repository)
+        if rows:
+            # Explicitly closed but without a merge field: status remains unknown.
+            rows[0].update(state="closed", closed_at=self.stamp)
+        number = 73555 if ascend else 702
+        # The numerical slice is from upstream's frozen PR #73555 fixture.
+        body = (
+            "On Ascend NPU (torch_npu / CANN), ArgSort falls back to AiCPU. "
+            "Eliminates the ArgSort AiCPU fallback (ArgSortKernelNpuOpApi warning count "
+            "1 -> 0) during mixed spec/decode/prefill batches on Ascend 910B4-1 "
+            "(Qwen4-35B-A3B-w4a8, MTP K=2, c=1/4/8 + 56.8K coding workload)."
+            if ascend
+            else "Prefill writes KV cache state and decode reuses it. The patch adapts buffer "
+            "handoff. No paired benchmark is supplied."
+        )
+        rows.append(
+            {
+                "number": number,
+                "repository_url": f"https://api.github.com/repos/{repository}",
+                "title": "Prefill Decode KV cache handoff on Ascend" if ascend else "KV handoff",
+                "body": body,
+                "state": "closed" if ascend else "open",
+                "created_at": self.stamp,
+                "updated_at": self.stamp,
+                "closed_at": self.stamp if ascend else None,
+                "pull_request": {
+                    "html_url": f"https://github.com/{repository}/pull/{number}",
+                    "merged_at": self.stamp if ascend else None,
+                },
+                "sourceMetadata": {"diff_verified": True},
+                "releaseSupported": True,
+                "performanceReproduced": True,
+                "authorization": "FIXTURE-UNTRUSTED-FIELD",
+            }
+        )
+        return httpx.Response(
+            200, json={"total_count": len(rows), "incomplete_results": False, "items": rows}
+        )
+
+    def model(self, request):
+        wire = json.loads(request.content)
+        response = super().model(request)
+        kind = self.model_calls[-1]
+        if kind in {"pr_write", "synthesis", "local_repair", "research_review"}:
+            text = wire["messages"][1]["content"]
+            for _ in range(4):
+                text = html.unescape(text)
+            payload = json.JSONDecoder().raw_decode(text[text.index("{") :])[0]
+        envelope = response.json()
+        body = json.loads(envelope["choices"][0]["message"]["content"])
+        if kind == "pr_write":
+            self.pr_batches.append(payload["expectedPRIds"])
+            if self.failure in {"invalid_enum", "unbound_number"}:
+                for row in body["prDecisions"]:
+                    if row["sourceId"] == self.bad_id:
+                        if self.failure == "invalid_enum":
+                            row["relevance"] = "invalid"
+                        else:
+                            row["effects_and_limits"] = "Measured throughput improves 987654321%."
+        if kind in {"synthesis", "local_repair", "research_review"}:
+            assert research_synthesis.PR_STATUS_PROMPT in wire["messages"][0]["content"]
+            self.research_payloads.append((kind, payload))
+        if kind == "synthesis":
+            body["sections"].append(
+                {
+                    "title": "作者报告及适用范围",
+                    "paragraphs": [self.observation],
+                    "sourceIds": [self.ascend_id],
+                }
+            )
+            body["comparisonTables"][0]["rows"][0].update(
+                method="Ascend ArgSort",
+                platform=self.platform,
+                mechanism="在 Ascend 上吞吐提升 999%。",
+                sourceIds=[self.ascend_id],
+                evidenceLevel="metadata_excerpt",
+            )
+        envelope["choices"][0]["message"]["content"] = json.dumps(body)
+        return httpx.Response(200, json=envelope)
+
+
+def pinned_report(env, fixture):
+    assert producer.verify_producer()["commit"] == "466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8"
+    identity = str(uuid4())
+    assert (
+        env.client.put(
+            quality_fixture.BASE + identity,
+            json=quality_fixture.payload("Compare Prefill Decode KV cache engineering mechanisms"),
+            headers=quality_fixture.HEADERS,
+        ).status_code
+        == 202
+    )
+    assert quality_fixture.finished(env.client, identity)["status"] == "complete"
+    report = env.client.get(
+        quality_fixture.BASE + identity + "/artifacts/json", headers=quality_fixture.HEADERS
+    ).json()
+    quality_fixture.assert_metered(env, report, fixture)
+    return report
+
+
+def test_pinned_withdrawal_and_status_bridge_preserve_evidence_boundaries(replay, monkeypatch):
+    monkeypatch.setenv("SAGE_RESEARCH_CONTEXT_MODE", "legacy")
+    fixture = PinnedProducerHTTP()
+    with replay(fixture) as env:
+        report = pinned_report(env, fixture)
+    paragraphs = [text for section in report["sections"] for text in section["paragraphs"]]
+    assert set([fixture.observation, fixture.plan, *fixture.claims]) <= set(paragraphs)
+    row = report["comparisonTables"][0]["rows"][0]
+    assert row["platform"] == fixture.platform
+    assert row["evidenceLevel"] == "metadata_excerpt"
+    assert "999" not in row["mechanism"]
+    assert any("999" in row["claim"] for row in report["withdrawnClaims"])
+    assert {kind for kind, _ in fixture.research_payloads} == {
+        "synthesis",
+        "local_repair",
+        "research_review",
+    }
+    shared = fixture.research_payloads[0][1]["readings"]
+    assert all(payload["readings"] == shared for _, payload in fixture.research_payloads)
+    readings = {row["sourceId"]: row for row in shared}
+    sources = {row["id"]: row for row in report["pullRequests"]}
+    for identity, known in ((fixture.source_id, False), (fixture.ascend_id, True)):
+        reading = readings[identity]
+        metadata = reading["sourceMetadata"]
+        assert set(metadata) == {
+            "repository",
+            "state",
+            "mergedAt",
+            "observedAt",
+            "statusSource",
+            "mergeStateKnown",
+            "statusBoundary",
+        }
+        assert metadata["state"] == ("merged" if known else "closed")
+        assert metadata["mergeStateKnown"] is known
+        assert metadata["observedAt"] == sources[identity]["observedAt"]
+        assert metadata["mergedAt"] == sources[identity]["mergedAt"]
+        assert metadata["statusSource"] == "github_search"
+        assert ("仅证明快照时的合入状态" if known else "合入状态未知") in metadata["statusBoundary"]
+        assert "不证明发行版已包含、Ascend 兼容或性能复现" in metadata["statusBoundary"]
+        assert reading["readDepth"] == "metadata_excerpt"
+        assert all(excerpt["field"] == "summary" for excerpt in reading["excerpts"])
+    assert all("sourceMetadata" not in reading for reading in report["evidenceReadings"])
+    for _, payload in fixture.research_payloads:
+        encoded = json.dumps(payload, ensure_ascii=False)
+        assert all(
+            forbidden not in encoded
+            for forbidden in (
+                "FIXTURE-UNTRUSTED-FIELD",
+                "diff_verified",
+                "releaseSupported",
+                "performanceReproduced",
+            )
+        )
+
+
+@pytest.mark.parametrize("failure", ["invalid_enum", "unbound_number", "github_rate_limit"])
+def test_pinned_pr_failure_never_clears_same_batch_valid_ascend_prs(replay, failure):
+    fixture = PinnedProducerHTTP(failure)
+    with replay(fixture) as env:
+        report = pinned_report(env, fixture)
+    progress = {row["sourceId"]: row for row in report["prProgress"]}
+    for identity in (fixture.source_id, fixture.ascend_id):
+        assert progress[identity]["status"] == "reviewed"
+        assert progress[identity]["relevance"] == "direct"
+    assert any(
+        {fixture.bad_id, fixture.source_id, fixture.ascend_id} <= set(batch)
+        for batch in fixture.pr_batches
+    )
+    if failure == "github_rate_limit":
+        assert fixture.rate_limits == 1 and len(fixture.github_calls) <= 12
+        assert "github_rate_limited" in json.dumps(report["coverage"])
+    else:
+        assert fixture.pr_batches[1] == [fixture.bad_id]
+        assert progress[fixture.bad_id]["status"] == "metadata_only"
+        assert progress[fixture.bad_id]["relevance"] == "pending"
+        assert "987654321" not in json.dumps(progress)
+
+
 @pytest.mark.parametrize("failure", ["protocol", "value", "http503"])
 def test_unknown_sent_usage_remains_held_after_real_producer_failure(budget_context, failure):
     sent = []
@@ -225,7 +444,7 @@ def test_new_optional_fields_survive_real_worker_and_all_report_formats(replay, 
         )
         assert table["title"] in pdf
         markdown = render_agent_markdown(
-            report, job_id=identity, source_commit="82d304cb914ef8f07c01c8b090d10cf256556dd4"
+            report, job_id=identity, source_commit="466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8"
         )
         assert table["title"] in markdown and "|" in markdown
         assert bool(report["withdrawnClaims"]) is withdrawn

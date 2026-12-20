@@ -29,7 +29,7 @@ jobs:
         with:
           # Public upstream: retain the exact reviewed SHA and persist-credentials: false.
           repository: intellistream/auto-research-report
-          ref: 82d304cb914ef8f07c01c8b090d10cf256556dd4
+          ref: 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8
           token: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN || github.token }}
           path: .test-producer
           persist-credentials: false
