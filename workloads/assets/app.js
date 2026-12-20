@@ -11546,7 +11546,7 @@ Studio.sentenceInputs={marcoPanel,marcoInit,mount:d=>{bank=d;},source,panel,init
     const words="longbench v1 qasper 论文 问答 长文 长输入 预填充 分块 输入长度 单组 D03".toLowerCase();
     return lb&&(!filters.source||filters.source==="LONGBENCH")&&
       (!filters.kind||filters.kind==="text_view")&&(!filters.use||filters.use==="D03/main")&&
-      (!filters.output||filters.output==="tokens")&&(!filters.transfer||filters.transfer==="request")&&
+      (!filters.output||filters.output==="tokens")&&!filters.transfer&&
       (!filters.family||filters.family==="shape")&&
       (!filters.factor||["F-LEN-01","F-GROUP-01"].includes(filters.factor.split("@")[0]))&&
       filters.q.trim().toLowerCase().split(/\s+/).every(k=>words.includes(k));
@@ -25520,7 +25520,7 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
       host.querySelector(".wp-meta").innerHTML='<p>'+h(note)+(g.basis?'　'+h(g.basis):'')+'</p>'+(timingNote?'<p class="wp-time-basis">'+h(timingNote)+'</p>':'');
       chart.innerHTML='<div class="wp-stats">'+[["观测数",q.n],["均值",q.mean],["中位数",q.p50],["95 分位",q.p95],["99 分位",q.p99],["最大值",q.max]].map(([a,b])=>'<span>'+a+'<strong>'+fmt(b)+'</strong></span>').join("")+'</div>'+
         '<div class="wp-layout"><div><h4>'+h(metricName(k))+'分布</h4>'+distribution(q,k)+'</div><div>'+ (time?timeline(time):'<h4>这组数据记录了什么？</h4><p>共 '+fmt(g.n)+' 条'+g.kind+'，没有可以直接计算到达间隔的完整时刻序列。可切换指标检查各记录的差异。</p>')+'</div></div>'+compare(gs,k,i)+blocks;
-      for(const b of chart.querySelectorAll("[data-wp-compare]"))b.onclick=()=>{arm.value=b.dataset.wpCompare;switchGroup(k);};
+      for(const b of chart.querySelectorAll("[data-wp-compare]"))b.onclick=()=>{arm.value=b.dataset.wpCompare;arm.dispatchEvent(new Event("change"));};
       for(const b of chart.querySelectorAll(".wp-strip button"))b.onfocus=b.onmouseenter=b.onclick=()=>{chart.querySelector("output").textContent=b.title;};
       const panel=host.querySelector(".wp-pressure");
       const width=panel.querySelector(".wp-width")?.value||"1000";
@@ -25596,7 +25596,7 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
     const k=topMetric(first),q=sample(first,k);
     return '<p class="wp-badge">'+h(title(first))+' · '+h(metricName(k))+'中位数 '+fmt(q.p50)+' '+h(unit(k))+'，P95 为 '+fmt(q.p95)+'</p>';
   }
-  Studio.workloadPlots={rowsFor,detail,mount,badge,distribution};
+  Studio.workloadPlots={sample,rowsFor,detail,mount,badge,distribution};
 })();
 
 ;
@@ -25618,15 +25618,18 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
     ["elastic","弹性与恢复","扩容、冷启动、故障恢复","elastic lifecycle"]
   ];
   const family=new Map(categories.flatMap(([id,,,m])=>m.split(" ").map(x=>[x,id])));
-  const formats={adapters:"回放需绑定适配器",request:"可回放请求",common:"共用请求 · 另配策略",special:"专用实验输入",plan:"计划或轨迹"};
+  const formats={adapters:"回放需绑定适配器",request:"可回放请求",special:"专用实验输入",plan:"计划或轨迹"};
   const cases={"E02/eviction":"eviction","D03/main":"prefill","D04/mixed-media":"mixed","E04/main":"precision"};
   const caseNames={prefill:"长短请求先后到达",eviction:"同一对话集中与交替访问",mixed:"图文与纯文本混合请求（分散或集中到达）",precision:"相同输入下改变 KV 精度"};
   const cat=r=>r.local.mode==="pool_recipe"&&r.output==="mixed"?"media":r.local.mode==="case"?({eviction:"cache",prefill:"shape",mixed:"media"})[r.label]:
     r.local.mode==="paired_text"?(r.label==="longwriter-budget"?"shape":"cache"):
     family.get(r.local.mode.replace(/_pair$/,""));
-  const transfer=r=>r.local.mode==="nine_pair"?"adapters":["pulse_pair","queue_pair","stage_pair","allocation_pair"].includes(r.local.mode)?"common":r.local.mode==="query_pair"&&r.local.variant==="rewrite"?"special":
-    ["group_pair","language_pair","lookup_pair","order_pair","retrieval_pair","query_pair","subtitle_pair","segment_pair","reuse_pair","infinite_pair","case","paired_text","length_pair","moon_pair","pool_recipe","parallel_pair","prefix_pair","repeat_pair","offer_pair","dispatch_pair"].includes(r.local.mode)?"request":
-    ["ordinal","trace","graph","routes"].includes(r.output||Studio.instanceFinder.output(r))?"plan":"special";
+  const configId=r=>db().mod_routes?.config_ids[r.direction+"/"+r.use]?.[r.key];
+  function transfer(r){
+    if(Studio.experiment.filesFor(configId(r)).length)return "request";
+    if(r.local.mode==="nine_pair")return "adapters";
+    return ["ordinal","trace","graph","routes"].includes(r.output||Studio.instanceFinder.output(r))?"plan":"special";
+  }
   const key=r=>encodeURIComponent(Studio.instanceFinder.destination(r));
   const anchor=r=>"#instances/detail/"+key(r)+(r.uses?"":"/"+r.direction+"/"+r.use);
   const refList=u=>[...new Set([...u.required,...u.injectable,...u.auxiliary,...u.must_measure])];
@@ -25767,7 +25770,7 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
       '<h2>如何验证</h2><p>'+h(clean(d.readout_and_counterexample))+'</p><p>'+h(clean(r.boundary))+'</p></section>'+
       '<section><h2>实验设置</h2><p>'+h(clean(d.control))+'</p>'+params(s)+
       '<details><summary>查看完整配置</summary><pre>'+h(spec)+'</pre></details>'+
-      '<h2>如何使用</h2><p>'+({adapters:"两组使用同一批等长输入，分别按适配器连续和交替访问。运行前核对三个适配器的服务别名、权重摘要和缓存状态。",common:"先复制构造命令核对共同输入，再分别设置策略。设备布局、资源上限和作业安排需要在服务端单独配置。",request:"复制上方构造命令，在材料所在的服务器生成并核对请求。运行时固定模型、时序和预算，只改变待比较的开关。构造命令不会启动推理。",plan:"这里只生成计划、位置或轨迹。运行需要配套执行器和相应原件。",special:"这里生成专用实验输入。请按实验类型选择相应执行器，通用请求回放无法保留全部条件。"}[t])+'</p>'+
+      '<h2>如何使用</h2><p>'+({adapters:"两组使用同一批等长输入，分别按适配器连续和交替访问。运行前核对三个适配器的服务别名、权重摘要和缓存状态。",request:Studio.experiment.filesFor(configId(r)).some(([file])=>file==="evaluation.requests.jsonl")?"脚本回放共用输入。设备布局、资源上限与调度策略需在服务端另行配置。":"复制上方构造命令，在材料所在的服务器生成并核对请求。运行时固定模型、时序和预算，只改变待比较的开关。构造命令不会启动推理。",plan:"这里只生成计划、位置或轨迹。运行需要配套执行器和相应原件。",special:"这里生成专用实验输入。请按实验类型选择相应执行器，通用请求回放无法保留全部条件。"}[t])+'</p>'+
       '<p>先核对输入和时序，再比较目标指标。'+h(clean(d.minimum_information))+'需要在对照时明确记录。</p>'+
       '<a href="#instances/use/'+r.direction+'/'+r.use+'">比较同方向的其他负载 →</a></section></div>';
   }
@@ -25800,8 +25803,8 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
       for(const node of el("view-instances").children)node.hidden=node===panel?!r:!!r;
       panel.innerHTML=r?detail(r):"";
       if(r){
-        if(db().mod_routes) Studio.modRoutes.mount(panel,db().mod_routes,r);
         Studio.workloadPlots.mount(panel,r);
+        if(db().mod_routes) Studio.modRoutes.mount(panel,db().mod_routes,r);
 
         el("wl-spec").onclick=()=>Studio.ui.save("workload-settings",{configuration:r.local,sources:r.sources,direction:r.direction,use:r.use});
         return;
@@ -25812,12 +25815,13 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
       if(!Array.from(field.options).some(o=>o.value===val))return;
       el("instance-reset").click();
       field.value=val;
+      if(which==="source"&&Object.hasOwn(formats,extra))el("instance-transfer").value=extra;
       field.dispatchEvent(new Event("change"));
       requestAnimationFrame(()=>el("instance-finder").scrollIntoView({block:"start",behavior:"instant"}));
     };
     return (r,f)=>!((f.factor&&!relevant.get(r).has(f.factor))||(f.transfer&&f.transfer!==r.transfer)||(f.family&&f.family!==r.family));
   }
-  Studio.workloads={variableGuide,mount,transfer,anchor,recommend,title,formats,detail,open:()=>{}};
+  Studio.workloads={configId,variableGuide,mount,transfer,anchor,recommend,title,formats,detail,open:()=>{}};
 })();
 
 ;
@@ -25984,7 +25988,24 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
     }
   }
 
-  function recommendations(anchor,data,key,rows,related){
+  // The catalog stores the first witness per mechanism, not necessarily the selected file.
+  function forFile(items,mods,g){
+    if(!g)return [];
+    const length=Studio.workloadPlots.sample(g,"输入长度|token")?.max;
+    return items.flatMap(x=>{
+      const rule=mods.get(x.id).match_rule;
+      const cited=x.files.some(f=>f.file===g.file&&f.sha256===g.sha&&f.rows===g.n);
+      if(rule==="compression"||rule==="long"){
+        if(!(length>4096))return [];
+        const reason="最长输入 "+length.toLocaleString("zh-CN")+" token，超过 4,096 token 的试验分界。";
+        return [{...x,reason,files:[{file:g.file,sha256:g.sha,rows:g.n}]}];
+      }
+      // Paired evidence cites both arms. Do not transfer an uncited result to another file.
+      return cited?[x]:[];
+    });
+  }
+
+  function recommendations(anchor,data,key,rows,related,record,hits){
     const items=data.mechanisms?.matches[key];
     if(!items)return;
     const section=document.createElement("section");
@@ -25994,7 +26015,9 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
     const heading=node(section,"div");
     heading.className="mm-heading";
     node(heading,"h2","推荐 MOD");
-    node(heading,"span","按负载特征 · 待实测");
+    const scope=node(heading,"span","按负载特征 · 待实测");
+    const list=node(section,"div");
+    list.setAttribute("aria-live","polite");
     const mods=new Map(rows.map(m=>[m.id,m]));
     const diagnostic=data.mechanisms.controls?.[key];
     if(!items.length&&!diagnostic){
@@ -26004,8 +26027,6 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
     }
     section.dataset.configId=key;
     if(!items.length)sharedRequests(section,data,key);
-    const grid=node(section,"div");
-    grid.className="mm-grid";
     function card(root,x){
       const m=mods.get(x.id);
       const c=node(root,"article");
@@ -26031,13 +26052,31 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
         node(refs,"code","Git blob "+pin);
       }
     }
-    items.slice(0,3).forEach(x=>card(grid,x));
-    if(items.length>3){
-      const more=node(section,"details");
-      node(more,"summary","展开其余 "+(items.length-3)+" 个有特征依据的 MOD");
-      const others=node(more,"div");
-      others.className="mm-grid";
-      items.slice(3).forEach(x=>card(others,x));
+    const groups=Studio.workloadPlots.rowsFor(record);
+    const plot=anchor.parentElement.querySelector(".wp-arm");
+    function showChoices(choices,g){
+      hits.clear();
+      for(const x of choices)hits.add(x.id);
+      list.replaceChildren();
+      if(g){
+        scope.textContent=(plot?.selectedOptions[0]?.text||g.file)+" · 待实测";
+        const max=Studio.workloadPlots.sample(g,"输入长度|token")?.max;
+        if(max<=4096&&items.some(x=>mods.get(x.id).match_rule==="compression"))
+          node(list,"p","当前最长输入 "+max.toLocaleString("zh-CN")+" token，未超过 PyramidKV 的 4,096 token 门槛。");
+        else if(items.length&&!choices.length)
+          node(list,"p","该文件暂无满足条件的推荐。其他文件的依据不能直接用于这组请求。");
+      }
+      const grid=node(list,"div");
+      grid.className="mm-grid";
+      choices.slice(0,3).forEach(x=>card(grid,x));
+      if(choices.length>3){
+        const more=node(list,"details");
+        node(more,"summary","展开其余 "+(choices.length-3)+" 个有特征依据的 MOD");
+        const others=node(more,"div");
+        others.className="mm-grid";
+        choices.slice(3).forEach(x=>card(others,x));
+      }
+      return choices.map(x=>mods.get(x.id));
     }
     if(diagnostic){
       const d=node(section,"div");
@@ -26094,7 +26133,18 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
       catch{quick.textContent="请在下方手动复制";inspect.scrollIntoView({block:"nearest"});}
     };
     actions.insertBefore(quick,inspect);
-    Studio.experiment.mount(section,{config:key,variants:items.map(x=>mods.get(x.id))});
+    function selectFile(file){
+      const index=file?groups.findIndex(g=>g.file===file):plot?.selectedIndex;
+      const g=groups[index];
+      if(plot&&g&&plot.selectedIndex!==index){
+        plot.selectedIndex=index;
+        plot.onchange();
+      }
+      return showChoices(forFile(items,mods,g),g);
+    }
+    const select=Studio.experiment.mount(section,{config:key,selectFile});
+    if(!select)showChoices(items);
+    else plot?.addEventListener("change",()=>select(groups[plot.selectedIndex].file));
     if(window.studioSnapshot){
       if(window.studioSite){
         const review=node(section,"a","比较基线与 MOD 报告 →");
@@ -26459,7 +26509,7 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
     return section;
   }
   function mount(root, data, record) {
-    const key=record && data.config_ids[record.direction+"/"+record.use]?.[record.key];
+    const key=record && Studio.workloads.configId(record);
     const focused=record && data.config_uses[key];
     const hits=new Set((data.mechanisms?.matches[key]||[]).map(x=>x.id));
     const rows=data.rows.filter(m=>!record||hits.has(m.id)||m.uses.some(u=>focused?.includes(u)));
@@ -26468,13 +26518,15 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
     node(section,"summary",record?"所有相关 MOD 与组件 · 按名称反查负载":"从 MOD 或组件反查负载");
     const anchor=record?root.querySelector(".wl-title"):root.firstElementChild;
     anchor.after(section);
-    if(record&&key)recommendations(anchor,data,key,rows,section);
+    if(record&&key)recommendations(anchor,data,key,rows,section,record,hits);
     if(!rows.length) {
       node(section,"p","未找到经过用途映射的组件。不能据此断定优化无效。");
       return;
     }
-    if(record){
-      const names=node(section,"div");
+    const names=record?node(section,"div"):null;
+    function refreshNames(){
+      if(!names)return;
+      names.replaceChildren();
       names.className="mm-all";
       for(const m of rows){
         const b=node(names,"button",m.name+" · "+(hits.has(m.id)?"有特征依据":m.role==="optimization"?"待核对":roles[m.role]));
@@ -26494,13 +26546,21 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
     function choose(){
       show(detail,rows.find(m=>m.id===picker.value),data,focused);
     }
+    const label=item=>item.name+(record&&hits.has(item.id)?" · 有特征依据":"");
     role.onchange=()=>{
       picker.replaceChildren();
-      for(const item of rows.filter(m=>m.role===role.value))picker.add(new Option(item.name+(record&&hits.has(item.id)?" · 有特征依据":""),item.id));
+      for(const item of rows.filter(m=>m.role===role.value))picker.add(new Option(label(item),item.id));
       picker.onchange=choose;
       choose();
     };
+    refreshNames();
     role.onchange();
+    if(record)for(const field of root.querySelectorAll(".ex-file,.wp-arm")){
+      field.addEventListener("change",()=>{
+        refreshNames();
+        for(const option of picker.options)option.text=label(rows.find(m=>m.id===option.value));
+      });
+    }
   }
   function directory(root,data,requested){
     node(root,"h1","按 MOD 找负载");
@@ -27226,7 +27286,7 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
   function group(rows,byUse){
     const map=new Map();
     for(const r of rows){
-      const key=JSON.stringify([method(r),byUse?r.direction:"",byUse?r.use:"",r.transfer]);
+      const key=JSON.stringify([method(r),byUse?r.direction:"",byUse?r.use:"",r.transfer||Studio.workloads.transfer(r)]);
       if(!map.has(key))map.set(key,[]);
       map.get(key).push(r);
     }
@@ -27307,7 +27367,7 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
       function drawPage(){
       const groups=matches.slice(0,limit);
       const list=root.querySelector("#at-offers");
-      list.innerHTML='<h2>'+(families[selected]?.[0]||"全部负载")+'</h2><p>'+(families[selected]?.[1]||"每种负载列出可选配置。请求可用于回放，计划和专用输入需要配套工具。")+'</p>'+offers(groups);
+      list.innerHTML='<h2>'+(families[selected]?.[0]||"全部负载")+'</h2><p>'+(families[selected]?.[1]||"每种负载列出可选配置。标为可回放的配置至少有一个文件通过通用脚本预检。")+'</p>'+offers(groups);
       list.querySelectorAll(".at-offer").forEach((art,i)=>{
         const updateInfo=()=>describe(art,groups[i]);
         art.querySelector("select").onchange=updateInfo;
@@ -29485,24 +29545,28 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
  const n=x=>x==null?"—":x.toLocaleString("zh-CN",{maximumFractionDigits:2});
  const check=x=>{if(!x)throw Error("报告格式、计数或完整性检查未通过。请从实验目录重新选择原文件。");};
  const hex=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
- function mount(parent,{config,variants=[],prefix=false,custom=false}){
+ // Only files tested by the benchmark preflight may generate registered commands.
+ function filesFor(config){
+   return Studio.experimentIndex[config]??[];
+ }
+ function mount(parent,{config,selectFile,prefix=false,custom=false}){
    if(window.studioSnapshot&&!window.studioSite)return;
    const files=prefix?[["concentrated.requests.jsonl",18,576],["interleaved.requests.jsonl",18,576]]:
-     custom?[["candidate.requests.jsonl"]]:Studio.experimentIndex[config];
+     custom?[["candidate.requests.jsonl"]]:filesFor(config);
    const d=document.createElement("details");d.className="experiment-steps";
    parent.append(d);
-   if(!files){
+   if(!files.length){
      d.innerHTML="<summary>如何运行这份负载？</summary><p>这份配置没有通过通用请求预检。可先用上方命令生成并核对材料。调度计划、原生任务和专用输入须使用对应执行器，不能直接发送给模型。</p>";
      return;
    }
-   const labels={"interleaved":"交替访问","concentrated":"集中访问","candidate":"候选组","baseline":"基线组","contrast":"对照组"};
+   const labels={"evaluation":"共用输入","original":"原始顺序","interleaved":"交替访问","concentrated":"集中访问","candidate":"候选组","baseline":"基线组","contrast":"对照组"};
    const manual=prefix||custom;
+   let variants=[];
    if(manual)variants=Studio.research.db().mod_routes.rows.filter(m=>m.role==="optimization"&&["implemented","implemented_restricted"].includes(m.status)&&m.evidence.visibility!=="unverified");
-   const options=variants.map(m=>'<option value="'+h(m.id)+'">'+h(m.name)+'</option>').join("");
    const score=!!Studio.research.db()?.project_five?.datasets?.["mmlu-pro"]?.defaults?.configs.find(x=>x.config_id===config)?.offer_roster;
    d.innerHTML='<summary>运行与比较 · 获取服务器命令</summary><p>先执行构造命令，再在有授权的模型服务器上操作。支持本机 vLLM 兼容流式接口，需要返回输入与输出 token ID。</p>'+
      '<div class="ex-fields"><label>输入文件<select class="ex-file">'+files.map(([name],i)=>'<option value="'+i+'">'+h(labels[name.split(".")[0]]||name)+' · '+h(name)+'</option>').join("")+'</select></label>'+
-     '<label>'+(manual?"手动指定对照实现":"实验方式")+'<select class="ex-mod"><option value="baseline">只测基线</option>'+options+'</select></label></div>'+
+     '<label>'+(manual?"手动指定对照实现":"实验方式")+'<select class="ex-mod"></select></label></div>'+
      '<p class="ex-limit"></p><p class="ex-condition"></p><p>命令不会切换 MOD。比较时，在服务器上分别关闭、启用同一实现，使用相同输入、模型、资源和缓存初态。请自行核对开关已生效。</p>'+
      '<details class="ex-settings"><summary>先设置哪些变量？</summary><p>在同一 Bash 终端指定下列值。不要填密钥或请求正文。</p><dl>'+
      (custom?'<dt>STUDIO_DIR</dt><dd>上一步输出的目录，包含 plan 和 receipt.json。</dd>':prefix?'<dt>STUDIO_PLAN、STUDIO_MANIFEST</dt><dd>构造结果中的 directory 和 manifest_sha256。</dd>':'<dt>work</dt><dd>沿用上方构造命令设置的临时目录。</dd>')+
@@ -29512,15 +29576,33 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      '<dt>STUDIO_PARALLEL、STUDIO_FAILURES</dt><dd>并发数和最多允许的失败次数。实际并发不会超过失败上限。</dd><dt>STUDIO_OUT</dt><dd>已有的私有目录，内部将新建 off 或 on 子目录。</dd></dl></details>'+
      '<div class="ex-commands"></div><p>完成后，从实验目录取回 studio-report.json。发生中断时先核查日志，禁止自动重试。</p><a href="#runs">核对结果与比较两次实验 →</a>';
    const picker=d.querySelector(".ex-file"),mod=d.querySelector(".ex-mod"),commands=d.querySelector(".ex-commands");
+   function select(){
+     const file=files[picker.selectedIndex]?.[0];
+     if(!manual)variants=selectFile(file);
+     const previous=mod.value;
+     mod.replaceChildren(new Option("只测基线","baseline"));
+     for(const x of variants)mod.add(new Option(x.name,x.id));
+     if(variants.some(x=>x.id===previous))mod.value=previous;
+     mod.disabled=!file||!variants.length;
+     render();
+   }
    function render(){
-     const [file,count,total,context,end]=files[+picker.value];
+     commands.replaceChildren();
+     d.querySelector(".ex-condition").textContent="";
+     const selected=files[picker.selectedIndex];
+     if(!selected){
+       d.querySelector(".ex-limit").textContent="当前图表是专用计划，请选择可回放的输入文件。";
+       return;
+     }
+     const [file,count,total,context,end]=selected;
      d.querySelector(".ex-limit").textContent=(count?n(count)+" 条请求，最多生成 "+n(total)+" 个 token。":"按构造结果核对总量。")+
-       (context?"最小上下文 "+n(context)+" token，末次计划到达 "+n(end)+" 毫秒。":"")+(score?"同时核对 MMLU-Pro 答题质量。":"");
+       (context?"最小上下文 "+n(context)+" token，末次计划到达 "+n(end)+" 毫秒。":"")+(score?"同时核对 MMLU-Pro 答题质量。":"")+
+       (file==="evaluation.requests.jsonl"?"仅回放共用输入，调度策略需在服务端另行设置。":"");
      const chosen=variants.find(x=>x.id===mod.value);
      d.querySelector(".ex-condition").textContent=chosen?
        (manual?"这是手动选择，尚未判断负载是否适配。":"")+(chosen.condition||chosen.scope||"请核实服务端实现。"):"";
-     commands.replaceChildren();
-     for(const arm of mod.value==="baseline"?["off"]:["off","on"]){
+     if(!chosen&&mod.value!=="baseline")return;
+     for(const arm of chosen?["off","on"]:["off"]){
        const where=custom?'"$'+'{STUDIO_DIR:?}/plan" --receipt "$STUDIO_DIR/receipt.json"':
          (prefix?'"$'+'{STUDIO_PLAN:?}" --prefix-manifest "$'+'{STUDIO_MANIFEST:?}"':'"$'+'{work:?}/plan" --config '+config)+' --file '+file;
        const params=[["port","PORT"],["model","MODEL"],["environment","ENV"],["tokenizer-sha256","TOKENIZER_SHA256"],
@@ -29534,7 +29616,13 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        b.onclick=async()=>{try{await navigator.clipboard.writeText(line);b.textContent="已复制预检命令";}catch{block.querySelector("details").open=true;}};
      }
    }
-   picker.onchange=mod.onchange=render;render();
+   picker.onchange=select;
+   mod.onchange=render;
+   select();
+   return file=>{
+     picker.selectedIndex=files.findIndex(([name])=>name===file);
+     select();
+   };
  }
  const pct=(x,k)=>x.length?[...x].sort((a,b)=>a-b)[Math.ceil(x.length*k)-1]:null;
  function stats(rows){
@@ -29545,6 +29633,24 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      tpot:pct(tpot,.5),input:pct(rows.map(r=>r[0]),.5),lag:pct(sent.map(r=>(r[2]-r[1])/1e6),.95),
      cache:known.length?100*known.reduce((n,r)=>n+r[7],0)/known.reduce((n,r)=>n+r[0],0):null,
      rate:span>0?ok.reduce((n,r)=>n+r[6],0)*1e9/span:null};
+ }
+ // studio_mmlu_quality scores only successful responses. Failures remain in the denominator.
+ function validateScore(q,rows){
+   if(q===null)return;
+   const counts=Object.fromEntries(Object.keys(modes).map(key=>[key,0]));
+   for(const row of rows)counts[row[8]]++;
+   const answers=["correct","incorrect","invalid"];
+   const failures=Object.keys(modes).filter(k=>k!=="ok");
+   const valid=(obj,keys)=>obj&&typeof obj==="object"&&!Array.isArray(obj)&&
+     Object.entries(obj).every(([k,v])=>keys.includes(k)&&Number.isSafeInteger(v)&&v>=0&&v<=rows.length);
+   const same=(obj,keys)=>keys.every(k=>(obj[k]??0)===counts[k]);
+   if(!q||q.schema!=="studio-mmlu-projected-quality/v1"||q.official!==false||q.ranking_eligible!==false||
+      typeof q.extractor!=="string"||!q.extractor||q.planned!==rows.length||
+      !valid(q.states,Object.keys(modes))||!same(q.states,Object.keys(modes))||
+      !valid(q.outcomes,[...answers,...failures])||!same(q.outcomes,failures)||
+      answers.reduce((n,k)=>n+(q.outcomes[k]??0),0)!==counts.ok||
+      q.correct_fraction!==(q.outcomes.correct??0)/rows.length)
+     throw Error("评分与请求状态不一致，请重新导出实验报告。");
  }
  async function parse(file){
    check(file.size>0&&file.size<=8388608);
@@ -29560,7 +29666,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    for(const row of r.rows){
      check(Array.isArray(row)&&row.length===9);
      const [input,plan,send,first,last,end,out,cache,state]=row;
-     check(int(input)&&input>0&&int(plan)&&Object.hasOwn(modes,state));
+     check(int(input)&&input>0&&int(plan)&&typeof state==="string"&&Object.hasOwn(modes,state));
      if(state==="not_sent")check(send===null&&end===null);
      else check(int(send)&&int(end)&&end>=send&&send>=plan);
      if(state==="ok"||state==="truncated"){
@@ -29569,9 +29675,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        check(cache===null||(int(cache)&&cache<=input));
      }
    }
-   const q=r.score;
-   if(q!==null)check(q.planned===r.rows.length&&q.official===false&&q.ranking_eligible===false&&Number.isFinite(q.correct_fraction)&&
-    q.correct_fraction===(q.outcomes.correct||0)/q.planned&&q.correct_fraction>=0&&q.correct_fraction<=1);
+   validateScore(r.score,r.rows);
    return r;
  }
  function render(a,b,root){
@@ -29579,7 +29683,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      if(a.arm==="on")[a,b]=[b,a];
      if(a.arm!=="off"||b.arm!=="on"||a.mod==="baseline"||a.mod!==b.mod||a.run===b.run||
        a.conditions!==b.conditions||a.config!==b.config||a.plan!==b.plan||a.rows.length!==b.rows.length||
-       !a.rows.every((r,i)=>r[0]===b.rows[i][0]&&r[1]===b.rows[i][1])||!!a.score!==!!b.score)
+       !a.rows.every((r,i)=>r[0]===b.rows[i][0]&&r[1]===b.rows[i][1])||a.score?.extractor!==b.score?.extractor)
        throw Error("两份报告无法配对。请使用相同计划、模型、环境、预算和 MOD 下的基线与开启组。");
    }
    const records=b?[a,b]:[a],ms=records.map(x=>stats(x.rows));
@@ -29651,10 +29755,10 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        if(![1,2].includes(files.length))throw Error("请选择一份或两份实验报告。");
        const [a,b]=await Promise.all(files.map(parse));
        if(id===version)render(a,b,out);
-     }catch(e){if(id===version)out.textContent=e.message.startsWith("两份报告")||e.message.startsWith("请选择")?e.message:"报告核对失败。请检查文件是否完整、版本是否匹配。";}
+     }catch(e){if(id===version)out.textContent=e.message.startsWith("评分与")?"报告核对失败。"+e.message:e.message.startsWith("两份报告")||e.message.startsWith("请选择")?e.message:"报告核对失败。请检查文件是否完整、版本是否匹配。";}
    };
  }
- Studio.experiment={mount,intake};
+ Studio.experiment={filesFor,mount,intake};
 })();
 
 ;
