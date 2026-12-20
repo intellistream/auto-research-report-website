@@ -269,3 +269,37 @@ for(const [key,max] of [["visual_control_pair/DOCVQA/A05","5,214"],["visual_cont
     assert.ok(recommendation().textContent.includes(max));
   });
 }
+
+it("shows how many rendered inputs can cross the PyramidKV gate for each file", () => {
+  const panel = open(studio.instanceFinder.entries.find(r=>r.key==="query_pair/depth/1"));
+  const group = panel.querySelector(".wp-arm");
+  const eligible = () => panel.querySelector(".mm-grid [data-mod='pyramidkv-ascend-migration'] progress");
+  assert.equal(eligible().value, 11);
+  assert.equal(eligible().max, 99);
+  select(group, "1");
+  assert.equal(eligible(), null);
+  assert.match(panel.querySelector(".mm-choices").textContent,/0 \/ 99/);
+  select(group, "0");
+  assert.equal(eligible().value, 11);
+});
+
+it("uses a strict threshold and retains unknowns without estimating a hit rate", () => {
+  const box = win.document.createElement("div");
+  studio.pyramidScreen.calculator(box);
+  const input = box.querySelector("input");
+  const out = box.querySelector("[aria-live]");
+  function enter(value) {
+    input.value = value;
+    input.dispatchEvent(new win.Event("input"));
+    return out.textContent;
+  }
+  assert.match(enter("4096"),/可跳过/);
+  assert.match(enter("4097"),/建议保留/);
+  assert.match(enter("900, ?"),/待补充/);
+  assert.match(enter("4097, 30, ?"),/1 \/ 3/);
+  assert.match(enter("1,,4096"),/正整数/);
+  enter("2048");
+  select(box.querySelector("select"),"unknown");
+  assert.match(out.textContent,/先保留/);
+  assert.equal(out.querySelector("progress"),null);
+});

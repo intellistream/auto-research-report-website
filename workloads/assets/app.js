@@ -25829,6 +25829,112 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
 Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430.42206477733,"min":13499.0,"n":1976,"p50":23451.0,"p90":25569.0,"p99":25625.0},"prompt":{"max":25662.0,"mean":22455.34743202417,"min":13540.0,"n":1986,"p50":23484.0,"p90":25602.5,"p99":25655.0}},"Qwen3.5":{"prefix":{"max":26440.0,"mean":23161.593117408906,"min":13935.0,"n":1976,"p50":24283.0,"p90":26415.0,"p99":26438.0},"prompt":{"max":26477.0,"mean":23188.434541792547,"min":13979.0,"n":1986,"p50":24318.0,"p90":26450.5,"p99":26470.0}}},"reference":"bc639ebb60cbed2f6d93ae21a88fc8946124ac68534d5712e7a36944cc9ebde7","series":{"clustered":{"lengths":[16791,16786,16787,12785,12782,12782,24355,24345,24342,21169,21166,21165,24325,24331,24324,23858,23855,23856],"order":[0,0,0,1,1,1,2,2,2,3,3,3,4,4,4,5,5,5],"widths":{"128":{"counts":[[0,1920]],"novel":[131,0,0,99,0,0,190,0,0,165,0,0,190,1,1,186,0,0]},"16":{"counts":[[0,15393]],"novel":[1049,1,1,798,1,1,1521,1,1,1322,1,1,1519,1,1,1490,1,2]},"32":{"counts":[[0,7690]],"novel":[524,0,0,399,1,1,761,0,0,661,1,1,760,1,1,745,1,1]},"64":{"counts":[[0,3844]],"novel":[262,0,0,199,0,0,380,0,0,330,0,0,380,1,1,372,0,0]}}},"round_robin":{"lengths":[16791,12785,24355,21169,24325,23858,16786,12782,24345,21166,24331,23855,16787,12782,24342,21165,24324,23856],"order":[0,1,2,3,4,5,0,1,2,3,4,5,0,1,2,3,4,5],"widths":{"128":{"counts":[[771,758],[775,372],[796,330],[830,262],[862,198]],"novel":[131,99,190,165,190,186,0,0,0,0,1,0,0,0,0,0,1,0]},"16":{"counts":[[0,17],[6175,1519],[6176,1518],[6177,3037],[6206,2976],[6374,1320],[6375,1320],[6647,1047],[6651,1047],[6898,796],[6901,796]],"novel":[1049,798,1521,1322,1519,1490,1,1,1,1,1,1,1,1,1,1,1,2]},"32":{"counts":[[3089,3038],[3104,1488],[3188,1320],[3325,524],[3326,524],[3450,398],[3451,398]],"novel":[524,399,761,661,760,745,0,1,0,1,1,1,0,1,0,1,1,1]},"64":{"counts":[[1543,1518],[1551,744],[1593,660],[1661,524],[1724,398]],"novel":[262,199,380,330,380,372,0,0,0,0,1,0,0,0,0,0,1,0]}}}},"source_hash":"17b0cc4995b3b0ee085efab442f87fe206b49d8e42f2e1b0d7cfa0152c819753"};
 
 ;
+Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff17006500":[84,2],"04b3b1d3de66b883e4a69d524f244bc20ffd8fc10ed1a8cdd1436c2283d429e5":[48,3],"06248d11f572545eff639dae7d38f9d4fe27f03cf7b809d10aaf4ba0bf75baf0":[8,2],"07bfcfc126183908d4afb1e4c8cb76f9797ba6dff5ce75507388f6215fca490e":[48,3],"091b66c41a89fd2bde232663c304541f2d4c19832fe1b0f8f421b231429613d9":[32,2],"0ae128afe8ae57b9a2fa4c901bce454cc90f3ce537abb2936aacf788a0de4e77":[48,27],"0b2cc62c1575389bf6a0d3df94657df01c5e59266b82c4ce54cde195abe8d91c":[48,27],"0b72c1899ee98a7fb097194913b10ab5091336d51d402058007a1ad0a432aa37":[48,3],"0bc3f37e9d4392fb8a54ded72aa815f00800933359c60d7c0114708092b92fd8":[16,9],"0be22c8a47c1f2c131614699f88d52329cfce1bfbcea2da57544b2679fb5cacb":[99,11],"0f618730503f5bec3593852de14c35a45cee4affcf82fd3cf21348d2e9daaa11":[48,3],"0f7fdb187b7aca4c9c839d327641c4fe6e44099e2ad7ee3cacabfc82c8921311":[484,44],"1104e673772b3c83e8b49286785393e24a49d3fde228f4bf4bc840d82cf2327e":[48,3],"141c5b0c6fc81592c369eb57812243c7d204fbb2479a477f88b4cab440ecfe7e":[8,2],"14d8762f6246d9d63af797a8194934c35547c37c7307d84687a02e0d70c837a9":[80,1],"15ac9f1fab9e540bc84ec7d7541d6b15297c64487e06c522b88f929767d0e3a7":[48,3],"16694814451aba02aa37632f5410ab3643d357918078353f17c5bc595bae8e2c":[48,3],"17d003510cf16b85c34328b16c5c5ca9bb8bf4c88e440fbd853caaf446380a4a":[48,3],"1b49861153aa68c53a63333c3c8c54025056e2050906260b984d7f02cb2ba293":[48,3],"1dac52e5ccde1537206900c89b746dc35c6c7c2278651b061cd03aeae33877f4":[48,3],"1fbe1c294a364cb73aeb189bd2a3e4c30a2a90af09fca109108318a4891d5352":[32,2],"214a2d04426583e2ff8f7163f1c173dcfe14476121fde55d4645e5679cbf7194":[48,27],"22d01b57df80f46b5909732665ddedf7c1802b85074e5ce88c7c72fbc04617f7":[9,1],"22f04882ec075589b99805ea1fc76966092475640d8e3bd3dd20d701af4427b0":[16,1],"264c7c1c1a9ae1f607d77546b72e9540b3f63a68e40a038bba58d8782b1e87a0":[48,3],"27543d5eab81ba3e9059acfd921c0c6a5f73dc4be4d9b7ba117f83481b81b82b":[48,3],"29982d40b5b712e22b983b48d2fee5fda9bc345b4e4c4a9100c10cd6bd1d9397":[8,1],"2a7ce0e121f493a339973660850de6649d990d458b78294f3c401197332acae9":[16,1],"2b66509d3688cba400471e5a7bc1cb6f94d6913dd5d5e50992753864b68f2b09":[48,27],"2b9ed320153f3de5ffa35321aca3f5ef36b2237b619f8fb0304948db905eeaff":[48,3],"2ca390e028da503aabe57c8e07fa0d498318e668ee8762cd6fd0f255bd4d77d6":[48,3],"2edf82d092d6974171d991610b74b26b67a0b114808c39eeae9d959e7a90ac02":[48,3],"2f1431296a068a8ca118a9c06f3808ed6f49bb2fc85fdccae245b2ed8dffc7a2":[16,1],"3068a0be82134765b86f310b45be9837e48962a7cd9890900949f330b3fed5bf":[8,5],"30b35f6fdc99ddc8368e546c0ea49302932ce3ddbf09405f33a3c295e3e93ee9":[48,3],"32b32858d3f1be437a2c5776e751c9ad647346b9d393174c35c3c2eb56799355":[20,16],"34c9ead7fb1e5a806103bcd63775089db3edb52ff113534dc060335a24d3b823":[6,1],"35de6a09b977590fe3ecd9114971d5b98ce14e138dcfda5295fcc90ca7aad6d7":[8,1],"36e4de1d28c3eeef28d6de2be4f735350a858a6057320bdd5c5add90c1e0f5ac":[48,3],"36f6113591959bb3e82e74c6f580644a95ebc7e4700e2d1f8dea1e31bf1852b6":[8,5],"373ac569e38005c84cafab918c01d2abef1ea0dc45ad8b08b3a64a1b42174d7c":[8,1],"37a780e624968a58e770881cb0f7d492777a110749d7f4868e01603486d49224":[48,3],"39e3b075c4a558cdb9c0032839a2ae5b2b6bdb29df19cf77dfc4da9ca5c47d7c":[48,27],"3a658a1d112cbca4745c1ff09b5e0d733f5b7bf0333b080729e6096b0a51bcf1":[48,3],"3b8190419b811ee7d9fc2dcdc16c5778bd47ad5652526da35a2807eb096f92f9":[48,3],"3f007ee663b65c2894611ba16fd45f5f2f5b021ebc72cae324970d1ab7398aac":[8,1],"3f3d18a524c4c0f409b0b8f14b7af7139ebc89d6153d1f346f46818a4ff41b45":[48,27],"405dd20698e21a66da2181b9c3e41c2c577fb6accc7e1a5114ea5daeeaca3584":[48,3],"409cce77ea45613f243ff5cedddedc342d2a3c2e21c090020077a8eafeeedeb9":[48,3],"40a0354ec14e3d594a60914a4d4dd9a6c0068afee0ade456999b8dbe5d4e9bb1":[9,1],"46a0108411619c6164e94bc499f94eb6ee8a995bdf488344b94eaa64e370d5dc":[48,3],"46c936b22813794c3105a5b15d2373033a8cb0de7bf224943a9239c1685c80ac":[8,1],"47431743e60dfda5c7aca660cd001ee1e366f92d98ef6a9af9a6f7ae18531422":[48,3],"4775371e4f5ec74a9984ea98aec1ffb2c8b3a3121d42ae862da54825a8a92169":[32,1],"49537df14ad6f8f63c21e19faf4bbeeabd38088b5d4722443a6fe38077a294b1":[8,1],"4a37f939c740ee3f69c95c38d2c100605c42163d924bc291d2542d0f46b47310":[8,1],"4c2b65887a61d86a55d1a85762c37e826df156b309f2dd17e904be2707633fd6":[20,16],"4c771e6ff1f67ccc8944a0cb8dc90272708f3ba925708b035b39bc3a9ddb89c9":[48,3],"4d8eab856b0d81fdcc92c80d6e68866f341a672d9555b06e8afcefa7e055c37e":[32,2],"4df5feb6b9d38b06395a76e5bf01e96eaa4545a609dc1c11cdf23439f2140a58":[16,9],"4ef6ef5ffdaf168e8a853b82f122ae0084a5415e6aaa1a9eb0258b87f2e1f0a1":[600,38],"50d670458ef2552f7b82ad8b701e43111a4c29ac5068dc5a14c453ec37527f77":[48,3],"5184b481be547cc96546dcba4e222e6efb7be07896a8cc41ef7dd48d09d4bc9c":[8,1],"531ac5f71090a28acbfe82a1dca7cf742834583930e8c33d4ec7f93e97d409c4":[8,4],"53526c6df464bd551e75d2278866fd06f551964cd7d534207cfc709698ef4d8b":[32,1],"53eabcce63acbd84481055f4ed33d9470b8b7d617b7635750b4163299da31894":[48,3],"548022609e5cbc56d194bc7b954b93e802070a38606a6b2027fd2eb51036c5ed":[16,1],"573357e974701e5678f58d34dee85e5ed9a305610cf90a811989b5fcbcc95ad1":[8,2],"5a2f63ef3d302285977027f627807619741dcf3c19355e166667a9309da2cc7c":[74,1],"5ad1cdf596dcbeba67c69fac2ea5c4f9f49bbf158560ae4ea406a892325977cf":[8,1],"5d3648106f21a91451d979ca10950a18d5a50ce112242da7ca5713b280cfb4d3":[8,3],"5d9f5a494547044486d491d036703615cfc9502bbd4e447e621edc1f92cebe9b":[9,1],"5e690cf9d1d409f6f7915ca78e5b9e318e7961b2f411332d0eadbe350a290420":[48,3],"5eb77b2963fc204a5fb77dd558665faaad0181b8e26899f55479aee7768ba6f5":[48,3],"5f4cdb5d773cfb502cf02dec9999094084d9bd37ad58434393ddf1138535d51f":[8,2],"6022ba7483c9ea9368cc32a3e9bfd25146447d86532090110cd1a4ad51b8e04d":[48,18],"6073cea71e3cc1d2cd23fb03e472309a6c9d61d15cf6465b250a78cc03faf5fc":[48,3],"6192e17aaa9368e14d08fd61562a94ba964e7ec59b18f49c5421e351f6ab8171":[48,3],"61c810f26f842f91a7fa32a92358b6269f37b39c8338848536cc8438d6af048c":[48,27],"621d3c48b8a9dab792c479fb76dc897370213891f6045cbf9f74afb485bf7557":[84,11],"635f4302f7f598eb5a186a7f4629886faa271cc8168ef26b261b9ebe217cdd77":[48,3],"652a7140ac690b29294ec2a8bbb9c6c730d810f59acae5d194c0bb9616ab5a3e":[48,3],"69fc8cbdf02a5d95eac54305baad99b449cfc0bc36dd48678c6c2fe4abc09dcb":[32,12],"6b53ae28b9bb5ee859da18c4c2fab5de800f710eb37c2ac1ff6b59751391d1f7":[48,3],"6b6658842f4b4659cfe350302a949348d90044bf65769fd73262d37490e8fc89":[6,1],"6ca15f09592f2094929c943f010d4f7dd4ff9e5bc02887f264d78d2c6f97f4ad":[8,1],"6d3c4588d0842d096c381956447e96fafbb7687603d48862880b95df451397f8":[507,15],"6eac41e78c55699466b6a2403428b8199866c6b448c737f9cd1c019ee44aafd2":[16,1],"6f675b61e4e8215074a96432b5e9930d4770a921355eac291d4a5c2b5cf7401f":[32,1],"6fcefaeba8017de6f6b237b61ae51bd48353ac85bf7cf625b044ea8df27ce113":[8,1],"7018004692f37d67a5a6602ebb49092de4eec2d7530315e4c9ba8ee0af6ca09c":[32,2],"70d8c7762cb9b9072a7e499b04fe78b466876f91ab561592e0a10b8151d5a875":[32,1],"74088253071823f21ed049f72d2a621d9cb3311e09edc0902275788bdf09f2f5":[48,18],"7460a6f5abcb1b2617528175707b22ee32b59aeb890d1f2b2847f6e7dec759f1":[48,3],"746bf38df197739182415b16610ecc76ac5660055a11081acf90917ecd2d223a":[32,2],"76c259183ce9f5ceda1c75b71f7482b320f682e13c6ae48cb08a657990e7ec24":[48,3],"76edc9cb30ed16e5d6f646b2d1e19fb9be70ca655b66ba6a7269c132007baa7f":[48,18],"770a092177f84906c4ae717d2ba4a4aa99ed9a6eef0a0355597974c05172bef5":[32,2],"77983f6555c8d88c1e11dbb95d8f811efe7719244c46eb4fb137141de3c32b58":[32,2],"77fe902e520b212ab39df9fbebf5b9fb6402768e45f80c1734077199b682025a":[8,1],"7872bce2722ed9becc6a5a5145c3e3bd65108459cff3f4c7fe656814e75a6873":[48,3],"78eac26b8272e5dc29af5656cd5feb8d1ef7c91f4f3cca8976a50bd34188e9c9":[74,1],"79e24ff7f132dce5919e6d37c95668f4298c49d93e655f32cbf462489da9b2ca":[48,18],"7b074310d21d3beb90445d6186cc1f51e886f0942b0717bcf4a812bc3e3f6fb7":[48,3],"7cdf6e2f0753a8ee18c761b8ca14254ef6ee9cd2b82001d73f4ec9c63405eaab":[8,1],"7faf30508572bd717e67d5b45e8e85d8b052b1a03aed8471316159edb592ff29":[8,2],"802495cb75f3fe01bd1db22d88b74248afae7f59929c3105a670aa77a64129f5":[8,1],"809f9a6ae99d22b8c333c8ece1e2ba133a4f9a9b03cfe11dc752827fc771d169":[48,3],"81121ace51959f302a17a9aca83a7b2911e37d9589c6524f0f330e4bd1a5f2d4":[48,3],"83293b863cbccc0d82bf30b22c607df54784bec214b721b765ab10033506ff45":[32,1],"836684ee97ab517758c05b154ed22063f84721c6154ab9759b26fd1386a6e4e7":[48,3],"882eaa7513ec7af9942594b13e2f68d0c50db53810811a1cf9b43e16d3aa6e3b":[8,5],"8b835479a27d73835e006c9b62368d32b7dedb8ce0a81c89d4c1addb35c584c0":[32,2],"8b8c8e8d97c8e21f15f085c4442159b7e7bd07bce1ab55108c65530e6bac47de":[20,13],"8c47fc44d168168507254532beba5cc41dd357905b0097ed534accc7463a4655":[16,2],"8c55160413dc9a17143e2fa5fa85e44e16ce2376cf17ec5ee3458bda29a4ab02":[48,18],"8ca6a70161c0a9a156c7878ce988616753f72a56ab8a25e138c530be42f37c0d":[9,1],"8d59c52337dc26f66005bafb26be9a80ca3fe0b704f13660cf0d673cb2e3bed8":[48,3],"8fea266e18df09af5bc5212ae85b9b51502257636a56c2861496bc4564e52ba1":[16,1],"90fe55693bc93c612d59bcbb600d99fecec137395ef2d975a33e63a4f9e76588":[32,12],"91b0084164f615c0d1caa032df09cf9c666fd0b7aef42ead78e74963bbb08dff":[32,2],"946070329500870ef63ac58273195f9212e361253c7bb5e4373c756069baf91c":[48,3],"96a32ddefa4e45cda2f23a0d60fe94ad8ed185a18e9bb9d4f43a5eb0ee524f58":[48,3],"98829a4aaf5d89ed5f981336bd02471610b7691e169d57678f10a12190b68575":[8,1],"9a841b067c3470f9c3f24eb535a685b569cae2e796eba5285d0bf2e119ba56bc":[48,3],"9c2429813b80578a98d9a368e762c08e8f9166584ec6c08c7370f96726ce4b1a":[8,2],"9c2d4e61a0e542f4bde8c1082b8443f834e943e82fe9c91949c70cd6b14f570a":[48,3],"9c60c0df23e9d1756c9dc20cbf303ecfaa73280895c25c7f79e08fb92adc8042":[8,1],"9fd9736e5152e85de5b5a67d9d73e8293ce2e9dfbe05ed034500ac60abbe02b8":[48,3],"a18c479fd154341b289a17089dcf195f1f86c555be7eb866524f13ba08990748":[8,1],"a30097a2fd3dac695d114a92b1f4fa17a6df233851f955b097b1e4ec344d63b7":[8,2],"a4a9193405e435ee0fb83b7fcf2ef9486dd2c78bed3f2aa917f5a928598a8eab":[48,27],"a65be722b96ac1755d415eb3532a893cff218e38caedf5e2174328b11b7e877e":[8,1],"a72a095c27355c799b42672f4ecc726bd1661d7990a19ac9d9061bea21466793":[8,4],"a7b9903ded0b7bbb4456bf84d1fe5d434589c1b0018cd4d162b9397d79cc8130":[323,1],"a94eab1ccf338ebe7749112c4e846781ec4c05dba97e763a503034db169a02fa":[48,3],"a9b94e5e5b05fe35784f497a9b86a83a5255554186b93ff44084d7fd9e3f39ec":[48,3],"aa63d21914a6eab69e5043e30f6cd7eadeb33575de0833e90f7a4f91da2a5579":[16,1],"aa89be311d1ce71a6a902c60945d8146d0efa26516b6b844499f13f4199fdf3c":[8,1],"aae25551ddc79511e758fa9437c20804e8ee0fb0300de5bc7a192b74d8835486":[32,2],"ab5497898b0fd1e7893283a0582dd006018fa7e638d0f8391995452fe19b5af7":[48,3],"acf2bbee1d7f13380c277f0508cb62cdfc0e174e9fa4b54a5c18f8ad686532ba":[48,3],"ad4f36e260af34439941b174c1731c5136f3edc57a32e8ca8b4f5056c716f470":[48,3],"ae71abaa23f9954e0b27c92e685f5737e753eae1fa93b5023a46fe0304888783":[600,46],"b00723a548af74c347e1796e2a69180777480fee7d648516ac5d2d35d0bde8d8":[48,3],"b03710c747fd78c9208455701911733028b8b116f8401e66052197c5e78d14ec":[48,18],"b244591661b8a4ca3c80f3729017cdc776eb3d0494ec4b3f913cc111f161cf31":[32,2],"b396f44722f20aa5b33d6744b4e5e34e022a7a79959e76748c426c1618fc9c24":[80,1],"b42d8c91e91a9960a8cf69a88ea5790c15a37d631481313dcfa7f82ddfc0905f":[8,1],"b537cbe30346e99b0968b53e11f6f2b00a503e985271b11880ad2b83dd0ac0d2":[32,2],"b7aa16ce39bcd1b424ea418ea362a72801ac53962f8e77091a43ea60866d68f0":[48,3],"bb9a1dfb364edfcb61064dbdf5a1e154536f2f52de95c767f2671b83d54faedb":[32,18],"bcd2207355d46889753135afd03244a2b5405291a8f0d0697fad15c8b3cddc91":[48,3],"bea441cc917ddee9af9ff25ec9cc7f6f170347de4e9e95ebe9d6002fa0b20777":[9,1],"bf36f07f9750dfa81b5d106eadd3b290ea0209e213b152860b7d072bda9f35b5":[64,4],"c03342e5933040c059bfc21a36b54deec42b002ae82ebcdd8fd05ca6137819a9":[48,3],"c13ca441a204db7f0958e392593c2b8baaa4d9b5b6f4df86ac438e4e10a0d22f":[48,3],"c27f1a1129c2fc898eb2c11a65b3f4a933093d71f4aa4ff9d92eb53a410abc60":[32,2],"c2d941c61527d71579ef49347af922df6a58cda98912add41e1c0c8a23abf1df":[48,18],"c3d9d25531d1df1753ffcdfce07a3509e2fd965b16b3362e0ba7c1c23c34f89e":[8,1],"c3ecd2aaee6cbb06df884dcc264570c2eac500106c99ca9a9d6f7971eb8d53aa":[20,16],"c433ad3cb238d4fb239fefbcc54473419267b7d9eb4801937e5914c91a21a153":[48,27],"c44330aca6778b9c89b2d49b92e3d3b8cf7e9b9fdddee29e84b5dc6217feed78":[16,1],"c51daf71712203d58a7e1ca11ae4dddf7ecc1a62f0d268415adab0d175cc113d":[84,3],"c72a6289db44fc8933170d8b43c1d5f75e1336778174f0396b883eca3773c5f4":[484,44],"cb189fcdccffee7543f0253a3d9085a257395d2ab57e85ff36b5fc8b20cfe397":[48,3],"ce83a1008d7ab88f251a2696583fa58f826bb16169aecfef148276408b9e2d13":[48,18],"ce9f36774bb97b8f0dd730d43551a51809fe60d461047a029bd9d88924d5e0fd":[48,3],"cec9457bc264edc9db4f8991fe61964e15dd0adfe37b80d0946ae14f762c6fdf":[16,1],"d08a0114c5907af078838266bbe50111c657fd71d5902e0f17aaedd022c646f1":[48,3],"d15acb20ca4a496808efb61983469b636861350c315ca68118969bf38a639ac9":[8,2],"d57b776775ead8b980e665af24eac53800582e0fb8c8241af93a20089db49795":[48,3],"d67f5e19e8ff007701e5cfd42997043358dcbdba60b75771160fd3cbb3499a49":[48,3],"d6a23e4d00fb2ab86970a728173da46dc41ce8106585b948cd1a57778cb93e36":[16,6],"d720bc8413ab07dfcbca67d071f66147ce54033516722b466bd240cf29e01e95":[48,3],"da7853171c619bbf63423e11897d737bf56a5da2fec21138316418323d70dca6":[48,3],"dbde8660b6e9eb34cb313db4ae1f56fa82ebbf0a529d073eaf7ac6f99e3932c9":[8,2],"ddce6d802e2bba9430ab3865636134e32e3d8370f8c58ed50a3234e3486a88f7":[8,4],"e0f0692f85585af66a2da5a18995f1d88eafe6d88aaa2dbdae13b0330e297b99":[48,3],"e0fa3cbea3eb511cba869040b2a8390a5762c01f2887d16046abd6670c9f8242":[32,1],"e4afdc8bbe3a9602000536b38311b53f772707ca4c4f7ed0bcc3650b007e4f0e":[8,1],"e565ad8d9e7599533ba3c6bf9210f3358847e170cf616dbb8d19727b91526e12":[32,2],"e63fa60bfd8e2f3f4a58256177d19b37bf6131f80fb1bc7ebc8edc074873abf7":[48,3],"e6772ed8bdb307cc644dfbef9b18e32919c954d695640a69e05a8e937a18ff65":[48,3],"e8c6c975b282bc82fcdc522f140258b6d8e92c5035845d0e0e1cf740d06b9104":[48,3],"e915183fb0dab169b4e0ef993bbf2f8cf16804627ab9bbdbb5bd178ff6c9ec75":[16,2],"e99d220200b619c90285b7b1992ac7ab7e062afc4fac0426600848513267e9d9":[48,18],"e9b44e60ffba8b63211e67e69626ac405960f956798e537fb07bb3681fae992a":[9,1],"ea987a0fe1f3d480533306a50ac5be62ea9bbef6b55b8edb94e90ab58869f8b0":[323,1],"ed75097c2c2ec2046e5a9872c4a36be291ec5738f6a47a211751eff7e7dd3f80":[16,1],"ee0b4128631f113778dcae0d3888e181c64334ccfba445b445c8c616f8f34840":[6,1],"ee270531d43bdd63d27273956c5b7253f50b5fe1362c41143dc90056b3ae55e1":[632,93],"ef9eac7d4cc7fc0a319cc1d963f017b6d7ac2b4b2527bacc152c72512fc4e089":[48,3],"f0aef8107f7fe33f5076e79e9b9368ce07686be31bca272608ae60a81929ed24":[32,18],"f1cbd5c9b2e389d34068d7185e78db253bd0115dcac802235d609187dd514b38":[6,1],"f237bf1634d62ed4d234a442d173c6c7b90fe3b3025e0893a1749e358e6f4067":[9,1],"f2da84d81c1b4e354367642700bcbe4807606f7effbcc8a1122111079489c8bd":[9,1],"f3718f3965414257da806a8062c36ead1acd47d8589c92b12205d9c7df52c648":[32,2],"f4ffc5e6085c9c2178db6067798a5e3941b36e72420b686ab981fe17aed3ab05":[48,3],"f84425f8e4a5c3eb4802dbd7d6ed15ca98d1caa6e7dd46cf7a966b41b56010ba":[48,3],"fead3b451f82f0b62c33738b5a4609fbe8e1facda01d16150a502db9c1f39d0a":[32,2],"feb6cbd86c32ae0b389c90074df0f1b98e85863fe41f72764f9fe6444b7bc765":[48,3],"ff436735f9d67a1e05f54d659aab38a8698410f6400139f073a3c53f96014d44":[16,9]};
+
+;
+(() => {
+  "use strict";
+  const limit=4096;
+  const source="https://github.com/vLLM-HUST/vllm-ascend-pyramidkv-hust/blob/3db81efc6a3ff9c7e1a5f63d9b890e20e4f687c6/src/vllm_ascend_pyramidkv/";
+  const evidence="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/tree/3a3f9d67f65cba55b3f6bc9fe5430ebe9a6a0e31/reports/";
+  const fmt=x=>x.toLocaleString("zh-CN");
+  function tag(parent,name,text) {
+    const child=document.createElement(name);
+    if(text!=null)child.textContent=text;
+    parent.append(child);
+    return child;
+  }
+  function link(parent,text,href){
+    const a=tag(parent,"a",text+" ↗");
+    Object.assign(a,{href,rel:"noopener noreferrer",target:"_blank"});
+  }
+  function summary(g){
+    const m=g&&Studio.workloadPlots.sample(g,"输入长度|token");
+    if(!m||m.n!==g.n||!m.n||!Number.isSafeInteger(m.min)||!Number.isSafeInteger(m.max)||m.min<=0)return null;
+    if(m.max<=limit)return [m.n,0];
+    if(m.min>limit)return [m.n,m.n];
+    const pair=Studio.pyramidCounts[g.sha];
+    // A histogram bin may straddle the threshold. Never interpolate it.
+    return pair&&pair[0]===m.n?pair:[m.n,null];
+  }
+  function explain(parent,total,count,missing=0){
+    const status=(count===null||count>0)?"建议保留":missing?"待补充":"可跳过压缩收益测试";
+    const panel=tag(parent,"div");
+    panel.className="pk-screen";
+    tag(panel,"b",status);
+    const ratio=count===null?"至少一条过线，缺逐条长度，比例未知":
+      fmt(count)+" / "+fmt(total)+" 条超过 4,096 token"+(missing?"，另有 "+fmt(missing)+" 条未知":"（"+(100*count/total).toLocaleString("zh-CN",{maximumFractionDigits:2})+"%）");
+    tag(panel,"span",ratio);
+    if(count!==null){
+      const meter=tag(panel,"progress");
+      meter.max=total;meter.value=count;
+      meter.setAttribute("aria-label","已确认超过长度门槛的请求占比");
+    }
+    tag(panel,"small",missing?"补采模板处理和截断后的输入长度，未知请求不作排除。":
+      "仅按 rc2 固定门槛试算。实际触发要查压缩提交与两个工作进程的确认。");
+    return panel;
+  }
+  function detail(parent,g){
+    const stats=summary(g);
+    if(stats&&stats[1]!==0){
+      const panel=explain(parent,...stats);
+      const a=tag(panel,"a","试算其他输入 · 查看实测反例 →");
+      a.href="#catalog/mods/pyramidkv-ascend-migration";
+    }else if(!stats){
+      tag(parent,"p","PyramidKV 待核对。缺少完整的渲染后输入长度，先保留候选。");
+    }
+  }
+  function calculator(parent){
+    const section=tag(parent,"section");
+    section.className="pk-calc";
+    tag(section,"h3","这批请求值得测 PyramidKV 吗？");
+    const version=tag(tag(section,"label","压缩配置"),"select");
+    version.add(new Option("rc2 · 首次压缩要求输入超过 4,096 token","rc2"));
+    version.add(new Option("其他或尚未核对","unknown"));
+    const input=tag(tag(section,"label","每条请求的输入 token 数（未知填 ?）"),"input");
+    input.placeholder="例如 4096, 4097, ?";
+    input.maxLength=16384;
+    const examples=tag(section,"div");examples.className="rs-pills";
+    const out=tag(section,"div");out.setAttribute("aria-live","polite");
+    function update(){
+      out.replaceChildren();
+      if(version.value==="unknown"){
+        tag(out,"p","待核对版本和压缩门槛。先保留候选。");return;
+      }
+      if(!input.value.trim())return;
+      const values=input.value.trim().split(/[，,]/).flatMap(x=>x.trim().split(/\s+/));
+      if(values.some(x=>!/^([1-9]\d*|[?？])$/.test(x)||Number(x)>2147483647)){
+        tag(out,"p","请用逗号或空格分隔正整数，缺失项填 ?。");return;
+      }
+      const count=values.filter(x=>Number(x)>limit).length;
+      const missing=values.filter(x=>/[?？]/.test(x)).length;
+      explain(out,values.length,count,missing);
+    }
+    for(const [label,text] of [["刚好到门槛","4096"],["超过一项","4096, 4097"],["含未知长度","2048, ?"]]){
+      const b=tag(examples,"button",label);b.type="button";
+      b.onclick=()=>{input.value=text;update();};
+    }
+    input.oninput=version.onchange=update;
+    const more=tag(section,"details");
+    tag(more,"summary","为什么要分开看触发和收益？");
+    tag(more,"p","MMLU-Pro 抽测 70 题，开启和关闭两组均为零次压缩。另一组 1,024 token、并发 4 的测试中，吞吐量高出 29.25%，压缩提交仍为零。不能把这次变化归功于压缩。");
+    tag(more,"p","LongBench 配套服务实验中，开启组共 411 个请求、327 次提交和 654 次工作进程确认。提交数不能当作触发请求数。");
+    link(more,"rc2 门槛定义",source+"algorithm.py#L94");
+    link(more,"调度器接入",source+"method.py#L143-L146");
+    link(more,"MMLU-Pro 实验",evidence+"pyramidkv-rc2-mmlu-20261201");
+    link(more,"服务实测反例",evidence+"pyramidkv-rc2-longbench-20261201");
+    tag(more,"h4","离线留出的 234 个批次");
+    for(const [name,kept,missed] of [["全量尝试",234,0],["按数据集名称",60,12],["按实际长度",47,0]]){
+      const line=tag(more,"div",name+" · 保留 "+kept+" 批，漏掉含长输入的 "+missed+" 批");
+      const bar=tag(line,"progress");bar.max=234;bar.value=kept;bar.setAttribute("aria-label",name+"保留批次");
+    }
+    tag(more,"p","这里只验证输入长度资格。按名称漏掉的 12 批均来自 ScienceAgentBench。另查 rc1 的 12 个历史工况，4 个未触发，8 个确有触发，其中 6 个开启后的吞吐量未提高。两版分开核算。");
+    link(more,"复算方法与配对清单","https://github.com/intellistream/llm-workload-mod-evidence/tree/main/workload-preparation/docs/pyramidkv-screen");
+  }
+  Studio.pyramidScreen={summary,detail,calculator};
+})();
+
+;
 (() => {
   "use strict";
   const roles = {optimization:"优化实现", research:"待核研究方向", platform:"运行底座",
@@ -26035,6 +26141,7 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
       node(c,"small",(x.direct?"用途匹配":"跨用途试验")+" · "+m.mechanism);
       node(c,"h3",m.name);
       node(c,"strong",x.reason);
+      if(m.id==="pyramidkv-ascend-migration")Studio.pyramidScreen.detail(c,groups[plot?.selectedIndex]);
       node(c,"p",m.why);
       node(c,"p",m.condition).className="mm-limit";
       const state=node(c,"small",x.direct?status[m.status]:"仅按输入特征推导 · 需另核执行适配");
@@ -26072,7 +26179,9 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
         scope.textContent=(plot?.selectedOptions[0]?.text||g.file)+" · 待实测";
         const max=Studio.workloadPlots.sample(g,"输入长度|token")?.max;
         if(max<=4096&&items.some(x=>mods.get(x.id).match_rule==="compression"))
-          node(list,"p","当前最长输入 "+max.toLocaleString("zh-CN")+" token，未超过 PyramidKV 的 4,096 token 门槛。");
+          node(list,"p","当前最长输入 "+max.toLocaleString("zh-CN")+" token，未超过 PyramidKV 的 4,096 token 门槛。"+(Studio.pyramidScreen.summary(g)?"过线 0 / "+g.n+" 条。":""));
+        else if(max==null&&items.some(x=>mods.get(x.id).match_rule==="compression"))
+          Studio.pyramidScreen.detail(list,g);
         else if(items.length&&!choices.length)
           node(list,"p","这组负载暂无满足条件的推荐。");
       }
@@ -26323,6 +26432,7 @@ Studio.dialogueEvidence={"full":{"Qwen2.5":{"prefix":{"max":25627.0,"mean":22430
     node(parent,"h3",item.name+" · "+item.mechanism);
     node(parent,"p",roles[item.role]+" · "+status[item.status]+" · 图谱 "+data.as_of);
     sources(parent,item);
+    if(!focused&&item.id==="pyramidkv-ascend-migration")Studio.pyramidScreen.calculator(parent);
     reverseMatches(parent,item,data);
     node(parent,"strong","优先核对哪些条件");
     node(parent,"p",item.hypothesis);

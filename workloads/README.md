@@ -40,3 +40,9 @@
 - 在「按报告识别」下逐份添加两组负载的开关报告。不同负载、相反开关的两份报告可以成为交互实验的一部分，页面会保留并提示补齐。独立导入时组别排序固定，若从方案进入则沿用方案的第一组和第二组。重复运行、重复开关、环境冲突和第三组负载不能混入。
 - `studio-experiment/1` 按固定的九列读取。缺失、交换或扩展 `columns` 都会拒绝，即使文件摘要正确。新字段布局需要新的协议版本。
 - 在 `#instances/detail/catalog%2FA05%2Fmain%2FDOCVQA` 和 `#instances/detail/catalog%2FA05%2Fmain%2FTERMINAL_BENCH_2_1` 切换图表实验组。短输入组不应沿用长输入组的 PyramidKV 推荐。切回后恢复推荐，两个页面都不增加通用执行命令。
+
+### PyramidKV 复测筛选
+
+进入 `#catalog/mods/pyramidkv-ascend-migration`，用 4,096、4,097 和未知长度三种示例核对门槛，展开历史反例与三种选择方法的比较。输入只在浏览器中计算。负载详情按当前组的实际提示长度显示合格比例；直方图分箱跨过门槛时仅使用已核对的文件摘要查表，不从箱内插值。DuReader 前一篇文档对照的两组应分别显示 11/99 与 0/99。
+
+[复算与限制](https://github.com/intellistream/llm-workload-mod-evidence/tree/main/workload-preparation/docs/pyramidkv-screen)列出源码版本、历史实验对照、分组去重与缺失值处理。重新导出时一起核对 `pyramidkv-index.js` 和统计快照。不同版本与不同环境的变化率不合并排名。
