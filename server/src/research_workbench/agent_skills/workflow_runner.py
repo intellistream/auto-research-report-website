@@ -14,6 +14,16 @@ from time import monotonic
 from fastapi import HTTPException
 
 from ..research_contracts import SkillArtifact
+from .stage_bridge import (
+    PythonStageRunner,
+    StageBridgeError,
+    StageCancellation,
+    StageCapability,
+    StageEnvelope,
+    StageRunner,
+    backend_name,
+    configured_backend,
+)
 from .workflow_specs import StageSpec, request_budget_seconds, workflow
 
 
@@ -69,13 +79,27 @@ class StageExecutionError(Exception):
 
 class WorkflowRunner:
     def __init__(
-        self, store, executor=None, *, timeouts=None, lease_seconds=90, heartbeat_seconds=5
+        self,
+        store,
+        executor=None,
+        *,
+        timeouts=None,
+        lease_seconds=90,
+        heartbeat_seconds=5,
+        heavy_backend=None,
+        stage_runners=None,
     ):
         if not 1 <= lease_seconds <= 3600 or not 0 < heartbeat_seconds < lease_seconds:
             raise ValueError("invalid lease/heartbeat interval")
         self.continuations = set()
         self.store, self.executor, self.timeouts = store, executor, timeouts
         self.lease_seconds, self.heartbeat_seconds = lease_seconds, heartbeat_seconds
+        self.heavy_backend = (
+            configured_backend() if heavy_backend is None else backend_name(heavy_backend)
+        )
+        self._backend_setting = configured_backend if heavy_backend is None else self.heavy_backend
+        self.stage_runners: dict[str, StageRunner] = {"python": PythonStageRunner()}
+        self.stage_runners.update(stage_runners or {})
 
     async def _heartbeat(self, identity, lease):
         while True:
@@ -101,6 +125,44 @@ class WorkflowRunner:
             # the provider was closing. Its financial receipt is independent.
             return False
 
+    @staticmethod
+    def _billing(capability, billable, managed, *, store_unknown=False):
+        """Only the native executor's receipt/error can establish known cost.
+
+        An outcome or bridge exception cannot erase a receipt, invent a charge,
+        or turn a never-invoked capability into an unknown provider request.
+        Managed executors own delivery status; invocation alone is not a send.
+        The store preserves their durable unknown/settled state on generic exits.
+        """
+        saved = capability.returned_result if capability is not None else None
+        error = capability.execution_error if capability is not None else None
+        # Native/store authority can disprove a claimed receipt. A bridge's
+        # pending label cannot: it is not an authoritative ledger decision.
+        if (
+            store_unknown
+            or isinstance(error, BillingUnknownError)
+            or isinstance(error, StageExecutionError)
+            and error.billing_unknown
+        ):
+            return dict(known_cost_units=None, billing_unknown=True)
+        cost = (
+            saved.cost_units
+            if isinstance(saved, StageResult)
+            else error.cost_units
+            if isinstance(error, StageExecutionError) and not error.billing_unknown
+            else None
+        )
+        if type(cost) is not int or not 0 <= cost <= 2**63 - 1:
+            cost = None
+        unknown = (
+            cost is None
+            and capability is not None
+            and capability.invoked
+            and billable
+            and not managed
+        )
+        return dict(known_cost_units=cost, billing_unknown=bool(unknown))
+
     async def execute(self, identity, run_id):
         if self.executor is None:
             raise ValueError("stage_executor_unavailable")
@@ -119,8 +181,21 @@ class WorkflowRunner:
         attempt = None
         billable = False
         result = None
-        managed = bool(getattr(self.executor, "manages_admission", False))
+        capability = None
+        checking_store = False
+        executor = self.executor
+        managed = bool(getattr(executor, "manages_admission", False))
         try:
+            backend = await asyncio.to_thread(
+                self.store.freeze_heavy_backend, identity, lease, self._backend_setting
+            )
+            if backend is None:
+                return
+            runner = self.stage_runners.get(backend)
+            if runner is None:
+                raise StageBridgeError("sage_backend_unavailable")
+            if getattr(runner, "backend", None) != backend:
+                raise StageBridgeError("stage_backend_mismatch")
             view = await asyncio.to_thread(self.store.get_run, identity, run_id)
             budget = request_budget_seconds()
             request_deadline = monotonic() + budget - 5
@@ -137,6 +212,9 @@ class WorkflowRunner:
                     continue
                 if spec.stageKey in view.completedStages:
                     continue
+                capability = None
+                attempt = None
+                checking_store = False
                 if (
                     research
                     and result is not None
@@ -150,7 +228,7 @@ class WorkflowRunner:
                     return
                 attempt = None
                 result = None
-                billable = bool(spec.billable and getattr(self.executor, "billable", False))
+                billable = bool(spec.billable and getattr(executor, "billable", False))
                 deadline = min(request_deadline, monotonic() + spec.timeoutSeconds)
                 started = await asyncio.to_thread(
                     self.store.start_stage, identity, lease, spec, billable=billable
@@ -200,11 +278,47 @@ class WorkflowRunner:
                     lease,
                     deadline,
                 )
-                if billable and not managed:
-                    await asyncio.to_thread(
-                        self.store.mark_sent_unknown, identity, lease, spec, attempt
+                envelope = StageEnvelope(
+                    run_id,
+                    view.workflowVersion,
+                    backend,
+                    view.skillKey,
+                    spec.stageKey,
+                    attempt,
+                    lease.epoch,
+                    f"{run_id}:{spec.stageKey}:{attempt}",
+                    deadline,
+                )
+                cancellation = StageCancellation(lambda: heartbeat.done())
+
+                async def execute_stage(
+                    stage_input=stage_input, spec=spec, attempt=attempt, billable=billable
+                ):
+                    if billable and not managed:
+                        await asyncio.to_thread(
+                            self.store.mark_sent_unknown, identity, lease, spec, attempt
+                        )
+                    return await executor(stage_input)
+
+                capability = StageCapability(
+                    envelope, execute_stage, cancellation, billable=billable
+                )
+                # Availability/isolation checks happen before any sent-unknown intent.
+                try:
+                    runner.prepare(envelope, capability)
+                except StageBridgeError:
+                    billable = False  # No send intent or provider invocation yet.
+                    raise
+
+                async def dispatch(
+                    envelope=envelope, capability=capability, cancellation=cancellation
+                ):
+                    outcome = await runner.run(
+                        envelope, capability, lambda event: None, cancellation
                     )
-                pending = asyncio.create_task(self.executor(stage_input))
+                    return capability.unwrap(outcome)
+
+                pending = asyncio.create_task(dispatch())
                 done, _ = await asyncio.wait(
                     {pending, heartbeat},
                     timeout=max(0, deadline - monotonic()),
@@ -225,13 +339,14 @@ class WorkflowRunner:
                         attempt,
                         state="partial",
                         error_code="stage_timeout",
-                        billing_unknown=billable and not managed,
+                        **self._billing(capability, billable, managed),
                     )
                     return
                 result = pending.result()
                 next_stage = stages[index + 1].stageKey if index + 1 < len(stages) else None
                 if not isinstance(result, StageResult):
                     raise StageExecutionError("stage_type_invalid")
+                checking_store = True
                 try:
                     committed = await asyncio.to_thread(
                         self.store.finish_stage, identity, lease, spec, attempt, result, next_stage
@@ -264,6 +379,7 @@ class WorkflowRunner:
                             verification=diagnostic,
                             draft=result.markdown,
                         ) from None
+                checking_store = False
                 if not committed:
                     return
                 view = await asyncio.to_thread(self.store.get_run, identity, run_id)
@@ -279,7 +395,7 @@ class WorkflowRunner:
                     attempt,
                     state="partial",
                     error_code="worker_interrupted",
-                    billing_unknown=billable and not managed,
+                    **self._billing(capability, billable, managed),
                 )
             raise
         except HTTPException as error:
@@ -296,10 +412,16 @@ class WorkflowRunner:
                     attempt,
                     state="failed",
                     error_code=code,
-                    known_cost_units=result.cost_units if isinstance(result, StageResult) else None,
+                    **self._billing(capability, billable, managed),
                 )
         except Exception as error:
-            if spec is not None:
+            bridge_error = isinstance(error, StageBridgeError)
+            if bridge_error:
+                error = StageExecutionError(
+                    error.code,
+                    billing_unknown=error.code == "billing_reconciliation_required",
+                )
+            if spec is not None or bridge_error:
                 code = (
                     "billing_reconciliation_required"
                     if isinstance(error, BillingUnknownError)
@@ -318,21 +440,21 @@ class WorkflowRunner:
                     if isinstance(error, StageExecutionError) and error.partial
                     else "failed",
                     error_code=code,
-                    billing_unknown=(billable and not managed)
-                    or isinstance(error, BillingUnknownError)
-                    or isinstance(error, StageExecutionError)
-                    and error.billing_unknown,
                     verification=error.verification
                     if isinstance(error, StageExecutionError)
                     else None,
                     draft=error.draft if isinstance(error, StageExecutionError) else "",
-                    known_cost_units=error.cost_units
-                    if isinstance(error, StageExecutionError)
-                    else result.cost_units
-                    if isinstance(result, StageResult)
-                    and type(result.cost_units) is int
-                    and 0 <= result.cost_units <= 9_223_372_036_854_775_807
-                    else None,
+                    **self._billing(
+                        capability,
+                        billable,
+                        managed,
+                        store_unknown=checking_store
+                        and (
+                            isinstance(error, BillingUnknownError)
+                            or isinstance(error, StageExecutionError)
+                            and error.billing_unknown
+                        ),
+                    ),
                 )
         finally:
             heartbeat.cancel()

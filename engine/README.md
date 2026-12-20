@@ -6,9 +6,9 @@ daily PR87 at 16a8b5392eeb56e6de9755d2a72e7e3065be454c.
 [Migration provenance and operating boundary](MIGRATION.md) records the exact source.
 
 ResearchWorker, run_query, html_report and render_pdf come from the reviewed daily
-program at fb58b5e89d4479257e3994b2ed9f7634fb9598c7 (reviewed through PR #169). No daily PR87 service package,
+program at 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8 (reviewed through PR #182). No daily PR87 service package,
 website account package or copied generation algorithm is required. The packaged
-producer-lock.json checks all 297 packaged producer code/resource files before opening an
+producer-lock.json checks all 312 packaged producer code/resource files before opening an
 execution database or listener. Modified producers, including an old internal_engine
 package, are refused. The website in ../server installs without this package,
 the daily program or SAGE. Browser requests still go only to the website.
@@ -28,7 +28,7 @@ Or use a clean daily checkout at the fixed baseline:
 ~~~sh
 git -C /absolute/daily-program rev-parse HEAD
 git -C /absolute/daily-program status --porcelain
-# HEAD must be fb58b5e89d4479257e3994b2ed9f7634fb9598c7; status must be empty.
+# HEAD must be 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8; status must be empty.
 /absolute/new/engine-venv/bin/python -m pip install '/absolute/daily-program[api]' ./engine
 /absolute/new/engine-venv/bin/python -m pip check
 /absolute/new/engine-venv/bin/python -I -c 'from research_execution.producer import verify_producer; print(verify_producer())'
@@ -114,9 +114,9 @@ lock does not enable P2 on production.
 
 ## Reproducible producer lock
 
-### Reviewed producer upgrade (2026-12-19)
+### Reviewed producer upgrade (2026-12-20)
 
-The fixed revision includes upstream PR #164–#169. Local request admission remains
+The fixed revision includes upstream PR #164–#169 and #173–#175. Local request admission remains
 bounded at exactly 1 MiB of encoded JSON. A `ModelRequestRejected` with the exact
 `not_sent / usage=none / retry_safe=false` receipt becomes the producer's
 `ModelRequestError` (`request_rejected`, zero tokens, no unknown usage), without
@@ -130,6 +130,27 @@ with a 50% share of the unchanged total reading budget. Relevant background
 baselines retain candidate/reading seats. Neither upgrading the pin nor those
 internal reading allocations increase the website wallet or enable a production
 stage-policy switch.
+
+PR #174 fixes the research model temperature at zero. PR #173 adds an independent
+machine API in the producer; upgrading this package does not mount it on the
+website or execution listener. PR #175 preserves structural table titles,
+source-bound descriptive numbers, explicitly unexecuted validation plans and
+non-negating Chinese connectors such as “不仅/不但”. Unsupported measurements,
+negated validation outcomes and falsely relabeled completed experiments still
+enter withdrawal review. Offline engine replays cover these distinctions through
+the real worker and archived artifacts, without model access.
+
+The pin also includes PR #178–#182. PR #178 adds optional reproducible hypothesis
+exports, and PR #179 exposes them only through the independent machine channel
+and its single-file tool; neither mounts a new website or execution API.
+PR #180 preserves source-bound quantitative observations, table platform settings
+and explicitly unexecuted plans while withdrawing unsupported claims locally.
+PR #181 isolates failed PR classifications and GitHub rate limits so valid
+Ascend candidates survive the same batch. PR #182 passes only sanitized PR
+status snapshots into synthesis, local repair, revision and review; merge state
+does not establish code verification, release support, device compatibility or
+reproduced performance. Offline execution replays exercise these distinctions
+with controlled HTTP fixtures and the real wallet and report pipeline.
 
 Reports may add `comparisonTables` and `withdrawnClaims`. The following is a
 **fragment**, not a complete report; all pre-existing report fields still apply:
@@ -183,8 +204,8 @@ The only unshipped package-tree file is workflow/README.md (documentation).
 
 ~~~sh
 git clone https://github.com/intellistream/auto-research-report.git /tmp/reviewed-producer
-git -C /tmp/reviewed-producer checkout --detach fb58b5e89d4479257e3994b2ed9f7634fb9598c7
-test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = fb58b5e89d4479257e3994b2ed9f7634fb9598c7
+git -C /tmp/reviewed-producer checkout --detach 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8
+test "$(git -C /tmp/reviewed-producer rev-parse HEAD)" = 466c760c652e0d7a1fdf9c3cc5ad780263a7e4e8
 ENGINE_PY=/absolute/engine-venv/bin/python
 $ENGINE_PY -m pip wheel --no-deps /tmp/reviewed-producer --wheel-dir /tmp/producer-wheels
 $ENGINE_PY engine/scripts/update-producer-lock.py --source /tmp/reviewed-producer --wheel /tmp/producer-wheels/auto_research_report-2.0.0-py3-none-any.whl

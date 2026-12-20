@@ -1,7 +1,7 @@
 import { agentCitationIdentity, messageParagraphs, updateAgentParagraph, type AgentLiveParagraph } from "./workbench-agent-paragraphs";
 import type { Job, Study } from "./workbench-api";
 import type { ContentFailure } from "./WorkbenchContentState";
-import type { ComposerSkill } from "./workbench-agent-skills";
+import { normalizeRequestedSkill, type ComposerSkill } from "./workbench-agent-skills";
 import { feedbackLookupPage, type FeedbackLookupPage, type FeedbackLookupArguments } from "./agent-feedback-results";
 import { noteLookupPage, type NoteLookupArguments, type NoteLookupPage } from "./agent-note-results";
 import {
@@ -9,7 +9,7 @@ import {
   type AgentCitation, type AgentFailureCategory, type AgentMemoryItem, type AgentMemoryType,
   type AgentMessage, type AgentSession, type AgentSessionDetail, type AgentSettlementState,
   type AgentSkillName, type AgentSSEEvent, type AgentSSEPayloads, type AgentThinkingPhase,
-  type AgentThinkingStatus, type AgentTurn, type AgentUsageSummary, type ProjectKnowledgeSettings,
+  type AgentThinkingStatus, type AgentToolName, type AgentTurn, type AgentUsageSummary, type ProjectKnowledgeSettings,
   type ReportPanelTab, type ResearchCard, type ResearchDays, type RetrievalTraceHit, type StructuredReferenceChip,
 } from "./workbench-agent-contracts";
 
@@ -71,7 +71,7 @@ export function validResearchQuery(query: string): boolean {
 }
 export interface AgentToolCallState {
   notePage?: NoteLookupPage; feedbackPage?: FeedbackLookupPage;
-  callId: string; tool: AgentSkillName; status: "started" | "pending_confirmation" | "completed";
+  callId: string; tool: AgentToolName; status: "started" | "pending_confirmation" | "completed";
   hits?: RetrievalTraceHit[]; sourceArchived?: boolean; confirmationHash?: string; argumentsDigest?: string;
   projectId?: string; query?: string; days?: ResearchDays; confirmationExpiresAt?: number; resultSummary?: string;
 }
@@ -420,18 +420,24 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
     case "tool.called": {
       if (!isTurnStreaming(turn) && event.payload.status === "started") break;
       const previous = turn.toolCalls.find(call => call.callId === event.payload.callId);
-      const call = { ...previous, ...event.payload };
+      // Retain only the public step/confirmation fields, never raw tool arguments.
+      const { callId, tool, status, confirmationHash, argumentsDigest, projectId, query, days, confirmationExpiresAt } = event.payload;
+      const call = { ...previous, callId, tool, status, confirmationHash, argumentsDigest, projectId, query, days, confirmationExpiresAt };
       turn.toolCalls = previous ? turn.toolCalls.map(item => item.callId === call.callId ? call : item) : [...turn.toolCalls, call];
       break;
     }
     case "tool.result": {
       const payload = event.payload;
-      turn.toolCalls = turn.toolCalls.map(call => call.callId === payload.callId ? { ...call, status: payload.status,
-        notePage: call.tool === "note_lookup" ? noteLookupPage(payload.result) : undefined,
-        feedbackPage: call.tool === "feedback_lookup" ? feedbackLookupPage(payload.result) : undefined,
-        hits: retrievalHits(payload.result) ?? call.hits,
-        sourceArchived: payload.sourceArchived || payload.result.sourceArchived,
-        resultSummary: typeof payload.result.summary === "string" ? payload.result.summary : typeof payload.result.resultSummary === "string" ? payload.result.resultSummary : undefined } : call);
+      turn.toolCalls = turn.toolCalls.map(call => {
+        if (call.callId !== payload.callId) return call;
+        if (!normalizeRequestedSkill(call.tool)) return { ...call, status: payload.status };
+        return { ...call, status: payload.status,
+          notePage: call.tool === "note_lookup" ? noteLookupPage(payload.result) : undefined,
+          feedbackPage: call.tool === "feedback_lookup" ? feedbackLookupPage(payload.result) : undefined,
+          hits: retrievalHits(payload.result) ?? call.hits,
+          sourceArchived: payload.sourceArchived || payload.result.sourceArchived,
+          resultSummary: typeof payload.result.summary === "string" ? payload.result.summary : typeof payload.result.resultSummary === "string" ? payload.result.resultSummary : undefined };
+      });
       break;
     }
     case "memory.proposed": break; // Legacy wire event: never retain proposal text.

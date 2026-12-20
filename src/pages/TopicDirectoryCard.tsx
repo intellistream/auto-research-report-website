@@ -2,6 +2,7 @@ import { navigationTerm } from "../navigation-terms";
 import { ArrowRight } from "lucide-react";
 import { useCallback, type ReactNode } from "react";
 import { preloadTopicReader } from "./BrowserTopicPages";
+import { prefetchTopicIndex } from "./topic-index";
 import { Link } from "react-router-dom";
 import { useReaderIntent } from "./useReaderIntent";
 
@@ -23,7 +24,11 @@ export default function TopicDirectoryCard({
   title, description, path, status = "技术专题", summary, detail, repositories,
   repositoryLabels = { vllm: "vLLM", "vllm-ascend": "vLLM Ascend" }, sections,
 }: Props) {
-  const preload = useCallback(() => { if (path) preloadTopicReader(path); }, [path]);
+  const preload = useCallback(() => {
+    if (!path) return;
+    preloadTopicReader(path);
+    prefetchTopicIndex(path);
+  }, [path]);
   const intent = {
     ...useReaderIntent(preload),
     state: { topicPath: path, topicTitle: title },

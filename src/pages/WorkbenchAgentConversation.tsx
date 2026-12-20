@@ -11,7 +11,7 @@ import { agentTurnErrorMessage, type AgentMessage, type AgentTurn, type MemberRo
 import { isTurnStreaming, liveTurnContentUnavailable, turnSourcesUnavailable, type AgentFailureRecord, type AgentWorkspaceState, type LocalResearchDraft } from "./workbench-agent-state";
 import { FeedbackLookupCard } from "./agent-feedback-results";
 import WorkbenchAgentMessage, { AgentSkillBadge } from "./WorkbenchAgentMessage";
-import { AgentFailureCard, NoteLookupCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard } from "./WorkbenchAgentToolCard";
+import { AgentFailureCard, NoteLookupCard, ResearchConfirmCard, ResearchProgressCard, RetrievalTraceCard, ThinkingPhaseCard, ToolStepCard } from "./WorkbenchAgentToolCard";
 
 export interface WorkbenchAgentConversationProps {
   researchTurns?: ReactNode[];
@@ -74,7 +74,7 @@ function TurnStatusCard({ turn, props, showSkill = false }: { turn: AgentTurn; p
       {(!cancelled || turn.errorCode && turn.errorCode !== "cancelled") &&
         <span role="status">{agentTurnErrorMessage(turn.errorCode || "internal_error")}</span>}
       {turn.referencesUnavailable && <span>部分引用已不可用，请重新选择资料。</span>}
-      <small>{settled ? "已结算" : "结算确认中"}</small>
+      <small><span>{settled ? "已结算" : "结算确认中"}</span>{!settled && " · 费用待结算，实际消费暂未知"}</small>
       {retry && <button disabled={blocked} onClick={() => props.onRetryTurn?.(turn.turnId)}>重试</button>}
       {settled && !retry && <button disabled={blocked} onClick={() => props.onEditTurn?.(turn.turnId)}>重新编辑</button>}
     </>}
@@ -144,6 +144,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {turn.resumeUnavailable && state.cancellation?.turnId !== turn.turnId && <div className="wb-agent-stream-warning" data-code="resume_unavailable" role="alert">已提交，正在确认状态。连接暂时无法恢复，请刷新查看结果；不会自动重复提交。</div>}
         {turn.replayIncomplete && <p className="wb-agent-stream-warning" role="status">执行状态已恢复，部分过程无法回放</p>}
         {!contentUnavailable && turn.toolCalls.map(call => <div key={call.callId}>
+          <ToolStepCard call={call} />
           {call.feedbackPage && (!paragraphAnswer || savedTurn?.requestedSkill === "feedback_lookup") && !turn.failure && !turn.resumeUnavailable && !state.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.sourceRedacted) && <FeedbackLookupCard page={call.feedbackPage} disabled={props.disabled || props.busy || streaming || props.memberRole === "viewer" || !!state.composer.text.trim() || !!state.composer.references.length}
             onNext={props.onNextFeedback ? () => props.onNextFeedback!(call.callId) : undefined} />}
           {call.notePage && (!paragraphAnswer || savedTurn?.requestedSkill === "note_lookup") && !turn.resumeUnavailable && !state.sessionDetail?.messages.some(message => message.turnId === turn.turnId && message.sourceRedacted) && <NoteLookupCard page={call.notePage} disabled={props.disabled || props.busy || streaming || !!turn.failure || props.memberRole === "viewer" || !!state.composer.text.trim() || !!state.composer.references.length}
@@ -157,6 +158,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
             message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", answerKind: turn.terminalStatus && turn.terminalStatus !== "completed" ? undefined : turn.answerKind, body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations, ...(turn.paragraphs !== undefined ? { paragraphs: turn.paragraphs } : {}) }} />
         </>}
         {turn.terminalStatus && (turn.terminalStatus === "completed" || !savedTurn) && <p className={turn.terminalStatus === "completed" && !awaitingAnswer && !retrievalOnly ? "wb-sr-only" : undefined} role="status">{turn.terminalStatus === "completed" ? (awaitingAnswer ? "执行已结束" : retrievalOnly ? "检索材料已返回" : "回答完成") : turn.terminalStatus === "cancelled" ? "已取消" : "回答失败"}</p>}
+        {turn.terminalStatus && !savedTurn && turn.settlementState === "pending" && <p role="status">费用待结算，实际消费暂未知</p>}
         {!contentUnavailable && !paragraphAnswer && turn.terminalStatus === "completed" && !merged && props.onLoadTurnSources && <WorkbenchTurnEvidence
           turnId={turn.turnId} load={props.onLoadTurnSources} onOpenReport={props.onOpenReport} onOpenLocalFile={props.onOpenLocalFile} />}
         {turn.failure && state.cancellation?.turnId !== turn.turnId && (!savedTurn || !turn.terminalStatus) && <AgentFailureCard failure={turn.failure} disabled={props.recoveryBusy} onRefresh={savedTurn ? undefined : props.onRefresh} />}

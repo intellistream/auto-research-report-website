@@ -11,6 +11,7 @@ import json
 import os
 import random
 import re
+from contextlib import suppress
 from copy import copy
 from dataclasses import replace
 from time import monotonic
@@ -30,6 +31,15 @@ from .nature_skill_prompts import build_prompt, normalize_output
 from .output_verification import LIMIT, complete_reading, text_nodes, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
 from .workflow_specs import WORKFLOWS
+
+
+async def _finish_cancelled_worker(task):
+    # The transport and stage deadlines can both cancel the producer. A second
+    # cancellation must not discard the result of a still-running ledger write.
+    while not task.done():
+        with suppress(asyncio.CancelledError):
+            await asyncio.shield(task)
+    return task.result()
 
 
 def _planned_read(stage, plan):
@@ -292,7 +302,7 @@ class NatureSkillExecutor:
             try:
                 return await asyncio.shield(task)
             except asyncio.CancelledError:
-                await task
+                await _finish_cancelled_worker(task)
                 raise
 
         async def prepare(attempt=None):
@@ -336,7 +346,7 @@ class NatureSkillExecutor:
             try:
                 call = await asyncio.shield(task)
             except asyncio.CancelledError:
-                call = await task
+                call = await _finish_cancelled_worker(task)
                 raise
             except Exception as error:
                 send_error = error

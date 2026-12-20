@@ -25,3 +25,8 @@ declare module "virtual:topic-directory-index" {
   const index: import("./pages/topic-directory-model").DirectoryIndex | undefined;
   export default index;
 }
+
+declare module "virtual:topic-index-batch" {
+  const batch: string | undefined;
+  export default batch;
+}

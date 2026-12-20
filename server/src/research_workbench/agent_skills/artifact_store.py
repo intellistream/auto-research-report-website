@@ -27,6 +27,7 @@ from .material_manifest import MaterialManifestStore, revoke_manifest_records
 from .output_verification import CAPACITY, LIMIT
 from .run_events import REPLAY_SECONDS, append_event, decode_event
 from .run_revocation import revoke_runs
+from .stage_bridge import backend_name
 from .workflow_runner import StageExecutionError
 from .workflow_specs import WORKFLOWS, workflow
 
@@ -697,6 +698,30 @@ class ArtifactStore(MaterialManifestStore):
             )
             return True
 
+    def freeze_heavy_backend(self, identity, lease, configured):
+        """Lease-fenced, durable selection; legacy attempted runs stay on Python."""
+        with self.fenced(identity, lease) as values:
+            if values is None:
+                return None
+            db, _, row, _ = values
+            checkpoint = json.loads(row["checkpoint_json"])
+            if "heavy_backend" in checkpoint:
+                return backend_name(checkpoint["heavy_backend"])
+            attempted = db.execute(
+                "SELECT 1 FROM agent_skill_stage_attempts WHERE run_id=? LIMIT 1",
+                (lease.run_id,),
+            ).fetchone()
+            backend = backend_name(
+                "python" if attempted else configured() if callable(configured) else configured
+            )
+            checkpoint["heavy_backend"] = backend
+            # Private metadata only: no new public field/event/revision semantics.
+            db.execute(
+                "UPDATE agent_skill_runs SET checkpoint_json=? WHERE run_id=?",
+                (canonical(checkpoint), lease.run_id),
+            )
+            return backend
+
     def start_stage(self, identity, lease, spec, *, billable=False):
         with self.fenced(identity, lease) as values:
             if values is None:
@@ -1202,9 +1227,11 @@ class ArtifactStore(MaterialManifestStore):
                 self._attempt(db, row, lease, spec, attempt)
                 db.execute(
                     "UPDATE agent_skill_stage_attempts SET state=?,billing_state=CASE "
+                    "WHEN billing_state='settled' THEN 'settled' "
                     "WHEN ? IS NOT NULL THEN CASE WHEN billing_state='none' AND ?=0 THEN 'none' ELSE 'settled' END "
                     "WHEN ? THEN 'unknown_pending' WHEN billing_state='reserved' THEN 'none' ELSE billing_state END,"
-                    "cost_units=COALESCE(?,cost_units),finished_at=? WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
+                    "cost_units=CASE WHEN billing_state='settled' THEN cost_units ELSE COALESCE(?,cost_units) END,"
+                    "finished_at=? WHERE run_id=? AND workflow_version=? AND stage=? AND attempt=? AND lease_epoch=?",
                     (
                         "timed_out" if state == "partial" else "failed",
                         known_cost_units,

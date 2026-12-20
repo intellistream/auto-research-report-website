@@ -421,10 +421,20 @@ last_accepted_commit**, until an operator confirms the deployed application.
 State v1 migrates idempotently to v2, preserving pause, failures, accepted commit,
 sticky pending_app_release and any publication journal. The new fields record
 active_feedback_tree_oid, active_format and explicit app-baseline evidence.
-Same accepted head with a v1 active snapshot or missing/different feedback tree
-marker forces a complete v2 rebuild. Noop requires both tree OIDs, the actual
-active v2 contract and matching active state. An empty initial installation also
-requires explicit application baseline confirmation before publishing.
+The publisher rebuilds the snapshot even at the same accepted head if the active
+format is v1, the feedback tree marker is missing or different, or the snapshot
+predates topic shards. An empty initial installation also requires explicit
+application baseline confirmation before publishing.
+
+Vite and the live publisher both derive
+`word-reports/topic-index/<sha256 of raw topics.json>/<topic-id>.json` from
+`word-reports/topics.json`. Keep the generated directory out of Git. Each file
+contains the original schema version and one complete topic. The live publisher
+includes these files in the snapshot manifest and compression pass. Rollback
+keeps the target snapshot's set of shards. The web directory selects the batch
+it was built from. If the active snapshot lacks that batch, detail links read
+the active full index until a matching web build is deployed. Search continues
+to use the full index.
 
 Publication order is private staging, complete validation, file/directory fsync,
 seal rename and parent fsync, durable pending_publication state, ACTIVE atomic
