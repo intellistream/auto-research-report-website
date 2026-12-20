@@ -1,3 +1,4 @@
+import {remember,observed} from "./history.js";
 import {guide} from "./guide.js";
 import hashes from "./assets.json";
 
@@ -58,9 +59,9 @@ function reverse(parent,id){
   parent.append(box);
 }
 
-function show(key,id) {
+function show(key,id,step) {
   const root=document.getElementById("view-guide");
-  if(key==="runs")records(root);
+  if(key==="runs")records(root,null,id==="receive"?step:null);
   else if(key==="preview")templates(root);
   else if(key==="recipe"&&id==="own")own(root);
   else if(key==="recipe")build(root,id);
@@ -73,7 +74,7 @@ function show(key,id) {
 }
 
 async function start() {
-  window.studioSite={show,dataset,useSpec,board,reverse,forecast,sections,sources};
+  window.studioSite={show,remember,observed,dataset,useSpec,board,reverse,forecast,sections,sources};
   window.studioSnapshot=await catalog();
   await load("app.js");
   document.querySelector(".app-shell").hidden=false;

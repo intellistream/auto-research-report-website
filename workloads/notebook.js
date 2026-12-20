@@ -1,3 +1,4 @@
+import {timeline} from "./history.js";
 import {esc,download,localGuide} from "./shared.js";
 import {previous} from "./growth.js";
 import {inbound} from "./exchange.js";
@@ -25,26 +26,26 @@ function reportTable(result){
   return '<div class="ex-table"><table><thead><tr><th>负载组 / 实现</th><th>成功 / 计划</th><th>首字中位数 ms</th><th>端到端 P95 ms</th><th>输出 token/s</th><th>正确率</th></tr></thead><tbody>'+
     result.samples.map(x=>'<tr><td>'+esc(x.group||"自定义组")+' · '+esc(x.mod)+(x.arm==="on"?" 开启":" 关闭")+'</td><td>'+fmt(x.ok)+' / '+fmt(x.n)+'</td><td>'+fmt(x.ttft)+'</td><td>'+fmt(x.tail)+'</td><td>'+fmt(x.rate)+'</td><td>'+(x.accuracy==null?'未评分':fmt(x.accuracy*100)+'%')+'</td></tr>').join("")+'</tbody></table></div>';
 }
-export function records(root, prior=null){
+export function records(root, prior=null, challenge=null){
   let plan=null,result=null,blocked=false;
   root.innerHTML='<section class="portal-form notebook"><h1>实验记录</h1>'+
-    '<p>先记下要验证的优化和预期。跑完后回来打开同一条记录，导入报告，检查优化有没有触发、性能与质量是否符合预期。</p>'+
-    '<div class="site-line"><a href="#instances">从负载库选方案 →</a><a href="#recipe">自己构造负载 →</a></div>'+
-    '<div class="site-line guide-shortcuts"><button class="minor" type="button" data-guide="server">服务器安装</button><button class="minor" type="button" data-guide="results">如何回传结果</button><button type="button" data-guide="mcp">安装 MCP</button></div><h2>我的实验</h2><p>仅保存在当前浏览器。服务器历史在原工作台查看。导出后请先核对脱敏，再交研究组复核。</p>'+
-    '<div class="history"></div><div role="status" class="saved"></div>'+
-    '<div class="site-line"><button class="minor" id="fresh">新建记录</button><button class="minor" id="export">导出有效记录与反馈</button></div>'+
-    '<section class="entry"><h2>1　计划验证什么</h2><p class="plan-name"></p>'+
+    '<div class="record-host"></div><div class="history"></div><div role="status" class="saved"></div>'+
+    '<div class="site-line guide-shortcuts"><a href="#instances">选择负载</a><a href="#recipe">构造负载</a>'+
+    '<button class="text-action" type="button" data-guide="results">如何回传结果</button><button class="text-action" type="button" data-guide="mcp">安装 MCP</button></div>'+
+    '<details class="compare-original"><summary>比较完整报告</summary><div class="intake"></div></details>'+
+    '<details class="entry"><summary>补充实验观察与复测建议（选填）</summary><div class="site-line"><button class="minor" id="fresh">清空重填</button><button class="minor" id="export">导出有效记录与反馈</button></div>'+
+    '<p class="plan-name"></p>'+
     '<label>负载与优化方案<input name="name" maxlength="220" placeholder="从负载方案自动带入，也可手填实验名与 MOD"></label>'+
     '<label>预期效果<input name="expect" maxlength="240" placeholder="例如，长输入组开启 PyramidKV，首字延迟下降，正确率不降低"></label>'+
     '<div class="site-line"><button id="save-plan" class="minor">先保存计划</button></div>'+
-    '<h2>2　导入结果，核对差异</h2><div class="previous"></div><div class="intake"></div>'+
-    '<h2>3　记录结论与改进建议</h2><div class="site-grid">'+
+    '<div class="previous"></div>'+
+    '<div class="site-grid">'+
     '<label>优化机制是否触发<select name="trigger">'+Object.entries(triggered).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join("")+'</select></label>'+
     '<label>是否达到预期<select name="outcome">'+Object.entries(outcomes).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join("")+'</select></label></div>'+
     '<label>判断依据与实际效果<textarea name="observed" rows="2" maxlength="600" placeholder="填写触发计数、性能变化和质量结果。缺失项写明未知。"></textarea></label>'+
     '<label>下一步如何修改或复测<textarea name="followup" rows="2" maxlength="600" placeholder="例如，增加短输入反例，修正推荐门槛，换一批请求复验。"></textarea></label>'+
     '<p>此处是个人观察。报告只核对格式和可比性，无法确认真实执行或机制触发。请勿填写密钥、原文或个人信息。反馈待人工核实，不直接改推荐或实测排名。</p>'+
-    '<button id="save-note">保存实验记录与反馈</button><p class="message" role="status"></p></section>'+
+    '<button id="save-note">保存反馈</button><p class="message" role="status"></p></details>'+
     localGuide("runs","查看本地工作台的原有历史、反馈修订和复验")+
     '</section>';
   const $=s=>root.querySelector(s), field=name=>$('[name="'+name+'"]'), note=$(".message");
@@ -69,14 +70,14 @@ export function records(root, prior=null){
     const live=rows.filter(x=>!x.replaced&&!x.withdrawn);
     $("#export").disabled=!live.length;
     $("#export").onclick=()=>download("workload-feedback.json",JSON.stringify({schema:"workload-feedback/1",review:"pending",entries:live},null,2));
-    $(".history").textContent=live.length?"":"还没有记录。可以先保存实验计划，或直接导入报告。";
+    $(".history").textContent=live.length?"已保存的实验观察与反馈":"";
     for(const r of live.slice().reverse()){
       const item=document.createElement("details");
       item.innerHTML='<summary>'+esc(r.name)+' · '+esc(outcomes[r.outcome])+'</summary>'+
         '<p>'+esc(new Date(r.when).toLocaleString())+'　'+esc(kinds[r.plan?.kind||r.result?.kind]||"手动记录")+' · '+esc(triggered[r.trigger])+(r.result?" · 已导入摘要":" · 未附报告")+'</p>'+
         '<p>预期　'+esc(r.expect)+'</p>'+reportTable(r.result)+'<p>观察　'+esc(r.observed||"待补充")+'</p><p>下一步　'+esc(r.followup||"待补充")+'</p>'+
         '<div class="site-line"><button class="continue">补录结果或修订</button><button class="minor withdraw">撤回记录</button></div>';
-      item.querySelector(".continue").onclick=()=>{records(root,r);root.querySelector(".entry").scrollIntoView();};
+      item.querySelector(".continue").onclick=()=>{records(root,r);root.querySelector(".record-tools").open=true;root.querySelector(".entry").open=true;root.querySelector(".entry").scrollIntoView();};
       item.querySelector(".withdraw").onclick=()=>{
         if(!confirm("撤回后保留本机历史，不再列入有效反馈。确定撤回？"))return;
         const latest=load(),old=latest.find(x=>x.id===r.id);
@@ -101,9 +102,10 @@ export function records(root, prior=null){
   function save(onlyPlan){
     const record=Object.fromEntries(keys.map(k=>[k,field(k).value.trim()]));
     const warn=m=>{note.textContent=m;note.scrollIntoView({block:"center"});};
-    if(!record.name||!record.expect)return warn("先写清负载、要验证的优化和预期效果。");
+    if(!record.name)record.name=title(plan,result)||"手动观察 · "+new Date().toLocaleDateString();
+    if(!record.expect)record.expect="未预设目标";
     if(onlyPlan&&(result||current?.result||record.observed||record.followup||record.outcome!=="pending"||record.trigger!=="unknown"))
-      return warn("已有结论或报告，请在第 3 步保存完整记录。");
+      return warn("已有结论或报告，请保存完整记录。");
     if(!onlyPlan&&blocked)return warn("核对未完成。请补齐或重新选择报告，手工记录请先清空导入。");
     if((record.trigger!=="unknown"||record.outcome!=="pending")&&!record.observed)return warn("请补充实际观察和判断依据。");
     if(record.trigger==="no"&&["met","partial","flat","worse"].includes(record.outcome))
@@ -126,7 +128,7 @@ export function records(root, prior=null){
   }
   $("#save-plan").onclick=()=>save(true);
   $("#save-note").onclick=()=>save(false);
-  $("#fresh").onclick=()=>records(root);
+  $("#fresh").onclick=()=>{records(root);root.querySelector(".record-tools").open=true;root.querySelector(".entry").open=true;};
   window.Studio.experiment.intake($(".intake"),{
     resume:prior?.plan,
     onPlan:value=>{
@@ -156,14 +158,24 @@ export function records(root, prior=null){
       $(".previous").insertAdjacentHTML("beforeend","<p>修订会保留原始结果。如需核对新实验，请新建记录。</p>");
     }
   }
+  timeline($(".record-host"),challenge);
+  $(".entry").open=!!prior;
+  $(".compare-original").open=!!prior&&!prior.result;
   const transfer=document.createElement("div");
   $(".entry").before(transfer);
   inbound(transfer,r=>{
     records(root);
+    root.querySelector(".record-tools").open=true;root.querySelector(".entry").open=true;
     root.querySelector('[name="name"]').value=("复测 · "+r.name).slice(0,220);
     root.querySelector('[name="expect"]').value=(r.expect||"").slice(0,240);
     root.querySelector(".entry").scrollIntoView({block:"start"});
   });
   previous(transfer);
+  const tools=document.createElement("details");
+  tools.className="record-tools";
+  tools.innerHTML="<summary>历史批次、复测与备注</summary>";
+  transfer.before(tools);
+  tools.append(transfer,$(".entry"),$(".notebook > .local-guide"));
+  tools.open=!!prior;
   history();
 }

@@ -1,0 +1,248 @@
+"""Owner-bound workload summaries. Only an authenticated browser can persist an item."""
+
+import json
+import re
+import sqlite3
+import time
+from contextlib import closing
+from hashlib import sha256
+from threading import Lock
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .auth import require_member
+
+Key = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+Millis = Annotated[float, Field(ge=0, le=1e12, allow_inf_nan=False)]
+TIMEOUT = 150
+
+
+class Receipt(BaseModel):
+    """No raw events, text, hostnames, arbitrary notes, credentials or user-supplied owner."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    version: Literal[1]
+    study: Key
+    run: Key
+    config: Digest
+    plan: Digest
+    inputs: Digest
+    environment: Digest
+    conditions: Digest
+    result: Digest
+    arm: Literal["off", "on"]
+    mod: Annotated[str, Field(pattern=r"^[a-z0-9-]{1,128}$")]
+    group: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")] | None
+    planned: Annotated[int, Field(ge=1, le=5000)]
+    success: Annotated[int, Field(ge=0, le=5000)]
+    correct: Annotated[int, Field(ge=0, le=5000)] | None
+    ttft_ms: Millis | None
+    tpot_ms: Millis | None
+    tail_ms: Millis | None
+    output_tokens: Annotated[int, Field(ge=0, le=10**12)]
+    elapsed_ns: Annotated[int, Field(ge=0, le=2**53 - 1)]
+
+    @model_validator(mode="after")
+    def counts(self):
+        if (
+            self.success > self.planned
+            or self.correct is not None
+            and self.correct > self.success
+            or self.mod == "baseline"
+            and self.arm != "off"
+            or (
+                self.success == 0
+                and (
+                    self.output_tokens
+                    or any(n is not None for n in (self.ttft_ms, self.tpot_ms, self.tail_ms))
+                )
+            )
+            or self.success > 0
+            and (self.ttft_ms is None or self.tail_ms is None)
+            or self.output_tokens
+            and not self.elapsed_ns
+        ):
+            raise ValueError("Inconsistent experiment summary")
+        return self
+
+
+class Transfer(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    challenge: Digest
+
+
+class Mailbox:
+    """Bounded volatile rendezvous. No owner or record data is returned to the CLI."""
+
+    def __init__(self):
+        self.items = {}
+        self.lock = Lock()
+
+    def _expire(self):
+        now = time.monotonic()
+        self.items = {k: v for k, v in self.items.items() if v["until"] > now}
+
+    def accept(self, challenge, owner):
+        with self.lock:
+            self._expire()
+            old = self.items.get(challenge)
+            if old:
+                if old["owner"] != owner:
+                    raise HTTPException(409)
+                return old["state"], old.get("receipt")
+            if (
+                len(self.items) >= 256
+                or sum(x["owner"] == owner for x in self.items.values()) >= 12
+            ):
+                raise HTTPException(429)
+            self.items[challenge] = dict(
+                state="ready", owner=owner, until=time.monotonic() + TIMEOUT
+            )
+            return "ready", None
+
+    def offer(self, proof, value):
+        challenge = sha256(proof.encode("ascii")).hexdigest()
+        with self.lock:
+            self._expire()
+            item = self.items.get(challenge)
+            if not item:
+                return "waiting"
+            if value:
+                if item["state"] != "ready":
+                    raise HTTPException(409)
+                try:
+                    row = Receipt.model_validate(value)
+                except ValueError:
+                    raise HTTPException(422) from None
+                item.update(state="received", receipt=row)
+            return item["state"]
+
+    def complete(self, challenge, owner):
+        with self.lock:
+            item = self.items.get(challenge)
+            if item and item["owner"] == owner:
+                item.pop("receipt", None)
+                item["state"] = "saved"
+
+
+def connect(path):
+    return sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)
+
+
+def save(path, owner, receipt):
+    payload = json.dumps(receipt.model_dump(), sort_keys=True, allow_nan=False)
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        prior = db.execute(
+            "SELECT payload FROM wb_workload_receipts WHERE owner=? AND run=?",
+            (owner, receipt.run),
+        ).fetchone()
+        if prior:
+            if prior[0] != payload:
+                raise HTTPException(409, "Conflicting receipt")
+            return {"state": "saved", "duplicate": True}
+        count = db.execute("SELECT COUNT(*) FROM wb_workload_receipts WHERE owner=?", (owner,))
+        if count.fetchone()[0] >= 5000:
+            raise HTTPException(429)
+        db.execute(
+            "INSERT INTO wb_workload_receipts (owner,run,created_ms,payload) VALUES(?,?,?,?)",
+            (owner, receipt.run, time.time_ns() // 1_000_000, payload),
+        )
+        return {"state": "saved", "duplicate": False}
+
+
+def build_workload_router(config):
+    router = APIRouter(prefix="/api/workloads/v1")
+    transfers = Mailbox()
+    path = config.database
+    with closing(connect(path)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS wb_workload_receipts (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, run TEXT NOT NULL,
+          created_ms INTEGER NOT NULL, payload TEXT NOT NULL, UNIQUE(owner,run))""")
+        db.execute("CREATE INDEX IF NOT EXISTS wb_receipt_owner ON wb_workload_receipts(owner,seq)")
+
+    def writer(member=Depends(require_member)):
+        if member.role not in {"researcher", "maintainer", "admin"} or config.maintenance:
+            raise HTTPException(403)
+        return member
+
+    @router.get("/records")
+    def records(
+        before: int = Query(2**63 - 1, gt=0, le=2**63 - 1),
+        review: bool = False,
+        member=Depends(require_member),
+    ):
+        if review and member.user_id not in config.feedback_reviewer_ids:
+            raise HTTPException(403)
+        with closing(connect(path)) as db:
+            query = "SELECT seq,created_ms,payload,owner FROM wb_workload_receipts WHERE seq < ?"
+            args = (before,)
+            if not review:
+                query += " AND owner=?"
+                args += (member.user_id,)
+            batch = db.execute(query + " ORDER BY seq DESC LIMIT 51", args).fetchall()
+        return {
+            "items": [
+                dict(
+                    sequence=seq,
+                    saved_ms=at,
+                    receipt=json.loads(payload),
+                    mine=owner == member.user_id,
+                )
+                for seq, at, payload, owner in batch[:50]
+            ],
+            "before": batch[49][0] if len(batch) > 50 else None,
+            "reviewer": member.user_id in config.feedback_reviewer_ids,
+        }
+
+    @router.post("/records")
+    def publish(body: Receipt, member=Depends(writer)):
+        return save(path, member.user_id, body)
+
+    @router.delete("/records/{run}")
+    def withdraw(run: Key, member=Depends(writer)):
+        with closing(connect(path)) as db, db:
+            removed = db.execute(
+                "DELETE FROM wb_workload_receipts WHERE owner=? AND run=?", (member.user_id, run)
+            )
+            if not removed.rowcount:
+                raise HTTPException(404)
+        return {"state": "withdrawn"}
+
+    @router.post("/accept")
+    def accept(body: Transfer, member=Depends(writer)):
+        # Require the signed-in browser and a fresh CSRF check again on the committing poll.
+        state, item = transfers.accept(body.challenge, member.user_id)
+        if item is not None:
+            save(path, member.user_id, item)
+            transfers.complete(body.challenge, member.user_id)
+        return {"state": "saved" if item is not None else state}
+
+    @router.post("/deposit")
+    async def deposit(request: Request):
+        # A random, single-use terminal proof is required for this write-only in-memory slot.
+        # An authenticated member must first accept its digest; no cookie can substitute for it.
+        auth = request.headers.getlist("authorization")
+        if (
+            config.maintenance
+            or "cookie" in request.headers
+            or len(auth) != 1
+            or request.headers.getlist("origin") != [config.origin]
+            or not re.fullmatch(r"Workload [a-f0-9]{64}", auth[0])
+        ):
+            raise HTTPException(403)
+        raw = await request.body()
+        if len(raw) > 4096 or request.headers.get("content-type") != "application/json":
+            raise HTTPException(400)
+        try:
+            data = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise HTTPException(400) from None
+        if not isinstance(data, dict):
+            raise HTTPException(422)
+        return {"state": transfers.offer(auth[0][9:], data)}
+
+    return router

@@ -137,6 +137,14 @@ it("generates distinct commands, lets the user override and carries the plan int
   assert.equal(get(".ex-mod").value, mod);
   const pre = [...root.querySelectorAll(".ex-commands section")].map(s => s.querySelector("pre").textContent);
   assert.equal(new Set(pre.map(s => s.match(/--output (\S+)/)[1])).size, 4);
+  const tags = pre.map(s => s.match(/--record-id ([a-f0-9]{32}) --offer-return/)[1]);
+  assert.equal(new Set(tags).size, 1);
+  const plans = new Set();
+  win.studioSite.remember = intent => plans.add(intent.study);
+  assert.equal(plans.size, 0);
+  get(".ex-commands summary").click();
+  assert.deepEqual([...plans], [tags[0]]);
+  delete win.studioSite.remember;
   assert.equal(pre.filter(s => s.includes("--arm on")).length, 2);
   assert.equal(pre.filter(s => s.includes("contrast.requests")).length, 2);
   select(get(".ex-type"), "implementation");

@@ -53,6 +53,7 @@ from .security import RequestBoundary, StaticCacheToken, error_response
 from .site_budget import SiteBudget
 from .site_budget_api import SiteBudgetBoundary
 from .web import WorkbenchStaticFiles
+from .workload_receipts import build_workload_router
 
 LOG = logging.getLogger(__name__)
 BACKEND_SOURCE_COMMIT = read_build_commit()
@@ -369,6 +370,7 @@ def create_app(
             application.router.routes = list(base_routes)
             application.include_router(auth.router)
             application.include_router(research.router)
+            application.include_router(build_workload_router(config))
             kb_store = runtime_router = outbox_task = maintenance_task = reports_task = None
             cold_scheduler = pull_runner = unstarted_reconciler = feedback_scheduler = None
             local_files_task = local_files_worker = None
@@ -978,7 +980,7 @@ def create_app(
             (
                 request.method not in {"GET", "HEAD", "OPTIONS"}
                 and (
-                    path.startswith(("/api/research/", "/api/admin/"))
+                    path.startswith(("/api/research/", "/api/admin/", "/api/workloads/"))
                     or (v4 and path.startswith(("/api/agent/", "/api/feedback/")))
                 )
             )

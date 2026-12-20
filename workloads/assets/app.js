@@ -29719,7 +29719,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      '<dt>STUDIO_TOKENIZER_SHA256、STUDIO_CONTEXT</dt><dd>实际服务分词器文件的 SHA-256 与上下文上限。须和构造时的词表、模板一致。</dd>'+
      '<dt>STUDIO_REQUESTS、STUDIO_OUTPUT_CAP</dt><dd>每次实验获准的请求总数、输出 token 总上限。</dd><dt>STUDIO_SECONDS、STUDIO_TIMEOUT</dt><dd>每次实验总时限、单请求时限，单位为秒。</dd>'+
      '<dt>STUDIO_PARALLEL、STUDIO_FAILURES</dt><dd>并发数和最多允许的失败次数。实际并发不会超过失败上限。</dd><dt>STUDIO_OUT</dt><dd>已有的私有目录，每个方案请用新目录，各组将写到独立子目录。</dd></dl></details>'+
-     '<div class="ex-commands"></div><p>完成后，从实验目录取回 studio-report.json。发生中断时先核查日志，禁止自动重试。</p><a href="#runs">去实验记录，保存方案或导入报告 →</a>';
+     '<div class="ex-commands"></div><p>完成后，从实验目录取回 studio-report.json。发生中断时先核查日志，禁止自动重试。</p><a href="#runs">查看实验记录与回传结果 →</a>';
    const get=name=>d.querySelector(".ex-"+name);
    const picker=get("file"),mod=get("mod"),commands=get("commands"),kind=get("type"),other=get("other"),second=get("second");
    const override=get("manual").querySelector("input");
@@ -29792,7 +29792,18 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      const steps=kind.value==="implementation"?[[selected,"on",chosen],[selected,"on",alt]]:
        datasets.flatMap(group=>kind.value==="load"?[[group,chosen?"on":"off",chosen]]:
          chosen?[[group,"off",chosen],[group,"on",chosen]]:[[group,"off",null]]);
-     intent={config,recipe,route:location.hash,kind:steps.length===1?"single":kind.value,steps:[]};
+     const study=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+     intent={study,config,recipe,route:location.hash,kind:steps.length===1?"single":kind.value,steps:[]};
+     const snapshot=intent;
+     const status=document.createElement("p");status.className="auto-record-status";status.setAttribute("role","status");
+     status.textContent="查看或复制命令会自动建立一条待运行记录。运行结束后，终端会询问是否回传摘要，默认仅保留在服务器。";
+     if(window.studioSite?.remember)commands.append(status);
+     const remember=()=>{
+       if(!commands.isConnected||snapshot!==intent||!window.studioSite?.remember)return;
+       status.textContent=window.studioSite.remember(snapshot)
+         ?"已自动保存到本机实验记录 · "+study.slice(0,8)+"。运行后由你选择是否回传。"
+         :"当前浏览器无法保存计划。运行结束后仍可使用服务器生成的记录。";
+     };
      for(const [i,[group,arm,m]] of steps.entries()){
        const file=group[0],component=m?.id||"baseline";
        const label=describe(group)+" · "+(m?m.name+" "+(arm==="on"?"开启":"关闭"):"无 MOD");
@@ -29802,16 +29813,19 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        const params=[["port","PORT"],["model","MODEL"],["environment","ENV"],["tokenizer-sha256","TOKENIZER_SHA256"],
           ["context","CONTEXT"],["max-requests","REQUESTS"],["max-output-tokens","OUTPUT_CAP"],["parallel","PARALLEL"],
           ["duration-s","SECONDS"],["timeout-s","TIMEOUT"],["max-failures","FAILURES"]].map(([k,v])=>'--'+k+' "$'+'{STUDIO_'+v+':?}"').join(" ");
-       const line='python -I -m vllm_hust_benchmark.studio_experiment '+where+' --arm '+arm+' --mod '+component+' '+params+(routes.length?' --routes-json "${STUDIO_ROUTES:?}"':"")+' --output "$'+'{STUDIO_OUT:?}/'+(i+1)+'-'+arm+'"'+(score?" --score":"");
+       const line='python -I -m vllm_hust_benchmark.studio_experiment '+where+' --arm '+arm+' --mod '+component+' '+params+(routes.length?' --routes-json "${STUDIO_ROUTES:?}"':"")+' --output "$'+'{STUDIO_OUT:?}/'+(i+1)+'-'+arm+'"'+(score?" --score":"")+" --record-id "+study+" --offer-return";
        const block=document.createElement("section");commands.append(block);
        block.innerHTML='<h4>'+h(label)+'</h4><button type="button">复制预检命令</button><details><summary>查看命令与授权执行步骤</summary><pre>'+h(line)+'</pre>'+
          '<p>预检不发送。核对预算和实验条件、获得运行许可后，将本次返回的 confirm 赋给 STUDIO_CONFIRM，再运行下方命令。两次确认值不能混用。</p><pre>'+h(line+' --send --confirm "$'+'{STUDIO_CONFIRM:?}"')+'</pre></details>';
        const b=block.querySelector("button");
-       b.onclick=async()=>{try{await navigator.clipboard.writeText(line);b.textContent="已复制预检命令";}catch{block.querySelector("details").open=true;}};
+       const panel=block.querySelector("details");
+       panel.addEventListener("toggle",()=>{if(panel.open)remember();});
+       panel.querySelector("summary").addEventListener("click",remember);
+       b.onclick=async()=>{remember();try{await navigator.clipboard.writeText(line);b.textContent="已复制预检命令";}catch{block.querySelector("details").open=true;}};
      }
    }
    const link=d.querySelector('a[href="#runs"]');
-   link.onclick=()=>{pending=intent;};
+   link.onclick=()=>{pending=intent;if(intent)window.studioSite?.remember?.(intent);};
    d.addEventListener("change",()=>{pending=intent;});
    picker.onchange=select;
    other.onchange=second.onchange=render;
@@ -29865,6 +29879,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      [r.config,r.plan,r.conditions,r.result_sha256,r.journal_sha256,r.responses].every(hex)&&
      /^[a-f0-9]{32}$/.test(r.run)&&["off","on"].includes(r.arm)&&typeof r.mod==="string"&&/^[a-z0-9-]+$/.test(r.mod)&&
      Array.isArray(r.rows)&&r.rows.length>0&&r.rows.length<=5000);
+   if(r.study!=null)check(typeof r.study==="string"&&/^[0-9a-f]{32}$/.test(r.study));
    if(r.columns!==columns)throw Error("报告列定义或顺序不符，请用配套执行器重新导出。");
    check(r.arm!=="on"||r.mod!=="baseline");
    if("environment" in r||"group" in r||"inputs" in r)
@@ -30058,7 +30073,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        if(new Set(next.map(x=>x.run)).size!==next.length)throw Error("无法比较。不能重复添加同一次运行。");
        if(intent){
          const index=r=>intent.steps.findIndex(s=>s.group===r.group&&s.arm===r.arm&&s.mod===r.mod);
-         if(next.some(r=>(intent.config&&r.config!==intent.config)||index(r)<0)||new Set(next.map(index)).size!==next.length)
+         if(next.some(r=>(intent.config&&r.config!==intent.config)||(intent.study&&r.study&&r.study!==intent.study)||index(r)<0)||new Set(next.map(index)).size!==next.length)
            throw Error("无法比较。报告与选定的负载组或 MOD 不一致。");
          next.sort((a,b)=>index(a)-index(b));
        }
@@ -30076,6 +30091,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
            }))
          });
        }
+       if(window.studioSite?.observed)window.studioSite.observed(next,intent,card);
        records=next;
      }catch(e){
        if(id===version)out.textContent=/^(无法比较|请选择|评分与|报告列)/.test(e.message)?"报告核对失败。"+e.message:"报告核对失败。请检查文件是否完整、版本是否匹配。";
@@ -30084,7 +30100,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      }
    };
  }
- Studio.experiment={filesFor,mount,intake};
+ Studio.experiment={filesFor,mount,intake,readReport:parse};
 })();
 
 ;

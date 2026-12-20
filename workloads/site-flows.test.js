@@ -2,6 +2,17 @@ import {readFileSync} from "node:fs";
 import {expect,it} from "vitest";
 import {allocate,parseIntent} from "./recipe.js";
 import {readTrace} from "./traffic.js";
+import {checkRecord} from "./history.js";
+
+it("rejects invented successes, private fields and ambiguous receipts",()=>{
+  const sha="0".repeat(64),id="1".repeat(32);
+  const r={version:1,study:id,run:id,config:sha,plan:sha,inputs:sha,environment:sha,conditions:sha,result:sha,
+    arm:"off",mod:"baseline",group:null,planned:4,success:2,correct:2,ttft_ms:1,tpot_ms:null,tail_ms:2,output_tokens:2,elapsed_ns:2000000};
+  expect(checkRecord(r)).toEqual(r);
+  for(const patch of [{correct:4},{success:5},{prompt:"unsafe"},{ttft_ms:null},{arm:"on"},{study:null}]){
+    expect(()=>checkRecord({...r,...patch})).toThrow();
+  }
+});
 
 it("keeps the experimental notebook and the actual public recorder in the release",()=>{
   expect(readFileSync("workloads/index.html","utf8")).toContain('data-view="runs">实验记录');
