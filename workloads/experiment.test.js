@@ -40,14 +40,16 @@ it("uses the benchmark file index for both the catalog and the command panel", (
   const available = new Set(Object.keys(studio.experimentIndex));
   for (const row of entries) {
     const id = studio.workloads.configId(row);
-    assert.equal(row.transfer === "request", available.has(id), row.key);
+    assert.equal(["request","adapters","common"].includes(row.transfer), available.has(id), row.key);
     available.delete(id);
   }
   assert.equal(available.size, 0);
   const beir = entries.filter(r => r.sources.includes("BEIR_NFCORPUS"));
   assert.equal(beir.length, 3);
-  assert.equal(studio.topics.coverage("BEIR_NFCORPUS").formats.request, 0);
-  for (const row of beir) assert.equal(open(row).querySelector(".ex-file"), null);
+  assert.equal(studio.topics.coverage("BEIR_NFCORPUS").formats.request, 3);
+  for (const row of beir) assert.ok(open(row).querySelector(".ex-commands pre"));
+  const blocked = entries.find(r => r.local.mode === "placement_pair");
+  assert.equal(open(blocked).querySelector(".ex-file"), null);
 });
 
 it("synchronizes evidence, input file, plot and MOD commands on DuReader", () => {
@@ -76,7 +78,7 @@ it("synchronizes evidence, input file, plot and MOD commands on DuReader", () =>
   assert.match(reason(), /5,813/);
 });
 
-function report(changes) {
+function report(changes, run = {}) {
   const digest = "d".repeat(64);
   const score = {
     schema: "studio-mmlu-projected-quality/v1", extractor: "a".repeat(40),
@@ -92,7 +94,7 @@ function report(changes) {
     rows: [
       [42, 0, 1, 2, 3, 4, 2, 0, "ok"], [64, 0, 2, 3, 4, 5, 2, 0, "ok"],
       [42, 0, 3, null, null, 5, 0, null, "error"], [64, 0, null, null, null, null, 0, null, "not_sent"],
-    ], score,
+    ], score, ...run,
   });
   // Recompute the envelope so a rejection must come from content validation.
   const sha256 = createHash("sha256").update(payload).digest("hex");
@@ -105,6 +107,7 @@ it("rejects impossible grades even with a valid digest and clears prior comparis
   root.append(win.document.createElement("div"));
   studio.experiment.intake(root.firstChild);
   const input = root.querySelector("input[multiple]");
+  root.querySelector("button").click();
   async function read(changes) {
     Object.defineProperty(input, "files", { configurable: true, value: [report(changes)] });
     await input.onchange({ target: input });
@@ -121,5 +124,53 @@ it("rejects impossible grades even with a valid digest and clears prior comparis
     await read(changes);
     assert.equal(root.querySelector("table"), null);
     assert.match(root.querySelector("[aria-live]").textContent, /评分/);
+  }
+});
+
+it("generates distinct commands, lets the user override and carries the plan into comparison", () => {
+  const root = open(studio.instanceFinder.entries.find(r => r.key === "query_pair/depth/1"));
+  const get = q => root.querySelector(q);
+  const mod = "pyramidkv-ascend-migration";
+  select(get(".ex-type"), "interaction");
+  get('[data-mod="' + mod + '"] button').click();
+  assert.equal(get(".ex-mod").value, mod);
+  const pre = [...root.querySelectorAll(".ex-commands section")].map(s => s.querySelector("pre").textContent);
+  assert.equal(new Set(pre.map(s => s.match(/--output (\S+)/)[1])).size, 4);
+  assert.equal(pre.filter(s => s.includes("--arm on")).length, 2);
+  assert.equal(pre.filter(s => s.includes("contrast.requests")).length, 2);
+  select(get(".ex-type"), "implementation");
+  get(".ex-manual input").click();
+  select(get(".ex-second"), "prefix-router-migration");
+  assert.equal(root.querySelectorAll(".ex-commands section").length, 2);
+  get('.experiment-steps a[href="#runs"]').onclick();
+  const holder = win.document.createElement("div");
+  holder.append(win.document.createElement("div"));
+  studio.experiment.intake(holder.firstChild);
+  assert.equal(holder.querySelectorAll(".ex-plan li").length, 2);
+});
+
+it("compares only compatible groups, including an unordered complete 2x2 design", async () => {
+  const root = win.document.createElement("div");
+  root.append(win.document.createElement("div"));
+  studio.experiment.intake(root.firstChild);
+  const input = root.querySelector("input[multiple]");
+  root.querySelector("button").click();
+  const run = (id, group, arm, extra={}) => report({}, {
+    run: id.repeat(32), group, arm, mod: "pyramidkv-ascend-migration",
+    inputs: group.repeat(64), plan: group.repeat(64), environment: "e".repeat(64),
+    conditions: group.repeat(64), ...extra,
+  });
+  const a=run("1","a","off"), b=run("2","a","on"), c=run("3","b","off"), d=run("4","b","on");
+  async function read(files) {
+    Object.defineProperty(input, "files", { configurable: true, value: files });
+    await input.onchange({ target: input });
+    return root.querySelector("table");
+  }
+  assert.ok(await read([a,c]));
+  assert.ok(await read([a,b]));
+  assert.ok(await read([b,run("5","a","on",{mod:"other"})]));
+  assert.equal((await read([d,b,c,a])).querySelectorAll("th").length, 8);
+  for(const invalid of [[a,d],[a,a],[a,b,a,d],[a,b,c,run("5","b","on",{environment:"f".repeat(64)})]]) {
+    assert.equal(await read(invalid), null);
   }
 });

@@ -3748,7 +3748,6 @@ body .trial-panel button.trial-submit:focus-visible,body button.server-copy:focu
 .wp-pair .wp-grid-result b{color:#1744b5}
 .wp-pair .wp-scroll{overflow:auto}
 .wp-pair .wp-scroll th:first-child{position:sticky;left:0}
-.pf-empty{background:#f0f5ff;padding:14px;border-radius:10px}
 .mm-actions .server-steps{flex-basis:100%}
 @media(max-width:640px){.trial-panel button.trial-submit,.mm-actions .server-copy{width:100%}.wp-pair select{font-size:14px}}
 
@@ -3770,7 +3769,7 @@ body .trial-panel button.trial-submit:focus-visible,body button.server-copy:focu
 #view-runs .x-box{min-width:0}
 #view-runs .x-box>summary{cursor:pointer;font-weight:650;color:#183c78}
 .contrast-command{border:1px solid #ccdcf4;border-radius:12px;background:#f7faff;padding:14px;margin-block:14px}
-#fx-main[hidden],#at-directory[hidden],.pf-panel[hidden]{display:none!important}
+#fx-main[hidden],#at-directory[hidden]{display:none!important}
 
 #view-atlas .atlas>[hidden],.studio-ext .x-file[hidden],#view-runs .x-box[hidden],#fr-read[hidden]{display:none!important}
 .studio-ext article.x-box:has(>label.x-file[hidden] input[accept=".zip"]):not(:has(button,select,textarea,input:not([accept=".zip"]))){display:none}
@@ -3796,3 +3795,13 @@ body .trial-panel button.trial-submit:focus-visible,body button.server-copy:focu
 .ex-table td,.ex-table th{padding:12px;border-bottom:1px solid #dce6f9}
 .ex-table th{background:#eef4ff;color:#1c386a}
 .ex-table :is(td,th):first-child{text-align:left}
+.ex-fields label[hidden],.experiment-review label[hidden],.experiment-steps .ex-manual[hidden]{display:none}
+.experiment-steps label.ex-manual{display:flex;align-items:center;gap:8px;margin:12px 0}
+.ex-manual input{width:18px;height:18px;flex:none}
+.ex-limit,.ex-bind,.experiment-review [aria-live],.ex-plan,.mm-heading span{overflow-wrap:anywhere}
+.experiment-steps .ex-condition:not(:empty),.ex-plan:not(:empty){padding:10px 14px;background:#edf4ff;color:#163964;border-radius:10px}
+.ex-plan li{margin-block:6px}
+.ex-commands section{border-top:1px solid #d9e2f1;padding-bottom:12px}
+.experiment-review>button{margin:14px 0}
+.mm-grid article>button{align-self:flex-start;border:1px solid #b5cbed!important;background:#f1f6ff!important;color:#12439c!important;border-radius:8px;padding:9px 13px;font-weight:650;margin:10px 0}
+.mm-grid article>button:hover{background:#dfeaff!important}
