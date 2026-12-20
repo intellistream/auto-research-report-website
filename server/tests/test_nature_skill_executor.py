@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+import threading
 from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
@@ -734,6 +735,51 @@ def test_last_instant_admission_rechecks_permissions_lease_and_quota_zero_http(
         )
         assert all(r["status"] != "consumed" for r in manifest_body["receipts"])
         assert db.execute("SELECT count(*) FROM agent_skill_artifacts").fetchone()[0] == 0
+
+
+def test_repeated_cancellation_during_preparation_releases_unsent_reservation(
+    runs, env, go, monkeypatch
+):
+    executor = runs.runner.executor
+    prepare = executor._prepare
+    produce = OpenAICompatibleAnswerLLMClient._produce
+
+    async def interrupt(client, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        reserved, release = asyncio.Event(), threading.Event()
+
+        def hold_result(*args):
+            call = prepare(*args)
+            loop.call_soon_threadsafe(reserved.set)
+            assert release.wait(5)
+            return call
+
+        monkeypatch.setattr(executor, "_prepare", hold_result)
+        task = asyncio.create_task(produce(client, *args, **kwargs))
+        try:
+            await asyncio.wait_for(reserved.wait(), timeout=5)
+            task.cancel()  # Transport deadline.
+            await asyncio.sleep(0)  # Let the first cancellation reach the shield.
+            task.cancel()  # Stage deadline during cleanup.
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        raise TimeoutError
+
+    monkeypatch.setattr(OpenAICompatibleAnswerLLMClient, "_produce", interrupt)
+    initial, _ = wf.create(runs)
+    assert wf.get(runs, initial).json()["state"] == "partial"
+    assert go.calls == []
+    (call,) = calls(runs)
+    assert call["state"] == "not_started"
+    assert env.control.site_budget.summary()["reserved"] == dict(tokens=0, cost_nusd=0)
+    with env.control.connection() as db:
+        usage = db.execute(
+            "SELECT state,charged_turn FROM wb_agent_usage_ledger WHERE turn_id=?",
+            (call["turn_id"],),
+        ).fetchone()
+        assert tuple(usage) == ("released", 0)
 
 
 def test_phase_deadline_before_http_is_resumable_and_reservations_are_released(
