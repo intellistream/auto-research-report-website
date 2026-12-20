@@ -2,6 +2,14 @@
 
 主站和 Pages 仍从顶栏进入 `workloads/index.html`。从数据集找负载，或从优化方向、MOD 反查配置。详情页给出机制依据、适用条件和服务器命令。推荐顺序表示建议试验的顺序，不能推断已经加速。
 
+## 技术方向导航
+
+`#catalog` 可直达 15 个技术方向，支持搜索 89 个研究问题。展开筛选可从 应用场景或 17 个跨方向专题查找。推荐负载和相关 MOD 沿用既有用途证据，问题本身不作运行参数。
+
+- 从 `#catalog/domain/separation/R61` 查看 AF 分离的对照条件、可借用的材料和缺少的观测。用 `#instances/domain/separation` 筛选负载，用 `#catalog/mods/domain/separation` 反查相关实现。
+- 选择数据集「相关负载」后也能按方向筛选。单份配置可用于多个方向，跨方向汇总须按配置去重。没有直接配置的题仍可检索。
+- 分类来源为负载研究仓的 `docs/研究协作/研究方向对照.md`。在源仓用 `workload-preparation/tools/update_studio_directions.py --check` 检查同步后，再导出网页脚本、样式及完整性摘要。
+
 ## 验证入口
 
 - `#library` 搜索 FrontierScience 或 GSM8K，切换数据集并进入相关负载。

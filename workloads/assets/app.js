@@ -3338,6 +3338,7 @@
       if (section && !Studio.navAtlas.contains(section,item.id)) return [];
       const matchedQuestion = !q || words([item.id, item.title, item.question, item.minimum_information, Studio.guideText.purpose.get(item.id)?.[0]].join(" ")).includes(q);
       const uses = item.uses.filter((use) =>
+        (!section || Studio.navAtlas.contains(section,item.id,use.id)) &&
         (matchedQuestion || words(use.title + " " + use.id).includes(q)) &&
         (!state.factor || matchingRoles(use, state.factor, role).length));
       return uses.length ? [{ ...item, uses }] : [];
@@ -3351,7 +3352,7 @@
       legacyMatches(item, q) && (!section || item.targets.some((target) => Studio.navAtlas.contains(section,target.direction_id)))) : [];
     show("di-old-results", oldResults.length ? "<h3>旧词与迁移</h3>" + oldResults.map((item) =>
       link(useRoute(item.id), item.title + " · " + item.action)).join("") : "");
-    el("di-count").textContent = (state.old ? "" : results.length + " 个方向 · " + countUses(results) + " 个用途") +
+    el("di-count").textContent = (state.old ? "" : results.length + " 个实验条目 · " + countUses(results) + " 个用途") +
       (oldResults.length ? (state.old ? "" : " · ") + oldResults.length + " 条历史迁移" : "");
     if (!results.length && !oldResults.length)
       show("di-results", note("没有匹配的用途或旧词。请调整搜索条件。"));
@@ -3385,7 +3386,7 @@
     const migration = index.legacy.filter((item) => item.targets.some((target) =>
       target.direction_id === direction.id && target.use_id === use.id));
     show("di-detail",
-      '<div class="rs-eyebrow">'+Studio.navAtlas.link("catalog/domain/"+Studio.navAtlas.domain(direction.id).id,Studio.navAtlas.domain(direction.id).name)+'</div>'+
+      '<div class="rs-eyebrow">'+Studio.navAtlas.breadcrumbs(direction.id,use.id)+'</div>'+
       "<h2>" + h(direction.title) + "</h2>" +
       (direction.uses.length>1?'<nav class="x-row di-uses" aria-label="方向下的具体用途">' + tabs + "</nav>":"") +
       Studio.research.direction(direction,use)+
@@ -3542,12 +3543,12 @@
   function open(id, step, extra) {
     if(!id){id="E02";step="eviction";}
     state = { old: id === "legacy" || legacy.has(id), factor: id === "factor" ? step : null };
-    show("di-filters", choose("di-section", "技术领域", [["", "全部领域"], ...Studio.navAtlas.domains.map(item=>[item.id,item.name])]) +
+    show("di-filters", choose("di-section", "技术方向", Studio.navAtlas.groupOptions()) +
       (state.factor ? choose("di-role", "因素角色", [["", "全部"], ...Object.entries(roles)]) : ""));
     bind("di-section", renderList, "change");
     if (state.factor) bind("di-role", renderList, "change");
     if (id === "section") fill("di-section", ({A:"app",EF:"kv"})[step]||"");
-    if(questions.has(id))fill("di-section",Studio.navAtlas.domain(id)?.id||"");
+    if(questions.has(id))fill("di-section",Studio.navAtlas.domain(id,step||"main")?.id||"");
     fill("di-query", legacy.has(id) ? id : "");
     renderList();
     document.querySelector(".di-layout").classList.toggle("has-selection",questions.has(id));
@@ -11542,7 +11543,7 @@ Studio.sentenceInputs={marcoPanel,marcoInit,mount:d=>{bank=d;},source,panel,init
   function supplemental(filters){
     const lb=Studio.research.db().longbench_qasper;
     const words="longbench v1 qasper 论文 问答 长文 长输入 预填充 分块 输入长度 单组 D03".toLowerCase();
-    return lb&&(!filters.source||filters.source==="LONGBENCH")&&
+    return lb&&(!filters.domain||Studio.navAtlas.contains(filters.domain,"D03","main"))&&(!filters.source||filters.source==="LONGBENCH")&&
       (!filters.kind||filters.kind==="text_view")&&(!filters.use||filters.use==="D03/main")&&
       (!filters.output||filters.output==="tokens")&&!filters.transfer&&
       (!filters.family||filters.family==="shape")&&
@@ -11603,7 +11604,7 @@ Studio.sentenceInputs={marcoPanel,marcoInit,mount:d=>{bank=d;},source,panel,init
     const related=Studio.workloads.mount(entries);
     let page=0;
     const size=36;
-    const fields=["q","use","source","kind","output","family","factor","transfer"];
+    const fields=["q","use","source","kind","output","family","factor","transfer","domain"];
     function matching(f){
       const {q:query,use,source:sid,kind,output:format}=f;
       const q=query.trim().toLowerCase().split(/\s+/);
@@ -11626,6 +11627,7 @@ Studio.sentenceInputs={marcoPanel,marcoInit,mount:d=>{bank=d;},source,panel,init
         }
         const f=saved.filters;
         if(f&&["q","use","source","kind","output"].every(k=>k in f)&&Object.keys(f).length===5)Object.assign(f,{family:"",factor:"",transfer:""});
+        if(f&&fields.every(k=>k==="domain"||Object.hasOwn(f,k))&&!Object.hasOwn(f,"domain"))f.domain="";
         if(!f||Object.keys(f).length!==fields.length||fields.some(k=>typeof f[k]!=="string"||
           (k==="q"?f.q.length>256||/[\r\n]/.test(f.q):
           !Array.from(el("instance-"+k).options).some(o=>o.value===f[k]))))throw Error();
@@ -11687,7 +11689,7 @@ Studio.sentenceInputs={marcoPanel,marcoInit,mount:d=>{bank=d;},source,panel,init
     el("instance-q").addEventListener("input",render);
     for(const k of fields.slice(1))el("instance-"+k).addEventListener("change",render);
     el("instance-reset").addEventListener("click",()=>{
-      for(const k of ["q","use","source","kind","output","family","factor","transfer"])el("instance-"+k).value="";
+      for(const k of ["q","use","source","kind","output","family","factor","transfer","domain"])el("instance-"+k).value="";
       render();
     });
     render();
@@ -24188,7 +24190,7 @@ gateway.save("window.json", authorized=True, limit_ms=500)</pre>
       ? links.filter(([key]) => ["library", "quantity", "papers", "cases", "growth"].includes(key))
       : links;
     const tasks=[
-      ["catalog","按优化方向选负载","查看优化生效的条件、推荐负载和实验对照。","研究方向"],
+      ["catalog","按优化方向选负载","从 15 个技术方向查找研究问题、候选负载与对照方法。","研究方向"],
       ["catalog/mods","按 MOD 找负载","查实现、仓库和使用条件，找到适合做对照的负载。","优化实现"],
       ["instances","使用已有负载","比较请求内容、发送顺序和参数，选一套配置。","负载库"],
       ["library","研究数据集","按名称查找数据集，查看分布、可用负载和实验方法。","数据集"],
@@ -25749,7 +25751,7 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
     const view=s.mode==="case"?Studio.figures.view(r.label):null;
     const source=id=>Studio.core.state.sourceById.has(id)?'<a href="#profiles/'+h(id)+'">'+h(id)+' ↗</a>':'<span>'+h(id)+'</span>';
     const reasons=evidence(r);
-    return '<div class="wl-head"><a href="#instances">← 负载库</a><div class="rs-pills">'+r.uses.map(x=>'<a href="#'+h(x.url)+'">'+h(x.title)+' ↗</a>').join("")+'</div></div>'+
+    return '<div class="wl-head"><a href="#instances">← 负载库</a><div class="rs-pills">'+Studio.navAtlas.groupNames(r.uses.map(x=>x.direction+"/"+x.use)).map(g=>Studio.navAtlas.link("catalog/domain/"+g.id,g.name)).join("")+r.uses.map(x=>'<a href="#'+h(x.url)+'">'+h(x.title)+' ↗</a>').join("")+'</div></div>'+
       '<header class="wl-title"><div class="rs-eyebrow">'+formats[t]+'</div><h1>'+h(Studio.workloadMethod(r))+'</h1><p>'+h(question)+'</p><div class="rs-pills"><a class="rs-go" href="#'+h(s.mode==='prefix_pair'?'instances/rotation':/^catalog\/[A-J]\d\d\/[^/]+$/.test(r.route)?r.route+"/tools":r.route)+'">'+(window.studioSnapshot?"查看离线设置":"自定义参数")+' →</a><button id="wl-spec">保存配置</button></div></header>'+
       Studio.workloadPlots.detail(r)+variableTable(r,u)+
       '<div class="wl-body"><section><h2>为什么选它</h2><p>'+h(why)+'</p>'+
@@ -25777,7 +25779,8 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
     const opts=all.filter(f=>entries.some(r=>relevant.get(r).has(f.ref))).map(f=>[f.ref,f.name]);
     el("wl-shelf").innerHTML='<div class="wl-cats">'+categories.map(([id,name,desc],i)=>
       '<a href="#instances/family/'+id+'"><small>'+String(i+1).padStart(2,"0")+'</small><div><b>'+name+'</b><span>'+desc+'</span></div></a>').join("")+'</div>';
-    const filters=choose("instance-family","负载类别",[["","所有类别"],...cats])+
+    const filters=choose("instance-domain","技术方向",Studio.navAtlas.groupOptions())+
+      choose("instance-family","负载类别",[["","所有类别"],...cats])+
       choose("instance-factor","相关因素",[["","所有因素"],...opts])+
       choose("instance-transfer","运行方式",[["","所有方式"],...Object.entries(formats)]);
     el("instance-finder").firstElementChild.insertAdjacentHTML("afterbegin",filters);
@@ -25809,7 +25812,7 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
       field.dispatchEvent(new Event("change"));
       requestAnimationFrame(()=>el("instance-finder").scrollIntoView({block:"start",behavior:"instant"}));
     };
-    return (r,f)=>!((f.factor&&!relevant.get(r).has(f.factor))||(f.transfer&&f.transfer!==r.transfer)||(f.family&&f.family!==r.family));
+    return (r,f)=>!( (f.domain&&!r.uses.some(u=>Studio.navAtlas.contains(f.domain,u.direction,u.use)&&(!f.use||u.direction+"/"+u.use===f.use)))||(f.factor&&!relevant.get(r).has(f.factor))||(f.transfer&&f.transfer!==r.transfer)||(f.family&&f.family!==r.family));
   }
   Studio.workloads={configId,variableGuide,mount,transfer,anchor,recommend,title,formats,detail,open:()=>{}};
 })();
@@ -26688,7 +26691,7 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
       });
     }
   }
-  function directory(root,data,requested){
+  function directory(root,data,requested,group){
     node(root,"h1","按 MOD 找负载");
     const counts=new Map(data.rows.map(m=>[m.id,0]));
     for(const matches of Object.values(data.mechanisms.matches)){
@@ -26699,6 +26702,11 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
     const tools=node(root,"div");tools.className="at-tools";
     const search=node(node(tools,"label","名称或机制"),"input");
     search.type="search";search.placeholder="例如 PyramidKV、前缀、路由";
+    const nav=Studio.navAtlas;
+    const area=node(node(tools,"label","技术方向"),"select");
+    area.className="mod-direction";
+    for(const [k,v] of nav.groupOptions())area.add(new Option(v,k));
+    if(requested==="domain")area.value=nav.byKey(group)?.id||"";
     const role=node(node(tools,"label","组件类型"),"select");
     for(const [k,v] of Object.entries(roles))role.add(new Option(v,k));
     role.add(new Option("全部类型",""));
@@ -26711,6 +26719,8 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
       const item=data.rows.find(m=>m.id===pick.value);
       if(!item){panel.textContent="没有匹配项。请更换关键词或切换到全部类型。";return;}
       show(panel,item,data);
+      const groups=nav.groupNames(item.uses);
+      if(groups.length)panel.insertAdjacentHTML("afterbegin",nav.row(groups.map(d=>nav.link("catalog/domain/"+d.id,d.name)).join("")));
       const more=panel.querySelector(".mm-reverse");
       if(more&&counts.get(item.id))more.open=true;
       if(item.evidence.visibility==="unverified")node(panel,"p","尚缺实现原件，不能进入试验推荐。");
@@ -26718,14 +26728,14 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
     function render(id){
       const q=search.value.trim().toLowerCase();
       pick.replaceChildren();
-      const items=data.rows.filter(m=>(!role.value||m.role===role.value)&&[m.name,m.id,m.domain,m.mechanism].join(" ").toLowerCase().includes(q))
+      const items=data.rows.filter(m=>(!area.value||m.uses.some(k=>nav.byKey(area.value).paths.includes(k)))&&(!role.value||m.role===role.value)&&[m.name,m.id,m.domain,m.mechanism].join(" ").toLowerCase().includes(q))
         .sort((a,b)=>counts.get(b.id)-counts.get(a.id)||a.name.localeCompare(b.name,"zh-CN"));
       for(const m of items)pick.add(new Option(m.name+(m.role==="optimization"?" · "+counts.get(m.id)+" 份":""),m.id));
       if(items.some(x=>x.id===id))pick.value=id;
       choose();
     }
     function remember(){history.replaceState(null,"","#catalog/mods"+(pick.value?"/"+encodeURIComponent(pick.value):""));}
-    search.oninput=role.onchange=()=>{render();remember();};
+    search.oninput=role.onchange=area.onchange=()=>{render();remember();};
     pick.onchange=()=>{choose();remember();};
     render(requested);
   }
@@ -27210,20 +27220,55 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
 (() => {
   "use strict";
   const {h}=Studio.ui, db=()=>Studio.research.db();
+  // BEGIN research catalog
   const domains=[
-    ["kv","KV Cache 与推理状态管理","E01 E02 E03 E04 E05 E06 E07 F01 F02 F03","C01 C02 C03 D01 F04 G03","哪些历史值得留在显存里？什么情况下复用、淘汰或搬走？"],
-    ["routing","请求路由与调度","B01 B02 B03 C01 C02 C03 D01 D02 D03 D07","E02 I01 D04","请求交给谁、何时执行，如何兼顾吞吐与等待时间？"],
-    ["attention","注意力与长上下文","G03","A03 D03 H03 E05","长输入中哪些位置需要参与计算？如何降低长序列开销？"],
-    ["decode","解码与生成优化","G01 G02","A06 D05 E06","如何减少逐词生成的等待，同时满足格式和质量要求？"],
-    ["precision","模型压缩与量化","G05 G06","E04 F03","降低权重或计算精度、裁剪结构，能省多少资源？"],
-    ["parallel","分布式推理与并行计算","F04 H01 H02 H03 H06 H07 I01","H05 F01","如何把工作拆到多张卡，减少等待和数据交换？"],
-    ["moe","MoE 推理优化","H04 H05","H06 I05","当少数专家被频繁选中时，如何分配和传输任务？"],
-    ["runtime","算子与运行时优化","G04 G07 G08","G03 G02 I03","算子融合、图重放和主机供给在哪些输入形状下有效？"],
-    ["service","服务编排与资源管理","I02 I03 I04 I05 I06 J01","B01 B02 C03","需求变化或设备中断时，怎样维持服务、控制成本？"],
-    ["app","应用与复杂推理优化","A01 A02 A03 A04 A05 A06 A07 D04 D05 D06","G02 E07","检索、工具、多模态和多步任务如何改变模型的工作量？"]
-  ].map(([id,name,ids,related,why])=>({id,name,ids:ids.split(" "),related:related.split(" "),why}));
-  const domain=id=>domains.find(d=>d.ids.includes(id));
-  const contains=(id,dir)=>domains.some(d=>d.id===id&&[...d.ids,...d.related].includes(dir));
+    {"code":"01","id":"app","name":"应用与任务层优化","questions":[{"id":"R01","name":"模型选择与级联升级","check":"固定同一批任务和质量门槛，比较固定模型与分级调用","uses":["A01/main"],"factors":"完整渲染输入长度、参考续写长度、服务目标达标比例","mods":"—"},{"id":"R02","name":"检索召回与候选规模","check":"固定语料与排序器，改变召回数并核对相关证据","uses":["A02/main"],"factors":"证据相对位置、同源对象的不同题面数","mods":"—"},{"id":"R03","name":"检索重排与证据选择","check":"固定召回池，改排序，检查证据与答案","uses":["A02/main"],"factors":"证据相对位置、同源对象的不同题面数","mods":"—"},{"id":"R04","name":"上下文组织与压缩","check":"固定证据集合，改变裁剪或位置，查遗失信息","uses":["A03/main"],"factors":"完整渲染输入长度、提示组件新增 token、计划总上下文需求","mods":"—"},{"id":"R05","name":"工具选择与提示范围","check":"改变可见工具，检查必需接口覆盖和调用成功","uses":["A04/main"],"factors":"请求约束候选数、工具裁剪后的参考 API 覆盖率","mods":"—"},{"id":"R06","name":"推理预算与停止","check":"改变生成或分支预算，区分提前结束和截断","uses":["A06/main"],"factors":"原生父项的子项数、计划预留输出 token 上限、目标运行实际生成长度","mods":"—"},{"id":"R07","name":"任务结果复用","check":"比较重算与复用，加入答案过期和跨域拒绝","uses":["A07/main"],"factors":"同源对象的不同题面数、随轮历史 token 增量","mods":"—"},{"id":"R08","name":"工作流与依赖调度","check":"固定依赖与工具回执，比较并发顺序及整任务用时","uses":["D06/main"],"factors":"原生父项的子项数、原生声明的 Agent 通信边、每会话实际模型请求尝试数、同轮相邻模型调用输入长度增量、工具批次耗时","mods":"ANISE 任务感知推理（研）"},{"id":"R09","name":"多模态输入采样","check":"改变像素、帧数或时长，读回处理器输出及质量","uses":["A05/main"],"factors":"每请求原图数量、处理后的视觉 token 数、媒体相邻事件的有符号间隔","mods":"—"},{"id":"R10","name":"编码器组批与形状","check":"固定输入，改变组批，测填充、等待和编码用时","uses":["D04/encoder-padding","D04/main","D04/mixed-media"],"factors":"密集编码批次填充比、每请求原图数量、处理后的视觉 token 数","mods":"—"},{"id":"R11","name":"实时流式交互","check":"改变分片节拍与打断，测首段等待、卡顿及取消","uses":["D05/main"],"factors":"来源标注音频时长、解码后的输入音频时长、实际生成音频时长、媒体相邻事件的有符号间隔","mods":"—"},{"id":"R12","name":"输入输出处理管线","check":"固定请求与输出，拆分分词、序列化和流式发送成本","uses":[],"factors":"提示组件新增 token、对齐内容相对英语分词长度、原始单字段 token 长度、原始输入字段投影 token 长度","mods":"—"}]},
+    {"code":"02","id":"routing","name":"请求分发与路由优化","questions":[{"id":"R18","name":"跨实例请求放置","check":"轮询、最短队列、缓存亲和与联合策略比较","uses":["C01/main"],"factors":"组内共享完整前缀块、固定窗口输入工作量、严格递增到达组间隔、路由时已就绪前缀","mods":"Prefix Router 前缀感知路由"},{"id":"R19","name":"等待、回载或重算","check":"固定目的实例，改变状态就绪时刻，查真实等待","uses":["C02/main"],"factors":"组内共享完整前缀块、严格先后重访时间、严格递增到达组间隔、路由时已就绪前缀","mods":"KV 物化与重算"},{"id":"R20","name":"在途请求与会话迁移","check":"固定到达，比较迁移前后重算、传输和中断","uses":["C03/main"],"factors":"完整渲染输入长度、阶段实际 KV 传输字节、规划的每 rank 逻辑 KV 容量","mods":"—"}]},
+    {"code":"03","id":"scheduling","name":"请求调度与批处理优化","questions":[{"id":"R13","name":"请求准入与反压","check":"改变放行阈值，保留拒绝请求并观测队列","uses":["B01/main"],"factors":"严格递增到达组间隔、准备延迟后的剩余峰宽、同刻到达组大小、服务目标达标比例","mods":"—"},{"id":"R14","name":"会话与任务级准入","check":"固定后续依赖，比较逐请求和整会话承诺","uses":["B01/main","D06/main"],"factors":"每会话实际模型请求尝试数、观测会话活动时长、相邻轮次的观测事件空隙、同刻到达组大小","mods":"请求限流控制器"},{"id":"R15","name":"租户份额与公平调度","check":"改变权重，比较各租户达标率及最差等待","uses":["B02/main"],"factors":"固定窗口输入工作量、严格递增到达组间隔、服务目标达标比例","mods":"—"},{"id":"R21","name":"队列优先级排序","check":"固定准入与容量，改排序，查长短请求和饥饿","uses":["D01/main"],"factors":"完整渲染输入长度、严格递增到达组间隔、目标运行实际生成长度","mods":"短预填充尾段优先调度"},{"id":"R22","name":"运行请求抢占与恢复","check":"在相同压力下换抢占对象，测重算与任务进度","uses":["D01/main","E01/main"],"factors":"完整渲染输入长度、规划的每 rank 逻辑 KV 容量、计划预留输出 token 上限、目标运行实际生成长度","mods":"BidKV 缓存抢占策略、DLA 抢占策略（已归档）"},{"id":"R23","name":"动态组批与步预算","check":"改变可选成员和单步预算，查实际批次及有效工作量","uses":["D02/main"],"factors":"完整渲染输入长度、严格递增到达组间隔、同刻到达组大小","mods":"—"},{"id":"R24","name":"预填充与解码调度","check":"固定总预算改变分块与交错，查首字和逐词延迟","uses":["D03/main"],"factors":"固定窗口输入工作量、计划突发首秒输入工作量、短序列解码与长预填充同批比例、参考续写长度、服务目标达标比例","mods":"短请求预填充准入"},{"id":"R25","name":"请求切分与协作","check":"固定工作量改变切点，测协作收益与交接开销","uses":["D03/main"],"factors":"完整渲染输入长度、计划总上下文需求","mods":"—"},{"id":"R26","name":"多模型与适配器组批","check":"固定驻留策略，改变批内适配器种类和秩","uses":["D07/main"],"factors":"声明的 LoRA 秩、计划同批 LoRA 多样性、观测同批 LoRA 多样性、计划 LoRA 切换间隔","mods":"—"}]},
+    {"code":"04","id":"kv","name":"KV Cache 与推理状态管理","questions":[{"id":"R27","name":"状态分配与内存布局","check":"固定并发改变页和布局，查碎片、分配失败与峰值","uses":["E01/main"],"factors":"规划的每 rank 逻辑 KV 容量、计划总上下文需求","mods":"—"},{"id":"R28","name":"执行与驻留容量","check":"固定总资源分别改变可执行和可驻留数量","uses":["D02/main","E01/main"],"factors":"规划的每 rank 逻辑 KV 容量、计划预留输出 token 上限、计划总上下文需求","mods":"执行与常驻席位调优"},{"id":"R29","name":"精确前缀复用","check":"同一隔离域切换前缀缓存，查真实命中与重算","uses":["E02/main"],"factors":"组内共享完整前缀块、严格先后重访时间","mods":"StateAxis 自动前缀缓存"},{"id":"R30","name":"缓存准入与淘汰","check":"相同容量改变重访和替换策略，核对受害块","uses":["E02/eviction"],"factors":"组内共享完整前缀块、严格先后重访时间、严格重访间隔内不同前缀块数、规划的每 rank 逻辑 KV 容量","mods":"—"},{"id":"R31","name":"非前缀片段复用","check":"改变片段位置，比较必要重算和任务质量","uses":["E03/main"],"factors":"证据相对位置、组内共享完整前缀块","mods":"—"},{"id":"R32","name":"近似状态复用","check":"改变相似阈值，插入语义近似但答案不同的请求","uses":["E03/main"],"factors":"证据相对位置、对齐内容相对英语分词长度","mods":"SimLLM 近似前缀复用"},{"id":"R33","name":"编码特征复用","check":"固定媒体和处理器，核对是否跳过编码与错用特征","uses":["E03/vision-feature"],"factors":"每请求原图数量、处理后的视觉 token 数","mods":"—"},{"id":"R34","name":"活跃 KV 量化","check":"改精度和分组，测带宽、反量化开销和质量","uses":["E04/main"],"factors":"证据相对位置、完整渲染输入长度、规划的每 rank 逻辑 KV 容量、目标运行实际生成长度","mods":"KV 缓存量化、昇腾自适应 KV 量化（研）"},{"id":"R36","name":"循环状态检查点","check":"改变快照间隔，查可恢复位置与重复计算","uses":["E06/main"],"factors":"组内共享完整前缀块、严格先后重访时间、严格重访间隔内不同前缀块数","mods":"—"},{"id":"R37","name":"暂停会话状态驻留","check":"改变工具等待和保留策略，测其他会话的机会成本","uses":["E07/main"],"factors":"观测会话活动时长、严格先后重访时间、相邻轮次的观测事件空隙、随轮历史 token 增量","mods":"—"},{"id":"R38","name":"分支状态复制与回滚","check":"固定分叉与取消，验证写时复制、提交和失败恢复","uses":["E06/main","G01/main"],"factors":"原生父项的子项数、组内共享完整前缀块、目标运行实际生成长度","mods":"State FA 状态页复制适配、Hybrid Spec 混合状态投机解码"},{"id":"R44","name":"缓存目录与一致性","check":"改变事件延迟或代际，验证就绪、失效及回退","uses":["C01/main","E02/eviction","E02/main"],"factors":"组内共享完整前缀块、路由时已就绪前缀","mods":"—"}]},
+    {"code":"05","id":"storage","name":"存储、数据搬运与缓存层次优化","questions":[{"id":"R39","name":"多级缓存与存放位置","check":"改变设备、主机和外存配比，比较实际驻留与读回","uses":["F01/main"],"factors":"严格先后重访时间、严格重访间隔内不同前缀块数、规划的每 rank 逻辑 KV 容量","mods":"KV 缓存分层管理、昇腾映射主机内存 KV 卸载（研）"},{"id":"R40","name":"预取与回载调度","check":"改变预取时机，测迟到、无用搬运和阻塞","uses":["F01/main","F02/main"],"factors":"严格先后重访时间、严格重访间隔内不同前缀块数、阶段实际 KV 传输字节","mods":"SuperLoad KV 前缀回载、下一轮 KV 准备控制器、StateAxis 异步 KV 传输"},{"id":"R41","name":"冷状态编码","check":"对比无压缩与压缩保存，测恢复误差与成本","uses":["F03/main"],"factors":"严格先后重访时间、阶段实际 KV 传输字节、规划的每 rank 逻辑 KV 容量","mods":"GDN 状态压缩与恢复"},{"id":"R42","name":"跨实例状态交接","check":"固定执行阶段和拓扑，核对源结束与目标可消费时间","uses":["F04/main"],"factors":"固定窗口输入工作量、阶段实际 KV 传输字节、计划总上下文需求","mods":"Mooncake KV 存储与传输、PegaFlow KV 传输"},{"id":"R43","name":"权重与专家工作集缓存","check":"固定专家访问序列，改变驻留槽，测缺页及装载","uses":["H04/main"],"factors":"固定窗口输入工作量","mods":"LatchMoE 专家权重卸载（研）"},{"id":"R58","name":"主机与设备数据交换","check":"改变布局和复制时机，查同步等待与数据正确性","uses":["G08/main"],"factors":"固定窗口输入工作量、同刻到达组大小","mods":"锁页主机状态合并、受保护的异步进度复制"}]},
+    {"code":"06","id":"attention","name":"注意力与长上下文计算优化","questions":[{"id":"R35","name":"单序列历史选择","check":"改变逐层保留预算，查压缩提交、抢占、临时峰值和质量","uses":["E05/main"],"factors":"证据相对位置、PyramidKV rc2 长度准入、完整渲染输入长度、单序列 KV 保留预算","mods":"昇腾 KV 缓存压缩、KNorm KV 压缩、PyramidKV 缓存压缩"},{"id":"R45","name":"注意力访问范围","check":"改访问集合，分别看实际读量、完整保留量和得分","uses":["G03/main"],"factors":"证据相对位置、完整渲染输入长度、计划总上下文需求","mods":"—"}]},
+    {"code":"07","id":"decode","name":"解码与生成优化","questions":[{"id":"R47","name":"草稿与候选生成","check":"固定目标模型与验证预算，改提议方式，测有效接受","uses":["G01/main"],"factors":"完整渲染输入长度、提示查找参考续写匹配覆盖、参考续写长度","mods":"DiffSpec 投机解码、CUDA 多词元预测（MTP）"},{"id":"R48","name":"投机深度与验证控制","check":"改变深度或树宽，查草稿、验证与回滚净代价","uses":["G01/main"],"factors":"提示查找参考续写匹配覆盖、计划预留输出 token 上限、目标运行实际生成长度","mods":"vSpec 投机解码"},{"id":"R49","name":"约束与结构化生成","check":"改变语法规模，测编译、掩码、有效格式和任务正确率","uses":["G02/main"],"factors":"输出 Schema 结构深度、请求约束候选数、目标运行实际生成长度","mods":"—"},{"id":"R50","name":"词表计算与采样","check":"固定采样语义，查词表通信、输出一致性与时延","uses":["G04/main"],"factors":"完整渲染输入长度、目标运行实际生成长度","mods":"BF16 直接贪心采样"},{"id":"R51","name":"非自回归生成块调度","check":"改变块完成后调度方式，测迭代数、有效确定量与质量","uses":[],"factors":"计划预留输出 token 上限、目标运行实际生成长度","mods":"—"}]},
+    {"code":"08","id":"precision","name":"模型压缩与数值计算优化","questions":[{"id":"R52","name":"权重与激活精度","check":"固定模型和评分器，对比精度、吞吐及质量","uses":["G05/main"],"factors":"完整渲染输入长度、计划总上下文需求、目标运行实际生成长度","mods":"—"},{"id":"R53","name":"模型结构裁剪与稀疏执行","check":"固定任务与目标质量，核对裁剪后实际执行量","uses":["G06/main"],"factors":"完整渲染输入长度、目标运行实际生成长度","mods":"SliceGPT 模型剪枝"}]},
+    {"code":"09","id":"runtime","name":"算子与计算运行时优化","questions":[{"id":"R46","name":"算子与执行算法选择","check":"固定形状与数值语义，改内核，检查整模收益","uses":["G03/main","G04/main"],"factors":"完整渲染输入长度、密集编码批次填充比、计划总上下文需求","mods":"GDN 执行优化集、昇腾 FIA 共享前缀解码、Ascend 注意力优化集（研）"},{"id":"R54","name":"算子融合与计算重排","check":"逐项开关，查访存、执行次数和端到端代价","uses":["G04/main","G08/main"],"factors":"完整渲染输入长度、密集编码批次填充比","mods":"OPset 算子优化集、Microflow 预填充流水线、OpFuse 算子融合（研）、已接受 Token 状态写回融合"},{"id":"R55","name":"图捕获与形状管理","check":"改变分桶，测命中、回退、填充和图显存","uses":["G07/main"],"factors":"完整渲染输入长度、密集编码批次填充比、同刻到达组大小","mods":"计算图捕获范围配置、BetterScale 执行与状态调度、分批次与全图并行（研）"},{"id":"R56","name":"编译与预热","check":"分开冷启动、首次请求和稳态，检查运行中编译","uses":["G07/main","I03/main"],"factors":"计划突发首秒输入工作量、同刻到达组大小","mods":"服务预热与编译封锁"},{"id":"R57","name":"主机侧元数据与调度开销","check":"改变元数据准备路径，验证设备是否仍在等待","uses":["G08/main"],"factors":"固定窗口输入工作量、完整渲染输入长度、同刻到达组大小","mods":"昇腾注意力计算边界调优、核心注意力计算边界调优、推理运行时开销优化、SGLang 注意力调用预封装"},{"id":"R59","name":"设备内并发","check":"固定依赖和算量，测并发后实际重叠与争用","uses":["G08/main"],"factors":"短序列解码与长预填充同批比例","mods":"—"}]},
+    {"code":"10","id":"parallel","name":"分布式推理与并行策略","questions":[{"id":"R64","name":"张量切分","check":"改变张量并行度，分开算量、复制与集合操作","uses":["H01/main"],"factors":"完整渲染输入长度、计划总上下文需求","mods":"—"},{"id":"R65","name":"流水线阶段与微批","check":"改变层划分和微批，查气泡与最慢阶段","uses":["H02/main"],"factors":"固定窗口输入工作量、计划突发首秒输入工作量、严格递增到达组间隔","mods":"流水线微批处理"},{"id":"R66","name":"上下文切分","check":"分别调整预填充与解码的序列切分，测同步与复制","uses":["H03/main"],"factors":"完整渲染输入长度、计划总上下文需求","mods":"—"},{"id":"R67","name":"混合并行与动态重配置","check":"固定资源选择组合，核算切换停顿与重分布","uses":["H01/main","H03/main"],"factors":"完整渲染输入长度、计划总上下文需求","mods":"—"},{"id":"R68","name":"异构设备计算分工","check":"不同计算放到不同设备，比较相同资源目标下的搬运代价","uses":["H07/main"],"factors":"固定窗口输入工作量、服务目标达标比例","mods":"—"},{"id":"R77","name":"分布式控制与元数据","check":"核对各 rank 同步信息的等价性、字节和等待","uses":["G08/main","H06/main"],"factors":"固定窗口输入工作量、同刻到达组大小","mods":"昇腾分布式元数据"}]},
+    {"code":"11","id":"separation","name":"分离式推理架构","questions":[{"id":"R60","name":"预填充与解码阶段划分","check":"同预算比较共置、同设备解耦和跨设备分池","uses":["I01/main"],"factors":"固定窗口输入工作量、逐请求来源输入输出配对、完整渲染输入长度、阶段实际 KV 传输字节、目标运行实际生成长度","mods":"MuxPD（同设备解耦）"},{"id":"R61","name":"注意力与前馈计算划分","check":"固定模型与拓扑，对照合置、分离，查逐层交换与慢专家","uses":["H05/main","I01/main"],"factors":"固定窗口输入工作量、完整渲染输入长度","mods":"—"},{"id":"R62","name":"编码与语言模型阶段划分","check":"固定媒体、处理器和总卡数，对照编码共置与分离","uses":["D04/encoder-padding","D04/main","D04/mixed-media","I01/main"],"factors":"每请求原图数量、处理后的视觉 token 数、密集编码批次填充比","mods":"—"},{"id":"R63","name":"阶段资源配比","check":"在同一阶段边界下改变资源份额，测排队与交接","uses":["I01/main"],"factors":"固定窗口输入工作量、逐请求来源输入输出配对、准备延迟后的剩余峰宽、目标运行实际生成长度","mods":"—"}]},
+    {"code":"12","id":"network","name":"通信与网络优化","questions":[{"id":"R73","name":"通信算法与拓扑路径","check":"固定通信语义及消息矩阵，比较协议与路径","uses":["H01/main","H05/main"],"factors":"固定窗口输入工作量、阶段实际 KV 传输字节","mods":"—"},{"id":"R74","name":"计算通信重叠","check":"固定依赖及分片，比较串行与重叠后的暴露等待","uses":["H06/main"],"factors":"固定窗口输入工作量、阶段实际 KV 传输字节","mods":"—"},{"id":"R75","name":"传输压缩","check":"固定有效载荷，比较编解码、实际字节和误差","uses":["F04/main"],"factors":"阶段实际 KV 传输字节","mods":"—"},{"id":"R76","name":"带宽分配与拥塞控制","check":"改变并发通信流和带宽份额，查尾等待","uses":["F04/main","H06/main"],"factors":"严格递增到达组间隔、阶段实际 KV 传输字节、同刻到达组大小","mods":"—"}]},
+    {"code":"13","id":"moe","name":"MoE 推理优化","questions":[{"id":"R69","name":"专家布局与复制","check":"固定专家选择序列，改变布局与冗余份数","uses":["H04/main"],"factors":"完整渲染输入长度","mods":"—"},{"id":"R70","name":"专家迁移与动态均衡","check":"改变热点移动速度，测迁移成本及生效时机","uses":["H04/main"],"factors":"完整渲染输入长度","mods":"—"},{"id":"R71","name":"专家副本与 Token 分派","check":"固定逻辑专家，比较物理副本选择和跨卡交换","uses":["H05/main"],"factors":"固定窗口输入工作量","mods":"—"},{"id":"R72","name":"专家计算组批","check":"改变专家批量和等待窗口，查有效算量与长尾","uses":["H05/main"],"factors":"固定窗口输入工作量","mods":"—"}]},
+    {"code":"14","id":"service","name":"服务部署与资源编排","questions":[{"id":"R78","name":"资源组与节点放置","check":"固定并行策略与设备数，改变节点位置和互连距离","uses":["H07/main","I01/main"],"factors":"固定窗口输入工作量、阶段实际 KV 传输字节","mods":"—"},{"id":"R79","name":"弹性扩缩","check":"固定峰宽与启动延迟，比较静态、反应式和预测式容量","uses":["I02/main"],"factors":"计划突发首秒输入工作量、严格递增到达组间隔、准备延迟后的剩余峰宽、发布方报告输入长度","mods":"实例扩缩容控制器"},{"id":"R80","name":"权重加载与启动","check":"固定产物和缓存冷热，拆分读取、分发和就绪","uses":["I03/main"],"factors":"计划突发首秒输入工作量、同刻到达组大小","mods":"StateAxis 流水化权重加载（研）"},{"id":"R81","name":"多模型和适配器驻留","check":"改变切换间隔与驻留集，查加载和驱逐","uses":["I04/adapter-residency","I04/main"],"factors":"声明的 LoRA 秩、观测 LoRA 切换间隔、计划 LoRA 切换间隔","mods":"—"},{"id":"R82","name":"在线离线混部","check":"固定作业和时限，查在线尾延迟及离线按期完成","uses":["I05/main"],"factors":"固定窗口输入工作量、离线作业截止预算、完整作业成功率、完整作业按期成功率","mods":"—"},{"id":"R84","name":"功率、频率与能耗","check":"固定服务目标，核对设备窗口能耗与达标任务数","uses":["I06/main"],"factors":"固定窗口输入工作量、准备延迟后的剩余峰宽、服务目标达标比例","mods":"—"},{"id":"R85","name":"容量规划与资源选型","check":"固定业务增长情景和成本口径，比较最小可行资源","uses":["I02/main"],"factors":"固定窗口输入工作量、准备延迟后的剩余峰宽、服务目标达标比例","mods":"—"},{"id":"R89","name":"即时或延期执行","check":"固定到达、作业依赖与截止期，比较立即与延后决策","uses":["I05/online-offline"],"factors":"离线作业截止预算、完整作业成功率、完整作业按期成功率","mods":"—"}]},
+    {"code":"15","id":"reliability","name":"服务质量、稳定性与可靠性","questions":[{"id":"R16","name":"超时与取消","check":"改变取消时点，测结束后多余计算及资源释放","uses":["B03/main"],"factors":"严格递增到达组间隔、服务目标达标比例","mods":"—"},{"id":"R17","name":"重试与过载放大","check":"固定失败序列，比较重试限制与积压恢复","uses":["B03/main"],"factors":"严格递增到达组间隔、服务目标达标比例","mods":"—"},{"id":"R83","name":"租户资源隔离","check":"改变划分方式，核对干扰及不可跨域复用","uses":["B02/main","I05/main","I05/online-offline"],"factors":"固定窗口输入工作量、服务目标达标比例","mods":"—"},{"id":"R86","name":"故障前保护与检查点","check":"改变保护周期与副本，核算正常开销和可恢复进度","uses":["J01/main"],"factors":"阶段实际 KV 传输字节、计划总上下文需求","mods":"—"},{"id":"R87","name":"故障恢复与重执行","check":"用受控故障轨迹测恢复时间、重复结果与任务完整性","uses":["J01/main"],"factors":"阶段实际 KV 传输字节、服务目标达标比例","mods":"—"},{"id":"R88","name":"在线更新与版本切换","check":"切换模型版本，核对缓存失效、版本一致和回退","uses":[],"factors":"组内共享完整前缀块、目标运行实际生成长度","mods":"—"}]}
+  ];
+  // END research catalog
+  const prompts=["工具调用有先后依赖，哪些能并发，哪些会影响答案？","有缓存但排队长的实例，和没缓存的空闲实例，选谁？","长短请求混在一起，怎么组批能让短请求少等、长请求也能完成？","显存紧张时，哪些前缀值得保留，哪些可以淘汰？","把历史状态放到主机内存，什么时候取回比重算更快？","长文问答中，减少注意力读取的历史内容会漏掉哪些关键证据？","投机解码多猜几个词，什么时候省下的时间抵不过验证开销？","降低权重或激活精度，哪些任务会先出现质量损失？","不断变化的请求长度和批量下，怎样设置计算图的形状分桶？","同样的模型和卡数，换一种切分方式能否减少等待？","什么时候值得采用 PD 分离或 AF 分离？跨卡传输会抵消收益吗？","多机推理中，哪些通信能与计算重叠，哪些仍会拖慢请求？","少数专家很忙，怎样放置或复制专家才能减少跨卡等待？","流量高峰来临前，什么时候扩容、增加多少副本才划算？","过载时，怎样设置超时、取消与重试才能避免队列继续增长？"];
+  const topics=[
+    ["非生成式服务",[2,3,10,12,23]],["新模型结构",[36,45,46,54]],
+    ["跨池调度",[18,23,24,60,61,62,63]],["工作集稳定性",[13,14,28,30,37]],
+    ["共置",[60,61,62,63]],["存算分离",[39,40,41,42,43,44]],
+    ["专家服务化",[61,69,70,71,72]],["多级组合",[60,61,62,63,64,65,66,67]],
+    ["数据并行",[18,67,79]],["序列并行",[64,66,73]],["专家并行",[69,70,71,72,73]],
+    ["专家激活分布",[69,70,71,72,73,74,75,76]],["专家长尾",[69,70,71,72,73,74,75,76]],
+    ["正确性",null],["稳定性",[13,30,37,79,87]],["跨地域",[18,42,76,78]],
+    ["自适应控制",[13,18,21,23,24,28,30,40,48,63,67,70,76,79,84,89]]
+  ];
+  const aliases={R18:"缓存感知路由 前缀亲和 副本选择",R29:"跨请求前缀复用 共享前缀",R35:"PyramidKV KV 压缩",R47:"投机解码 推测解码",R55:"CUDA Graph 计算图",R60:"PD分离 PD 分离 P/D Prefill Decode",R61:"AF分离 AF 分离 A/F Attention FFN",R62:"编码分离",R64:"TP 张量并行 多机多卡",R65:"PP 流水线并行 多机多卡",R66:"CP 上下文并行",R69:"MoE EP 专家并行",R73:"多机多卡 集合通信"};
+  const unique=xs=>[...new Set(xs)];
+  domains.forEach((d,i)=>{
+    d.why=prompts[i];
+    d.paths=unique(d.questions.flatMap(r=>r.uses));
+    d.ids=unique(d.paths.map(k=>k.split("/")[0]));
+    for(const r of d.questions){
+      const n=Number(r.id.slice(1));
+      r.topics=topics.filter(([,ids])=>!ids||ids.includes(n)).map(([name])=>name);
+    }
+  });
+  const areasFor=(id,use)=>domains.filter(d=>use?d.paths.includes(id+"/"+use):d.ids.includes(id));
+  const byKey=key=>domains.find(d=>d.id===key||d.code===key);
+  const domain=(id,use)=>areasFor(id,use)[0];
+  const contains=(key,id,use)=>areasFor(id,use).includes(byKey(key));
+  const groupNames=(keys)=>domains.filter(d=>keys.some(k=>d.paths.includes(k)));
+  const breadcrumbs=(id,use)=>areasFor(id,use).map(d=>link("catalog/domain/"+d.id,d.name)).join(" · ");
+  const groupOptions=()=>[["","全部方向"],...domains.map(d=>[d.id,d.code+" "+d.name])];
+
   const layers=[
     ["数据材料","题目、会话和原始文件里能读到什么？","TASK-01 GROUP-01 MEDIA-02 LEN-02 LEN-03 DECODE-01 COORD-01 TRACE-IN-01 WORK-02 LORA-01"],
     ["渲染后的请求","模型实际收到什么输入，预留多少生成空间？","LEN-01 MEDIA-01 MEDIA-03 MEDIA-VIS-01 POS-01 PROMPT-01 LANG-01 STRUCT-01 STRUCT-02 BUDGET-01 CONTEXT-01 SPEC-01 TOOL-01"],
@@ -27247,32 +27292,80 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
     return '<a class="at-line" href="#catalog/'+id+'/'+use+'"><b>'+h(use==="eviction"?"跨请求 KV 缓存淘汰":use==="main"?names[id]||d.title:u.title)+' ↗</b><span>'+h(question(id,use)[0]||d.minimum_information)+'</span></a>';
   }
   const scenarios=[["全部场景",""],["多轮对话","E02 E05 E06 E07 C01 C02 D01 D03 A07"],["长上下文","A03 D03 E01 E02 E04 E05 F01 F03 G03 H03"],["检索增强 RAG","A02 A03 E02 E03 C01"],["多模态","A05 D04 D05 E03"],["Agent 多步任务","A01 A04 A06 D06 E07 G02"],["多租户","B01 B02 B03 D07 I04 I05"]];
-  function catalog(root,key){
-    const d=domains.find(x=>x.id===key);
+  const normalize=s=>s.toLowerCase().replace(/[\s/·_-]/g,"");
+  function lookup(d,r){
+    const labels=r.uses.map(key=>{
+      const [id,use]=key.split("/");
+      return [key,dir(id)?.uses.find(u=>u.id===use)?.title,names[id],question(id,use)[0]].join(" ");
+    });
+    return normalize([d.name,d.code,d.why,r.id,r.name,r.check,r.factors,r.mods,aliases[r.id],...r.topics,...labels].join(" "));
+  }
+  const domainRoute=d=>"catalog/domain/"+d.id;
+  const questionRoute=(d,r)=>domainRoute(d)+"/"+r.id;
+  const caption=r=>({R60:"PD 分离 · ",R61:"AF 分离 · "}[r.id]||"")+r.name;
+  const companions={routing:["scheduling","kv","storage","network"],kv:["routing","scheduling","storage","attention"],attention:["kv","runtime","parallel"],separation:["parallel","network","moe","storage"],moe:["parallel","network","separation"],network:["parallel","moe","separation"],scheduling:["routing","kv","reliability"],parallel:["network","separation","moe","service"],service:["parallel","reliability","scheduling"]};
+  function catalog(root,key,chosen){
+    const d=byKey(key);
     if(d){
-      const groups=key==='kv'?[["淘汰与保留","E02/eviction E05"],["共享与复用","E02 E03"],["空间分配","E01"],["精度与压缩","E04 F03"],["会话与检查点","E06 E07"],["分层存储与预取","F01 F02"]]:[[d.name,d.ids.join(" ")]];
-      const cells=groups.map(([name,ids])=>panel(name,"",ids.split(" ").map(k=>{
-        const [id,use]=k.split("/");
-        return use||key==='kv'?item(id,use):dir(id).uses.map(u=>item(id,u.id)).join("");
-      }).join(""))).join("");
-      root.innerHTML=hero(link("catalog","全部技术领域"),d.name,d.why,key==="kv"?row(link("catalog/E02/eviction","研究缓存淘汰",true)+link("instances/rotation","比较两种访问顺序")+link("profiles/LOCOMO","查看长对话数据")):"")+
-        (key==="kv"?panel("你要保留哪一段状态？","",'<div class="at-steps">'+[["跨请求淘汰","上一轮已结束。为下次访问保留哪些前缀？","E02/eviction"],["单请求历史选择","还在生成。当前请求可以少看哪些历史？","E05/main"],["运行中抢占","请求还没结束。显存不够时暂停谁、怎么恢复？","D01/main"]].map(([t,s,k])=>'<div>'+link("catalog/"+k,t)+'<p>'+s+'</p></div>').join("")+'</div>'):"")+
-        '<div class="at-grid">'+cells+'</div>'+panel("相关方向","这些机制也可能改变结果，做对照时应单独控制。",'<div class="at-grid">'+d.related.map(id=>item(id)).join("")+'</div>');
+      const focus=d.questions.find(q=>q.id===chosen);
+      const related=domains.filter(o=>o!==d&&(companions[d.id]?.includes(o.id)||o.paths.some(p=>d.paths.includes(p))));
+      const blocks=d.questions.map(r=>{
+        const links=r.uses.map(path=>{
+          const [id,use]=path.split("/");
+          return item(id,use)+link("instances/use/"+path,"查看候选负载");
+        }).join("");
+        const more=[r.factors!=="—"?"<p><b>关注因素</b>　"+h(r.factors)+"</p>":"",
+          r.mods!=="—"?"<p><b>实现线索</b>　"+h(r.mods)+"</p>":""].join("");
+        return '<details class="dg-question" id="dg-'+r.id+'"'+(focus===r?" open":"")+'><summary><span>'+r.id+'</span> '+h(caption(r))+'</summary>'+
+          '<p><b>怎么验证</b>　'+h(r.check)+'</p>'+more+
+          (r.id==="R61"?"<p>阶段交接计划只能用于选材。还需逐层通信和专家分派记录，才能判断 AF 分离的收益。</p>":"")+
+          (links?'<div class="dg-uses">'+links+'</div>':'<p>暂缺直接对应的负载配置。可先设计对照，核实所需的执行记录。</p>')+
+          row(link(questionRoute(d,r),"定位本题")+link("recipe","自定义构造"))+'</details>';
+      }).join("");
+      const mods=db().mod_routes?.rows.some(m=>m.role==="optimization"&&m.uses.some(k=>d.paths.includes(k)));
+      const onTopic=unique(d.questions.flatMap(q=>q.topics));
+      root.innerHTML=hero(link("catalog","全部方向")+" / "+d.code,h(d.name),h(d.why),
+        row(link("instances/domain/"+d.id,"筛选本方向负载",true)+(mods?link("catalog/mods/domain/"+d.id,"查看相关 MOD"):"")+link("recipe","自定义构造")))+
+        panel("研究问题 · "+d.questions.length,"展开查看对照方法和选材依据。候选负载仍需核实触发条件。",blocks)+
+        (related.length?panel("相关方向","",row(related.map(x=>link(domainRoute(x),x.name)).join(""))):"")+
+        panel("跨方向专题","",row(onTopic.map(t=>link("catalog/topic/"+topics.findIndex(([x])=>x===t),t)).join("")));
+      if(focus)requestAnimationFrame(()=>root.querySelector("#dg-"+focus.id)?.scrollIntoView({block:"center"}));
       return;
     }
-    root.innerHTML=hero("研究导航","优化方向","从熟悉的技术领域进入，查看每个方向的工作原理、关键因素和适用负载。",row(link("catalog/mods","按 MOD 找负载",true)+link("instances","按负载特征浏览")+'<a class="at-link" href="https://workbench.sage.org.ai/#/group-mods" target="_blank" rel="noopener">研报网站 MOD 目录 ↗</a>'))+
-      '<div class="at-tools"><label>搜索方向<input type="search" placeholder="试试  KV、淘汰、调度、压缩"></label><label>应用场景<select>'+opts(scenarios.map(([k,v])=>[v,k]))+'</select></label></div><div id="at-results" class="at-grid"></div>';
-    const input=root.querySelector("input"),select=root.querySelector("select");
-    function render(){
-      const q=input.value.trim().toLowerCase(),scope=select.value.split(" "),narrow=q||select.value;
-      root.querySelector("#at-results").innerHTML=domains.map(d=>{
-        const results=d.ids.filter(id=>!select.value||scope.includes(id)).flatMap(id=>dir(id).uses.filter(u=>[d.name,id,dir(id).title,names[id],u.title,u.id==='eviction'?'缓存淘汰':'',...question(id,u.id)].join(" ").toLowerCase().includes(q)).map(u=>item(id,u.id)));
-        if(!results.length)return "";
-        return '<section class="at-panel"><h2>'+link("catalog/domain/"+d.id,d.name)+'</h2><p>'+d.why+'</p>'+(narrow?results.join(""):'<div class="at-overview">'+d.ids.slice(0,3).map(id=>'<a href="#catalog/'+id+'/'+(id==="E02"?"eviction":"main")+'">'+h(id==='E02'?'缓存淘汰':names[id]||dir(id).title)+'</a>').join("")+'</div>'+link("catalog/domain/"+d.id,"查看全部 "+d.ids.length+" 个方向"))+'</section>';
-      }).join("")||'<p>未找到匹配方向。请清空关键词或切换应用场景。</p>';
+    root.classList.add("dg-index");
+    root.innerHTML=hero("研究导航","优化方向","从研究问题找到候选负载和实验方法。",row(link("catalog/mods","按 MOD 找负载",true)+link("instances","浏览负载库")+'<a class="at-link" href="https://workbench.sage.org.ai/#/group-mods" target="_blank" rel="noopener">研报网站 MOD 目录 ↗</a>'))+
+      '<div class="at-tools dg-tools"><label>搜索方向与问题<input type="search" placeholder="如 缓存感知路由、PD 分离、R55"></label>'+
+      '<label>直达方向<select id="dg-jump">'+opts([["","选择技术方向"],...groupOptions().slice(1)])+'</select></label></div>'+
+      '<details class="dg-filter"'+(key==="topic"?" open":"")+'><summary>按应用场景或专题筛选</summary><div class="at-tools">'+
+      '<label>应用场景<select id="dg-scene">'+opts(scenarios.map(([k,v])=>[v,k]))+'</select></label>'+
+      '<label>跨方向专题<select id="dg-topic">'+opts([["","全部专题"],...topics.map(([n],i)=>[String(i),n])])+'</select></label></div>'+
+      '</details><div class="dg-summary"><span role="status"></span><button type="button">清空筛选</button></div><div id="at-results" class="dg-grid"></div>';
+    const el=q=>root.querySelector(q), input=el("input"),scene=el("#dg-scene"),topic=el("#dg-topic");
+    if(key==="topic"&&Object.hasOwn(topics,chosen))topic.value=chosen;
+    const search=new Map(domains.flatMap(d=>d.questions.map(r=>[r,lookup(d,r)])));
+    function show(){
+      const words=input.value.trim().split(/\s+/).map(normalize);
+      const tag=topics[topic.value]?.[0],scope=scene.value.split(" ");
+      const narrow=input.value.trim()||scene.value||tag;
+      let n=0,total=0;
+      el("#at-results").innerHTML=domains.map(d=>{
+        const matched=d.questions.filter(r=>(!tag||r.topics.includes(tag))&&
+          (!scene.value||r.uses.some(k=>scope.includes(k.split("/")[0])))&&words.every(w=>search.get(r).includes(w)));
+        if(!matched.length)return "";
+        n++;total+=matched.length;
+        const rows=matched.slice(0,narrow?matched.length:3);
+        return '<section class="dg-card"><a class="dg-main" href="#'+domainRoute(d)+'"><span>'+d.code+'</span><h2>'+h(d.name)+'</h2><b aria-hidden="true">→</b></a>'+
+          '<p>'+h(d.why)+'</p><div class="dg-tags">'+rows.map(r=>'<a href="#'+questionRoute(d,r)+'">'+h(caption(r))+'</a>').join("")+'</div>'+
+          '<div class="dg-foot">'+link(domainRoute(d),"全部 "+d.questions.length+" 个问题")+link("instances/domain/"+d.id,"筛选负载")+'</div></section>';
+      }).join("")||"<p>没有符合条件的问题。请换个关键词或清空筛选。</p>";
+      el("[role=status]").textContent=n+" 个方向 · "+total+" 个研究问题"+(narrow?" · 筛选中":"");
     }
-    input.oninput=select.onchange=render;render();
+    el("#dg-jump").onchange=e=>{if(e.target.value)Studio.router.go("catalog/domain/"+e.target.value);};
+    input.oninput=scene.onchange=topic.onchange=show;
+    el(".dg-summary button").onclick=()=>{input.value=topic.value=scene.value="";if(key==="topic")history.replaceState(null,"","#catalog");show();input.focus();};
+    show();
   }
+
   const effect=id=>Studio.guideText.effect.get(id);
   function factorsFor(u){
     const refs=[...new Set([...u.required,...u.injectable,...u.auxiliary,...u.must_measure])];
@@ -27286,8 +27379,8 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
     const use=direction&&direction.uses.find(u=>u.id===(step||"main"));
     const factor=key==="factors"&&db().factor_index.factors.find(f=>f.ref===id||f.id===id);
     const source=key==="profiles"&&db().sources.find(s=>s.id===id);
-    const kind=key==="catalog"?(id==="mods"?"mods":!id||id==="domain"?"catalog":id==="E02"&&step==="eviction"&&!view?"eviction":use&&!view?"direction":""):
-      key==="instances"?(!id?"library":id==="rotation"?"rotation":id==="use"&&step==="E02"&&view==="eviction"?"comparison":id==="source"&&db().sources.some(s=>s.id===step)||id==="use"&&dir(step)?.uses.some(u=>u.id===view)?"library":""):
+    const kind=key==="catalog"?(id==="mods"?"mods":!id||id==="topic"||id==="domain"?"catalog":id==="E02"&&step==="eviction"&&!view?"eviction":use&&!view?"direction":""):
+      key==="instances"?(!id||id==="domain"?"library":id==="rotation"?"rotation":id==="use"&&step==="E02"&&view==="eviction"?"comparison":id==="source"&&db().sources.some(s=>s.id===step)||id==="use"&&dir(step)?.uses.some(u=>u.id===view)?"library":""):
       key==="factors"?(!id||id==="layer"?"factors":/^F-KV-03(@1)?$/.test(id)&&!step?"distance":factor&&!step?"factor":""):
       key==="library"||(key==="profiles"&&!id)?"datasets":source&&!step?(id==="LOCOMO"?"profile":"source"):key==="recipe"&&id==="locomo"&&!window.studioSnapshot?"build":"";
     return kind?{kind,direction,use,source,factor,parent:key==="profiles"?"library":key==="recipe"?"preview":key,args:[id,step,view,extra]}:null;
@@ -27296,8 +27389,8 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
     const root=document.getElementById("view-atlas");
     root.innerHTML='<div class="atlas"></div>';
     const body=root.firstElementChild;
-    if(kind==="mods")Studio.modRoutes.directory(body,db().mod_routes,args[1]);
-    else if(kind==="catalog")catalog(body,args[1]);
+    if(kind==="mods")Studio.modRoutes.directory(body,db().mod_routes,args[1],args[2]);
+    else if(kind==="catalog")catalog(body,args[0]==="topic"?"topic":args[1],args[0]==="topic"?args[1]:args[2]);
     else if(kind==="source")Studio.topics.profile(body,source);
     else if(kind==="direction")Studio.topics.direction(body,direction,use);
     else if(kind==="factor")Studio.topics.factor(body,factor);
@@ -27318,7 +27411,7 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
     document.title=(body.querySelector("h1")?.textContent||"研究导航")+" · 推理负载研究";
     window.scrollTo({top:0,behavior:"instant"});
   }
-  Studio.navAtlas={names,domains,domain,contains,layers,layer,link,row,num,table,panel,hero,opts,question,dir,effect,db,factorsFor,route,render};
+  Studio.navAtlas={names,domains,domain,contains,byKey,groupNames,groupOptions,breadcrumbs,topics,layers,layer,link,row,num,table,panel,hero,opts,question,dir,effect,db,factorsFor,route,render};
 })();
 
 ;
@@ -27469,14 +27562,22 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
       "";
     let selected=-1;
     const input=root.querySelector("input"),[src,out]=root.querySelectorAll("select");
-    const label=document.createElement("label");
-    label.innerHTML='研究方向<select id="at-purpose">'+opts([["","全部研究用途"],...db().use_coverage.scope.map(u=>[u.direction+"/"+u.use,u.title])])+'</select>';
-    input.closest(".at-tools").prepend(label);
-    const purpose=label.querySelector("select");
+    const nav=Studio.navAtlas;
+    const tools=input.closest(".at-tools");
+    tools.insertAdjacentHTML("afterbegin",'<label>技术方向<select id="at-domain">'+opts(nav.groupOptions())+
+      '</select></label><label>具体用途<select id="at-purpose"></select></label>');
+    const area=tools.querySelector("#at-domain"),purpose=tools.querySelector("#at-purpose");
+    function options(){
+      const selected=purpose.value;
+      const choices=db().use_coverage.scope.filter(u=>!area.value||nav.contains(area.value,u.direction,u.use));
+      purpose.innerHTML=opts([["","全部研究用途"],...choices.map(u=>[u.direction+"/"+u.use,u.title])],selected);
+    }
+    if(args[0]==="domain")area.value=nav.byKey(args[1])?.id||"";
+    options();
     const reset=document.createElement("button");
     reset.textContent="清空筛选";
-    label.parentElement.append(reset);
-    reset.onclick=()=>{src.value=out.value=purpose.value=input.value="";selected=-1;update();};
+    tools.append(reset);
+    reset.onclick=()=>{area.value="";options();src.value=out.value=purpose.value=input.value="";selected=-1;update();};
     if(args[0]==="source"&&rows.some(r=>r.sources.includes(args[1]))){
       src.value=args[1];
       if(Object.hasOwn(Studio.workloads.formats,args[2]))out.value=args[2];
@@ -27485,8 +27586,8 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
     function update(){
       const q=input.value.trim().toLowerCase();
       const current=purpose.value?db().use_coverage.records.filter(r=>r.stage==="verified_generation"&&r.direction+"/"+r.use===purpose.value).map(r=>({...r,transfer:Studio.workloads.transfer(r),uses:[{direction:r.direction,use:r.use}],exact:true})):rows;
-      const filtered=current.filter(r=>(!out.value||r.transfer===out.value)&&(!src.value||r.sources.includes(src.value))&&
-        [method(r),r.label,...r.sources,...r.uses.map(u=>dir(u.direction).title)].join(" ").toLowerCase().includes(q));
+      const filtered=current.filter(r=>(!area.value||r.uses.some(u=>nav.contains(area.value,u.direction,u.use)))&&(!out.value||r.transfer===out.value)&&(!src.value||r.sources.includes(src.value))&&
+        [method(r),r.label,...r.sources,...r.uses.flatMap(u=>[dir(u.direction).title,...nav.groupNames([u.direction+"/"+u.use]).map(d=>d.name)])].join(" ").toLowerCase().includes(q));
       root.querySelectorAll("[data-family]").forEach(b=>{
         const i=Number(b.dataset.family);
         b.setAttribute("aria-pressed",String(selected===i));
@@ -27514,6 +27615,7 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
       drawPage();
     }
     root.querySelectorAll("[data-family]").forEach(b=>b.onclick=()=>{selected=Number(b.dataset.family);update();});
+    area.onchange=()=>{purpose.value="";options();selected=-1;update();};
     input.oninput=src.onchange=out.onchange=purpose.onchange=()=>{selected=-1;update();};
     update();
   }
@@ -28942,14 +29044,14 @@ Studio.datasetData={"items":{"AGENTBENCH":{"items":[{"bars":{"按任务类型统
       '<p>'+h(supplementary[ref].find(x=>x[0]===key)[2])+'</p>').join("");
   }
   function usesFor(f,relevant){
-    const list=relevant.map(([d,u])=>[useLink(d.id,u.id),[["required","必要条件"],["injectable","可调条件"],["auxiliary","辅助解释"],["must_measure","需要实测"]].filter(([key])=>u[key].includes(f.ref)).map(x=>x[1]).join("、"),h(clean(d.control))]);
+    const list=relevant.map(([d,u])=>[useLink(d.id,u.id)+"<br><small>"+Studio.navAtlas.breadcrumbs(d.id,u.id)+"</small>",[["required","必要条件"],["injectable","可调条件"],["auxiliary","辅助解释"],["must_measure","需要实测"]].filter(([key])=>u[key].includes(f.ref)).map(x=>x[1]).join("、"),h(clean(d.control))]);
     for(const c of comparisons(f.ref)){
       const [id,part]=c.use.split("/");
       list.push([useLink(id,part),"辅助分析",h(c.reason)+(c.paths.length?
         '<details><summary>'+(c.mode?"相关配置":"历史时序")+" · "+c.paths.length+'</summary>'+
         c.paths.map((x,i)=>'<p>'+link(x.url,x.label)+'</p>').join("")+'</details>':"")]);
     }
-    return table(["优化方向","实验中扮演的角色","如何对照"],list);
+    return table(["研究用途","实验中扮演的角色","如何对照"],list);
   }
   function factor(root,f){
     const review=Studio.topicHistory.classification(f.id),topic=Studio.topicHistory.topicLink(f.id);
@@ -28980,7 +29082,7 @@ Studio.datasetData={"items":{"AGENTBENCH":{"items":[{"bars":{"按任务类型统
     D04:use==="mixed-media"?["study/mixed/build","设置图文比例和到达","调整图像请求分布，比较集中和分散到达。"]:null
   })[id];
   function direction(root,d,u){
-    const dom=domain(d.id),[q,why]=question(d.id,u.id);
+    const [q,why]=question(d.id,u.id);
     const records=config().filter(r=>r.direction===d.id&&r.use===u.id);
     const key=d.id+"/"+u.id,extra=tool(d.id,u.id);
     const sample={"D03/main":["prefill","长短输入排序实验"],"D04/mixed-media":["mixed","图文集中与分散实验"],"E04/main":["precision","KV 位宽与容量实验"]}[key];
@@ -28991,7 +29093,7 @@ Studio.datasetData={"items":{"AGENTBENCH":{"items":[{"bars":{"按任务类型统
     const another=d.uses.filter(a=>a!==u);
     const jump=(k,t)=>'<button data-topic="'+k+'">'+t+'</button>';
     const setup="catalog/"+key+"/tools";
-    root.innerHTML=hero(link("catalog","优化方向")+" / "+link("catalog/domain/"+dom.id,dom.name),h(u.id==="main"?Studio.navAtlas.names[d.id]||d.title:u.title),h(q),
+    root.innerHTML=hero(link("catalog","优化方向")+" / "+Studio.navAtlas.breadcrumbs(d.id,u.id),h(u.id==="main"?Studio.navAtlas.names[d.id]||d.title:u.title),h(q),
       row((records.length?link("instances/use/"+key,"选择负载并构造",true):"")+experiment+jump("why","作用原理")+jump("inputs","关键因素")+jump("suggest","选择负载")+jump("checks","验证方法")+jump("evidence","实验依据")))+
       panel("为什么要研究它？",h(why),'<div class="at-steps">'+[["负载需要什么",d.minimum_information],["改变什么",d.control],["观察什么",goal]].map(([t,v])=>'<div><b>'+t+'</b><p>'+h(clean(v))+'</p></div>').join("")+'</div>'+buttons(another.map(a=>useLink(d.id,a.id))),"why")+
       (key==="D04/mixed-media"?panel("图片集中到达，会让普通文字请求等得更久吗？","用 DocVQA 的图文问题和 GSM8K 的纯文本问题设计两组对照。下图展示发送计划，延迟需要运行模型后测量。",Studio.figures.figure("mixed")+buttons([link("study/mixed/build","调整实验条件"),link("report","在业务流量中核对占比"),window.studioSnapshot?"":link("factors/F-TRACE-IN-01@1/hour","Azure 实例 · 全部请求与长图文请求有何不同？")])):"")+
@@ -29200,13 +29302,13 @@ Studio.datasetData={"items":{"AGENTBENCH":{"items":[{"bars":{"按任务类型统
       const builds=evidence.filter(v=>v.stage==="verified_generation");
       const assessment=screen.assessments?.[key]?.[id];
       const checked=data.source_uses.links.filter(v=>v.view.source===id&&v.direction===direction&&v.use===use);
-      const area=domain(direction);
+      const area=domain(direction,use);
       const limited=["view_gap","restricted","registered","no_reference","material_boundary","unreviewed"].includes(state)||state.endsWith("_gap");
       const category=builds.length?"ready":limited?"limit":"inspect";
       const observation=checked.find(v=>v.roles?.content);
       const hint=assessment?.limitation||screen.boundaries?.[key]?.[id]?.reason||
         (observation?observation.roles.content+"。"+(observation.boundary||""):"");
-      return {key,title,area:area.name,domain:area.id,category,state,label:Studio.screen.label(state),hint,
+      return {key,title,area:area.name,domain:area.id,relatedDirections:Studio.navAtlas.groupNames([key]).map(v=>v.name),category,state,label:Studio.screen.label(state),hint,
         goal:question(direction,use)[0]||title,review:"catalog/"+key+"/tools/source-"+id,
         inputs:checked.map(v=>({name:v.view.view,n:v.view.denominator,unit:v.view.unit,receipt:v.view.receipt})),
         options:builds.map(r=>{
@@ -29224,7 +29326,7 @@ Studio.datasetData={"items":{"AGENTBENCH":{"items":[{"bars":{"按任务类型统
   function mountUses(root,id){
     datasetMeasures(root,id);
     Studio.factorExplorer.combinationPanel(root,id);
-    const data=db(),all=useMatrix(id),areas=Studio.navAtlas.domains;
+    const data=db(),all=useMatrix(id);
     const modes={ready:"有现成负载",inspect:"可查材料与条件",limit:"存在限制"};
     const count=(rows,key)=>rows.filter(r=>r.category===key).length;
     const available=Object.keys(modes).filter(k=>count(all,k));
@@ -29239,7 +29341,7 @@ Studio.datasetData={"items":{"AGENTBENCH":{"items":[{"bars":{"按任务类型统
       '<p>先选研究用途，再看这个来源在负载中提供什么。只有材料记录时，仍需补齐请求或实验条件。</p>')+
       '<div class="su-filters" role="group" aria-label="按可用程度筛选">'+available.map(k=>
         '<button type="button" data-kind="'+k+'">'+modes[k]+' · '+count(all,k)+'</button>').join("")+'</div>'+
-      '<div class="at-tools"><label>技术领域<select class="su-domain">'+opts([["","全部领域"],...areas.map(v=>[v.id,v.name])])+'</select></label>'+
+      '<div class="at-tools"><label>技术方向<select class="su-domain">'+opts(Studio.navAtlas.groupOptions())+'</select></label>'+
       '<label>研究用途<select class="su-purpose"></select></label></div>'+
       '<div class="su-body" aria-live="polite"></div>'+
       row('<button type="button" class="su-download">下载全部用途与配置依据</button>'+link("profiles/"+id+"/uses","查看原始材料记录"));
@@ -29249,7 +29351,7 @@ Studio.datasetData={"items":{"AGENTBENCH":{"items":[{"bars":{"按任务类型统
     let active=available[0];
     function selectUse(){
       const x=all.find(r=>r.key===purpose.value);
-      if(!x){result.textContent="该领域没有符合条件的用途。";return;}
+      if(!x){result.textContent="该方向没有符合条件的用途。";return;}
       const action=row(link("catalog/"+x.key,"查看方向与验证方法")+link(x.review,"核对该来源的筛查依据"));
       const start='<h3>'+h(x.goal)+'</h3>';
       if(!x.options.length){
@@ -29281,7 +29383,7 @@ Studio.datasetData={"items":{"AGENTBENCH":{"items":[{"bars":{"按任务类型统
       method.onchange();
     }
     function filter(){
-      const visible=all.filter(x=>!area.value||x.domain===area.value);
+      const visible=all.filter(x=>!area.value||Studio.navAtlas.byKey(area.value).paths.includes(x.key));
       if(!count(visible,active))active=available.find(k=>count(visible,k));
       for(const b of section.querySelectorAll("[data-kind]")){
         const k=b.dataset.kind,n=count(visible,k);

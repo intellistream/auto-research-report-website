@@ -336,3 +336,26 @@ it("uses a strict threshold and retains unknowns without estimating a hit rate",
   assert.match(out.textContent,/先保留/);
   assert.equal(out.querySelector("progress"),null);
 });
+
+it("keeps direction ownership, shared use paths and routes in sync", () => {
+  const nav = studio.navAtlas;
+  const all = nav.domains.flatMap(group => group.questions);
+  assert.equal(nav.domains.length, 15);
+  assert.equal(nav.topics.length, 17);
+  assert.equal(all.length, 89);
+  assert.equal(new Set(all.map(item => item.id)).size, 89);
+  const paths = win.studioSnapshot.use_coverage.scope.map(x => x.direction + "/" + x.use);
+  assert.deepEqual(new Set(all.flatMap(item => item.uses)), new Set(paths));
+  assert.equal(paths.length, 59);
+  assert.equal(nav.contains("separation", "I01", "main"), true);
+  assert.equal(nav.contains("service", "I01", "main"), true);
+  assert.equal(nav.contains("kv", "F03", "main"), false);
+  assert.equal(nav.contains("storage", "F03", "main"), true);
+  studio.router.go("catalog/domain/separation/R61");
+  assert.ok(win.document.querySelector("#dg-R61[open]"));
+  studio.router.go("catalog/domain/reliability/R88");
+  assert.equal(win.document.querySelectorAll("#dg-R88 .at-line").length, 0);
+  studio.router.go("instances/domain/routing");
+  assert.equal(win.document.querySelector("#at-domain").value, "routing");
+  assert.equal(win.document.querySelector("#at-purpose").options.length, 4);
+});
