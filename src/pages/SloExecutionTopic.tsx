@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { Topic } from "./TopicPages";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/slo-inference-execution";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import { resolveAclGraphSearch } from "./analysis-search";
 import { getAclGraphAnalysisStats, loadProblems } from "./aclgraph-analysis";
@@ -32,7 +33,7 @@ export default function SloExecutionTopic({ topic }: { topic: Topic }) {
     if (!problemId) window.scrollTo(0, 0);
   }, [section, problemId]);
 
-  return <TopicDetailLayout title={topic.title} subtitle={topic.description}
+  return <TopicDetailLayout relatedMods={relatedMods} title={topic.title} subtitle={topic.description}
     sections={sections.map(({ label, search }) => ({
       label, to: { pathname: `/topics/${topic.id}`, search },
       current: Boolean(search) === (section === "analysis") ? "page" : undefined,

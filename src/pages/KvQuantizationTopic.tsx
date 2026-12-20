@@ -9,6 +9,7 @@ import { findExperiments, guideLink, guideParams, readGuideSelection, type Chang
 import KvQuantizationExample from "./KvQuantizationExample";
 import { resolveAclGraphSearch } from "./analysis-search";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/kv-quantization";
 import type { Topic } from "./TopicPages";
 import { getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";
 import { KvMethodComparison, KvPlatformComparison } from "./KvQuantizationComparisons";
@@ -542,7 +543,7 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
     if (canonical !== query.toString()) navigate({ search: canonical, hash: location.hash }, { replace: true, state: location.state });
   }, [canonical, query, navigate, location.hash, location.state]);
 
-  return <TopicDetailLayout
+  return <TopicDetailLayout relatedMods={relatedMods}
     className="kv-topic"
     title={topic.title}
     subtitle="从缓存字节数到输出质量、注意力执行与推理服务表现"

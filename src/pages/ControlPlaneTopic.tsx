@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/distributed-inference-control-plane";
 import { useSearchParams } from "react-router-dom";
 import type { Topic } from "./TopicPages";
 import { EvidenceList } from "./TopicEvidence";
@@ -35,7 +36,7 @@ export default function ControlPlaneTopic({ topic }: { topic: Topic }) {
   useEffect(() => {
     if (typeof window !== "undefined") window.scrollTo(0, 0);
   }, [view]);
-  return <TopicDetailLayout
+  return <TopicDetailLayout relatedMods={relatedMods}
     className="cp-topic"
     title={topic.title}
     subtitle="多实例推理服务有三个管控对象：请求在哪台实例执行，各模型层的 KV 应驻留在哪里，以及实例池怎样随负载调整。"
