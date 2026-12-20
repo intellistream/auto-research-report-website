@@ -154,3 +154,7 @@ html[data-mode="snapshot"] .mast .studio-mode,[hidden].app-shell{display:none!im
 .notebook .records-list .site-line .import-label{flex:0 0 auto;width:auto}
 .notebook .records-list .site-line{gap:8px}
 .notebook .run-status{white-space:nowrap}
+.records-list [hidden]{display:none!important}
+.records-list .entries:not(:has(.run-card)){color:#486181;padding:12px 0}
+.records-list .entries:empty{display:none}
+.records-list .record-info code{overflow-wrap:anywhere}

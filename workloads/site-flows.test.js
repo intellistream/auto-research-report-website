@@ -6,10 +6,14 @@ import {checkRecord} from "./history.js";
 
 it("rejects invented successes, private fields and ambiguous receipts",()=>{
   const sha="0".repeat(64),id="1".repeat(32);
-  const r={version:1,study:id,run:id,config:sha,plan:sha,inputs:sha,environment:sha,conditions:sha,result:sha,
+  const r={version:2,submitted:4,finished:4,study:id,run:id,config:sha,plan:sha,inputs:sha,environment:sha,conditions:sha,result:sha,
     arm:"off",mod:"baseline",group:null,planned:4,success:2,correct:2,ttft_ms:1,tpot_ms:null,tail_ms:2,output_tokens:2,elapsed_ns:2000000};
   expect(checkRecord(r)).toEqual(r);
-  for(const patch of [{correct:4},{success:5},{prompt:"unsafe"},{ttft_ms:null},{arm:"on"},{study:null}]){
+  const {submitted,finished,...legacy}=r;
+  expect(()=>checkRecord({...legacy,version:1})).toThrow();
+  expect(checkRecord({...legacy,version:1,success:4,output_tokens:4}).finished).toEqual(finished);
+  expect(checkRecord({...r,group:"baseline.requests.jsonl"}).submitted).toEqual(submitted);
+  for(const patch of [{finished:3},{submitted:3},{elapsed_ns:0},{correct:4},{success:5},{prompt:"unsafe"},{ttft_ms:null},{arm:"on"},{study:null}]){
     expect(()=>checkRecord({...r,...patch})).toThrow();
   }
 });

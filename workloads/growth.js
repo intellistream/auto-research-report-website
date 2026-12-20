@@ -116,7 +116,7 @@ export function forecast(root){
       if(result.forecast==null)return;
       const entry={id:crypto.randomUUID(),...result,time,category:f.category.value,population:f.population.value,evidence:f.evidence.value,
         unit:factor.unit,ref:factor.ref,name:factor.name,kind:factor.kind,season:+f.season.value,horizon:+f.horizon.value,step:+f.step.value};
-      out.insertAdjacentHTML("beforeend",'<div class="site-line"><button id="keep-series">保存到实验记录，等待复核</button><button class="minor" id="save-series">导出预测摘要</button></div>');
+      out.insertAdjacentHTML("beforeend",'<div class="site-line"><button id="keep-series">保存到本机，等待复核</button><button class="minor" id="save-series">导出预测摘要</button></div>');
       out.querySelector("#save-series").onclick=()=>download("forecast-summary.json",JSON.stringify(entry,null,2));
       out.querySelector("#keep-series").onclick=e=>{
         try{localStorage.setItem(key,JSON.stringify([entry,...history()]));e.target.disabled=true;e.target.textContent="已保存";}catch{out.append("本机存储不可用。");}

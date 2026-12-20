@@ -1,4 +1,3 @@
-import {remember,observed} from "./history.js";
 import {guide} from "./guide.js";
 import hashes from "./assets.json";
 
@@ -74,7 +73,7 @@ function show(key,id,step) {
 }
 
 async function start() {
-  window.studioSite={show,remember,observed,dataset,useSpec,board,reverse,forecast,sections,sources};
+  window.studioSite={show,dataset,useSpec,board,reverse,forecast,sections,sources};
   window.studioSnapshot=await catalog();
   await load("app.js");
   document.querySelector(".app-shell").hidden=false;

@@ -28,19 +28,19 @@ function server(){
     '<button data-guide="results">下一步　取回报告</button>';
 }
 function results(){
-  return '<h2>跑完实验，直接看记录</h2>'+
-    '<h3>1　用命令自动记录</h3><p>打开或复制负载组的预检命令时，当前浏览器会自动记下实验方案。同一方案内的开关对照和交互实验共用同一个编号。命令中附带 --record-id 和 --offer-return，需要支持这两个参数的新版 benchmark。可以先运行下面的帮助命令核对。</p>'+
+  return '<h2>实验完成后，选择是否回传</h2>'+
+    '<h3>1　选负载，运行实验</h3><p>推荐负载和自定义负载都可以直接运行。默认不启用 MOD，做优化对照时再选。生成、复制命令及预检都不会创建记录。同一方案的多组命令共用一个实验编号。用下面的命令检查执行器是否支持 --record-id 和 --offer-return。</p>'+
     command("python -I -m vllm_hust_benchmark.studio_experiment --help")+
-    '<p>实际运行后，服务器会在输出目录生成精简记录 studio-record.json 和详细报告 studio-report.json。终端询问是否回传。按回车或选择否，只保存在服务器。批处理默认不上传。</p>'+
+    '<p>运行结束后，输出目录中有详细报告 studio-report.json 和精简摘要 studio-record.json。全部请求均发出并结束后，交互终端才会询问是否回传。回车、选否或无人值守，只在服务器保存文件。</p>'+
     '<h3>2　回传由你选择</h3><p>输入 y 后，在已登录研报主站的浏览器打开终端打印的短时链接，点击「确认回传」。留在该页直到看到确认。只有本人和指定审核人可以查看。没有登录、超时或网络中断时，先刷新记录，切勿重跑推理。</p>'+
     '<p>回传内容包括配置、运行和环境摘要标识，组别、MOD、成功与计划请求数、延迟、输出量和已评分的正确题数。不会发送请求原文、模型回答、逐条时间或密钥。回传的摘要不自动进入实测排名。</p>'+
-    '<details><summary>网络隔离、批量运行或使用旧版执行器时，怎样导入？</summary><p>选择「导入实验结果」，可一次选择多份 studio-record.json 或新版 studio-report.json。在主站可展开本机记录，选择是否回传。早期缺少环境信息的报告仍可用于原来的详细比较。</p>'+
+    '<details><summary>服务器不能联网或使用批处理时，怎样补交？</summary><p>登录研报主站，打开「实验记录 → 从文件回传」。选择 studio-record.json 或 studio-report.json，核对并确认。相同运行只保存一次。旧摘要缺少发送和结束计数时，请使用完整报告。仍有请求未发出时，仅可在本机比较。</p>'+
     '<p>按所在环境允许的文件传输方式取回脱敏报告。下方是 Bash 示例。先在本机设置 SSH_TARGET 为 SSH 别名、REMOTE_RUN 为本组的远端实验目录。新建独立目录，每次只取一份。</p>'+
     command('dest=$(mktemp -d) &&\nscp "$'+'{SSH_TARGET:?}:$'+'{REMOTE_RUN:?}/studio-report.json" "$dest/studio-report.json" &&\necho "$dest/studio-report.json"')+
     '</details><h3>3　需要详细比较时</h3><p>在「比较完整报告」中导入各组 studio-report.json。保留不同目录中的同名文件，按负载或 MOD 做对照。</p>'+
     '<div class="ex-table"><table><tr><th>目标</th><th>需要的报告</th></tr><tr><td>单次记录</td><td>一份，用来检查完成情况</td></tr><tr><td>负载对照</td><td>两份，保持系统配置与 MOD 状态，改变输入组</td></tr><tr><td>优化对照</td><td>两份，固定同一输入，关闭与开启同一 MOD 或比较两个不同实现</td></tr><tr><td>交互实验</td><td>四份，两组负载分别关闭和开启</td></tr></table></div>'+
     '<p>核对模型、环境、模板、分词器、预算、冷启动状态和评分方式。记录失败、未发送与截断。延迟按成功请求看，质量按全部计划请求核对。缺少评分就标为未知。</p>'+
-    '<p>实验结果自动登记。机制是否触发、原因和复测建议可按需补充。未提供证据时保持未知。</p>'+
+    '<p>本机比较不会发布结果。实验列表只显示本人确认回传、主站已保存的结果。可展开自己的记录并撤回。仅在浏览器保存的笔记在「本机工具」中查看。</p>'+
     '<details><summary>取回服务器历史清单和已审核的排名</summary>'+
     '<p>在原工作台环境、原批次目录下执行。文件已存在时换一个名字。清单只有摘要，不含请求原文。</p>'+
     command("python -I -m llm_serving_workloads.studio.site_exchange --output studio-history.json history")+

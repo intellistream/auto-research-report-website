@@ -128,6 +128,31 @@ it("rejects impossible grades even with a valid digest and clears prior comparis
   }
 });
 
+it("allows baseline without an implementation and never registers an unexecuted plan", () => {
+  const root = open(studio.instanceFinder.entries.find(r => r.key === "query_pair/depth/1"));
+  const hit = () => { throw new Error("Unexpected automatic registration"); };
+  const before = win.localStorage.length;
+  win.studioSite.remember = hit;
+  try {
+    for (const kind of ["optimization", "load"]) {
+      select(root.querySelector(".ex-type"), kind);
+      assert.equal(root.querySelector(".ex-mod").value, "baseline");
+      const sections = root.querySelectorAll(".ex-commands section");
+      assert.equal(sections.length, kind === "load" ? 2 : 1);
+      for (const section of sections) {
+        const command = section.querySelector("pre").textContent;
+        assert.match(command, /--arm off --mod baseline /);
+        assert.doesNotMatch(command, /--send/);
+        section.querySelector("summary").click();
+      }
+    }
+    root.querySelector('.experiment-steps a[href="#runs"]').onclick();
+    assert.equal(win.localStorage.length, before);
+  } finally {
+    delete win.studioSite.remember;
+  }
+});
+
 it("generates distinct commands, lets the user override and carries the plan into comparison", () => {
   const root = open(studio.instanceFinder.entries.find(r => r.key === "query_pair/depth/1"));
   const get = q => root.querySelector(q);
@@ -143,7 +168,7 @@ it("generates distinct commands, lets the user override and carries the plan int
   win.studioSite.remember = intent => plans.add(intent.study);
   assert.equal(plans.size, 0);
   get(".ex-commands summary").click();
-  assert.deepEqual([...plans], [tags[0]]);
+  assert.equal(plans.size, 0);
   delete win.studioSite.remember;
   assert.equal(pre.filter(s => s.includes("--arm on")).length, 2);
   assert.equal(pre.filter(s => s.includes("contrast.requests")).length, 2);

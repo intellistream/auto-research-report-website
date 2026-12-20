@@ -26,7 +26,9 @@ class Receipt(BaseModel):
     """No raw events, text, hostnames, arbitrary notes, credentials or user-supplied owner."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    version: Literal[1]
+    version: Literal[1, 2]
+    submitted: Annotated[int, Field(ge=1, le=5000)] | None = None
+    finished: Annotated[int, Field(ge=1, le=5000)] | None = None
     study: Key
     run: Key
     config: Digest
@@ -49,6 +51,15 @@ class Receipt(BaseModel):
 
     @model_validator(mode="after")
     def counts(self):
+        if self.version == 1:
+            # A legacy summary cannot distinguish an error from a request never sent.
+            if self.success != self.planned or self.model_fields_set & {
+                "submitted",
+                "finished",
+            }:
+                raise ValueError("Full report required")
+        elif self.submitted != self.planned or self.finished != self.planned:
+            raise ValueError("Incomplete run")
         if (
             self.success > self.planned
             or self.correct is not None
@@ -59,13 +70,19 @@ class Receipt(BaseModel):
                 self.success == 0
                 and (
                     self.output_tokens
-                    or any(n is not None for n in (self.ttft_ms, self.tpot_ms, self.tail_ms))
+                    or any(
+                        n is not None
+                        for n in (self.ttft_ms, self.tpot_ms, self.tail_ms)
+                    )
                 )
             )
             or self.success > 0
-            and (self.ttft_ms is None or self.tail_ms is None)
-            or self.output_tokens
-            and not self.elapsed_ns
+            and (
+                self.ttft_ms is None
+                or self.tail_ms is None
+                or self.output_tokens < self.success
+            )
+            or not self.elapsed_ns
         ):
             raise ValueError("Inconsistent experiment summary")
         return self
@@ -133,7 +150,9 @@ class Mailbox:
 def connect(path, *, create=False):
     if create:
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            fd = os.open(
+                path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600
+            )
         except FileExistsError:
             pass
         else:
@@ -153,8 +172,17 @@ def connect(path, *, create=False):
     return sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)
 
 
+def normalized(receipt):
+    return {
+        **receipt.model_dump(),
+        "version": 2,
+        "submitted": receipt.planned,
+        "finished": receipt.planned,
+    }
+
+
 def save(path, owner, receipt):
-    payload = json.dumps(receipt.model_dump(), sort_keys=True, allow_nan=False)
+    payload = json.dumps(normalized(receipt), sort_keys=True, allow_nan=False)
     connection = connect(path, create=True)
     if connection is None:
         raise HTTPException(503)
@@ -163,16 +191,36 @@ def save(path, owner, receipt):
         db.execute("""CREATE TABLE IF NOT EXISTS wb_workload_receipts (
           seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, run TEXT NOT NULL,
           created_ms INTEGER NOT NULL, payload TEXT NOT NULL, UNIQUE(owner,run))""")
-        db.execute("CREATE INDEX IF NOT EXISTS wb_receipt_owner ON wb_workload_receipts(owner,seq)")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS wb_receipt_owner ON wb_workload_receipts(owner,seq)"
+        )
         prior = db.execute(
             "SELECT payload FROM wb_workload_receipts WHERE owner=? AND run=?",
             (owner, receipt.run),
         ).fetchone()
         if prior:
-            if prior[0] != payload:
+            try:
+                previous = normalized(Receipt.model_validate_json(prior[0]))
+            except ValueError:
+                # A member can replace an ambiguous v1 summary only with a complete
+                # report for the identical run, result and measurements.
+                raw = json.loads(prior[0])
+                if raw.get("version") != 1 or raw != {
+                    **receipt.model_dump(exclude={"submitted", "finished"}),
+                    "version": 1,
+                }:
+                    raise HTTPException(409) from None
+                db.execute(
+                    "UPDATE wb_workload_receipts SET payload=? WHERE owner=? AND run=?",
+                    (payload, owner, receipt.run),
+                )
+                return {"state": "saved", "duplicate": False}
+            if previous != normalized(receipt):
                 raise HTTPException(409, "Conflicting receipt")
             return {"state": "saved", "duplicate": True}
-        count = db.execute("SELECT COUNT(*) FROM wb_workload_receipts WHERE owner=?", (owner,))
+        count = db.execute(
+            "SELECT COUNT(*) FROM wb_workload_receipts WHERE owner=?", (owner,)
+        )
         if count.fetchone()[0] >= 5000:
             raise HTTPException(429)
         db.execute(
@@ -189,7 +237,10 @@ def build_workload_router(config):
     path = config.database.with_name("workload-receipts.sqlite3")
 
     def writer(member=Depends(require_member)):
-        if member.role not in {"researcher", "maintainer", "admin"} or config.maintenance:
+        if (
+            member.role not in {"researcher", "maintainer", "admin"}
+            or config.maintenance
+        ):
             raise HTTPException(403)
         return member
 
@@ -222,18 +273,29 @@ def build_workload_router(config):
             if not review:
                 query += " AND owner=?"
                 args += (member.user_id,)
-            batch = db.execute(query + " ORDER BY seq DESC LIMIT 51", args).fetchall()
-        return {
-            "items": [
-                dict(
-                    sequence=seq,
-                    saved_ms=at,
-                    receipt=json.loads(payload),
-                    mine=owner == member.user_id,
+            items = []
+            # Old compact summaries with missing completion evidence must not leak
+            # through the first page, pagination or the reviewer view.
+            for seq, at, payload, owner in db.execute(
+                query + " ORDER BY seq DESC", args
+            ):
+                try:
+                    record = Receipt.model_validate_json(payload)
+                except ValueError:
+                    continue
+                items.append(
+                    dict(
+                        sequence=seq,
+                        saved_ms=at,
+                        receipt=normalized(record),
+                        mine=owner == member.user_id,
+                    )
                 )
-                for seq, at, payload, owner in batch[:50]
-            ],
-            "before": batch[49][0] if len(batch) > 50 else None,
+                if len(items) == 51:
+                    break
+        return {
+            "items": items[:50],
+            "before": items[49]["sequence"] if len(items) > 50 else None,
             "reviewer": member.user_id in config.feedback_reviewer_ids,
         }
 
@@ -248,7 +310,8 @@ def build_workload_router(config):
             raise HTTPException(404)
         with closing(connection) as db, db:
             removed = db.execute(
-                "DELETE FROM wb_workload_receipts WHERE owner=? AND run=?", (member.user_id, run)
+                "DELETE FROM wb_workload_receipts WHERE owner=? AND run=?",
+                (member.user_id, run),
             )
             if not removed.rowcount:
                 raise HTTPException(404)

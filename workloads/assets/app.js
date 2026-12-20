@@ -24194,7 +24194,7 @@ gateway.save("window.json", authorized=True, limit_ms=500)</pre>
       ["library","研究数据集","按名称查找数据集，查看分布、可用负载和实验方法。","数据集"],
       ["factors","查负载因素","了解每个指标怎么算、能否控制、会影响什么。","指标定义"],
       ["growth","研究负载演进","根据历史数据调整未来场景，找出可能遇到的瓶颈。","趋势与假设"],
-      ...(readOnly?[]:[["runs","实验记录",window.studioSite?"保存实验预期、导入结果，记录优化是否生效和下一次复测计划。":"核对服务器结果，复查实验记录，配置智能体访问。","实验记录"]])
+      ...(readOnly?[]:[["runs","实验记录",window.studioSite?"查看已回传的实验，或在本机比较详细报告。":"核对服务器结果，复查实验记录，配置智能体访问。","实验记录"]])
     ];
     home.innerHTML = `<section class="rs-hero intro-home">
       <div><h1>大模型推理负载研究</h1>
@@ -29706,20 +29706,20 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    const opts=files.map((f,i)=>'<option value="'+i+'">'+h(describe(f))+'</option>').join("");
    d.innerHTML='<summary>选择实验方案与获取服务器命令</summary>'+
      '<div class="ex-fields"><label>选择实验负载组<select class="ex-file">'+opts+'</select></label>'+
-     '<label>实验类型<select class="ex-type"><option value="optimization">单次运行或 MOD 开关对照</option><option value="implementation">优化对照 · 两个实现</option>'+
+     '<label>实验类型<select class="ex-type"><option value="optimization">单次运行 / 可选 MOD 对照</option><option value="implementation">优化对照 · 两个实现</option>'+
      (files.length>1?'<option value="load">负载对照 · 固定优化设置</option><option value="interaction">交互实验 · 两组负载 × 开关</option>':'')+'</select></label>'+
      '<label hidden>第二组负载<select class="ex-other"></select></label>'+
-     '<label>优化实现<select class="ex-mod"></select></label><label hidden>第二个实现<select class="ex-second"></select></label></div>'+
+     '<label><span class="ex-caption">MOD（可选）</span><select class="ex-mod"></select></label><label hidden>第二个实现<select class="ex-second"></select></label></div>'+
      '<label class="ex-manual"><input type="checkbox"> 自行指定其他 MOD（含负对照）</label>'+
      '<p class="ex-limit"></p><p class="ex-condition" role="status"></p><div class="ex-bind"></div>'+
-     '<p>先完成构造和核验，再到服务器分别设置 MOD 开关。命令只记录实验条件，不会替你切换实现。各组请使用相同的模型、预算、缓存初态与服务版本。</p>'+
+     '<p>直接运行负载时保留「不启用 MOD」。做优化对照时，请在服务器上切换实现，保持其他实验条件一致。</p>'+
      '<details class="ex-settings"><summary>先设置哪些变量？</summary><p>在同一 Bash 终端指定下列值。不要填密钥或请求正文。</p><dl>'+
      (custom?'<dt>STUDIO_DIR</dt><dd>上一步输出的目录，包含 plan 和 receipt.json。</dd>':prefix?'<dt>STUDIO_PLAN、STUDIO_MANIFEST</dt><dd>构造结果中的 directory 和 manifest_sha256。</dd>':'<dt>work</dt><dd>沿用上方构造命令设置的临时目录。</dd>')+
      '<dt>STUDIO_MODEL、STUDIO_PORT</dt><dd>服务模型别名和本机端口。</dd><dt>STUDIO_ENV</dt><dd>本次环境标识。模型版本、硬件、并行度、引擎或冷热状态变化时请更换，使用字母、数字、点、短横线或下划线。</dd>'+
      '<dt>STUDIO_TOKENIZER_SHA256、STUDIO_CONTEXT</dt><dd>实际服务分词器文件的 SHA-256 与上下文上限。须和构造时的词表、模板一致。</dd>'+
      '<dt>STUDIO_REQUESTS、STUDIO_OUTPUT_CAP</dt><dd>每次实验获准的请求总数、输出 token 总上限。</dd><dt>STUDIO_SECONDS、STUDIO_TIMEOUT</dt><dd>每次实验总时限、单请求时限，单位为秒。</dd>'+
      '<dt>STUDIO_PARALLEL、STUDIO_FAILURES</dt><dd>并发数和最多允许的失败次数。实际并发不会超过失败上限。</dd><dt>STUDIO_OUT</dt><dd>已有的私有目录，每个方案请用新目录，各组将写到独立子目录。</dd></dl></details>'+
-     '<div class="ex-commands"></div><p>完成后，从实验目录取回 studio-report.json。发生中断时先核查日志，禁止自动重试。</p><a href="#runs">查看实验记录与回传结果 →</a>';
+     '<div class="ex-commands"></div><p>查看或复制命令不会创建记录。运行完成后可自愿回传摘要，详细比较使用 studio-report.json。中断后请先核查日志。</p><a href="#runs">查看已回传的实验与本地比较 →</a>';
    const get=name=>d.querySelector(".ex-"+name);
    const picker=get("file"),mod=get("mod"),commands=get("commands"),kind=get("type"),other=get("other"),second=get("second");
    const override=get("manual").querySelector("input");
@@ -29745,7 +29745,9 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    }
    function configure(){
      variants=picker.selectedIndex<0?[]:override.checked?[...recommended,...catalog.filter(m=>!recommended.some(x=>x.id===m.id))]:recommended;
-     choices(mod,variants,["optimization","load"].includes(kind.value));
+     const optional=["optimization","load"].includes(kind.value);
+     get("caption").textContent=optional?"MOD（可选）":"要比较的 MOD";
+     choices(mod,variants,optional);
      choices(second,variants,false);
      other.parentElement.hidden=!["load","interaction"].includes(kind.value);
      second.parentElement.hidden=kind.value!=="implementation";
@@ -29794,16 +29796,6 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
          chosen?[[group,"off",chosen],[group,"on",chosen]]:[[group,"off",null]]);
      const study=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
      intent={study,config,recipe,route:location.hash,kind:steps.length===1?"single":kind.value,steps:[]};
-     const snapshot=intent;
-     const status=document.createElement("p");status.className="auto-record-status";status.setAttribute("role","status");
-     status.textContent="查看或复制命令会自动建立一条待运行记录。运行结束后，终端会询问是否回传摘要，默认仅保留在服务器。";
-     if(window.studioSite?.remember)commands.append(status);
-     const remember=()=>{
-       if(!commands.isConnected||snapshot!==intent||!window.studioSite?.remember)return;
-       status.textContent=window.studioSite.remember(snapshot)
-         ?"已自动保存到本机实验记录 · "+study.slice(0,8)+"。运行后由你选择是否回传。"
-         :"当前浏览器无法保存计划。运行结束后仍可使用服务器生成的记录。";
-     };
      for(const [i,[group,arm,m]] of steps.entries()){
        const file=group[0],component=m?.id||"baseline";
        const label=describe(group)+" · "+(m?m.name+" "+(arm==="on"?"开启":"关闭"):"无 MOD");
@@ -29818,14 +29810,11 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        block.innerHTML='<h4>'+h(label)+'</h4><button type="button">复制预检命令</button><details><summary>查看命令与授权执行步骤</summary><pre>'+h(line)+'</pre>'+
          '<p>预检不发送。核对预算和实验条件、获得运行许可后，将本次返回的 confirm 赋给 STUDIO_CONFIRM，再运行下方命令。两次确认值不能混用。</p><pre>'+h(line+' --send --confirm "$'+'{STUDIO_CONFIRM:?}"')+'</pre></details>';
        const b=block.querySelector("button");
-       const panel=block.querySelector("details");
-       panel.addEventListener("toggle",()=>{if(panel.open)remember();});
-       panel.querySelector("summary").addEventListener("click",remember);
-       b.onclick=async()=>{remember();try{await navigator.clipboard.writeText(line);b.textContent="已复制预检命令";}catch{block.querySelector("details").open=true;}};
+       b.onclick=async()=>{try{await navigator.clipboard.writeText(line);b.textContent="已复制预检命令";}catch{block.querySelector("details").open=true;}};
      }
    }
    const link=d.querySelector('a[href="#runs"]');
-   link.onclick=()=>{pending=intent;if(intent)window.studioSite?.remember?.(intent);};
+   link.onclick=()=>{pending=intent;};
    d.addEventListener("change",()=>{pending=intent;});
    picker.onchange=select;
    other.onchange=second.onchange=render;
@@ -30091,7 +30080,6 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
            }))
          });
        }
-       if(window.studioSite?.observed)window.studioSite.observed(next,intent,card);
        records=next;
      }catch(e){
        if(id===version)out.textContent=/^(无法比较|请选择|评分与|报告列)/.test(e.message)?"报告核对失败。"+e.message:"报告核对失败。请检查文件是否完整、版本是否匹配。";
