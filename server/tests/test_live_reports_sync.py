@@ -647,6 +647,37 @@ def test_git_error_json_and_state_never_include_credentials(
         assert secret not in rendered
 
 
+def test_topic_shards_follow_the_published_index(repository):
+    r = repository
+    assert r.once()["status"] == "published"
+    path = "public/word-reports/topics.json"
+    index = json.loads((r.repo / path).read_bytes())
+    index["topics"].append(dict(index["topics"][0], id="second", title="第二个专题"))
+    raw = json_bytes(index)
+    r.write(path, raw)
+    r.commit()
+    assert r.once()["status"] == "published"
+    with r.publisher.active() as snapshot:
+        prefix = "word-reports/topic-index/" + hashlib.sha256(raw).hexdigest() + "/"
+        shards = {name for name in snapshot.files if name.startswith("word-reports/topic-index/")}
+        assert shards == {prefix + "example.json", prefix + "second.json"}
+        for topic in index["topics"]:
+            name = prefix + topic["id"] + ".json"
+            data = snapshot.root.read(name, size=snapshot.files[name]["size"])
+            assert json.loads(data) == {"schemaVersion": index["schemaVersion"], "topics": [topic]}
+
+
+def test_topic_shards_cannot_be_supplied_by_the_content_tree(repository):
+    r = repository
+    first = r.once()
+    r.write("public/word-reports/topic-index/fake/example.json", b"{}")
+    r.commit()
+    result = r.publisher.execute("once")
+    assert result["status"] == "error" and result["reason"] == "topic_shard"
+    with r.publisher.active() as snapshot:
+        assert snapshot.snapshot_id == first["active_snapshot_id"]
+
+
 @pytest.mark.parametrize("kind", ["word", "feedback", "both"])
 def test_one_commit_two_trees_and_full_archive(repository, kind):
     r = repository

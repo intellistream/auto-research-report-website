@@ -1,10 +1,12 @@
 import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
 import { ACLGRAPH_PROBLEMS } from "./src/pages/aclgraph-problems";
 import { defineConfig, loadEnv, type Plugin } from "vite";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getTopicDirectoryStats } from "./src/pages/topic-directory-stats";
 import { projectTopicDirectoryIndex } from "./src/pages/topic-directory-model";
+import type { TopicIndex } from "./src/pages/TopicPages";
 import react from "@vitejs/plugin-react";
 import { localFileUploadProxy } from "./scripts/local-file-upload-proxy";
 import Ajv from "ajv";
@@ -76,22 +78,45 @@ const aclGraphSummary = {
 const spotlightId = "virtual:topic-spotlight";
 const topicDirectoryStatsId = "virtual:topic-directory-stats";
 const topicDirectoryIndexId = "virtual:topic-directory-index";
+const topicIndexBatchId = "virtual:topic-index-batch";
 function topicDirectoryData(build: boolean): Plugin {
   let root = process.cwd();
+  let source: string | undefined;
   return {
     name: "topic-directory-data",
     configResolved(config) { root = config.root; },
+    buildStart() { source = undefined; },
     resolveId(id) {
-      if (id === topicDirectoryStatsId || id === topicDirectoryIndexId || id === spotlightId) return "\0" + id;
+      if ([topicDirectoryStatsId, topicDirectoryIndexId, topicIndexBatchId, spotlightId].includes(id)) return "\0" + id;
     },
     load(id) {
       if (id === "\0" + topicDirectoryStatsId) return `export default ${JSON.stringify(getTopicDirectoryStats())};`;
       const spotlight = id === "\0" + spotlightId;
-      if (!spotlight && id !== "\0" + topicDirectoryIndexId) return;
+      const shards = id === "\0" + topicIndexBatchId;
+      if (!spotlight && !shards && id !== "\0" + topicDirectoryIndexId) return;
       if (!build && !spotlight) return "export default undefined;";
       const path = resolve(root, "public/word-reports/topics.json");
       this.addWatchFile(path);
-      const index = projectTopicDirectoryIndex(JSON.parse(readFileSync(path, "utf8")));
+      // Read one snapshot for the directory, spotlight and all deep links.
+      const raw = build ? (source ??= readFileSync(path, "utf8")) : readFileSync(path, "utf8");
+      const full: TopicIndex = JSON.parse(raw);
+      const index = projectTopicDirectoryIndex(full);
+      if (shards) {
+        // sync_live_reports.py uses the same batch key for independently published reports.
+        const batch = createHash("sha256").update(raw).digest("hex");
+        const seen = new Set<string>();
+        for (const topic of full.topics) {
+          if (typeof topic.id !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(topic.id) || seen.has(topic.id)) {
+            this.error("Invalid or duplicate topic ID: " + topic.id);
+          }
+          seen.add(topic.id);
+          this.emitFile({
+            type: "asset", fileName: `word-reports/topic-index/${batch}/${topic.id}.json`,
+            source: JSON.stringify({ schemaVersion: full.schemaVersion, topics: [topic] }),
+          });
+        }
+        return `export default ${JSON.stringify(batch)};`;
+      }
       if (spotlight) {
         const { acl, specDec } = getTopicDirectoryStats();
         const leads = index.topics.find(topic => topic.id === "speculative-decoding")?.entryCount;
