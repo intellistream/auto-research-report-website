@@ -41,6 +41,7 @@ from research_workbench.report_release import (
     REPORTS_MANIFEST,
     REPORTS_V1,
     REPORTS_V2,
+    TOPICS_SCHEMA,
     ReleaseValidationError,
     SafeDirectory,
     is_immutable_report_path,
@@ -48,6 +49,7 @@ from research_workbench.report_release import (
     read_active,
     safe_relative_path,
     strict_json_loads,
+    validate_schema,
     validate_snapshot,
     validate_snapshot_retention,
 )
@@ -77,6 +79,7 @@ STAGES = {
     "confirm_app_baseline",
 }
 HOT_PREFIXES = (b"public/word-reports/", b"public/feedback-pages/")
+TOPIC_SHARDS = "word-reports/topic-index/"
 ACTIVATION_RETRY_SECONDS = 30.0
 HEALTHZ_MAX_BYTES = 65536
 GIT_STDERR_BYTES = 16 * 1024
@@ -1002,6 +1005,32 @@ class Git:
         return files
 
 
+def add_topic_shards(directory, files):
+    """Match Vite's topic batch without accepting derived files from the Git tree."""
+    key = "word-reports/topics.json"
+    require(key in files, "missing_index")
+    require(not any(name.startswith(TOPIC_SHARDS) for name in files), "topic_shard")
+    metadata = files[key]
+    with SafeDirectory(directory) as root:
+        raw = root.read(key, size=metadata["size"], limit=MAX_JSON_BYTES)
+    index = strict_json_loads(raw)
+    validate_schema(index, TOPICS_SCHEMA)
+    require(len(files) + len(index["topics"]) <= MAX_FILES, "snapshot_budget")
+    prefix = TOPIC_SHARDS + metadata["sha256"] + "/"
+    (directory / prefix).mkdir(mode=PRIVATE_DIR_MODE, parents=True)
+    for topic in index["topics"]:
+        name = safe_relative_path(prefix + topic["id"] + ".json")
+        require(name not in files, "topic_id")
+        shard = json.dumps(
+            {"schemaVersion": index["schemaVersion"], "topics": [topic]},
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        write_new(directory / name, shard)
+        files[name] = digest(shard)
+
+
 class Publisher:
     def __init__(self, options, stop=None):
         self.options = options
@@ -1764,6 +1793,7 @@ class Publisher:
                 and self.state["active_format"] == REPORTS_V2
                 and self.state["active_reports_tree_oid"] == tree
                 and self.state["active_feedback_tree_oid"] == feedback_tree
+                and any(name.startswith(TOPIC_SHARDS) for name in previous.files)
             ):
                 git.local("update-ref", "refs/workbench-sync/accepted", commit)
                 self.state.update(
@@ -1776,6 +1806,7 @@ class Publisher:
                 self.stage = "extract"
                 files = git.extract(commit, directory)
                 self.stage = "validation"
+                add_topic_shards(directory, files)
                 snapshot_id = self.build_manifest(directory, files, commit)
                 self.validate_candidate(directory, snapshot_id, previous)
                 self.publish(directory, snapshot_id, commit, tree, feedback_tree)

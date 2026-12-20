@@ -4,6 +4,7 @@ import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
 import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPages";
 import type { TopicIndex } from "./TopicPages";
+import { loadTopicIndex } from "./topic-index";
 import TopicSkeleton from "./TopicSkeleton";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { ArchiveSkeleton, DailySkeleton } from "../views/ReportFrame";
@@ -71,12 +72,14 @@ export default function DocxPreview() {
   const research = useMatch("/research");
   const workbenchRoute = !!research || pathname === "/research/admin" || pathname === "/research/archives";
   const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined);
-  // Start the reader alongside the mutable index, even on a deep link.
+  // Start the reader alongside its own index, even on a deep link.
   useEffect(() => { preloadTopicReader(pathname, search); }, [pathname, search]);
-  const needsTopicIndex = topicRoute && !/^\/topics\/pipeline-reordering\/?$/.test(pathname);
-  const prepareOnly = topicDirectoryRoute && !import.meta.env.DEV;
-  const topics = useJson<TopicIndex>(needsTopicIndex ? "topics.json" : undefined, { transition: true, prepareOnly });
-  const awaitingIndex = needsTopicIndex && !prepareOnly && !topics?.data && !topics?.error;
+  const topicId = useMatch("/topics/:topicId")?.params.topicId;
+  const needsTopicIndex = topicRoute && topicId !== "pipeline-reordering" && (import.meta.env.DEV || !!topicId);
+  const topics = useJson<TopicIndex>(needsTopicIndex ? (import.meta.env.DEV ? "topics.json" : topicId) : undefined, {
+    transition: true, load: import.meta.env.DEV ? undefined : loadTopicIndex,
+  });
+  const awaitingIndex = needsTopicIndex && !topics?.data && !topics?.error;
   // Route imports and their data dependencies must show the same frame.
   const requestedDay = daily?.params.day;
   const day = requestedDay === "latest" ? days[0] : requestedDay;

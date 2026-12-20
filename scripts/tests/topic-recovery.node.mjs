@@ -1,7 +1,8 @@
 // Test an existing root build via TOPIC_DIST, or build once for the publication CI.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
 import test, { after, before } from "node:test";
@@ -18,6 +19,17 @@ if (!process.env.TOPIC_DIST) {
 }
 
 const pinned = "/topics/aclgraph?view=analysis-source&version=698b8cfa862a627cdd3795746e94972cf5b1f6f5b26904656920186f4ec8e03b";
+const shard = id => "**/word-reports/topic-index/*/" + id + ".json";
+
+test("every built topic is a lossless single-record slice of the directory batch", async () => {
+  const raw = await readFile(resolve(dist, "word-reports/topics.json"));
+  const batch = createHash("sha256").update(raw).digest("hex");
+  const { schemaVersion, topics } = JSON.parse(raw);
+  for (const topic of topics) {
+    const file = resolve(dist, "word-reports/topic-index", batch, topic.id + ".json");
+    assert.deepEqual(JSON.parse(await readFile(file)), { schemaVersion, topics: [topic] });
+  }
+});
 
 async function reader(t) {
   const browser = await chromium.launch({ executablePath: process.env.FEEDBACK_CHROMIUM });
@@ -66,7 +78,7 @@ for (const sheet of ["KvReuseTopic", "topics"]) {
     await page.route(css, route => route.fulfill({ status: 404 }), { times: 1 });
     // Let the speculative import fail before the catalog allows React.lazy to mount.
     const failed = page.waitForResponse(r => r.status() === 404 && r.url().endsWith(".css"));
-    await page.route("**/word-reports/topics.json", async route => {
+    await page.route(shard("kv-reuse"), async route => {
       await failed;
       await route.fallback();
     }, { times: 1 });
@@ -87,6 +99,93 @@ async function navigate(page, path) {
   if (old.length) await old[0].waitForElementState("hidden");
 }
 const retryButton = page => page.getByRole("button", { name: "重新加载网页" });
+
+function indexRequests(page) {
+  const requests = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/word-reports\/(?:topics\.json$|topic-index\/)/.test(path)) requests.push(path.split("/").at(-1));
+  });
+  return requests;
+}
+
+test("idle directory loads no details and focus warms just the selected topic once", async t => {
+  const page = await reader(t);
+  const requests = indexRequests(page);
+  await page.goto(origin + "/#/topics");
+  const link = directoryLink(page, "operator-optimization");
+  await link.waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(requests, []);
+  const response = page.waitForResponse(shard("operator-optimization"));
+  await link.focus();
+  await response;
+  await link.press("Enter");
+  await page.locator(".op-experiment").first().waitFor({ state: "attached" });
+  assert.deepEqual(requests, ["operator-optimization.json"]);
+  await navigate(page, "/topics/pipeline-reordering");
+  await page.locator(".pipeline-topic").first().waitFor({ state: "attached" });
+  assert.deepEqual(requests, ["operator-optimization.json"]);
+});
+
+test("hovering a card never downloads the fallback and a failed prefetch can be retried", async t => {
+  const page = await reader(t);
+  const requests = indexRequests(page);
+  await page.route(shard("kv-reuse"), route => route.fulfill({ status: 404 }), { times: 1 });
+  await page.goto(origin + "/#/topics");
+  const response = page.waitForResponse(shard("kv-reuse"));
+  const link = directoryLink(page, "kv-reuse");
+  await link.hover();
+  assert.equal((await response).status(), 404);
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(requests, ["kv-reuse.json"]);
+  await link.click();
+  await page.locator(".kv-trace-cells").first().waitFor({ state: "attached" });
+  assert.deepEqual(requests, ["kv-reuse.json", "kv-reuse.json"]);
+});
+
+test("cold pinned links request only their own shard and missing topics keep the directory link", async t => {
+  const page = await reader(t);
+  const requests = indexRequests(page);
+  await page.goto(origin + "/#" + pinned);
+  await page.getByRole("heading", { name: "专题剖析 · 固定版本原文" }).waitFor();
+  assert.deepEqual(requests, ["aclgraph.json"]);
+  await navigate(page, "/topics/no-such-topic");
+  await page.getByText("没有找到该专题。", { exact: false }).first().waitFor();
+  await page.getByRole("link", { name: "查看全部专题" }).waitFor();
+});
+
+test("legacy snapshots and mismatched shards fall back only when opening a detail", async t => {
+  const page = await reader(t);
+  const requests = indexRequests(page);
+  await page.route(shard("kv-reuse"), route => route.fulfill({ status: 404 }));
+  await page.route(shard("aclgraph"), route => route.fulfill({ json: { schemaVersion: 2, topics: [{ id: "other" }] } }));
+  await page.goto(origin + "/#/topics/kv-reuse");
+  await page.locator(".kv-trace-cells").first().waitFor({ state: "attached" });
+  await navigate(page, pinned);
+  await page.getByRole("heading", { name: "专题剖析 · 固定版本原文" }).waitFor();
+  assert.deepEqual(requests, ["kv-reuse.json", "topics.json", "aclgraph.json", "topics.json"]);
+});
+
+test("leaving an in-flight detail cannot trigger the full fallback or replace its sibling", async t => {
+  const page = await reader(t);
+  const requests = indexRequests(page);
+  const paused = Promise.withResolvers();
+  await page.route(shard("aclgraph"), async route => {
+    await paused.promise;
+    await route.fulfill({ status: 404 });
+  });
+  const started = page.waitForRequest(shard("aclgraph"));
+  try {
+    await page.goto(origin + "/#/topics/aclgraph");
+    await started;
+    await navigate(page, "/topics/kv-reuse");
+    await page.locator(".kv-trace-cells").first().waitFor({ state: "attached" });
+  } finally { paused.resolve(); }
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(requests, ["aclgraph.json", "kv-reuse.json"]);
+  assert.ok(await page.locator(".kv-trace-cells").count());
+});
 
 async function failOnFocus(page, sheet) {
   await page.goto(origin + "/#/topics");
