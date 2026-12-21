@@ -11,7 +11,8 @@ import screening from "../../../data/group-research/research-screening.v1.json";
 import index from "../../../public/group-research/index.json";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
 import { modTopicProblems, relatedResearchMods, researchTopicLinks } from "./research-topics";
-import TopicDetailLayout from "../../pages/TopicDetailLayout";
+import TopicPages, { type TopicIndex } from "../../pages/TopicPages";
+import RelatedGroupMods from "./RelatedGroupMods";
 import { directions } from "../../pages/control-plane-directions";
 import parallelProblems from "../../pages/distributed-parallel-data/problems.json";
 import { INFERENCE_DIAGNOSIS_PROBLEMS } from "../../pages/inference-diagnosis";
@@ -25,6 +26,9 @@ import sloProblems from "../../../topics/slo-inference-execution/problems.json";
 import topicIndex from "../../../public/word-reports/topics.json";
 
 const render = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}><GroupMods /></MemoryRouter>);
+const renderTopic = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}>
+  <Routes><Route path="/topics/:topicId" element={<TopicPages index={topicIndex as unknown as TopicIndex} />} /></Routes>
+</MemoryRouter>);
 
 describe("navigation between MODs and research topics", () => {
   it("shows the topic on directory cards and a link to the question in the detail", () => {
@@ -86,17 +90,26 @@ describe("navigation between MODs and research topics", () => {
     }
   });
 
+  it.each([...topicIndex.topics.map(topic => topic.id), "pipeline-reordering"])(
+    "renders exactly the atlas links in order on the %s reader", id => {
+      const html = renderTopic("/topics/" + id);
+      const mods = relatedResearchMods(id);
+      if (!mods.length) {
+        expect(html).not.toContain("topic-related-mods");
+        return;
+      }
+      const expected = renderToStaticMarkup(<MemoryRouter><RelatedGroupMods mods={mods} /></MemoryRouter>);
+      expect(html).toContain(expected);
+    },
+  );
+
   it("shows related MODs on the current topic without adding the section to pinned versions", () => {
-    const renderTopic = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}>
-      <Routes><Route path="/topics/:topicId" element={<TopicDetailLayout title="专题" subtitle="简介" sections={[]}>
-        <p>专题正文</p>
-      </TopicDetailLayout>} /></Routes>
-    </MemoryRouter>);
     const topic = renderTopic("/topics/kv-eviction");
     expect(topic).toContain('aria-controls="topic-related-mods"');
-    expect(topic.indexOf('id="topic-related-mods"')).toBeGreaterThan(topic.indexOf("专题正文"));
+    expect(topic).toMatch(/class="kv-guide-links"[\s\S]+id="topic-related-mods"/);
     expect(topic).toMatch(/href="\/group-mods\?researchMod=bidkv"[^>]*>BidKV 缓存抢占策略<\/a>/);
     expect(renderTopic("/topics/rsi")).toContain("researchMod=vllm-hust-extension-manager");
+    expect(renderTopic("/topics/rsi?view=analysis&version=fixed")).not.toContain("topic-related-mods");
     expect(renderTopic("/topics/rsi?view=report&version=fixed")).not.toContain("topic-related-mods");
     expect(renderTopic("/topics/aclgraph?view=report&version=fixed")).not.toContain("topic-related-mods");
   });

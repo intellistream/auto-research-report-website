@@ -64,7 +64,7 @@ describe("distributed parallel topic", () => {
     page("?view=analysis");
     expect(screen.getAllByRole("heading", { name: /^学术论文 ·/ })).toHaveLength(4);
     expect(screen.queryByRole("heading", { name: /学术论文精读/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "仅看 PR (4)" }));
+    fireEvent.click(screen.getByRole("button", { name: "工程 PR" }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "VLLM_BATCH_INVARIANT" } });
     expect(document.querySelectorAll(".acl-summary-card")).toHaveLength(1);
     fireEvent.click(document.querySelector<HTMLButtonElement>(".acl-summary-card")!);

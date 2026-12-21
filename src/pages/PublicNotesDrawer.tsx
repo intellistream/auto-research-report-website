@@ -1,3 +1,4 @@
+import { ConfirmDialog } from "./workbench-ui";
 import { loginRouteFor } from "./workbench-navigation";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { NoteBody } from "./WorkbenchNoteField";
@@ -101,6 +102,8 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [focusGroup, setFocusGroup] = useState<FocusGroup | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmation, setConfirmation] = useState<PublicNoteView>();
+  useEffect(() => { if (!open || !session) setConfirmation(undefined); }, [open, session]);
   const [deleting, setDeleting] = useState<string | null>(null);
   const listAbort = useRef<AbortController | null>(null);
   const saveAbort = useRef<AbortController | null>(null);
@@ -148,7 +151,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
     setFocusGroup(null);
     setError(null);
     setConflict(null);
-    setItems([]); setQuota(undefined); setLoadedOnce(false); setTruncated(false); setBusy(false); setDeleting(null);
+    setConfirmation(undefined); setItems([]); setQuota(undefined); setLoadedOnce(false); setTruncated(false); setBusy(false); setDeleting(null);
     listAbort.current?.abort();
   }, [identity, session?.member.user_id, session?.member.authz_version]);
 
@@ -344,7 +347,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
 
   const remove = useCallback(async (view: PublicNoteView) => {
     const client = apiRef.current;
-    if (!client || !window.confirm("删除这条笔记？")) return;
+    if (!client) return;
     const token = ++saveToken.current;
     saveAbort.current?.abort(); const controller=new AbortController(); saveAbort.current=controller;
     setDeleting(view.externalNoteId);
@@ -389,7 +392,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
         <div className="public-notes-actions">
           {href ? <a href={href}>查看原文</a> : <span className="public-notes-muted">原文定位不可用</span>}
           {canWrite ? <button type="button" onClick={() => startEdit(view)}>编辑</button> : null}
-          {canWrite ? <button type="button" disabled={deleting === view.externalNoteId} onClick={() => void remove(view)}>删除</button> : null}
+          {canWrite ? <button type="button" disabled={deleting === view.externalNoteId} onClick={() => setConfirmation(view)}>删除</button> : null}
         </div>
       </li>
     );
@@ -397,6 +400,14 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
 
   return <OriginalNotesDrawer open={open} onOpen={() => setOpen(true)} onClose={close} onCollapse={() => setOpen(false)}
     count={groups.current.length} subtitle={!session || rich ? "仅自己可见" : `${source.kind === "daily" ? "日报" : "专题"} · ${source.id}`} id="public-notes-drawer">
+        {open && session && canWrite && confirmation && <ConfirmDialog title="删除笔记" confirmLabel="删除笔记"
+          onCancel={() => setConfirmation(undefined)} onConfirm={() => {
+            setConfirmation(undefined);
+            void remove(confirmation);
+          }}>
+          <blockquote>{sliceCodePoints(confirmation.highlightText, 120)}</blockquote>
+          <p>只删除这条私人笔记，原文保留。</p>
+        </ConfirmDialog>}
         {session && quota && <p className="public-notes-empty" role="status">本人笔记 {quota.used} / {quota.limit} 条{quota.remaining === 0 ? " · 已达上限，可编辑或删除已有笔记，删除后可新增。" : ""}</p>}
         {!session ? (
           <div className="public-notes-signin">

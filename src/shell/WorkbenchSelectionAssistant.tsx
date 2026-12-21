@@ -7,7 +7,7 @@ import { useWorkbenchSession } from "../pages/WorkbenchSession";
 import { loginRouteFor, researchPath } from "../pages/workbench-navigation";
 import { WorkbenchApi } from "../pages/workbench-api";
 import type { StructuredReferenceChip } from "../pages/workbench-agent-contracts";
-import { ArrowUpRight, Quote, MoveDiagonal2, X } from "lucide-react";
+import { ArrowRight, Quote, MoveDiagonal2, X } from "lucide-react";
 import { resizePanel, viewportSize, type Point, type Size } from "./assistant-position";
 import { useFloatingDrag } from "./useFloatingDrag";
 import "../pages/workbench.css";
@@ -119,7 +119,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
             if (!delta || !bounds) return;
             event.preventDefault(); changeSize(bounds, delta);
           }} {...dragResize}><MoveDiagonal2 size={16} aria-hidden="true" /></button>
-        <header><strong>小马检索</strong>{reportChat && <button type="button" className="assistant-mode-link" onClick={() => setReportOpen(true)}>问研报</button>}<button ref={quoteToggle} type="button" className="wb-selection-quote-toggle" aria-label="查看选文原文" title="查看选文原文" aria-controls="wb-assistant-selection-quote" aria-expanded={quoteExpanded} disabled={!available} onClick={() => { if (available) setQuoteExpanded(value => !value); }}><Quote size={16} aria-hidden="true" /></button>{state?.session && <Link className="wb-selection-assistant-workbench" to={researchPath(search)} onClick={close} aria-label="完整工作台"><span>完整工作台</span><ArrowUpRight size={15} aria-hidden="true" /></Link>}<button className="wb-selection-assistant-close" type="button" onClick={close} aria-label="关闭 AI 检索" title="关闭"><X size={18} aria-hidden="true" /></button></header>
+        <header><strong>小马 AI</strong>{reportChat && <button type="button" className="assistant-mode-link" onClick={() => setReportOpen(true)}>问本页</button>}<button ref={quoteToggle} type="button" className="wb-selection-quote-toggle" aria-label="查看选文原文" title="查看选文原文" aria-controls="wb-assistant-selection-quote" aria-expanded={quoteExpanded} disabled={!available} onClick={() => { if (available) setQuoteExpanded(value => !value); }}><Quote size={16} aria-hidden="true" /></button>{state?.session && <Link className="wb-selection-assistant-workbench" to={researchPath(search)} onClick={close} aria-label="打开研究助手"><span>打开研究助手</span><ArrowRight size={15} aria-hidden="true" /></Link>}<button className="wb-selection-assistant-close" type="button" onClick={close} aria-label="关闭 AI 检索" title="关闭"><X size={18} aria-hidden="true" /></button></header>
         {!state?.session ? <div className="wb-selection-assistant-notice"><p>仅搜索你的资料。</p><Link to={loginRouteFor(location.pathname, location.search)}>登录并返回此处</Link></div>
           : <Suspense fallback={<LoadingSkeleton layout="inline" label="正在加载助手…" />}><Workspace key={identity} api={api} session={state.session} available={available}
             routineRevalidating={state.routineRevalidating} sessionValidation={state.sessionValidation}
@@ -138,7 +138,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     </div>}
     {enabled && <ResearchAssistant hidden={hidden || !showLauncher} control={{
       trigger, expanded, open: reportOpen, launch, close,
-      label: reportChat ? "打开小马 AI" : "打开小马 AI 检索",
+      label: "打开小马 AI",
       switchMode: () => {
         setReportOpen(false);
         setPanel(current => current ?? { scope });

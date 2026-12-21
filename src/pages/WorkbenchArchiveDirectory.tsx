@@ -16,10 +16,10 @@ export default function WorkbenchArchiveDirectory({ entries, hasMore, loading, a
     {error && <Notice error>{error}<button disabled={!available || loading} onClick={onRefresh}>重试</button></Notice>}
     {loading && <LoadingSkeleton layout="inline" label="正在读取归档报告…" />}
     {!loading && !error && !entries.length && <p className="wb-empty">{hasMore ? "当前已读取的记录中没有归档报告，可继续加载。" : "没有已归档报告"}</p>}
-    {entries.length > 0 && <div className="wb-admin-scroll" role="region" aria-label="已归档报告，可横向滚动" tabIndex={0}>
+    {entries.length > 0 && <div className="wb-admin-scroll" role="region" aria-label="已归档报告" tabIndex={0}>
       <table className="wb-admin-table wb-archive-table" aria-label="本人归档报告删除目录"><thead><tr><th scope="col">原研究与报告</th><th scope="col">生成时间</th><th scope="col">在线截止</th><th scope="col">归档时间</th><th scope="col">操作</th></tr></thead>
         <tbody>{entries.map((entry) => <tr key={entry.id} data-testid={`archive-${entry.id}`}><th scope="row"><span>{entry.studyName || "原研究名称未提供"}</span><small className="wb-member-id">#{entry.number} · {entry.id}</small></th>
-          <td>{dateText(entry.finishedAt)}</td><td>{dateText(entry.readableUntil)}</td><td>{entry.archivedAt ? dateText(entry.archivedAt) : "待登记"}</td>
+          <td data-label="生成时间">{dateText(entry.finishedAt)}</td><td data-label="在线截止">{dateText(entry.readableUntil)}</td><td data-label="归档时间">{entry.archivedAt ? dateText(entry.archivedAt) : "待登记"}</td>
           <td>{entry.deleting ? <span role="status">删除已确认，文件清理中</span> : <button className="wb-danger-text" disabled={!available || loading || entry.deletionUncertain} onClick={() => onDelete(entry)} aria-label={`删除归档报告 #${entry.number}（${entry.studyName || entry.id}）`}>删除这份报告</button>}{entry.deletionUncertain && <small className="wb-member-id">删除结果待确认</small>}</td></tr>)}</tbody>
       </table>
     </div>}

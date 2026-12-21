@@ -1,3 +1,4 @@
+import { BackLink } from "../../shell/Controls";
 import { Link, useSearchParams } from "react-router-dom";
 import { Boxes } from "lucide-react";
 import { Badge, Empty, External, QuestionCollection } from "./components";
@@ -13,6 +14,7 @@ export function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
   const querySuffix = query.has("directory") ? "?" + new URLSearchParams({directory: query.get("directory")!}) : "";
   return <div className="gm-page gm-atlas">
     <header className="gm-hero"><div>
+      <BackLink className="gm-back" to={back}>返回 MOD 目录与筛选</BackLink>
       <span className="gm-eyebrow"><Boxes size={16} aria-hidden />GROUP RESEARCH</span>
       <h1>{questions ? "后续研究问题" : "来源与口径"}</h1>
     </div></header>
@@ -22,13 +24,12 @@ export function ResearchCompanion({ page }: { page: "questions" | "sources" }) {
       <Link aria-current={questions ? "page" : undefined} to={"/group-mods/questions" + querySuffix}>后续研究问题</Link>
       <Link aria-current={!questions ? "page" : undefined} to={"/group-mods/sources" + querySuffix}>来源与口径</Link>
     </nav>
-    <Link className="gm-back" to={back}>返回 MOD 目录与筛选</Link>
     {questions ? <ResearchQuestions directory={directory} /> : <ResearchSources />}
   </div>;
 }
 
 function ResearchQuestions({ directory }: { directory: URLSearchParams }) {
-  const [query] = useSearchParams();
+  const [query, setQuery] = useSearchParams();
   const { bundle, error } = useGroupData(null);
   const selected = query.get("question");
   const modFilter = query.get("mod");
@@ -38,13 +39,24 @@ function ResearchQuestions({ directory }: { directory: URLSearchParams }) {
     (!selected || q.id === selected) && (!modFilter || q.modIds.includes("mod:vllm-hust:" + modFilter))
     && !comparisonEntries.some(entry => entry.previousQuestion?.id === q.id)) ?? [];
   return <div className="gm-profile">
+    <label>按组件定位<select className="site-field" value={modFilter ?? ""} onChange={event => {
+      const next = new URLSearchParams(query);
+      next.delete("question");
+      if (event.target.value) next.set("mod", event.target.value);
+      else next.delete("mod");
+      setQuery(next);
+    }}>
+      <option value="">全部组件</option>
+      {researchAtlas.mods.map(mod => <option key={mod.id} value={mod.id}>{mod.displayName}</option>)}
+    </select></label>
     {proposed.map(entry => {
       const mod = researchAtlas.mods.find(item => item.id === entry.modId);
       const previous = entry.previousQuestion;
       return <section className="gm-panel" key={entry.modId}>
         <Badge tone="warn">待实验验证</Badge>
-        <h2>{entry.next}</h2>
-        <Link to={researchHref(directory, {researchMod: entry.modId, section: "compare"})}>{mod?.displayName}</Link>
+        <h2>{mod?.displayName ?? entry.modId} · {comparisonLabels[researchComparisons.get(entry.modId)?.kind ?? "no"]}</h2>
+        <Link to={researchHref(directory, {researchMod: entry.modId, section: "compare"})}>{mod?.displayName ?? entry.modId}</Link>
+        <p>{entry.next}</p>
         {previous && <Link to={"/group-mods/questions?" + new URLSearchParams({
           directory: directory.toString(), snapshot: previous.snapshot, question: previous.id,
         })}>查看历史问题记录</Link>}

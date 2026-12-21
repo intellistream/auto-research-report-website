@@ -93,14 +93,14 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
   const reportsById = new Map(props.reports.map(report => [report.reference.id, report]));
   const mentionOptions: MentionOption[] = [
     ...workbenchActions(keyword ?? "", props.natureSkills === false).map(action => ({ ...action,
-      reason: ["decompose_report", "compare_reports"].includes(action.skill) && !props.settings.use_reports ? "请先在可用资料中开启项目报告" : action.skill === "note_lookup" && !props.settings.use_notes ? "请先在可用资料中开启笔记" : action.skill === "public_daily_search" && !props.settings.use_public_daily ? "请先在可用资料中开启公开资料" : undefined })),
+      reason: ["decompose_report", "compare_reports"].includes(action.skill) && !props.settings.use_reports ? "请先在使用范围中开启项目报告" : action.skill === "note_lookup" && !props.settings.use_notes ? "请先在使用范围中开启笔记" : action.skill === "public_daily_search" && !props.settings.use_public_daily ? "请先在使用范围中开启公开资料" : undefined })),
     ...props.reports.map(({ reference, number, title }) => ({
       id: reference.id, label: `@报告：${title ?? reportDisplayTitle(reference.label)}`, description: `报告 #${number}`,
-      group: "引用" as const, reference, reason: !props.settings.use_reports ? "请先在可用资料中开启项目报告" : undefined,
+      group: "引用" as const, reference, reason: !props.settings.use_reports ? "请先在使用范围中开启项目报告" : undefined,
     })),
-    ...(props.localReferences || []).map(reference => ({ id: reference.id, label: `@${reference.kind === "note" ? "笔记" : "文件"}：${reference.label}`, group: "引用" as const, reference, reason: reference.kind === "note" && !props.settings.use_notes ? "请先在可用资料中开启笔记" : undefined })),
+    ...(props.localReferences || []).map(reference => ({ id: reference.id, label: `@${reference.kind === "note" ? "笔记" : "文件"}：${reference.label}`, group: "引用" as const, reference, reason: reference.kind === "note" && !props.settings.use_notes ? "请先在使用范围中开启笔记" : undefined })),
 
-    ...props.sections.map(reference => ({ id: reference.id, label: `@章节：${reference.sectionTitle || reference.label}`, group: "引用" as const, reference, reason: !props.settings.use_reports ? "请先在可用资料中开启项目报告" : undefined })),
+    ...props.sections.map(reference => ({ id: reference.id, label: `@章节：${reference.sectionTitle || reference.label}`, group: "引用" as const, reference, reason: !props.settings.use_reports ? "请先在使用范围中开启项目报告" : undefined })),
   ];
   const options = mentionOptions.filter(option => option.skill || (!keyword ? props.natureSkills === false : [
     option.label, option.reference?.label, option.reference?.kind === "report" ? option.description : undefined,

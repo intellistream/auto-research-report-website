@@ -38,11 +38,12 @@ import { prDirection } from "../pages/direction-distribution";
 
 // Preserve the reading position per history entry, without storing the query or report.
 const homePositions = new Map<string, number>();
-function useHomePosition(root: React.RefObject<HTMLElement | null>, detail: boolean) {
+function useHomePosition(root: React.RefObject<HTMLElement | null>, detail: boolean, unavailable: boolean) {
   const { key } = useLocation();
   const navigation = useNavigationType();
   const first = useRef(true);
   useLayoutEffect(() => {
+    if (unavailable) return;
     const board = root.current?.querySelector<HTMLElement>(".analysis-landing");
     const entering = first.current;
     first.current = false;
@@ -62,7 +63,7 @@ function useHomePosition(root: React.RefObject<HTMLElement | null>, detail: bool
     remember();
     window.addEventListener("scroll", remember, { passive: true });
     return () => window.removeEventListener("scroll", remember);
-  }, [key, navigation, root, detail]);
+  }, [key, navigation, root, detail, unavailable]);
 }
 
 function useDaysPerPage() {
@@ -96,6 +97,7 @@ function StageName({ id }: { id: Stage }) {
   return <>{before}<span className="mx-qualifier">{extra}</span>{after}</>;
 }
 
+const summaryTitles = { stat: "累计去重 PR", trend: "社区 PR 趋势", overall: "累计方向占比" };
 const ids: Stage[] = [...steps.map((s) => s.id), "classification_conflict", "unclassified"];
 const pct = (x: number, y: number) => (y ? ((100 * x) / y).toFixed(1) + "%" : "—");
 const share = (x: number, y: number) => (y ? x / y : 0);
@@ -251,6 +253,8 @@ export default function InferencePanorama({
   observations,
   intros,
   papers,
+  loading,
+  unavailable,
   children,
 }: {
   days: string[];
@@ -259,6 +263,8 @@ export default function InferencePanorama({
   observations: IndexedPR[];
   intros: ChapterIntros;
   papers: number;
+  loading?: boolean;
+  unavailable?: ReactNode;
   children?: ReactNode;
 }) {
   const [q, setQ] = useSearchParams(),
@@ -278,7 +284,7 @@ export default function InferencePanorama({
   const scope = JSON.stringify([source, q.get("from"), q.get("to"), stage, day]);
   // The selected stage/day is shareable. Opening the reader never changes the page scroll position.
   const open = !!(stage || day || q.get("detail") === "pr");
-  useHomePosition(root, open);
+  useHomePosition(root, open || (!!loading && q.has("chartDay")), !!unavailable);
   function explore() {
     const board = root.current?.querySelector<HTMLElement>(".analysis-landing");
     board?.focus({ preventScroll: true });
@@ -439,15 +445,16 @@ export default function InferencePanorama({
       id="lifecycle-explorer"
       ref={root}
       className="overview-lifecycle-anchor panorama mx"
-      aria-labelledby={panel + "-title"}
+      aria-labelledby={unavailable ? undefined : panel + "-title"}
       tabIndex={-1}
       style={{ "--n": Math.max(width, 1), "--tone": accent } as CSSProperties}
     >
+      {unavailable ?? <>
       <div className="engine-runway">
         <header className="engine-head">
           <div className="engine-story">
             <h1 id={panel + "-title"}>推理优化全景</h1>
-            {days[0] && <p>vLLM 与 vLLM Ascend · {stamp(days[0])}</p>}
+            <p>vLLM 与 vLLM Ascend{days[0] && <> · {stamp(days[0])}</>}</p>
             <Link className="engine-explore" to="/reports/latest">阅读最新一期 →</Link>
             <button type="button" className="engine-map-link" onClick={explore}>优化图 <ArrowDown size={16} aria-hidden /></button>
           </div>
@@ -457,7 +464,7 @@ export default function InferencePanorama({
               <div className="mx-range">
                 <CalendarDays size={14} />
                 <span>
-                  {stamp(scopedDays.at(-1)!)} – {stamp(scopedDays[0])}
+                  统计期 {stamp(scopedDays.at(-1)!)} – {stamp(scopedDays[0])}
                 </span>
                 <i />
                 {scopedDays.length} 期日报
@@ -469,21 +476,36 @@ export default function InferencePanorama({
         </header>
       </div>
       <div className="analysis-landing" tabIndex={-1} role="region" aria-label="数据与分析">
-        <OverviewFilters days={days} />
+        <OverviewFilters days={days} waiting={loading && !days.length} />
       </div>
-      {scopedDays.length === 0 ? (
+      </>}
+      {loading ? (
+        <div className="mx-main mx-pending" data-selection-ignore="true" role="status" aria-label="正在加载优化图" aria-busy="true">
+          <div className="mx-table" aria-hidden="true">
+            <div className="mx-grid mx-summary">
+              {Object.entries(summaryTitles).map(([key, title]) => (
+                <section key={key} className={`mx-${key}`}>
+                  <header><h2>{title}</h2></header>
+                  <div className="mx-loading-chart" />
+                </section>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : scopedDays.length === 0 ? (
         <>
-          <p>此范围没有日报，请调整起止日期。</p>
+          {!unavailable && <p>此范围没有日报，请调整起止日期。</p>}
           {children}
         </>
       ) : (
         <div className="mx-layout">
+          {!unavailable && <>
           <div className="mx-main" onClickCapture={rememberTrigger}>
             <div className="mx-table" onKeyDown={moveCell}>
               <div className="mx-grid mx-summary">
                 <section className="mx-stat">
                   <header>
-                    <h2>累计去重 PR</h2>
+                    <h2>{summaryTitles.stat}</h2>
                   </header>
                   <div className="mx-value">
                     <TotalPRs count={total.total} />
@@ -501,8 +523,8 @@ export default function InferencePanorama({
                 </section>
                 <section className="mx-trend">
                   <header>
-                    <h2>社区 PR 趋势</h2>
-                    <div className="mx-period">
+                    <h2>{summaryTitles.trend}</h2>
+                    <div className="mx-period" role="group" aria-label="图表日期窗口">
                       <button
                         className="mx-prev"
                         aria-label="更早日期"
@@ -512,7 +534,7 @@ export default function InferencePanorama({
                         <ChevronLeft size={16} />
                       </button>
                       <span>
-                        {when(shown[0])} – {when(shown.at(-1))}
+                        图示 {when(shown[0])} – {when(shown.at(-1))}
                       </span>
                       <button
                         className="mx-next"
@@ -563,7 +585,7 @@ export default function InferencePanorama({
                 </section>
                 <section className="mx-overall">
                   <header>
-                    <h2>累计方向占比</h2>
+                    <h2>{summaryTitles.overall}</h2>
                     <button
                       className="mx-compare"
                       aria-label="社区对比"
@@ -818,7 +840,9 @@ export default function InferencePanorama({
               />
             </div>
           </dialog>
+          </>}
           <div className="mx-reading-area">
+            {!unavailable && <>
             <div className="mx-foot" onClickCapture={rememberTrigger}>
               <div className="mx-actions">
                 <button
@@ -887,6 +911,7 @@ export default function InferencePanorama({
                 />
               )}
             </DetailSlot>
+            </>}
             {children}
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { DirectoryHeading, Recovery } from "../shell/Controls";
 import TopicSkeleton from "./TopicSkeleton";
 import type { TopicIndex } from "./TopicPages";
 import type { DirectoryIndex } from "./topic-directory-model";
@@ -7,9 +8,9 @@ import "./topics.css";
 
 export default function TopicDirectory({ index, error }: { index?: TopicIndex | DirectoryIndex; error?: string }) {
   // Directory and statistics form one snapshot, never a partially loaded list.
-  if (error) return <div className="overview-status-card error" role="alert">专题索引暂不可用。</div>;
+  if (error) return <Recovery message="专题目录暂时无法加载" detail={error} onRetry={() => window.location.reload()} retryLabel="重新加载网页" />;
   if (!index) return <TopicSkeleton directory />;
-  if (![1, 2].includes(index.schemaVersion) || !Array.isArray(index.topics)) return <div className="overview-status-card error" role="alert">专题索引格式不受支持。</div>;
+  if (![1, 2].includes(index.schemaVersion) || !Array.isArray(index.topics)) return <Recovery message="专题索引格式不受支持" onRetry={() => window.location.reload()} retryLabel="重新加载网页" />;
   const publishedTopics = index.topics;
   const kvReuse = publishedTopics.find(row => row.id === "kv-reuse");
   const operator = publishedTopics.find(row => row.id === "operator-optimization");
@@ -25,10 +26,7 @@ export default function TopicDirectory({ index, error }: { index?: TopicIndex | 
 
   return (
     <div className="topic-page">
-      <header className="topic-heading topic-dir-hero">
-        <div>
-          <h1>技术专题</h1>
-        </div>
+      <DirectoryHeading className="topic-heading topic-dir-hero" title="技术专题">
         <div className="topic-dir-summary directory-summary">
           <div>
             <strong>{publishedTopics.length + 1}</strong>
@@ -39,7 +37,7 @@ export default function TopicDirectory({ index, error }: { index?: TopicIndex | 
             <span>相关 PR</span>
           </div>
         </div>
-      </header>
+      </DirectoryHeading>
 
       <ul className="topic-directory">
         {publishedTopics.filter(row => row !== operator && row !== kvReuse).map((row) =>

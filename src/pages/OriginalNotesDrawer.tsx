@@ -35,7 +35,7 @@ export default function OriginalNotesDrawer({ open, onOpen, onClose, onCollapse,
       restore.current = false; callbacks.current.onCollapse();
     };
     const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); (callbacks.current.onEscape || callbacks.current.onClose)(); }
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !panel.current?.querySelector(".wb-dialog")) { event.preventDefault(); event.stopImmediatePropagation(); (callbacks.current.onEscape || callbacks.current.onClose)(); }
     };
     const feedback = () => { restore.current = false; callbacks.current.onCollapse(); };
     document.addEventListener("pointerdown", outside, true); window.addEventListener("keydown", key, inline);

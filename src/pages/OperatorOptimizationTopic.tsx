@@ -5,6 +5,7 @@ import material from "../../topics/operator-optimization/problems.json";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import { loadProblems } from "./aclgraph-analysis";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/operator-optimization";
 import type { Topic } from "./TopicPages";
 import "./operator-optimization.css";
 
@@ -207,7 +208,7 @@ export default function OperatorOptimizationTopic({ topic }: { topic: Topic }) {
   const analysis = query.get("view") === "analysis" || query.has("problem") || query.has("card");
   const path = `/topics/${topic.id}`;
   return (
-    <TopicDetailLayout title={topic.title} subtitle={topic.description} sections={[
+    <TopicDetailLayout relatedMods={relatedMods} title={topic.title} subtitle={topic.description} sections={[
       { label: "导引", to: path, current: analysis ? undefined : "page" },
       { label: "专题剖析", to: path + "?view=analysis", current: analysis ? "page" : undefined },
     ]}>

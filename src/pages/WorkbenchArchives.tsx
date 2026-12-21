@@ -53,7 +53,7 @@ export default function WorkbenchArchives({ api, available, onDeleteConfirmed, s
       {result.deleteState !== "complete" && <button disabled={!available || busy} onClick={() => void remove(result.reportId)}>{result.deleteState === "unknown" ? "检查删除结果" : "检查清理状态"}</button>}
     </Notice>)}
     <WorkbenchArchiveDirectory entries={rows} hasMore={!!cursor} loading={loading} available={available && !busy} error={error} onRefresh={() => setRevision(value => value + 1)} onMore={() => void more()} onDelete={setSelection} />
-    {selection && <ConfirmDialog title="删除归档报告" busy={busy} onCancel={() => setSelection(undefined)} onConfirm={() => void remove(selection.id)}>
+    {selection && <ConfirmDialog title="删除归档报告" confirmLabel="删除报告" busy={busy} onCancel={() => setSelection(undefined)} onConfirm={() => void remove(selection.id)}>
       <p>{selection.studyName || "原研究"} · #{selection.number}</p><p>{reportDeletionScope}</p><p>已登记的用量和必要删除事实保留。</p>
     </ConfirmDialog>}
   </>;

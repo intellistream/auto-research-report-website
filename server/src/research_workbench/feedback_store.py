@@ -92,7 +92,7 @@ class FeedbackStore:
             migrate = adopt_live_v1 and initialized.is_file() and version == 1
             if adopt_live_v1 and not migrate:
                 raise ValueError("v1 migration requires an initialized live v1 database")
-            if not fresh and version not in (2, 3, 4, 5, 6, 7) and not migrate:
+            if not fresh and version not in (2, 3, 4, 5, 6, 7, 8) and not migrate:
                 raise ValueError("feedback requires verified offline v1 migration or recovery")
             recovery.private_database(self.journal, create=fresh or migrate)
             recovery.attach(db, self.journal)
@@ -144,6 +144,13 @@ class FeedbackStore:
                     db.execute("""CREATE INDEX IF NOT EXISTS comments_by_selection
                         ON topic_comments(source, anchor, seq)""")
                     db.execute("PRAGMA user_version=7")
+                if db.execute("PRAGMA user_version").fetchone()[0] == 7:
+                    db.execute("""CREATE TABLE IF NOT EXISTS topic_comment_reactions (
+                        comment_id TEXT NOT NULL REFERENCES topic_comments(id) ON DELETE CASCADE,
+                        emoji TEXT NOT NULL, owner TEXT NOT NULL, author TEXT NOT NULL,
+                        PRIMARY KEY(comment_id, emoji, owner)
+                    )""")
+                    db.execute("PRAGMA user_version=8")
         initialized.touch(mode=0o600, exist_ok=True)
 
     @contextmanager

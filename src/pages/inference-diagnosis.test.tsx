@@ -33,7 +33,7 @@ describe("inference diagnosis topic", () => {
   });
   it("filters PRs, searches details, opens and closes a card", () => {
     page("?view=analysis");
-    fireEvent.click(screen.getByRole("button", { name: "仅看 PR (4)" }));
+    fireEvent.click(screen.getByRole("button", { name: "工程 PR" }));
     expect(document.querySelectorAll(".acl-summary-card")).toHaveLength(4);
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "semaphore" } });
     expect(document.querySelectorAll(".acl-summary-card")).toHaveLength(1);

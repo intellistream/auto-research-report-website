@@ -107,7 +107,7 @@ describe("continuous guide and selected problem analysis", () => {
     ]);
     for (const problem of problems) {
       expect([...problem.children].map(child => child.className)).toEqual([
-        "acl-problem-header", "acl-gap-panel", "acl-cards-block",
+        "acl-problem-header", "acl-gap-panel", "acl-cards-block", "chapter-steps",
       ]);
     }
     expect([...container.querySelectorAll(".acl-problem-number")].map(node => node.textContent)).toEqual([
@@ -119,9 +119,9 @@ describe("continuous guide and selected problem analysis", () => {
 
   it("filters all topic materials by type and keyword and resets filters when navigating to a hidden problem", () => {
     const { container } = show("?view=analysis");
-    fireEvent.click(screen.getByRole("button", { name: "仅看论文 (5)" }));
+    fireEvent.click(screen.getByRole("button", { name: "论文" }));
     expect(container.querySelectorAll("[data-card-id]")).toHaveLength(5);
-    fireEvent.click(screen.getByRole("button", { name: "仅看 PR (7)" }));
+    fireEvent.click(screen.getByRole("button", { name: "工程 PR" }));
     expect(container.querySelectorAll("[data-card-id]")).toHaveLength(7);
     const search = screen.getByRole("searchbox", { name: "筛选论文或 PR 卡片" }) as HTMLInputElement;
     fireEvent.change(search, { target: { value: "shared-indexer" } });

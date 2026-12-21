@@ -9,13 +9,13 @@ import {pageNoteSegments} from "./public-page-notes-range";
 export type PageNotesDocument={source:PublicSource;doc:PageDocument;container:HTMLElement};
 export default function PublicPageNotes({document:page,selection,onSelectionHandled}:{document:PageNotesDocument;selection:PublicSelection|null;onSelectionHandled:()=>void}){
   const [requested,setRequested]=useState<string[]|null>(null);
-  const [native,setNative]=useState(()=>Boolean(page.container.querySelector('[data-report-pointer]')));
+  const [native,setNative]=useState(()=>Boolean(page.container.querySelector('[data-reader-tools=native],[data-report-pointer]')));
   const blocks=useMemo(()=>new Map(page.doc.blocks.map((b,i)=>[`/blocks/${i}`,b.text])),[page.doc]);
   const resolve=useCallback((selection:PublicSelection)=>pageNoteSegments(page.container,page.doc,selection),[page]);
   useEffect(()=>{
     const root=page.container;
     root.classList.add('public-page-notes-root');
-    const detect=()=>setNative(Boolean(root.querySelector('[data-report-pointer]')));
+    const detect=()=>setNative(Boolean(root.querySelector('[data-reader-tools=native],[data-report-pointer]')));
     detect(); const observer=new MutationObserver(detect);observer.observe(root,{childList:true,subtree:true});
     return ()=>{observer.disconnect();root.classList.remove('public-page-notes-root');};
   },[page.container]);

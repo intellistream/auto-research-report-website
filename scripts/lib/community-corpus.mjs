@@ -202,6 +202,9 @@ async function runtimeGraph(loader, policy) {
   if (!policy) return { modules: [], staticJson: [], globs: [], edges: [] };
   const modules = new Set(), staticJson = new Set(), globs = [], edges = [];
   async function resolveImport(from, specifier) {
+    // Follow Vite's per-topic projection back to its reviewed navigation inputs.
+    if (/^virtual:topic-related-mods\/[a-z0-9][a-z0-9-]*$/.test(specifier))
+      return "src/features/group-mods/research-topics.ts";
     if (!specifier.startsWith(".")) return null;
     const relative = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier));
     if (/\.(css|svg|png|jpg|webp)$/.test(relative)) return null;

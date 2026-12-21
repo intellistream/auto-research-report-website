@@ -59,8 +59,11 @@ describe("shared same-origin login entry", () => {
   it("retains an unconfirmed logout and exposes only its explicit retry", async () => {
     fetcher.mockResolvedValueOnce(json(session)); show(); fireEvent.click(await header().findByLabelText("账号菜单 @controlled-a"));
     fetcher.mockRejectedValue(new TypeError("raw logout token=private")); fireEvent.click(header().getByRole("button", { name: "退出当前设备" }));
-    const retry = await screen.findByRole("button", { name: "重试退出" });
-    expect(header().queryByRole("link", { name: "登录" })).toBeNull(); expect(header().getByLabelText("退出尚未确认")).toBeTruthy();
+    const notice = await screen.findByRole("alert", { name: "账号状态" });
+    fireEvent.click(within(notice).getByRole("button", { name: "关闭登录提示" }));
+    expect(screen.queryByLabelText("账号状态")).toBeNull();
+    const retry = header().getByRole("button", { name: /重试退出/ });
+    expect(header().queryByRole("link", { name: "登录" })).toBeNull();
     const before = fetcher.mock.calls.length; fireEvent(window, new Event("focus")); expect(fetcher.mock.calls).toHaveLength(before);
     fetcher.mockResolvedValue(new Response(null, { status: 204 })); fireEvent.click(retry);
     await header().findByRole("link", { name: "登录" });
@@ -72,8 +75,8 @@ describe("non-research login feedback", () => {
   it.each([
     [403, "member_not_allowed", "GitHub @controlled-a：当前 GitHub 账号尚未开通研究权限，请联系管理员。"],
     [403, "member_disabled", "GitHub @controlled-a：当前账号已停用，请联系管理员。"],
-    [401, "session_expired", "登录会话已过期，请重新登录。"],
-    [401, "session_revoked", "登录会话已失效，请重新登录。"],
+    [401, "session_expired", "登录已过期"],
+    [401, "session_revoked", "登录已失效"],
     [401, "oauth_failed", "本次 GitHub 登录未完成，请重新登录。"],
     [503, "github_unavailable", "GitHub 登录暂不可用，请稍后重新登录。"],
   ])("keeps one-use %s/%s visible across anonymous rechecks and navigation", async (status, code, notice) => {

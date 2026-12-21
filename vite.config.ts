@@ -1,10 +1,13 @@
 import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
 import { ACLGRAPH_PROBLEMS } from "./src/pages/aclgraph-problems";
 import { defineConfig, loadEnv, type Plugin } from "vite";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getTopicDirectoryStats } from "./src/pages/topic-directory-stats";
+import { topicModLinks } from "./src/features/group-mods/research-topics";
 import { projectTopicDirectoryIndex } from "./src/pages/topic-directory-model";
+import type { TopicIndex } from "./src/pages/TopicPages";
 import react from "@vitejs/plugin-react";
 import { localFileUploadProxy } from "./scripts/local-file-upload-proxy";
 import Ajv from "ajv";
@@ -62,6 +65,21 @@ const homeMods: Plugin = {
   },
 };
 
+// A static import in each lazy reader lets Rollup inline only that topic's
+// links. The full research atlas stays on the MOD route.
+const topicModsPrefix = "virtual:topic-related-mods/";
+const topicMods: Plugin = {
+  name: "topic-related-mods",
+  resolveId(id) {
+    if (id.startsWith(topicModsPrefix)) return "\0" + id;
+  },
+  load(id) {
+    if (!id.startsWith("\0" + topicModsPrefix)) return;
+    const topicId = id.slice(topicModsPrefix.length + 1);
+    return `export default ${JSON.stringify(topicModLinks(topicId))};`;
+  },
+};
+
 const aclGraphSummaryId = "virtual:aclgraph-summary";
 const aclGraphSummary = {
   name: "aclgraph-summary",
@@ -76,22 +94,45 @@ const aclGraphSummary = {
 const spotlightId = "virtual:topic-spotlight";
 const topicDirectoryStatsId = "virtual:topic-directory-stats";
 const topicDirectoryIndexId = "virtual:topic-directory-index";
+const topicIndexBatchId = "virtual:topic-index-batch";
 function topicDirectoryData(build: boolean): Plugin {
   let root = process.cwd();
+  let source: string | undefined;
   return {
     name: "topic-directory-data",
     configResolved(config) { root = config.root; },
+    buildStart() { source = undefined; },
     resolveId(id) {
-      if (id === topicDirectoryStatsId || id === topicDirectoryIndexId || id === spotlightId) return "\0" + id;
+      if ([topicDirectoryStatsId, topicDirectoryIndexId, topicIndexBatchId, spotlightId].includes(id)) return "\0" + id;
     },
     load(id) {
       if (id === "\0" + topicDirectoryStatsId) return `export default ${JSON.stringify(getTopicDirectoryStats())};`;
       const spotlight = id === "\0" + spotlightId;
-      if (!spotlight && id !== "\0" + topicDirectoryIndexId) return;
+      const shards = id === "\0" + topicIndexBatchId;
+      if (!spotlight && !shards && id !== "\0" + topicDirectoryIndexId) return;
       if (!build && !spotlight) return "export default undefined;";
       const path = resolve(root, "public/word-reports/topics.json");
       this.addWatchFile(path);
-      const index = projectTopicDirectoryIndex(JSON.parse(readFileSync(path, "utf8")));
+      // Read one snapshot for the directory, spotlight and all deep links.
+      const raw = build ? (source ??= readFileSync(path, "utf8")) : readFileSync(path, "utf8");
+      const full: TopicIndex = JSON.parse(raw);
+      const index = projectTopicDirectoryIndex(full);
+      if (shards) {
+        // sync_live_reports.py uses the same batch key for independently published reports.
+        const batch = createHash("sha256").update(raw).digest("hex");
+        const seen = new Set<string>();
+        for (const topic of full.topics) {
+          if (typeof topic.id !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(topic.id) || seen.has(topic.id)) {
+            this.error("Invalid or duplicate topic ID: " + topic.id);
+          }
+          seen.add(topic.id);
+          this.emitFile({
+            type: "asset", fileName: `word-reports/topic-index/${batch}/${topic.id}.json`,
+            source: JSON.stringify({ schemaVersion: full.schemaVersion, topics: [topic] }),
+          });
+        }
+        return `export default ${JSON.stringify(batch)};`;
+      }
       if (spotlight) {
         const { acl, specDec } = getTopicDirectoryStats();
         const leads = index.topics.find(topic => topic.id === "speculative-decoding")?.entryCount;
@@ -117,7 +158,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
+    plugins: [react(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { rollupOptions: { input: { workbench: "index.html", workloads: "workloads/index.html" } } },
     server: { port: 5173, strictPort: true, proxy: researchProxy },
     preview: { port: 5173, strictPort: true, proxy: researchProxy },

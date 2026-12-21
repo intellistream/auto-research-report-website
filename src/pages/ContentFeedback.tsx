@@ -1,3 +1,4 @@
+import { DirectoryHeading } from "../shell/Controls";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -45,9 +46,9 @@ function ReviewForm({ apply, detail }: { apply: (status: string, result: string,
     try { await apply(status, result, internal, status === "accepted" ? category : "website"); } catch (e) { setError(failure(e)); } finally { setBusy(false); }
   }
   return <form className="feedback-form" onSubmit={submit}><fieldset disabled={busy}><legend>审核结论</legend>
-    <label>评估状态<select value={status} onChange={e => setStatus(e.target.value)}>
+    <label>评估状态<select className="site-field" value={status} onChange={e => setStatus(e.target.value)}>
       {["needs_evidence", "accepted", "declined"].map(x => <option key={x} value={x}>{name(x)}</option>)}</select></label>
-    {status === "accepted" && <label>处理去向<select value={category} onChange={e => setCategory(e.target.value as Category)}>
+    {status === "accepted" && <label>处理去向<select className="site-field" value={category} onChange={e => setCategory(e.target.value as Category)}>
       {Object.entries(routeLabels).filter(([key]) => key === "website" || (key === "quality_example") === (detail.rating === "helpful"))
         .map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
       <small>仅日报和专题正文的内容意见可归入改进批次。排版和交互问题保留在网站队列。</small></label>}
@@ -114,35 +115,49 @@ function FeedbackWorkspace({ api, writable }: { api: WorkbenchApi; writable: boo
       setRefresh(n => n + 1);
     } catch (e) { setError(failure(e)); } finally { setBusy(false); }
   }
+  const filtered = !!(rating || (!review && ownerState) || Object.values(criteria).some(Boolean));
+  const reset = () => {
+    setRating(""); setOwnerState(""); setOffset(0);
+    setCriteria({ source: "", reason: "", status: "", since: "", through: "" });
+  };
   return <section className="feedback-workspace">
-    <h1>{review ? "反馈审核" : "我的反馈"}</h1>
-    <nav aria-label="反馈视图"><button aria-current={!review ? "page" : undefined} onClick={() => navigate(false)}>我的反馈</button>{allowed && <button aria-current={review ? "page" : undefined} onClick={() => navigate(true)}>反馈审核</button>}
-      <button className="feedback-refresh" onClick={() => setRefresh(v => v + 1)}>刷新</button></nav>
+    <DirectoryHeading title={review ? "反馈审核" : "我的反馈"}>
+      <button className="feedback-refresh" onClick={() => setRefresh(v => v + 1)}>刷新</button>
+    </DirectoryHeading>
+    {allowed && <nav aria-label="反馈视图">
+      <button aria-current={!review ? "page" : undefined} onClick={() => navigate(false)}>我的反馈</button>
+      <button aria-current={review ? "page" : undefined} onClick={() => navigate(true)}>反馈审核</button>
+    </nav>}
     {error && <p role="alert">{error}</p>}
-    {!id && <div className="feedback-filters"><label>评价筛选<select value={rating} onChange={e => {setRating(e.target.value); setOffset(0);}}>
+    {!id && <div className="feedback-filters"><label>评价筛选<select className="site-field" value={rating} onChange={e => {setRating(e.target.value); setOffset(0);}}>
       <option value="">全部</option><option value="helpful">有帮助</option><option value="problem">存在问题</option></select></label>
-    {!review && <label>提交状态<select value={ownerState} onChange={e => {setOwnerState(e.target.value); setOffset(0);}}>
+    {!review && <label>提交状态<select className="site-field" value={ownerState} onChange={e => {setOwnerState(e.target.value); setOffset(0);}}>
       <option value="">全部</option><option value="active">有效</option><option value="withdrawn">已撤回</option>
     </select></label>}
-    <details><summary>更多筛选</summary><form className="feedback-form" onSubmit={e => {
+    {filtered && <button className="field-button" onClick={reset}>重置筛选</button>}
+    <details key={JSON.stringify(criteria)}><summary>更多筛选{Object.values(criteria).filter(Boolean).length || ""}</summary><form className="feedback-form" onSubmit={e => {
       e.preventDefault(); const values = new FormData(e.currentTarget);
       setCriteria({source: String(values.get("source") || "").trim(), reason: String(values.get("reason") || ""),
         status: String(values.get("status") || ""), since: String(values.get("since") || ""), through: String(values.get("through") || "")});
       setOffset(0);
-    }}><label>固定版本来源 ID<input name="source" defaultValue={criteria.source} /></label>
-      <label>原因<select name="reason" defaultValue={criteria.reason}><option value="">全部</option>
+      e.currentTarget.closest("details")?.removeAttribute("open");
+    }}><label>固定版本来源 ID<input className="site-field" name="source" defaultValue={criteria.source} /></label>
+      <label>原因<select className="site-field" name="reason" defaultValue={criteria.reason}><option value="">全部</option>
         {Object.entries(reasonLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-      <label>评估状态<select name="status" defaultValue={criteria.status}><option value="">全部</option>
+      <label>评估状态<select className="site-field" name="status" defaultValue={criteria.status}><option value="">全部</option>
         {["pending", "needs_evidence", "accepted", "declined"].map(x => <option key={x} value={x}>{name(x)}</option>)}</select></label>
-      <label>提交起日（UTC）<input name="since" type="date" defaultValue={criteria.since} /></label>
-      <label>提交止日（UTC）<input name="through" type="date" defaultValue={criteria.through} /></label>
-      <button>应用筛选</button></form></details></div>}
+      <label>提交起日（UTC）<input className="site-field" name="since" type="date" defaultValue={criteria.since} /></label>
+      <label>提交止日（UTC）<input className="site-field" name="through" type="date" defaultValue={criteria.through} /></label>
+      <button type="button" onClick={event => {
+        event.currentTarget.form?.reset();
+        event.currentTarget.closest("details")?.removeAttribute("open");
+      }}>取消</button><button>应用筛选</button></form></details></div>}
     {!id && review && allowed && <ContentFeedbackAI api={api} refreshKey={refresh} inspect={nextId => navigate(true, nextId)} />}
     {!id && review && allowed && <ContentFeedbackBatches api={api} inspect={nextId => navigate(true, nextId)} />}
     {!id && review && page && "groups" in page && <ReviewSummary page={page} />}
     {!id && page && <section className="feedback-card"><header><h2>{review ? "审核队列" : "提交记录"}</h2><span>{page.total} 条记录</span></header>
       {!review && "countsByState" in page && <p>有效 {page.countsByState.active} 条 · 已撤回 {page.countsByState.withdrawn} 条</p>}
-      {page.total === 0 && <p>当前条件下暂无反馈。</p>}
+      {page.total === 0 && <p role="status">{filtered ? "没有符合筛选条件的反馈" : review ? "暂无待审核的反馈" : "还没有提交过反馈"}</p>}
       <ul className="feedback-rows">{page.items.map(row => <li key={row.id}>
         <button className="feedback-row" onClick={() => navigate(review, row.id)}>
           <span className="feedback-description"><strong>{row.reason ? name(row.reason) : name(row.rating)}</strong>

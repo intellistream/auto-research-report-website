@@ -90,11 +90,11 @@ describe("workbench MOD catalog", () => {
     fireEvent.click(container.querySelector(".gm-directory details[open] .gm-card-bottom a")!);
     fireEvent.click(container.querySelector(".gm-back")!);
     expect(container.querySelector(".gm-directory details[open] summary")?.id).toBe(first.id);
-    fireEvent.change(container.querySelector(".gm-search input")!, { target: { value: "BidKV" } });
+    fireEvent.change(container.querySelector(".gm-filters input[type=search]")!, { target: { value: "BidKV" } });
     expect(container.querySelectorAll(".gm-directory summary")).toHaveLength(1);
     expect(container.querySelector(".gm-directory summary")?.textContent).toContain("BidKV");
     expect(container.querySelector(".gm-pages")).toBeNull();
-    fireEvent.click(container.querySelector(".gm-filters button")!);
+    fireEvent.click(container.querySelector(".gm-filters .active-filters button:last-child")!);
     expect(container.querySelector('.gm-pages [aria-current="page"]')?.textContent).toBe("1");
   });
   it("preserves comparison filters in page links and clamps invalid pages", () => {

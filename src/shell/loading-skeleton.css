@@ -1,5 +1,5 @@
 /* Keep the footer below the fold while a full-page frame is visible. */
-.docx-main:has(> [data-selection-ignore="true"] .skeleton-lines) {
+.docx-main:has(> [data-selection-ignore="true"] .skeleton-lines, .route-pending) {
   min-height: calc(100svh - var(--header-height));
 }
 .loading-skeleton {
@@ -18,12 +18,6 @@
   white-space: nowrap;
   clip-path: inset(50%);
 }
-.skeleton-heading {
-  grid-column: 1 / -1;
-  font-size: clamp(24px, 3.5vw, 36px);
-  font-weight: 750;
-  line-height: 1.25;
-}
 .skeleton-lines {
   display: grid;
   gap: 1.1rem;
@@ -41,21 +35,42 @@
 .skeleton-lines > span:first-child { width: 36%; height: 1.4rem; margin-bottom: .5rem; }
 .skeleton-lines > span:nth-child(3) { width: 92%; }
 .skeleton-lines > span:last-child { width: 61%; }
-.loading-skeleton--grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); }
 .loading-skeleton--form { margin: 7vh auto; max-width: 27rem; }
 .loading-skeleton--form .skeleton-lines > span { width: 100%; height: 2.6rem; }
 .loading-skeleton--inline .skeleton-lines { padding: .75rem 0; gap: .5rem; border: 0; background: transparent; }
 .loading-skeleton--inline .skeleton-lines > span { height: .7rem; margin: 0; }
-.site-boot { max-width: 76rem; padding: clamp(16px, 3vw, 36px); margin: 0 auto; }
-.site-boot::before {
+.route-pending {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: .875rem;
+  min-height: 70svh;
+  padding-top: 29svh;
+  color: var(--ink-secondary);
+  font-size: .875rem;
+}
+.route-pending > span {
+  display: block;
+  width: 7rem;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--brand-soft);
+  overflow: hidden;
+}
+.route-pending > span::before {
   content: "";
   display: block;
-  margin-bottom: 2rem;
-  height: 2.25rem;
-  width: min(14rem, 60%);
-  border-radius: var(--radius-sm);
-  background: var(--border-subtle);
+  width: 45%;
+  height: 100%;
+  background: var(--brand-primary);
+  border-radius: inherit;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .route-pending { animation: route-appear .16s .2s both; }
+  .route-pending > span::before { animation: route-progress 1s ease-in-out infinite alternate; }
+}
+@keyframes route-appear { from { opacity: 0; } to { opacity: 1; } }
+@keyframes route-progress { to { transform: translateX(122%); } }
 @media (prefers-reduced-motion: no-preference) {
   .skeleton-lines > span, .topic-skeleton span { animation: skeleton-pulse 1.6s ease-in-out infinite alternate; }
 }

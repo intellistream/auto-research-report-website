@@ -1,7 +1,8 @@
 // Test an existing root build via TOPIC_DIST, or build once for the publication CI.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
 import test, { after, before } from "node:test";
@@ -18,6 +19,17 @@ if (!process.env.TOPIC_DIST) {
 }
 
 const pinned = "/topics/aclgraph?view=analysis-source&version=698b8cfa862a627cdd3795746e94972cf5b1f6f5b26904656920186f4ec8e03b";
+const shard = id => "**/word-reports/topic-index/*/" + id + ".json";
+
+test("every built topic is a lossless single-record slice of the directory batch", async () => {
+  const raw = await readFile(resolve(dist, "word-reports/topics.json"));
+  const batch = createHash("sha256").update(raw).digest("hex");
+  const { schemaVersion, topics } = JSON.parse(raw);
+  for (const topic of topics) {
+    const file = resolve(dist, "word-reports/topic-index", batch, topic.id + ".json");
+    assert.deepEqual(JSON.parse(await readFile(file)), { schemaVersion, topics: [topic] });
+  }
+});
 
 async function reader(t) {
   const browser = await chromium.launch({ executablePath: process.env.FEEDBACK_CHROMIUM });
@@ -32,6 +44,54 @@ async function reader(t) {
   });
   return page;
 }
+
+async function verifyPinnedReader(page) {
+  const title = JSON.parse(await readFile(resolve(dist, "word-reports/topics.json"), "utf8"))
+    .topics.find(topic => topic.id === "aclgraph").title;
+  await page.getByRole("heading", { level: 1, name: title, exact: true }).waitFor();
+  const source = page.locator(".pinned-source");
+  assert.equal(await source.locator("code").getAttribute("title"), new URL(pinned, origin).searchParams.get("version"));
+  assert.equal(await source.getByRole("link").getAttribute("href"), "#/topics/aclgraph?view=analysis");
+}
+
+test("the overview retries just its failed index without losing the report links, filters or a draft", async t => {
+  const page = await reader(t);
+  let catalogs = 0, documents = 0;
+  page.on("request", request => {
+    if (request.resourceType() === "document") documents++;
+    if (request.url().endsWith("/catalog.json")) catalogs++;
+  });
+  const index = "**/word-reports/flow-index.json";
+  const gate = Promise.withResolvers();
+  await page.route(index, async route => {
+    await gate.promise;
+    await route.fulfill({ status: 503 });
+  });
+  await page.goto(origin + "/#/?from=2026-11-01", { waitUntil: "domcontentloaded" });
+  // Source filtering is usable while the chart is pending. Missing totals must not appear as zero.
+  const source = page.getByRole("group", { name: "社区来源" }).getByRole("button", { name: "vLLM", exact: true });
+  await source.click();
+  const url = page.url();
+  assert.match(new URL(url).hash, /[?&]source=/);
+  assert.equal(await page.locator(".mx-value, .mx-row").count(), 0);
+  gate.resolve();
+  const issue = page.locator(".research-day").first();
+  await issue.waitFor();
+  const href = await issue.getAttribute("href");
+  assert.match(href, /^#\/reports\/\d{4}-\d{2}-\d{2}$/);
+  assert.equal(await page.locator(".mx-table").count(), 0);
+  const question = page.getByRole("textbox", { name: "研究问题" });
+  await question.fill("KV Cache");
+  await page.unroute(index);
+  await page.getByRole("button", { name: "重试", exact: true }).press("Enter");
+  await page.locator(".mx-row").first().waitFor();
+  assert.equal(await source.getAttribute("aria-pressed"), "true");
+  assert.equal(await question.inputValue(), "KV Cache");
+  assert.equal(await issue.getAttribute("href"), href);
+  assert.equal(page.url(), url);
+  assert.equal(catalogs, 1);
+  assert.equal(documents, 1);
+});
 
 test("a failed lazy reader does not trap history, sibling routes or pinned versions", async t => {
   const page = await reader(t);
@@ -54,7 +114,7 @@ test("a failed lazy reader does not trap history, sibling routes or pinned versi
   await navigate(page, "/topics/aclgraph");
   await retry.waitFor();
   await navigate(page, pinned);
-  await page.getByRole("heading", { name: "专题剖析 · 固定版本原文" }).waitFor();
+  await verifyPinnedReader(page);
   assert.ok(await page.locator(".acl-problem-section").first().evaluate(el => parseFloat(getComputedStyle(el).scrollMarginTop) > 0));
   assert.equal(await page.evaluate(() => performance.getEntriesByType("navigation").length), 1);
 });
@@ -66,7 +126,7 @@ for (const sheet of ["KvReuseTopic", "topics"]) {
     await page.route(css, route => route.fulfill({ status: 404 }), { times: 1 });
     // Let the speculative import fail before the catalog allows React.lazy to mount.
     const failed = page.waitForResponse(r => r.status() === 404 && r.url().endsWith(".css"));
-    await page.route("**/word-reports/topics.json", async route => {
+    await page.route(shard("kv-reuse"), async route => {
       await failed;
       await route.fallback();
     }, { times: 1 });
@@ -87,6 +147,122 @@ async function navigate(page, path) {
   if (old.length) await old[0].waitForElementState("hidden");
 }
 const retryButton = page => page.getByRole("button", { name: "重新加载网页" });
+
+function indexRequests(page) {
+  const requests = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/word-reports\/(?:topics\.json$|topic-index\/)/.test(path)) requests.push(path.split("/").at(-1));
+  });
+  return requests;
+}
+
+test("idle directory loads no details and focus warms just the selected topic once", async t => {
+  const page = await reader(t);
+  const requests = indexRequests(page);
+  await page.goto(origin + "/#/topics");
+  const link = directoryLink(page, "operator-optimization");
+  await link.waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(requests, []);
+  const response = page.waitForResponse(shard("operator-optimization"));
+  await link.focus();
+  await response;
+  await link.press("Enter");
+  await page.locator(".op-experiment").first().waitFor({ state: "attached" });
+  assert.deepEqual(requests, ["operator-optimization.json"]);
+  await navigate(page, "/topics/pipeline-reordering");
+  await page.locator(".pipeline-topic").first().waitFor({ state: "attached" });
+  assert.deepEqual(requests, ["operator-optimization.json"]);
+});
+
+test("the topic reader links to MODs without fetching the research atlas until navigation", async t => {
+  const page = await reader(t);
+  const atlas = [];
+  page.on("request", request => {
+    if (/\/assets\/(?:research-atlas|research-topics|GroupMods)-[^/]+\.js$/.test(request.url())) {
+      atlas.push(request.url());
+    }
+  });
+  await page.goto(origin + "/#/topics/operator-optimization");
+  const jump = page.locator(".topic-related-mods-jump");
+  await jump.press("Enter");
+  const section = page.locator("#topic-related-mods");
+  assert.ok(await section.evaluate(el => el === document.activeElement));
+  const detail = section.locator('a[href="#/group-mods?researchMod=vllm-hust-opset"]');
+  const modName = await detail.innerText();
+  assert.deepEqual(atlas, []);
+  await detail.click();
+  const problem = "#/topics/operator-optimization?view=analysis&problem=fusion-intermediate-traffic";
+  // The outgoing topic also links to this problem while the MOD route is loading.
+  const profile = page.getByRole("article", { name: modName, exact: true });
+  const back = profile.locator('a[href="' + problem + '"]');
+  await back.waitFor();
+  assert.ok(atlas.length > 0);
+  await back.click();
+  await detail.waitFor();
+  assert.equal(new URL(page.url()).hash, problem);
+});
+
+test("hovering a card never downloads the fallback and a failed prefetch can be retried", async t => {
+  const page = await reader(t);
+  const requests = indexRequests(page);
+  await page.route(shard("kv-reuse"), route => route.fulfill({ status: 404 }), { times: 1 });
+  await page.goto(origin + "/#/topics");
+  const response = page.waitForResponse(shard("kv-reuse"));
+  const link = directoryLink(page, "kv-reuse");
+  await link.hover();
+  assert.equal((await response).status(), 404);
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(requests, ["kv-reuse.json"]);
+  await link.click();
+  await page.locator(".kv-trace-cells").first().waitFor({ state: "attached" });
+  assert.deepEqual(requests, ["kv-reuse.json", "kv-reuse.json"]);
+});
+
+test("cold pinned links request only their own shard and missing topics keep the directory link", async t => {
+  const page = await reader(t);
+  const requests = indexRequests(page);
+  await page.goto(origin + "/#" + pinned);
+  await verifyPinnedReader(page);
+  assert.deepEqual(requests, ["aclgraph.json"]);
+  await navigate(page, "/topics/no-such-topic");
+  await page.getByText("没有找到该专题。", { exact: false }).first().waitFor();
+  const link = page.getByRole("alert").getByRole("link");
+  assert.equal(await link.getAttribute("href"), "#/topics");
+});
+
+test("legacy snapshots and mismatched shards fall back only when opening a detail", async t => {
+  const page = await reader(t);
+  const requests = indexRequests(page);
+  await page.route(shard("kv-reuse"), route => route.fulfill({ status: 404 }));
+  await page.route(shard("aclgraph"), route => route.fulfill({ json: { schemaVersion: 2, topics: [{ id: "other" }] } }));
+  await page.goto(origin + "/#/topics/kv-reuse");
+  await page.locator(".kv-trace-cells").first().waitFor({ state: "attached" });
+  await navigate(page, pinned);
+  await verifyPinnedReader(page);
+  assert.deepEqual(requests, ["kv-reuse.json", "topics.json", "aclgraph.json", "topics.json"]);
+});
+
+test("leaving an in-flight detail cannot trigger the full fallback or replace its sibling", async t => {
+  const page = await reader(t);
+  const requests = indexRequests(page);
+  const paused = Promise.withResolvers();
+  await page.route(shard("aclgraph"), async route => {
+    await paused.promise;
+    await route.fulfill({ status: 404 });
+  });
+  const started = page.waitForRequest(shard("aclgraph"));
+  try {
+    await page.goto(origin + "/#/topics/aclgraph");
+    await started;
+    await navigate(page, "/topics/kv-reuse");
+    await page.locator(".kv-trace-cells").first().waitFor({ state: "attached" });
+  } finally { paused.resolve(); }
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(requests, ["aclgraph.json", "kv-reuse.json"]);
+  assert.ok(await page.locator(".kv-trace-cells").count());
+});
 
 async function failOnFocus(page, sheet) {
   await page.goto(origin + "/#/topics");
@@ -163,4 +339,49 @@ test("a cold shell CSS failure leaves a working reload action instead of a blank
   await page.goto(origin + "/#/topics");
   await retryButton(page).click();
   await directoryLink(page, "kv-reuse").waitFor();
+});
+
+test("deep evidence dialogs stay on screen and restore the trigger after changing cards", async t => {
+  const page = await reader(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(origin + "/#/topics/speculative-decoding?view=analysis");
+  const trigger = page.locator(".sd-evidence-card button").first();
+  const dialog = page.locator("dialog.sd-evidence-dialog");
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await trigger.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await trigger.evaluate(el => el.scrollIntoView({ block: "center" }));
+    await trigger.press("Enter");
+    await dialog.waitFor();
+    const close = await dialog.getByRole("button", { name: "关闭证据详情" }).boundingBox();
+    assert.ok(close && close.y >= 0 && close.y + close.height <= 844);
+    const heading = dialog.getByRole("heading", { level: 2 }).first();
+    const title = await heading.textContent();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(old => document.querySelector("#sd-evidence-title")?.textContent !== old, title);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.matches(".sd-evidence-card button"));
+    assert.ok(await trigger.evaluate(el => el === document.activeElement));
+  }
+});
+
+test("mobile MOD filters remain clickable beside the assistant", async t => {
+  const page = await reader(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(origin + "/#/group-mods");
+  await page.locator(".mod-filter-bar > label select").selectOption({ index: 2 });
+  await page.locator(".mod-filter-bar > button").click();
+  const control = page.locator(".gm-extra select").last();
+  await control.waitFor();
+  for (const width of [320, 390, 430]) {
+    await page.setViewportSize({ width, height: 844 });
+    await control.evaluate(el => el.scrollIntoView({ block: "end" }));
+    assert.ok(await control.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.height >= 44 && [box.left + 6, box.left + box.width / 2, box.right - 6]
+        .every(x => document.elementFromPoint(x, box.top + box.height / 2) === el);
+    }));
+  }
 });

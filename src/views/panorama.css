@@ -173,7 +173,7 @@
   padding: 5px 12px;
   background: none;
 }
-.mx .pill-btn:hover,
+.mx .pill-btn:enabled:hover,
 .mx .mx-mode button:hover {
   color: var(--vivid);
 }
@@ -291,7 +291,7 @@
   letter-spacing: -0.02em;
   line-height: 1.4;
 }
-.mx-summary :is(.mx-value, .mx-volume, .mx-rings) {
+.mx-summary :is(.mx-value, .mx-volume, .mx-rings, .mx-loading-chart) {
   height: var(--chart);
   margin-top: 8px;
 }
@@ -809,7 +809,7 @@
     margin-top: clamp(7px, 1.15dvh, 14px);
     height: clamp(40px, 5dvh, 52px);
   }
-  .mx .mx-summary :is(.mx-value, .mx-volume, .mx-rings) {
+  .mx .mx-summary :is(.mx-value, .mx-volume, .mx-rings, .mx-loading-chart) {
     margin-top: 5px;
   }
   .mx .mx-stat .mx-value {
@@ -1158,7 +1158,7 @@
     gap: 8px 22px;
     position: relative;
   }
-  .mx-summary :is(.mx-value, .mx-volume, .mx-rings) {
+  .mx-summary :is(.mx-value, .mx-volume, .mx-rings, .mx-loading-chart) {
     margin-top: 4px;
   }
   .mx-stat {
@@ -1562,11 +1562,38 @@
   .mx .mx-tracktitle { gap: 5px; }
   .mx .mx-readout { font-size: 11px; }
   .mx .mx-readout > span { gap: 2px 5px; }
-  .mx .mx-period:has(button[aria-label="最新日期"]) > span { display: none; }
+
 }
 
 @media (max-width: 650px) {
   .mx-dialog > div { padding-inline: 12px; }
   .mx-dialog header { padding-top: 12px; }
   .mx-dialog header button { min-width: 36px; min-height: 36px; }
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .mx .mx-trend header { flex-wrap: wrap; height: auto; gap: .25rem; }
+  .mx .mx-trend .mx-period { order: 3; flex-basis: 100%; justify-content: center; }
+  .mx .mx-trend .mx-period > span { display: inline; font-size: .75rem; }
+  .mx .mx-trend :is(.mx-period, .mx-mode) button,
+  .mx .inference-engine button { min-width: 44px; min-height: 44px; }
+  .mx .mx-trend .mx-mode { margin-left: auto; }
+  .mx .mx-trend button:enabled:active { background: var(--brand-soft); }
+  .engine-caption .mx-range { flex-wrap: wrap; max-width: calc(100% - 48px); line-height: 1.5; }
+}
+
+/* Reserve the same summary columns as the live charts, without inventing values. */
+.mx-pending { min-height: 85svh; }
+.mx-pending .mx-summary > section::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: linear-gradient(90deg, var(--line), var(--vivid), var(--line)) 0 0 / 230% 100%;
+}
+.mx-pending .mx-summary > section { position: relative; }
+.mx-pending .mx-summary h2 { color: var(--sub); }
+@media (prefers-reduced-motion: no-preference) {
+  .mx-pending .mx-summary > section::before { animation: mx-wait 1.4s ease-in-out infinite alternate; }
+  @keyframes mx-wait { to { background-position: 100% 0; } }
 }

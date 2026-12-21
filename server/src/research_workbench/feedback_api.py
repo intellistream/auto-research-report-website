@@ -44,6 +44,13 @@ class Comment(StrictInput):
     text: str = Field(min_length=1, max_length=2000)
 
 
+class CommentReaction(StrictInput):
+    source: str = Field(min_length=1, max_length=300)
+    anchor: str = Field(min_length=1, max_length=1000)
+    emoji: str = Field(min_length=1, max_length=32)
+    active: bool
+
+
 class Revision(StrictInput):
     expectedRevision: int = Field(ge=1)
 
@@ -169,7 +176,13 @@ def build_feedback_router(store, resolver, reviewer_ids, *, ai=None):
         preview: bool = False,
         member=Depends(require_member),
     ):
-        return guarded(topic_comments.read, store, source, anchor, before, preview=preview)
+        return guarded(
+            topic_comments.read, store, source, anchor, before, member.user_id, preview=preview
+        )
+
+    @router.put("/topic-comments/{comment_id}/reaction")
+    def react(comment_id: UUID, body: CommentReaction, member=Depends(writer)):
+        return guarded(topic_comments.react, store, member, str(comment_id), **body.model_dump())
 
     @router.post("/topic-comments", status_code=201)
     def comment(

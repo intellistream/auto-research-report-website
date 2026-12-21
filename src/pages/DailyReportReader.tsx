@@ -1,3 +1,4 @@
+import { Recovery } from "../shell/Recovery";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -9,15 +10,16 @@ import {
   Link2,
   ListTree,
   RotateCcw,
-  Search,
-  X,
+
 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
+import { useDirectoryLink } from "../shell/DirectoryHistory";
+import { SearchField, BackLink } from "../shell/Controls";
 import ChapterIntro from "./ChapterIntro";
 import { hasChapterIntro } from "./chapter-intros";
 import { cleanReaderNote, publicDailyIntro } from "./public-reader-notes";
 import InferenceFlow, { type FlowEntry } from "./InferenceFlow";
-import { normalizeTerms } from "../navigation-terms";
+import { normalizeTerms, sources } from "../navigation-terms";
 import {
   historyArchive,
   pipelineStatuses,
@@ -98,13 +100,16 @@ export default function DailyReportReader({
   day,
   version,
   result,
+  onRetry,
 }: {
   catalog: Catalog;
   days: string[];
   day: string;
   version: Version;
   result?: { data?: Report; error?: string };
+  onRetry?: () => void;
 }) {
+  const directory = useDirectoryLink("/reports");
   const [query, setQuery] = useSearchParams();
   const record = catalog.days[day];
   const report = result?.data;
@@ -213,17 +218,14 @@ export default function DailyReportReader({
 
   if (result?.error) {
     return (
-      <div className="reader-state-box error" role="alert">
-        <p>{result.error}。</p>
-        <Link className="docx-secondary" to="/reports">
-          返回日报档案
-        </Link>
-      </div>
+      <Recovery message="日报暂时无法加载" detail={result.error} onRetry={onRetry}>
+        <Link {...directory}>返回日报档案</Link>
+      </Recovery>
     );
   }
   if (!report) return <DailySkeleton day={day} days={days} />;
   if (report.day !== day || report.sha256 !== version.sha256) {
-    return <p className="reader-state-box error" role="alert">日报日期或版本与目录不一致。</p>;
+    return <Recovery message="日报日期或版本与目录不一致" onRetry={onRetry}><Link {...directory}>返回日报档案</Link></Recovery>;
   }
 
   const entries = report.sections.flatMap(item => item.blocks.filter(block => block.kind === "entry"));
@@ -329,14 +331,15 @@ export default function DailyReportReader({
           {(
             [
               ["", `全部 (${totalEntries})`],
-              ["vllm", `vLLM (${report.counts.upstream})`],
-              ["ascend", `Ascend (${report.counts.ascend})`],
+              ["vllm", `${sources.vllm.short} (${report.counts.upstream})`],
+              ["ascend", `${sources.ascend.short} (${report.counts.ascend})`],
               ...(report.counts.papers > 0 ? ([["paper", `论文 (${report.counts.papers})`]] as const) : []),
             ] as const
           ).map(([key, label]) => (
             <button
               key={key || "all"}
               type="button"
+              aria-label={key === "ascend" ? `${sources.ascend.name} (${report.counts.ascend})` : undefined}
               aria-pressed={sourceFilter === key}
               className={sourceFilter === key ? "pill-btn active" : "pill-btn"}
               onClick={() => updateFilters(key, searchTerm)}
@@ -346,27 +349,8 @@ export default function DailyReportReader({
           ))}
         </div>
 
-        <label className="reader-inline-search">
-          <Search size={15} aria-hidden />
-          <input
-            type="search"
-            value={searchTerm}
-            onChange={(event) => updateFilters(sourceFilter, event.target.value)}
-            placeholder="搜索本期"
-            aria-label="在本期正文中检索"
-            autoComplete="off"
-          />
-          {searchTerm && (
-            <button
-              type="button"
-              className="archive-clear-input"
-              aria-label="清空页内搜索"
-              onClick={() => updateFilters(sourceFilter, "")}
-            >
-              <X size={13} />
-            </button>
-          )}
-        </label>
+        <SearchField label="在本期正文中检索" placeholder="搜索本期" clearLabel="清空页内搜索"
+          value={searchTerm} onValue={value => updateFilters(sourceFilter, value)} />
 
         {isFiltering && (
           <div className="reader-filter-status" role="status">
@@ -656,9 +640,9 @@ export default function DailyReportReader({
                   <strong>{prevDay}</strong>
                 </Link>
               ) : (
-                <Link className="bottom-nav-card" to="/reports">
+                <Link className="bottom-nav-card" {...directory}>
                   <span>← 返回列表</span>
-                  <strong>全部日报档案</strong>
+                  <strong>日报档案</strong>
                 </Link>
               )}
 
@@ -670,11 +654,12 @@ export default function DailyReportReader({
               ) : (
                 <Link className="bottom-nav-card align-end" to="/">
                   <span>已是最新一期 →</span>
-                  <strong>返回推理优化总览</strong>
+                  <strong>返回优化总览</strong>
                 </Link>
               )}
             </div>
 
+            {prevDay && <BackLink {...directory}>返回日报档案</BackLink>}
             <button
               type="button"
               className="reader-back-top"

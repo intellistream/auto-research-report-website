@@ -1,6 +1,7 @@
 import { Fragment, useEffect, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/inference-diagnosis";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import { resolveAclGraphSearch } from "./analysis-search";
 import { getAclGraphAnalysisStats, safeAnalysisUrl } from "./aclgraph-analysis";
@@ -94,7 +95,7 @@ export default function InferenceDiagnosisTopic() {
   useEffect(() => {
     if (!resolved.problemId && !resolved.cardId) window.scrollTo(0, 0);
   }, [resolved.section, resolved.problemId, resolved.cardId]);
-  return <TopicDetailLayout title={title} subtitle={description} sections={sections.map(section => ({ label: section.label, to: { pathname: path, search: section.search }, current: resolved.section === section.id ? "page" : undefined }))}>
+  return <TopicDetailLayout relatedMods={relatedMods} title={title} subtitle={description} sections={sections.map(section => ({ label: section.label, to: { pathname: path, search: section.search }, current: resolved.section === section.id ? "page" : undefined }))}>
     <aside className="inference-scope">资料核查：2026-12-01。来源结果、专题综合分析和待验证设想分别表述；本专题未运行新的性能实验。首版证据偏向 vLLM 与在线系统，离线、长上下文及异构环境的专门材料仍待补充。</aside>
     {resolved.section === "guide" ? <Guide /> : <>
       <AclGraphAnalysis topic="inference-diagnosis" problems={problems} copy={{ eyebrow: "WORKLOAD · EVIDENCE · OPTIMIZATION", title: "从负载与环境出发，用证据定位瓶颈并验证优化", background: "背景与场景", progress: "现有工作与进展", opportunity: "研究机会" }} renderRelatedEvidence={problem => relatedEvidence[problem.id]?.length ? <p className="inference-related">关联材料：{relatedEvidence[problem.id].map(item => <Link key={item.id} to={`${path}?view=analysis&card=${item.id}`}>{item.label}</Link>)}</p> : null} />

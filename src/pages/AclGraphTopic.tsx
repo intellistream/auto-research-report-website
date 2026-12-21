@@ -2,6 +2,7 @@ import { ACLGRAPH_PROBLEMS } from "./aclgraph-problems";
 import { resolveAclGraphSearch } from "./analysis-search";
 import { useEffect } from "react";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/aclgraph";
 import { useLocation, useSearchParams } from "react-router-dom";
 import AclGraphGuide from "./AclGraphGuide";
 import AclGraphAnalysis from "./AclGraphAnalysis";
@@ -32,7 +33,7 @@ export default function AclGraphTopic() {
     if (resolved.needsNormalize) setQuery(resolved.normalizedParams, { replace: true, state: location.state });
   }, [resolved.needsNormalize, resolved.normalizedParams, setQuery, location.state]);
 
-  return <TopicDetailLayout title={title} subtitle={subtitle} sections={sections.map(({ id, label, search }) => ({
+  return <TopicDetailLayout relatedMods={relatedMods} title={title} subtitle={subtitle} sections={sections.map(({ id, label, search }) => ({
     label,
     to: { pathname: path, search },
     current: section === id ? "page" : undefined,

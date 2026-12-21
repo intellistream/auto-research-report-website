@@ -180,7 +180,7 @@ export default function ResearchAssistantPanel({
     >
       <header className="research-assistant-header">
         <div className="research-assistant-drag-handle" title="拖动移动助手" {...dragWidget}>
-          <h2 id={titleId}>{mascot}研报助手</h2>
+          <h2 id={titleId}>{mascot}小马 AI</h2>
           <GripHorizontal size={18} aria-hidden />
         </div>
         <div className="research-assistant-actions">
