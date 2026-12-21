@@ -6,11 +6,11 @@ import {
   Cpu,
   GitPullRequest,
   RotateCcw,
-  Search,
   Sparkles,
   X,
   Zap,
 } from "lucide-react";
+import { SearchField } from "../shell/Controls";
 import { Link, useSearchParams } from "react-router-dom";
 import TopicDetailLayout from "./TopicDetailLayout";
 import { revealTopicPart } from "./topic-report";
@@ -578,33 +578,14 @@ export default function EngineeringTopicWorkbench({ topic }: { topic: Topic }) {
 
         <div className="eng-filter-console">
           <div className="eng-search-row">
-            <label className="archive-search-box">
-              <Search size={16} aria-hidden />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(event) => updateParam("q", event.target.value)}
-                placeholder="检索本专题 PR 标题、技术摘要、收录依据或 #编号…"
-                aria-label="检索本专题 PR"
-                autoComplete="off"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  className="archive-clear-input"
-                  aria-label="清空专题检索"
-                  onClick={() => updateParam("q", "")}
-                >
-                  <X size={14} />
-                </button>
-              )}
-            </label>
+            <SearchField label="检索本专题 PR" clearLabel="清空专题检索" value={searchQuery}
+              placeholder="检索本专题 PR 标题、技术摘要、收录依据或 #编号…" onValue={value => updateParam("q", value)} />
           </div>
 
           <div className="topic-filters eng-filter-controls">
             <label>
               社区
-              <select value={repo} onChange={(event) => updateParam("repo", event.target.value)}>
+              <select className="site-field" value={repo} onChange={(event) => updateParam("repo", event.target.value)}>
                 <option value="">全部社区</option>
                 {Object.entries(communityNames).map(([id, title]) => (
                   <option key={id} value={id}>
@@ -616,7 +597,7 @@ export default function EngineeringTopicWorkbench({ topic }: { topic: Topic }) {
 
             <label>
               子方向
-              <select value={label} onChange={(event) => updateParam("label", event.target.value)}>
+              <select className="site-field" value={label} onChange={(event) => updateParam("label", event.target.value)}>
                 <option value="">全部方向</option>
                 {Object.entries(topic.labels).map(([id, title]) => (
                   <option key={id} value={id}>
@@ -629,7 +610,7 @@ export default function EngineeringTopicWorkbench({ topic }: { topic: Topic }) {
             {entryStages.length > 0 && (
               <label>
                 推理环节
-                <select value={stageFilter} onChange={(event) => updateParam("stage", event.target.value)}>
+                <select className="site-field" value={stageFilter} onChange={(event) => updateParam("stage", event.target.value)}>
                   <option value="">全部环节</option>
                   {entryStages.map(([st, cnt]) => (
                     <option key={st} value={st}>

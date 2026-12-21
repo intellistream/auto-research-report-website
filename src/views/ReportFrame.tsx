@@ -1,14 +1,14 @@
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Link } from "react-router-dom";
+import { useDirectoryLink } from "../shell/DirectoryHistory";
+import { BackLink } from "../shell/Controls";
 import LoadingSkeleton, { SkeletonLines } from "../shell/LoadingSkeleton";
 import "./report-frame.css";
 
 export function IssueNavigation({ prevDay, nextDay }: { prevDay?: string; nextDay?: string }) {
   return (
     <div className="reader-masthead-top">
-      <Link className="reader-back-link" to="/reports">
-        <ArrowLeft size={15} aria-hidden /> 日报档案
-      </Link>
+      <BackLink className="reader-back-link" {...useDirectoryLink("/reports")}>日报档案</BackLink>
 
       <nav className="reader-issue-stepper" aria-label="相邻期次切换">
         {prevDay && (

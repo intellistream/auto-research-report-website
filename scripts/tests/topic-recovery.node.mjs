@@ -45,6 +45,15 @@ async function reader(t) {
   return page;
 }
 
+async function verifyPinnedReader(page) {
+  const title = JSON.parse(await readFile(resolve(dist, "word-reports/topics.json"), "utf8"))
+    .topics.find(topic => topic.id === "aclgraph").title;
+  await page.getByRole("heading", { level: 1, name: title, exact: true }).waitFor();
+  const source = page.locator(".pinned-source");
+  assert.equal(await source.locator("code").getAttribute("title"), new URL(pinned, origin).searchParams.get("version"));
+  assert.equal(await source.getByRole("link").getAttribute("href"), "#/topics/aclgraph?view=analysis");
+}
+
 test("a failed lazy reader does not trap history, sibling routes or pinned versions", async t => {
   const page = await reader(t);
   const retry = retryButton(page);
@@ -66,7 +75,7 @@ test("a failed lazy reader does not trap history, sibling routes or pinned versi
   await navigate(page, "/topics/aclgraph");
   await retry.waitFor();
   await navigate(page, pinned);
-  await page.getByRole("heading", { name: "专题剖析 · 固定版本原文" }).waitFor();
+  await verifyPinnedReader(page);
   assert.ok(await page.locator(".acl-problem-section").first().evaluate(el => parseFloat(getComputedStyle(el).scrollMarginTop) > 0));
   assert.equal(await page.evaluate(() => performance.getEntriesByType("navigation").length), 1);
 });
@@ -148,11 +157,12 @@ test("cold pinned links request only their own shard and missing topics keep the
   const page = await reader(t);
   const requests = indexRequests(page);
   await page.goto(origin + "/#" + pinned);
-  await page.getByRole("heading", { name: "专题剖析 · 固定版本原文" }).waitFor();
+  await verifyPinnedReader(page);
   assert.deepEqual(requests, ["aclgraph.json"]);
   await navigate(page, "/topics/no-such-topic");
   await page.getByText("没有找到该专题。", { exact: false }).first().waitFor();
-  await page.getByRole("link", { name: "查看全部专题" }).waitFor();
+  const link = page.getByRole("alert").getByRole("link");
+  assert.equal(await link.getAttribute("href"), "#/topics");
 });
 
 test("legacy snapshots and mismatched shards fall back only when opening a detail", async t => {
@@ -163,7 +173,7 @@ test("legacy snapshots and mismatched shards fall back only when opening a detai
   await page.goto(origin + "/#/topics/kv-reuse");
   await page.locator(".kv-trace-cells").first().waitFor({ state: "attached" });
   await navigate(page, pinned);
-  await page.getByRole("heading", { name: "专题剖析 · 固定版本原文" }).waitFor();
+  await verifyPinnedReader(page);
   assert.deepEqual(requests, ["kv-reuse.json", "topics.json", "aclgraph.json", "topics.json"]);
 });
 
@@ -262,4 +272,49 @@ test("a cold shell CSS failure leaves a working reload action instead of a blank
   await page.goto(origin + "/#/topics");
   await retryButton(page).click();
   await directoryLink(page, "kv-reuse").waitFor();
+});
+
+test("deep evidence dialogs stay on screen and restore the trigger after changing cards", async t => {
+  const page = await reader(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(origin + "/#/topics/speculative-decoding?view=analysis");
+  const trigger = page.locator(".sd-evidence-card button").first();
+  const dialog = page.locator("dialog.sd-evidence-dialog");
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await trigger.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await trigger.evaluate(el => el.scrollIntoView({ block: "center" }));
+    await trigger.press("Enter");
+    await dialog.waitFor();
+    const close = await dialog.getByRole("button", { name: "关闭证据详情" }).boundingBox();
+    assert.ok(close && close.y >= 0 && close.y + close.height <= 844);
+    const heading = dialog.getByRole("heading", { level: 2 }).first();
+    const title = await heading.textContent();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(old => document.querySelector("#sd-evidence-title")?.textContent !== old, title);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.matches(".sd-evidence-card button"));
+    assert.ok(await trigger.evaluate(el => el === document.activeElement));
+  }
+});
+
+test("mobile MOD filters remain clickable beside the assistant", async t => {
+  const page = await reader(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(origin + "/#/group-mods");
+  await page.locator(".mod-filter-bar > label select").selectOption({ index: 2 });
+  await page.locator(".mod-filter-bar > button").click();
+  const control = page.locator(".gm-extra select").last();
+  await control.waitFor();
+  for (const width of [320, 390, 430]) {
+    await page.setViewportSize({ width, height: 844 });
+    await control.evaluate(el => el.scrollIntoView({ block: "end" }));
+    assert.ok(await control.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.height >= 44 && [box.left + 6, box.left + box.width / 2, box.right - 6]
+        .every(x => document.elementFromPoint(x, box.top + box.height / 2) === el);
+    }));
+  }
 });

@@ -1,11 +1,86 @@
-#studio-loader,.portal-form{max-width:1080px;margin:32px auto;padding:24px;color:#183055;background:white;border:1px solid #d8e3f0;border-radius:16px;line-height:1.7;overflow-wrap:anywhere}
-html[data-mode="snapshot"] .mast .studio-mode,[hidden].app-shell{display:none!important}
-.mast .site-back{white-space:nowrap;color:#1943ae;font-weight:600;text-decoration:none}
-.portal-form form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:16px;align-items:end}
-.portal-form label{display:grid;gap:6px;min-width:0;font-weight:600}
-.portal-form :is(select,input){min-width:0;width:100%;box-sizing:border-box;border:1px solid #adbfdf;border-radius:9px;min-height:46px;padding:9px;color:#173052;background:white}
-.portal-form button{padding:12px 18px;border-radius:9px;background:#2049c5!important;color:white!important;min-height:44px;font-weight:600;cursor:pointer}
-.portal-form pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f7ff;padding:14px}
-.portal-output:not(:empty){margin-top:20px;padding-top:18px;border-top:1px solid #d8e3f0}
-.portal-form summary{padding-block:12px;cursor:pointer;font-weight:600;color:#1943ae}
-@media(max-width:680px){.portal-form{margin:10px 0;padding:16px}.mast .site-back{font-size:14px}}
+#studio-loader, .portal-form, .workload-portal .experiment-review {
+  max-width: 1080px; margin: 2rem auto; padding: 1.5rem;
+  color: var(--ink-primary); background: var(--bg-surface); border: 1px solid var(--border-default);
+  border-radius: 16px; line-height: 1.7; overflow-wrap: anywhere;
+}
+html[data-mode="snapshot"] .mast .studio-mode,[hidden].app-shell { display: none !important; }
+.mast .site-back { white-space: nowrap; color: var(--brand-primary); font-weight: 600; text-decoration: none; }
+.portal-form form, .workload-portal .atlas .at-tools {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(13.5rem,100%),1fr));
+  gap: 1rem; align-items: end;
+}
+.workload-portal .atlas .at-tools:has(.portal-clear) {
+  display: flex; flex-wrap: wrap; gap: .75rem;
+}
+.workload-portal .atlas .at-tools label { min-width: 0; flex: 1 1 12rem; }
+.workload-portal .atlas .at-tools label:has(input[type=search]) { flex-grow: 2; }
+.workload-portal .atlas .at-tools .portal-clear { flex: 0 0 auto; }
+.at-tools :is(input, select).site-field { height: auto; width: 100%; }
+.at-tools input[type=search]::-webkit-search-cancel-button { display: none; }
+.workload-portal .at-tools button { min-height: var(--field-size); padding: .375rem .75rem; }
+.portal-form label, .experiment-review label:not([hidden]) { display: grid; gap: .375rem; min-width: 0; font-weight: 600; }
+.workload-portal :is(.portal-form, .experiment-review) :is(select, input).site-field { width: 100%; }
+.workload-portal :is(.portal-form, .experiment-review) button {
+  padding: .5rem 1rem; border: 0; border-radius: 8px; background: var(--brand-primary);
+  color: var(--ink-inverse); min-height: var(--field-size); font-weight: 600; cursor: pointer;
+}
+.workload-portal :is(.portal-form, .experiment-review) h1 { font-size: clamp(1.5rem,2.2vw,2rem); margin-block: 0 1rem; }
+.portal-form pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-subtle); padding: .875rem; }
+.portal-output:not(:empty) { margin-top: 1.25rem; padding-top: 1.125rem; border-top: 1px solid var(--border-default); }
+.portal-form summary { padding-block: .75rem; cursor: pointer; font-weight: 600; color: var(--brand-primary); }
+@media (max-width:680px) {
+  #studio-loader, .portal-form, .workload-portal .experiment-review { margin: .625rem 0; padding: 1rem; }
+  .mast .site-back { font-size: .875rem; }
+}
+
+html[data-theme=dark] {
+  --ink: var(--ink-primary); --muted: var(--ink-secondary); --soft: var(--ink-tertiary);
+  --paper: var(--bg-canvas); --line: var(--border-default); --surface: var(--bg-surface);
+  --forest: var(--brand-primary); --forest-dark: var(--ink-primary);
+  --sage: var(--bg-muted); --mint: var(--brand-soft);
+  color-scheme: dark;
+}
+[data-theme=dark] .workload-portal { background: var(--bg-canvas); color: var(--ink-primary); }
+[data-theme=dark] :is(.atlas, .at-paths, .at-panel, .at-scroll, .at-offer) {
+  --ink: var(--ink-primary); --slate: var(--ink-secondary); --blue: var(--brand-primary);
+  --mist: var(--bg-muted); --edge: var(--border-default);
+}
+[data-theme=dark] .workload-portal :is(.mast,.mast-inner,.main-nav,.at-head,.at-panel,.at-paths article,.at-offer,.library aside,
+  .at-layers button,.at-choice,.at-signal,.x-box,.ex-table,pre,details,table,th,td,select:not(.site-field),input:not([type=range],[type=checkbox])) {
+  color: var(--ink-primary); background: var(--bg-surface); border-color: var(--border-default);
+}
+[data-theme=dark] .workload-portal :is(h1,h2,h3,h4,label,.studio-mark,.at-paths b) { color: var(--ink-primary); }
+[data-theme=dark] .workload-portal :is(p,small,.at-legend,.at-toy,.at-line span,.at-factor span) { color: var(--ink-secondary); }
+[data-theme=dark] .workload-portal :is(.at-overview a,.at-overview>span,.fx-heading>span,.at-table thead th,code) {
+  background: var(--bg-muted); color: var(--ink-primary);
+}
+[data-theme=dark] .workload-portal :is(.main-nav,.at-tools,.library aside,.at-switch,.at-panel) button:not([aria-pressed=true],[aria-current],.at-go) {
+  background: var(--bg-subtle); color: var(--ink-secondary); border-color: var(--border-default);
+}
+[data-theme=dark] .workload-portal :is(.main-nav button[aria-current],.atlas button[aria-pressed=true],.atlas .at-go,.at-panel .at-go) {
+  color: var(--ink-inverse); background: var(--brand-primary); border-color: var(--brand-primary);
+}
+[data-theme=dark] .workload-portal :is(.at-line,.at-factor,.at-table tbody tr):hover { background: var(--bg-muted); }
+[data-theme=dark] .workload-portal svg text { fill: var(--ink-secondary); }
+
+[data-theme=dark] #view-home .rs-hero,
+[data-theme=dark] .study-links a,
+[data-theme=dark] #view-growth :is(.x-title, #fr-panel, section, article, .x-note, .tp-change, .tp-reason) {
+  color: var(--ink-primary); background: var(--bg-surface); border-color: var(--border-default);
+}
+[data-theme=dark] #view-home .rs-hero h1,
+[data-theme=dark] #view-growth :is(h1,h2,h3,b,strong,.x-kv span),
+[data-theme=dark] .workload-portal .at-offer h3 { color: var(--ink-primary); }
+[data-theme=dark] #view-growth :is(p,small), [data-theme=dark] .workload-portal :is(.load-source,.study-links span) { color: var(--ink-secondary); }
+[data-theme=dark] .workload-portal :is(.study-links b,.site-back,footer a,#view-growth a) { color: var(--brand-primary); }
+[data-theme=dark] #view-home .rs-plain,
+[data-theme=dark] .workload-portal .rs-pills a:not(.rs-go),
+[data-theme=dark] #view-growth :is(button, .tp-change, .tp-reason, .x-note),
+[data-theme=dark] #fr-focus .evo-flow button,
+[data-theme=dark] #view-atlas :is(.task-more, .browse-switch button:not([aria-pressed=true])) {
+  color: var(--ink-primary); background: var(--bg-muted); border-color: var(--border-default);
+}
+[data-theme=dark] #view-growth nav a:is([aria-current],.active) { background: var(--brand-soft); }
+[data-theme=dark] .workload-portal select.site-field { background-color: var(--bg-surface); }
+[data-theme=dark] #view-growth summary, [data-theme=dark] .workload-portal footer a { color: var(--brand-primary); }
+[data-theme=dark] #view-atlas :is(.mod-routes p, .mod-routes span, .load-source) { color: var(--ink-secondary); }

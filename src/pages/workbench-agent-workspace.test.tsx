@@ -279,7 +279,7 @@ function show(path = "/research?project=p1&session=s1", overrides: Partial<Workb
   return render(strict ? <StrictMode>{content}</StrictMode> : content);
 }
 async function ready() { await screen.findByRole("button", { name: "A 第一对话" }); await waitFor(() => expect(composer().disabled).toBe(false)); await flush(); }
-function openSources() { if (!screen.queryByRole("dialog", { name: "可用资料" })) fireEvent.click(screen.getByRole("button", { name: "资料" })); }
+function openSources() { if (!screen.queryByRole("dialog", { name: "使用范围" })) fireEvent.click(screen.getByRole("button", { name: "使用范围" })); }
 function sourceSwitch(name: string) { openSources(); return screen.getByRole("switch", { name }); }
 function allSourceSwitches() { openSources(); return screen.getAllByRole("switch"); }
 function openReportHistory() {
@@ -333,10 +333,10 @@ describe("floating assistant session revalidation and IME draft isolation", () =
     fireEvent.change(input, { target: { value: "请你 @ge" } });
     expect(screen.queryByRole("listbox")).toBeNull(); expect(input.getAttribute("aria-expanded")).toBe("false");
     const count = fetcher.mock.calls.length;
-    for (const name of ["资料", "查看选文原文", "移除引用：日报选文"]) {
+    for (const name of ["使用范围", "查看选文原文", "移除引用：日报选文"]) {
       expect(button(name).disabled).toBe(true); fireEvent.click(button(name));
     }
-    expect(screen.queryByRole("dialog", { name: "可用资料" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "使用范围" })).toBeNull();
     expect(button("查看选文原文").getAttribute("aria-expanded")).toBe("false");
     expect(document.querySelector('.wb-agent-reference-chip[data-ref-id]')).toBe(chip);
     expect(composer()).toBe(input); expect(input.disabled).toBe(false); expect(document.activeElement).toBe(input);
@@ -344,12 +344,12 @@ describe("floating assistant session revalidation and IME draft isolation", () =
     fireEvent.change(input, { target: { value: "请你 @gei" } });
     fireEvent.compositionEnd(input, { data: "给" }); fireEvent.change(input, { target: { value: "请你 @给" } });
     await act(async () => pending.resolve(json(serverSession))); await flush();
-    for (const name of ["资料", "查看选文原文", "移除引用：日报选文"]) expect(button(name).disabled).toBe(false);
+    for (const name of ["使用范围", "查看选文原文", "移除引用：日报选文"]) expect(button(name).disabled).toBe(false);
     fireEvent.change(input, { target: { value: "@" } }); expect(screen.queryByRole("listbox")).not.toBeNull();
     fireEvent.keyDown(input, { key: "Escape" });
     fireEvent.click(button("查看选文原文")); expect(button("查看选文原文").getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(button("移除引用：日报选文")); expect(document.body.contains(chip)).toBe(false);
-    fireEvent.click(button("资料")); expect(screen.getByRole("dialog", { name: "可用资料" })).toBeTruthy();
+    fireEvent.click(button("使用范围")); expect(screen.getByRole("dialog", { name: "使用范围" })).toBeTruthy();
   });
   it.each(["interval", "focus", "pageshow", "visibilitychange"])("keeps the same composing textarea during %s while fencing every action", async trigger => {
     const intervals = vi.spyOn(globalThis, "setInterval");
@@ -413,7 +413,7 @@ describe("floating assistant session revalidation and IME draft isolation", () =
     serverSession = kind === "account" ? login("other") : login("owner-a", 3);
     act(() => window.dispatchEvent(new Event("focus"))); await flush();
     expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
-    fireEvent.click(button("打开小马 AI 检索")); await flush();
+    fireEvent.click(button("打开小马 AI")); await flush();
     expect(composer().value).toBe(""); expect(document.body.textContent).not.toContain("日报片段");
   });
 });
@@ -454,7 +454,7 @@ describe("routine session revalidation stream queue", () => {
     const pending = deferred<Response>(); intercept = path => path === "/api/session" ? pending.promise : undefined;
     act(() => window.dispatchEvent(new Event("focus"))); await flush();
     expect(sessionState?.validating).toBe(true); expect(sessionState?.routineRevalidating).toBe(true);
-    expect((screen.getByRole("button", { name: "资料" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "使用范围" }) as HTMLButtonElement).disabled).toBe(true);
     return pending;
   }
   const delta = (channel: SSEChannel, index: number, seq?: number) => emit(channel, "message.delta", {
@@ -813,9 +813,9 @@ describe("issue 185 existing session project management", () => {
     await waitFor(() => expect(calls("/api/agent/projects/p2/settings", "GET").length).toBeGreaterThan(0));
     await waitFor(() => expect(screen.queryByRole("button", { name: "确认移入" })).toBeNull());
     openSources();
-    const dialog = await screen.findByRole("dialog", { name: "可用资料" });
-    expect(within(dialog).getByText("对 Project B 项目中的所有对话生效")).toBeTruthy();
-    const region = within(dialog).getByRole("region", { name: "可用资料" });
+    const dialog = await screen.findByRole("dialog", { name: "使用范围" });
+    expect(within(dialog).getByRole("heading", { name: "Project B" })).toBeTruthy();
+    const region = within(dialog).getByRole("region", { name: "使用范围" });
     const controls = within(region).getAllByRole("switch") as HTMLButtonElement[];
     expect(controls).toHaveLength(4);
     expect(region.getAttribute("aria-busy")).toBe("true");
@@ -1106,7 +1106,7 @@ describe("workbench layout and navigation", () => {
   it("disables report operations and references when project reports are excluded", async () => {
     show(); await ready(); fireEvent.click(sourceSwitch("项目报告"));
     await waitFor(() => expect(sourceSwitch("项目报告").getAttribute("aria-checked")).toBe("false"));
-    fireEvent.click(screen.getByRole("button", { name: "关闭可用资料" })); searchMention("报告");
+    fireEvent.click(screen.getByRole("button", { name: "关闭使用范围" })); searchMention("报告");
     expect(screen.getByRole("group", { name: "操作" })).toBeTruthy(); expect(screen.getByRole("group", { name: "引用" })).toBeTruthy();
     for (const name of ["@拆解报告", "@跨报告对比", "@报告：同名报告"]) {
       const option = screen.getAllByRole("option", { name })[0]; expect(option.getAttribute("aria-disabled")).toBe("true");
@@ -1239,10 +1239,10 @@ describe("workbench layout and navigation", () => {
     await screen.findByText(/可引用 2 份在线报告/);
     fireEvent.click(sourceSwitch("项目报告"));
     await waitFor(() => expect(sourceSwitch("项目报告").getAttribute("aria-checked")).toBe("false"));
-    fireEvent.click(screen.getByRole("button", { name: "关闭可用资料" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭使用范围" }));
     expect(screen.queryByRole("button", { name: "总结本项目最新报告的关键结论" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "设置可用资料" }));
-    expect(screen.getByRole("dialog", { name: "可用资料" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "设置使用范围" }));
+    expect(screen.getByRole("dialog", { name: "使用范围" })).toBeTruthy();
   });
   it("keeps project deletion inside a keyboard menu and requires a second confirmation", async () => {
     show(); await ready(); const remove = vi.mocked(api.deleteStudy);
@@ -1327,11 +1327,11 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
       fireEvent.click(button("发送"));
       await screen.findByRole("heading", { name: scenario === "quota" ? "达到使用上限" : "已提交，正在确认" });
     }
-    openSources(); fireEvent.click(button("关闭可用资料"));
+    openSources(); fireEvent.click(button("关闭使用范围"));
     expect(snapshot()).toEqual(draft);
     if (scenario === "quota") {
-      fireEvent.click(button("项目操作：Project B")); fireEvent.click(screen.getByRole("menuitem", { name: /可用资料/ }));
-      fireEvent.click(button("关闭可用资料"));
+      fireEvent.click(button("项目操作：Project B")); fireEvent.click(screen.getByRole("menuitem", { name: /使用范围/ }));
+      fireEvent.click(button("关闭使用范围"));
     } else {
       fireEvent.click(button("A 第二对话"));
     }
@@ -1481,7 +1481,7 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
       oldJobs.resolve({ items: [{ ...report("stale"), query: "旧会话迟到的报告" }], total: 1, offset: 0, limit: 20 });
     });
     expect(control.getAttribute("aria-checked")).toBe("false"); expect((control as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "关闭可用资料" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭使用范围" }));
     openReportHistory();
     expect(screen.getByRole("button", { name: /报告 #1 · 当前会话核对的报告/ })).toBeTruthy();
     expect(screen.queryByText("旧会话迟到的报告")).toBeNull();
@@ -5023,7 +5023,7 @@ describe("separate upload and management routes", () => {
   it("uses the same upload flow from management, keeps the selected scope, and returns focus to management", async () => {
     const files = localApi(); localFileFixtures = [sample];
     show(undefined, { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
-    const trigger = screen.getByRole("button", { name: "资料" }); trigger.focus(); openSources(); fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
+    const trigger = screen.getByRole("button", { name: "使用范围" }); trigger.focus(); openSources(); fireEvent.click(screen.getByRole("button", { name: "文件管理" }));
     const manager = await screen.findByRole("dialog", { name: "文件管理" });
     const card = await within(manager).findByRole("article", { name: sample.filename });
     expect(within(card).queryByRole("button", { name: "删除文件" })).toBeNull();
@@ -5047,7 +5047,7 @@ describe("separate upload and management routes", () => {
 
   it("uploads project material to the project without creating a conversation", async () => {
     const files = localApi(); show("/research?project=p1", { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
-    openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料页" }));
+    openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "项目资料" })).getByRole("button", { name: "上传文献" }));
     const dialog = await screen.findByRole("dialog", { name: "上传文献" }); await within(dialog).findByText(/TXT 2.0 MiB/);
     expect(within(dialog).getByText("本项目的对话可用 · Project A")).toBeTruthy();
@@ -5103,7 +5103,7 @@ describe("separate upload and management routes", () => {
     intercept = path => new URL(path, "https://fixture.test").pathname === "/api/agent/sessions/s3" ? detail.promise : undefined;
     act(() => go("/research?project=p2&session=s3"));
     await waitFor(() => expect(composer().disabled).toBe(true));
-    openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料页" }));
+    openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料" }));
     const project = await screen.findByRole("dialog", { name: "项目资料" });
     const upload = within(project).getByRole("button", { name: "上传文献" }) as HTMLButtonElement;
     expect(upload.disabled).toBe(false); fireEvent.click(upload);
@@ -5180,7 +5180,7 @@ describe("separate upload and management routes", () => {
 
   it("verifies a project upload against the current conversation without adding or changing bindings", async () => {
     const files = localApi(); show(undefined, { localFilesApi: files as unknown as WorkbenchLocalFilesApi }); await ready();
-    openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料页" }));
+    openSources(); fireEvent.click(screen.getByRole("button", { name: "项目资料" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "项目资料" })).getByRole("button", { name: "上传文献" }));
     const dialog = await screen.findByRole("dialog", { name: "上传文献" }); await within(dialog).findByText(/TXT 2.0 MiB/);
     fireEvent.change(within(dialog).getByLabelText("选择本地文献文件"), { target: { files: [new File(["project"], "project.txt")] } });

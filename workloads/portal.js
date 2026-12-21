@@ -3,7 +3,11 @@ import hashes from "./assets.json";
 
 import script from "./assets/app.js?url&no-inline";
 import "./assets/app.css";
+import "../src/styles/tokens.css";
+import "../src/styles/edition-tokens.css";
+import "../src/styles/fields.css";
 import "./portal.css";
+import { connectDirectoryControls } from "./directory-controls.js";
 import snapshot from "./assets/catalog.json.gz?url&no-inline";
 
 const files = {"app.js": script, "catalog.json.gz": snapshot};
@@ -66,7 +70,7 @@ function build(root, selected) {
 
 function traffic(root) {
   root.innerHTML = '<section class="portal-form"><h1>分析匿名流量</h1><p>文件只需保留到达毫秒数和输入 token 数。这里按一秒分组，对比请求高峰与输入高峰。数据只在浏览器内处理。</p>'+
-    '<label>选择 JSONL 文件（最多 8 MiB）<input type="file" accept=".jsonl,.ndjson,.txt"></label>'+
+    '<label>选择 JSONL 文件（.jsonl、.ndjson 或 .txt，最多 8 MiB）<input type="file" accept=".jsonl,.ndjson,.txt"></label>'+
     '<p>每行示例 <code>{"arrival_ms":1200,"input_tokens":512}</code></p><button type="button">试用示例数据</button>'+
     '<div class="portal-output" aria-live="polite"></div></section>';
   const out=root.querySelector(".portal-output"), file=root.querySelector("input");
@@ -99,6 +103,7 @@ function traffic(root) {
   file.onchange=async()=>{
     const id=++revision, f=file.files[0];out.replaceChildren();
     if (!f) return;
+    if (!f.size) {out.textContent="文件为空，请重新选择 JSONL 文件。";return;}
     if (f.size>8*1024*1024) {out.textContent="文件超过 8 MiB，请先截取有效时间窗。";return;}
     try {
       const data=await f.text();
@@ -112,6 +117,12 @@ function show(key,id) {
   if(key==="runs") {
     root.innerHTML='<div></div>';
     window.Studio.experiment.intake(root.firstElementChild);
+    const card = root.querySelector(".experiment-review");
+    const title = document.createElement("h1");
+    title.textContent = "结果比较";
+    card.querySelector("h2").replaceWith(title);
+    card.querySelector("p").textContent = "在本机读取 studio-report.json，每份最多 8 MiB。按比较类型选择 1 至 4 份，可逐份添加。";
+    card.querySelector("[aria-live]").classList.add("portal-output");
   } else if(key==="recipe"||key==="preview") build(root,id);
   else if(key==="report"||key==="analysis") traffic(root);
   else return false;
@@ -121,6 +132,7 @@ function show(key,id) {
 async function start() {
   window.studioSite={show};
   window.studioSnapshot=await catalog();
+  connectDirectoryControls(document.getElementById("overview"));
   await load("app.js");
   document.querySelector(".app-shell").hidden=false;
   loader.remove();

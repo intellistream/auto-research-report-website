@@ -17,3 +17,9 @@ export function normalizeTerms(text: string) {
     .replace(/kv\s*(?:缓存|cache)?\s*(?:复用|reuse)/g, "kv 复用")
     .replace(/kv[\s_-]*(?:缓存|cache)/g, "kv缓存");
 }
+
+export const sources = {
+  vllm: { name: "vLLM", short: "vLLM", dot: "dot-vllm", workId: "github:vllm-project/vllm" },
+  ascend: { name: "vLLM Ascend", short: "Ascend", dot: "dot-ascend", workId: "github:vllm-project/vllm-ascend" },
+  paper: { name: "arXiv 研究论文", short: "论文", dot: "dot-paper" },
+} as const;

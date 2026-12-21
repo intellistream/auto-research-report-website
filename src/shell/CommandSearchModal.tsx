@@ -1,3 +1,4 @@
+import { sources } from "../navigation-terms";
 import stageNames from "../inference-stages.json";
 import { navigationTerm, normalizeTerms } from "../navigation-terms";
 import { ACLGRAPH_PROBLEMS } from "../pages/aclgraph-problems";
@@ -299,7 +300,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         const isAscend = card.repository.endsWith("/vllm-ascend");
         const isVllm = card.repository === "vllm-project/vllm";
         list.push({ id: `topic-pr-${card.prId}`, kind: "pr", title: card.displayTitle, subtitle: card.summaryLine,
-          badge: `${isAscend ? "Ascend" : isVllm ? "vLLM" : formatRepositoryLabel(card.repository)} #${card.number}`, badgeTone: isAscend ? "ascend" : isVllm ? "vllm" : "topic",
+          badge: `${isAscend ? sources.ascend.name : isVllm ? "vLLM" : formatRepositoryLabel(card.repository)} #${card.number}`, badgeTone: isAscend ? "ascend" : isVllm ? "vllm" : "topic",
           to: `${DISTRIBUTED_PARALLEL_PATH}?${params}` });
       }
     }
@@ -323,7 +324,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         kind: "pr",
         title: pr.title,
         subtitle: `${pr.day} · ${stageLabels[pr.stage] ?? "待分类"} · 条目 ${pr.number}`,
-        badge: `${isAscend ? "Ascend" : "vLLM"} #${prNum}`,
+        badge: `${isAscend ? sources.ascend.name : "vLLM"} #${prNum}`,
         badgeTone: isAscend ? "ascend" : "vllm",
         to: `/reports/${pr.day}?${search.toString()}`,
       });
@@ -383,7 +384,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
     setActiveIndex(0);
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         onClose();
       }

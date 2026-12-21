@@ -4,18 +4,18 @@
 .specdec-analysis h3{font-size:1rem;margin:.3rem 0 .5rem}
 .specdec-analysis p{font-size:.9rem;margin:.4rem 0;line-height:1.75}
 .specdec-analysis a{color:var(--brand-primary);text-underline-offset:.2em}
-.specdec-analysis button,.specdec-analysis input{font:inherit}
-.specdec-analysis button:not(.acl-summary-card){cursor:pointer;border:1px solid var(--border-default);border-radius:var(--radius-sm);background:var(--bg-surface);color:var(--ink-primary);padding:.5rem .75rem}
+.specdec-analysis :where(button){font:inherit}
+.specdec-analysis button:where(:not(.acl-summary-card,.acl-filter-types button,.search-box button,.chapter-steps button)){cursor:pointer;border:1px solid var(--border-default);border-radius:var(--radius-sm);background:var(--bg-surface);color:var(--ink-primary);padding:.5rem .75rem}
 .specdec-analysis button:disabled{cursor:default;opacity:.5}
 .specdec-analysis button[aria-pressed=true],.specdec-analysis button[aria-current=location]{background:var(--brand-soft);border-color:var(--brand-primary);color:var(--brand-primary);font-weight:700}
 .specdec-analysis :focus-visible{outline:2px solid var(--brand-primary);outline-offset:3px}
 .sd-analysis-intro,.sd-analysis-problem{border:1px solid var(--border-default);border-radius:var(--radius-lg);padding:clamp(1rem,2.5vw,1.65rem);min-width:0}
 .sd-analysis-count{font-weight:700;color:var(--brand-primary)}
-.sd-analysis-jump,.sd-analysis-filter,.sd-analysis-filter [role=group]{display:flex;gap:.5rem;flex-wrap:wrap}
+.sd-analysis-jump,.sd-analysis-filter{display:flex;gap:.5rem;flex-wrap:wrap}
 .sd-analysis-jump button{font-size:.82rem;text-align:left}
-.sd-analysis-filter{justify-content:space-between}
-.sd-analysis-filter input{border:1px solid var(--border-default);border-radius:var(--radius-sm);padding:.5rem .75rem;background:var(--bg-surface);color:var(--ink-primary);min-width:12rem;flex:1}
-.sd-filter-count{color:var(--ink-secondary)}
+.sd-analysis-filter { align-self: start; align-items: center; }
+.sd-analysis-filter .search-field { flex: 1 1 16rem; }
+@media (max-width:760px) { .sd-analysis-filter .search-field { flex-basis:100% } }
 .sd-analysis-problem{scroll-margin-top:5rem}
 .sd-analysis-problem>h2{padding-bottom:.75rem;border-bottom:1px solid var(--border-default)}
 .sd-analysis-problem>h2>span{color:var(--brand-primary);font-variant-numeric:tabular-nums}
@@ -44,6 +44,7 @@
 .sd-card-open-label{color:var(--brand-primary);font-weight:650}
 .sd-card-source{font-size:.75rem;padding:0 .85rem .65rem;align-self:flex-start}
 .sd-evidence-dialog{width:min(760px,calc(100% - 2rem));max-height:calc(100dvh - 2rem);padding:0;border:1px solid var(--border-default);border-radius:var(--radius-lg);background:var(--bg-surface);color:var(--ink-primary);overflow:auto}
+.sd-evidence-dialog:modal{position:fixed;inset:0;margin:auto;overscroll-behavior:contain}
 .sd-evidence-dialog::backdrop{background:rgba(0,0,0,.48)}
 .sd-dialog-inner{padding:clamp(1rem,3vw,1.7rem)}
 .sd-dialog-header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}
@@ -66,7 +67,7 @@
 .sd-scope-map span{font-size:.78rem;color:var(--ink-secondary)}
 .sd-scope-stages{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr);gap:.3rem;align-items:center}
 .sd-evidence-dialog{--acl-modal-accent:var(--brand-primary);width:min(900px,calc(100% - 2rem))}.sd-card-detail .acl-v2-field-grid p,.sd-card-detail .acl-v2-evidence p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.sd-card-detail .acl-v2-evidence p{font-size:.82rem}.sd-dialog-position{font-size:.8rem;align-self:center}.sd-card-relevance{border-left:3px solid var(--brand-primary);padding-left:.65rem}.sd-dialog-header .acl-summary-orig{display:block;overflow:visible}
-@media(max-width:480px){.sd-scope-stages{grid-template-columns:1fr}.sd-scope-stages>span{transform:rotate(90deg)}.sd-analysis-filter input{min-width:0;width:100%}.sd-evidence-dialog{width:calc(100% - 1rem);max-height:calc(100dvh - 1rem)}}
+@media(max-width:480px){.sd-scope-stages{grid-template-columns:1fr}.sd-scope-stages>span{transform:rotate(90deg)}.sd-evidence-dialog{width:calc(100% - 1rem);max-height:calc(100dvh - 1rem)}}
 
 .problem-menu { position:sticky; top:calc(var(--header-height) + 8px); z-index:45; align-self:start; min-width:0; background:var(--bg-surface); border-radius:10px; box-shadow:var(--shadow-sm) }
 .problem-menu .sd-analysis-jump { display:grid; grid-template-columns:1fr; padding:8px; max-height:calc(100dvh - var(--header-height) - 88px); overflow:auto; overscroll-behavior:contain }

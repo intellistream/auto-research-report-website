@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Link, Route, Routes, useLocation, useMatch, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
@@ -9,6 +9,7 @@ import TopicSkeleton from "./TopicSkeleton";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { ArchiveSkeleton, DailySkeleton } from "../views/ReportFrame";
 import { ArchivePage, DailyReportReader, OverviewPage, TopicDirectoryRoute } from "./reader-pages";
+import { Recovery } from "../shell/Controls";
 import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
 import "../views/report-controls.css";
@@ -63,7 +64,8 @@ export default function DocxPreview() {
   const topicDirectoryRoute = /^\/topics\/?$/.test(pathname);
   const feedbackRoute = pathname === "/feedback" && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const overview = pathname === "/";
-  const result = useJson<Catalog>(sourceRoute || authRoute || topicRoute || groupRoute || feedbackRoute || workloadRoute ? undefined : "catalog.json");
+  const [attempt, retry] = useState(0);
+  const result = useJson<Catalog>(sourceRoute || authRoute || topicRoute || groupRoute || feedbackRoute || workloadRoute ? undefined : "catalog.json", { attempt });
   const catalog = result?.data;
   const days = useMemo(
     () => (catalog?.schemaVersion === 1 ? Object.keys(catalog.days).sort().reverse() : []),
@@ -106,16 +108,15 @@ export default function DocxPreview() {
       return <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>;
     }
     if (!overview && !archive && !daily) {
-      return <div className="overview-status-card">页面不存在。<Link to="/reports">查看历史日报</Link></div>;
+      return <Recovery message="页面不存在"><Link to="/">返回优化总览</Link></Recovery>;
     }
     if (result?.error) return (
-      <div className="overview-status-card error" role="alert">
-        {localReports ? "请先导入本地日报。" : "日报目录加载失败。"}
-        {result.error}
-      </div>
+      <Recovery message={localReports ? "请先导入本地日报。" : "日报目录加载失败。"} detail={result.error}>
+        <button type="button" className="field-button" onClick={() => retry(n => n + 1)}>重试</button>
+      </Recovery>
     );
     if (!catalog) return fallback;
-    if (!days.length) return <div className="overview-status-card error" role="alert">索引为空或版本不支持。</div>;
+    if (!days.length) return <Recovery message="索引为空或版本不支持。"><button onClick={() => retry(n => n + 1)}>重试</button></Recovery>;
     if (overview) return <OverviewPage catalog={catalog} days={days} result={flow} />;
     if (archive) return <ArchivePage catalog={catalog} days={days} />;
     return <ReaderRoute catalog={catalog} days={days} day={day ?? days[0]} />;

@@ -1,7 +1,9 @@
+import { BackLink } from "../../shell/Controls";
+import { ModFilters } from "./ModFilters";
 import { navigationTerm } from "../../navigation-terms";
 import { Link, useSearchParams } from "react-router-dom";
 import { Fragment, useEffect, useRef } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { Badge, Empty, External, PyramidKvMmluEvidence } from "./components";
 import { ResearchDirections } from "./ResearchDirections";
 import { inferenceStageNames } from "./stages";
@@ -74,7 +76,7 @@ export default function ResearchAtlas() {
   return <div className="gm-page gm-atlas">
     <header className="gm-hero">
       <div>
-        {requestedId && <Link className="gm-back" aria-label="返回 MOD 目录与筛选" to={returnHref}>组内 MOD ›</Link>}
+        {requestedId && <BackLink className="gm-back" to={returnHref}>返回 MOD 目录与筛选</BackLink>}
         <h1>{selected?.displayName ?? (communityView ? "MOD 与社区对照" : "组内 MOD")}</h1>
         {selected && <p>{selected.subcategory}</p>}
         <div className="gm-hero-meta"><span>取材截至 {researchAtlas.asOf}</span><External href="https://vllm-hust.sage.org.ai/plugins.html">插件页</External></div>
@@ -102,7 +104,7 @@ export default function ResearchAtlas() {
     </> : <>
       {stage && <section className="gm-stage-scope" data-selection-ignore="true" aria-label="当前推理环节">
         <label>推理环节
-          <select value={stage} onChange={e => update("stage", e.target.value)}>
+          <select className="site-field" value={stage} onChange={e => update("stage", e.target.value)}>
             {Object.entries(inferenceStageNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         </label>
@@ -123,27 +125,16 @@ export default function ResearchAtlas() {
         </div>
       </section>}
       {scope.length > 0 && <>
-      <div className="gm-filters">
-        <label className="gm-search"><span><Search size={15} aria-hidden />检索 MOD</span>
-          <input value={query.get("search") ?? ""} onChange={e => update("search", e.target.value)} placeholder="名称、问题、PR 编号或人员" /></label>
-        <label>研究方向<select value={query.get("category") ?? ""} onChange={e => update("category", e.target.value)}>
-          <option value="">全部方向</option>{researchAtlas.categories.map(c => <option key={c.id} value={c.id}>{navigationTerm(c.name)}</option>)}
-        </select></label>
-        <details className="gm-extra"><summary>更多筛选</summary>
-        <label>团队归属<select value={query.get("team") ?? ""} onChange={e => update("team", e.target.value)}>
-          <option value="">全部团队</option>{teams.map(t => <option key={t.id} value={t.id}>{t.label}（{t.count}）</option>)}
-        </select></label>
-        <label>登记状态<select value={query.get("registryStatus") ?? ""} onChange={e => update("registryStatus", e.target.value)}>
-          <option value="">全部状态</option>{Object.entries(researchStatusLabels).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
-        </select></label>
-        <label>对照状态<select value={status ?? ""} onChange={e => update("comparison", e.target.value)}>
-          <option value="">全部判定（{matchingMods.length}）</option>
-          {comparisonTypes.map(kind => <option key={kind} value={kind}>{comparisonLabels[kind]}（{availableStatuses[kind]}）</option>)}
-        </select></label>
-        </details>
-        {["category", "team", "registryStatus", "comparison", "search", "stage"].some(key => query.get(key)) &&
-          <button type="button" onClick={() => setQuery(communityView ? { view: "research-community" } : {})}>重置筛选</button>}
-      </div>
+      <ModFilters searchKey="search" reset={new URLSearchParams(communityView ? { view: "research-community" } : {})}
+        context={stage ? ["stage", inferenceStageNames[stage]] : undefined}
+        primary={{ key: "category", label: "研究方向", all: "全部方向",
+          options: researchAtlas.categories.map(c => [c.id, navigationTerm(c.name)]) }}
+        extra={[
+          { key: "team", label: "团队归属", all: "全部团队", options: teams.map(t => [t.id, t.label + "（" + t.count + "）"]) },
+          { key: "registryStatus", label: "登记状态", all: "全部状态", options: Object.entries(researchStatusLabels) },
+          { key: "comparison", label: "对照状态", all: "全部判定（" + matchingMods.length + "）", value: status ?? "",
+            options: comparisonTypes.map(kind => [kind, comparisonLabels[kind] + "（" + availableStatuses[kind] + "）"]) },
+        ]} />
       <p id="mod-results" tabIndex={-1} className="gm-result" role="status">{stage && inferenceStageNames[stage] + " · "}{compact && visible.length ? <>第 {start + 1}–{start + rows.length} 项 · 共 {visible.length} 项{visible.length < directory.length && "匹配"}</> : <>{visible.length} / {directory.length} 项 MOD 与支撑组件</>}</p>
       {visible.length ? <div className={compact ? "gm-directory" : "gm-grid"}>{rows.map(mod => <ResearchCard key={mod.id} mod={mod} comparison={researchComparisons.get(mod.id)}
           showComparison={communityView} href={researchHref(query, { researchMod: mod.id })} compareHref={researchHref(query, { researchMod: mod.id, section: "compare" })} />)}</div>

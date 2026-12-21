@@ -457,7 +457,7 @@ export default function InferencePanorama({
               <div className="mx-range">
                 <CalendarDays size={14} />
                 <span>
-                  {stamp(scopedDays.at(-1)!)} – {stamp(scopedDays[0])}
+                  统计期 {stamp(scopedDays.at(-1)!)} – {stamp(scopedDays[0])}
                 </span>
                 <i />
                 {scopedDays.length} 期日报
@@ -502,7 +502,7 @@ export default function InferencePanorama({
                 <section className="mx-trend">
                   <header>
                     <h2>社区 PR 趋势</h2>
-                    <div className="mx-period">
+                    <div className="mx-period" role="group" aria-label="图表日期窗口">
                       <button
                         className="mx-prev"
                         aria-label="更早日期"
@@ -512,7 +512,7 @@ export default function InferencePanorama({
                         <ChevronLeft size={16} />
                       </button>
                       <span>
-                        {when(shown[0])} – {when(shown.at(-1))}
+                        图示 {when(shown[0])} – {when(shown.at(-1))}
                       </span>
                       <button
                         className="mx-next"

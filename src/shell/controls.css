@@ -1,0 +1,28 @@
+@import "../styles/fields.css";
+
+.active-filters, .site-shell-root .directory-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.active-filters { margin-block: .75rem; }
+.active-filters button, .back-link {
+  display: inline-flex; gap: .4rem; align-items: center; min-height: 2.125rem;
+  color: var(--brand-primary); font-size: .875rem; overflow-wrap: anywhere;
+}
+.active-filters button { background: var(--bg-subtle); border: 1px solid var(--border-default); border-radius: 1.25rem; padding: .3rem .75rem; }
+.active-filters button:last-child { background: transparent; border-color: transparent; }
+.active-filters button:hover, .field-button:hover { border-color: var(--brand-primary); }
+.site-shell-root .directory-heading { gap: .875rem; margin-bottom: 1rem; color: var(--ink-secondary); font-size: .875rem; }
+.site-shell-root .directory-heading h1, .site-shell-root .gm-page .gm-hero h1 {
+  margin: 0; font-size: clamp(1.5rem, 2.2vw, 2rem); line-height: 1.3; color: var(--ink-primary); overflow-wrap: anywhere;
+}
+.page-recovery { padding: 1rem; color: var(--ink-primary); }
+.page-recovery pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 760px), (pointer: coarse) {
+  .active-filters button, .back-link { min-height: 44px; }
+}
+
+.wb-backdrop { position: fixed; inset: 0; z-index: 1000; padding: 1rem; background: #14271f80; display: grid; place-items: center; }
+.wb-dialog { width: min(100%, 32rem); max-height: 90vh; overflow-y: auto; padding: 1.5rem; background: var(--bg-surface, #fff); border: 1px solid var(--border-default, #d0ded5); border-radius: 1rem; box-shadow: 0 12px 48px #0004; }
+
+.site-shell-root .sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}

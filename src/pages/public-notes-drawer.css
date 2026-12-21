@@ -212,7 +212,8 @@
     background: var(--brand-soft);
   }
 }
-.site-reader-tools > .selection-feedback-tab { order: 1; }
+.site-reader-tools > .topic-comments-toggle { order: 1; }
+.site-reader-tools > .selection-feedback-tab { order: 2; }
 @media screen and (min-width: 1241px) {
   .site-reader-tools > .public-notes-tab { z-index: 78; }
   .site-shell-root:has(+ .wb-selection-assistant .wb-selection-assistant-panel) .site-reader-tools {
@@ -228,3 +229,11 @@
 .public-notes-drawer:has(.public-notes-signin) .public-notes-resizer { display: none; }
 .public-notes-signin { padding: 16px; }
 .public-notes-signin a { display: block; text-align: center; padding: 11px; background: var(--brand-primary); color: var(--ink-inverse); border-radius: 8px; }
+
+@media (max-width: 1240px) {
+  .site-reader-tools > .public-notes-tab { min-height: 44px; padding-inline: .625rem; }
+  .site-reader-tools { flex-wrap: wrap; }
+}
+.public-notes-drawer .wb-dialog .wb-actions { display: flex; justify-content: flex-end; gap: .75rem; }
+.public-notes-drawer .wb-dialog button { min-height: 44px; padding-inline: .75rem; }
+.public-notes-drawer .wb-dialog .wb-danger { color: var(--danger, #bc4444); }
