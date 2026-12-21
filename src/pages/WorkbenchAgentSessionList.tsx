@@ -1,6 +1,7 @@
+import { SearchField } from "../shell/Controls";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useRef, useState, type DragEvent } from "react";
-import { BookOpen, ChevronDown, ChevronRight, Folder, Library, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, Folder, Library, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import type { MemberRole, Study } from "./workbench-api";
 import type { AgentSession } from "./workbench-agent-contracts";
 import type { AgentWorkspaceState } from "./workbench-agent-state";
@@ -23,6 +24,7 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
   const { state } = props, readonly = props.memberRole === "viewer", writeDisabled = readonly || props.disabled || props.busy;
   const [editing, setEditing] = useState<{ kind: "project" | "session" | "create"; id: string } | null>(null), [name, setName] = useState("");
   const [removing, setRemoving] = useState<{ kind: "project" | "session"; id: string; title: string } | null>(null);
+  const createButton = useRef<HTMLButtonElement>(null);
   const dragging = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const dragType = "application/x-workbench-session";
@@ -67,7 +69,7 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
         <small className="wb-project-evidence-count" aria-label={`${project.name} 证据条数`}>{props.evidenceCounts?.[project.id] ?? project.evidenceCount ?? "—"}</small>
         <WorkbenchAgentMenu label={`项目操作：${project.name}`}>
           <button role="menuitem" disabled={writeDisabled} onClick={() => props.onNewSession(project.id)}><Plus size={15} aria-hidden="true" />在此项目新建对话</button>
-          <button role="menuitem" onClick={() => props.onProjectSettings(project.id)}><BookOpen size={15} aria-hidden="true" />可用资料…</button>
+          <button role="menuitem" onClick={() => props.onProjectSettings(project.id)}><BookOpen size={15} aria-hidden="true" />使用范围…</button>
           <button role="menuitem" disabled={writeDisabled} aria-label={`重命名项目：${project.name}`} onClick={() => edit("project", project.id, project.name)}><Pencil size={15} aria-hidden="true" />改名</button>
           <button role="menuitem" className="wb-agent-danger" disabled={writeDisabled} onClick={() => setRemoving({ kind: "project", id: project.id, title: project.name })}><Trash2 size={15} aria-hidden="true" />删除项目</button>
         </WorkbenchAgentMenu>
@@ -75,6 +77,9 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
       <div hidden={!expanded}>{sessions(items, projectMatches)}</div>
     </li>;
   }
+  const matchingProjects = state.projects.filter(project => project.name.toLocaleLowerCase().includes(query));
+  const matchingSessions = state.sessions.filter(matchesSession);
+  const loaded = !(state.projectsLoading || state.sessionsLoading || state.projectsError || state.sessionsError);
   const editLabel = editing?.kind === "create" ? "项目名称" : editing?.kind === "project" ? "重命名项目" : "重命名对话";
   return <>
     <div className="wb-agent-sidebar-rail" hidden={!props.collapsed}>
@@ -83,24 +88,30 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
       <button className="wb-agent-icon-button" aria-label="我的记忆" title="我的记忆" onClick={props.onMemory}><Library size={19} aria-hidden="true" /></button>
     </div>
     <div className="wb-agent-sidebar-content" hidden={props.collapsed}>
-      <header className="wb-agent-sidebar-heading"><div><h2 className="wb-agent-title">研究助手</h2>{readonly && <span className="wb-agent-viewer-badge">只读访客</span>}</div>
+      <header className="wb-agent-sidebar-heading"><div><h2 className="wb-agent-title">小马 AI</h2>{readonly && <span className="wb-agent-viewer-badge">只读访客</span>}</div>
         <button className="wb-agent-icon-button" aria-label={state.drawerOpen ? "关闭项目栏" : "折叠侧栏"} title={state.drawerOpen ? "关闭项目栏" : "折叠侧栏"} onClick={state.drawerOpen ? props.onCloseDrawer : props.onToggleSidebar}><PanelLeftClose size={18} aria-hidden="true" /></button></header>
       <div className="wb-agent-sidebar-tools"><div className="wb-agent-new-actions"><button className="wb-agent-primary" disabled={writeDisabled} onClick={() => props.onNewSession(state.activeProjectId)}><Plus size={17} aria-hidden="true" />新建对话</button>
         <WorkbenchAgentMenu label="选择新对话的项目" icon={<ChevronDown size={16} aria-hidden="true" />}>
           {state.projects.map(project => <button role="menuitem" disabled={writeDisabled} key={project.id} onClick={() => props.onNewSession(project.id)}>{project.name}</button>)}
           <button role="menuitem" disabled={writeDisabled} onClick={() => props.onNewSession(null)}>不归入项目</button>
         </WorkbenchAgentMenu></div>
-        <div className="wb-agent-search"><Search size={15} aria-hidden="true" /><input type="search" aria-label="搜索项目和对话名称" placeholder="搜索项目和对话名称" value={state.searchQuery} onChange={event => props.onSearch(event.target.value)} /></div>
+        <SearchField label="搜索项目和对话名称" value={state.searchQuery} onValue={props.onSearch} />
+        {loaded && query && <p className="wb-agent-meta" role="status">
+          {matchingProjects.length || matchingSessions.length
+            ? `匹配 ${matchingProjects.length} 个项目、${matchingSessions.length} 个对话` : "没有匹配的项目或对话"}
+        </p>}
+        {loaded && !query && !state.projects.length && !state.sessions.length &&
+          <p className="wb-agent-meta" role="status">还没有项目或对话</p>}
       </div>
       <div className="wb-agent-sidebar-scroll">
         {(state.projectsLoading || state.sessionsLoading) && <LoadingSkeleton layout="inline" label="正在读取项目与对话…" />}
         {state.projectsError && <p role="alert">{state.projectsError}</p>}{state.sessionsError && <p role="alert">{state.sessionsError}</p>}
-        <div className="wb-agent-project-group"><h3 className="wb-agent-group-title">项目</h3><button className="wb-agent-icon-button" aria-label="新建项目" title="新建项目" disabled={writeDisabled} onClick={() => edit("create", "", "")}><Plus size={16} aria-hidden="true" /></button></div><ul className="wb-agent-project-tree" aria-label="项目与对话">{state.projects.map(projectRow)}</ul>
+        <div className="wb-agent-project-group"><h3 className="wb-agent-group-title">项目</h3><button className="wb-agent-icon-button" ref={createButton} aria-label="新建项目" title="新建项目" disabled={writeDisabled} onClick={() => edit("create", "", "")}><Plus size={16} aria-hidden="true" /></button></div><ul className="wb-agent-project-tree" aria-label="项目与对话">{state.projects.map(projectRow)}</ul>
         <section className="wb-agent-standalone" data-drop-target={dropTarget === "standalone"} onDragOver={event => over(event, null)} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropTarget(null); }} onDrop={event => drop(event, null)}><h3 className="wb-agent-group-title">未归入项目</h3>{sessions(state.sessions.filter(item => item.studyId === null))}</section>
       </div>
       <footer className="wb-agent-sidebar-footer"><button onClick={props.onMemory}><Library size={18} aria-hidden="true" />我的记忆<ChevronRight size={15} aria-hidden="true" /></button></footer>
     </div>
-    {editing && <WorkbenchAgentDialog title={editing.kind === "create" ? "新建项目" : editLabel} onClose={() => setEditing(null)}>
+    {editing && <WorkbenchAgentDialog returnTo={editing.kind === "create" ? createButton.current : null} title={editing.kind === "create" ? "新建项目" : editLabel} onClose={() => setEditing(null)}>
       <form onSubmit={event => { event.preventDefault(); if (!name.trim() || writeDisabled) return;
         const operation = editing.kind === "create" ? props.onCreateProject(name.trim()) : (editing.kind === "project" ? props.onRenameProject : props.onRenameSession)(editing.id, name.trim());
         void operation.then(() => setEditing(null));

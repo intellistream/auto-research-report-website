@@ -99,7 +99,11 @@ export function canPrefetch() {
 export function useJson<T>(path: string | undefined, { attempt = 0, transition = false, load = readJson<T> } = {}) {
   const [state, setState] = useState<{ path: string; attempt: number; data?: T; error?: string }>();
   useEffect(() => {
-    if (!path) return;
+    if (!path) {
+      // Do not replay a previous failure while returning from the login route.
+      setState(previous => previous?.error ? undefined : previous);
+      return;
+    }
     const controller = new AbortController();
     load(path, controller.signal)
       .then((data) => {

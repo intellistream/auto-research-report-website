@@ -2103,10 +2103,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const readerDrawer = readerOpen && viewportWidth < 1280;
   useDrawerFocus(layout, state, readerDrawer, cleared, dispatch, closeReader);
   if (state.authClearedNotice) return <section className="wb-agent-workspace"><p role="status">{state.authClearedNotice}</p></section>;
+  function showReader() {
+    if (readerOpen) return;
+    if (state.reader.jobId) openReport(state.reader.jobId, state.reader.sectionId);
+    else dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
+  }
   const mobileTabs = <div className="wb-agent-mobile-tabs" aria-label="工作区面板">
-    <button aria-pressed={!readerOpen} onClick={closeReader}>对话</button>
-    <button aria-pressed={readerOpen} onClick={() => dispatch({ type: "READER", patch: { mobilePane: "reader", open: true } })}>阅读</button>
-    <button className="wb-agent-drawer-toggle" onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: true } })}>项目</button>
+    <button aria-pressed={!readerOpen && !state.drawerOpen} onClick={closeReader}>对话</button>
+    {!props.floating && <button aria-pressed={readerOpen} onClick={showReader}>阅读</button>}
+    <button className="wb-agent-drawer-toggle" aria-pressed={state.drawerOpen} aria-controls={sidebarId} onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: true } })}>项目</button>
   </div>;
   const foreignProject = foreignPendingProject();
   const uncertain = nature.uncertain || foreignProject !== undefined || turnUncertain() || state.activeTurn?.failure?.category === "status_unknown" || reconciling;
@@ -2244,7 +2249,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         {Object.entries(confirmedSupersedes).filter(([, sessionId]) => sessionId === state.activeSessionId).map(([callId]) =>
           <p role="alert" key={callId}>原研究草案已确认执行，已保留原任务进度卡；请勿重复确认新草案以免二次扣费。草案：{callId}</p>)}
         {params.invalid && <p role="alert">链接包含无效参数，已忽略不安全的坐标。</p>}
-        {params.overview && !overviewDismissed && <><button className="wb-agent-drawer-toggle" onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: true } })}>项目与对话</button>
+        {params.overview && !overviewDismissed && <><button className="wb-agent-drawer-toggle" aria-pressed={state.drawerOpen} aria-controls={sidebarId} onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: true } })}>项目与对话</button>
           <WorkbenchReportOverview api={readerApi} available={props.available} revision={revision} deletedReports={props.deletedReports}
             onOpen={(_conversation, jobId) => openReport(jobId)} onClose={closeReader} onSource={(conversation, job) => props.onNavigate(researchPath(new URLSearchParams({ conversation, ...(job ? { job } : {}) }).toString()))} onArchives={props.onArchives} /></>}
         <WorkbenchAgentConversation researchTurns={nature.researchTurns} state={state} hidden={params.overview && !overviewDismissed} memberRole={session.member.role} disabled={!props.available || uncertain || !sessionReady} busy={busy} legacyContext={legacyContext}
@@ -2268,11 +2273,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             }}
           onSources={() => { if (propsRef.current.available) setSourcesOpen(true); }} onRetry={() => setRevision(value => value + 1)}
             onDraft={draft => { if (contextCurrent() && canPrefill()) { dispatch({ type: "COMPOSER", patch: draft }); focusComposer(); } }} />}
-          onOpenReport={openReport} readerOpen={readerOpen} onToggleReader={() => {
-            if (readerOpen) closeReader();
-            else if (state.reader.jobId) openReport(state.reader.jobId, state.reader.sectionId);
-            else dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
-          }}
+          onOpenReport={openReport} readerOpen={readerOpen} onToggleReader={readerOpen ? closeReader : showReader}
           onToggleDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: !state.drawerOpen } })}
           onNextFeedback={callId => prepareFeedback(callId)} onNextNotes={callId => prepareNotes(callId)} onReferenceNote={(callId, noteId) => prepareNotes(callId, noteId)}
           onRefresh={() => void refreshStatus()} onResend={() => void sendTurn()}

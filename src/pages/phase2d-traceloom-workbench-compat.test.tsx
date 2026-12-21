@@ -102,7 +102,7 @@ function mount(path: string) {
 const mainNav = () => within(screen.getByRole("navigation", { name: "主导航" }));
 async function followNav(name: string) { fireEvent.click(mainNav().getByRole("link", { name })); await settle(); }
 async function traceLoomLink() {
-  const search = await screen.findByRole("textbox", { name: "检索 MOD" });
+  const search = await screen.findByRole("searchbox", { name: "检索 MOD" });
   fireEvent.change(search, { target: { value: "TraceLoom" } });
   const card = await screen.findByRole("article", { name: "TraceLoom 推理时间线分析" });
   fireEvent.click(within(card).getByText("TraceLoom 推理时间线分析"));

@@ -1,6 +1,9 @@
 """Member discussions on versioned public topics and daily reports, isolated from private feedback."""
 
+import json
+from functools import cache
 from hashlib import sha256
+from importlib.resources import files
 from uuid import uuid4
 
 from .feedback_store import FeedbackError, timestamp
@@ -17,7 +20,62 @@ def check_reader_source(source):
         raise FeedbackError(422, "invalid_topic")
 
 
-def read(store, source, anchor, before, *, preview=False):
+@cache
+def supported_emoji():
+    catalog = json.loads(files(__package__).joinpath("comment_emoji.json").read_text("utf-8"))
+    return frozenset(emoji for group in catalog["groups"].values() for emoji, _ in group)
+
+
+def with_reactions(db, items, user_id):
+    # Only load reactions for the visible messages. The preview can span many anchors.
+    for offset in range(0, len(items), 500):
+        batch = {item["id"]: item for item in items[offset : offset + 500]}
+        groups = {}
+        placeholders = ",".join("?" for _ in batch)
+        rows = db.execute(
+            f"""SELECT comment_id, emoji, owner, author FROM topic_comment_reactions
+                WHERE comment_id IN ({placeholders}) ORDER BY rowid""",
+            tuple(batch),
+        )
+        for cid, emoji, owner, author in rows:
+            if (cid, emoji) not in groups:
+                group = {"emoji": emoji, "mine": False, "others": []}
+                groups[cid, emoji] = group
+                batch[cid].setdefault("reactions", []).append(group)
+            group = groups[cid, emoji]
+            if user_id == owner:
+                group["mine"] = True
+            else:
+                group["others"].append(author)
+    return items
+
+
+def react(store, member, comment_id, *, source, anchor, emoji, active):
+    check_reader_source(source)
+    if emoji not in supported_emoji():
+        raise FeedbackError(422, "invalid_emoji")
+    with store.transaction(write=True) as db:
+        if not db.execute(
+            "SELECT 1 FROM topic_comments WHERE id=? AND source=? AND anchor=?",
+            (comment_id, source, anchor),
+        ).fetchone():
+            raise FeedbackError(404, "comment_not_found")
+        key = (comment_id, emoji, member.user_id)
+        if active:
+            db.execute(
+                """INSERT INTO topic_comment_reactions(comment_id, emoji, owner, author)
+                   VALUES (?,?,?,?) ON CONFLICT(comment_id, emoji, owner) DO NOTHING""",
+                (*key, member.public()["display_name"] or "成员"),
+            )
+        else:
+            db.execute(
+                "DELETE FROM topic_comment_reactions WHERE comment_id=? AND emoji=? AND owner=?",
+                key,
+            )
+        return with_reactions(db, [{"id": comment_id, "reactions": []}], member.user_id)[0]
+
+
+def read(store, source, anchor, before, user_id, *, preview=False):
     check_reader_source(source)
     with store.transaction() as db:
         if anchor is None and preview:
@@ -34,7 +92,7 @@ def read(store, source, anchor, before, *, preview=False):
                    ORDER BY t.first_seq""",
                 (source,),
             )
-            return {"items": [dict(row) for row in rows], "next": None}
+            return {"items": with_reactions(db, [dict(row) for row in rows], user_id), "next": None}
 
         if anchor is None:
             rows = db.execute(
@@ -54,7 +112,7 @@ def read(store, source, anchor, before, *, preview=False):
             (source, anchor, str(before), source, anchor, PAGE_SIZE + 1),
         ).fetchall()
         return {
-            "items": [dict(row) for row in reversed(rows[:PAGE_SIZE])],
+            "items": with_reactions(db, [dict(row) for row in reversed(rows[:PAGE_SIZE])], user_id),
             "next": rows[PAGE_SIZE - 1]["id"] if len(rows) > PAGE_SIZE else None,
         }
 

@@ -431,6 +431,7 @@ test("wrapped problem analysis keeps its own topic links and explicit PR pointer
 test("real current site corpus retains the known PR sources and prerequisite without asserting frozen totals", async () => {
   const built = await buildCommunityCorpus({ root, generatedAt: clock });
   for (const path of [
+    "server/src/research_workbench/comment_emoji.json",
     "data/group-research/research-atlas.v1.json",
     "src/inference-stages.json",
     "data/group-research/inference-stage-mapping.v1.json",

@@ -111,7 +111,7 @@ describe("snapshot-based filtering and navigation",()=>{
    expect(html).toMatch(new RegExp('aria-pressed="true"[^>]*>[\\s\\S]*?'+name));
    expect(html).toContain("共 "+total+" 次 MOD 与环节关联");
    expect(html).toContain("没有符合筛选条件的已实现 MOD");
-   const filters=html.match(/<div class="gm-filters">[\s\S]*?<\/div>/)![0];
+   const filters=html.slice(html.indexOf('class="gm-filters'), html.indexOf('<p class="gm-result"'));
    const positions=["检索 MOD","推理环节","类型","对照状态","重置筛选"].map(label=>filters.indexOf(label));
    expect(positions.every(n=>n>=0)).toBe(true);
    expect(positions).toEqual([...positions].sort((a,b)=>a-b));

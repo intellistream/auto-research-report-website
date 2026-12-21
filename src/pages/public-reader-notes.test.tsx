@@ -35,7 +35,7 @@ it("removes the two vLLM-only chapters under Ascend and restores a filtered V7 d
     const title = container.querySelector("#V7 h4")?.textContent;
     expect(title).toBeTruthy();
     expect([...container.querySelectorAll(".reader-group-heading")].some(node => node.textContent === title)).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Ascend (6)" }));
+    fireEvent.click(screen.getByRole("button", { name: "vLLM Ascend (6)" }));
     expect(container.querySelector(".reader-toc a")?.getAttribute("href")).toContain("readerSource=ascend");
     expect(container.querySelector(".reader-toc a[href*='section=pd_transfer']")).toBeNull();
     expect(container.querySelector(".reader-toc a[href*='section=speculative']")).toBeNull();
@@ -56,7 +56,7 @@ it("keeps filtered chapter links and counts in sync without renumbering chapter 
     day={original.day} version={version} result={{ data: original }}/></MemoryRouter>);
   const links = () => [...container.querySelectorAll(".reader-toc-wrap a")];
   expect(links()).toHaveLength(original.sections.length);
-  fireEvent.click(screen.getByRole("button", { name: /^Ascend \(/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^vLLM Ascend \(/ }));
   fireEvent.change(screen.getByRole("searchbox", { name: "在本期正文中检索" }), { target: { value: "A1" } });
   expect(links().length).toBeLessThan(original.sections.length);
   expect(container.querySelectorAll(".reader-entry-card").length).toBeGreaterThan(0);

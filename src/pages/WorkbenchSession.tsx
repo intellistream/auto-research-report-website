@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { createComposerDraftStore, type ComposerDraftStore } from "./workbench-composer-drafts";
 import { WorkbenchApi, WorkbenchError, isAbort, type Session } from "./workbench-api";
-import { adminLocation, researchPath, type ResearchContext } from "./workbench-navigation";
+import SiteToast from "../shell/SiteToast";
+import { adminLocation, loginLocation, registerLocation, loginRouteFor, researchPath, type ResearchContext } from "./workbench-navigation";
 
 export type SessionValidationSnapshot = { loginGeneration: number; checkGeneration: number; confirmedGeneration: number };
 export type WorkbenchSessionState = {
@@ -37,8 +38,8 @@ function businessMessage(error: WorkbenchError) {
   if (error.code === "admin_required") return "当前账号没有管理权限，请重新登录后核对。";
   if (disabledCodes.has(error.code)) return login + "当前账号已停用，请联系管理员。";
   if (admissionCodes.has(error.code)) return login + (login ? "当前 GitHub 账号尚未开通研究权限，请联系管理员。" : "当前账号尚未开通研究权限，请联系管理员。");
-  if (error.code === "session_expired") return "登录会话已过期，请重新登录。";
-  if (error.code === "session_revoked") return "登录会话已失效，请重新登录。";
+  if (error.code === "session_expired") return "登录已过期";
+  if (error.code === "session_revoked") return "登录已失效";
   if (error.code === "authz_stale") return "账号权限状态已更新，请重新登录。";
   if (error.code === "oauth_failed") return "本次 GitHub 登录未完成，请重新登录。";
   if (error.code === "github_unavailable") return "GitHub 登录暂不可用，请稍后重新登录。";
@@ -50,6 +51,32 @@ function checkFailure(error: unknown) {
   if (error instanceof WorkbenchError && error.status === 404) return "登录状态服务尚未就绪，请稍后重试。";
   return "登录状态检查未完成，请重试。";
 }
+function SessionToast() {
+  const state = useWorkbenchSession();
+  const { pathname, search } = useLocation();
+  if (!state || state.checking) return null;
+  const { session, message, checkError, connection, validating, logoutRetry, loginDiagnosticId } = state;
+  const notice = session ? connection : message;
+  if (!notice && !checkError) return null;
+
+  const hasLoginActions = /^\/research(?:\/|$)/.test(pathname) || pathname === loginLocation || pathname === registerLocation;
+  let action;
+  if (checkError) {
+    action = <button type="button" disabled={validating} onClick={() => void state.checkSession()}>{validating ? "正在检查…" : "重试"}</button>;
+  } else if (!hasLoginActions && !session) {
+    action = logoutRetry !== null
+      ? <button type="button" onClick={() => void state.logout(logoutRetry)}>重试退出</button>
+      : <Link to={loginRouteFor(pathname, search)} onClick={state.clearLoginResult}>重新登录</Link>;
+  }
+
+  return <SiteToast key={JSON.stringify([notice, checkError, loginDiagnosticId])} label="账号状态" closeLabel="关闭登录提示"
+    action={action} urgent={!!checkError || logoutRetry !== null}>
+    {notice && <p>{notice}</p>}
+    {!session && loginDiagnosticId && <small>诊断号：{loginDiagnosticId}</small>}
+    {!session && checkError && <p>{checkError}</p>}
+  </SiteToast>;
+}
+
 /** Pages never requests a private session; the dedicated same-origin build owns it. */
 export function WorkbenchSessionProvider({ children }: { children: ReactNode }) {
   return import.meta.env.VITE_WORKBENCH_MODE === "enabled" ? <EnabledSession>{children}</EnabledSession> : <>{children}</>;
@@ -123,7 +150,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
     generation.current++; flight.current = null; api.clear(); current.current = undefined;
     clearMemory();
     setSession(undefined); setChecking(false); setValidating(false); setCheckError("");
-    const notice = businessMessage(error) || (hadSession && anonymousCodes.has(error.code) ? "登录会话已失效，请重新登录。" : "");
+    const notice = businessMessage(error) || (hadSession && anonymousCodes.has(error.code) ? "登录已失效" : "");
     if (notice) {
       loginResult.current = notice;
       setLoginDiagnosticId(error.code === "github_unavailable" ? error.diagnosticId : undefined);
@@ -219,7 +246,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
       }
     } catch {
       if (!alive.current) return;
-      setMessage("退出请求尚未确认，页面中的私人内容已清除。请重试退出以确认会话撤销。"); setLogoutRetry(all);
+      setMessage("退出请求尚未确认，请重试。"); setLogoutRetry(all);
     } finally { if (alive.current) setChecking(false); signingOut.current = false; }
   }
 
@@ -247,5 +274,8 @@ function EnabledSession({ children }: { children: ReactNode }) {
   const connection = session && checkError ? `${checkError} 已暂停新的操作，已接收的生成继续。` : "";
   const routineRevalidating = !!session?.authenticated && !checking && validating && !checkError && Date.parse(session.expires_at) > Date.now();
   const sessionValidation = { loginGeneration: generation.current, ...validation };
-  return <Context.Provider value={{ api, session, checking, validating, routineRevalidating, sessionValidation, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch, acceptSession, loginLocal, registerLocal, cancelLocalAuth, notifyAuthRejected, onClearMemory, composerDraftStore, loginDiagnosticId, clearLoginResult }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ api, session, checking, validating, routineRevalidating, sessionValidation, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch, acceptSession, loginLocal, registerLocal, cancelLocalAuth, notifyAuthRejected, onClearMemory, composerDraftStore, loginDiagnosticId, clearLoginResult }}>
+    {children}
+    <SessionToast />
+  </Context.Provider>;
 }

@@ -18,6 +18,9 @@ dev = ["pytest==9.1.1", "pytest-xdist==3.8.0", "ruff==0.14.14", "reportlab>=4,<6
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+research_workbench = ["comment_emoji.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

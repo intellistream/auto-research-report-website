@@ -1,14 +1,14 @@
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Link } from "react-router-dom";
-import LoadingSkeleton, { SkeletonLines } from "../shell/LoadingSkeleton";
+import { useDirectoryLink } from "../shell/DirectoryHistory";
+import { BackLink, DirectoryHeading } from "../shell/Controls";
+import { RoutePending, SkeletonLines } from "../shell/LoadingSkeleton";
 import "./report-frame.css";
 
 export function IssueNavigation({ prevDay, nextDay }: { prevDay?: string; nextDay?: string }) {
   return (
     <div className="reader-masthead-top">
-      <Link className="reader-back-link" to="/reports">
-        <ArrowLeft size={15} aria-hidden /> 日报档案
-      </Link>
+      <BackLink className="reader-back-link" {...useDirectoryLink("/reports")}>日报档案</BackLink>
 
       <nav className="reader-issue-stepper" aria-label="相邻期次切换">
         {prevDay && (
@@ -29,8 +29,8 @@ export function IssueNavigation({ prevDay, nextDay }: { prevDay?: string; nextDa
 export function ArchiveSkeleton() {
   return (
     <div className="archive-v3" data-selection-ignore="true">
-      <header className="archive-heading"><h1>日报档案</h1></header>
-      <LoadingSkeleton layout="page" label="正在加载日报档案…" />
+      <DirectoryHeading className="archive-heading" title="日报档案" />
+      <RoutePending label="正在加载日报档案…" />
     </div>
   );
 }

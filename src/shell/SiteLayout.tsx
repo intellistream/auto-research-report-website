@@ -15,6 +15,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
+import { sources } from "../navigation-terms";
 import { clearHomeQuestion } from "../pages/research-prefill";
 import { Link, NavLink, useLocation, useNavigationType } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
@@ -27,7 +28,10 @@ import WorkbenchSelectionAssistant from "./WorkbenchSelectionAssistant";
 import "./shell.css";
 import "../styles/edition.css";
 import "../styles/directories.css";
-import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
+import WorkbenchAccount from "./WorkbenchAccount";
+import { DirectoryOrigin, useDirectoryHistory } from "./DirectoryHistory";
+import { ExternalLink } from "./Controls";
+import SiteToast from "./SiteToast";
 
 function getPublicMirrorOrigin(): { href: string; host: string } | undefined {
   if (import.meta.env.VITE_WORKBENCH_MODE === "enabled") return undefined;
@@ -48,13 +52,32 @@ function getInitialTheme(): "light" | "dark" {
 
 const searchShortcut = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 
-function InferenceLabLink() {
-  return (
-    <a className="site-inference-lab" href="https://ws.sage.org.ai/" target="_blank" rel="noopener noreferrer"
-      aria-label="推理实验室（在新标签页打开）">
-      推理实验室 <ArrowUpRight size={14} aria-hidden />
-    </a>
-  );
+const sections = [
+  { to: "/", title: "优化总览", icon: Compass },
+  { to: "/reports", title: "日报档案", icon: CalendarDays },
+  { to: "/topics", title: "技术专题", icon: BookOpen },
+  { to: "workloads/index.html", title: "负载分析", icon: ChartColumn, overflow: true },
+  { to: "/group-mods", title: "组内 MOD", icon: Boxes },
+  { to: "/research", title: "研究助手", icon: MessageSquare },
+];
+
+const pageTitles: Record<string, string> = {
+  ...Object.fromEntries(sections.map(item => [item.to, item.title])),
+  "/contributors": "贡献者", "/login": "登录", "/register": "注册",
+  "/feedback": "内容反馈", "/research/admin": "管理后台", "/research/archives": "已归档报告",
+};
+
+function NavigationLinks() {
+  return <>
+    {sections.map(({ to, title, icon: Icon, overflow }) => overflow
+      ? <a key={to} className="nav-overflow" href={import.meta.env.BASE_URL + to}><Icon size={15} aria-hidden />{title}</a>
+      : <NavLink key={to} to={to} end={to === "/"} className={to === "/research" ? "primary-research" : undefined}
+          onPointerEnter={to === "/topics" ? TopicDirectoryRoute.preload : undefined}
+          onFocus={to === "/topics" ? TopicDirectoryRoute.preload : undefined}>
+          <Icon size={15} aria-hidden />{title}
+        </NavLink>)}
+    <ExternalLink className="site-inference-lab nav-overflow" href="https://ws.sage.org.ai/">推理实验室</ExternalLink>
+  </>;
 }
 
 export default function SiteLayout({
@@ -74,9 +97,10 @@ export default function SiteLayout({
     const params = new URLSearchParams(search);
     const day = pathname.match(/^\/reports\/\d{4}-(\d{2})-(\d{2})$/);
     const views: Record<string,string> = { analysis: "专题剖析", evidence: "PR 与趋势", report: "研究报告" };
-    const titles: Record<string,string> = { "/reports": "日报档案", "/topics": "技术专题", "/contributors": "贡献者", "/research": "研究助手", "/login": "登录", "/register": "注册" };
     const update = () => {
-      let title = titles[pathname];
+      let title = pageTitles[pathname];
+      if (pathname.startsWith("/feedback-source/")) title = "固定版本原文";
+      if (pathname.startsWith("/research/") && !title) title = pageTitles["/research"];
       if (day) title = Number(day[1]) + " 月 " + Number(day[2]) + " 日日报";
       if (pathname.startsWith("/topics/")) {
         const name = pathname.endsWith("/speculative-decoding") ? "推测解码" : mainRef.current?.querySelector("h1")?.textContent?.trim();
@@ -95,6 +119,17 @@ export default function SiteLayout({
     observer.observe(mainRef.current, { childList: true, subtree: true, characterData: true });
     return () => observer.disconnect();
   }, [pathname, search]);
+  const header = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const node = header.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const owner = node.parentElement!;
+    const observer = new ResizeObserver(() => {
+      owner.style.setProperty("--header-height", Math.ceil(node.getBoundingClientRect().height) + "px");
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const navigation = useNavigationType();
   const previousPath = useRef(pathname);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -128,8 +163,10 @@ export default function SiteLayout({
     }
   }, [pathname, navigation]);
 
+  const { origin, capture } = useDirectoryHistory(mainRef);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setSearchOpen((prev) => !prev);
@@ -140,6 +177,7 @@ export default function SiteLayout({
         !event.metaKey &&
         !event.ctrlKey &&
         !event.altKey &&
+        !(event.target instanceof HTMLElement && event.target.isContentEditable) &&
         !(event.target instanceof HTMLInputElement) &&
         !(event.target instanceof HTMLTextAreaElement) &&
         !(event.target instanceof HTMLSelectElement)
@@ -157,7 +195,7 @@ export default function SiteLayout({
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Element && !event.target.closest(".site-nav-mobile, .site-mobile-toggle")) setMobileMenuOpen(false);
     };
-    const largeScreen = window.matchMedia?.("(min-width: 1441px)");
+    const largeScreen = window.matchMedia?.("(min-width: 88em)");
     const closeOnResize = () => { if (largeScreen.matches) setMobileMenuOpen(false); };
     document.addEventListener("pointerdown", outside);
     largeScreen?.addEventListener?.("change", closeOnResize);
@@ -197,17 +235,13 @@ export default function SiteLayout({
         跳到正文
       </a>
 
-      {mirrorOrigin && (
-        <div className="site-mirror-banner" role="note" aria-label="公开档案镜像提示">
-          <div className="site-mirror-banner-inner">
-            此页为公开档案镜像。最新日报与研究工作台请访问{" "}
-            <a className="site-mirror-link" href={mirrorOrigin.href} target="_blank" rel="noopener noreferrer">{mirrorOrigin.host}<ArrowUpRight size={13} aria-hidden /></a>
-            。
-          </div>
-        </div>
-      )}
+      {mirrorOrigin && <SiteToast label="公开档案镜像提示">
+        公开档案镜像 · <a href={mirrorOrigin.href} target="_blank" rel="noopener noreferrer">
+          {mirrorOrigin.host}<ArrowUpRight size={13} aria-hidden />
+        </a>
+      </SiteToast>}
 
-      <header className="site-header" onKeyDown={event => {
+      <header ref={header} className="site-header" onKeyDown={event => {
         if (event.key === "Escape" && mobileMenuOpen) {
           setMobileMenuOpen(false);
           menuToggle.current?.focus({ preventScroll: true });
@@ -225,32 +259,19 @@ export default function SiteLayout({
           </Link>
 
           <nav className="site-nav-desktop" aria-label="主导航">
-            <NavLink to="/" end>
-              <Compass size={15} aria-hidden />
-              优化总览
-            </NavLink>
-            <NavLink to="/reports">
-              <CalendarDays size={15} aria-hidden />
-              日报档案
-            </NavLink>
-            <NavLink to="/topics" onPointerEnter={TopicDirectoryRoute.preload} onFocus={TopicDirectoryRoute.preload}>
-              <BookOpen size={15} aria-hidden />
-              技术专题
-            </NavLink>
-            <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
-            <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
-            <NavLink className="primary-research" to="/research">
-              <MessageSquare size={15} aria-hidden />
-              研究助手
-            </NavLink>
-            <InferenceLabLink />
+            <NavigationLinks />
           </nav>
 
           <div className="site-header-actions">
             <button
               type="button"
               className="site-search-trigger"
-              onClick={() => setSearchOpen(true)}
+              onClick={event => {
+                // WebKit can activate a button without focusing it. Remember this
+                // trigger just as we do for keyboard-initiated searches.
+                event.currentTarget.focus({ preventScroll: true });
+                setSearchOpen(true);
+              }}
               aria-label="全站搜索"
             >
               <Search size={15} aria-hidden />
@@ -285,43 +306,26 @@ export default function SiteLayout({
 
         {mobileMenuOpen && (
           <nav id="site-nav-menu" onClick={() => setMobileMenuOpen(false)} className="site-nav-mobile" aria-label="移动端主导航">
-            <NavLink to="/" end>
-              <Compass size={16} aria-hidden />
-              优化总览
-            </NavLink>
-            <NavLink to="/reports">
-              <CalendarDays size={16} aria-hidden />
-              日报档案
-            </NavLink>
-            <NavLink to="/topics" onPointerEnter={TopicDirectoryRoute.preload} onFocus={TopicDirectoryRoute.preload}>
-              <BookOpen size={16} aria-hidden />
-              技术专题
-            </NavLink>
-            <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
-            <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
-            <NavLink className="primary-research" to="/research">
-              <MessageSquare size={16} aria-hidden />
-              研究助手
-            </NavLink>
-            <InferenceLabLink />
+            <NavigationLinks />
           </nav>
         )}
       </header>
 
-      <WorkbenchSessionNotice />
-
       <div className="docx-workspace site-workspace">
+        <DirectoryOrigin.Provider value={origin}>
         <ReaderTools>
           <main
             className={wide ? "docx-main docx-main-wide" : "docx-main"}
             id="main-content"
             ref={mainRef}
+            onClickCapture={capture}
             onBlur={event => { delete event.currentTarget.dataset.routeFocus; }}
             tabIndex={-1}
           >
             {children}
           </main>
         </ReaderTools>
+        </DirectoryOrigin.Provider>
       </div>
 
       <footer className="site-footer">
@@ -334,15 +338,8 @@ export default function SiteLayout({
               <strong>SAGE · 推理性能研报</strong>
             </div>
             <div className="site-footer-communities" aria-label="覆盖来源">
-              <span>
-                <i className="dot-vllm" /> vLLM Upstream
-              </span>
-              <span>
-                <i className="dot-ascend" /> vLLM Ascend
-              </span>
-              <span>
-                <i className="dot-paper" /> arXiv 研究论文
-              </span>
+              {Object.values(sources).map(source =>
+                <span key={source.dot}><i className={source.dot} /> {source.name}</span>)}
             </div>
           </div>
 
@@ -351,7 +348,7 @@ export default function SiteLayout({
               <h3>核心板块</h3>
               <ul>
                 <li>
-                  <Link to="/">推理优化总览</Link>
+                  <Link to="/">优化总览</Link>
                 </li>
                 <li>
                   <Link to="/reports">日报档案</Link>
@@ -360,7 +357,7 @@ export default function SiteLayout({
                   <Link to="/reports/latest">最新一期</Link>
                 </li>
                 <li>
-                  <Link to="/topics">技术专题综述</Link>
+                  <Link to="/topics">技术专题</Link>
                 </li>
                 <li>
                   <Link to="/group-mods">组内 MOD</Link>
@@ -371,28 +368,16 @@ export default function SiteLayout({
               <h3>生态与源码</h3>
               <ul>
                 <li>
-                  <a href="https://lab.sage.org.ai/" target="_blank" rel="noopener noreferrer">
-                    SAGE Lab 主站 <ArrowUpRight size={13} aria-hidden />
-                  </a>
+                  <ExternalLink href="https://lab.sage.org.ai/">SAGE Lab 主站</ExternalLink>
                 </li>
                 <li>
-                  <a
-                    href="https://github.com/intellistream/auto-research-report-website"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <Github size={13} aria-hidden /> 网站源码仓库 <ArrowUpRight size={13} aria-hidden />
-                  </a>
+                  <ExternalLink href="https://github.com/intellistream/auto-research-report-website"><Github size={13} aria-hidden /> 网站源码仓库</ExternalLink>
                 </li>
                 <li>
-                  <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener noreferrer">
-                    vLLM GitHub <ArrowUpRight size={13} aria-hidden />
-                  </a>
+                  <ExternalLink href="https://github.com/vllm-project/vllm">vLLM GitHub</ExternalLink>
                 </li>
                 <li>
-                  <a href="https://github.com/vllm-project/vllm-ascend" target="_blank" rel="noopener noreferrer">
-                    vLLM Ascend GitHub <ArrowUpRight size={13} aria-hidden />
-                  </a>
+                  <ExternalLink href="https://github.com/vllm-project/vllm-ascend">vLLM Ascend GitHub</ExternalLink>
                 </li>
                 <li>
                   <Link to="/contributors">贡献者</Link>

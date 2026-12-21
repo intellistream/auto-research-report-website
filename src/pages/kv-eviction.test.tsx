@@ -236,7 +236,7 @@ describe("KV 缓存驱逐专题", () => {
       expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     }
 
-    fireEvent.click(screen.getByRole("button", { name: /仅看 PR/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^工程 PR$/ }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "#44594" } });
     expect(screen.queryByRole("button", { name: /同步 Rust TreeCore/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /用 KV 容量余量降低反复抢占/ }));

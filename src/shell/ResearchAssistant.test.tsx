@@ -8,7 +8,7 @@ import SiteLayout from "./SiteLayout";
 
 const { ask } = vi.hoisted(() => ({ ask: vi.fn() }));
 vi.mock("./chat-stream", () => ({ askAssistant: ask, maxQuestionLength: 8000 }));
-vi.mock("./WorkbenchAccount", () => ({ default: () => null, WorkbenchSessionNotice: () => null }));
+vi.mock("./WorkbenchAccount", () => ({ default: () => null }));
 let signal: AbortSignal;
 let emit: (text: string) => void;
 let finish: (result: { truncated: boolean }) => void;
@@ -23,10 +23,10 @@ beforeEach(() => {
   });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
-const avatar = () => screen.getByRole("button", { name: "向 AI 提问" });
+const avatar = () => screen.getByRole("button", { name: "打开小马 AI" });
 async function openPanel() {
   fireEvent.click(avatar());
-  await screen.findByRole("dialog", { name: "研报助手" });
+  await screen.findByRole("dialog", { name: "小马 AI" });
 }
 function send(question: string) {
   fireEvent.change(screen.getByRole("textbox", { name: "输入你的问题" }), { target: { value: question } });
@@ -56,7 +56,7 @@ describe("research assistant minimize and restore", () => {
     expect(screen.getByText("如何优化缓存？")).toBeTruthy();
     if (method === "button") fireEvent.click(screen.getByRole("button", { name: "最小化提问窗口" }));
     else if (method === "Escape") fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-    else fireEvent.click(screen.getByRole("button", { name: "收起 AI 提问" }));
+    else fireEvent.click(screen.getByRole("button", { name: "收起小马 AI" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(signal.aborted).toBe(false);
     expect(document.activeElement).toBe(avatar());
@@ -108,7 +108,7 @@ describe("research assistant minimize and restore", () => {
     render(<MemoryRouter><SiteLayout days={[]}>
       <Link to="/reports">读日报</Link><Link to="/">回总览</Link>
     </SiteLayout></MemoryRouter>);
-    const trigger = () => screen.getByRole("button", { name: "打开小马 AI 检索" });
+    const trigger = () => screen.getByRole("button", { name: "打开小马 AI" });
     fireEvent.click(trigger());
     expect(screen.getByRole("dialog").querySelector("a")?.getAttribute("href")).toContain("login");
     fireEvent.pointerDown(document.body);
@@ -160,14 +160,14 @@ describe("research assistant minimize and restore", () => {
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("button", { name: "查我的资料" }));
     expect(screen.getByRole("dialog", { name: "小马 AI 检索" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "问研报" }));
+    fireEvent.click(screen.getByRole("button", { name: "问本页" }));
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     fireEvent.click(screen.getByRole("link", { name: "进入私有工作台" }));
     expect(screen.queryByLabelText("AI 提问")).toBeNull();
     expect(screen.queryByRole("dialog", { name: "小马 AI 检索" })).toBeNull();
     expect(document.activeElement?.id).toBe("main-content");
     fireEvent.click(screen.getByRole("link", { name: "返回公开日报" }));
-    expect(screen.queryByRole("dialog", { name: "研报助手" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "小马 AI" })).toBeNull();
     expect(screen.getByRole("button", { name: "打开小马 AI" })).toBeTruthy();
   });
 });

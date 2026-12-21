@@ -1,6 +1,6 @@
-import LoadingSkeleton from "../shell/LoadingSkeleton";
+import { Recovery } from "../shell/Recovery";
 import "./report-controls.css";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import ResearchIndex from "./ResearchIndex";
 import { useSearchParams } from "react-router-dom";
 import InferencePanorama from "./InferencePanorama";
@@ -13,17 +13,22 @@ export default function OverviewPage({
   catalog,
   days,
   result,
+  onRetry,
 }: {
-  catalog: Catalog;
+  catalog?: Catalog;
   days: string[];
   result?: { data?: FlowIndex; error?: string };
+  onRetry?: () => void;
 }) {
   const [query] = useSearchParams();
   const source = query.get("source") ?? "";
   const from = query.get("from") ?? "";
   const to = query.get("to") ?? "";
   const chartDay = query.get("chartDay");
-  const data = result?.data;
+  const data = catalog && result?.data;
+  // Only a retry in this visit should keep the recovery panel and draft mounted.
+  const [retried, setRetried] = useState(false);
+  const loading = !catalog || (!result && !retried);
 
   const scopedDays = useMemo(
     () => days.filter((day) => (!from || day >= from) && (!to || day <= to)),
@@ -31,6 +36,7 @@ export default function OverviewPage({
   );
 
   const { observations, entries, intros, papers } = useMemo(() => {
+    if (!catalog) return { observations: [], entries: [], intros: {}, papers: 0 };
     const activeDays = new Set(scopedDays);
     const indexedEntries = Array.isArray(data?.entries) ? data.entries : [];
     const observations = indexedEntries.filter(
@@ -52,30 +58,27 @@ export default function OverviewPage({
     return { observations, entries, intros, papers };
   }, [catalog, data, days, scopedDays, source, chartDay]);
 
+  const unavailable = !loading && !data ? (
+    <Recovery compact message="推理优化图暂时无法加载" busy={!result}
+      onRetry={onRetry && (() => { setRetried(true); onRetry(); })}
+      description={localReports ? "请检查本地日报导入结果。" : "你仍可阅读下方的日报和技术专题。"}
+      detail={result?.error} />
+  ) : undefined;
+
   return (
     <div className="docx-overview overview-v3">
-      {result?.error ? (
-        <div className="overview-status-card error" role="alert">
-          无法读取 PR 索引。{localReports && "请检查本地日报导入结果。"}
-        </div>
-      ) : !data ? (
-        <LoadingSkeleton label="日报与推理环节索引" layout="grid" />
-      ) : data.schemaVersion !== 1 || !Array.isArray(data.entries) ? (
-        <div className="overview-status-card error" role="alert">
-          PR 索引版本或格式不受支持。
-        </div>
-      ) : (
-        <InferencePanorama
-          days={days}
-          scopedDays={scopedDays}
-          entries={entries}
-          observations={observations}
-          intros={intros}
-          papers={papers}
-        >
-          <ResearchIndex catalog={catalog} days={days} data={data} />
-        </InferencePanorama>
-      )}
+      <InferencePanorama
+        days={days}
+        scopedDays={scopedDays}
+        entries={entries}
+        observations={observations}
+        intros={intros}
+        papers={papers}
+        loading={loading}
+        unavailable={unavailable}
+      >
+        {catalog && <ResearchIndex catalog={catalog} days={days} data={data} />}
+      </InferencePanorama>
     </div>
   );
 }
