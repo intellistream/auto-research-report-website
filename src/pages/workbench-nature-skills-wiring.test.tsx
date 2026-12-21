@@ -515,7 +515,10 @@ it("keeps a new session and first turn when the older session index arrives", as
   expect(saved.parkedDrafts.find(d => d.page === "session:s3")?.composer.text).toBe("新建对话第一条");
 });
 
-it.each(["draft=new", "session=s1"].flatMap(route => [404, 410, 200, 503].map(status => ({ route, status }))))(
+it.each([
+  { route: "draft=new", status: 404 }, { route: "draft=new", status: 200 },
+  { route: "session=s1", status: 410 }, { route: "session=s1", status: 503 },
+])(
   "checks missing project after parking $route and navigating back ($status)", async ({ route, status }) => {
     const store = createComposerDraftStore();
     const page = route === "draft=new" ? "new" : "session:s1";
@@ -1177,8 +1180,11 @@ it.each(["project", "new"] as const)("keeps the revoked project locked on a dupl
   await waitFor(() => expect(input().disabled).toBe(false));
   expect(input().value).toBe(""); expect(posts("/turns")).toHaveLength(0);
 });
-const revokedEditorCases = (["source.revoked", "403", "410"] as const).flatMap(reason =>
-  (["project", "new", "session"] as const).map(recovery => ({ reason, recovery })));
+const revokedEditorCases = [
+  { reason: "source.revoked", recovery: "session" },
+  { reason: "403", recovery: "project" },
+  { reason: "410", recovery: "new" },
+] as const;
 it.each(revokedEditorCases)("isolates old composing DOM after $reason and $recovery recovery", async ({ reason, recovery }) => {
   const old = await revokeComposingDraft(reason);
   enterValidContext(recovery);

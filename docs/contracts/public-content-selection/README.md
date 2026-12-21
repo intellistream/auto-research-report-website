@@ -132,7 +132,8 @@ Notes 现有直接 PUT 和 HMAC 批量写入都通过公共核验。客户端跳
 npm ci
 python3 -m venv server/.venv
 server/.venv/bin/pip install -e 'server[dev]'
-RESEARCH_WORKBENCH_PYTHON="$PWD/server/.venv/bin/python" npm test -- --maxWorkers=4
+npm test -- --maxWorkers=4
+RESEARCH_WORKBENCH_PYTHON="$PWD/server/.venv/bin/python" npm run test:workbench-fullstack
 server/.venv/bin/python -m pytest -c server/pyproject.toml server/tests --ignore=server/tests/test_site_engine_integration.py -n 2 --dist=loadfile --max-worker-restart=0 -W error::ResourceWarning
 server/.venv/bin/ruff check server/src server/tests
 server/.venv/bin/ruff format --check server/src server/tests
