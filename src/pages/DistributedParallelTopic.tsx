@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/distributed-parallel-optimization";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import { resolveAclGraphSearch } from "./analysis-search";
 import { formatRepositoryLabel, getAclGraphAnalysisStats, getAclGraphRepositoryCounts } from "./aclgraph-analysis";
@@ -20,7 +21,7 @@ export default function DistributedParallelTopic() {
   const normalized = resolved.normalizedParams.toString();
   useEffect(() => { if (resolved.needsNormalize) setQuery(normalized, { replace: true }); }, [resolved.needsNormalize, normalized, setQuery]);
   useEffect(() => { if (!resolved.problemId && !resolved.cardId) window.scrollTo(0, 0); }, [resolved.section, resolved.problemId, resolved.cardId]);
-  return <TopicDetailLayout title={title} subtitle={description} className="parallel-topic" sections={sections.map(section => ({ label: section.label, to: { pathname: path, search: section.search }, current: resolved.section === section.id ? "page" : undefined }))}>
+  return <TopicDetailLayout relatedMods={relatedMods} title={title} subtitle={description} className="parallel-topic" sections={sections.map(section => ({ label: section.label, to: { pathname: path, search: section.search }, current: resolved.section === section.id ? "page" : undefined }))}>
     <aside className="parallel-evidence-note">资料核查：2026-12-02 · 论文正文重点核读；PR 补丁与验证记录核查。来源结果、教学假设与专题判断分别标注；未进行真实硬件复验。</aside>
     {resolved.section === "guide" ? <DistributedParallelGuide /> : <AclGraphAnalysis problems={problems} copy={{ eyebrow: "PARTITION · COMMUNICATE · VALIDATE", title: "从并行布局到分片正确性，核对收益发生的条件", background: "背景与场景", progress: "现有工作与进展", opportunity: "研究机会", paperGroup: "学术论文" }} renderRelatedEvidence={problem => <div className="parallel-related">
       {problem.id === "p1" && <p>关联证据：<a href={PARALLEL_DOC_URL} target="_blank" rel="noreferrer">vLLM 并行部署文档（固定版本）</a> · <Link to={`${path}?view=analysis&card=paper-compression`}>通信压缩的不同硬件结果</Link> · <Link to={`${path}?view=analysis&card=paper-serving-pp`}>在线 PP</Link> · <Link to={`${path}?view=analysis&card=paper-loongserve`}>长上下文分片</Link>。这些材料共同提供配置边界，不表示一个系统已集成全部方法。</p>}

@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import { resolveAclGraphSearch } from "./analysis-search";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/sparse-kv";
 import type { Topic } from "./TopicPages";
 import { getAclGraphRepositoryCounts } from "./aclgraph-analysis";
 import { sparseKvProblems, sparseKvStats } from "./sparse-kv-data";
@@ -139,7 +140,7 @@ export default function SparseKvTopic({ topic }: { topic: Topic }) {
     if (needsNormalize) setQuery(normalizedParams, { replace: true });
   }, [needsNormalize, normalizedParams, setQuery]);
 
-  return <TopicDetailLayout title={topic.title} subtitle="原生稀疏注意力的选集、设备驻留和无损预取"
+  return <TopicDetailLayout relatedMods={relatedMods} title={topic.title} subtitle="原生稀疏注意力的选集、设备驻留和无损预取"
     sections={sections.map(({ id, label, search }) => ({
       label, to: { pathname: path, search }, current: id === section ? "page" : undefined,
     }))}>

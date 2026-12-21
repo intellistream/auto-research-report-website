@@ -6,6 +6,7 @@ import KvEvictionGuide from "./KvEvictionGuide";
 import { KV_EVICTION_DESCRIPTION, KV_EVICTION_PATH, KV_EVICTION_PROBLEMS, KV_EVICTION_SOURCES, KV_EVICTION_TITLE } from "./kv-eviction-data";
 import { getAclGraphAnalysisStats, getAclGraphRepositoryCounts } from "./aclgraph-analysis";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/kv-eviction";
 import "./kv-eviction.css";
 
 const sections = [
@@ -25,7 +26,7 @@ export default function KvEvictionTopic() {
   useEffect(() => { if (needsNormalize) setQuery(normalized, { replace: true }); }, [needsNormalize, normalized, setQuery]);
   useEffect(() => { if (!problemId && !cardId) window.scrollTo(0, 0); }, [section, problemId, cardId]);
 
-  return <TopicDetailLayout title={KV_EVICTION_TITLE} subtitle={KV_EVICTION_DESCRIPTION} className="kv-eviction-topic"
+  return <TopicDetailLayout relatedMods={relatedMods} title={KV_EVICTION_TITLE} subtitle={KV_EVICTION_DESCRIPTION} className="kv-eviction-topic"
     sections={sections.map(item => ({ label: item.label, to: { pathname: KV_EVICTION_PATH, search: item.search }, current: section === item.id ? "page" : undefined }))}>
     {section === "guide" ? <KvEvictionGuide /> : <AclGraphAnalysis problems={KV_EVICTION_PROBLEMS}
       generalTopic

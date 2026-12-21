@@ -4,7 +4,7 @@ import { BackLink } from "../shell/Controls";
 import type { MouseEventHandler, ReactNode } from "react";
 import { Link, useParams, useSearchParams, type To } from "react-router-dom";
 import RelatedGroupMods from "../features/group-mods/RelatedGroupMods";
-import { relatedResearchMods } from "../features/group-mods/research-topics";
+import type { TopicModLinks } from "../features/group-mods/research-topics";
 import "./topic-frame.css";
 import "./topic-detail.css";
 
@@ -36,6 +36,7 @@ type Props = {
   subtitle: string;
   sections: readonly TopicSection[];
   navLabel?: string;
+  relatedMods?: TopicModLinks;
   className?: string;
   headerId?: string;
   asOf?: string;
@@ -43,13 +44,13 @@ type Props = {
 };
 
 export default function TopicDetailLayout({
-  title, subtitle, sections, navLabel = `${title} 专题分区`, className, headerId, asOf, children,
+  title, subtitle, sections, navLabel = `${title} 专题分区`, relatedMods = [], className, headerId, asOf, children,
 }: Props) {
   const { topicId } = useParams();
   const [query] = useSearchParams();
   const version = query.get("version");
   const back = useDirectoryLink("/topics");
-  const mods = topicId && !query.has("version") ? relatedResearchMods(topicId) : [];
+  const mods = topicId && !query.has("version") ? relatedMods : [];
 
   return (
     <div className={className ? `topic-detail ${className}` : "topic-detail"}>

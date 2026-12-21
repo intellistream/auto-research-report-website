@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import TopicDetailLayout from "./TopicDetailLayout";
+import relatedMods from "virtual:topic-related-mods/speculative-decoding";
 import { useSearchParams } from "react-router-dom";
 import type { Topic } from "./TopicPages";
 import SpecDecGuide from "./SpecDecGuide";
@@ -28,7 +29,7 @@ export default function SpecDecTopic({ topic }: { topic: Topic }) {
   const hasAnalysisTarget = section === "analysis" && Boolean(query.get("problem") || query.get("card"));
   useEffect(() => { if (!part && !hasAnalysisTarget) window.scrollTo(0, 0); }, [section, part, hasAnalysisTarget]);
 
-  return <TopicDetailLayout
+  return <TopicDetailLayout relatedMods={relatedMods}
     className="specdec-topic"
     title={title}
     subtitle="推测解码"

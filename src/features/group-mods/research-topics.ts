@@ -288,3 +288,12 @@ export function relatedResearchMods(topicId: string) {
     }] : [];
   });
 }
+
+// Only these fields are rendered on the topic side of the two-way links.
+export function topicModLinks(topicId: string) {
+  return relatedResearchMods(topicId).map(({ id, name, href, problems }) => ({
+    id, name, href, problems: problems.map(({ question, href }) => ({ question, href })),
+  }));
+}
+
+export type TopicModLinks = ReturnType<typeof topicModLinks>;

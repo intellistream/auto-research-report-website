@@ -176,6 +176,34 @@ test("idle directory loads no details and focus warms just the selected topic on
   assert.deepEqual(requests, ["operator-optimization.json"]);
 });
 
+test("the topic reader links to MODs without fetching the research atlas until navigation", async t => {
+  const page = await reader(t);
+  const atlas = [];
+  page.on("request", request => {
+    if (/\/assets\/(?:research-atlas|research-topics|GroupMods)-[^/]+\.js$/.test(request.url())) {
+      atlas.push(request.url());
+    }
+  });
+  await page.goto(origin + "/#/topics/operator-optimization");
+  const jump = page.locator(".topic-related-mods-jump");
+  await jump.press("Enter");
+  const section = page.locator("#topic-related-mods");
+  assert.ok(await section.evaluate(el => el === document.activeElement));
+  const detail = section.locator('a[href="#/group-mods?researchMod=vllm-hust-opset"]');
+  const modName = await detail.innerText();
+  assert.deepEqual(atlas, []);
+  await detail.click();
+  const problem = "#/topics/operator-optimization?view=analysis&problem=fusion-intermediate-traffic";
+  // The outgoing topic also links to this problem while the MOD route is loading.
+  const profile = page.getByRole("article", { name: modName, exact: true });
+  const back = profile.locator('a[href="' + problem + '"]');
+  await back.waitFor();
+  assert.ok(atlas.length > 0);
+  await back.click();
+  await detail.waitFor();
+  assert.equal(new URL(page.url()).hash, problem);
+});
+
 test("hovering a card never downloads the fallback and a failed prefetch can be retried", async t => {
   const page = await reader(t);
   const requests = indexRequests(page);
