@@ -47,3 +47,22 @@ it("never mixes drafts, local files or withdrawn receipts into server history", 
     window.close();
   }
 });
+
+import {assessment,checkRecord} from "./history.js";
+it("checks the target against all planned requests and leaves missing evidence undecided",()=>{
+  const hash="a".repeat(64), id="b".repeat(32);
+  const base={version:2,study:id,run:id,config:hash,plan:hash,inputs:hash,environment:hash,conditions:hash,result:hash,
+    arm:"off",mod:"baseline",group:null,planned:4,submitted:4,finished:4,success:2,correct:2,
+    ttft_ms:10,tpot_ms:null,tail_ms:30,output_tokens:12,elapsed_ns:1e9};
+  const label=patch=>assessment(checkRecord({...base,...patch}))[0];
+  assert.equal(label({}),"未设预期");
+  assert.equal(label({goal:"correct:100"}),"未达到预期");
+  assert.equal(label({goal:"success:50"}),"达到预期");
+  assert.equal(label({goal:"ttft:10"}),"无法判断");
+  assert.equal(label({goal:"correct:80",correct:null}),"无法判断");
+  assert.equal(label({goal:"ttft:10",success:4}),"达到预期");
+  assert.equal(label({goal:"tail:29",success:4}),"未达到预期");
+  assert.equal(label({goal:"throughput:12",success:4}),"达到预期");
+  for(const goal of ["success:101","bad:4",null,"correct:0"])assert.throws(()=>label({goal}));
+  assert.throws(()=>label({goal:"success:50",finished:3}));
+});

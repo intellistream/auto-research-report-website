@@ -53,7 +53,7 @@ export function localProfile(out,id,counts,demo=false){
   input.onchange=()=>render(input.files[0]);
   if(demo&&id===sampleProfile.config_id){
     panel.querySelector("h3").textContent="三组流量的构造结果";
-    panel.querySelector("p").textContent="示例流量配公开材料，已在 CPU 上实际构造并独立回读。未执行模型。";
+    panel.querySelector("p").textContent="下面是用公开数据实际选出的请求。先看时间和长度像不像，再决定是否运行模型。本例没有调用模型。";
     input.hidden=true;
     render(null,sampleProfile);
     out.prepend(panel);
@@ -94,9 +94,9 @@ export function localProfile(out,id,counts,demo=false){
       if(f?.fidelity){
         const d=f.fidelity;
         details.innerHTML='<h3>和原始流量有多接近？</h3><div class="abc-pools">'+
-          '<div><b>相对时刻一致</b><strong>'+d.aligned+' / '+n+' 条</strong></div>'+
-          '<div><b>平均长度绝对偏差</b><strong>'+d.mean_absolute_tokens.toFixed(1)+' token</strong><small>单条最大 '+d.max_absolute_tokens+' token</small></div>'+
-          '<div><b>输入峰值秒窗</b><strong>'+(d.peak_overlap?"重合":"错开")+'</strong><small>各秒输入量绝对偏差之和 '+d.window_absolute_tokens+' token</small></div></div>'+
+          '<div><b>发送计划与原时刻一致</b><strong>'+d.aligned+' / '+n+' 条</strong></div>'+
+          '<div><b>每条输入平均相差</b><strong>'+d.mean_absolute_tokens.toFixed(1)+' token</strong><small>单条最大 '+d.max_absolute_tokens+' token</small></div>'+
+          '<div><b>输入量最大的一秒</b><strong>'+(d.peak_overlap?"重合":"错开")+'</strong><small>各秒输入量绝对偏差之和 '+d.window_absolute_tokens+' token</small></div></div>'+
           '<p>按首条到达归零，每秒分窗。仅比较输入计数，分词方式不同会影响可比性。输出和业务语义未复现。</p>';
       }
       if(f)details.insertAdjacentHTML("beforeend",'<p>间隔不足一秒的长短请求有 '+f.mixed_pairs_1s+' 对，其中跨来源 '+f.cross_source_pairs_1s+' 对。首 32 个 token 重复 '+f.repeated_first32+' / '+f.eligible_first32+' 条可核文本。</p>');

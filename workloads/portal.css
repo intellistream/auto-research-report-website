@@ -206,13 +206,10 @@ html[data-theme=dark] {
 .records-list .source-info{font-size:14px;color:#486181;margin:4px 0 16px}
 .records-list .entries{display:grid;gap:12px;margin-bottom:12px}
 .records-list .run-card{border:1px solid #d6e3f5;background:white;border-radius:12px;overflow-wrap:anywhere}
-.records-list .run-card summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:16px;padding:15px;color:#18345b}
-.records-list .run-card summary::-webkit-details-marker{display:none}
+.records-list .run-card .run-top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:16px;padding:15px;color:#18345b}
 .records-list .run-sub{display:block;color:#476384;font-size:14px;font-weight:500}
 .records-list .run-status{border-radius:18px;background:#e7f2fc;padding:4px 12px;font-size:13px;color:#1b5180}
 .records-list .run-side{font-size:13px;font-weight:500;text-align:right}
-.records-list .run-side:after{content:"展开 ⌄";color:#1e50bc}
-.records-list details[open] .run-side:after{content:"收起 ⌃"}
 .records-list .record-info{margin:0 16px 12px;border-top:1px solid #e6ecf8}
 .records-list .record-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:12px 0}
 .records-list .record-stats b{display:block;color:#18345b}
@@ -221,7 +218,7 @@ html[data-theme=dark] {
 .notebook .history:empty{display:none}
 .notebook .guide-shortcuts{gap:18px;margin:18px 0}
 @media(max-width:700px){
-  .records-list .run-card summary{grid-template-columns:auto minmax(0,1fr);gap:8px}
+  .records-list .run-card .run-top{grid-template-columns:auto minmax(0,1fr);gap:8px}
   .records-list .run-side{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;text-align:left}
   .records-list .record-stats{grid-template-columns:1fr 1fr}
   .records-list .bar{gap:0}
@@ -259,3 +256,6 @@ html[data-theme=dark] {
 .private-profile [role=status] p a{overflow-wrap:anywhere}
 .private-profile [role=status]>p{border-bottom:1px solid #dfe9f4;padding-bottom:.75rem}
 @media(max-width:600px){.private-profile{padding:12px}.private-profile table{font-size:.85rem}.private-profile label{gap:.35rem}.private-profile progress{height:12px}}
+
+.records-list [data-status="达到预期"] .run-status{background:#e7f6f0;color:#116044}
+.records-list [data-status="未达到预期"] .run-status{background:#fff0e6;color:#953609}

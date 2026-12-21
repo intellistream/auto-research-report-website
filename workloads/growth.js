@@ -1,6 +1,6 @@
 import {esc,download} from "./shared.js";
 import {numberField} from "./materials.js";
-import {goLocal,links} from "./bridge.js";
+import {links} from "./bridge.js";
 
 const methods=["last","seasonal","drift"];
 const names=["沿用前一期","参考周期同期","延续近期趋势"];
@@ -53,8 +53,8 @@ export function previous(root){
   const render=()=>{
     block.innerHTML='<summary>历史预测与到期复核</summary>'+links([["growth/self","录入历史数据并回测"]]);
     let data;
-    try{data=history();}catch{block.append("无法读取本机保存的预测。");return;}
-    if(!data.length)block.append("尚未保存预测。");
+    try{data=history();}catch{block.append("无法读取此浏览器中的预测。");return;}
+    if(!data.length)block.append("此浏览器还没有保存过预测。");
     for(const s of data){
       const row=document.createElement("section");
       row.innerHTML='<h3>'+esc(s.name)+' · '+esc(s.population)+' · '+esc(s.evidence)+'</h3><p>'+esc(s.category==="fixture"?"演示序列":"业务序列")+'，目标时刻 '+esc(s.time)+'，预测 '+esc(pretty(s.forecast))+' '+esc(s.unit)+'</p>';
@@ -79,15 +79,18 @@ export function previous(root){
 export function forecast(root){
   const factors=window.studioSnapshot.factor_index.factors.filter(r=>r.kind!=="boolean");
   root.innerHTML='<section class="portal-form"><h1>用业务历史检验预测</h1>'+
-    links([["growth","查看六个演进主题"],["report","从流量生成时间序列"],["runs","复核已保存的预测"]])+
+    links([["growth","查看六个演进主题"],["report","从流量生成时间序列"]])+
     '<p>用相同业务人群、时间间隔和测量口径的观测值比较三种方法。留出最后四期，检查趋势能否延续。</p>'+
     '<button class="minor" id="series-demo">试用等间隔示例</button>'+
     '<form class="builder"><div class="site-grid"><label>数据性质<select name="category"><option value="observed">实际业务观测</option><option value="fixture">示例或假设</option><option value="capability">模型能力上限</option><option value="benchmark">评测点</option></select></label>'+
     '<label>观测因素<select name="factor">'+factors.map(x=>'<option value="'+esc(x.ref)+'">'+esc(x.name)+' · '+esc(x.unit)+'</option>').join("")+'</select></label>'+
     '<label>业务范围与模型<input name="population" maxlength="100" required></label><label>证据版本与测量口径<input name="evidence" maxlength="160" required></label>'+
     numberField("start","起始时刻",0,0,1e12)+numberField("step","观测间隔",1,1,1e12)+numberField("season","周期含有几期",3,2,5000)+numberField("horizon","向后预测几期",1,1,5000)+numberField("stress","压力试算倍数",2,1,100,"any")+'</div>'+
-    '<label>按时间顺序填写，逗号隔开，缺失保留空位<textarea required rows="3" maxlength="200000" name="series"></textarea></label><button>比较历史误差</button></form><div class="portal-output" aria-live="polite"></div>'+goLocal("growth","导入工作台预测文件并核验")+'</section>';
+    '<label>按时间顺序填写，逗号隔开，缺失保留空位<textarea required rows="3" maxlength="200000" name="series"></textarea></label><button>比较历史误差</button></form><div class="portal-output" aria-live="polite"></div>'+'</section>';
   const form=root.querySelector("form"),f=form.elements,out=root.querySelector(".portal-output");
+  const review=document.createElement("div");
+  out.after(review);
+  previous(review);
   f.factor.value="F-WORK-01@2";
   form.oninput=()=>out.replaceChildren();
   root.querySelector("#series-demo").onclick=()=>{
@@ -116,10 +119,10 @@ export function forecast(root){
       if(result.forecast==null)return;
       const entry={id:crypto.randomUUID(),...result,time,category:f.category.value,population:f.population.value,evidence:f.evidence.value,
         unit:factor.unit,ref:factor.ref,name:factor.name,kind:factor.kind,season:+f.season.value,horizon:+f.horizon.value,step:+f.step.value};
-      out.insertAdjacentHTML("beforeend",'<div class="site-line"><button id="keep-series">保存到本机，等待复核</button><button class="minor" id="save-series">导出预测摘要</button></div>');
+      out.insertAdjacentHTML("beforeend",'<div class="site-line"><button id="keep-series">保存在此浏览器，稍后核对</button><button class="minor" id="save-series">导出预测摘要</button></div>');
       out.querySelector("#save-series").onclick=()=>download("forecast-summary.json",JSON.stringify(entry,null,2));
       out.querySelector("#keep-series").onclick=e=>{
-        try{localStorage.setItem(key,JSON.stringify([entry,...history()]));e.target.disabled=true;e.target.textContent="已保存";}catch{out.append("本机存储不可用。");}
+        try{localStorage.setItem(key,JSON.stringify([entry,...history()]));e.target.disabled=true;e.target.textContent="已保存";review.replaceChildren();previous(review);review.querySelector("details").open=true;}catch{out.append("本机存储不可用。");}
       };
     }catch(err){out.textContent=err.message;}
   };

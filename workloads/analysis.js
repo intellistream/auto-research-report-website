@@ -1,6 +1,6 @@
 import examples from "./examples.json";
 import {esc,download} from "./shared.js";
-import {links,goLocal} from "./bridge.js";
+import {links} from "./bridge.js";
 import {numberField,verifyCommands} from "./materials.js";
 import {transferHistory} from "./growth.js";
 function check(v,message="请按示例核对字段、匿名编号、起止时间和关联条件。"){
@@ -114,7 +114,7 @@ export function inspect(root,kind){
     '<label>核对或粘贴数据<textarea required name="text" rows="6" maxlength="1048576"></textarea></label>'+
     (kind==="agent"?numberField("percent","工具耗时调整为原来的百分之几",50,0,500):"")+
     '<button>分析数据</button></form><div class="portal-output" aria-live="polite"></div>'+
-    goLocal(kind==="local"?"local":"report/"+kind,kind==="local"?"核对后登记私有版本":"打开完整明细与复核")+'</section>';
+    '</section>';
   const form=root.querySelector("form"),input=form.elements.text,out=root.querySelector(".portal-output"),file=root.querySelector('[type="file"]');
   let rev=0;
   const clear=()=>{rev++;out.replaceChildren();};

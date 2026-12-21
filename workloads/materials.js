@@ -1,5 +1,5 @@
 import {esc,download,copyButton} from "./shared.js";
-import {links,goLocal} from "./bridge.js";
+import {links} from "./bridge.js";
 export const numberField=(name,label,value,min=0,max=5000,step=1)=>'<label>'+label+'<input required name="'+name+'" type="number" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'"></label>';
 const checkbox=(key,label)=>'<label class="flag"><input type="checkbox" name="'+key+'">'+label+'</label>';
 export function verifyCommands(out,spec,material=false){
@@ -14,7 +14,7 @@ export function verifyCommands(out,spec,material=false){
     (material?'<p>原文或轨迹不会写入命令。请在获准环境中保存这份配置，并将 STUDIO_INPUT 设为文件路径。配置包含材料，切勿公开。</p><button class="minor spec-save">保存本地配置</button>':'')+
     '<p>在<button type="button" class="text-action" data-guide="server">已安装工作台</button>且有权读取材料的 Bash 环境中执行。核对预览的 feasible 为 true 后，再在同一终端确认构造。</p><div class="cmd-pair"></div>'+
     '<p>构造成功会打印批次编号。可以在该服务器的实验记录中按编号复查。使用专用执行器时需单独适配模型和输入格式。</p>'+
-    links([["runs","记录实验预期和反馈"]])+goLocal("runs","查看服务器批次"));
+    links([["runs","查看实验记录"]]));
   if(material)out.querySelector(".spec-save").onclick=()=>download("studio-input.json",JSON.stringify(spec));
   for(const [title,cmd] of [["1　复制预览命令",preview],["2　复制构造与回读命令",build]]){
     const row=document.createElement("div");
@@ -52,7 +52,7 @@ export function templates(root){
     numberField("count","每组请求数",100,1)+numberField("images","每组图片数",20,1,1000)+
     numberField("max_new_tokens","每条输出上限",128,1,8192)+numberField("seed","随机种子",42,0,2147483647)+'</div>'+
     checkbox("inside","在每个 10 秒窗口内集中，保持每窗图片数相同")+
-    '<div class="summary"></div><button>生成这两组的构造命令</button></form><div class="portal-output"></div>'+goLocal("preview","使用原件预览专用模板")+'</section>';
+    '<div class="summary"></div><button>生成这两组的构造命令</button></form><div class="portal-output"></div>'+'</section>';
   const form=root.querySelector("form"),f=form.elements,summary=form.querySelector(".summary"),out=root.querySelector(".portal-output");
   function update(){
     out.replaceChildren();
@@ -128,7 +128,7 @@ export function own(root){
     numberField("count","选取请求数",4,1)+numberField("max_new_tokens","每条输出上限",128,1,65536)+numberField("rate","每秒请求数",2,0.001,100000,0.001)+'</div>'+
     checkbox("keep","保持整段会话和轮次")+checkbox("ok","已获准在本地处理这批公开文本")+
     '<button>核对材料与请求顺序</button></form><div class="portal-output" aria-live="polite"></div>'+
-    goLocal("recipe","更多联合条件与原件回读")+'</section>';
+    '</section>';
   const form=root.querySelector("form"),f=form.elements,out=root.querySelector(".portal-output"),file=root.querySelector('[type="file"]');
   let ticket=0;
   function update(){

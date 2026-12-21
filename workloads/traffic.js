@@ -1,6 +1,6 @@
 import {suggestMix,alignment} from "./local-profile.js";
 import recorder from "./assets/capture_trace.py?raw";
-import {download,localGuide,esc} from "./shared.js";
+import {download,esc} from "./shared.js";
 import {links} from "./bridge.js";
 import {reproduce} from "./analysis.js";
 import {useSpec,forgetTrace} from "./recipe.js";
@@ -80,25 +80,29 @@ const num=n=>n==null?"未知":n.toLocaleString("zh-CN");
 // Keep validated anonymous input only in this tab's memory.
 let previous=null;
 export function traffic(root,mode){
-  root.innerHTML='<section class="portal-form"><h1>分析流量</h1><p>从实际请求中找出忙在哪里。比较请求最密的一秒和输入量最大的一秒，再决定要复测的负载。</p>'+
-    links([["report/sessions","多轮会话"],["report/agent","Agent 调用链"],["growth/self","业务预测"]])+
-    '<div class="site-line"><button id="demo">先看示例结果</button><a href="#recipe">直接构造负载 →</a><button id="clear-trace" class="minor">清除本次流量</button></div>'+
-    '<h2>1　采集哪些数据</h2><p>已有匿名日志可直接导入。每条记录给出从同一起点算起的到达时间 <code>arrival_ms</code> 和输入长度 <code>input_tokens</code>。时间单位为毫秒，长度单位为 token。</p>'+
+  root.innerHTML='<section class="portal-form"><h1>分析流量</h1><p>想用公开数据重现业务高峰？先看请求什么时候来、每条有多长，再选一组相似的公开材料。</p>'+
+    '<div class="summary"><strong>示例　6 秒多来了 12 个请求，怎么重现这次高峰？</strong>'+
+    '<p>假设一个客服系统同时收到了短问题和长文档。我们只有请求时间和模型输入长度，没有对话原文。试着用公开材料重现这 12 个请求。</p>'+
+    '<div class="site-line"><button id="abc">用示例走一遍</button><a href="#report" id="mine">分析自己的流量 ↓</a></div></div>'+
+    '<div class="site-line"><button id="demo" class="minor">再试试「请求最多时，输入量也最大吗？」</button><button id="clear-trace" class="minor">清除本次流量</button></div>'+
+    '<h2 id="personal">分析自己的流量</h2><p>已有匿名日志可直接导入。每行代表一次请求。只需两列，一列是从同一起点算起的到达时间 <code>arrival_ms</code>，另一列是输入长度 <code>input_tokens</code>。时间单位为毫秒，长度单位为 token。</p>'+
     '<div class="site-line"><button id="collector">下载 Python 采集器</button><button class="minor" id="csv">下载 CSV 模板</button></div>'+
     '<details id="setup"><summary>没有现成日志？查看接入代码和操作步骤</summary>'+
-    '<p>将 capture_trace.py 放到调用模型的 Python 程序旁。Python 3.9 以上，无需安装依赖。先运行以下命令，再把生成的 demo.jsonl 导入第 2 步试用。它只产生示例数据。</p>'+
+    '<p>将 capture_trace.py 放到调用模型的 Python 程序旁。Python 3.9 以上，无需安装依赖。先运行以下命令，再把生成的 demo.jsonl 导入下面的文件框试用。它只产生示例数据。</p>'+
     '<pre>python capture_trace.py --demo demo.jsonl</pre>'+
     '<p>在获准采集的环境中，每个进程、每份模型配置各建一个新文件。将现有调用放在 with 块里，按接口返回的实际用量填写。下面的 call_model 由你的代码提供。</p>'+
     '<pre>from capture_trace import Trace\nlog = Trace("traffic.jsonl")\ntry:\n    for request in requests:\n        with log.request() as row:\n            response = call_model(request)\n            row["input_tokens"] = response.usage.prompt_tokens\n            row["output_tokens"] = response.usage.completion_tokens\nfinally:\n    log.close()</pre>'+
     '<p>流式请求需在块内读完并取实际用量。采集器会记录异常状态。可选字段包括 output_tokens（实际输出）、image_count（图片数）、status（终态）、prefix_group（匿名共享组）。未知值请省略。</p>'+
     '<p>想量首字延迟时，用同一脚本中的 GatewayTrace，在网关入口和首块真正发出时分别打点。仅有请求总时长推不出首字延迟。</p>'+
     '<pre>from capture_trace import GatewayTrace\ngw = GatewayTrace()\nkey = gw.begin(input_tokens=512)  # 换成实际数值\n# 发出第一个输出块时\ngw.mark(key, "first_output")\n# 完成时，失败则改为 failed 或 timeout\ngw.mark(key, "completed", output_tokens=36)\n# 等待收尾并确认有权保存后\ngw.save("gateway.json", authorized=True, limit_ms=1000)</pre></details>'+
-    '<h2>2　导入脱敏文件</h2><p>在业务环境检查并去掉正文、账号、地址和密钥。按允许的方式把脱敏文件带到当前电脑，选择文件即可分析。所有数据只在当前标签页处理，不上传，分析结果仅留在内存，刷新或清除后丢弃。不能带出内网的文件请留在本地工作台。</p>'+
+    '<h3>导入匿名记录</h3><p>在业务环境检查并去掉正文、账号、地址和密钥。按允许的方式把脱敏文件带到当前电脑，选择文件即可分析。所有数据只在当前标签页处理，不上传，分析结果仅留在内存，刷新或清除后丢弃。请勿选择禁止在此环境处理的文件。</p>'+
     '<code>{"arrival_ms":1200,"input_tokens":512,"output_tokens":36}</code>'+
     '<label>选择 JSONL、JSON 或 CSV 文件（最多 8 MiB）<input id="trace" type="file" accept=".jsonl,.ndjson,.json,.txt,.csv"></label>'+
     '<details><summary>或粘贴匿名请求</summary><textarea rows="4" maxlength="200000" aria-label="匿名请求"></textarea><button id="paste">分析粘贴内容</button></details>'+
-    '<div class="portal-output" aria-live="polite"></div>'+localGuide(mode==="analysis"?"analysis":"report","在内网做会话、Agent 时序和保真对照")+'</section>';
+    links([["report/sessions","分析多轮会话"],["report/agent","分析 Agent 调用链"],["growth/self","预测业务变化"]])+
+    '<div class="portal-output" aria-live="polite"></div></section>';
   const $=s=>root.querySelector(s),file=$("#trace"),out=$(".portal-output");
+  $("#mine").onclick=e=>{e.preventDefault();$("#personal").scrollIntoView({block:"center"});file.focus({preventScroll:true});};
   $("#csv").onclick=()=>download("traffic.csv","arrival_ms,input_tokens,output_tokens,status\n0,512,36,completed\n1200,128,,timeout\n","text/csv");
   $("#collector").onclick=()=>download("capture_trace.py",recorder,"text/plain");
   let revision=0;
@@ -123,7 +127,7 @@ export function traffic(root,mode){
       const complete=known.length===data.length;
       const chart=[...bins.values()].sort((a,b)=>b.n-a.n||a.sec-b.sec).slice(0,5);
       if(!chart.includes(t))chart.push(t);
-      out.innerHTML='<h2>3　'+(example?'示例 · ':'')+num(data.length)+' 次请求尝试，'+num(bins.size)+' 个有请求的秒窗</h2>'+
+      out.innerHTML='<h2>'+(example?'示例 · ':'')+num(data.length)+' 次请求尝试，'+num(bins.size)+' 个有请求的时间段（每段 1 秒）</h2>'+
         '<div class="site-grid">'+[["请求最多",r.sec+" 秒 · "+r.n+" 条"],["已知输入量最大",known.length?t.sec+" 秒 · "+num(t.tokens)+" token":"未知"],
           ["输入长度 P50 / P95（最近秩）",num(q(known,.5))+" / "+num(q(known,.95))+" token"],["输出长度 P50 / P95（最近秩）",num(q(outputs,.5))+" / "+num(q(outputs,.95))+" token"]].map(([title,value])=>'<div>'+title+'<strong>'+value+'</strong></div>').join("")+'</div>'+
         '<p>输入有记录 '+known.length+' 条，输出有记录 '+outputs.length+' 条，标记失败或未结束 '+failed+' 条，明确有图 '+images+' 条。'+
@@ -137,24 +141,40 @@ export function traffic(root,mode){
       extra.innerHTML="<summary>只测请求峰值</summary>";
       const row=out.querySelector("#rebuild").parentElement;
       extra.append(row.previousElementSibling,row);
+      const stats=document.createElement("details");
+      stats.innerHTML="<summary>查看每秒的请求数、输入量和长度统计</summary>";
+      stats.append(...out.childNodes);
+      const headline=document.createElement("section");
+      const label=sec=>sec+" 到 "+(sec+1)+" 秒";
+      headline.innerHTML='<h2>'+(example?'示例 · ':'')+data.length+' 条请求，最忙的一秒来了 '+r.n+' 条</h2>'+
+        '<p>'+label(r.sec)+'内到达的请求最多。'+(complete?(r.tokens===t.tokens?'这段时间的输入量也最大，共 '+num(t.tokens)+' token。':'输入量最大的是 '+label(t.sec)+'，共 '+num(t.tokens)+' token。'+(t.n<r.n?'少数长请求也能带来很大的输入量。':'')):'部分请求没记录长度，无法比较各秒的总输入量。')+'</p>'+
+        (complete?'<p>最短 '+num(known.reduce((a,b)=>Math.min(a,b)))+'，最长 '+num(known.reduce((a,b)=>Math.max(a,b)))+' token。token 是模型计算文本长度的单位。</p>':'');
+      out.append(headline);
       const mix=!events&&suggestMix(data,window.studioSnapshot.length_pair.sources);
       if(mix){
         const card=document.createElement("section");card.className="private-profile";
         const timeline=alignment(data,mix.selected);
-        card.innerHTML="<h3>用公开材料组合相似负载</h3>"+
+        card.innerHTML="<h3>用哪些公开数据来代替原请求？</h3>"+
           '<div class="abc-pools">'+mix.selected.map(({key,n,lo,hi,available,cost},i)=>
-            '<div><b>'+"ABC"[i]+" · "+esc(key)+'</b><strong>'+n+' 条 · '+(100*n/data.length).toFixed(1)+'%</strong><span>'+lo+'–'+hi+' token</span><small>范围内可选 '+available+' 条'+(cost>1?" · 长度偏差较大":"")+'</small></div>').join("")+'</div>'+
-          '<p>在有长度索引的文本池中，联合比较各档的五个输入分位数。来源可以替换，业务语义、输出与共享关系还需另验。</p>'+
-          '<div class="site-line"><button class="change-pools">调整配比与发送方式</button></div>';
+            '<div><b>'+"ABC"[i]+" · "+esc(key)+'</b><strong>'+n+' 条 · '+(100*n/data.length).toFixed(1)+'%</strong><span>筛选范围 '+lo+'–'+hi+' token</span><small>这个长度范围可选 '+available+' 条'+(cost>1?" · 长度偏差较大":"")+'</small></div>').join("")+'</div>'+
+          '<p>按输入长短分组，为每组挑长度接近的公开数据。下面可以保留请求间隔，或自己调整各组数量。只模拟长度与节奏，不还原原文、回答和用户关系。</p>'+
+          '<div class="site-line"><button class="change-pools">改数量和发送速度</button></div>';
         card.querySelector(".change-pools").onclick=()=>useSpec(mix.spec,"已按长度选材，当前使用合成时序。请调整发送计划。");
         if(timeline){
           const direct=document.createElement("button");
-          direct.textContent="保留相对时刻并构造";
-          direct.onclick=()=>useSpec(mix.spec,"时序已绑定。要改变配比或时间，请先解除绑定。",{timeline,example});
+          direct.textContent="按原来的节奏构造负载";
+          direct.onclick=()=>useSpec(mix.spec,"已保留原来的请求间隔。要改变配比或时间，请先解除时间限制。",{timeline,example});
           card.querySelector(".site-line").prepend(direct);
         }else card.insertAdjacentHTML("beforeend","<p>保留原时刻请选取一周以内、最多 256 条独立文本请求。</p>");
         out.append(card);
-      }
+      }else if(images||groups.size||data.some(r=>r.prefix_evidence)||events||failed){
+        const tip=document.createElement("p");
+        tip.textContent="这批记录包含"+[images?"图片":"",groups.size||data.some(r=>r.prefix_evidence)?"共享内容":"",events?"调用事件":"",failed?"失败或未结束的请求":""].filter(Boolean).join("、")+"。只按文本长度替换会丢失这些信息。";
+        if(images||groups.size||data.some(r=>r.prefix_evidence))tip.insertAdjacentHTML("beforeend",' <a href="#preview">查看图文与共享前缀对照方案 →</a>');
+        if(events)tip.insertAdjacentHTML("beforeend",' <a href="#report/agent">分析多次调用的等待时间 →</a>');
+        out.append(tip);
+      }else out.insertAdjacentHTML("beforeend","<p>没有合适的公开组合。请检查每条记录是否包含到达时间和输入长度，或缩小到一次高峰。</p>");
+      out.append(stats);
       reproduce(out,data,events,example);
       out.append(extra);
       forgetTrace();previous={text,example,pasted:paste.value===text};
@@ -167,8 +187,7 @@ export function traffic(root,mode){
   }
   const paste=$("textarea");
   paste.oninput=()=>{previous=null;forgetTrace();revision++;file.value="";out.replaceChildren();};
-  const abc=document.createElement("button");
-  abc.textContent="试用三组混合流量";abc.className="minor";$("#demo").after(abc);
+  const abc=$("#abc");
   abc.onclick=()=>{
     revision++;file.value="";paste.value="";
     show(JSON.stringify([80,6900,1800,70,85,6500,2100,95,75,2000,8800,112].map((input_tokens,i)=>

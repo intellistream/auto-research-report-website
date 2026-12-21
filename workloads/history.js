@@ -15,6 +15,11 @@ export function checkRecord(r){
   ensure(r&&Object.getPrototypeOf(r)===Object.prototype);
   const fields="version study run config plan inputs environment conditions result arm mod group planned success correct ttft_ms tpot_ms tail_ms output_tokens elapsed_ns".split(" ");
   if(r.version===2)fields.push("submitted","finished");
+  if(Object.hasOwn(r,"goal")){
+    ensure(r.version===2&&typeof r.goal==="string"&&/^(success|correct|ttft|throughput|tail):[1-9][0-9]{0,8}$/.test(r.goal),"实验目标格式无效。");
+    if(/^(success|correct):/.test(r.goal))ensure(+r.goal.split(":")[1]<=100,"百分比不能超过 100。");
+    fields.push("goal");
+  }
   ensure(Object.keys(r).length===fields.length&&fields.every(k=>Object.hasOwn(r,k))&&[1,2].includes(r.version));
   ensure(eligible(r.study)&&eligible(r.run)&&["config","plan","inputs","environment","conditions","result"].every(k=>hex(r[k])));
   ensure(typeof r.mod==="string"&&/^[a-z0-9-]{1,128}$/.test(r.mod)&&["off","on"].includes(r.arm)&&!(r.mod==="baseline"&&r.arm==="on"));
@@ -39,6 +44,7 @@ function compact(report){
     return Number((v/1e6).toFixed(4));
   };
   return checkRecord({
+    ...(Object.hasOwn(report,"goal")?{goal:report.goal}:{}),
     version:2,submitted:sent.length,finished:sent.filter(r=>r[5]!=null).length,study:report.study||report.run,run:report.run,config:report.config,plan:report.plan,
     inputs:report.inputs,environment:report.environment,conditions:report.conditions,result:report.result_sha256,
     arm:report.arm,mod:report.mod,group:report.group,planned:report.rows.length,success:ok.length,
@@ -54,7 +60,7 @@ export async function readReceived(file){
   const doc=JSON.parse(await file.text());
   if(typeof doc?.payload==="string"){
     const r=await window.Studio.experiment.readReport(file);
-    ensure(r.inputs&&r.environment,"早期报告仅支持下方的详细比较，缺少环境信息，无法回传。");
+    ensure(r.inputs&&r.environment,"早期报告仅支持详细比较，缺少环境信息，无法回传。");
     return compact(r);
   }
   ensure(typeof doc?.receipt==="string"&&doc.receipt.length<=4096&&hex(doc.digest));
@@ -96,6 +102,29 @@ function info(r){
   const method=item?window.Studio.workloadMethod(item):code(r.config);
   return {name:[label,method].filter(Boolean).join(" · "),href:item?window.Studio.workloads.anchor(item):""};
 }
+export function assessment(r){
+  if(!r.goal)return ["未设预期","这次实验没有记录目标。"];
+  const [key,value]=r.goal.split(":"), limit=Number(value);
+  const [name,actual,unit,lower]={
+    success:["请求成功率",100*r.success/r.planned,"%"],
+    correct:["任务正确率",r.correct===null?null:100*r.correct/r.planned,"%"],
+    ttft:["首字延迟 P50",r.ttft_ms," ms",true],
+    tail:["端到端 P95",r.tail_ms," ms",true],
+    throughput:["输出吞吐",r.output_tokens*1e9/r.elapsed_ns," token/s"]
+  }[key];
+  const goal=name+(lower?" ≤ ":" ≥ ")+limit+unit;
+  if(actual===null)return ["无法判断",goal+"，没有"+(key==="correct"?"评分":"有效测量")+"。"];
+  if((lower||key==="throughput")&&r.success!==r.planned)
+    return ["无法判断",goal+"，部分请求失败，不能据此判断性能达标。"];
+  const ok=lower?actual<=limit:actual>=limit;
+  const display=Number(actual.toFixed(2))===limit&&actual!==limit?(actual>limit?"略高于 ":"略低于 "):"";
+  return [ok?"达到预期":"未达到预期",goal+"，实际 "+display+metric(actual)+unit];
+}
+function groupName(value){
+  if(!value)return "自定义组";
+  const name=value.split(".")[0];
+  return ({baseline:"基线组",contrast:"对照组",concentrated:"集中访问组",interleaved:"交替访问组",candidate:"候选组",constructed:"构造组",evaluation:"共用输入组"})[name]||value;
+}
 function rowContent(r){
   return '<div class="record-stats">'+[
     ["成功 / 计划", r.success+" / "+r.planned],
@@ -103,12 +132,11 @@ function rowContent(r){
     ["输出吞吐",r.elapsed_ns?metric(r.output_tokens*1e9/r.elapsed_ns)+" token/s":"未知"],
     ["正确率",r.correct==null?"未评分":metric(100*r.correct/r.planned)+"%"]
   ].map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join("")+'</div>'+
-    '<p>端到端 P95 '+metric(r.tail_ms)+' ms　逐 token P50 '+metric(r.tpot_ms)+' ms</p>'+
-    '<p>摘要未核实机制触发，不进入实测排名。'+(r.success<r.planned?"未成功 "+(r.planned-r.success)+" 条，延迟仅统计成功请求。":"")+'</p>';
+    (r.success<r.planned?'<p>未成功 '+(r.planned-r.success)+' 条。'+(r.success?'延迟仅统计成功请求。':'')+'</p>':'');
 }
 
 // This list only renders the authenticated server response. A file is never a list row.
-export function timeline(parent,challenge=null){
+export function timeline(parent,challenge=null,submit=false){
   const root=document.createElement("section");
   root.className="records-list";parent.append(root);
   root.innerHTML='<div class="transfer" hidden></div>'+
@@ -119,12 +147,12 @@ export function timeline(parent,challenge=null){
   const $=s=>root.querySelector(s),out=$(".entries"),message=$(".record-message"),input=$("input[type=file]");
   if(!live()){
     $(".bar").remove();
-    $(".source-info").textContent="登录研报主站可查看已回传的实验。本页支持在本机比较报告，不会上传文件。";
+    $(".source-info").textContent="预览页无法读取站内记录。登录研报网站后，可查看已运行结束并确认回传的实验。";
     return;
   }
   let remote=[],session=null,review=false,cursor=null,rev=0;
   const search=$("input[type=search]");
-  $(".bar").hidden=false;
+  $(".import-label").hidden=true;$(".bar").hidden=false;
   function paint(){
     out.replaceChildren();
     const keyword=search.value.trim().toLowerCase();
@@ -132,11 +160,12 @@ export function timeline(parent,challenge=null){
       const r=item.receipt,meta=info(r);
       const mod=nameOf(r.mod)+(r.mod==="baseline"?"":r.arm==="on"?" · 开启":" · 关闭");
       if(keyword&&![meta.name,mod,r.study,r.run,r.config,r.group,r.mod].some(x=>x?.toLowerCase().includes(keyword)))continue;
-      const card=document.createElement("details");card.className="run-card";
-      card.innerHTML='<summary><span class="run-status">已回传</span><span><b>'+esc(meta.name)+'</b><span class="run-sub">'+esc(mod)+
-        '　'+r.success+' / '+r.planned+' 成功</span></span><span class="run-side">'+esc(epoch(item.saved_ms))+'<span class="run-sub">运行 '+esc(code(r.run))+'</span></span></summary>'+
-        '<div class="record-info">'+rowContent(r)+'<p>实验编号 <code>'+esc(r.study)+'</code></p>'+
-        '<p>运行编号 <code>'+esc(r.run)+'</code>　'+esc(r.group||"自定义组")+'</p>'+
+      const [verdict,description]=assessment(r);
+      const card=document.createElement("article");card.className="run-card";
+      card.dataset.status=verdict;
+      card.innerHTML='<div class="run-top"><span class="run-status">'+verdict+'</span><span><b>'+esc(meta.name)+'</b><span class="run-sub">'+esc(mod)+' · '+esc(groupName(r.group))+
+        '</span></span><span class="run-side">'+esc(epoch(item.saved_ms))+'<span class="run-sub">运行 '+esc(code(r.run))+'</span></span></div>'+
+        '<div class="record-info"><p><strong>'+esc(description)+'</strong></p>'+rowContent(r)+
         '<div class="site-line">'+(meta.href?'<a href="'+esc(meta.href)+'">查看对应负载 →</a>':"")+
         (item.mine?'<button class="minor withdraw-remote">撤回站内记录</button>':"")+'</div></div>';
       const withdraw=card.querySelector(".withdraw-remote");
@@ -151,7 +180,7 @@ export function timeline(parent,challenge=null){
       };
       out.append(card);
     }
-    if(!out.childElementCount)out.textContent=keyword?"当前列表没有匹配的记录。":review?"还没有组员回传实验。":"还没有回传的实验。";
+    if(!out.childElementCount)out.textContent=keyword?"当前列表没有匹配的记录。":review?"还没有组员回传实验。":"还没有实验记录。实验结束后，在服务器提示时选择回传，确认后就会显示在这里。";
     $(".more").hidden=!cursor;
   }
   async function refresh(more=false){
@@ -172,10 +201,10 @@ export function timeline(parent,challenge=null){
       ensure(Array.isArray(page.items));
       const items=page.items.map(item=>({...item,receipt:checkRecord(item.receipt)}));
       session=user;remote.push(...items);cursor=page.before;
-      $(".import-label").hidden=review;
+      $(".import-label").hidden=!submit||review;
       $(".reviewers").hidden=!page.reviewer;
       $(".reviewers").textContent=review?"返回我的记录":"查看组员回传";
-      $(".source-info").textContent=review?"组员已回传的实验 · 仅限指定审核人":"我回传的实验 · 仅本人和指定审核人可见 · 自报摘要，未核实机制触发";
+      $(".source-info").textContent=review?"组员已回传的实验 · 仅限指定审核人":"我回传的实验 · 仅本人和指定审核人可见";
       paint();
     }catch(e){
       if(ticket!==rev)return;
@@ -201,7 +230,7 @@ export function timeline(parent,challenge=null){
       const byRun=new Map();
       for(const r of list){
         const prior=byRun.get(r.run);
-        ensure(!prior||Object.keys(r).every(k=>r[k]===prior[k]),"同一次运行有冲突的结果，未回传。");
+        ensure(!prior||(prior.goal===r.goal&&Object.keys(r).every(k=>r[k]===prior[k])),"同一次运行有冲突的结果，未回传。");
         byRun.set(r.run,r);
       }
       if(!root.isConnected)return;

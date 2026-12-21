@@ -1,5 +1,4 @@
 import {esc,copyButton} from "./shared.js";
-import {goLocal} from "./bridge.js";
 
 const hex=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
 const guard=ok=>{if(!ok)throw Error("版本、字段或对应的实验组不匹配。请重新从工作台导出。");};
@@ -24,11 +23,11 @@ export function board(parent,config,groups,plot){
     '<p>选择目标，使用有权读取的审核回执。单次反馈、未触发、缺少同条件基线或材料不符的结果不进入排名。</p>'+
     '<label>比较指标<select>'+targetOptions+'</select></label><p class="scope"></p>'+
     '<details><summary>怎样导出已核对的结果？</summary>'+
-    '<p>在已配置审核数据及独立摘要的工作台执行。按默认实验条件核对。自定义环境在完整工作台选择。未配置审核库时只返回缺少证据的说明。</p>'+
+    '<p>在已配置审核数据及独立摘要的工作台执行。按默认实验条件核对。未配置审核库时只返回缺少证据的说明。</p>'+
     '<pre></pre><button>复制核对命令</button></details>'+
     '<label>命令打印的 SHA-256<input type="text" maxlength="64" autocomplete="off"></label>'+
     '<label>读取本机 ranking.json<input type="file" accept=".json"></label>'+
-    '<div role="status"></div>'+goLocal("","在本机查看审核明细")+'<a href="#runs">保存或反馈实验 →</a>';
+    '<div role="status"></div>'+'<a href="#runs">查看实验记录 →</a>';
   const $=s=>pane.querySelector(s),file=$('input[type=file]'),pin=$('input[type=text]'),out=$('[role=status]'),target=$('select');
   let revision=0;
   function refresh(){
@@ -78,7 +77,7 @@ export function inbound(parent,fill){
     '<p>在原工作台环境执行下方命令，导出最近批次的模式、数量和核验状态。也可直接选择同学从本页导出的反馈。只在本页临时读取。</p>'+
     '<pre>python -I -m llm_serving_workloads.studio.site_exchange --output studio-history.json history</pre>'+
     '<button class="minor">复制导出命令</button><label>选择批次清单或组员反馈，可多选<input type="file" multiple accept=".json"></label>'+
-    '<div class="incoming" aria-live="polite"></div>'+goLocal("runs","查看原批次、修正和复验");
+    '<div class="incoming" aria-live="polite"></div>';
   parent.append(box);
   copyButton(box.querySelector("button"),box.querySelector("pre"));
   const input=box.querySelector("input"),out=box.querySelector(".incoming");

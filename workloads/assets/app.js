@@ -27289,7 +27289,7 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
 
   const layers=[
     ["数据材料","题目、会话和原始文件里能读到什么？","TASK-01 GROUP-01 MEDIA-02 LEN-02 LEN-03 DECODE-01 COORD-01 TRACE-IN-01 WORK-02 LORA-01"],
-    ["渲染后的请求","模型实际收到什么输入，预留多少生成空间？","LEN-01 MEDIA-01 MEDIA-03 MEDIA-VIS-01 POS-01 PROMPT-01 LANG-01 STRUCT-01 STRUCT-02 BUDGET-01 CONTEXT-01 SPEC-01 TOOL-01"],
+    ["模型输入与生成设置","模型实际收到什么输入，预留多少生成空间？","LEN-01 MEDIA-01 MEDIA-03 MEDIA-VIS-01 POS-01 PROMPT-01 LANG-01 STRUCT-01 STRUCT-02 BUDGET-01 CONTEXT-01 SPEC-01 TOOL-01"],
     ["组织好的负载","如何安排到达、共享、先后顺序与截止时间？","PREFIX-01 KV-02 KV-03 ARR-01 ARR-SIZE-01 WORK-01 WORK-04 JOB-01 LORA-02 LORA-05 STREAM-01"],
     ["执行环境","引擎配置、容量和实现限制怎样影响实验？","KV-04 KV-05 COMP-01"],
     ["运行行为与结果","哪些值需要观测实际执行，或从已记录的轨迹计算？","TTS-01 AGENT-01 AGENT-02 AGENT-03 AGENT-04 AGENT-05 AGENT-06 MIX-01 SCALE-01 PD-01 ENC-01 ROUTE-01 RUNTIME-OUT-01 SLO-01 JOB-02 JOB-03 LORA-03 LORA-04"]
@@ -29883,15 +29883,18 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      '<label hidden>第二组负载<select class="ex-other"></select></label>'+
      '<label><span class="ex-caption">MOD（可选）</span><select class="ex-mod"></select></label><label hidden>第二个实现<select class="ex-second"></select></label></div>'+
      '<label class="ex-manual"><input type="checkbox"> 自行指定其他 MOD（含负对照）</label>'+
+     '<div class="ex-fields"><label>本次希望达到什么目标？<select class="ex-goal"><option value="success">成功率至少达到（%）</option>'+
+     '<option value="ttft">首字 P50 不超过（毫秒）</option><option value="tail">端到端 P95 不超过（毫秒）</option><option value="throughput">输出吞吐不低于（token/秒）</option>'+
+     (score?'<option value="correct">任务正确率至少达到（%）</option>':'')+'</select></label><label>目标值<input type="number" class="ex-threshold" value="100" min="1" max="100" step="1" required></label></div>'+
      '<p class="ex-limit"></p><p class="ex-condition" role="status"></p><div class="ex-bind"></div>'+
      '<p>单跑保留「不启用 MOD」。对照实验须在服务器切换实现，核对生效配置、各进程加载状态和触发计数。命令只记录实验组别。</p>'+
      '<details class="ex-settings"><summary>先设置哪些变量？</summary><p>在同一 Bash 终端指定下列值。不要填密钥或请求正文。</p><dl>'+
      (custom?'<dt>STUDIO_DIR</dt><dd>上一步输出的目录，包含 plan 和 receipt.json。</dd>':prefix?'<dt>STUDIO_PLAN、STUDIO_MANIFEST</dt><dd>构造结果中的 directory 和 manifest_sha256。</dd>':'<dt>work</dt><dd>沿用上方构造命令设置的临时目录。</dd>')+
-     '<dt>STUDIO_MODEL、STUDIO_PORT</dt><dd>服务模型别名和本机端口。</dd><dt>STUDIO_ENV</dt><dd>本次环境标识。模型版本、硬件、并行度、引擎或冷热状态变化时请更换，使用字母、数字、点、短横线或下划线。</dd>'+
+     '<dt>STUDIO_MODEL、STUDIO_PORT</dt><dd>服务模型别名和实验服务器上的推理端口。</dd><dt>STUDIO_ENV</dt><dd>本次环境标识。模型版本、硬件、并行度、引擎或冷热状态变化时请更换，使用字母、数字、点、短横线或下划线。</dd>'+
      '<dt>STUDIO_TOKENIZER_SHA256、STUDIO_CONTEXT</dt><dd>实际服务分词器文件的 SHA-256 与上下文上限。须和构造时的词表、模板一致。</dd>'+
      '<dt>STUDIO_REQUESTS、STUDIO_OUTPUT_CAP</dt><dd>每次实验获准的请求总数、输出 token 总上限。</dd><dt>STUDIO_SECONDS、STUDIO_TIMEOUT</dt><dd>每次实验总时限、单请求时限，单位为秒。</dd>'+
      '<dt>STUDIO_PARALLEL、STUDIO_FAILURES</dt><dd>并发数和最多允许的失败次数。实际并发不会超过失败上限。</dd><dt>STUDIO_OUT</dt><dd>已有的私有目录，每个方案请用新目录，各组将写到独立子目录。</dd></dl></details>'+
-     '<div class="ex-commands"></div><p>查看或复制命令不会创建记录。运行完成后可自愿回传摘要，详细比较使用 studio-report.json。中断后请先核查日志。</p><a href="#runs">查看已回传的实验与本地比较 →</a>';
+     '<div class="ex-commands"></div><p>实验完成后选择是否回传摘要。实验记录按此处设置的目标判断结果。</p><a href="#runs">查看实验记录 →</a>　<a href="#runs/compare">比较详细报告 →</a>';
    const get=name=>d.querySelector(".ex-"+name);
    const picker=get("file"),mod=get("mod"),commands=get("commands"),kind=get("type"),other=get("other"),second=get("second");
    const override=get("manual").querySelector("input");
@@ -29925,6 +29928,13 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      second.parentElement.hidden=kind.value!=="implementation";
      render();
    }
+   const goalField=get("goal"),limitField=get("threshold");
+   goalField.onchange=()=>{
+     limitField.max=["success","correct"].includes(goalField.value)?"100":"999999999";
+     limitField.value=goalField.value==="success"?"100":"";
+     render();
+   };
+   limitField.oninput=render;
    function render(){
      intent=null;
      commands.replaceChildren();
@@ -29966,6 +29976,11 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      const steps=kind.value==="implementation"?[[selected,"on",chosen],[selected,"on",alt]]:
        datasets.flatMap(group=>kind.value==="load"?[[group,chosen?"on":"off",chosen]]:
          chosen?[[group,"off",chosen],[group,"on",chosen]]:[[group,"off",null]]);
+     const threshold=limitField.valueAsNumber;
+     if(!limitField.checkValidity()||!Number.isInteger(threshold)||threshold<1){
+       note.textContent="请填写正整数目标值，百分比不能超过 100。";return;
+     }
+     const goal=goalField.value+":"+threshold;
      const study=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
      intent={study,config,recipe,route:location.hash,kind:steps.length===1?"single":kind.value,steps:[]};
      for(const [i,[group,arm,m]] of steps.entries()){
@@ -29977,7 +29992,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        const params=[["port","PORT"],["model","MODEL"],["environment","ENV"],["tokenizer-sha256","TOKENIZER_SHA256"],
           ["context","CONTEXT"],["max-requests","REQUESTS"],["max-output-tokens","OUTPUT_CAP"],["parallel","PARALLEL"],
           ["duration-s","SECONDS"],["timeout-s","TIMEOUT"],["max-failures","FAILURES"]].map(([k,v])=>'--'+k+' "$'+'{STUDIO_'+v+':?}"').join(" ");
-       const line='python -I -m vllm_hust_benchmark.studio_experiment '+where+' --arm '+arm+' --mod '+component+' '+params+(routes.length?' --routes-json "${STUDIO_ROUTES:?}"':"")+' --output "$'+'{STUDIO_OUT:?}/'+(i+1)+'-'+arm+'"'+(score?" --score":"")+" --record-id "+study+" --offer-return";
+       const line='python -I -m vllm_hust_benchmark.studio_experiment '+where+' --arm '+arm+' --mod '+component+' '+params+(routes.length?' --routes-json "${STUDIO_ROUTES:?}"':"")+' --output "$'+'{STUDIO_OUT:?}/'+(i+1)+'-'+arm+'"'+(score?" --score":"")+" --goal "+goal+" --record-id "+study+" --offer-return";
        const block=document.createElement("section");commands.append(block);
        block.innerHTML='<h4>'+h(label)+'</h4><button type="button">复制预检命令</button><details><summary>查看命令与授权执行步骤</summary><pre>'+h(line)+'</pre>'+
          '<p>预检不发送。核对预算和实验条件、获得运行许可后，将本次返回的 confirm 赋给 STUDIO_CONFIRM，再运行下方命令。两次确认值不能混用。</p><pre>'+h(line+' --send --confirm "$'+'{STUDIO_CONFIRM:?}"')+'</pre></details>';
@@ -29987,6 +30002,9 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    }
    const link=d.querySelector('a[href="#runs"]');
    link.onclick=()=>{pending=intent;};
+   const comparison=d.querySelector('a[href="#runs/compare"]');
+   if(!window.studioSite)comparison.href="#runs";
+   comparison.onclick=link.onclick;
    d.addEventListener("change",()=>{pending=intent;});
    picker.onchange=select;
    other.onchange=second.onchange=render;
@@ -30195,7 +30213,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
  function intake(root, {onPlan, onResult, resume} = {}){
    const card=document.createElement("section");card.className="x-box experiment-review";
    card.innerHTML='<h2>实验比较</h2><label>比较类型<select>'+Object.entries(types).map(([k,t])=>'<option value="'+k+'">'+t+'</option>').join("")+'</select></label>'+
-     '<div class="ex-plan"></div><p>在本机读取 studio-report.json，不上传。可以从不同目录逐份添加。</p>'+
+     '<div class="ex-plan"></div><p>报告只在浏览器中解析，不上传。可以从不同目录逐份添加。</p>'+
      '<label>实验报告<input type="file" accept=".json" multiple aria-label="选择实验报告"></label>'+
      '<label hidden>添加下一份报告<input type="file" accept=".json" aria-label="选择对照报告"></label>'+
      '<button type="button">清空并重新选择</button><div aria-live="polite"></div>';

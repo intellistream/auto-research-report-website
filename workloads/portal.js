@@ -40,7 +40,7 @@ async function catalog() {
 import {build,dataset,useSpec} from "./recipe.js";
 import {traffic} from "./traffic.js";
 import {records} from "./notebook.js";
-import {initBridge,links,goLocal} from "./bridge.js";
+import {links} from "./bridge.js";
 import {inspect} from "./analysis.js";
 import {templates,own} from "./materials.js";
 import {forecast} from "./growth.js";
@@ -49,22 +49,15 @@ import {board} from "./exchange.js";
 function sections(){
   const growth=document.getElementById("view-growth");
   growth.insertAdjacentHTML("afterbegin",'<div class="site-build growth-actions"><a href="#growth/self">导入业务历史，检验预测 →</a></div>');
-  initBridge();guide();
+  guide();
 }
 function sources(body){
   const anchor=body.querySelector(".at-head")||body.firstElementChild;
   anchor?.insertAdjacentHTML("afterend",links([["local","核对自有数据集"],["recipe/own","用自己的文本构造"]]));
 }
-function reverse(parent,id){
-  const box=document.createElement("div");
-  box.className="site-build";
-  box.innerHTML=goLocal("catalog/mods/"+id,"按运行条件反查可试负载");
-  parent.append(box);
-}
-
 function show(key,id,step) {
   const root=document.getElementById("view-guide");
-  if(key==="runs")records(root,null,id==="receive"?step:null);
+  if(key==="runs")records(root,id,step);
   else if(key==="preview")templates(root);
   else if(key==="recipe"&&id==="own")own(root);
   else if(key==="recipe")build(root,id);
@@ -77,7 +70,7 @@ function show(key,id,step) {
 }
 
 async function start() {
-  window.studioSite={show,dataset,useSpec,board,reverse,forecast,sections,sources};
+  window.studioSite={show,dataset,useSpec,board,forecast,sections,sources};
   window.studioSnapshot=await catalog();
   connectDirectoryControls(document.querySelector(".app-shell"));
   await load("app.js");

@@ -1,0 +1,22 @@
+import pytest
+from fastapi import HTTPException
+from research_workbench.workload_receipts import Receipt, normalized, save
+from test_workload_receipts import receipt
+
+
+def test_goal_roundtrip_and_conflicts(tmp_path):
+    d = receipt()
+    d.update(version=2, submitted=d["planned"], finished=d["planned"])
+    old = Receipt(**d)
+    assert "goal" not in normalized(old)
+    good = Receipt(**d, goal="success:100")
+    assert normalized(good)["goal"] == "success:100"
+    db = tmp_path / "records.sqlite"
+    assert not save(db, "r", good)["duplicate"]
+    assert save(db, "r", good)["duplicate"]
+    with pytest.raises(HTTPException) as err:
+        save(db, "r", Receipt(**d, goal="ttft:1"))
+    assert err.value.status_code == 409
+    for bad in ("success:101", "correct:0", "x:20", "tail:-1", "ttft:1.5"):
+        with pytest.raises(ValueError):
+            Receipt(**d, goal=bad)

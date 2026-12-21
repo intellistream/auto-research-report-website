@@ -1,6 +1,6 @@
 import {localProfile} from "./local-profile.js";
-import {links,goLocal} from "./bridge.js";
-import {esc, localGuide, copyButton, configId} from "./shared.js";
+import {links} from "./bridge.js";
+import {esc, copyButton, configId} from "./shared.js";
 const base = ["GSM8K","LOCOMO","LONGALPACA","LONGBENCH","NATURALQUESTIONS","XLSUM","HUMANEVAL","MBPP","BIGCODEBENCH","DS1000","REPOBENCH","XSUM","MULTINEWS","LONGWRITER","QASPER"];
 const visual = ["CHARTQA","DOCVQA"];
 const withReference = ["LONGALPACA","XLSUM","HUMANEVAL","MBPP","BIGCODEBENCH","DS1000","REPOBENCH","XSUM"];
@@ -136,7 +136,7 @@ export function build(root,selected){
   traceDraft=trace||null;
   root.innerHTML='<section class="portal-form"><h1>构造负载</h1>'+
     '<p>用一句话描述需求、从示例开始，或直接手动填写。核对分配后复制命令，在服务器选取真实材料。</p>'+
-    links([["recipe/own","导入文本与会话"],["preview","专用对照模板"]])+goLocal("recipe","使用在线助手与原件筛选")+
+    links([["recipe/own","导入文本与会话"],["preview","专用对照模板"]])+
     '<label>用自然语言描述负载<textarea id="request" maxlength="1000" rows="2" placeholder="'+presets[1]+'"></textarea></label>'+
     '<div class="site-line"><button id="parse">填入条件</button><button id="edit" class="minor">直接手动设置</button><a href="#instances">从已有负载选择 →</a></div>'+
     '<div class="site-line examples">'+["长度与到达","多源混合","图文问答","共享前缀"].map((k,i)=>'<button class="minor" data-example="'+i+'">'+k+'</button>').join("")+'</div>'+
@@ -152,7 +152,7 @@ export function build(root,selected){
     grid("pairs","共享对数","",0,12497500)+grid("extra","每源额外候选数",32,0,5000,"required")+'</div></details>'+
     '<div class="summary" aria-live="polite"></div><button type="submit">确认条件，生成服务器命令</button></form>'+
     '<div class="portal-output" aria-live="polite"></div>'+
-    localGuide("recipe","自带材料、在线助手和原件预览怎么用？")+'</section>';
+    '</section>';
   const $=s=>root.querySelector(s), form=$("form"), out=$(".portal-output"), parts=$("#parts"), unit=$("[name=unit]");
   const rows=()=>[...parts.children];
   const values=node=>Object.fromEntries([...node.querySelectorAll("input,select")].filter(e=>e.value!=="").map(e=>[e.name,e.type==="number"?+e.value:e.value]));
@@ -226,7 +226,7 @@ export function build(root,selected){
     return spec;
   }
 
-  let version=0, blocked=false;
+  let version=0, blocked=false, lastPreview="", lastValid=null;
   function update(){
     version++;out.replaceChildren();draft=null;
     const single=rows().length===1;
@@ -240,7 +240,7 @@ export function build(root,selected){
     }
     const summary=$(".summary"), send=$('[type="submit"]');send.disabled=true;
     try{
-      if(blocked)throw Error("请先将文字填入条件，或选择手动设置。");
+      if(blocked)throw Error("请点击上方「填入条件」，或选择「直接手动设置」。");
       if(!form.checkValidity())throw Error("请按字段范围补齐数字。");
       const spec=read(), {sources,views}=window.studioSnapshot.length_pair;
       $(".refs").hidden=!Object.keys(values($(".refs"))).length&&(spec.mix||!withReference.includes(spec.pool));
@@ -261,19 +261,27 @@ export function build(root,selected){
       summary.innerHTML='<strong>预计分配 '+spec.count+' 条请求</strong>'+lines.join("")+
         '<small>这里显示计划。服务器复核原件、分词器、去重和材料是否足够，缺少材料时停止。'+
         (counts.some(([k])=>visual.includes(k))?"图文使用固定视觉处理器，执行端需另行确认多模态支持。":"")+'</small>';
-      draft=spec;send.disabled=false;
-    }catch(e){summary.textContent=e.message;}
+      lastPreview=summary.innerHTML;lastValid=structuredClone(spec);draft=spec;send.disabled=false;
+    }catch(e){
+      summary.innerHTML='<p role="alert"><strong>当前条件还不能生成命令。</strong> '+esc(e.message)+'</p>'+
+        (lastPreview?'<p>下面是上一次有效分配，新条件尚未生效。</p>'+lastPreview+'<button type="button" class="minor">恢复这次分配</button>':'');
+      if(lastValid)summary.querySelector("button").onclick=()=>{
+        blocked=false;$("#request").value="";$("#intent").textContent="已恢复上一次有效分配。";set(lastValid);
+      };
+    }
   }
   function apply(example=false){
     blocked=true;update();
     try{
       const spec=parseIntent($("#request").value,keys,example?initial("GSM8K"):read());
+      if(!Number.isInteger(spec.count)||spec.count<1||spec.count>5000)throw Error("请求总数应为 1 到 5,000 条。原条件未改变。");
+      allocate(spec);
       blocked=false;set(spec);
       $("#intent").textContent=draft?"已填入下方表单，请核对来源、数量和长度。":"请检查下方标出的冲突。";
     }catch(e){$("#intent").textContent=e.message;}
   }
   $("#parse").onclick=()=>apply();
-  $("#request").oninput=()=>{blocked=!!$("#request").value.trim();$("#intent").textContent="";update();};
+  $("#request").oninput=()=>{blocked=!!$("#request").value.trim();$("#intent").textContent=blocked?"点击「填入条件」更新下方分配。":"";update();};
   $("#edit").onclick=()=>{blocked=false;$("#request").value="";$("#intent").textContent="";update();form.scrollIntoView();};
   root.querySelectorAll("[data-example]").forEach(b=>b.onclick=()=>{$("#request").value=presets[+b.dataset.example];apply(true);});
   $("#more").onclick=()=>{
@@ -293,26 +301,27 @@ export function build(root,selected){
       const config=await configId(spec);
       const cmd=window.Studio.recipe.serverCommand(spec,false,trace&&!trace.example?config:null);
       if(version!==revision||!root.contains(out))return;
-      out.innerHTML='<h2>在服务器构造与核验</h2><p>在有权使用原件且<button type="button" class="text-action" data-guide="server">已安装工作台和 benchmark</button> 的 Bash 环境执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
+      out.innerHTML='<h2>在服务器构造与核验</h2><p>在有权使用原件且<button type="button" class="text-action" data-guide="server">已安装实验工具</button> 的 Bash 环境执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
         '<button type="button">复制构造命令</button><details><summary>查看命令</summary><pre></pre></details>';
       out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button:not(.text-action)"),out.querySelector("pre"));
-      if(trace&&!trace.example)out.querySelector("p").insertAdjacentHTML("afterbegin",'<b>先在服务器将 STUDIO_TRACE 设置为刚刚分析的匿名文件路径。</b> 命令仅携带配比和校验摘要，逐行数据由本机读取。');
+      if(trace&&!trace.example)out.querySelector("p").insertAdjacentHTML("afterbegin",'<b>先在服务器将 STUDIO_TRACE 设置为刚刚分析的匿名文件路径。</b> 命令仅携带配比和校验摘要，逐行数据由实验服务器读取。');
       window.Studio.experiment.mount(out,{custom:true,config,recipe:trace?null:spec});
       localProfile(out,config,allocate(spec),trace?.example);
       const info=out.querySelector(".private-profile");
-      if(!trace?.example||!info.querySelector("table"))out.querySelector(".experiment-steps").before(info);
+      if(trace?.example&&info.querySelector("table"))out.prepend(info);
+      else out.querySelector(".experiment-steps").before(info);
       out.querySelector(".experiment-steps").open=true;
       out.scrollIntoView({block:"start"});
-    }catch{if(version===revision)out.textContent="无法计算配置摘要，请通过 HTTPS 或本机地址访问。";}
+    }catch{if(version===revision)out.textContent="生成命令失败，请确认网站使用 HTTPS，刷新后重新检查条件。";}
   };
   $("#intent").textContent=start.note||"";
   set(start.spec);
   if(trace){
     const note=document.createElement("section");
     note.className="private-profile";
-    note.innerHTML="<h3>按原时刻组合 · "+trace.timeline.length+" 条独立文本</h3>"+
+    note.innerHTML="<h3>保留原来的节奏 · "+trace.timeline.length+" 条独立文本</h3>"+
       "<p>保留原始间隔和每个时刻对应的长度档。起点归零，持续 "+trace.timeline.at(-1)[0]+" ms。按长度就近配对，实际偏差在构造后计算。</p>"+
-      '<button type="button" class="minor">解除时序绑定，改用自定义配比</button>';
+      '<button type="button" class="minor">改用自己的配比和时间</button>';
     form.before(note);
     for(const node of [...root.querySelectorAll(".portal-form > *")]){
       if(node===form||node===note)break;

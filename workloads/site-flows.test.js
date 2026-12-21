@@ -52,7 +52,6 @@ import {gunzipSync} from "node:zlib";
 import {imageSlots,validateRows} from "./materials.js";
 import {agent,sessions} from "./analysis.js";
 import {rolling} from "./growth.js";
-import {portURL} from "./bridge.js";
 import examples from "./examples.json";
 
 it("ships the public scope consistently in the catalog, screening, evidence and charts",()=>{
@@ -87,9 +86,6 @@ it("separates overlapping tools, missing periods and observed spans",()=>{
   data[17]=null;
   expect(rolling(data,3,1).forecast).toBe(null);
   expect(rolling(Array(20).fill(100),3,1).forecast).toBe(null);
-  expect(portURL("8765","runs")).toBe("http://127.0.0.1:8765/studio/#runs");
-  expect(portURL("8765@remote","runs")).toBe("");
-  expect(portURL("8765","https://example.com/")).toBe("");
 });
 
 import {installPlan,installer} from "./install.js";
