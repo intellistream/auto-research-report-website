@@ -1,3 +1,6 @@
+.topic-dir-summary[aria-hidden="true"] { visibility: hidden; }
+.topic-dir-summary[aria-hidden="true"] strong { min-height: 1lh; }
+
 .topic-skeleton-tabs {
   display: flex;
   align-items: center;

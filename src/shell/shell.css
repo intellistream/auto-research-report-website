@@ -271,6 +271,12 @@
 
 /* Main Workspace */
 .site-reader-tools:empty { display: none; }
+/* Reserve the in-flow notes row (12px inset + 44px button) until the tools mount. */
+@media screen and (max-width: 1240px) {
+  [data-edition="workbench"] .site-reader-tools:empty + .docx-main:has(.topic-dir-hero, .reader-v3) {
+    margin-block-start: 56px;
+  }
+}
 .site-workspace {
   flex: 1;
 }
