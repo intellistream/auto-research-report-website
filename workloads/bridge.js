@@ -18,9 +18,9 @@ export function initBridge(){
   dialog.className="portal-form studio-local";
   dialog.innerHTML='<form method="dialog"><button class="minor">关闭</button></form><h1>打开完整工作台</h1>'+
     '<p>读取本机原件、查看服务器历史或使用在线助手时，打开你自己运行的工作台。页面不会自动连接或提交请求。</p>'+
-    '<label>要打开的功能<select></select></label><label>本机端口<input type="number" min="1024" max="65535" step="1" required value="8765"></label>'+
+    '<label>要打开的功能<select></select></label><label>本机端口<input type="number" min="1024" max="65535" step="1" required placeholder="终端显示的端口"></label>'+
     '<a class="site-link" target="_blank" rel="noopener noreferrer">在新标签页打开</a><small role="status"></small>'+
-    '<details><summary>第一次使用，怎样启动？</summary><p>在已按<button type="button" class="text-action" data-guide="server">安装手册</button>准备工作台、固定读取器和所需资源的环境执行。没有授权时请勿启用在线模型。</p>'+
+    '<details><summary>首次启动或连接失败？检查服务和端口</summary><p>在已按<button type="button" class="text-action" data-guide="server">安装手册</button>准备工作台、固定读取器和所需资源的环境执行。没有授权时请勿启用在线模型。</p>'+
     '<pre></pre><p>如果服务运行在服务器上，先通过 SSH 将它转发到本机。上方填写本机端口。确认端口属于自己的工作台。</p></details>';
   document.body.append(dialog);
   const port=dialog.querySelector("input"),select=dialog.querySelector("select"),link=dialog.querySelector("a");
@@ -28,7 +28,7 @@ export function initBridge(){
     const url=portURL(port.value,select.value);
     if(url)link.href=url;else link.removeAttribute("href");
     link.textContent=url?"打开"+select.selectedOptions[0].textContent+" ↗":"请填写有效端口";
-    dialog.querySelector("small").textContent=url;
+    dialog.querySelector("small").textContent=url||"请先启动自己的工作台，填写终端中的本地端口。";
     dialog.querySelector("pre").textContent=url?"python -I -m llm_serving_workloads.studio serve --port "+Number(port.value):"";
   }
   port.oninput=select.onchange=update;
@@ -36,7 +36,7 @@ export function initBridge(){
     const [key,id]=location.hash.slice(1).split("/");
     const chosen=route||({recipe:"recipe",preview:"preview",report:"report",analysis:"analysis",runs:"runs",growth:"growth",local:"local"})[key];
     select.replaceChildren();
-    if(!chosen&&["instances","profiles","catalog","factors","study"].includes(key)&&id&&portURL(port.value,location.hash.slice(1)))
+    if(!chosen&&["instances","profiles","catalog","factors","study"].includes(key)&&id&&portURL("8765",location.hash.slice(1)))
       select.add(new Option("当前页面",location.hash.slice(1)));
     for(const [k,v] of places)select.add(new Option(v,k));
     if(chosen&&places.some(x=>x[0]===chosen))select.value=chosen;

@@ -1,3 +1,4 @@
+import {suggestMix} from "./local-profile.js";
 import recorder from "./assets/capture_trace.py?raw";
 import {download,localGuide,esc} from "./shared.js";
 import {links} from "./bridge.js";
@@ -76,10 +77,12 @@ export function readTrace(raw){
 }
 const q=(v,k)=>v.length?v.slice().sort((a,b)=>a-b)[Math.ceil(v.length*k)-1]:null;
 const num=n=>n==null?"未知":n.toLocaleString("zh-CN");
+// Keep validated anonymous input only in this tab's memory.
+let previous=null;
 export function traffic(root,mode){
   root.innerHTML='<section class="portal-form"><h1>分析流量</h1><p>从实际请求中找出忙在哪里。比较请求最密的一秒和输入量最大的一秒，再决定要复测的负载。</p>'+
     links([["report/sessions","多轮会话"],["report/agent","Agent 调用链"],["growth/self","业务预测"]])+
-    '<div class="site-line"><button id="demo">先看示例结果</button><a href="#recipe">直接构造负载 →</a></div>'+
+    '<div class="site-line"><button id="demo">先看示例结果</button><a href="#recipe">直接构造负载 →</a><button id="clear-trace" class="minor">清除本次流量</button></div>'+
     '<h2>1　采集哪些数据</h2><p>已有匿名日志可直接导入。每条记录给出从同一起点算起的到达时间 <code>arrival_ms</code> 和输入长度 <code>input_tokens</code>。时间单位为毫秒，长度单位为 token。</p>'+
     '<div class="site-line"><button id="collector">下载 Python 采集器</button><button class="minor" id="csv">下载 CSV 模板</button></div>'+
     '<details id="setup"><summary>没有现成日志？查看接入代码和操作步骤</summary>'+
@@ -90,7 +93,7 @@ export function traffic(root,mode){
     '<p>流式请求需在块内读完并取实际用量。采集器会记录异常状态。可选字段包括 output_tokens（实际输出）、image_count（图片数）、status（终态）、prefix_group（匿名共享组）。未知值请省略。</p>'+
     '<p>想量首字延迟时，用同一脚本中的 GatewayTrace，在网关入口和首块真正发出时分别打点。仅有请求总时长推不出首字延迟。</p>'+
     '<pre>from capture_trace import GatewayTrace\ngw = GatewayTrace()\nkey = gw.begin(input_tokens=512)  # 换成实际数值\n# 发出第一个输出块时\ngw.mark(key, "first_output")\n# 完成时，失败则改为 failed 或 timeout\ngw.mark(key, "completed", output_tokens=36)\n# 等待收尾并确认有权保存后\ngw.save("gateway.json", authorized=True, limit_ms=1000)</pre></details>'+
-    '<h2>2　导入脱敏文件</h2><p>在业务环境检查并去掉正文、账号、地址和密钥。按允许的方式把脱敏文件带到当前电脑，选择文件即可分析。所有数据只在当前标签页处理，不上传、不保存。不能带出内网的文件请留在本地工作台。</p>'+
+    '<h2>2　导入脱敏文件</h2><p>在业务环境检查并去掉正文、账号、地址和密钥。按允许的方式把脱敏文件带到当前电脑，选择文件即可分析。所有数据只在当前标签页处理，不上传，分析结果仅留在内存，刷新或清除后丢弃。不能带出内网的文件请留在本地工作台。</p>'+
     '<code>{"arrival_ms":1200,"input_tokens":512,"output_tokens":36}</code>'+
     '<label>选择 JSONL、JSON 或 CSV 文件（最多 8 MiB）<input id="trace" type="file" accept=".jsonl,.ndjson,.json,.txt,.csv"></label>'+
     '<details><summary>或粘贴匿名请求</summary><textarea rows="4" maxlength="200000" aria-label="匿名请求"></textarea><button id="paste">分析粘贴内容</button></details>'+
@@ -122,15 +125,29 @@ export function traffic(root,mode){
       if(!chart.includes(t))chart.push(t);
       out.innerHTML='<h2>3　'+(example?'示例 · ':'')+num(data.length)+' 次请求尝试，'+num(bins.size)+' 个有请求的秒窗</h2>'+
         '<div class="site-grid">'+[["请求最多",r.sec+" 秒 · "+r.n+" 条"],["已知输入量最大",known.length?t.sec+" 秒 · "+num(t.tokens)+" token":"未知"],
-          ["输入长度的中位数 / P95",num(q(known,.5))+" / "+num(q(known,.95))+" token"],["输出长度的中位数 / P95",num(q(outputs,.5))+" / "+num(q(outputs,.95))+" token"]].map(([title,value])=>'<div>'+title+'<strong>'+value+'</strong></div>').join("")+'</div>'+
+          ["输入长度 P50 / P95（最近秩）",num(q(known,.5))+" / "+num(q(known,.95))+" token"],["输出长度 P50 / P95（最近秩）",num(q(outputs,.5))+" / "+num(q(outputs,.95))+" token"]].map(([title,value])=>'<div>'+title+'<strong>'+value+'</strong></div>').join("")+'</div>'+
         '<p>输入有记录 '+known.length+' 条，输出有记录 '+outputs.length+' 条，标记失败或未结束 '+failed+' 条，明确有图 '+images+' 条。'+
         (groups.size?[...groups.values()].filter(x=>x>1).length+' 个共享组出现多次。仍需缓存命中计数。':'')+
         (events?'按尝试计数，含重试。'+waits.length+' 条记录到首块，首字 P95 为 '+num(q(waits,.95))+' ms。':'')+'</p>'+
         '<p>'+(complete?(same?"两个峰值有重合。先固定输入分布，改变发送速率，检查排队和首字延迟。":"两个峰值出现在不同窗口。建议分别复现密集请求与大输入量，在同一个服务上比较排队和首字延迟。"):"有请求缺少输入长度，无法判断两个峰值是否重合。请补采缺失的输入量。")+' 并列时展示最早窗口。</p>'+
         '<div class="bars"><strong>最密集的五个时间窗及输入峰值窗</strong>'+chart.sort((a,b)=>a.sec-b.sec).map(x=>'<div>'+x.sec+' 秒 <progress value="'+x.n+'" max="'+r.n+'"></progress> '+x.n+' 条 <progress value="'+x.tokens+'" max="'+(t.tokens||1)+'"></progress> '+(x.count?num(x.tokens):"未知")+' token</div>').join("")+'</div>'+
-        '<p>下一步可以先用公开材料近似忙时的请求量，再调整输入长度和来源。这里只带入一秒内的数量与平均速率，原文、时序和长度分布都不会转入。</p>'+
+        '<p>只想测试最忙的一秒？可用 GSM8K 匀速施压，仅保留请求数。</p>'+
         '<div class="site-line"><button id="rebuild">按请求峰值构造负载</button><a href="#instances">选择实验负载 →</a> <a href="#catalog">查看优化方向 →</a></div>';
+      const extra=document.createElement("details");
+      extra.innerHTML="<summary>只测请求峰值</summary>";
+      const row=out.querySelector("#rebuild").parentElement;
+      extra.append(row.previousElementSibling,row);
+      const mix=!events&&suggestMix(data,window.studioSnapshot.length_pair.sources);
+      if(mix){
+        const card=document.createElement("section");card.className="private-profile";
+        card.innerHTML="<h3>按输入长度匹配公开材料</h3><p>"+mix.parts.map(esc).join(" ＋ ")+"</p>"+
+          "<p>按短、中、长三档的条数和平均长度选材。默认每秒 1 条，不继承原始时间、语义或共享关系。</p><button>调整配比与发送方式</button>";
+        card.querySelector("button").onclick=()=>useSpec(mix.spec,"已按输入长度分档选材。请核对各来源条件和到达方式。");
+        out.append(card);
+      }
       reproduce(out,data,events,example);
+      out.append(extra);
+      previous={text,example,pasted:paste.value===text};
       const rebuild=$("#rebuild");
       if(r.n>5000){rebuild.disabled=true;rebuild.textContent="超过 5,000 条，请选择更小的实验规模";}
       rebuild.onclick=()=>useSpec({mode:"pool_recipe",pool:"GSM8K",count:r.n,rate_rps:r.n,filters:{},seed:42,max_new_tokens:128,timing:"uniform"},
@@ -139,17 +156,22 @@ export function traffic(root,mode){
     }catch(e){out.textContent="请检查文件。"+e.message;}
   }
   const paste=$("textarea");
-  paste.oninput=()=>{revision++;file.value="";out.replaceChildren();};
+  paste.oninput=()=>{previous=null;revision++;file.value="";out.replaceChildren();};
   $("#demo").onclick=()=>{
     revision++;file.value="";paste.value="";
     show(JSON.stringify([64,128,64,4096].map((input_tokens,i)=>({arrival_ms:[0,100,300,1200][i],input_tokens}))),true);
   };
-  $("#paste").onclick=()=>{revision++;file.value="";show(paste.value);};
+  $("#paste").onclick=()=>{previous=null;revision++;file.value="";show(paste.value);};
   file.onchange=async()=>{
-    const id=++revision,f=file.files[0];out.replaceChildren();paste.value="";
+    previous=null;const id=++revision,f=file.files[0];out.replaceChildren();paste.value="";
     if(!f)return;
     if(f.size>maxBytes){out.textContent="文件超过 8 MiB，请先截取有效窗口。";return;}
-    try{const text=await f.text();if(id===revision)show(text);}
+    try{const text=await f.text();if(id===revision&&root.contains(out))show(text);}
     catch{if(id===revision)out.textContent="文件读取失败，请重新选择。";}
   };
+  $("#clear-trace").onclick=()=>{revision++;previous=null;paste.value="";file.value="";out.replaceChildren();};
+  if(previous){
+    if(previous.pasted){paste.value=previous.text;paste.closest("details").open=true;}
+    show(previous.text,previous.example);
+  }
 }

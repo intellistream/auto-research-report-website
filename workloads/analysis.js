@@ -138,8 +138,8 @@ export function inspect(root,kind){
 
 export function reproduce(out,data,events,example){
   const lab=document.createElement("details");
-  lab.className="traffic-controls";
-  lab.innerHTML='<summary>按原时刻复现、调整输入量或回测</summary>'+
+  lab.className="traffic-controls";lab.open=true;
+  lab.innerHTML='<summary>按原时刻匹配材料与检查偏差</summary>'+
     '<div class="site-grid">'+numberField("width","窗口长度（毫秒）",1000,1,86400000)+numberField("factor","输入长度乘数",2,1,128,"any")+
     numberField("budget","输出上限（token）",128,1,32767)+
     '<label>复现材料<select name="pool"><option value="MIXED_TEXT">多源公开文本</option><option>GSM8K</option><option>MULTINEWS</option><option value="DOCVQA_GSM8K">图文和文本</option></select></label></div>'+
@@ -164,8 +164,8 @@ export function reproduce(out,data,events,example){
       $(".pressure").textContent="输入量缺失或过大，无法试算。";return;
     }
     const peak=Math.max(...present.map(b=>b.sum));
-    history=bins.map((b,i)=>b.n&&!b.missing&&lo+(i+1)*w<=hi?b.sum:null);
-    $(".pressure").textContent="有完整输入计数的 "+present.length+" 个非空窗口，最高输入 "+peak+" token。固定时刻，假设长度变成 "+f+" 倍，峰值约 "+Math.round(peak*f)+" token。末尾不足一窗的观测、空窗和缺计数窗口在回测时记为缺测。";
+    history=bins.map((b,i)=>(b.n||lab.querySelector('[name="consent"]').checked)&&!b.missing&&lo+(i+1)*w<=hi?b.sum:null);
+    $(".pressure").textContent="有完整输入计数的 "+present.length+" 个非空窗口，最高输入 "+peak+" token。固定时刻，假设长度变成 "+f+" 倍，峰值约 "+Math.round(peak*f)+" token。完整覆盖已确认时空窗计零。未确认的空窗、残窗和缺失计数保留为未知。";
     $(".series").disabled=!history.some(Number.isFinite);
   }
   lab.oninput=update;update();

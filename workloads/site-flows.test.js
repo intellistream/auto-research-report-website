@@ -118,3 +118,23 @@ it("launches a pinned read-only MCP with matching editor and terminal options",(
   expect(embedded.workload.length).toBe(1397);
   expect(embedded.source.map(r=>r.id).sort()).toEqual(JSON.parse(gunzipSync(readFileSync("workloads/assets/catalog.json.gz"))).sources.map(s=>s.id).sort());
 });
+
+import {validateProfile,suggestMix} from "./local-profile.js";
+
+it("keeps single-source edits and rejects contradictory prefix and exact output",()=>{
+  const prior=parseIntent("GSM8K 20条，输入至少300，输出最多90",ids);
+  expect(parseIntent("GSM8K 每秒2条",ids,prior)).toMatchObject({count:20,filters:{min_input_tokens:300},max_new_tokens:90,rate_rps:2});
+  expect(()=>parseIntent("共享前缀32 token，共享前缀64 token，共享4对",ids)).toThrow();
+  expect(()=>parseIntent("输出长度为512 token",ids)).toThrow();
+  expect(parseIntent("输出最多512 token",ids).max_new_tokens).toBe(512);
+});
+it("conserves sample counts across length bands and rejects foreign profiles",()=>{
+  const rows=[100,100,2000,5000].map(input_tokens=>({input_tokens}));
+  const m=suggestMix(rows,{A:{hist:[[100,2]]},B:{hist:[[2100,3]]},C:{hist:[[5000,4]]}});
+  expect(allocate(m.spec)).toEqual([["A",2],["B",1],["C",1]]);
+  expect(suggestMix([{input_tokens:1,prefix_group:"g1"}],{})).toBe(null);
+  const p={schema:"studio-local-profile/1",config_id:"b".repeat(64),manifest_sha256:"a".repeat(64),count:2,lengths:{A:[[110,2]]},runtime:"not_executed",peaks:[{width_ms:1000,requests:1}]};
+  expect(validateProfile(p,p.config_id,[["A",2]]).rows.length).toBe(1);
+  expect(()=>validateProfile(p,"c".repeat(64),[["A",2]])).toThrow();
+  expect(()=>validateProfile(p,p.config_id,[["A",3]])).toThrow();
+});

@@ -16834,6 +16834,9 @@ Studio.sentenceInputs={marcoPanel,marcoInit,mount:d=>{bank=d;},source,panel,init
       'recipe check "$out/config.json"',
       'recipe build "$out/config.json" --allow-materials --output "$out/plan" > "$out/receipt.json"',
       benchmark + ' -m vllm_hust_benchmark.studio_plan "$out/plan" --receipt "$out/receipt.json"',
+      'if '+benchmark+' -m vllm_hust_benchmark.studio_plan --help | grep -q -- --profile; then',
+      '  '+benchmark + ' -m vllm_hust_benchmark.studio_plan "$out/plan" --receipt "$out/receipt.json" --profile > "$out/profile.json"',
+      'else echo "旧版 benchmark 不支持 profile.json，请更新后再查看分布。" >&2; fi',
       benchmark + ' -m vllm_hust_benchmark.studio_results "$out/plan" --receipt "$out/receipt.json" --output "$out/roster.json"',
       'if [ "${STUDIO_PREFLIGHT:-0}" = 1 ]; then',
       '  ' + benchmark + ' -m vllm_hust_benchmark.studio_transport "$out/plan" --receipt "$out/receipt.json" --model "${STUDIO_MODEL:?}" --port "${STUDIO_PORT:?}" --max-requests "${STUDIO_REQUESTS:?}" --max-output-tokens "${STUDIO_OUTPUT_CAP:?}" --duration-s "${STUDIO_SECONDS:?}" --parallel "${STUDIO_PARALLEL:?}" --timeout-s "${STUDIO_TIMEOUT:?}" --max-failures "${STUDIO_FAILURES:?}"',
@@ -24191,8 +24194,8 @@ gateway.save("window.json", authorized=True, limit_ms=500)</pre>
       : links;
     const tasks=[
       ["catalog","按优化方向选负载","从 15 个技术方向查找研究问题、候选负载与对照方法。","研究方向"],
-      ["catalog/mods","按 MOD 找负载","查实现、仓库和使用条件，找到适合做对照的负载。","优化实现"],
-      ["instances","使用已有负载","比较请求内容、发送顺序和参数，选一套配置。","负载库"],
+      ["catalog/mods","按优化实现（MOD）找负载","查看适用条件、仓库和需要验证的负载。","优化实现"],
+      ["instances","挑选实验负载","比较请求内容、发送顺序和参数，选一套配置。","负载库"],
       ["library","研究数据集","按名称查找数据集，查看分布、可用负载和实验方法。","数据集"],
       ["factors","查负载因素","了解每个指标怎么算、能否控制、会影响什么。","指标定义"],
       ["growth","研究负载演进","根据历史数据调整未来场景，找出可能遇到的瓶颈。","趋势与假设"],
@@ -24200,7 +24203,7 @@ gateway.save("window.json", authorized=True, limit_ms=500)</pre>
     ];
     home.innerHTML = `<section class="rs-hero intro-home">
       <div><h1>大模型推理负载研究</h1>
-      <p>选择实验负载，调整请求内容和发送方式，生成可复验的对照组。</p></div>
+      <p>从现有负载开始，或用自己的需求和流量构造负载。选好实验组后，可以直接运行，也可以对比优化效果。</p></div>
       <div class="rs-pills">${readOnly?'<a class="rs-go" href="#catalog">浏览优化方向</a>':'<a class="rs-go" href="#recipe">构造负载 →</a><a class="rs-plain" href="#report">分析流量 →</a>'}</div></section>
       <div class="study-links">${tasks.map(([key,title,sub])=>`<a href="#${key}"><b>${title} ↗</b><span>${sub}</span></a>`).join("")}</div>
 `;
@@ -25392,11 +25395,11 @@ Studio.planRelations={"472":{"sha":"0c99091d89ef88904d466e6d9c1e47a25e747250416a
     if(!t)return "";
     const unit=t.hasTokens?"输入 token":"条记录";
     const plot=j=>{
-      const max=Math.max(1,...t.windows.map(v=>v[j]));
+      const peak=Math.max(0,...t.windows.map(v=>v[j])),max=peak||1;
       return '<div class="wp-strip" data-y="'+j+'">'+t.windows.map((v,i)=>{
         const text=fmt(t.first+i*t.step)+" – "+fmt(t.first+(i+1)*t.step)+" ms · "+fmt(v[0])+" 条"+(t.hasTokens?" · "+fmt(v[1])+" token":"");
         return '<button type="button" aria-label="'+h(text)+'" title="'+h(text)+'"><i style="height:'+100*v[j]/max+'%"></i></button>';
-      }).join("")+'</div>';
+      }).join("")+'</div><div style="display:flex;justify-content:space-between;font-size:.84em"><span>'+fmt(t.first)+' ms</span><span>峰值 '+fmt(peak)+(j?" token":" 条")+'</span><span>'+fmt(t.first+t.windows.length*t.step)+' ms</span></div>';
     };
     return '<h4>到达时间轴</h4><p>首条 '+fmt(t.first)+' ms，末条 '+fmt(t.last)+' ms。每格 '+fmt(t.step)+' ms，指向或点选查看数值。</p>'+
       '<div class="wp-y">记录数</div>'+plot(0)+(t.hasTokens?'<div class="wp-y">输入 token</div>'+plot(1):"")+
@@ -26170,15 +26173,21 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
       if(g){
         scope.textContent=(plot?.selectedOptions[0]?.text||g.file)+" · 待实测";
         const max=Studio.workloadPlots.sample(g,"输入长度|token")?.max;
-        if(max<=4096&&items.some(x=>mods.get(x.id).match_rule==="compression"))
+        if(max!=null&&max<=4096&&items.some(x=>mods.get(x.id).match_rule==="compression"))
           node(list,"p","当前最长输入 "+max.toLocaleString("zh-CN")+" token，未超过 PyramidKV 的 4,096 token 门槛。"+(Studio.pyramidScreen.summary(g)?"过线 0 / "+g.n+" 条。":""));
         else if(max==null&&items.some(x=>mods.get(x.id).match_rule==="compression"))
           Studio.pyramidScreen.detail(list,g);
         else if(items.length&&!choices.length)
-          node(list,"p","这组负载暂无满足条件的推荐。");
+          node(list,"p","当前组缺少对应的触发依据。可跑基线或改选实验组。");
       }
       const grid=node(list,"div");
       grid.className="mm-grid";
+      const grade=x=>{
+        const m=mods.get(x.id);
+        return [x.direct,x.files.length>1,["distance","prefix","pipeline","compression","dependency","transfer","mixed"].includes(m.match_rule),m.evidence.visibility!=="unverified"].join("/");
+      };
+      if(choices.length>3&&grade(choices[2])===grade(choices[3]))
+        node(list,"p","第 3 项和后续候选有同级依据。前三仅为展示顺序，尚无同条件收益排名。");
       choices.slice(0,3).forEach(x=>card(grid,x));
       if(choices.length>3){
         const more=node(list,"details");
@@ -26261,7 +26270,7 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
         record.local.recipe==="I05"?["同时到达","A 先到","B 先到"]:["匀速到达","突发到达","按长度排序"];
       ["baseline","candidate","contrast"].forEach((name,i)=>groupLabels[name+".plan.jsonl"]=labels[i]);
     }
-    const select=Studio.experiment.mount(section,{config:key,selectFile,eligible,groups,groupLabels});
+    const select=Studio.experiment.mount(section,{config:key,selectFile,eligible,groups,groupLabels,mode:record.local.mode});
     // Specialized groups still have evidence, even without a generic command picker.
     if(!select){
       if(plot)selectFile();
@@ -28552,15 +28561,15 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
       return {ref:f.ref,name:fName(f),n,widest,comparable,plans,layer:Studio.navAtlas.layer(f.id),kind:n?"source":plans?"plan":"measure"};
     });
     const types=[["source","数据集已有统计"],["plan","组合负载计划"],["measure","其他指标与测量要求"]];
-    const options=kind=>Studio.navAtlas.layers.map(([title],i)=>{
-      const group=items.filter(x=>x.kind===kind&&x.layer===String(i+1));
-      return group.length?'<optgroup label="'+h(title)+'">'+opts(group.map(x=>[x.ref,x.name]),initial)+'</optgroup>':"";
+    const options=(kind,term="")=>Studio.navAtlas.layers.map(([title],i)=>{
+      const group=items.filter(x=>x.kind===kind&&x.layer===String(i+1)&&normalize(x.name+x.ref).includes(normalize(term)));
+      return group.length?'<optgroup label="'+h(title)+'">'+opts(group.map(x=>[x.ref,x.name+(x.n?" · "+x.n+" 个来源，最大可比组 "+x.widest:"")]),initial)+'</optgroup>':"";
     }).join("");
     root.innerHTML='<header class="dataset-start"><h1>数据集</h1>'+
       '<nav class="browse-switch"><button id="fx-browse">数据集目录</button><button id="fx-compare">按因素比较</button></nav></header>'+
       '<section class="at-panel" id="fx-main"><div class="data-pick">'+
       '<label>数据类型<select id="fx-kind">'+opts(types,items.find(x=>x.ref===initial).kind)+'</select></label>'+
-      '<label>选择因素<select id="fx-factor"></select></label><span id="fx-count"></span></div>'+
+      '<label>搜索因素<input type="search" id="fx-search" placeholder="名称或编号"></label><label>选择因素<select id="fx-factor"></select></label><span id="fx-count"></span></div>'+
       '<div class="so-aggregate"></div><div id="fx-chart"></div></section>'+
       panel("查找数据集","点击名称查看分布、可用负载与构造方式。",'<div class="at-tools"><label>查找数据集<input type="search" id="fx-find" placeholder="名称或类别"></label><label>范围<select id="fx-filter">'+opts([["all","全部数据集"],["selected","所选因素 · 单来源分布"],["combined","所选因素 · 参与组合计划"],["ready","有已验证的构造配置"],["request","有通用脚本可回放请求"],["adapters","可绑定三个适配器回放"],["special","只有专用输入或计划"],["partial","初始读取有缺口"],["supplement","有专项数据或历史统计"],["restricted","仅有材料说明与使用条件"],["noProfile","初始分析缺统一字段"]])+'</select></label></div><div class="fx-summary"><span id="fx-total" role="status"></span><button id="fx-export">下载筛选后的来源说明</button></div><div id="at-sources"></div>',"directory");
     const normalize=value=>String(value).toLowerCase().replace(/[._⁃–—\s-]/g,"");
@@ -28617,7 +28626,20 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
       Studio.sessionObs.chart(root.querySelector(".so-aggregate"),choice.value);chart(root.querySelector("#fx-chart"),choice.value,choice.value===initial&&args[0]!=="project"?args[1]:null,args[2]);directory();};
     choice.onchange=()=>{history.replaceState(null,"","#library/"+choice.value);open();};
     find.oninput=filter.onchange=directory;
-    kind.onchange=()=>{choice.innerHTML=options(kind.value);choice.selectedIndex=0;choice.onchange();};
+    const search=root.querySelector("#fx-search");
+    search.oninput=()=>{
+      const before=choice.value;
+      choice.innerHTML=options(kind.value,search.value);
+      if(!choice.options.length){
+        root.querySelector("#fx-count").textContent="本类没有匹配的因素，请换个关键词或切换数据类型。";
+        root.querySelector("#fx-chart").replaceChildren();
+        root.querySelector(".so-aggregate").replaceChildren();
+        return;
+      }
+      choice.value=[...choice.options].some(o=>o.value===before)?before:choice.options[0].value;
+      choice.onchange();
+    };
+    kind.onchange=()=>{search.value="";search.oninput();};
     const tabs=showList=>{
       root.querySelector("#at-directory").hidden=!showList;
       root.querySelector("#fx-main").hidden=showList;
@@ -29783,7 +29805,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    return Studio.experimentIndex[config]??[];
  }
  let pending=null;
- function mount(parent,{config,selectFile,eligible,groups=[],groupLabels={},prefix=false,custom=false,recipe=null}){
+ function mount(parent,{config,selectFile,eligible,groups=[],groupLabels={},prefix=false,custom=false,recipe=null,mode=""}){
    if(window.studioSnapshot&&!window.studioSite)return;
    pending=null;
    const files=prefix?[["concentrated.requests.jsonl",18,576],["interleaved.requests.jsonl",18,576]]:
@@ -29791,7 +29813,19 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    const d=document.createElement("details");d.className="experiment-steps";
    parent.append(d);
    if(!files.length){
-     d.innerHTML="<summary>如何运行这份负载？</summary><p>这份配置没有通过通用请求预检。可先用上方命令生成并核对材料。调度计划、原生任务和专用输入须使用对应执行器，不能直接发送给模型。</p>";
+     const reason={
+       placement_pair:"这是放置计划。需准备适配器、设备映射和放置执行器。",
+       team_pair:"这是多智能体计划。需按任务依赖调度各角色，记录每次实际调用。",
+       dag_pair:"这是调用依赖图。需由工作流执行器保留前驱关系与等待时间。",
+       elastic_pair:"这是伸缩过程。需记录实例就绪时刻、副本数和排队行为。",
+       speech_pair:"需要音频原件、转录服务和语音评分程序。",
+       acoustic_pair:"需要音频原件和匹配的特征提取器。",
+       visual_control_pair:"需要对应图像和视觉处理器，纯文本回放会丢失模态。",
+       parallel_pair:"需要在服务端配置并行拓扑并分别核实部署。",
+       serving_pair:"需要独立部署及明确的服务条件。"
+     }[mode]||"该输入没有登记通用回放协议。请先核对材料格式和专用执行方式。";
+     d.open=true;
+     d.innerHTML="<summary>仅支持材料核对 · 暂无通用运行命令</summary><p>"+h(reason)+"</p>";
      return;
    }
    const manual=prefix||custom;
@@ -29814,7 +29848,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      '<label><span class="ex-caption">MOD（可选）</span><select class="ex-mod"></select></label><label hidden>第二个实现<select class="ex-second"></select></label></div>'+
      '<label class="ex-manual"><input type="checkbox"> 自行指定其他 MOD（含负对照）</label>'+
      '<p class="ex-limit"></p><p class="ex-condition" role="status"></p><div class="ex-bind"></div>'+
-     '<p>直接运行负载时保留「不启用 MOD」。做优化对照时，请在服务器上切换实现，保持其他实验条件一致。</p>'+
+     '<p>单跑保留「不启用 MOD」。对照实验须在服务器切换实现，核对生效配置、各进程加载状态和触发计数。命令只记录实验组别。</p>'+
      '<details class="ex-settings"><summary>先设置哪些变量？</summary><p>在同一 Bash 终端指定下列值。不要填密钥或请求正文。</p><dl>'+
      (custom?'<dt>STUDIO_DIR</dt><dd>上一步输出的目录，包含 plan 和 receipt.json。</dd>':prefix?'<dt>STUDIO_PLAN、STUDIO_MANIFEST</dt><dd>构造结果中的 directory 和 manifest_sha256。</dd>':'<dt>work</dt><dd>沿用上方构造命令设置的临时目录。</dd>')+
      '<dt>STUDIO_MODEL、STUDIO_PORT</dt><dd>服务模型别名和本机端口。</dd><dt>STUDIO_ENV</dt><dd>本次环境标识。模型版本、硬件、并行度、引擎或冷热状态变化时请更换，使用字母、数字、点、短横线或下划线。</dd>'+
@@ -30004,7 +30038,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      '</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+h(x)+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>';
    const headings=records.map(x=>title[x.arm]);
    const delta=(x,y)=>x==null||y==null||!x?"—":((y-x)/x>0?"+":"")+n((y-x)/x*100)+"%";
-   const metrics=[["成功请求","ok"],["首字中位数 · ms","ttft"],["逐 token 中位数 · ms","tpot"],["端到端 P95 · ms","tail"],
+   const metrics=[["成功请求","ok"],["首字 P50 · ms","ttft"],["逐 token P50 · ms","tpot"],["端到端 P95 · ms","tail"],
      ["成功输出 · token/s","rate"],["发送偏差 P95 · ms","lag"],["已报告缓存占比 · %","cache"]];
    const results=metrics.map(([label,key])=>[label,...ms.map(x=>n(x[key])),...(b?[delta(ms[0][key],ms[1][key])]:[])]);
    if(a.score)results.push(["任务正确率",...records.map(r=>n(r.score.correct_fraction*100)+"%"),...(b?[n((b.score.correct_fraction-a.score.correct_fraction)*100)+" 个百分点"]:[])]);
@@ -30045,7 +30079,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        const s=stats(x.rows.filter(r=>test(value(r))));
        mix.push([label,title[x.arm],s.ok+" / "+s.n,n(s.lag),n(s.ttft),n(s.tail),n(s.cache)]);
      }
-     root.querySelector(".ex-bands").innerHTML=table(["范围","组别","成功 / 计划","发送偏差 P95 · ms","首字中位数 · ms","端到端 P95 · ms","缓存占比 %"],mix)+
+     root.querySelector(".ex-bands").innerHTML=table(["范围","组别","成功 / 计划","发送偏差 P95 · ms","首字 P50 · ms","端到端 P95 · ms","缓存占比 %"],mix)+
        (axis==="cache"?"<p>缓存是运行时观测，缺失计数的请求未分组。两次运行的组内成员可能不同。</p>":"")+
        (distinct.size===1?"<p>本批该因素只有一个值，无法比较不同档位。</p>":"");
    };
@@ -30105,7 +30139,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      ordered=groups.flatMap(([off,on])=>checkPair(off,on));
    }
    const m=ordered.map(r=>stats(r.rows));
-   const metrics=[["输入中位数 · token","input"],["首字中位数 · ms","ttft"],["逐 token 中位数 · ms","tpot"],["端到端 P95 · ms","tail"],["成功输出 · token/s","rate"],["已报告缓存 · %","cache"]];
+   const metrics=[["输入 P50 · token","input"],["首字 P50 · ms","ttft"],["逐 token P50 · ms","tpot"],["端到端 P95 · ms","tail"],["成功输出 · token/s","rate"],["已报告缓存 · %","cache"]];
    if(a.score){m.forEach((s,i)=>s.grade=100*ordered[i].score.correct_fraction);metrics.push(["任务正确率 · %","grade"]);}
    const delta=(x,y)=>x==null||y==null?null:y-x;
    const lines=metrics.map(([title,key])=>{

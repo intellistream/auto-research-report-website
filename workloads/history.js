@@ -99,11 +99,11 @@ function info(r){
 function rowContent(r){
   return '<div class="record-stats">'+[
     ["成功 / 计划", r.success+" / "+r.planned],
-    ["首字中位数",r.ttft_ms==null?"未知":metric(r.ttft_ms)+" ms"],
+    ["首字 P50",r.ttft_ms==null?"未知":metric(r.ttft_ms)+" ms"],
     ["输出吞吐",r.elapsed_ns?metric(r.output_tokens*1e9/r.elapsed_ns)+" token/s":"未知"],
     ["正确率",r.correct==null?"未评分":metric(100*r.correct/r.planned)+"%"]
   ].map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join("")+'</div>'+
-    '<p>端到端 P95 '+metric(r.tail_ms)+' ms　逐 token 中位数 '+metric(r.tpot_ms)+' ms</p>'+
+    '<p>端到端 P95 '+metric(r.tail_ms)+' ms　逐 token P50 '+metric(r.tpot_ms)+' ms</p>'+
     '<p>摘要未核实机制触发，不进入实测排名。'+(r.success<r.planned?"未成功 "+(r.planned-r.success)+" 条，延迟仅统计成功请求。":"")+'</p>';
 }
 
@@ -175,7 +175,7 @@ export function timeline(parent,challenge=null){
       $(".import-label").hidden=review;
       $(".reviewers").hidden=!page.reviewer;
       $(".reviewers").textContent=review?"返回我的记录":"查看组员回传";
-      $(".source-info").textContent=review?"组员已回传的实验 · 仅限指定审核人":"我回传的实验 · 仅本人和指定审核人可见";
+      $(".source-info").textContent=review?"组员已回传的实验 · 仅限指定审核人":"我回传的实验 · 仅本人和指定审核人可见 · 自报摘要，未核实机制触发";
       paint();
     }catch(e){
       if(ticket!==rev)return;

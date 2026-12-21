@@ -158,3 +158,24 @@ html[data-mode="snapshot"] .mast .studio-mode,[hidden].app-shell{display:none!im
 .records-list .entries:not(:has(.run-card)){color:#486181;padding:12px 0}
 .records-list .entries:empty{display:none}
 .records-list .record-info code{overflow-wrap:anywhere}
+
+.private-profile { margin:1.25rem 0; padding:1rem 1.25rem; border:1px solid #8aa6cf; border-radius:14px; }
+.private-profile h3 { margin:.5rem 0; }
+.private-profile label { display:flex; gap:1rem; align-items:center; flex-wrap:wrap; }
+.private-profile progress { flex:1; min-width:6rem; accent-color:#14786f; }
+.private-profile table { width:100%; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.private-profile :is(td,th) { text-align:right; padding:.35rem; }
+.private-profile th:first-child { text-align:left; }
+.private-profile div[role=status] { overflow-x:auto; }
+.private-profile button { margin:.25rem; }
+.site-build button:focus-visible,.portal-form button:focus-visible { outline:3px solid #eb9e25; outline-offset:3px; }
+@media (min-width:1100px) and (max-width:1550px){
+  .mast .mast-inner {gap:12px;}
+  .mast .mast-inner .main-nav button {padding-inline:8px;white-space:nowrap;}
+}
+@media (max-width:1099px){
+  .mast .mast-inner {flex-wrap:wrap;height:auto;}
+  .mast .mast-inner .main-nav {order:5;flex:1 0 100%;flex-wrap:wrap;overflow:visible;}
+  .mast .mast-inner .main-nav button {padding:6px 8px;height:auto;white-space:nowrap;}
+}
+.portal-output,.private-profile,.experiment-steps {scroll-margin-top:112px}

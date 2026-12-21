@@ -1,3 +1,4 @@
+import {localProfile} from "./local-profile.js";
 import {links,goLocal} from "./bridge.js";
 import {esc, localGuide, copyButton, configId} from "./shared.js";
 const base = ["GSM8K","LOCOMO","LONGALPACA","LONGBENCH","NATURALQUESTIONS","XLSUM","HUMANEVAL","MBPP","BIGCODEBENCH","DS1000","REPOBENCH","XSUM","MULTINEWS","LONGWRITER","QASPER"];
@@ -23,6 +24,8 @@ const inputFields = (source=false) => grid("min_input_tokens","输入下限（to
 export function parseIntent(raw, keys, current=initial("GSM8K")){
   let text=raw.normalize("NFKC").trim().toUpperCase();
   if(!text)throw Error("先写一句要求，或选下方的例子。");
+  if(/(?:精确|恰好|固定)?输出(?:长度)?\s*(?:为|恰好|等于|固定为?)?\s*\d/.test(text)&&!text.includes("最大输出"))
+    throw Error("实际输出长度由模型决定。若要限制生成量，请写“输出最多 512 token”。");
   const values={}, fields={}, filters={}, seen=[];
   const put=(o,k,v)=>{if(o[k]!=null&&o[k]!==v)throw Error("同一项出现不同的要求，请保留一种。");o[k]=v;};
   const take=(re,fn)=>{text=text.replace(re,(...a)=>{fn(...a);return " ";});};
@@ -33,10 +36,12 @@ export function parseIntent(raw, keys, current=initial("GSM8K")){
   take(/(?:每条|每次|单条)?\s*(?:最大)?输出(?:长度)?\s*(?:上限|最多|不超过|限制|<=|为)?\s*(\d+)/g,(_,n)=>put(fields,"max_new_tokens",+n));
   take(/(?:随机)?种子\s*(\d+)/g,(_,n)=>put(fields,"seed",+n));
   take(/(匀速|均匀|泊松|突发)(?:到达|发送)?/g,(_,t)=>put(fields,"timing",({"泊松":"poisson","突发":"burst"})[t]||"uniform"));
-  let width,pairs,each,unit;
-  take(/共享前缀\s*(\d+)/g,(_,n)=>{width=+n;});
-  take(/共享\s*(\d+)\s*对/g,(_,n)=>{pairs=+n;});
-  take(/各\s*(\d+)\s*(?:条|个|次)/g,(_,n)=>{each=+n;});
+  const specific={};
+  let unit;
+  take(/共享前缀\s*(\d+)/g,(_,n)=>{put(specific,"width",+n);});
+  take(/共享\s*(\d+)\s*对/g,(_,n)=>{put(specific,"pairs",+n);});
+  take(/各\s*(\d+)\s*(?:条|个|次)/g,(_,n)=>{put(specific,"each",+n);});
+  const {width,pairs,each}=specific;
   const ids=[...keys].sort((a,b)=>b.length-a.length);
   const names=new Map(ids.map(k=>[k.toUpperCase(),k]));
   const pattern=ids.map(k=>k.toUpperCase().replace(/[^\w~]/g,"\\$&")).join("|");
@@ -51,7 +56,9 @@ export function parseIntent(raw, keys, current=initial("GSM8K")){
   if(rest||(!seen.length&&!Object.keys(fields).length&&!Object.keys(filters).length&&pairs==null&&width==null))
     throw Error("未能完整识别"+(rest?"“"+rest.slice(0,56)+"”":"这句话")+"。原条件未改变。请按例句修改或手动设置。");
   if(seen.length===1&&unit==="percent"&&values[seen[0]]!==100)throw Error("单一来源应占 100%。");
-  const spec=seen.length?initial(seen.join("+")):structuredClone(current);
+  const same=!seen.length||seen.join("+")===current.pool;
+  if(!same&&current.selection)throw Error("请先解除数据页范围，再换来源。");
+  const spec=same?structuredClone(current):initial(seen.join("+"));
   const keysUsed=spec.pool.split("+");
   if(each!==undefined){
     if(unit)throw Error("请只用各组条数或各组相同数量。");
@@ -63,7 +70,7 @@ export function parseIntent(raw, keys, current=initial("GSM8K")){
   }
   Object.assign(spec,fields);Object.assign(spec.filters,filters);
   if(keysUsed.length>1||unit||width!=null||pairs!=null||each!=null){
-    if(!spec.mix||unit||each!=null)spec.mix={unit:unit||"equal",values:unit?values:Object.fromEntries(keysUsed.map(k=>[k,1]))};
+    if(!spec.mix||unit||each!=null)spec.mix={...spec.mix,unit:unit||"equal",values:unit?values:Object.fromEntries(keysUsed.map(k=>[k,1]))};
     if(width!=null||pairs!=null){
       if(width==null||pairs==null||![16,32,64,128,3840].includes(width))throw Error("请同时写共享前缀长度（16、32、64、128 或 3840 token）和共享对数。");
       spec.mix.sharing={tokens:width,pairs,extra:32};
@@ -127,7 +134,7 @@ export function build(root,selected){
     '<label>用自然语言描述负载<textarea id="request" maxlength="1000" rows="2" placeholder="'+presets[1]+'"></textarea></label>'+
     '<div class="site-line"><button id="parse">填入条件</button><button id="edit" class="minor">直接手动设置</button><a href="#instances">从已有负载选择 →</a></div>'+
     '<div class="site-line examples">'+["长度与到达","多源混合","图文问答","共享前缀"].map((k,i)=>'<button class="minor" data-example="'+i+'">'+k+'</button>').join("")+'</div>'+
-    '<small>浏览器按规则识别，不调用模型。写明来源会新建一份配置，只写参数会修改当前配置。</small><p id="intent" role="status"></p>'+
+    '<small>浏览器按规则识别，不调用模型。同来源只改指定参数。更换来源或选择示例会新建方案。</small><p id="intent" role="status"></p>'+
     '<form class="builder"><h2 id="r-pool-scope">数据来源与配比</h2><div id="scope-rule"></div><div id="parts"></div><div class="site-line"><button class="minor" type="button" id="more">＋ 添加来源</button>'+
     '<label id="ratio">分配方式<select name="unit"><option value="equal">均分</option><option value="percent">按百分比</option><option value="count">按条数</option></select></label></div>'+
     '<h2>请求与发送计划</h2><div class="site-grid main-params">'+grid("count","请求总数","",1,5000,"required")+inputFields()+grid("seed","随机种子","",0,2147483647,"required")+'</div>'+
@@ -251,18 +258,18 @@ export function build(root,selected){
       draft=spec;send.disabled=false;
     }catch(e){summary.textContent=e.message;}
   }
-  function apply(){
+  function apply(example=false){
     blocked=true;update();
     try{
-      const spec=parseIntent($("#request").value,keys,read());
+      const spec=parseIntent($("#request").value,keys,example?initial("GSM8K"):read());
       blocked=false;set(spec);
       $("#intent").textContent=draft?"已填入下方表单，请核对来源、数量和长度。":"请检查下方标出的冲突。";
     }catch(e){$("#intent").textContent=e.message;}
   }
-  $("#parse").onclick=apply;
+  $("#parse").onclick=()=>apply();
   $("#request").oninput=()=>{blocked=!!$("#request").value.trim();$("#intent").textContent="";update();};
   $("#edit").onclick=()=>{blocked=false;$("#request").value="";$("#intent").textContent="";update();form.scrollIntoView();};
-  root.querySelectorAll("[data-example]").forEach(b=>b.onclick=()=>{$("#request").value=presets[+b.dataset.example];apply();});
+  root.querySelectorAll("[data-example]").forEach(b=>b.onclick=()=>{$("#request").value=presets[+b.dataset.example];apply(true);});
   $("#more").onclick=()=>{
     const key=keys.find(k=>!rows().some(row=>row.querySelector("select").value===k));
     if(key){add(key);update();}
@@ -278,6 +285,7 @@ export function build(root,selected){
       out.innerHTML='<h2>在服务器构造与核验</h2><p>在有权使用原件且<button type="button" class="text-action" data-guide="server">已安装工作台和 benchmark</button> 的 Bash 环境执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
         '<button type="button">复制构造命令</button><details><summary>查看命令</summary><pre></pre></details>';
       out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button:not(.text-action)"),out.querySelector("pre"));
+      localProfile(out,config,allocate(spec));
       window.Studio.experiment.mount(out,{custom:true,config,recipe:spec});
       out.querySelector(".experiment-steps").open=true;
       out.scrollIntoView({block:"start"});

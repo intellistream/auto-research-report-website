@@ -3,7 +3,7 @@ import {download,esc,copyButton} from "./shared.js";
 
 const revision="23033ec40f18be2337c7dfe8e7229a0a26b6162f";
 export const publicScript="https://raw.githubusercontent.com/intellistream/auto-research-report-website/"+revision+"/workloads/workload_mcp.py";
-const scriptPin="572ee514fd6d5afedc3e5798f7b9abac4cc693463448ad0d90b69f34e482f3c8";
+const scriptPin="7ff4be4b23b6d37d22ffe25c4017ca1c3e05b6369abd62aaa07f86b4783cdeeb";
 const textBytes=s=>new TextEncoder().encode(s);
 const name="workload-public";
 const clients={
@@ -90,14 +90,14 @@ export function installer(client,windows){
 }
 export function setup(root){
   root.innerHTML='<h2>把负载工作台接入智能体</h2>'+
-    '<p>默认安装公开只读版，提供检索、MOD 双向查询和命令生成。无需私有仓库账号、API 密钥或推理服务器。</p>'+
+    '<p>本次预览请保存下方脚本并选择本机安装（89 个研究问题）。远程固定版仍为旧目录。公开版，提供检索、MOD 双向查询和命令生成。无需私有仓库账号、API 密钥或推理服务器。</p>'+
     '<div class="client-set" role="group" aria-label="选择智能体">'+Object.entries(clients).map(([k,[title]])=>'<button type="button" class="minor" data-client="'+k+'">'+title+'</button>').join("")+'</div>'+
-    '<label>连接方式<select id="edition"><option value="public">公开只读 · 固定版本</option><option value="local">公开只读 · 已保存到本机</option><option value="full">完整工作台 · 已安装到本机</option></select></label>'+
+    '<label>连接方式<select id="edition"><option value="public">旧目录 · 53 个方向</option><option value="local" selected>新版只读 · 已保存到本机</option><option value="full">完整工作台 · 已安装到本机</option></select></label>'+
     '<label class="script-path" hidden><span></span><input type="text" maxlength="500" autocomplete="off"></label>'+
     '<div class="mcp-action" aria-live="polite"></div>'+
     '<p class="mcp-deps"></p>'+
     '<div class="site-line"><button id="save-mcp" class="minor">保存公开服务到本机</button><a href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener noreferrer">安装 uv ↗</a></div>'+
-    '<details><summary>文件校验、权限和移除</summary><p>公开版脚本的 SHA-256</p><code>'+scriptPin+'</code>'+
+    '<details><summary>文件校验、权限和移除</summary><p>此页内置脚本的 SHA-256</p><code>'+scriptPin+'</code>'+
     '<p>核对安装项的名称、启动程序和参数。只保留信任的来源。无需开启自动批准。若已安装同名项，请先在客户端检查原配置，避免替换。移除时在客户端的 MCP 设置中删除对应服务，然后重启。</p>'+
     '<p>公开版不读取业务日志、个人实验记录或密钥。完整工作台也默认只读，实验与执行权限需另行明确授予。不要在客户端配置里加入执行授权参数。</p></details>';
   const $=s=>root.querySelector(s),mode=$("#edition"),field=$(".script-path input"),box=$(".mcp-action");
