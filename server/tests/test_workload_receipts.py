@@ -54,9 +54,7 @@ def members(tmp_path):
     )
     app = FastAPI()
     service.install(app)
-    a, b, cli = [
-        TestClient(app, base_url=auth.ORIGIN, follow_redirects=False) for _ in range(3)
-    ]
+    a, b, cli = [TestClient(app, base_url=auth.ORIGIN, follow_redirects=False) for _ in range(3)]
     root = auth.login(a, github, "admin").json()["member"]["user_id"]
     auth.admit(a, "alice")
     auth.login(b, github, "alice")
@@ -67,14 +65,10 @@ def members(tmp_path):
         feedback_reviewer_ids={root},
     )
     with closing(sqlite3.connect(path)) as control:
-        schema = list(
-            control.execute("SELECT name,sql FROM sqlite_master ORDER BY name")
-        )
+        schema = list(control.execute("SELECT name,sql FROM sqlite_master ORDER BY name"))
     app.include_router(build_workload_router(settings))
     with closing(sqlite3.connect(path)) as control:
-        assert schema == list(
-            control.execute("SELECT name,sql FROM sqlite_master ORDER BY name")
-        )
+        assert schema == list(control.execute("SELECT name,sql FROM sqlite_master ORDER BY name"))
     return a, b, cli
 
 
@@ -161,41 +155,21 @@ def test_receipt_store_refuses_alias_of_main_database(members, tmp_path):
     _, user, _ = members
     path = tmp_path / "workload-receipts.sqlite3"
     path.symlink_to(tmp_path / "workbench.sqlite3")
-    assert (
-        user.post(
-            ROOT + "/records", json=receipt(), headers=auth.csrf(user)
-        ).status_code
-        == 503
-    )
+    assert user.post(ROOT + "/records", json=receipt(), headers=auth.csrf(user)).status_code == 503
 
 
 @pytest.mark.parametrize("group", [None, "baseline.requests.jsonl"])
-def test_completed_baseline_and_conflicting_or_incomplete_legacy_summary(
-    members, group
-):
+def test_completed_baseline_and_conflicting_or_incomplete_legacy_summary(members, group):
     _, user, _ = members
     url = ROOT + "/records"
     row = dict(receipt(), arm="off", mod="baseline", group=group, success=4)
     legacy = dict(row, version=1)
     del legacy["submitted"], legacy["finished"]
-    assert (
-        user.post(
-            url, json=dict(legacy, success=2), headers=auth.csrf(user)
-        ).status_code
-        == 422
-    )
+    assert user.post(url, json=dict(legacy, success=2), headers=auth.csrf(user)).status_code == 422
     assert user.get(url).json()["items"] == []
-    assert (
-        user.post(url, json=legacy, headers=auth.csrf(user)).json()["duplicate"]
-        is False
-    )
+    assert user.post(url, json=legacy, headers=auth.csrf(user)).json()["duplicate"] is False
     assert user.post(url, json=row, headers=auth.csrf(user)).json()["duplicate"] is True
-    assert (
-        user.post(
-            url, json=dict(row, run="8" * 32), headers=auth.csrf(user)
-        ).status_code
-        == 200
-    )
+    assert user.post(url, json=dict(row, run="8" * 32), headers=auth.csrf(user)).status_code == 200
     assert len(user.get(url).json()["items"]) == 2
 
 
@@ -212,9 +186,7 @@ def test_old_unfinished_rows_hidden_in_both_views(members, tmp_path):
     assert not user.get(url).json()["items"]
     assert not admin.get(url + "?review=true").json()["items"]
     assert (
-        user.post(
-            url, json=dict(receipt(), result="e" * 64), headers=auth.csrf(user)
-        ).status_code
+        user.post(url, json=dict(receipt(), result="e" * 64), headers=auth.csrf(user)).status_code
         == 409
     )
     assert user.post(url, json=receipt(), headers=auth.csrf(user)).status_code == 200
