@@ -179,6 +179,7 @@ it.each([["viewer", false], ["researcher", true]] as const)("keeps %s (read-only
   expect(screen.queryByLabelText("添加表情回复")).toBeNull();
   fireEvent.click(screen.getByText("1 条回复"));
   await screen.findByText(reply.text);
+  expect(screen.queryByRole("textbox")).toBeNull();
   fireEvent.click(screen.getByTitle("陈"));
   expect(screen.queryByLabelText("添加表情回复")).toBeNull();
   expect(write).not.toHaveBeenCalled();
@@ -196,6 +197,40 @@ it("keeps a confirmed reaction if a slower read returns the old preview", async 
   await act(async () => finish(Response.json({ items: [{ ...first, text: "刷新后的内容", count: 2, anchor }], next: null })));
   await screen.findByText("刷新后的内容");
   expect(screen.getByTitle("我、陈").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("keeps the focused comment and caret during session checks, but only posts after confirmation", async () => {
+  const { write, state } = setup();
+  const editor = () => <TopicCommentForm visible selection={selection} />;
+  const { rerender } = render(editor());
+  await screen.findByText(reply.text);
+  const field = screen.getByRole("textbox") as HTMLTextAreaElement;
+  const send = field.form!.querySelector("button[type=submit]") as HTMLButtonElement;
+  fireEvent.change(field, { target: { value: "推理速度" } });
+  field.setSelectionRange(2, 2);
+
+  for (const pending of [{ validating: true, routineRevalidating: true }, { checkError: "offline" }]) {
+    vi.mocked(session.useWorkbenchSession).mockReturnValue({ ...state, ...pending });
+    rerender(editor());
+    expect(document.activeElement).toBe(field);
+    expect(field.selectionStart).toBe(2);
+    expect(field.disabled).toBe(false);
+    expect(send.disabled).toBe(true);
+    // The keyboard shortcut submits the form directly, even when its button is disabled.
+    fireEvent.submit(field.form!);
+    expect(write).not.toHaveBeenCalled();
+  }
+
+  fireEvent.change(field, { target: { value: "推理优化速度" } });
+  vi.mocked(session.useWorkbenchSession).mockReturnValue(state);
+  rerender(editor());
+  expect(document.activeElement).toBe(field);
+  expect(send.disabled).toBe(false);
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.click(send);
+  await waitFor(() => expect(field.value).toBe(""));
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(write.mock.calls[0][1].body)).text).toBe("推理优化速度");
 });
 
 it("retains the open picker across routine session checks without allowing unconfirmed writes", async () => {
