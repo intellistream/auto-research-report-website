@@ -33,8 +33,7 @@ export default function WorkbenchCommentPanel({
   sending, onSaving, onOpen, onClose, onToggleMarks, onActivate,
 }: Props) {
   const id = useId();
-  const state = useWorkbenchSession();
-  const member = state?.session?.member;
+  const member = useWorkbenchSession()?.session?.member;
   const canPost = member && member.role !== "viewer" && !member.read_only;
   const trigger = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -133,7 +132,7 @@ export default function WorkbenchCommentPanel({
             </button>
             {!showReplies && thread.id && <CommentReactions key={thread.id} id={thread.id}
               source={identity} anchor={thread.anchor} reactions={thread.reactions}
-              enabled={!!(selection && canPost && !state?.checking && !state?.validating && !state?.checkError)} />}
+              unavailable={!selection} />}
             {current && unavailable && <p role="status">找不到对应原文</p>}
             {selection && <button type="button" className="wb-comments-hint" disabled={sending}
               aria-expanded={showReplies} onClick={() => setExpanded(showReplies ? undefined : thread.anchor)}>

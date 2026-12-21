@@ -135,7 +135,7 @@ export function TopicCommentForm({ selection, visible, drafts, inPanel = false, 
         <div className="topic-avatar" aria-hidden>{Array.from(item.author)[0]}</div>
         <div className="discussion-message"><strong>{item.author}</strong><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>
           <p>{item.text}</p>
-          <CommentReactions id={item.id} source={dailyReportId} anchor={anchor} enabled={!!enabled} reactions={item.reactions} />
+          <CommentReactions id={item.id} source={dailyReportId} anchor={anchor} reactions={item.reactions} />
         </div>
       </li>)}
     </ol> : null}

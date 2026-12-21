@@ -30,7 +30,8 @@ function setup(role = "researcher", readOnly = false) {
   const api = new WorkbenchApi();
   const account = { csrf_token: "csrf", member: { user_id: "reader", role, read_only: readOnly } } as Session;
   api.adoptSession(account);
-  vi.spyOn(session, "useWorkbenchSession").mockReturnValue({ api, session: account } as session.WorkbenchSessionState);
+  const state = { api, session: account } as session.WorkbenchSessionState;
+  vi.spyOn(session, "useWorkbenchSession").mockReturnValue(state);
   const write = vi.fn(async (url: string, init: RequestInit) => {
     const { emoji, active } = JSON.parse(String(init.body));
     const id = url.split("/").at(-2);
@@ -40,7 +41,7 @@ function setup(role = "researcher", readOnly = false) {
     items: url.includes("preview=true") ? [{ ...first, count: 2, anchor }] : [first, reply], next: null,
   }));
   vi.stubGlobal("fetch", (url: string, init: RequestInit) => init.method === "GET" ? get(url) : write(url, init));
-  return { get, write };
+  return { get, write, state };
 }
 afterEach(() => {
   cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals();
@@ -142,4 +143,21 @@ it("keeps a confirmed reaction if a slower read returns the old preview", async 
   await act(async () => finish(Response.json({ items: [{ ...first, text: "刷新后的内容", count: 2, anchor }], next: null })));
   await screen.findByText("刷新后的内容");
   expect(screen.getByTitle("我、陈").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("retains the open picker across routine session checks without allowing unconfirmed writes", async () => {
+  const { write, state: original } = setup();
+  const { rerender } = render(<Panel />);
+  fireEvent.click(await screen.findByLabelText("添加表情回复"));
+  const option = await screen.findByText("🎉");
+  vi.mocked(session.useWorkbenchSession).mockReturnValue({ ...original, validating: true, routineRevalidating: true });
+  rerender(<Panel />);
+  expect(screen.getByText("🎉")).toBe(option);
+  fireEvent.click(option);
+  expect(write).not.toHaveBeenCalled();
+  vi.mocked(session.useWorkbenchSession).mockReturnValue(original);
+  rerender(<Panel />);
+  fireEvent.click(option);
+  await screen.findByTitle("我、陈");
+  expect(write).toHaveBeenCalledTimes(1);
 });
