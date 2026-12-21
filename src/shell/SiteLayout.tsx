@@ -266,7 +266,12 @@ export default function SiteLayout({
             <button
               type="button"
               className="site-search-trigger"
-              onClick={() => setSearchOpen(true)}
+              onClick={event => {
+                // WebKit can activate a button without focusing it. Remember this
+                // trigger just as we do for keyboard-initiated searches.
+                event.currentTarget.focus({ preventScroll: true });
+                setSearchOpen(true);
+              }}
               aria-label="全站搜索"
             >
               <Search size={15} aria-hidden />

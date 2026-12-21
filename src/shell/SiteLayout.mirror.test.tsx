@@ -26,6 +26,16 @@ afterEach(() => {
   vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks();
 });
 
+it("returns focus after a pointer opens search without first focusing the trigger", async () => {
+  show();
+  const trigger = screen.getByRole("button", { name: "全站搜索" });
+  fireEvent.click(trigger);
+  const input = await screen.findByRole("searchbox", { name: "全局搜索关键词" });
+  expect(document.activeElement).toBe(input);
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(document.activeElement).toBe(trigger);
+});
+
 it.each(["public", "enabled"])("links both navigation menus to the external inference lab in %s mode", async mode => {
   vi.stubEnv("VITE_WORKBENCH_MODE", mode);
   show();
