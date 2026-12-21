@@ -27,7 +27,8 @@ import WorkbenchSelectionAssistant from "./WorkbenchSelectionAssistant";
 import "./shell.css";
 import "../styles/edition.css";
 import "../styles/directories.css";
-import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
+import WorkbenchAccount from "./WorkbenchAccount";
+import SiteToast from "./SiteToast";
 
 function getPublicMirrorOrigin(): { href: string; host: string } | undefined {
   if (import.meta.env.VITE_WORKBENCH_MODE === "enabled") return undefined;
@@ -197,15 +198,11 @@ export default function SiteLayout({
         跳到正文
       </a>
 
-      {mirrorOrigin && (
-        <div className="site-mirror-banner" role="note" aria-label="公开档案镜像提示">
-          <div className="site-mirror-banner-inner">
-            此页为公开档案镜像。最新日报与研究工作台请访问{" "}
-            <a className="site-mirror-link" href={mirrorOrigin.href} target="_blank" rel="noopener noreferrer">{mirrorOrigin.host}<ArrowUpRight size={13} aria-hidden /></a>
-            。
-          </div>
-        </div>
-      )}
+      {mirrorOrigin && <SiteToast label="公开档案镜像提示">
+        公开档案镜像 · <a href={mirrorOrigin.href} target="_blank" rel="noopener noreferrer">
+          {mirrorOrigin.host}<ArrowUpRight size={13} aria-hidden />
+        </a>
+      </SiteToast>}
 
       <header className="site-header" onKeyDown={event => {
         if (event.key === "Escape" && mobileMenuOpen) {
@@ -307,8 +304,6 @@ export default function SiteLayout({
           </nav>
         )}
       </header>
-
-      <WorkbenchSessionNotice />
 
       <div className="docx-workspace site-workspace">
         <ReaderTools>

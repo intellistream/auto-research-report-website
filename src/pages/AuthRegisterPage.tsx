@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { loginRouteFor } from "./workbench-navigation";
-import { AuthCard, AuthNotices, PasswordField, StaticAuthCard, useAuthPage } from "./auth-page-ui";
+import { AuthCard, AuthPending, PasswordField, StaticAuthCard, useAuthPage } from "./auth-page-ui";
 import { usernameHint, usernameError, passwordError, displayNameError } from "./auth-validation";
 
 export default function AuthRegisterPage() {
@@ -22,7 +22,7 @@ function RegisterForm() {
     void submit(state => state.registerLocal(username, password, displayName.trim() || undefined));
   }
   return <AuthCard title="创建账号">
-    <AuthNotices state={state} />
+    <AuthPending state={state} />
     <form className="auth-form" aria-label="注册账号" onSubmit={register} noValidate>
       <div className="auth-field"><label htmlFor="register-username">用户名</label><input id="register-username" name="username" autoComplete="username" required value={username} disabled={submitting} autoCapitalize="none" spellCheck={false}
         aria-invalid={!!shownUsernameIssue} aria-describedby={shownUsernameIssue ? "register-username-error" : "register-username-hint"} onChange={event => setUsername(event.target.value)} />

@@ -3,7 +3,7 @@ import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Github } from "lucide-react";
 import { githubLoginHref, registerRouteFor } from "./workbench-navigation";
-import { AuthCard, AuthNotices, PasswordField, StaticAuthCard, useAuthPage } from "./auth-page-ui";
+import { AuthCard, AuthPending, PasswordField, StaticAuthCard, useAuthPage } from "./auth-page-ui";
 
 export default function AuthLoginPage() {
   return import.meta.env.VITE_WORKBENCH_MODE === "enabled" ? <LoginForm /> : <StaticAuthCard />;
@@ -19,7 +19,7 @@ function LoginForm() {
     void submit(state => state.loginLocal(username, password));
   }
   return <AuthCard title="登录">
-    <AuthNotices state={state} />
+    <AuthPending state={state} />
     <form className="auth-form" aria-label="用户名密码登录" onSubmit={login} noValidate>
       <div className="auth-field"><label htmlFor="login-username">用户名</label><input id="login-username" name="username" autoComplete="username" required value={username} disabled={submitting} autoCapitalize="none" spellCheck={false} onChange={event => setUsername(event.target.value)} /></div>
       <PasswordField id="login-password" label="密码" value={password} onChange={setPassword} autoComplete="current-password" disabled={submitting} />

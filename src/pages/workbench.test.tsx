@@ -439,8 +439,8 @@ describe("automatic session checks and failure-only retry", () => {
   it.each([
     [403, "member_not_allowed", "GitHub @controlled-a：当前 GitHub 账号尚未开通研究权限，请联系管理员。"],
     [403, "member_disabled", "GitHub @controlled-a：当前账号已停用，请联系管理员。"],
-    [401, "session_expired", "登录会话已过期，请重新登录。"],
-    [401, "session_revoked", "登录会话已失效，请重新登录。"],
+    [401, "session_expired", "登录已过期"],
+    [401, "session_revoked", "登录已失效"],
     [401, "oauth_failed", "本次 GitHub 登录未完成，请重新登录。"],
     [503, "github_unavailable", "GitHub 登录暂不可用，请稍后重新登录。"],
   ])("consumes %s/%s once in StrictMode and preserves the notice across ordinary anonymous checks", async (status, code, notice) => {
@@ -483,7 +483,7 @@ describe("automatic session checks and failure-only retry", () => {
     hook = (path) => path === "/api/session" ? new Promise((done) => { resolve = done; })
       : path.startsWith("/api/research/studies/s1/jobs?") ? Promise.resolve(json({ detail: { code: "session_revoked" } }, 401)) : undefined;
     fireEvent(window, new Event("focus")); await waitFor(() => expect(checks()).toBe(2));
-    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await screen.findByText("登录会话已失效，请重新登录。");
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await screen.findByText("登录已失效");
     await act(async () => { resolve(json(session)); });
     expect(screen.queryByText("第一份报告问题")).toBeNull(); expect(screen.queryByLabelText(/账号菜单 @/)).toBeNull();
     expect(screen.getByRole("link", { name: "使用 GitHub 账号登录" })).toBeTruthy();
@@ -492,7 +492,7 @@ describe("automatic session checks and failure-only retry", () => {
     show(); await screen.findByText("第二份报告问题");
     vi.spyOn(Date, "now").mockReturnValue(Date.parse("2100-01-01T00:00:00Z"));
     hook = (path) => path === "/api/session" ? Promise.reject(new TypeError("controlled offline")) : undefined;
-    fireEvent(window, new Event("focus")); await screen.findByText("登录会话已过期，请重新登录。");
+    fireEvent(window, new Event("focus")); await screen.findByText("登录已过期");
     expect(screen.queryByText("第一份报告问题")).toBeNull(); expect(screen.queryByLabelText(/账号菜单 @/)).toBeNull();
     expect(screen.getByText("无法连接登录服务，请检查网络后重试。")).toBeTruthy();
   });

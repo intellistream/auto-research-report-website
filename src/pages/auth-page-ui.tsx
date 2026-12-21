@@ -31,16 +31,10 @@ export function PasswordField({ id, label, value, onChange, autoComplete, disabl
     <button type="button" aria-label={`${visible ? "隐藏" : "显示"}${label}`} aria-pressed={visible} onClick={() => setVisible(old => !old)} disabled={disabled}>{visible ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}</button>
   </div>{hint && <small id={`${id}-hint`} className="auth-hint">{hint}</small>}{error && <p id={`${id}-error`} className="auth-field-error" role="alert">{error}</p>}</div>;
 }
-export function AuthNotices({ state }: { state: WorkbenchSessionState | null }) {
-  if (!state) return <LoadingSkeleton layout="inline" label="正在确认登录状态…" />;
-  return <>{state.checking && <LoadingSkeleton layout="inline" label="正在确认登录状态…" />}
-    {state.message && <div className="auth-notice" role="status"><p>{state.message}</p>
-      {state.loginDiagnosticId && <p>诊断号：{state.loginDiagnosticId}</p>}
-      {state.logoutRetry === null && <button className="auth-text-button" type="button" aria-label="关闭登录提示" onClick={state.clearLoginResult}>关闭</button>}
-    </div>}
-    {state.checkError && <div className="auth-notice auth-error" role="alert"><p>{state.checkError}</p><button className="auth-text-button" type="button" disabled={state.validating} onClick={() => void state.checkSession()}>{state.validating ? "正在检查…" : "重试"}</button></div>}
-    {state.logoutRetry !== null && <button className="auth-button" type="button" disabled={state.checking} onClick={() => void state.logout(state.logoutRetry!)}>重试退出</button>}
-  </>;
+export function AuthPending({ state }: { state: WorkbenchSessionState | null }) {
+  if (!state || state.checking) return <LoadingSkeleton layout="inline" label="正在确认登录状态…" />;
+  const { logoutRetry, logout } = state;
+  return logoutRetry === null ? null : <button className="auth-button" type="button" onClick={() => void logout(logoutRetry)}>重试退出</button>;
 }
 export function useAuthPage() {
   const state = useWorkbenchSession(), [params] = useSearchParams(), navigate = useNavigate();

@@ -265,14 +265,15 @@ describe("local login", () => {
     await act(async () => { resolve(anonymous()); }); expect(screen.getByTestId("identity").textContent).toBe(local.username); expect(screen.getByTestId("location").textContent).toBe("/research");
     expect(latestState?.checking).toBe(false); expect(latestState?.validating).toBe(false);
   });
-  it("shows OAuth notices only inside the card and clears them on successful local login", async () => {
+  it("shows a single OAuth notice outside the form and clears them on successful local login", async () => {
     sessionReply = () => json({ detail: { code: "oauth_failed", message: "SECRET" } }, 401); show(); await ready();
-    expect(screen.getAllByText("本次 GitHub 登录未完成，请重新登录。")).toHaveLength(1); expect(screen.queryByLabelText("账号状态")).toBeNull();
+    expect(screen.getAllByText("本次 GitHub 登录未完成，请重新登录。")).toHaveLength(1); const toast = screen.getByRole("status", { name: "账号状态" });
+    expect(screen.getByRole("main").contains(toast)).toBe(false);
     fillLogin(); fireEvent.click(screen.getByRole("button", { name: "登录" })); await waitFor(() => expect(screen.getByTestId("identity").textContent).toBe(local.username)); expect(latestState?.message).toBe("");
   });
-  it("retries session failures inside the card and avoids GitHub prefixes for local disabled accounts", async () => {
+  it("retries session failures from the shared toast and avoids GitHub prefixes for local disabled accounts", async () => {
     sessionReply = () => Promise.reject(new TypeError("SECRET")); show(); const retry = await screen.findByRole("button", { name: "重试" });
-    expect(screen.queryByLabelText("账号状态")).toBeNull(); sessionReply = () => json({ detail: { code: "member_disabled", username: local.username, github_login: null } }, 403); fireEvent.click(retry);
+    expect(screen.getByRole("alert", { name: "账号状态" }).contains(retry)).toBe(true); sessionReply = () => json({ detail: { code: "member_disabled", username: local.username, github_login: null } }, 403); fireEvent.click(retry);
     await screen.findByText("当前账号已停用，请联系管理员。"); expect(document.body.textContent).not.toContain("GitHub @");
   });
 });
@@ -421,7 +422,7 @@ describe.each(["login", "register"])("logout during local %s", kind => {
     await act(async () => { await latestState!.logout(all); });
     expect(latestState?.logoutRetry).toBe(all); expect(cookie).toBe(true);
     expect(latestState?.message).toContain("退出请求尚未确认");
-    expect(header().getByLabelText("退出尚未确认").textContent).toContain("退出待确认");
+    expect(header().getByRole("button", { name: /退出尚未确认.*重试退出/ })).toBeTruthy();
     expect(screen.getByTestId("identity").textContent).toBe("anonymous");
     const calls = fetcher.mock.calls.length;
     await act(async () => { resolveAuth(json(alice)); fireEvent(window, new Event("focus")); });

@@ -44,38 +44,6 @@
   transform: none;
 }
 
-.site-mirror-banner {
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--brand-soft);
-  color: var(--ink-secondary);
-  font-size: 12.5px;
-}
-
-.site-mirror-banner-inner {
-  max-width: var(--site-width);
-  margin-inline: auto;
-  padding: 7px var(--site-gutter);
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.site-mirror-link {
-  color: var(--brand-primary);
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.site-mirror-link:hover {
-  color: var(--brand-primary-hover);
-}
-
-.site-mirror-link svg {
-  display: inline;
-  margin-inline-start: 3px;
-  vertical-align: -2px;
-}
-
 /* Sticky Glassmorphic Header */
 .site-header {
   position: sticky;

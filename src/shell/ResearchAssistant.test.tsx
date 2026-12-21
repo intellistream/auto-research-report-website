@@ -8,7 +8,7 @@ import SiteLayout from "./SiteLayout";
 
 const { ask } = vi.hoisted(() => ({ ask: vi.fn() }));
 vi.mock("./chat-stream", () => ({ askAssistant: ask, maxQuestionLength: 8000 }));
-vi.mock("./WorkbenchAccount", () => ({ default: () => null, WorkbenchSessionNotice: () => null }));
+vi.mock("./WorkbenchAccount", () => ({ default: () => null }));
 let signal: AbortSignal;
 let emit: (text: string) => void;
 let finish: (result: { truncated: boolean }) => void;
