@@ -640,6 +640,12 @@ def test_sqlite_managed_prepare_deadline_before_http_is_resumable(billing_store)
     assert not store.stops[-1]["billing_unknown"] and not store.unknown
 
 
+def stage_timeouts(trigger):
+    # Only an actual deadline test needs a short timeout. In particular, the
+    # bridge raises TimeoutError *after* recording the native receipt.
+    return {"ingest_evidence": 0.5} if trigger == "timeout" else None
+
+
 @pytest.mark.parametrize("persisted", ["reserved", "none", "unknown_pending", "settled"])
 @pytest.mark.parametrize("trigger", ["timeout", "cancel", "runtime", "stage_error"])
 def test_sqlite_managed_exit_preserves_executor_delivery_state(billing_store, persisted, trigger):
@@ -659,7 +665,7 @@ def test_sqlite_managed_exit_preserves_executor_delivery_state(billing_store, pe
             raise RuntimeError("synthetic managed failure")
 
     executor = ManagedExecutor(billable=True, managed=True)
-    runner = WorkflowRunner(store, executor, timeouts={"ingest_evidence": 0.02})
+    runner = WorkflowRunner(store, executor, timeouts=stage_timeouts(trigger))
     if trigger == "cancel":
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(runner.execute("owner", "run-1"))
@@ -693,7 +699,7 @@ def test_sqlite_runner_managed_exit_without_receipt_keeps_unknown(billing_store,
             raise RuntimeError("synthetic runner-managed failure")
 
     executor = UnmanagedExecutor(billable=True, managed=False)
-    runner = WorkflowRunner(store, executor, timeouts={"ingest_evidence": 0.02})
+    runner = WorkflowRunner(store, executor, timeouts=stage_timeouts(trigger))
     if trigger == "cancel":
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(runner.execute("owner", "run-1"))
@@ -848,7 +854,7 @@ def test_sqlite_bad_bridge_retains_native_receipt_without_artifact(
         store,
         executor,
         heavy_backend="sage",
-        timeouts={"ingest_evidence": 0.02},
+        timeouts=stage_timeouts(trigger),
         stage_runners={"sage": engine.SageStageRunner(BrokenBridge())},
     )
     if trigger == "external_cancel":
@@ -936,7 +942,7 @@ def test_sqlite_no_native_receipt_remains_unknown_even_if_bridge_swallows_error(
         store,
         executor,
         heavy_backend="sage",
-        timeouts={"ingest_evidence": 0.02},
+        timeouts=stage_timeouts(failure),
         stage_runners={"sage": engine.SageStageRunner(Swallow())},
     )
     asyncio.run(runner.execute("owner", "run-1"))
@@ -968,7 +974,7 @@ def test_sqlite_bridge_failure_before_capability_creates_no_unknown_debt(
         store,
         executor,
         heavy_backend="sage",
-        timeouts={"ingest_evidence": 0.02},
+        timeouts=stage_timeouts(trigger),
         stage_runners={"sage": engine.SageStageRunner(BeforeExecute())},
     )
     if trigger == "cancel":
