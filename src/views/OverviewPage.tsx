@@ -1,6 +1,6 @@
 import { Recovery } from "../shell/Recovery";
 import "./report-controls.css";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import ResearchIndex from "./ResearchIndex";
 import { useSearchParams } from "react-router-dom";
 import InferencePanorama from "./InferencePanorama";
@@ -15,7 +15,7 @@ export default function OverviewPage({
   result,
   onRetry,
 }: {
-  catalog: Catalog;
+  catalog?: Catalog;
   days: string[];
   result?: { data?: FlowIndex; error?: string };
   onRetry?: () => void;
@@ -25,7 +25,10 @@ export default function OverviewPage({
   const from = query.get("from") ?? "";
   const to = query.get("to") ?? "";
   const chartDay = query.get("chartDay");
-  const data = result?.data;
+  const data = catalog && result?.data;
+  // Only a retry in this visit should keep the recovery panel and draft mounted.
+  const [retried, setRetried] = useState(false);
+  const loading = !catalog || (!result && !retried);
 
   const scopedDays = useMemo(
     () => days.filter((day) => (!from || day >= from) && (!to || day <= to)),
@@ -33,6 +36,7 @@ export default function OverviewPage({
   );
 
   const { observations, entries, intros, papers } = useMemo(() => {
+    if (!catalog) return { observations: [], entries: [], intros: {}, papers: 0 };
     const activeDays = new Set(scopedDays);
     const indexedEntries = Array.isArray(data?.entries) ? data.entries : [];
     const observations = indexedEntries.filter(
@@ -54,8 +58,9 @@ export default function OverviewPage({
     return { observations, entries, intros, papers };
   }, [catalog, data, days, scopedDays, source, chartDay]);
 
-  const unavailable = !data ? (
-    <Recovery compact message="推理优化图暂时无法加载" busy={!result} onRetry={onRetry}
+  const unavailable = !loading && !data ? (
+    <Recovery compact message="推理优化图暂时无法加载" busy={!result}
+      onRetry={onRetry && (() => { setRetried(true); onRetry(); })}
       description={localReports ? "请检查本地日报导入结果。" : "你仍可阅读下方的日报和技术专题。"}
       detail={result?.error} />
   ) : undefined;
@@ -69,9 +74,10 @@ export default function OverviewPage({
         observations={observations}
         intros={intros}
         papers={papers}
+        loading={loading}
         unavailable={unavailable}
       >
-        <ResearchIndex catalog={catalog} days={days} data={data} />
+        {catalog && <ResearchIndex catalog={catalog} days={days} data={data} />}
       </InferencePanorama>
     </div>
   );

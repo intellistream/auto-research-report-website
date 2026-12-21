@@ -66,7 +66,7 @@ function ReportDatePicker({ days, value, label, onSelect }: {
   );
 }
 
-export default function OverviewFilters({ days }: { days: string[] }) {
+export default function OverviewFilters({ days, waiting = false }: { days: string[]; waiting?: boolean }) {
   const [query, setQuery] = useSearchParams();
   const [custom, setCustom] = useState(false);
   const [editing, setEditing] = useState<Bound | null>(null);
@@ -74,9 +74,9 @@ export default function OverviewFilters({ days }: { days: string[] }) {
   const source = query.get("source") ?? "";
   const from = query.get("from") ?? "";
   const to = query.get("to") ?? "";
-  const presets = [7, 14].filter((size) => days.length >= size);
+  const presets = [7, 14].filter((size) => waiting || days.length >= size);
   const preset = presets.find((size) => from === days[size - 1] && (!to || to === days[0]));
-  const expanded = custom || Boolean((from || to) && !preset);
+  const expanded = !waiting && (custom || Boolean((from || to) && !preset));
 
   function updateScope(values: Partial<Record<"source" | Bound, string>>) {
     const next = new URLSearchParams(query);
@@ -121,12 +121,12 @@ export default function OverviewFilters({ days }: { days: string[] }) {
         </div>
         <div className="segmented-pills" role="group" aria-label="快捷日期窗口">
           {presets.map(size => (
-            <button type="button" key={size} className="pill-btn" aria-pressed={!expanded && preset === size}
+            <button type="button" key={size} className="pill-btn" disabled={waiting} aria-pressed={!expanded && preset === size}
               onClick={() => applyPreset(size)}>近 {size} 期</button>
           ))}
           <button type="button" className="pill-btn" aria-pressed={!expanded && !from && !to}
             onClick={() => applyPreset()}>全部期次</button>
-          <button type="button" className="pill-btn" aria-pressed={expanded} aria-expanded={expanded}
+          <button type="button" className="pill-btn" disabled={waiting} aria-pressed={expanded} aria-expanded={expanded}
             aria-controls={id} onClick={() => expanded ? applyPreset() : setCustom(true)}>自定义</button>
         </div>
         <button type="button" className="filter-reset-btn" disabled={!source && !from && !to && !expanded}

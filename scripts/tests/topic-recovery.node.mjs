@@ -62,9 +62,19 @@ test("the overview retries just its failed index without losing the report links
     if (request.url().endsWith("/catalog.json")) catalogs++;
   });
   const index = "**/word-reports/flow-index.json";
-  await page.route(index, route => route.fulfill({ status: 503 }));
-  const url = origin + "/#/?from=2026-11-01";
-  await page.goto(url);
+  const gate = Promise.withResolvers();
+  await page.route(index, async route => {
+    await gate.promise;
+    await route.fulfill({ status: 503 });
+  });
+  await page.goto(origin + "/#/?from=2026-11-01", { waitUntil: "domcontentloaded" });
+  // Source filtering is usable while the chart is pending. Missing totals must not appear as zero.
+  const source = page.getByRole("group", { name: "社区来源" }).getByRole("button", { name: "vLLM", exact: true });
+  await source.click();
+  const url = page.url();
+  assert.match(new URL(url).hash, /[?&]source=/);
+  assert.equal(await page.locator(".mx-value, .mx-row").count(), 0);
+  gate.resolve();
   const issue = page.locator(".research-day").first();
   await issue.waitFor();
   const href = await issue.getAttribute("href");
@@ -74,7 +84,8 @@ test("the overview retries just its failed index without losing the report links
   await question.fill("KV Cache");
   await page.unroute(index);
   await page.getByRole("button", { name: "重试", exact: true }).press("Enter");
-  await page.locator(".mx-table").waitFor();
+  await page.locator(".mx-row").first().waitFor();
+  assert.equal(await source.getAttribute("aria-pressed"), "true");
   assert.equal(await question.inputValue(), "KV Cache");
   assert.equal(await issue.getAttribute("href"), href);
   assert.equal(page.url(), url);

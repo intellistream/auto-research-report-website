@@ -7,7 +7,7 @@ import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPa
 import type { TopicIndex } from "./TopicPages";
 import { loadTopicIndex } from "./topic-index";
 import TopicSkeleton from "./TopicSkeleton";
-import LoadingSkeleton from "../shell/LoadingSkeleton";
+import { RoutePending } from "../shell/LoadingSkeleton";
 import { ArchiveSkeleton, DailySkeleton } from "../views/ReportFrame";
 import { ArchivePage, DailyReportReader, OverviewPage, TopicDirectoryRoute } from "./reader-pages";
 import { Recovery } from "../shell/Controls";
@@ -103,12 +103,11 @@ export default function DocxPreview() {
   const day = requestedDay === "latest" ? days[0] : requestedDay;
   const title = sourceRoute ? "固定版本原文" : authRoute ? (pathname === "/login" ? "登录" : "注册")
     : feedbackRoute ? "内容反馈" : workloadRoute ? "负载分析" : groupRoute ? "组内 MOD"
-    : pathname === "/contributors" ? "贡献者" : workbenchRoute ? "研究助手" : "推理性能研报";
+    : pathname === "/contributors" ? "贡献者" : workbenchRoute ? "研究助手" : overview ? "推理优化全景" : "研报";
   const fallback = topicRoute ? <TopicSkeleton directory={topicDirectoryRoute} />
     : archive ? <ArchiveSkeleton />
     : daily ? <DailySkeleton day={day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : undefined} days={days} />
-    : <LoadingSkeleton title={title} label={`正在打开${title}…`}
-        layout={authRoute ? "form" : workloadRoute || groupRoute || overview ? "grid" : "page"} />;
+    : <RoutePending label={`正在打开${title}…`} />;
 
   function renderPage() {
     if (sourceRoute) return <Routes><Route path="/feedback-source/:id" element={<PinnedPublicPage />} /></Routes>;
@@ -133,12 +132,11 @@ export default function DocxPreview() {
         <Link to="/topics">浏览技术专题</Link>
       </Recovery>
     );
+    if (catalog && !days.length) return <Recovery message="暂无可用日报" onRetry={() => retry(n => n + 1)} />;
+    // Start the real cover as soon as its code is ready, independently of both indexes.
+    if (overview) return <OverviewPage catalog={catalog} days={days} result={flow}
+      onRetry={() => retryFlow(n => n + 1)} />;
     if (!catalog) return fallback;
-    if (!days.length) return <Recovery message="暂无可用日报" onRetry={() => retry(n => n + 1)} />;
-    if (overview) {
-      if (!flow && !flowAttempt) return fallback;
-      return <OverviewPage catalog={catalog} days={days} result={flow} onRetry={() => retryFlow(n => n + 1)} />;
-    }
     if (archive) return <ArchivePage catalog={catalog} days={days} />;
     return <ReaderRoute catalog={catalog} days={days} day={day ?? days[0]} />;
   }
