@@ -259,3 +259,17 @@ html[data-theme=dark] {
 
 .records-list [data-status="达到预期"] .run-status{background:#e7f6f0;color:#116044}
 .records-list [data-status="未达到预期"] .run-status{background:#fff0e6;color:#953609}
+.portal-form .capture-layers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,204px),1fr));gap:12px;margin:14px 0 24px}
+.portal-form .capture-layers button{display:flex;align-items:flex-start;flex-direction:column;gap:7px;padding:14px;text-align:left;white-space:normal;line-height:1.55;height:auto}
+.portal-form .capture-layers strong{font-size:17px;color:var(--brand-primary)}
+.portal-form .capture-layers span{font-size:14px;color:var(--ink-secondary);font-weight:400}
+.portal-form .capture-layers button[aria-pressed=true]{background:var(--brand-soft);border-color:var(--brand-primary);box-shadow:inset 0 0 0 1px var(--brand-primary)}
+.portal-form .collect pre{max-height:15rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.portal-form .pair-status code{overflow-wrap:anywhere}
+.portal-form #ask[hidden],.portal-form #ai-send[hidden],.portal-form .collect [hidden]{display:none!important}
+.portal-form .compose-choice{margin:18px 0}
+.portal-form .compose-choice button{flex:1 1 160px}
+.portal-form .collect .how{margin-bottom:8px}
+.portal-form .portal-output{scroll-margin-top:92px}
+.portal-form .outcome-heading h2{border:0;padding:0;margin:0}
+.portal-form .outcome-heading{justify-content:space-between;align-items:center}

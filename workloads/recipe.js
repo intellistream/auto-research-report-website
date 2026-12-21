@@ -1,5 +1,5 @@
 import {localProfile} from "./local-profile.js";
-import {links} from "./bridge.js";
+import {siteClient} from "./client.js";
 import {esc, copyButton, configId} from "./shared.js";
 const base = ["GSM8K","LOCOMO","LONGALPACA","LONGBENCH","NATURALQUESTIONS","XLSUM","HUMANEVAL","MBPP","BIGCODEBENCH","DS1000","REPOBENCH","XSUM","MULTINEWS","LONGWRITER","QASPER"];
 const visual = ["CHARTQA","DOCVQA"];
@@ -135,13 +135,12 @@ export function build(root,selected){
   const trace=start.trace;
   traceDraft=trace||null;
   root.innerHTML='<section class="portal-form"><h1>构造负载</h1>'+
-    '<p>用一句话描述需求、从示例开始，或直接手动填写。核对分配后复制命令，在服务器选取真实材料。</p>'+
-    links([["recipe/own","导入文本与会话"],["preview","专用对照模板"]])+
-    '<label>用自然语言描述负载<textarea id="request" maxlength="1000" rows="2" placeholder="'+presets[1]+'"></textarea></label>'+
-    '<div class="site-line"><button id="parse">填入条件</button><button id="edit" class="minor">直接手动设置</button><a href="#instances">从已有负载选择 →</a></div>'+
+    '<div class="site-line compose-choice"><button id="edit" aria-pressed="true">自己选数据集</button><button id="natural" class="minor" aria-pressed="false">用自然语言推荐</button></div>'+
+    '<section id="ask" hidden><label>想测试什么？<textarea id="request" maxlength="1000" rows="2" placeholder="例如，用长文档问答测试高峰时的首字延迟，共 20 条，每秒 4 条"></textarea></label>'+
+    '<div class="site-line"><button id="parse">推荐负载</button><span>明确的参数直接解析。需要 AI 选材时，只在确认后发送这句话。</span></div>'+
     '<div class="site-line examples">'+["长度与到达","多源混合","图文问答","共享前缀"].map((k,i)=>'<button class="minor" data-example="'+i+'">'+k+'</button>').join("")+'</div>'+
-    '<small>浏览器按规则识别，不调用模型。同来源只改指定参数。更换来源或选择示例会新建方案。</small><p id="intent" role="status"></p>'+
-    '<form class="builder"><h2 id="r-pool-scope">数据来源与配比</h2><div id="scope-rule"></div><div id="parts"></div><div class="site-line"><button class="minor" type="button" id="more">＋ 添加来源</button>'+
+    '<button id="ai-send" type="button" hidden>将需求发给站点 AI 推荐</button></section><p id="intent" role="status"></p>'+
+    '<form class="builder"><h2 id="r-pool-scope">数据集与配比</h2><div id="scope-rule"></div><div id="parts"></div><div class="site-line"><button class="minor" type="button" id="more">＋ 添加数据集</button>'+
     '<label id="ratio">分配方式<select name="unit"><option value="equal">均分</option><option value="percent">按百分比</option><option value="count">按条数</option></select></label></div>'+
     '<h2>请求与发送计划</h2><div class="site-grid main-params">'+grid("count","请求总数","",1,5000,"required")+inputFields()+grid("seed","随机种子","",0,2147483647,"required")+'</div>'+
     '<details id="r-visual" hidden><summary>图文处理参数</summary><div class="site-grid">'+grid("min_visual","视觉 token 下限",0,0,16384,"required")+grid("max_visual","视觉 token 上限",16384,0,16384,"required")+
@@ -159,7 +158,7 @@ export function build(root,selected){
   const fill=(node,data)=>node.querySelectorAll("input,select").forEach(e=>{e.value=data[e.name]??"";});
   function add(key,value=1,opt={}){
     const row=document.createElement("div");row.className="site-source";
-    row.innerHTML='<div class="site-line"><label>数据范围<select name="pool"></select></label><label class="weight">配额<input type="number" name="quota" min="1" max="5000"></label><button type="button" class="minor">移除</button></div>'+
+    row.innerHTML='<div class="site-line"><label>数据集<select name="pool"></select></label><label class="weight">配额<input type="number" name="quota" min="1" max="5000"></label><button type="button" class="minor">移除</button></div>'+
       '<details><summary>单独设置这一组的长度与发送时间</summary><div class="site-grid">'+inputFields(true)+grid("offset_ms","开始时间（毫秒）","",0,604800000)+'</div></details>';
     const pool=row.querySelector("select");
     for(const k of keys)pool.add(new Option(k.replace("~"," · "),k));
@@ -240,7 +239,7 @@ export function build(root,selected){
     }
     const summary=$(".summary"), send=$('[type="submit"]');send.disabled=true;
     try{
-      if(blocked)throw Error("请点击上方「填入条件」，或选择「直接手动设置」。");
+      if(blocked)throw Error("请点击上方「推荐负载」，或选择「自己选数据集」。");
       if(!form.checkValidity())throw Error("请按字段范围补齐数字。");
       const spec=read(), {sources,views}=window.studioSnapshot.length_pair;
       $(".refs").hidden=!Object.keys(values($(".refs"))).length&&(spec.mix||!withReference.includes(spec.pool));
@@ -280,10 +279,50 @@ export function build(root,selected){
       $("#intent").textContent=draft?"已填入下方表单，请核对来源、数量和长度。":"请检查下方标出的冲突。";
     }catch(e){$("#intent").textContent=e.message;}
   }
-  $("#parse").onclick=()=>apply();
-  $("#request").oninput=()=>{blocked=!!$("#request").value.trim();$("#intent").textContent=blocked?"点击「填入条件」更新下方分配。":"";update();};
-  $("#edit").onclick=()=>{blocked=false;$("#request").value="";$("#intent").textContent="";update();form.scrollIntoView();};
-  root.querySelectorAll("[data-example]").forEach(b=>b.onclick=()=>{$("#request").value=presets[+b.dataset.example];apply(true);});
+  const ai=$("#ai-send"),message=$("#intent"),ask=$("#ask");
+  function switchMode(natural){
+    ask.hidden=!natural;
+    for(const [b,active] of [[$("#edit"),!natural],[$("#natural"),natural]]){
+      b.classList.toggle("minor",!active);b.setAttribute("aria-pressed",String(active));
+    }
+    ai.hidden=true;
+    blocked=natural&&!!$("#request").value.trim();
+    message.textContent="";
+    update();
+    if(natural)$("#request").focus();
+  }
+  $("#natural").onclick=()=>switchMode(true);
+  $("#parse").onclick=()=>{
+    ai.hidden=true;
+    const raw=$("#request").value.trim();
+    apply();
+    if(blocked&&raw&&!binding&&message.textContent.startsWith("未能完整识别")){
+      if(location.origin!=="https://workbench.sage.org.ai"){
+        message.textContent+=" 自由描述需要登录研报站使用 AI，预览可试上面的例子。";return;
+      }
+      ai.hidden=false;
+      message.textContent="需要 AI 帮忙选择数据集。只发送上方需求，请不要包含业务原文、账号或密钥。";
+    }
+  };
+  ai.onclick=async()=>{
+    const raw=$("#request").value.trim(),ticket=version;
+    ai.disabled=true;message.textContent="正在选择数据集和配比…";
+    try{
+      const post=await siteClient();
+      if(ticket!==version||!ask.isConnected)return;
+      const result=await post("suggest",{request:raw});
+      if(ticket!==version||!ask.isConnected)return;
+      if(!result.recipe)throw Error("暂时没有合适组合，请调整条件。");
+      const spec=validateSuggestion(raw,result.recipe,keys);
+      blocked=false;set(spec);ai.hidden=true;
+      message.textContent=draft?"AI 建议 · "+result.reason+" 请核对下方来源和参数，确认后才生成命令。":"建议存在冲突，请检查下面的分配。";
+    }catch(e){
+      if(ticket===version)message.textContent=(e.name==="Error"?e.message:"推荐未完成，请直接设置条件。")+" 没有生成命令。";
+    }finally{ai.disabled=false;}
+  };
+  $("#request").oninput=()=>{ai.hidden=true;blocked=!!$("#request").value.trim();$("#intent").textContent=blocked?"点击「推荐负载」更新下方分配。":"";update();};
+  $("#edit").onclick=()=>switchMode(false);
+  root.querySelectorAll("[data-example]").forEach(b=>b.onclick=()=>{ai.hidden=true;$("#request").value=presets[+b.dataset.example];apply(true);});
   $("#more").onclick=()=>{
     const key=keys.find(k=>!rows().some(row=>row.querySelector("select").value===k));
     if(key){add(key);update();}
@@ -304,7 +343,7 @@ export function build(root,selected){
       out.innerHTML='<h2>在服务器构造与核验</h2><p>在有权使用原件且<button type="button" class="text-action" data-guide="server">已安装实验工具</button> 的 Bash 环境执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
         '<button type="button">复制构造命令</button><details><summary>查看命令</summary><pre></pre></details>';
       out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button:not(.text-action)"),out.querySelector("pre"));
-      if(trace&&!trace.example)out.querySelector("p").insertAdjacentHTML("afterbegin",'<b>先在服务器将 STUDIO_TRACE 设置为刚刚分析的匿名文件路径。</b> 命令仅携带配比和校验摘要，逐行数据由实验服务器读取。');
+      if(trace&&!trace.example)out.querySelector("p").insertAdjacentHTML("afterbegin",'<b>先在服务器将 STUDIO_TRACE 设置为从分析结果保存的 trace.json 文件路径。</b> 命令仅携带配比和校验摘要，逐行数据由实验服务器读取。');
       window.Studio.experiment.mount(out,{custom:true,config,recipe:trace?null:spec});
       localProfile(out,config,allocate(spec),trace?.example);
       const info=out.querySelector(".private-profile");
@@ -334,4 +373,42 @@ export function build(root,selected){
     for(const title of form.querySelectorAll("h2:not(#r-pool-scope)"))title.hidden=true;
     note.querySelector("button").onclick=()=>{forgetTrace();build(root);};
   }
+}
+
+// A proposal is never executed. Parse it with the same grammar as the form.
+export function validateSuggestion(raw,suggested,keys){
+  const spec=parseIntent(suggested,keys);
+  const normalized=raw.normalize("NFKC").toUpperCase();
+  const selected=spec.pool.split("+");
+  const reject=()=>{throw Error("建议与原要求不一致，请明确数据集、数量、长度或速率后重试。");};
+  if(selected.length>3||spec.count>5000||spec.count<1)reject();
+  const check=(re,value)=>{for(const m of normalized.matchAll(re))if(Number(m[1])!==value)reject();};
+  check(/(?:共|总数|总计|一共)\s*(\d+)\s*(?:条|个|次)/g,spec.count);
+  check(/每秒\s*(\d+(?:\.\d+)?)/g,spec.rate_rps);
+  check(/(?:输出上限|输出最多|最大输出)\s*(\d+)/g,spec.max_new_tokens);
+  check(/输入(?:长度)?\s*(?:至少|下限|不低于|>=)\s*(\d+)/g,spec.filters.min_input_tokens);
+  check(/输入(?:长度)?\s*(?:不超过|上限|最多|<=)\s*(\d+)/g,spec.filters.max_input_tokens);
+  for(const m of normalized.matchAll(/输入(?:长度)?\s*(\d+)\s*(?:到|至|[-~–])\s*(\d+)/g)){
+    if(+m[1]!==spec.filters.min_input_tokens||+m[2]!==spec.filters.max_input_tokens)reject();
+  }
+  for(const [word,value] of Object.entries({匀速:"uniform",突发:"burst",泊松:"poisson"})){
+    if(normalized.includes(word)&&spec.timing!==value)reject();
+  }
+  const allocations=new Map(allocate(spec));
+  if(/(?:图文|图像|图片|视觉)/.test(normalized)&&!selected.some(k=>visual.includes(k)))reject();
+  check(/各\s*(\d+)\s*条/g,[...allocations.values()].every(n=>n===allocations.get(selected[0]))?allocations.get(selected[0]):null);
+  check(/共享前缀\s*(\d+)/g,spec.mix?.sharing?.tokens);
+  check(/共享\s*(\d+)\s*对/g,spec.mix?.sharing?.pairs);
+  check(/种子\s*(\d+)/g,spec.seed);
+  const counts=[...normalized.matchAll(/(\d+)\s*条/g)].filter(m=>!/(?:每秒|各)\s*$/.test(normalized.slice(0,m.index)));
+  if(counts.length===1&&!/各\s*\d+/.test(normalized)&&+counts[0][1]!==spec.count)reject();
+  for(const key of keys){
+    const name=key.toUpperCase().replace(/[^\w~]/g,"\\$&");
+    const m=new RegExp("(?<![A-Z0-9_])"+name+"(?![A-Z0-9_~])(?:\\s*占?\\s*(\\d+)\\s*(%|条|次))?").exec(normalized);
+    if(!m)continue;
+    if(!selected.includes(key))reject();
+    if(m[2]==="%"&&(spec.mix?.unit==="percent"?spec.mix.values[key]!==+m[1]:allocations.get(key)*100!==spec.count*+m[1]))reject();
+    if(m[2]&&m[2]!=="%"&&allocations.get(key)!==+m[1])reject();
+  }
+  return spec;
 }

@@ -108,7 +108,7 @@ export function inspect(root,kind){
     local:["接入自己的数据集","用匿名数值视图和同单位的联合条件核对可用行数。未知项单列，原始数据不会加入公共目录。",["视图","条件","总数","同一行满足","字段缺失","数量判断"]]
   }[kind];
   root.innerHTML='<section class="portal-form"><h1>'+title+'</h1><p>'+hint+'</p>'+
-    links(kind==="local"?[["library","公共数据集"],["recipe/own","从自有文本构造"]]:[["report","请求流量"],[kind==="agent"?"report/sessions":"report/agent",kind==="agent"?"会话分析":"Agent 分析"]])+
+    links(kind==="local"?[["library","公共数据集"],["recipe","从数据集构造"]]:[["report","请求流量"],[kind==="agent"?"report/sessions":"report/agent",kind==="agent"?"会话分析":"Agent 分析"]])+
     '<div class="site-line"><button id="case-example">填入示例</button><button class="minor" id="case-template">保存格式示例</button></div>'+
     '<label>选择已获准的脱敏 JSON 文件（最多 1 MiB）<input type="file" accept=".json"></label><form class="builder">'+
     '<label>核对或粘贴数据<textarea required name="text" rows="6" maxlength="1048576"></textarea></label>'+

@@ -153,3 +153,21 @@ it("requires an observed witness to inherit a specific recommendation",()=>{
   expect(inherit(rows,refs,mods,{mixed_pairs_1s:2,repeated_first32:1}).passed.length).toBe(3);
   expect(inherit(rows,refs.map(r=>({...r,cross:true})),mods,{mixed_pairs_1s:2,repeated_first32:1}).passed.length).toBe(1);
 });
+
+import {median} from "./traffic.js";
+import {validateSuggestion} from "./recipe.js";
+
+it("rejects changes to explicitly requested rates, sources, proportions and length bounds",()=>{
+  const req="GSM8K 60%，LongBench 40%，共20条，每秒4条，突发，输出上限256";
+  expect(validateSuggestion(req,req,ids).count).toBe(20);
+  for(const v of [req.replace("20条","19条"),req.replace("4条","6条"),req.replace("60%","50%").replace("40%","50%"),req.replace("GSM8K","LOCOMO")])expect(()=>validateSuggestion(req,v,ids)).toThrow();
+  expect(()=>validateSuggestion("输入至少4096",req,ids)).toThrow();
+});
+it("accepts bounded measurements but never raw fields",()=>{
+  const row=[0,120,12,0,...Array(12).fill(null)];
+  const capture={layer:0,rows:[row]};
+  expect(readTrace(JSON.stringify(capture)).data[0].input_tokens).toBe(120);
+  expect(()=>readTrace(JSON.stringify({...capture,account:"abc"}))).toThrow();
+  expect(()=>readTrace(JSON.stringify({...capture,layer:2}))).toThrow();
+  expect(median([100,200,400,100])).toBe(150);
+});

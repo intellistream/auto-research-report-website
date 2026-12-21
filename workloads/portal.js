@@ -40,9 +40,9 @@ async function catalog() {
 import {build,dataset,useSpec} from "./recipe.js";
 import {traffic} from "./traffic.js";
 import {records} from "./notebook.js";
-import {links} from "./bridge.js";
+
 import {inspect} from "./analysis.js";
-import {templates,own} from "./materials.js";
+
 import {forecast} from "./growth.js";
 import {board} from "./exchange.js";
 
@@ -51,26 +51,20 @@ function sections(){
   growth.insertAdjacentHTML("afterbegin",'<div class="site-build growth-actions"><a href="#growth/self">导入业务历史，检验预测 →</a></div>');
   guide();
 }
-function sources(body){
-  const anchor=body.querySelector(".at-head")||body.firstElementChild;
-  anchor?.insertAdjacentHTML("afterend",links([["local","核对自有数据集"],["recipe/own","用自己的文本构造"]]));
-}
 function show(key,id,step) {
   const root=document.getElementById("view-guide");
   if(key==="runs")records(root,id,step);
-  else if(key==="preview")templates(root);
-  else if(key==="recipe"&&id==="own")own(root);
-  else if(key==="recipe")build(root,id);
+  else if(key==="recipe"||key==="preview"||key==="local")build(root,id==="own"?null:id);
   else if(key==="growth"&&id==="self")forecast(root);
   else if(key==="report"&&["sessions","agent"].includes(id))inspect(root,id);
   else if(key==="report"||key==="analysis")traffic(root,key);
-  else if(key==="local")inspect(root,"local");
+
   else return false;
   return true;
 }
 
 async function start() {
-  window.studioSite={show,dataset,useSpec,board,forecast,sections,sources};
+  window.studioSite={show,dataset,useSpec,board,forecast,sections};
   window.studioSnapshot=await catalog();
   connectDirectoryControls(document.querySelector(".app-shell"));
   await load("app.js");

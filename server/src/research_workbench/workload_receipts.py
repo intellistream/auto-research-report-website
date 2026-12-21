@@ -250,6 +250,8 @@ def save(path, owner, receipt):
 def build_workload_router(config):
     router = APIRouter(prefix="/api/workloads/v1")
     transfers = Mailbox()
+    from .workload_tools import attach
+
     # The main database has a closed table contract. Never open it for receipt storage.
     path = config.database.with_name("workload-receipts.sqlite3")
 
@@ -260,6 +262,8 @@ def build_workload_router(config):
         ):
             raise HTTPException(403)
         return member
+
+    attach(router, config, writer)
 
     @router.get("/records")
     def records(
