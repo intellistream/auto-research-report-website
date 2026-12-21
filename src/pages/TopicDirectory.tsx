@@ -1,5 +1,5 @@
-import { Recovery } from "../shell/Controls";
-import TopicSkeleton, { TopicDirectoryHeading } from "./TopicSkeleton";
+import { DirectoryHeading, Recovery } from "../shell/Controls";
+import TopicSkeleton from "./TopicSkeleton";
 import type { TopicIndex } from "./TopicPages";
 import type { DirectoryIndex } from "./topic-directory-model";
 import { KvReuseTopicCard, OperatorOptimizationCard, PipelineReorderingTopicCard, AclGraphTopicCard, SpecDecTopicCard, ControlPlaneCard, SloExecutionCard, KvQuantizationTopicCard, KvEvictionTopicCard, PdDisaggregationTopicCard, SparseKvTopicCard, DistributedParallelTopicCard, InferenceDiagnosisTopicCard, RsiTopicCard, EngineeringTopicCard, TopicReportCard, AcademicPaperCard } from "./TopicDirectoryCards";
@@ -26,7 +26,18 @@ export default function TopicDirectory({ index, error }: { index?: TopicIndex | 
 
   return (
     <div className="topic-page">
-      <TopicDirectoryHeading topics={publishedTopics.length + 1} prs={totalTopicPRs} />
+      <DirectoryHeading className="topic-heading topic-dir-hero" title="技术专题">
+        <div className="topic-dir-summary directory-summary">
+          <div>
+            <strong>{publishedTopics.length + 1}</strong>
+            <span>专题</span>
+          </div>
+          <div>
+            <strong>{totalTopicPRs}</strong>
+            <span>相关 PR</span>
+          </div>
+        </div>
+      </DirectoryHeading>
 
       <ul className="topic-directory">
         {publishedTopics.filter(row => row !== operator && row !== kvReuse).map((row) =>

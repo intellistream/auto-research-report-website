@@ -28,12 +28,12 @@
   font-size: 14.5px;
 }
 
-.topic-dir-summary {
+:where(.topic-dir-hero) .directory-summary {
   display: flex;
   gap: 12px;
 }
 
-.topic-dir-summary > div {
+:where(.topic-dir-hero) .directory-summary > div {
   min-width: 108px;
   padding: 10px 16px;
   border: 1px solid var(--border-subtle);
@@ -44,13 +44,13 @@
 }
 
 @media (max-width: 360px) {
-  .topic-dir-summary > div {
+  :where(.topic-dir-hero) .directory-summary > div {
     min-width: 0;
     padding-inline: 10px;
   }
 }
 
-.topic-dir-summary strong {
+:where(.topic-dir-hero) .directory-summary strong {
   display: block;
   font-size: 24px;
   font-weight: 800;
@@ -58,7 +58,7 @@
   color: var(--brand-primary);
 }
 
-.topic-dir-summary span {
+:where(.topic-dir-hero) .directory-summary span {
   font-size: 11.5px;
   font-weight: 650;
   color: var(--ink-tertiary);

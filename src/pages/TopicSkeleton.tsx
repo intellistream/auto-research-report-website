@@ -5,24 +5,19 @@ import { RoutePending, SkeletonLines } from "../shell/LoadingSkeleton";
 import "./topic-frame.css";
 import "./topic-skeleton.css";
 
-export function TopicDirectoryHeading({ topics, prs }: { topics?: number; prs?: number }) {
-  return (
-    <DirectoryHeading className="topic-heading topic-dir-hero" title="技术专题">
-      <div className="topic-dir-summary directory-summary" aria-hidden={topics === undefined || undefined}>
-        <div><strong>{topics}</strong><span>专题</span></div>
-        <div><strong>{prs}</strong><span>相关 PR</span></div>
-      </div>
-    </DirectoryHeading>
-  );
-}
-
 export default function TopicSkeleton({ directory = false }: { directory?: boolean }) {
   const { pathname, state } = useLocation();
   // A card title is safe to show immediately. Only the live index can authorize the reader.
   const title = state?.topicPath === pathname && typeof state.topicTitle === "string" ? state.topicTitle : null;
   if (directory) return (
     <div className="topic-page" data-selection-ignore="true">
-      <TopicDirectoryHeading />
+      <DirectoryHeading className="topic-heading topic-dir-hero" title="技术专题">
+        {/* Reserve both columns without rendering summary labels or counts. */}
+        <div className="directory-summary" aria-hidden="true">
+          <div><strong /><span>&#x3000;</span></div>
+          <div><strong /><span>&#x3000;</span></div>
+        </div>
+      </DirectoryHeading>
       <RoutePending label="正在加载专题目录…" />
     </div>
   );
