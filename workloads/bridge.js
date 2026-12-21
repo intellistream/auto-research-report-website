@@ -43,8 +43,8 @@ export function initBridge(){
     else if(chosen&&portURL("8765",chosen))select.add(new Option("所选功能",chosen,true,true));
     update();dialog.showModal();
   }
-  const button=document.createElement("button");button.className="open-local";button.textContent="完整工作台";button.onclick=()=>open();
-  document.querySelector(".site-back").before(button);
+  const button=document.createElement("button");button.className="open-workbench";button.textContent="完整工作台";button.onclick=()=>open();
+  document.querySelector(".main-nav").append(button);
   document.addEventListener("click",e=>{
     const b=e.target.closest("[data-open-local]");
     if(b){e.preventDefault();open(b.dataset.openLocal);}

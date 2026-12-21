@@ -27350,14 +27350,13 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
       if(focus)requestAnimationFrame(()=>root.querySelector("#dg-"+focus.id)?.scrollIntoView({block:"center"}));
       return;
     }
-    root.classList.add("dg-index");
-    root.innerHTML=hero("研究导航","优化方向","从研究问题找到候选负载和实验方法。",row(link("catalog/mods","按 MOD 找负载",true)+link("instances","浏览负载库")+'<a class="at-link" href="https://workbench.sage.org.ai/#/group-mods" target="_blank" rel="noopener">研报网站 MOD 目录 ↗</a>'))+
-      '<div class="at-tools dg-tools"><label>搜索方向与问题<input type="search" placeholder="如 缓存感知路由、PD 分离、R55"></label>'+
-      '<label>直达方向<select id="dg-jump">'+opts([["","选择技术方向"],...groupOptions().slice(1)])+'</select></label></div>'+
-      '<details class="dg-filter"'+(key==="topic"?" open":"")+'><summary>按应用场景或专题筛选</summary><div class="at-tools">'+
-      '<label>应用场景<select id="dg-scene">'+opts(scenarios.map(([k,v])=>[v,k]))+'</select></label>'+
-      '<label>跨方向专题<select id="dg-topic">'+opts([["","全部专题"],...topics.map(([n],i)=>[String(i),n])])+'</select></label></div>'+
-      '</details><div class="dg-summary"><span role="status"></span><button type="button">清空筛选</button></div><div id="at-results" class="dg-grid"></div>';
+    root.innerHTML=hero("研究导航","优化方向","从熟悉的技术领域进入，查看每个方向的工作原理、关键条件和适用负载。",row(link("catalog/mods","按 MOD 找负载",true)+link("instances","按负载特征浏览")+'<a class="at-link" href="https://workbench.sage.org.ai/#/group-mods" target="_blank" rel="noopener">研报网站 MOD 目录 ↗</a>'))+
+      '<div class="at-tools"><label>搜索方向<input type="search" placeholder="试试 KV、淘汰、调度、压缩"></label>'+
+      '<label>应用场景<select id="dg-scene">'+opts(scenarios.map(([k,v])=>[v,k]))+'</select></label></div>'+
+      '<details class="dg-filter"'+(key==="topic"?" open":"")+'><summary>直达方向与跨方向专题</summary><div class="at-tools">'+
+      '<label>直达方向<select id="dg-jump">'+opts([["","选择技术方向"],...groupOptions().slice(1)])+'</select></label>'+
+      '<label>跨方向专题<select id="dg-topic">'+opts([["","全部专题"],...topics.map(([n],i)=>[String(i),n])])+'</select></label></div></details>'+
+      '<p class="portal-status"><span role="status"></span> <button type="button" id="dg-reset" hidden>清空筛选</button></p><div id="at-results" class="at-grid"></div>';
     const el=q=>root.querySelector(q), input=el("input"),scene=el("#dg-scene"),topic=el("#dg-topic");
     if(key==="topic"&&Object.hasOwn(topics,chosen))topic.value=chosen;
     const search=new Map(domains.flatMap(d=>d.questions.map(r=>[r,lookup(d,r)])));
@@ -27372,15 +27371,16 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
         if(!matched.length)return "";
         n++;total+=matched.length;
         const rows=matched.slice(0,narrow?matched.length:3);
-        return '<section class="dg-card"><a class="dg-main" href="#'+domainRoute(d)+'"><span>'+d.code+'</span><h2>'+h(d.name)+'</h2><b aria-hidden="true">→</b></a>'+
-          '<p>'+h(d.why)+'</p><div class="dg-tags">'+rows.map(r=>'<a href="#'+questionRoute(d,r)+'">'+h(caption(r))+'</a>').join("")+'</div>'+
-          '<div class="dg-foot">'+link(domainRoute(d),"全部 "+d.questions.length+" 个问题")+link("instances/domain/"+d.id,"筛选负载")+'</div></section>';
+        return '<section class="at-panel"><h2><a href="#'+domainRoute(d)+'">'+h(d.name)+' <span>↗</span></a></h2>'+
+          '<p>'+h(d.why)+'</p><div class="at-overview">'+rows.map(r=>'<a href="#'+questionRoute(d,r)+'">'+h(caption(r))+'</a>').join("")+'</div>'+
+          '<div class="at-actions">'+link(domainRoute(d),"查看全部 "+d.questions.length+" 个问题")+link("instances/domain/"+d.id,"筛选负载")+'</div></section>';
       }).join("")||"<p>没有符合条件的问题。请换个关键词或清空筛选。</p>";
-      el("[role=status]").textContent=n+" 个方向 · "+total+" 个研究问题"+(narrow?" · 筛选中":"");
+      el("#dg-reset").hidden=!(scene.value||tag);
+      el(".portal-status [role=status]").textContent=n+" 个方向 · "+total+" 个研究问题"+(narrow?" · 筛选中":"");
     }
     el("#dg-jump").onchange=e=>{if(e.target.value)Studio.router.go("catalog/domain/"+e.target.value);};
     input.oninput=scene.onchange=topic.onchange=show;
-    el(".dg-summary button").onclick=()=>{input.value=topic.value=scene.value="";if(key==="topic")history.replaceState(null,"","#catalog");show();input.focus();};
+    el("#dg-reset").onclick=()=>{input.value=topic.value=scene.value="";if(key==="topic")history.replaceState(null,"","#catalog");show();input.focus();};
     show();
   }
 

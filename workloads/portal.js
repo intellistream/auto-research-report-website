@@ -4,7 +4,11 @@ import hashes from "./assets.json";
 
 import script from "./assets/app.js?url&no-inline";
 import "./assets/app.css";
+import "../src/styles/tokens.css";
+import "../src/styles/edition-tokens.css";
+import "../src/styles/fields.css";
 import "./portal.css";
+import {connectDirectoryControls} from "./directory-controls.js";
 import snapshot from "./assets/catalog.json.gz?url&no-inline";
 
 const files = {"app.js": script, "catalog.json.gz": snapshot};
@@ -75,6 +79,7 @@ function show(key,id,step) {
 async function start() {
   window.studioSite={show,dataset,useSpec,board,reverse,forecast,sections,sources};
   window.studioSnapshot=await catalog();
+  connectDirectoryControls(document.querySelector(".app-shell"));
   await load("app.js");
   document.querySelector(".app-shell").hidden=false;
   loader.remove();
