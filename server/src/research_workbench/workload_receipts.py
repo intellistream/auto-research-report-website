@@ -60,9 +60,7 @@ class Receipt(BaseModel):
     def counts(self):
         if self.goal:
             metric, limit = self.goal.split(":")
-            if self.version != 2 or (
-                metric in {"success", "correct"} and int(limit) > 100
-            ):
+            if self.version != 2 or (metric in {"success", "correct"} and int(limit) > 100):
                 raise ValueError("Invalid expected result")
         if self.version == 1:
             # A legacy summary cannot distinguish an error from a request never sent.
@@ -83,18 +81,11 @@ class Receipt(BaseModel):
                 self.success == 0
                 and (
                     self.output_tokens
-                    or any(
-                        n is not None
-                        for n in (self.ttft_ms, self.tpot_ms, self.tail_ms)
-                    )
+                    or any(n is not None for n in (self.ttft_ms, self.tpot_ms, self.tail_ms))
                 )
             )
             or self.success > 0
-            and (
-                self.ttft_ms is None
-                or self.tail_ms is None
-                or self.output_tokens < self.success
-            )
+            and (self.ttft_ms is None or self.tail_ms is None or self.output_tokens < self.success)
             or not self.elapsed_ns
         ):
             raise ValueError("Inconsistent experiment summary")
@@ -163,9 +154,7 @@ class Mailbox:
 def connect(path, *, create=False):
     if create:
         try:
-            fd = os.open(
-                path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600
-            )
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         except FileExistsError:
             pass
         else:
@@ -204,9 +193,7 @@ def save(path, owner, receipt):
         db.execute("""CREATE TABLE IF NOT EXISTS wb_workload_receipts (
           seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, run TEXT NOT NULL,
           created_ms INTEGER NOT NULL, payload TEXT NOT NULL, UNIQUE(owner,run))""")
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS wb_receipt_owner ON wb_workload_receipts(owner,seq)"
-        )
+        db.execute("CREATE INDEX IF NOT EXISTS wb_receipt_owner ON wb_workload_receipts(owner,seq)")
         prior = db.execute(
             "SELECT payload FROM wb_workload_receipts WHERE owner=? AND run=?",
             (owner, receipt.run),
@@ -235,9 +222,7 @@ def save(path, owner, receipt):
             if previous != normalized(receipt):
                 raise HTTPException(409, "Conflicting receipt")
             return {"state": "saved", "duplicate": True}
-        count = db.execute(
-            "SELECT COUNT(*) FROM wb_workload_receipts WHERE owner=?", (owner,)
-        )
+        count = db.execute("SELECT COUNT(*) FROM wb_workload_receipts WHERE owner=?", (owner,))
         if count.fetchone()[0] >= 5000:
             raise HTTPException(429)
         db.execute(
@@ -256,10 +241,7 @@ def build_workload_router(config):
     path = config.database.with_name("workload-receipts.sqlite3")
 
     def writer(member=Depends(require_member)):
-        if (
-            member.role not in {"researcher", "maintainer", "admin"}
-            or config.maintenance
-        ):
+        if member.role not in {"researcher", "maintainer", "admin"} or config.maintenance:
             raise HTTPException(403)
         return member
 
@@ -297,9 +279,7 @@ def build_workload_router(config):
             items = []
             # Old compact summaries with missing completion evidence must not leak
             # through the first page, pagination or the reviewer view.
-            for seq, at, payload, owner in db.execute(
-                query + " ORDER BY seq DESC", args
-            ):
+            for seq, at, payload, owner in db.execute(query + " ORDER BY seq DESC", args):
                 try:
                     record = Receipt.model_validate_json(payload)
                 except ValueError:

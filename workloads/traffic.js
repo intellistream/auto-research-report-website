@@ -1,5 +1,7 @@
 import {suggestMix,alignment} from "./local-profile.js";
 import {collect} from "./collection.js";
+import {decodeSelection,analyzeSelected,median} from "./observations.js";
+export {median} from "./observations.js";
 import {download,esc} from "./shared.js";
 
 
@@ -43,7 +45,7 @@ export function readTrace(raw){
   const text=raw.trim();checked(text,"文件为空。");
   const rows=text.split(/\r?\n/);
   let data;
-  if(/^(?:arrival_ms|request_id|input_tokens|status|output_tokens|image_count),/.test(rows[0])){
+  if(columns.includes(rows[0].split(",")[0].trim())){
     const keys=rows.shift().split(",");
     checked(keys.every(k=>columns.includes(k))&&new Set(keys).size===keys.length,"请使用示例的 CSV 表头，不能有额外列或重复列。");
     data=rows.map(line=>{
@@ -56,6 +58,7 @@ export function readTrace(raw){
       data=rows.map((line,i)=>{try{return JSON.parse(line);}catch{throw Error("第 "+(i+1)+" 行无法解析为 JSON。");}});
     }
   }
+  if(Object.hasOwn(data||{},"version"))return decodeSelection(data);
   if(Object.hasOwn(data||{},"layer")){
     checked(fields(data,["layer","rows"])&&Number.isInteger(data.layer)&&data.layer>=0&&data.layer<4&&Array.isArray(data.rows)&&data.rows.length&&data.rows.length<=128,"请使用采集器生成的完整文件。");
     const bounds=[604800000,1e9,1e9,4,100000,128,86400000,86400000,86400000,1000,128,100000,86400000,1e9,1e6,86400000];
@@ -75,10 +78,10 @@ export function readTrace(raw){
   const ids=new Set();
   data.forEach((r,i)=>{
     const msg="第 "+(i+1)+" 条记录";
-    checked((events||fields(r,columns))&&whole(r.arrival_ms),msg+"含非白名单字段或缺少非负整数 arrival_ms。不要提交请求正文、IP、账号或密钥。");
+    checked((events||fields(r,columns))&&(r.arrival_ms===undefined||whole(r.arrival_ms)),msg+"只允许指定的列，时间须为非负整数。不要提交请求正文、IP、账号或密钥。");
     checked((r.status===undefined||states.includes(r.status)||events&&r.status==="pending")&&
-      (r.input_tokens!==undefined||r.status&&r.status!=="completed"||events)&&
-      ["input_tokens","output_tokens","image_count"].every(k=>r[k]===undefined||whole(r[k])),msg+"请核实状态和 token 数。完成的普通请求应填 input_tokens。");
+      (r.input_tokens!==undefined||r.output_tokens!==undefined||r.arrival_ms!==undefined||r.status||r.image_count!=null||r.prefix_group!=null||events)&&
+      ["input_tokens","output_tokens","image_count"].every(k=>r[k]===undefined||whole(r[k])),msg+"请核实状态和 token 数。至少提供一项指标。");
     if("request_id" in r){
       checked(code(r.request_id)&&!ids.has(r.request_id),msg+"应使用采集器生成的不重复随机编号，或去掉该列。");ids.add(r.request_id);
     }
@@ -88,10 +91,6 @@ export function readTrace(raw){
   return {data,events};
 }
 const num=n=>n.toLocaleString("zh-CN",{maximumFractionDigits:2});
-export function median(values){
-  const a=values.slice().sort((x,y)=>x-y),m=Math.floor(a.length/2);
-  return !a.length?null:a.length%2?a[m]:(a[m-1]+a[m])/2;
-}
 const samples={
   requests:[80,6900,1800,70,85,6500,2100,95,75,2000,8800,112].map((input_tokens,i)=>({
     arrival_ms:[0,100,120,400,500,1300,1390,1420,2600,3200,6000,6020][i],input_tokens,output_tokens:[21,74,95,50,41,110,75,24,35,83,106,43][i],status:"completed"}))
@@ -101,7 +100,7 @@ export function traffic(root){
   root.innerHTML='<section class="portal-form"><h1>分析流量</h1><div class="collect"></div>'+
     '<div class="site-line"><label>已有文件？选择脱敏 JSON、JSONL 或 CSV（最多 8 MiB）<input id="trace" type="file" accept=".json,.jsonl,.ndjson,.csv,.txt"></label>'+
     '<button id="demo" class="minor">用 12 条示例看结果</button></div>'+
-    '<details><summary>已有请求日志？查看格式或粘贴</summary><p>每条需要相对到达时间 arrival_ms（毫秒）和输入长度 input_tokens。可加 output_tokens、status、image_count、匿名 prefix_group 或前缀块证据 prefix_evidence。不要包含原文和账号。</p>'+
+    '<details><summary>已有请求日志？查看格式或粘贴</summary><p>支持 arrival_ms（相对毫秒）、input_tokens、output_tokens、status、image_count、匿名 prefix_group。可只给长度。需要更多列时，在上面选择「使用已有日志」生成脱敏代码。</p>'+
     '<button id="csv" class="minor">下载 CSV 示例</button><textarea rows="4" aria-label="匿名请求" maxlength="200000"></textarea><button id="paste">分析粘贴内容</button></details>'+
     '<div class="portal-output" aria-live="polite"></div></section>';
   const $=s=>root.querySelector(s),file=$("#trace"),paste=$("textarea"),out=$(".portal-output");
@@ -110,9 +109,10 @@ export function traffic(root){
   function clear(){stop();revision++;previous=null;forgetTrace();out.replaceChildren();paste.value="";file.value="";}
   function show(text,example=false){
     try{
-      const {data,events,layer}=readTrace(text);
+      const trace=readTrace(text),{data,events,layer}=trace;
       const series=new Map(),get=key=>data.map(row=>row[key]).filter(Number.isFinite);
       for(const row of data){
+        if(!Number.isFinite(row.arrival_ms))continue;
         const sec=Math.floor(row.arrival_ms/1000);
         const b=series.get(sec)||{sec,n:0,tokens:0};
         b.n++;b.tokens+=row.input_tokens??0;
@@ -121,13 +121,14 @@ export function traffic(root){
       }
       const peak=key=>[...series.values()].sort((a,b)=>b[key]-a[key]||a.sec-b.sec)[0];
       const r=peak("n"),t=peak("tokens"),known=get("input_tokens"),complete=known.length===data.length;
+      const timed=get("arrival_ms").length;
       const cards=[];
       function metric(k,v){cards.push('<div><span>'+esc(k)+'</span><strong>'+esc(v)+'</strong></div>');}
       function middle(k,field,unit){
         const values=get(field);
         if(values.length)metric(k+"中位数"+(values.length===data.length?"":"（"+values.length+" 条）"),num(median(values))+" "+unit);
       }
-      metric("请求数",num(data.length)+" 条");metric("最忙一秒",num(r.n)+" 条");
+      metric("请求记录",num(data.length)+" 条");if(r)metric("每秒记录数最高",num(r.n)+" 条");
       middle("输入长度","input_tokens","token");middle("输出长度","output_tokens","token");
       const ended=data.filter(x=>x.status&&x.status!=="pending"),failed=ended.filter(x=>x.status!=="completed").length;
       if(get("image_count").length)metric("带图请求",data.filter(x=>x.image_count>0).length+" / "+get("image_count").length+" 条已统计");
@@ -136,22 +137,24 @@ export function traffic(root){
       middle("等待接入","admitted","ms");middle("首字延迟","first_output","ms");middle("处理时间","duration","ms");
       if(get("retry").length)metric("重试请求",data.filter(x=>x.retry>0).length+" 条");
       if(layer===2){metric("会话数",new Set(get("session")).size+" 个");metric("会话总轮数",new Set(data.map(x=>x.session+"-"+x.turn)).size+" 轮");}
-      middle("工具耗时","tool","ms");middle("缓存命中长度","cached","token");middle("批大小","batch","条");middle("排队时间","queue","ms");
+      middle("工具耗时","tool","ms");middle("首个有效内容耗时","first_ms","ms");middle("总耗时","end_ms","ms");
       const when=b=>b.sec+" 到 "+(b.sec+1)+" 秒";
-      let text1=when(r)+"内来了 "+r.n+" 条请求。";
-      if(complete)text1+=r.tokens===t.tokens?"这段时间输入量也最大，共 "+num(t.tokens)+" token。":
+      let text1=r?when(r)+"内记录了 "+r.n+" 条请求。":"没有到达时间，仅统计已提供的指标。";
+      if(timed&&timed<data.length)text1+="有 "+(data.length-timed)+" 条缺少到达时间，不能判断完整节奏。";
+      else if(timed&&complete)text1+=r.tokens===t.tokens?"这段时间输入量也最大，共 "+num(t.tokens)+" token。":
         "输入量最大的是 "+when(t)+"，共 "+num(t.tokens)+" token。两次高峰要分开看。";
-      else text1+="有 "+(data.length-known.length)+" 条没记录输入长度，无法确定输入量高峰。";
+      else if(timed)text1+="有 "+(data.length-known.length)+" 条没记录输入长度，无法确定输入量高峰。";
       if(ended.length)text1+=" 已结束 "+ended.length+" 条，成功 "+(ended.length-failed)+" 条。";
       if(example)text1+="这批示例混合了短问题和长文档。只模拟每秒请求数会漏掉长文档带来的输入压力。";
       out.innerHTML='<div class="site-line outcome-heading"><h2>'+(example?'示例分析':'分析结果')+'</h2><button id="clear-trace" class="minor">清除本次流量</button></div><p>'+text1+'</p>'+
-        '<div class="site-grid">'+cards.join("")+'</div>'+
+        '<div class="site-grid">'+cards.join("")+'</div>'+analyzeSelected(trace)+
         (failed||ended.length&&ended.length<data.length?'<p>'+failed+' 条未成功，'+(data.length-ended.length)+' 条未记录终态或尚未结束。</p>':'');
       $("#clear-trace").onclick=clear;
-      const mix=!events&&layer!==2&&layer!==1&&suggestMix(data,window.studioSnapshot.length_pair.sources);
+      const dependent=data.some(x=>x.session!=null||x.parent!=null||x.branch!=null||x.task!=null||x.tool_count>0||x.attempt>0||x.frames>0||x.audio_ms>0||x.video_ms>0||x.media_tokens>0||x.media_group!=null);
+      const mix=!dependent&&!events&&layer!==2&&layer!==1&&complete&&suggestMix(data,window.studioSnapshot.length_pair.sources);
       if(mix){
         const card=document.createElement("section");card.className="private-profile";
-        const timeline=alignment(data,mix.selected);
+        const timeline=timed===data.length?alignment(data,mix.selected):null;
         card.innerHTML='<h3>用哪些公开数据可以重现这样的输入？</h3>'+
           '<div class="abc-pools">'+mix.selected.map(({key,n,lo,hi,cost},i)=>
             '<div><b>'+esc(key)+'</b><strong>'+n+' 条 · '+num(100*n/data.length)+'%</strong><span>筛选范围 '+num(lo)+'–'+num(hi)+' token</span>'+(cost>1?'<small>可选材料长度偏差较大</small>':'')+'</div>').join("")+'</div>'+
@@ -166,8 +169,17 @@ export function traffic(root){
           card.querySelector(".site-line").append(save);
         }
         out.append(card);
-      }else if(layer===2||events||layer===1||failed||groups.length||data.some(x=>x.image_count||x.prefix_evidence)){
-        const p=document.createElement("p");p.textContent="保留原有分组和调用关系。仅按文本长度配对会遗漏这批记录的上下文，未自动生成替代负载。";out.append(p);
+      }else if(dependent||layer===2||events||layer===1||failed||groups.length||data.some(x=>x.image_count||x.prefix_evidence)){
+        const p=document.createElement("p");p.textContent="这批记录包含调用关系、媒体、网关事件或失败信息，单靠长度无法复现，未自动替换为文本请求。";out.append(p);
+      }
+      if(!complete){
+        const hint=document.createElement("p");
+        hint.textContent="若要匹配公开负载，请补齐输入长度。";
+        out.append(hint);
+      }else if(timed!==data.length&&mix){
+        const hint=document.createElement("p");
+        hint.textContent="要按业务原来的节奏构造，请为每条请求补充同一时钟下的到达时间。";
+        out.append(hint);
       }
       previous={text,example,pasted:paste.value===text};
       out.scrollIntoView({block:"start",behavior:"instant"});

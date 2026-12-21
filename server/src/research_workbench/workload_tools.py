@@ -1,12 +1,12 @@
 """Bounded, in-memory handoff and opt-in workload suggestions. No request bodies in logs."""
 
 import asyncio
-from dataclasses import replace
 import json
 import re
+from dataclasses import replace
+from hashlib import sha256
 from secrets import token_hex
 from time import monotonic
-from hashlib import sha256
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -34,7 +34,121 @@ BOUNDS = (
 EXTRA = ((4, 5), (6, 7, 8, 9), (10, 11, 12), (13, 14, 15))
 
 
+# Keep the server allowlist independent of untrusted payloads. Tests check the UI catalog.
+BUSINESS_FIELDS = {
+    "arrival_ms": "time",
+    "status": "status",
+    "first_ms": "time",
+    "end_ms": "time",
+    "stream": "flag",
+    "logical": "group",
+    "attempt": "count",
+    "deadline_ms": "time",
+    "input_tokens": "count",
+    "output_tokens": "count",
+    "max_tokens": "count",
+    "system_tokens": "count",
+    "history_tokens": "count",
+    "user_tokens": "count",
+    "reasoning_tokens": "count",
+    "truncated": "flag",
+    "finish": "finish",
+    "business": "group",
+    "endpoint": "group",
+    "model": "group",
+    "template": "group",
+    "tokenizer": "group",
+    "priority": "group",
+    "sampling": "group",
+    "admission": "admission",
+    "admitted_ms": "time",
+    "forward_ms": "time",
+    "session": "group",
+    "turn": "count",
+    "messages": "count",
+    "context_delta": "signed",
+    "prefix": "group",
+    "prefix_tokens": "count",
+    "task": "group",
+    "call": "group",
+    "parent": "group",
+    "branch": "group",
+    "tool_type": "group",
+    "tool_count": "count",
+    "tool_ms": "time",
+    "tool_tokens": "count",
+    "tool_failed": "flag",
+    "search_count": "count",
+    "search_ms": "time",
+    "documents": "count",
+    "doc_group": "group",
+    "doc_order": "group",
+    "doc_tokens": "count",
+    "image_count": "count",
+    "width": "count",
+    "height": "count",
+    "media_group": "group",
+    "media_tokens": "count",
+    "audio_ms": "time",
+    "sample_hz": "count",
+    "video_ms": "time",
+    "frames": "count",
+    "resolved": "flag",
+    "accepted": "flag",
+    "score": "score",
+    "human": "flag",
+}
+LIMITS = {
+    "status": 5,
+    "finish": 4,
+    "admission": 2,
+    "flag": 1,
+    "score": 100,
+    "time": 604800000,
+    "group": 10000,
+}
+
+
+def validate_selected(data):
+    if (
+        set(data) != {"version", "scope", "fields", "rows", "skipped"}
+        or type(data["version"]) is not int
+        or data["version"] != 2
+    ):
+        raise ValueError
+    keys, rows = data["fields"], data["rows"]
+    if (
+        data["scope"] not in ("all", "sample", "accepted", "completed", "unknown")
+        or type(data["skipped"]) is not int
+        or not 0 <= data["skipped"] <= 10**9
+        or not isinstance(keys, list)
+        or not 1 <= len(keys) <= len(BUSINESS_FIELDS)
+        or any(not isinstance(k, str) or k not in BUSINESS_FIELDS for k in keys)
+        or len(set(keys)) != len(keys)
+        or not isinstance(rows, list)
+        or not 1 <= len(rows) <= 128
+    ):
+        raise ValueError
+    for row in rows:
+        if not isinstance(row, list) or len(row) != len(keys) or all(v is None for v in row):
+            raise ValueError
+        for k, v in zip(keys, row):
+            kind = BUSINESS_FIELDS[k]
+            low = 1 if kind == "group" else -(10**9) if kind == "signed" else 0
+            if v is not None and (type(v) is not int or not low <= v <= LIMITS.get(kind, 10**9)):
+                raise ValueError
+        item = dict(zip(keys, row))
+        times = [item.get(k) for k in ("admitted_ms", "forward_ms", "first_ms", "end_ms")]
+        known = [v for v in times if v is not None]
+        if known != sorted(known) or (item.get("stream") == 0 and item.get("first_ms") is not None):
+            raise ValueError
+    return data
+
+
 def validate_capture(data):
+    if isinstance(data, dict) and "version" in data:
+        return validate_selected(data)
+    # Legacy payloads are read for compatibility with already distributed scripts.
     if not isinstance(data, dict) or set(data) != {"layer", "rows"}:
         raise ValueError
     layer = data["layer"]
@@ -104,9 +218,7 @@ async def suggest(config, budget, text):
         {"role": "user", "content": text},
     ]
     key = "workload:" + token_hex(16)
-    limit = (
-        len(json.dumps(messages, ensure_ascii=False).encode()) + cfg.max_tokens + 1024
-    )
+    limit = len(json.dumps(messages, ensure_ascii=False).encode()) + cfg.max_tokens + 1024
     sent = False
 
     async def before_send():
@@ -122,9 +234,7 @@ async def suggest(config, budget, text):
         raise HTTPException(429) from None
     try:
         async with asyncio.timeout(25), OpenAICompatibleAnswerLLMClient(cfg) as client:
-            result = await client.complete(
-                messages, json_mode=True, before_send=before_send
-            )
+            result = await client.complete(messages, json_mode=True, before_send=before_send)
         if not sent:
             raise ValueError
         if (
@@ -168,10 +278,7 @@ def attach(router, config, writer):
     @router.post("/traffic/start")
     async def start(member=Depends(writer)):
         prune()
-        if (
-            len(slots) >= 64
-            or sum(owner == member.user_id for owner, _, _ in slots.values()) >= 3
-        ):
+        if len(slots) >= 64 or sum(owner == member.user_id for owner, _, _ in slots.values()) >= 3:
             raise HTTPException(429)
         proof = token_hex(32)
         slot = sha256(proof.encode()).hexdigest()
@@ -206,11 +313,7 @@ def attach(router, config, writer):
         data = await body(request)
         key = data.get("slot")
         prune()
-        if (
-            not isinstance(key, str)
-            or key not in slots
-            or slots[key][0] != member.user_id
-        ):
+        if not isinstance(key, str) or key not in slots or slots[key][0] != member.user_id:
             raise HTTPException(404)
         result = slots[key][2]
         if result or data.get("cancel") is True:
@@ -225,19 +328,12 @@ def attach(router, config, writer):
             set(data) != {"request"}
             or not isinstance(text, str)
             or not 1 <= len(text.strip()) <= 1000
-            or re.search(
-                r"(?i)sk-[a-z0-9_-]{10,}|bearer\s+|https?://|@|api[_ -]?key", text
-            )
+            or re.search(r"(?i)sk-[a-z0-9_-]{10,}|bearer\s+|https?://|@|api[_ -]?key", text)
         ):
             raise HTTPException(400)
         llm = getattr(config, "answer_llm", None)
         budget = getattr(request.app.state, "site_budget", None)
-        if (
-            not llm
-            or not llm.configured
-            or not budget
-            or not llm.model.startswith("deepseek-")
-        ):
+        if not llm or not llm.configured or not budget or not llm.model.startswith("deepseek-"):
             raise HTTPException(503)
         now = monotonic()
         for uid, when in list(recent.items()):

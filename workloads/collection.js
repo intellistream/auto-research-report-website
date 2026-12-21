@@ -1,35 +1,99 @@
 import source from "./collector.py?raw";
+import groups from "./collection-fields.json";
 import {download,esc,copyButton} from "./shared.js";
 import {siteClient} from "./client.js";
 
-const layers=[
-  ["请求","调用模型的程序","图片数、相同前缀分组",'with trace.request() as row:\n    response = call_model(question)\n    row["input_tokens"] = response.usage.prompt_tokens\n    row["output_tokens"] = response.usage.completion_tokens\n    # 可选：row.update(image_count=1, prefix=group_id)'],
-  ["网关","接收请求、转发响应的服务","等待接入时间、首字延迟、处理总时长、重试次数",
-   'with trace.request(input_tokens=n, attempt=retry_count) as row:\n    admit()\n    row["admitted_ms"] = trace.elapsed(row["start"])\n    for part in stream_response():\n        send(part)\n        if has_text(part):\n            row.setdefault("first_ms", trace.elapsed(row["start"]))\n    row["output_tokens"] = generated_tokens'],
-  ["会话与工具","多轮助手或 Agent 程序","匿名会话编号、轮次、工具耗时",
-   'with trace.request(session=session_id, turn=turn_number) as row:\n    answer = call_agent(question)\n    row.update(input_tokens=answer.usage.prompt_tokens,\n               output_tokens=answer.usage.completion_tokens,\n               tool_ms=tool_time_ms)'],
-  ["推理引擎","能读取调度信息的推理程序","缓存命中 token 数、批大小、排队时长",
-   'with trace.request(input_tokens=input_count) as row:\n    result = run_inference()\n    row.update(output_tokens=result.output_tokens,\n               cached_tokens=result.cached_tokens,\n               batch_size=result.batch_size, queue_ms=result.queue_ms)']
-];
+export const catalog=new Map(Object.values(groups).flat().map(([key,label,unit,type])=>[key,{label,unit,type}]));
+export const scopes={unknown:"采样范围未说明",all:"连续记录全部尝试",sample:"部分抽样",accepted:"只记录已接纳的请求",completed:"只有已结束的请求"};
+export const enums={status:["completed","failed","timeout","rejected","cancelled","pending"],finish:["eos","limit","stop","error","cancelled"],admission:["accepted","rejected","limited"]};
+const basic=["arrival_ms","input_tokens","output_tokens","status"];
+const automatic=new Set(["arrival_ms","status","end_ms"]);
+
+export function collector(keys,scope){
+  if(!keys.length||new Set(keys).size!==keys.length||keys.some(k=>!catalog.has(k))||!Object.hasOwn(scopes,scope))throw Error("请选择可用的指标和采样范围。");
+  const fields=Object.fromEntries(keys.map(k=>[k,catalog.get(k).type]));
+  return source.replace(/^SELECTED = [\s\S]*?^SCOPE = "unknown"/m,"SELECTED = "+JSON.stringify(fields)+"\nSCOPE = "+JSON.stringify(scope));
+}
+
+function example(keys,logs){
+  const title=k=>catalog.get(k).label;
+  const help=k=>{
+    const {type,unit}=catalog.get(k);
+    return title(k)+(unit?"（"+unit+"）":"")+(enums[type]?" · "+enums[type].join(" / "):
+      type==="flag"?" · True 或 False":type==="group"?" · 用内部编号分组，不填原文":type==="score"?" · 0 到 100":"");
+  };
+  const lines=["import workload_trace as trace",""];
+  if(logs){
+    lines.push("# 把 records 换成你的日志行列表，右侧列名可修改","for item in records:","    trace.record({");
+    for(const k of keys)lines.push('        "'+k+'": item.get("'+k+'"),  # '+help(k));
+    lines.push("    })");
+  }else{
+    lines.push("# 在实际请求处使用，替换原有调用名","with trace.request() as row:");
+    if(keys.includes("first_ms")){
+      lines.push("    for chunk in stream_model(question):","        if has_content(chunk):",'            row.setdefault("first_ms", trace.elapsed(row["start"]))',"        send(chunk)","    # 从流式接口的最终用量及业务记录读数");
+    }else lines.push("    response = call_model(question)");
+    for(const k of keys.filter(k=>!automatic.has(k)&&k!=="first_ms")){
+      const value=!keys.includes("first_ms")&&["input_tokens","output_tokens"].includes(k)?
+        "response.usage."+(k==="input_tokens"?"prompt_tokens":"completion_tokens"):'metrics.get("'+k+'")';
+      lines.push('    row["'+k+'"] = '+value+"  # "+help(k));
+    }
+    if(keys.includes("status"))lines.push('    # 异常会自动标记，主动拒绝时设置 row["status"] = "rejected"');
+  }
+  lines.push("","# 一批请求结束后只调用一次","trace.finish()");
+  return lines.join("\n");
+}
+
 export function collect(root,load){
-  root.innerHTML='<h2>1　选择你能采集的指标</h2><p>每层都可以记录请求到达时间、输入和输出 token 数、完成状态（成功、失败、超时、拒绝或取消）。</p>'+
-    '<div class="capture-layers">'+layers.map(([title,where,fields],i)=>'<button type="button" class="minor" aria-pressed="false" data-layer="'+i+'"><strong>'+title+'</strong><span>'+where+'</span><span>'+fields+'</span></button>').join("")+'</div>'+
-    '<h2>2　接入采集代码</h2><p class="how"></p><div class="site-line"><button class="save"></button><button class="minor copy">复制接入示例</button></div><pre></pre>'+
-    '<p>仅记录上面列出的数值。时间从启动算起，分组改成顺序编号，不记录提问、回答、账号或密钥。未测的指标请省略。</p>'+
-    '<h2>3　导入并查看结果</h2><p>采集完成后，点「生成导入码」，将它粘到采集终端，网页会自动接收并分析。导入码 10 分钟内有效，仅可使用一次。直接回车只保存文件。</p>'+
+  root.innerHTML='<h2>1　选择要分析的信息</h2><p>按你能提供的内容勾选，可以跨组搭配。没有的数据留空即可。</p>'+
+    '<div class="site-line field-actions"><strong class="selection-count" aria-live="polite"></strong><button class="minor reset-fields">只选基础 4 项</button><button class="minor clear-fields">清空</button></div>'+
+    '<div class="measurement-groups">'+Object.entries(groups).map(([title,items])=>
+      '<fieldset><legend><label><input class="group-check" type="checkbox">'+title+'</label></legend>'+
+      items.map(([k,label,unit])=>'<label><input type="checkbox" value="'+k+'" data-measure '+(basic.includes(k)?"checked":"")+'>'+label+(unit?' <small>'+unit+'</small>':'')+'</label>').join("")+'</fieldset>').join("")+'</div>'+
+    '<div class="scope-line"><label>这批数据包含哪些请求？<select id="coverage">'+Object.entries(scopes).map(([key,text])=>'<option value="'+key+'">'+text+'</option>').join("")+'</select></label><p class="can-tell"></p></div>'+
+    '<h2>2　获取对应的采集代码</h2>'+
+    '<div class="site-line"><button class="live-source" aria-pressed="true">接入业务代码</button><button class="log-source minor" aria-pressed="false">使用已有日志</button></div>'+
+    '<p class="how"></p><div class="site-line"><button class="save">下载所选采集器</button><button class="minor copy">复制接入示例</button></div><pre></pre>'+
+    '<p>分组标识只在本批次内转成序号。请勿传入原文、图片、用户身份或密钥。不采集设备和引擎内部信息。</p>'+
+    '<h2>3　导入并查看分析</h2><p>在终端粘贴导入码，网页会自动接收并分析这批脱敏数据。每个码仅限一次，10 分钟内有效。按回车可只保存文件。超过 128 条或 16 KiB 时请用文件导入。</p>'+
     '<div class="site-line"><button class="pair">生成导入码</button><button class="minor cancel" hidden>取消接收</button></div><div role="status" class="pair-status"></div>';
   const $=s=>root.querySelector(s);
-  function choose(i){
-    root.querySelectorAll("[data-layer]").forEach(b=>b.setAttribute("aria-pressed",String(i===+b.dataset.layer)));
-    const filename=["requests_log","gateway_log","session_log","engine_log"][i];
-    $(".how").textContent="把 "+filename+".py 放到"+layers[i][1]+"旁。用 Python 3.9 或以上版本，把示例中的调用和字段换成你的程序实际使用的名称。每批最多 128 条。";
-    $(".save").textContent="下载"+layers[i][0]+"采集器";
-    $(".save").onclick=()=>download(filename+".py",source.replace("LAYER = 0  #","LAYER = "+i+"  #"),"text/plain");
-    $("pre").textContent="import "+filename+" as trace\n\n# 每次请求都用下面的代码包住实际调用\n"+layers[i][3]+"\n\n# 这批请求全部结束后调用一次\ntrace.finish()";
-    $(".copy").textContent="复制接入示例";copyButton($(".copy"),$("pre"));
+  const checks=[...root.querySelectorAll("[data-measure]")];
+  let logs=false;
+  function update(){
+    const keys=checks.filter(x=>x.checked).map(x=>x.value);
+    for(const group of root.querySelectorAll("fieldset")){
+      const box=group.querySelector(".group-check"),n=group.querySelectorAll("[data-measure]:checked").length;
+      box.checked=n===group.querySelectorAll("[data-measure]").length;box.indeterminate=!!n&&!box.checked;
+    }
+    $(".selection-count").textContent="已选 "+keys.length+" / "+catalog.size+" 项";
+    const can=[];
+    for(const [k,label] of [["arrival_ms","到达节奏"],["input_tokens","输入长度"],["output_tokens","输出长度"],["status","完成情况"],["session","会话分组"],["prefix","前缀重用机会"],["first_ms","首响速度"],["tool_ms","工具耗时"],["doc_tokens","文档规模"],["image_count","图片数量"]]){
+      if(keys.includes(k))can.push(label);
+    }
+    $(".can-tell").textContent=can.length?"可以分析"+can.join("、")+"。":keys.length?"显示所选指标的分布和有效记录数。":"请至少选择一项。";
+    $(".save").disabled=$(".copy").disabled=!keys.length;
+    $(".save").textContent=keys.length?"下载采集器（"+keys.length+" 项）":"请选择指标";
+    $(".copy").textContent="复制接入示例";
+    $(".how").textContent="将 workload_trace.py 放到你的 Python 程序旁。"+(logs?"把示例右侧的字段名改为日志列名。时间使用相对毫秒，缺失值用 None。":"将示例中的调用替换成真实接口。"+(keys.some(k=>!automatic.has(k)&&!["first_ms","input_tokens","output_tokens"].includes(k)||keys.includes("first_ms")&&["input_tokens","output_tokens"].includes(k))?"metrics 代表业务已有的指标字典，没有的字段可以删掉。":""))+"更改选择后请重新下载。";
+    $("pre").textContent=keys.length?example(keys,logs):"";
+    $("pre").hidden=!keys.length;
+    $(".save").onclick=()=>download("workload_trace.py",collector(keys,$("#coverage").value),"text/plain");
+    copyButton($(".copy"),$("pre"));
   }
-  choose(0);
-  root.querySelectorAll("[data-layer]").forEach(b=>b.onclick=()=>choose(+b.dataset.layer));
+  root.querySelector(".measurement-groups").onchange=e=>{
+    if(e.target.matches(".group-check"))for(const box of e.target.closest("fieldset").querySelectorAll("[data-measure]"))box.checked=e.target.checked;
+    update();
+  };
+  for(const mode of ["live","log"])$("."+mode+"-source").onclick=()=>{
+    logs=mode==="log";
+    for(const name of ["live","log"]){
+      const b=$("."+name+"-source");b.setAttribute("aria-pressed",String(mode===name));b.classList.toggle("minor",mode!==name);
+    }
+    update();
+  };
+  $(".reset-fields").onclick=()=>{for(const box of checks)box.checked=basic.includes(box.value);update();};
+  $(".clear-fields").onclick=()=>{for(const box of checks)box.checked=false;update();};
+  update();
   const button=$(".pair"),cancel=$(".cancel"),status=$(".pair-status");
   let stop=()=>{};
   button.onclick=async()=>{

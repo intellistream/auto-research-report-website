@@ -171,3 +171,23 @@ it("accepts bounded measurements but never raw fields",()=>{
   expect(()=>readTrace(JSON.stringify({...capture,layer:2}))).toThrow();
   expect(median([100,200,400,100])).toBe(150);
 });
+
+import {catalog,collector} from "./collection.js";
+import {analyzeSelected} from "./observations.js";
+it("accepts a single measurement, while keeping time and missing values unknown",()=>{
+  const one=readTrace('output_tokens\n23\n45');
+  expect(one.data).toEqual([{output_tokens:23},{output_tokens:45}]);
+  const selected={version:2,scope:"sample",fields:["input_tokens","session","tool_ms"],skipped:1,rows:[[125,1,0],[300,1,null]]};
+  const decoded=readTrace(JSON.stringify(selected));
+  expect(decoded.data[1]).toEqual({input_tokens:300,session:1});
+  expect(analyzeSelected(decoded)).toContain("1 / 2");
+  expect(()=>readTrace(JSON.stringify({...selected,fields:["input_tokens","session","session"]}))).toThrow();
+  expect(()=>readTrace(JSON.stringify({...selected,fields:["input_tokens","user_id","tool_ms"]}))).toThrow();
+  expect(()=>readTrace(JSON.stringify({...selected,rows:[[125,1,-1]]}))).toThrow();
+});
+it("keeps the collector restricted to the selected business fields",()=>{
+  expect(collector(["image_count","turn"],"all")).toContain('SELECTED = {"image_count":"count","turn":"count"}');
+  expect([...catalog.keys()].includes("batch_size")).toBe(false);
+  expect(()=>collector(["queue_ms"],"all")).toThrow();
+  expect(()=>collector([],"all")).toThrow();
+});

@@ -1,7 +1,8 @@
 import pytest
 from fastapi import HTTPException
-from research_workbench.workload_receipts import Receipt, normalized, save
 from test_workload_receipts import receipt
+
+from research_workbench.workload_receipts import Receipt, normalized, save
 
 
 def test_goal_roundtrip_and_conflicts(tmp_path):

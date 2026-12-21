@@ -1,11 +1,13 @@
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
-import asyncio
+
 import pytest
 import test_workbench_auth as auth
 import test_workload_receipts as receipts
 from fastapi import HTTPException
+
 from research_workbench import workload_tools as wt
 
 members = receipts.members
@@ -45,23 +47,14 @@ def test_capture_only_accepts_numeric_data_once_for_owner(members):
 def test_no_automatic_model_or_leak(members):
     _, b, _ = members
     endpoint = ROOT + "suggest"
-    assert (
-        b.post(
-            endpoint, json={"request": "my api_key"}, headers=auth.csrf(b)
-        ).status_code
-        == 400
-    )
-    assert (
-        b.post(
-            endpoint, json={"request": "长文档问答"}, headers=auth.csrf(b)
-        ).status_code
-        == 503
-    )
+    assert b.post(endpoint, json={"request": "my api_key"}, headers=auth.csrf(b)).status_code == 400
+    assert b.post(endpoint, json={"request": "长文档问答"}, headers=auth.csrf(b)).status_code == 503
 
 
 def test_only_reviewed_model_reply_shape(monkeypatch):
-    from research_workbench.agent_runtime import answer_llm as llm
     from dataclasses import dataclass
+
+    from research_workbench.agent_runtime import answer_llm as llm
 
     @dataclass
     class Settings:
@@ -100,20 +93,76 @@ def test_only_reviewed_model_reply_shape(monkeypatch):
         asyncio.run(wt.suggest(config, budget, "short"))
 
 
-@pytest.mark.parametrize("layer", range(4))
-def test_downloaded_layer_anonymizes_and_delivers_to_its_browser(
-    tmp_path, monkeypatch, members, layer
-):
+def test_selective_schema_matches_site_and_blocks_bad_or_unselected_fields():
     from pathlib import Path
+
+    spec = json.loads(
+        (Path(__file__).resolve().parents[2] / "workloads" / "collection-fields.json").read_text()
+    )
+    assert {k: t for choices in spec.values() for k, _, __, t in choices} == wt.BUSINESS_FIELDS
+    good = dict(version=2, fields=["output_tokens"], scope="accepted", skipped=0, rows=[[20]])
+    assert wt.validate_capture(good) == good
+    for change in [
+        {"fields": ["prompt"]},
+        {"fields": ["cached_tokens"]},
+        {"fields": ["output_tokens", "output_tokens"], "rows": [[1, 2]]},
+        {"rows": [[1, "raw"]]},
+        {"rows": [["raw"]]},
+        {"rows": [[True]]},
+        {"rows": [[None]]},
+        {"fields": ["stream", "first_ms"], "rows": [[0, 1]]},
+        {"scope": "personal"},
+        {"fields": ["first_ms", "end_ms"], "rows": [[2, 1]]},
+        {"rows": [[1]] * 129},
+        {"fields": ["session"], "rows": [[0]]},
+        {"authorization": "bad"},
+    ]:
+        with pytest.raises(ValueError):
+            wt.validate_capture({**good, **change})
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"output_tokens": "count"},
+        {
+            "input_tokens": "count",
+            "output_tokens": "count",
+            "session": "group",
+            "turn": "count",
+            "tool_ms": "time",
+            "image_count": "count",
+            "prefix": "group",
+            "first_ms": "time",
+            "admitted_ms": "time",
+            "attempt": "count",
+        },
+        {
+            "arrival_ms": "time",
+            "business": "group",
+            "model": "group",
+            "status": "status",
+            "search_ms": "time",
+            "score": "score",
+        },
+    ],
+)
+def test_downloaded_selection_anonymizes_and_delivers_to_its_browser(
+    tmp_path, monkeypatch, members, selection
+):
+    import re
     import types
+    from pathlib import Path
 
     source = Path(__file__).resolve().parents[2] / "workloads" / "collector.py"
-    code = source.read_text(encoding="utf-8").replace(
-        "LAYER = 0  #", f"LAYER = {layer}  #"
+    code = re.sub(
+        r'(?ms)^SELECTED = .*?^SCOPE = "unknown"',
+        "SELECTED = " + json.dumps(selection) + '\nSCOPE = "sample"',
+        source.read_text(encoding="utf-8"),
     )
     module = types.ModuleType("example")
     exec(compile(code, "collector.py", "exec"), module.__dict__)
-    assert module.LAYER == layer
+    assert module.SELECTED == selection
     _, owner, cli = members
     slot = owner.post(ROOT + "traffic/start", json={}, headers=auth.csrf(owner)).json()
     monkeypatch.chdir(tmp_path)
@@ -153,6 +202,10 @@ def test_downloaded_layer_anonymizes_and_delivers_to_its_browser(
                 first_ms=0,
                 admitted_ms=0,
                 attempt=n,
+                business="private-customer",
+                model="private-model",
+                search_ms=60,
+                score=80,
                 batch_size=6,
                 cached_tokens=44,
                 queue_ms=1,
@@ -162,5 +215,16 @@ def test_downloaded_layer_anonymizes_and_delivers_to_its_browser(
         ROOT + "traffic/read", json={"slot": slot["slot"]}, headers=auth.csrf(owner)
     ).json()["capture"]
     assert result == json.loads(next(tmp_path.glob("traffic-*.json")).read_text())
-    assert result["layer"] == layer and len(result["rows"]) == 2
-    assert result["rows"][0][(5, 7, 10, 13)[layer]] == (1, 0, 1, 44)[layer]
+    assert result["fields"] == list(selection) and result["scope"] == "sample"
+    assert len(result["rows"]) == 2
+    assert "private" not in json.dumps(result)
+    for i, values in enumerate(result["rows"]):
+        row = dict(zip(result["fields"], values, strict=True))
+        assert len(values) == len(selection)
+        if "session" in selection:
+            assert row["session"] == row["prefix"] == 1
+            assert row["turn"] == i + 1 and row["tool_ms"] == 4
+        if "business" in selection:
+            assert row["business"] == row["model"] == 1 and row["score"] == 80
+        if "output_tokens" in selection:
+            assert row["output_tokens"] == 12

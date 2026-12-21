@@ -1,5 +1,4 @@
-"""Single-process, bounded capture. Generated for one layer by the website."""
-
+"""One row per attempt. Use a separate collector for each observation point."""
 import json
 import os
 import re
@@ -9,33 +8,13 @@ from getpass import getpass
 from http.client import HTTPSConnection
 from threading import Lock
 
-LAYER = 0  # selected on the website
-FIELDS = (
-    ("image_count", "prefix"),
-    ("admitted_ms", "first_ms", "end_ms", "attempt"),
-    ("session", "turn", "tool_ms"),
-    ("cached_tokens", "batch_size", "queue_ms"),
-)
-LIMITS = (
-    604800000,
-    10**9,
-    10**9,
-    4,
-    100000,
-    128,
-    86400000,
-    86400000,
-    86400000,
-    1000,
-    128,
-    100000,
-    86400000,
-    10**9,
-    10**6,
-    86400000,
-)
-SLOTS = ((4, 5), (6, 7, 8, 9), (10, 11, 12), (13, 14, 15))
-STATES = ("completed", "failed", "timeout", "rejected", "cancelled")
+SELECTED = {"arrival_ms": "time", "input_tokens": "count", "output_tokens": "count", "status": "status"}
+SCOPE = "unknown"
+ENUMS = {
+    "status": ("completed", "failed", "timeout", "rejected", "cancelled", "pending"),
+    "finish": ("eos", "limit", "stop", "error", "cancelled"),
+    "admission": ("accepted", "rejected", "limited"),
+}
 _lock, _rows, _groups = Lock(), [], {}
 _start = time.monotonic_ns()
 _dropped = 0
@@ -45,83 +24,86 @@ def elapsed(start):
     return (time.monotonic_ns() - start) // 1000000
 
 
-@contextmanager
-def request(**metrics):
-    """Only named measurements are kept. Missing measurements remain null."""
+def _encode(name, kind, val):
+    if val is None:
+        return None
+    if kind == "group":
+        if type(val) not in (str, int) or not str(val) or len(str(val)) > 256:
+            raise ValueError
+        domain = "call" if name == "parent" else name
+        ids = _groups.setdefault(domain, {})
+        return ids.setdefault(val, len(ids) + 1)
+    if kind in ENUMS:
+        return ENUMS[kind].index(val)
+    if kind == "flag" and type(val) is bool:
+        return int(val)
+    maximum = {"flag": 1, "time": 604800000, "score": 100}.get(kind, 10**9)
+    low = -(10**9) if kind == "signed" else 0
+    if type(val) is not int or not low <= val <= maximum:
+        raise ValueError
+    return val
+
+
+def record(values):
+    """Read only the selected fields. Never serialize the original dictionary."""
     global _dropped
+    with _lock:
+        if len(_rows) >= 10000:
+            _dropped += 1
+            return False
+        try:
+            row = {k: _encode(k, t, values.get(k)) for k, t in SELECTED.items()}
+            times = [row.get(k) for k in ("admitted_ms", "forward_ms", "first_ms", "end_ms")]
+            known = [v for v in times if v is not None]
+            if known != sorted(known) or (row.get("stream") == 0 and row.get("first_ms") is not None):
+                raise ValueError
+            if all(v is None for v in row.values()):
+                raise ValueError
+            _rows.append(list(row.values()))
+            return True
+        except (AttributeError, TypeError, ValueError):
+            _dropped += 1
+            return False
+
+
+@contextmanager
+def request(**values):
+    """Wrap one real call; for streaming, consume the stream inside this block."""
     start = time.monotonic_ns()
-    metrics["start"] = start
+    if "arrival_ms" in SELECTED:
+        values["arrival_ms"] = (start - _start) // 1000000
+    values["start"] = start
     try:
-        yield metrics
-    except BaseException as exc:
-        metrics["status"] = (
-            "timeout"
-            if isinstance(exc, TimeoutError)
-            else ("failed" if isinstance(exc, Exception) else "cancelled")
-        )
+        yield values
+        values.setdefault("status", "completed")
+    except BaseException as error:
+        values.setdefault("status", "timeout" if isinstance(error, TimeoutError) else (
+            "failed" if isinstance(error, Exception) else "cancelled"))
         raise
     finally:
-        with _lock:
-            try:
-                row = [None] * len(LIMITS)
-                row[:4] = [
-                    (start - _start) // 1000000,
-                    metrics.get("input_tokens"),
-                    metrics.get("output_tokens"),
-                    STATES.index(metrics.get("status", "completed")),
-                ]
-                if LAYER == 1:
-                    metrics["end_ms"] = elapsed(start)
-                if len(_rows) >= 128:
-                    raise ValueError
-                for name, i in zip(FIELDS[LAYER], SLOTS[LAYER]):
-                    val = metrics.get(name)
-                    if i in (5, 10) and val is not None:
-                        if (
-                            type(val) not in (str, int)
-                            or not str(val)
-                            or len(str(val)) > 256
-                        ):
-                            raise ValueError
-                        val = _groups.setdefault(val, len(_groups) + 1)
-                    row[i] = val
-                if row[3] == 0 and row[1] is None:
-                    raise ValueError
-                if LAYER == 2 and None in row[10:12]:
-                    raise ValueError
-                for v, limit in zip(row, LIMITS):
-                    if v is not None and (type(v) is not int or not 0 <= v <= limit):
-                        raise ValueError
-                times = [n for n in row[6:9] if n is not None]
-                if (
-                    times != sorted(times)
-                    or row[14] == 0
-                    or (row[13] is not None and (row[1] is None or row[13] > row[1]))
-                ):
-                    raise ValueError
-                _rows.append(row)
-            except (TypeError, ValueError):
-                _dropped += 1
+        if "end_ms" in SELECTED:
+            values["end_ms"] = elapsed(start)
+        record(values)
 
 
 def finish():
-    """Call once after all requests have ended. Never sends automatically without a code."""
+    """Call after the batch ends. No network request without explicit opt-in."""
+    global _dropped
     with _lock:
-        if not _rows or _dropped:
-            raise ValueError(
-                f"有效 {len(_rows)} 条，未能记录 {_dropped} 条。请检查用量字段并将每批控制在 128 条内。未发送。"
-            )
-        rows = sorted(_rows, key=lambda r: r[0])
+        if not _rows:
+            raise ValueError(f"没有可用记录，跳过 {_dropped} 条。请检查勾选的列和单位。")
+        data = dict(version=2, fields=list(SELECTED), scope=SCOPE, rows=list(_rows), skipped=_dropped)
         _groups.clear()
         _rows.clear()
-    raw = json.dumps(dict(layer=LAYER, rows=rows), separators=(",", ":")).encode()
+        _dropped = 0
+    raw = json.dumps(data, separators=(",", ":")).encode()
     path = f"traffic-{time.time_ns()}.json"
     with os.fdopen(
         os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
     ) as f:
         f.write(raw)
-    print(path, len(rows), "条。仅含相对时间、数量、状态和分组序号。")
-    if len(raw) > 16384 or not os.isatty(0):
+    print(path, len(data["rows"]), "条，跳过", data["skipped"], "条。仅含所选指标及配套计数。")
+    if len(raw) > 16384 or len(data["rows"]) > 128 or not os.isatty(0):
         print("请在网站选择生成的文件。")
         return
     token = getpass(

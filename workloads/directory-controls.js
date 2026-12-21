@@ -31,7 +31,11 @@ export function connectDirectoryControls(root) {
       const mods = row.querySelector(".mod-choice");
       const offers = view.querySelector("#at-offers");
       // The dataset directory already owns its count and export selection.
-      if (domains) return; // The 15-group directory reports both groups and questions.
+      if (domains) {
+        // Preserve the richer built-in counter where the grouped directory supplies one.
+        if (view.querySelector(".portal-status [role=status]")) return;
+        status.textContent = domains.querySelectorAll(".at-panel").length + " 个匹配领域";
+      }
       else if (mods) status.textContent = mods.options.length + " 个匹配组件";
       else if (offers) {
         const active = view.querySelector("[data-family][aria-pressed=true]");
