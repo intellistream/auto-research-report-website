@@ -44,11 +44,11 @@ import {records} from "./notebook.js";
 import {inspect} from "./analysis.js";
 
 import {forecast} from "./growth.js";
-import {mountNews} from "./growth-news.js";
+import {mountTrends} from "./workload-trends.js";
 import {board} from "./exchange.js";
 
 function sections(){
-  mountNews(document.getElementById("view-growth"));
+  mountTrends(document.getElementById("view-growth"));
   guide();
 }
 function show(key,id,step) {
