@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { Link, Route, Routes, useLocation, useMatch, useSearchParams } from "react-router-dom";
+import { Link, Route, Routes, useLocation, useMatch, useNavigationType, useSearchParams } from "react-router-dom";
+import { loadCatalog, loadFlowIndex } from "./report-index";
 import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
 import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPages";
@@ -29,19 +30,18 @@ function ReaderRoute({ catalog, days, day }: { catalog: Catalog; days: string[];
   const record = catalog.days[day];
   const requested = query.get("version") ?? record?.current;
   const version = record?.versions.find((item) => item.sha256 === requested);
-  const result = useJson<Report>(version?.path, { transition: true });
+  const [attempt, retry] = useState(0);
+  const result = useJson<Report>(version?.path, { transition: true, attempt });
 
   if (!version) {
     return (
-      <div className="overview-status-card error" role="alert">
-        没有找到该日期或版本的日报。<Link to="/reports">返回日报档案</Link>
-      </div>
+      <Recovery message="没有找到该日期或版本的日报"><Link to="/reports">返回日报档案</Link></Recovery>
     );
   }
 
   return (
     <Suspense key={version.sha256} fallback={<DailySkeleton day={day} days={days} />}>
-      <DailyReportReader catalog={catalog} days={days} day={day} version={version} result={result} />
+      <DailyReportReader catalog={catalog} days={days} day={day} version={version} result={result} onRetry={() => retry(n => n + 1)} />
     </Suspense>
   );
 }
@@ -58,6 +58,21 @@ export default function DocxPreview() {
   }, [pathname, archive, daily]);
   const sourceRoute = /^\/feedback-source\/[a-z0-9-]+$/.test(pathname);
   const authRoute = pathname === "/login" || pathname === "/register";
+  // A rejected lazy import stays rejected for this document. Only replace it
+  // when the user explicitly navigates to sign in after a page failure.
+  const navigation = useNavigationType();
+  const [failedPage, setFailedPage] = useState<string>();
+  useEffect(() => {
+    if (!failedPage) return;
+    if (authRoute) window.location.reload();
+    else if (failedPage !== pathname) setFailedPage(undefined);
+  }, [authRoute, failedPage, pathname]);
+  function pageFailed() {
+    if (!authRoute) setFailedPage(pathname);
+    // A document load is always POP. A broken login bundle gets one fresh
+    // document on an in-app login click, then a manual recovery action.
+    else if (navigation === "PUSH") window.location.reload();
+  }
   const workloadRoute = !!useMatch("/workloads/:slug?");
   const groupRoute = /^\/group-mods(?:\/|$)/.test(pathname);
   const topicRoute = /^\/topics(?:\/|$)/.test(pathname);
@@ -65,7 +80,7 @@ export default function DocxPreview() {
   const feedbackRoute = pathname === "/feedback" && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const overview = pathname === "/";
   const [attempt, retry] = useState(0);
-  const result = useJson<Catalog>(sourceRoute || authRoute || topicRoute || groupRoute || feedbackRoute || workloadRoute ? undefined : "catalog.json", { attempt });
+  const result = useJson<Catalog>(sourceRoute || authRoute || topicRoute || groupRoute || feedbackRoute || workloadRoute ? undefined : "catalog.json", { attempt, load: loadCatalog });
   const catalog = result?.data;
   const days = useMemo(
     () => (catalog?.schemaVersion === 1 ? Object.keys(catalog.days).sort().reverse() : []),
@@ -73,7 +88,8 @@ export default function DocxPreview() {
   );
   const research = useMatch("/research");
   const workbenchRoute = !!research || pathname === "/research/admin" || pathname === "/research/archives";
-  const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined);
+  const [flowAttempt, retryFlow] = useState(0);
+  const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined, { attempt: flowAttempt, load: loadFlowIndex });
   // Start the reader alongside its own index, even on a deep link.
   useEffect(() => { preloadTopicReader(pathname, search); }, [pathname, search]);
   const topicId = useMatch("/topics/:topicId")?.params.topicId;
@@ -96,6 +112,7 @@ export default function DocxPreview() {
 
   function renderPage() {
     if (sourceRoute) return <Routes><Route path="/feedback-source/:id" element={<PinnedPublicPage />} /></Routes>;
+    if (authRoute && failedPage) return fallback;
     if (authRoute) return pathname === "/login" ? <AuthLoginPage /> : <AuthRegisterPage />;
     if (feedbackRoute) return <ContentFeedback />;
     if (workloadRoute) return <Routes><Route path="/workloads/:slug?" element={<WorkloadAnalysis />} /></Routes>;
@@ -111,30 +128,37 @@ export default function DocxPreview() {
       return <Recovery message="页面不存在"><Link to="/">返回优化总览</Link></Recovery>;
     }
     if (result?.error) return (
-      <Recovery message={localReports ? "请先导入本地日报。" : "日报目录加载失败。"} detail={result.error}>
-        <button type="button" className="field-button" onClick={() => retry(n => n + 1)}>重试</button>
+      <Recovery message={localReports ? "请先导入本地日报。" : "日报目录暂时无法加载"}
+        detail={result.error} onRetry={() => retry(n => n + 1)}>
+        <Link to="/topics">浏览技术专题</Link>
       </Recovery>
     );
     if (!catalog) return fallback;
-    if (!days.length) return <Recovery message="索引为空或版本不支持。"><button onClick={() => retry(n => n + 1)}>重试</button></Recovery>;
-    if (overview) return <OverviewPage catalog={catalog} days={days} result={flow} />;
+    if (!days.length) return <Recovery message="暂无可用日报" onRetry={() => retry(n => n + 1)} />;
+    if (overview) {
+      if (!flow && !flowAttempt) return fallback;
+      return <OverviewPage catalog={catalog} days={days} result={flow} onRetry={() => retryFlow(n => n + 1)} />;
+    }
     if (archive) return <ArchivePage catalog={catalog} days={days} />;
     return <ReaderRoute catalog={catalog} days={days} day={day ?? days[0]} />;
   }
 
   const routeKey = topicRoute ? topicReaderKey(pathname, search) : workbenchRoute ? "research" : pathname;
+  const selectable = (topicRoute || groupRoute || pathname === "/contributors" || (days.length > 0 && (daily || (overview && flow?.data))))
+    && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN);
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
       <Suspense key={routeKey} fallback={fallback}>
-        <AsyncLoadBoundary fallback={<PageLoadError />}>{renderPage()}</AsyncLoadBoundary>
-      </Suspense>
-      {!sourceRoute && !authRoute && !workbenchRoute && !feedbackRoute && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN) && (
-        <AsyncLoadBoundary fallback={<p role="status" data-selection-ignore="true">
-          选文功能暂时不可用，请先保存未发送的内容。<button type="button" onClick={() => window.location.reload()}>刷新后重试</button>
-        </p>}>
-          <Suspense fallback={null}><PageContentFeedback /></Suspense>
+        <AsyncLoadBoundary fallback={<PageLoadError />} onError={pageFailed}>
+          {renderPage()}
+          {selectable && (
+            <AsyncLoadBoundary fallback={<Recovery compact message="选文批注暂时不可用"
+              description="重新加载前，请先保存未发送的内容。" retryLabel="重新加载网页" onRetry={() => window.location.reload()} />}>
+              <Suspense fallback={null}><PageContentFeedback /></Suspense>
+            </AsyncLoadBoundary>
+          )}
         </AsyncLoadBoundary>
-      )}
+      </Suspense>
     </SiteLayout>
   );
 }

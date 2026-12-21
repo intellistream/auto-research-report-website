@@ -50,11 +50,11 @@ function IssuePrint() {
   </svg>;
 }
 
-function Issue({ catalog, data, day, latest }: { catalog: Catalog; data: FlowIndex; day: string; latest: boolean }) {
+function Issue({ catalog, data, day, latest }: { catalog: Catalog; data?: FlowIndex; day: string; latest: boolean }) {
   const intent = useReaderIntent(DailyReportReader.preload);
   const record = catalog.days[day];
   const counts = record.versions.find(v => v.sha256 === record.current)?.counts;
-  const entry = data.entries.find(item => item.day === day && item.version === record.current && item.title?.trim());
+  const entry = data?.entries.find(item => item.day === day && item.version === record.current && item.title?.trim());
   const title = headlines[record.current] || (entry ? "本期选读 · " + entry.title : "vLLM 与 vLLM Ascend 推理性能日报");
   return (
     <Link {...intent} className="research-day" data-latest={latest || undefined} to={"/reports/" + day}>
@@ -115,7 +115,7 @@ export function AskResearch() {
 }
 
 export default memo(function ResearchIndex({ catalog, data, days }: {
-  catalog: Catalog; data: FlowIndex; days: string[];
+  catalog: Catalog; data?: FlowIndex; days: string[];
 }) {
   return (
     <div className="research-index">

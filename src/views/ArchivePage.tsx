@@ -6,6 +6,7 @@ import { useReaderIntent } from "../pages/useReaderIntent";
 import { startTransition, useMemo, useOptimistic, useRef, useState } from "react";
 import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Download, Layers, SlidersHorizontal, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
+import { loadFlowIndex } from "../pages/report-index";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { IndexedPR } from "../pages/InferenceMap";
 import { historyArchive, useJson, type Catalog, type Report } from "../pages/report-preview-data";
@@ -39,7 +40,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
   const intent = useReaderIntent(DailyReportReader.preload);
   const [params, setParams] = useSearchParams();
   const [attempt, retry] = useState(0);
-  const flowResult = useJson<FlowIndex>("flow-index.json", { attempt });
+  const flowResult = useJson<FlowIndex>("flow-index.json", { attempt, load: loadFlowIndex });
   const [sheet, setSheet] = useState<"stats" | "filter" | { day: string; path: string }>();
   const dialog = useRef<HTMLDialogElement>(null);
   function show(value: NonNullable<typeof sheet>) {
@@ -157,9 +158,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
             </button>
           </div>
           <ActiveFilters items={filters} remove={key => updateParam(key, "")} reset={() => setParams({})} />
-          {flowResult?.error && <Recovery message="工程索引暂不可用" detail={flowResult.error}>
-            <button type="button" onClick={() => retry(attempt + 1)}>重试</button>
-          </Recovery>}
+          {flowResult?.error && <Recovery compact message="工程索引暂不可用" detail={flowResult.error} onRetry={() => retry(attempt + 1)} />}
           {isEntryFiltering && waiting ? <div className="archive-pending" role="status" aria-label="检索日报" /> :
             isEntryFiltering && flowResult?.error ? null : !filteredIssues.length ?
             <div className="archive-reset"><p role="status">0 期 · 没有匹配的日报</p>

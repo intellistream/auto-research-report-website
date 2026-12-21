@@ -1,4 +1,4 @@
-import LoadingSkeleton from "../shell/LoadingSkeleton";
+import { Recovery } from "../shell/Recovery";
 import "./report-controls.css";
 import { useMemo } from "react";
 import ResearchIndex from "./ResearchIndex";
@@ -13,10 +13,12 @@ export default function OverviewPage({
   catalog,
   days,
   result,
+  onRetry,
 }: {
   catalog: Catalog;
   days: string[];
   result?: { data?: FlowIndex; error?: string };
+  onRetry?: () => void;
 }) {
   const [query] = useSearchParams();
   const source = query.get("source") ?? "";
@@ -52,30 +54,25 @@ export default function OverviewPage({
     return { observations, entries, intros, papers };
   }, [catalog, data, days, scopedDays, source, chartDay]);
 
+  const unavailable = !data ? (
+    <Recovery compact message="推理优化图暂时无法加载" busy={!result} onRetry={onRetry}
+      description={localReports ? "请检查本地日报导入结果。" : "你仍可阅读下方的日报和技术专题。"}
+      detail={result?.error} />
+  ) : undefined;
+
   return (
     <div className="docx-overview overview-v3">
-      {result?.error ? (
-        <div className="overview-status-card error" role="alert">
-          无法读取 PR 索引。{localReports && "请检查本地日报导入结果。"}
-        </div>
-      ) : !data ? (
-        <LoadingSkeleton label="日报与推理环节索引" layout="grid" />
-      ) : data.schemaVersion !== 1 || !Array.isArray(data.entries) ? (
-        <div className="overview-status-card error" role="alert">
-          PR 索引版本或格式不受支持。
-        </div>
-      ) : (
-        <InferencePanorama
-          days={days}
-          scopedDays={scopedDays}
-          entries={entries}
-          observations={observations}
-          intros={intros}
-          papers={papers}
-        >
-          <ResearchIndex catalog={catalog} days={days} data={data} />
-        </InferencePanorama>
-      )}
+      <InferencePanorama
+        days={days}
+        scopedDays={scopedDays}
+        entries={entries}
+        observations={observations}
+        intros={intros}
+        papers={papers}
+        unavailable={unavailable}
+      >
+        <ResearchIndex catalog={catalog} days={days} data={data} />
+      </InferencePanorama>
     </div>
   );
 }

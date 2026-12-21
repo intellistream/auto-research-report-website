@@ -43,7 +43,7 @@
 .archive-v3 .archive-hits a { display: block; padding-block: 10px; line-height: 1.55; font-size: 15px; overflow-wrap: anywhere; color: inherit; }
 .archive-hits small { display: block; color: var(--ink-secondary); margin-top: 4px; }
 .archive-reset { padding: 60px 0; text-align: center; }
-.archive-reset button, .archive-layout [role="alert"] button { color: var(--brand-primary); }
+.archive-reset button { color: var(--brand-primary); }
 .archive-pending { display: block; width: 75%; height: 1em; margin-block: .4em; background: var(--bg-muted); border-radius: 6px; }
 .archive-feature, .archive-calendar { border-radius: 16px; border: 1px solid var(--border-default); padding: 20px; }
 .archive-feature {

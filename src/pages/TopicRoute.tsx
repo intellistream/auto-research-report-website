@@ -27,7 +27,7 @@ export function createTopicRoute(views: Readers) {
     if (error) return <Recovery message="暂无可用的专题索引。" detail={error}><Link to="/topics">返回技术专题</Link></Recovery>;
     if (!index) return <TopicSkeleton />;
     if (![1, 2].includes(index.schemaVersion) || !Array.isArray(index.topics))
-      return <div className="overview-status-card error" role="alert">专题索引格式不受支持。</div>;
+      return <Recovery message="专题索引格式不受支持"><Link to="/topics">返回技术专题</Link></Recovery>;
 
     const topic = index.topics.find(row => row.id === topicId);
     if (!topic) return <Recovery message="没有找到该专题。"><Link to="/topics">返回技术专题</Link></Recovery>;

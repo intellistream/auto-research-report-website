@@ -72,15 +72,7 @@
   grid-template-columns: minmax(0, 1fr);
   font-variant-numeric: tabular-nums;
 }
-.overview-v3 .overview-status-card {
-  min-height: 180px;
-  display: grid;
-  place-items: center;
-  color: var(--ink-secondary);
-}
-.overview-v3 .overview-status-card.error {
-  color: var(--ink-primary);
-}
+.overview-v3 .page-recovery + .mx-layout .research-index { margin-top: 1.75rem; }
 .mx .research-index {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
