@@ -105,9 +105,11 @@ export function TopicCommentForm({ selection, visible, drafts, inPanel = false, 
     if (visible && list.current) list.current.scrollTop = list.current.scrollHeight;
   }, [visible, items.at(-1)?.id]);
 
-  const enabled = state && member && member.role !== "viewer" && !member.read_only && !state?.checkError && !state?.checking && !state?.validating;
+  // Keep the same textarea (including its caret and IME composition) during background checks.
+  const canCompose = member && member.role !== "viewer" && !member.read_only;
+  const canSend = canCompose && !state.checking && !state.validating && !state.checkError && !saving && !!text.trim();
   async function submit() {
-    if (!enabled || inFlight.current || !text.trim()) return;
+    if (!canSend || inFlight.current) return;
     inFlight.current = true;
     setSaving(true); onSaving?.(true); setFailed(false);
     try {
@@ -140,7 +142,7 @@ export function TopicCommentForm({ selection, visible, drafts, inPanel = false, 
       </li>)}
     </ol> : null}
     {error && <p role="alert">评论加载失败 <button type="button" onClick={retry}>重试</button></p>}
-    {enabled ? <>
+    {canCompose ? <>
       <textarea ref={field} rows={2} maxLength={2000} aria-label="评论内容" disabled={saving}
         placeholder={messages.length ? "回复这段讨论…" : "说说你对这段话的想法…"} value={text}
         onKeyDown={event => {
@@ -156,7 +158,7 @@ export function TopicCommentForm({ selection, visible, drafts, inPanel = false, 
           else drafts?.delete(anchor);
         }} />
       <footer>
-        <button type="submit" disabled={!text.trim() || saving}>{saving ? "发送中…" : messages.length ? "回复" : "发表评论"}</button>
+        <button type="submit" disabled={!canSend}>{saving ? "发送中…" : messages.length ? "回复" : "发表评论"}</button>
       </footer>
     </> : <p>当前仅可查看评论。</p>}
     {failed && <p role="alert">发送失败，内容已保留，请重试。</p>}
