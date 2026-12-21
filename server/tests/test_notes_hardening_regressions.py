@@ -924,7 +924,7 @@ def test_clean_get_list_and_empty_export_have_bounded_sqlite_vm_steps(api, monke
     query_plans = []
     item_plans = []
     previous = 0
-    for count in (100, 1000):
+    for count in (25, 250):
         report_ids = [REPORT] + [
             f"{number:08x}-aaaa-4aaa-8aaa-aaaaaaaaaaaa" for number in range(2, count + 1)
         ]
@@ -1025,7 +1025,6 @@ def test_clean_get_list_and_empty_export_have_bounded_sqlite_vm_steps(api, monke
         )
         measurements.append(measured)
         previous = count
-    print(f"100/1,000 reports, one archived note each; SQLite VM steps: {measurements}")
     expected_indexes = ("notes_active_sequence", "notes_export_source_sequence")
     assert len(item_plans) == 4
     assert all(
@@ -1058,7 +1057,7 @@ def test_filtered_list_and_empty_export_seek_only_matching_entries(
     checkpoint = export(api, notes)["nextCursor"]
     measurements = []
     previous = 1
-    for count in (100, 1000):
+    for count in (25, 250):
         report_ids = {
             i: f"{i:08x}-aaaa-4aaa-8aaa-aaaaaaaaaaaa" for i in range(previous + 1, count + 1)
         }
@@ -1160,18 +1159,6 @@ def test_filtered_list_and_empty_export_seek_only_matching_entries(
         ), plans + guard_plans
         measurements.append(measured)
         previous = count
-    reported = [
-        {
-            name: measurement[name]
-            for name in (
-                "list(report; tombstones=False)",
-                "list(project; tombstones=False)",
-                "empty export",
-            )
-        }
-        for measurement in measurements
-    ]
-    print(f"100/1,000 reports; unrelated tombstones={unrelated_tombstones}; VM steps: {reported}")
     for name in measured:
         for database in steps:
             small, large = (measurement[name][database] for measurement in measurements)

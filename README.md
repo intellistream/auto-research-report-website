@@ -173,9 +173,14 @@ python scripts/import-docx.py "/path/to/daily-reports.zip" --web-only --output p
 
 ## 部署
 
-[Website](.github/workflows/pages.yml) 负责 GitHub Pages 公开档案镜像，发布链为 `backend → build → sync → deploy`：
-独立后端检查与 wheel 打包/隔离安装检查通过后，执行 `npm ci → npm test → npm run build`，
-在 `main` 部署到 GitHub Pages；PR 只做检查不部署。常规构建还在仓库外校验私人工作台产物与回执，
+[Website](.github/workflows/pages.yml) 并行检查网站和独立后端。PR 只做检查，合并到 `main` 后通过检查才发布 GitHub Pages 公开档案镜像。
+
+- `npm test` 运行脚本测试和前端单元测试。开发时用 `npm run test:unit -- src/pages/comment-reactions.test.tsx` 等命令单独检查相关文件。
+- CI 另外运行 `npm run test:workbench-fullstack`，使用安装了 `server[dev]` 的 Linux Python 环境。手动执行时通过 `RESEARCH_WORKBENCH_PYTHON` 指定解释器。
+- 只改 `src/` 下的 TypeScript、TSX 或 CSS 时，CI 跳过独立后端回归分组。后端测试直接读取的 `WorkbenchResearchMarkdown.tsx` 除外。仅涉及工作台专属模块和前端测试时，还会跳过历史归档重新发布演练。构建、真实接口联调、浏览器恢复检查、公开归档校验和后端安装检查继续执行。
+- 手动触发、无法确认变更范围或涉及构建配置时执行全部检查。
+
+常规构建还在仓库外校验私人工作台产物与回执，
 不覆盖公开 `dist/`；日报发布因导入会修改归档而跳过此私人打包检查。常规构建无需同步时 `sync` 跳过，
 `deploy` 仍可执行。网站与本仓库引擎的集成测试属于独立的 [Engine Integration](.github/workflows/engine-integration.yml)，
 不会成为公开网站或日报发布的依赖。

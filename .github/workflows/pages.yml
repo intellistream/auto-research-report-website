@@ -36,7 +36,48 @@ env:
   VITE_CHAT_API_URL: ${{ vars.VITE_CHAT_API_URL }}
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      web_only: ${{ steps.diff.outputs.web_only }}
+      workbench_only: ${{ steps.diff.outputs.workbench_only }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Use the PR merge tree or the entire push. Missing history and manual
+          # releases take the full path. Include both sides of renames.
+          if [[ -z "$BASE" || "$BASE" != "$(git rev-parse HEAD^ 2>/dev/null || true)" ]]; then
+            exit 0
+          fi
+          git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/changed"
+          web=true
+          workbench=true
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              # Backend claims tests read this component directly.
+              src/pages/WorkbenchResearchMarkdown.tsx) web=false ;;
+              src/*.ts|src/*.tsx|src/*.css) ;;
+              *) web=false ;;
+            esac
+            case "$path" in
+              src/pages/Workbench*.tsx|src/pages/workbench-*.ts|src/pages/workbench-*.tsx|src/*.test.ts|src/*.test.tsx) ;;
+              *) workbench=false ;;
+            esac
+          done < "$RUNNER_TEMP/changed"
+          if [[ -s "$RUNNER_TEMP/changed" ]]; then
+            echo "web_only=$web" >> "$GITHUB_OUTPUT"
+            echo "workbench_only=$workbench" >> "$GITHUB_OUTPUT"
+          fi
+
   backend-tests:
+    needs: scope
+    if: needs.scope.outputs.web_only != 'true'
     name: Backend tests (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -75,13 +116,16 @@ jobs:
           retention-days: 1
 
   backend:
-    needs: backend-tests
-    if: ${{ always() }}
+    needs: [scope, backend-tests]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Require all backend test shards
-        if: needs.backend-tests.result != 'success'
+      - name: Require all applicable backend test shards
+        if: >-
+          needs.scope.result != 'success' ||
+          (needs.backend-tests.result != 'success' &&
+           !(needs.scope.outputs.web_only == 'true' && needs.backend-tests.result == 'skipped'))
         run: exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -93,11 +137,13 @@ jobs:
           "$RUNNER_TEMP/backend-venv/bin/python" -m pip install -e 'server[dev]'
           "$RUNNER_TEMP/backend-venv/bin/python" -m pip check
       - name: Download test collections
+        if: needs.backend-tests.result == 'success'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: backend-collection-*
           path: ${{ runner.temp }}/backend-collections
       - name: Verify complete and disjoint backend coverage
+        if: needs.backend-tests.result == 'success'
         run: |
           "$RUNNER_TEMP/backend-venv/bin/python" server/scripts/ci_backend_shard.py "$RUNNER_TEMP/backend-collections" --count 3 --workers 2
           "$RUNNER_TEMP/backend-venv/bin/python" -m pytest -c server/pyproject.toml server/scripts/test_ci_backend_shard.py
@@ -142,6 +188,7 @@ jobs:
 
   # Build uses its own backend environment; only publication needs both jobs.
   build:
+    needs: scope
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:
@@ -258,9 +305,11 @@ jobs:
           "$RUNNER_TEMP/backend-venv/bin/python" -m pip install -e 'server[dev]'
           "$RUNNER_TEMP/backend-venv/bin/python" -m pip check
       - run: npm ci
-      - env:
+      - run: npm test
+      - name: Verify workbench against the real backend
+        env:
           RESEARCH_WORKBENCH_PYTHON: ${{ runner.temp }}/backend-venv/bin/python
-        run: npm test
+        run: npm run test:workbench-fullstack
       - name: Set up a browser for public reader publication
         run: |
           if command -v google-chrome >/dev/null; then
@@ -270,8 +319,11 @@ jobs:
           fi
       - name: Verify original report navigation in Chromium
         run: node --test scripts/tests/workbench-report-preview.node.mjs
-      - name: Verify new topics, revisions and historical feedback links
-        run: npm run test:feedback-publication
+      - name: Verify topic recovery in Chromium
+        run: node --test scripts/tests/topic-recovery.node.mjs
+      - name: Verify publication and historical feedback links
+        if: needs.scope.outputs.workbench_only != 'true'
+        run: node --test scripts/tests/public-feedback-publication.node.mjs
       - name: Archive updated reader views for a reviewed report import
         if: steps.request.outputs.publish_report == 'true'
         run: |

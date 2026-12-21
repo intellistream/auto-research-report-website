@@ -226,31 +226,28 @@ def test_clean_health_selftest_bad_inputs_and_path_redaction(tmp_path):
     ],
 )
 @pytest.mark.parametrize("jsonl", [False, True])
-@pytest.mark.parametrize(
-    "value",
-    [
-        {"ext": {"k1": "0123456789abcdef"}},
-        ["0123456789abcdef"],
+def test_decoded_secret_fields_preserve_lines_and_redactions(key, rule, jsonl):
+    escaped = "\\u%04x" % ord(key[0]) + key[1:]
+    secret = "0123456789abcdef"
+    values = [
+        {"ext": {"k1": secret}},
+        [secret],
         {},
         [],
         "<REDACTED>",
         "[REDACTED]",
         {"key": "<REDACTED>"},
         ["<SET_IN_PRIVATE_SITE_JSON>"],
-    ],
-)
-def test_decoded_secret_fields_preserve_lines_and_redactions(key, rule, jsonl, value):
-    escaped = "\\u%04x" % ord(key[0]) + key[1:]
-    entry = ' {"' + escaped + '": ' + json.dumps(value) + "}"
-    document = '{"ok":true}\n' + entry if jsonl else "[\n" + entry + "\n]"
+    ]
+    entries = [' {"' + escaped + '": ' + json.dumps(value) + "}" for value in values]
+    document = (
+        '{"ok":true}\n' + "\n".join(entries) if jsonl else "[\n" + ",\n".join(entries) + "\n]"
+    )
     findings = sentinel.scan_text(document)
-    if value in ({"ext": {"k1": "0123456789abcdef"}}, ["0123456789abcdef"]):
-        assert (2, rule) in {(row["line"], row["rule"]) for row in findings}
-        assert all(row["line"] == 2 for row in findings)
-        assert all(set(row) == {"file", "line", "rule", "canary_id_sha256"} for row in findings)
-        assert "0123456789abcdef" not in json.dumps(findings)
-    else:
-        assert findings == []
+    assert {row["line"] for row in findings} == {2, 3}
+    assert {row["line"] for row in findings if row["rule"] == rule} == {2, 3}
+    assert all(set(row) == {"file", "line", "rule", "canary_id_sha256"} for row in findings)
+    assert secret not in json.dumps(findings)
 
 
 def test_nested_container_keeps_duplicate_leaves_and_scans_canaries():

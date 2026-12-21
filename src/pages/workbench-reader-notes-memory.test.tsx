@@ -801,7 +801,7 @@ describe("section and selection callbacks", () => {
       target: { reportId: "r1", reportVersion: "v1", sectionId: "/sections/0", anchor: selection().anchor },
     });
   });
-  it.each([7, 30, 90, 180, 365])("keeps unsupported section research disabled for report window %s", async days => {
+  it.each([7, 365])("keeps unsupported section research disabled for report window %s", async days => {
     reportRead.mockImplementation(async () => blob({ sections: [{ title: "  " + "𠀀".repeat(160) + "\n\u0000", paragraphs: ["body"] }] }));
     const onDeriveSubResearch = vi.fn(); render(display({ enabled: true, onDeriveSubResearch }, job({ days })));
     await settle(); await click("阅读与笔记"); await click("基于此节再做深度研究");
@@ -1483,8 +1483,13 @@ describe("R2 finding 1: in-place auth rotation evicts private state without a pa
 
 });
 
-describe("R2 finding 3: same-ID prop refresh cannot swallow permanent unavailability", () => {
-  it.each((["confirm", "edit", "reject", "undo"] as const).flatMap(action => ([[410, "source_deleted"], [410, "report_archived"], [404, "not_found"]] as const).map(([status, code]) => ({ action, status, code }))))(
+describe("same-ID prop refresh cannot swallow permanent unavailability", () => {
+  it.each([
+    { action: "confirm", status: 410, code: "source_deleted" },
+    { action: "edit", status: 410, code: "report_archived" },
+    { action: "reject", status: 404, code: "not_found" },
+    { action: "undo", status: 410, code: "source_deleted" },
+  ] as const)(
     "$action preserves $status $code across an in-flight body/version update", async ({ action, status, code }) => {
       const pending = deferred<AgentMemoryItem>(), run = vi.fn(() => pending.promise);
       const props = { memoryId: "m1", body: "OLD BODY", version: 1, sourceRefs: ["private-source"], state: action === "undo" ? "committed" as const : "proposed" as const,

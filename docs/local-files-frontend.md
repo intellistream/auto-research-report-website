@@ -46,7 +46,8 @@ VITE_WORKBENCH_MODE=enabled RESEARCH_API_PROXY=http://127.0.0.1:8769 npm run dev
 ```bash
 npx vitest run src/pages/workbench-local-files-sdk.test.ts src/pages/workbench-local-files.test.tsx
 # 既有真实 HTTP/SSE 套件需要能导入服务依赖的 Python。
-RESEARCH_WORKBENCH_PYTHON=/absolute/backend/.venv/bin/python npm test -- --maxWorkers=2
+npm test -- --maxWorkers=2
+RESEARCH_WORKBENCH_PYTHON=/absolute/backend/.venv/bin/python npm run test:workbench-fullstack
 VITE_WORKBENCH_MODE=enabled npm run build
 ```
 

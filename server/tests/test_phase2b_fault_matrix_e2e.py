@@ -33,7 +33,7 @@ from test_local_auth_and_migration import QuietDispatcher
 from test_research_skill_and_outbox import CONFIG, EXCERPT, World, report_data
 
 from research_workbench.agent_runtime import AgentRuntimeError
-from research_workbench.agent_runtime.sse import SSE_HEADERS, EventJournal
+from research_workbench.agent_runtime.sse import SSE_HEADERS
 from research_workbench.agent_storage import control_schema
 from research_workbench.agent_storage.cold_retention import apply_report_cold_archive
 from research_workbench.app import create_app
@@ -631,22 +631,22 @@ def test_08_sse_64kib_chunking_paginated_replay_window_heartbeat_and_409_resume(
     )
 
     paged = env.reserve()
-    journal = EventJournal(env.kb, clock=env.clock, page_size=17)
-    # One private transaction keeps 1,002 real durable appends fast.
-    with env.kb.transaction(OWNER):
-        for _ in range(1002):
-            journal.append(
-                OWNER,
-                paged["turnId"],
-                "thinking.delta",
-                {"phase": "planning", "status": "in_progress"},
-            )
-        journal.append(
-            OWNER,
-            paged["turnId"],
-            "turn.completed",
-            {"status": "completed", "settlementState": "settled"},
-        )
+    # Exercise pagination and eviction with a small window. The event writer suite
+    # already checks 1,000 contiguous stored and replayed events at the real limit.
+    monkeypatch.setattr("research_workbench.agent_runtime.sse.REPLAY_EVENTS", 40)
+    journal = env.runtime.journal
+    delta = {
+        "event_type": "thinking.delta",
+        "payload": {"phase": "planning", "status": "in_progress"},
+    }
+    journal.append_many(OWNER, paged["turnId"], [delta] * 40)
+    journal.append_many(OWNER, paged["turnId"], [delta] * 2)
+    journal.append(
+        OWNER,
+        paged["turnId"],
+        "turn.completed",
+        {"status": "completed", "settlementState": "settled"},
+    )
     env.ledger.settle_turn_if_reconciled(paged["turnId"])
     sizes, original = [], env.runtime.journal.page
     env.runtime.journal.page_size = 17
@@ -666,8 +666,8 @@ def test_08_sse_64kib_chunking_paginated_replay_window_heartbeat_and_409_resume(
         "GET", paged["eventsUrl"], headers={"Last-Event-ID": f"{paged['turnId']}:4"}
     )
     assert replay.status_code == 200
-    assert [f["seq"] for f in frames(replay.content)] == list(range(5, 1004))
-    assert max(sizes) <= 17 and len(sizes) > 59
+    assert [f["seq"] for f in frames(replay.content)] == list(range(5, 44))
+    assert max(sizes) <= 17 and len(sizes) >= 3
     assert len(env.rows("SELECT * FROM wb_agent_usage_ledger")) == 2
 
     gate, entered = asyncio.Event(), asyncio.Event()

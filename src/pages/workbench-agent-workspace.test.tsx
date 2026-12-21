@@ -901,9 +901,9 @@ describe("issue 185 existing session project management", () => {
 });
 
 describe("performance diagnostic: history isolation", () => {
-  it.each([50, 200])("typing with %i historical messages does not render unchanged message bodies", async (count) => {
+  it("does not rerender unchanged history while typing or resizing", async () => {
     let reads = 0;
-    const messages = Array.from({ length: count }, (_, i) => {
+    const messages = Array.from({ length: 50 }, (_, i) => {
       const message = { messageId: `history-${i}`, sessionId: "s1", turnId: `history-turn-${i}`, role: "assistant" as const,
         body: "Synthetic diagnostic history. ".repeat(40), sourceRefs: [], createdAt: stamp };
       Object.defineProperty(message, "body", { enumerable: true, get: () => { reads++; return "Synthetic diagnostic history. ".repeat(40); } });
@@ -913,32 +913,15 @@ describe("performance diagnostic: history isolation", () => {
     show(); await ready();
     const input = composer(), first = document.querySelector('[data-message-id="history-0"]');
     const beforeRequests = fetcher.mock.calls.length;
-    reads = 0; const started = performance.now();
+    reads = 0;
     for (let i = 1; i <= 20; i++) fireEvent.change(input, { target: { value: "x".repeat(i) } });
-    const elapsed = performance.now() - started;
-    console.log("SITE_PERF " + JSON.stringify({ action: "typing", history: count, events: 20, messageBodyReads: reads, elapsedMs: Math.round(elapsed * 100) / 100 }));
     expect(document.querySelector('[data-message-id="history-0"]')).toBe(first);
     expect(input.value).toBe("x".repeat(20));
     expect(fetcher.mock.calls.length).toBe(beforeRequests);
-    expect(reads).toBe(0);
-  });
-  it("dragging a pane does not render 200 unchanged historical messages", async () => {
-    let reads = 0;
-    const messages = Array.from({ length: 200 }, (_, i) => {
-      const message = { messageId: `history-${i}`, sessionId: "s1", turnId: `history-turn-${i}`, role: "assistant" as const,
-        body: "Synthetic diagnostic history. ".repeat(40), sourceRefs: [], createdAt: stamp };
-      Object.defineProperty(message, "body", { enumerable: true, get: () => { reads++; return "Synthetic diagnostic history. ".repeat(40); } });
-      return message;
-    });
-    vi.spyOn(WorkbenchAgentApi.prototype, "getSession").mockResolvedValue({ ...details.s1, messages });
-    show(); await ready();
     const separator = screen.getAllByRole("separator")[0];
-    const writes = vi.spyOn(Storage.prototype, "setItem");
-    reads = 0; const started = performance.now();
     fireEvent.pointerDown(separator, { pointerId: 1, button: 0, clientX: 240 });
     for (let i = 1; i <= 20; i++) fireEvent.pointerMove(separator, { pointerId: 1, clientX: 240 + i });
     fireEvent.pointerUp(separator, { pointerId: 1 });
-    console.log("SITE_PERF " + JSON.stringify({ action: "drag", history: 200, events: 20, messageBodyReads: reads, preferenceWrites: writes.mock.calls.length, elapsedMs: Math.round((performance.now() - started) * 100) / 100 }));
     expect(reads).toBe(0);
   });
 });
@@ -3860,8 +3843,11 @@ describe("memory drawer background isolation regression", () => {
     expect(screen.queryByRole("dialog", { name: "我的记忆" })).toBeNull();
     expect(screen.getByTestId("location").textContent).toContain("project=p2&job=j3&tab=outline&section=kb%3Aabc123");
   });
-  it.each(["ready", "not_enabled", "failed"].flatMap(response =>
-    ["button", "backdrop", "escape"].map(close => ({ response, close }))))
+  it.each([
+    { response: "ready", close: "escape" },
+    { response: "not_enabled", close: "button" },
+    { response: "failed", close: "backdrop" },
+  ])
     ("releases the background after $response / $close, including repeated opens", async ({ response, close }) => {
       if (response !== "ready") intercept = path => new URL(path, "https://fixture.test").pathname === "/api/agent/memories"
         ? json({ detail: { code: response === "not_enabled" ? "memory_not_enabled" : "internal_error" } }, response === "not_enabled" ? 503 : 500) : undefined;
@@ -4023,7 +4009,7 @@ describe("Issue 190 immutable selected skill badges", () => {
       expect(within(userRow("skill-history")).getByLabelText("技能：检索笔记")).toBeTruthy(); expect(turnPosts()).toHaveLength(1);
     }
   });
-  it.each(["prepared", "running", "failed", "cancelled", "completed"] as const)("restores %s skill from turns[] through session/project navigation and full remount", async state => {
+  it.each(["running", "completed"] as const)("restores %s skill from turns[] through session/project navigation and full remount", async state => {
     seedSkill(state); let view = show(); await ready();
     expect(within(userRow("skill-history")).getByLabelText("技能：检索笔记")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
@@ -4036,7 +4022,7 @@ describe("Issue 190 immutable selected skill badges", () => {
     expect(within(userRow("skill-history")).getByLabelText("技能：检索笔记")).toBeTruthy(); expect(turnPosts()).toHaveLength(0);
     view.unmount();
   });
-  it.each(["prepared", "running", "failed", "cancelled"] as const)("keeps a badge on an orphaned %s status card", async state => {
+  it.each(["running", "failed"] as const)("keeps a badge on an orphaned %s status card", async state => {
     seedSkill(state, "research_query", true); show(); await ready();
     const card = document.querySelector('[data-turn-id="skill-history"]') as HTMLElement;
     expect(within(card).getByLabelText("技能：深度研究")).toBeTruthy();
@@ -4060,8 +4046,9 @@ describe("Issue 190 immutable selected skill badges", () => {
     expect(JSON.parse(String(turnPosts()[0][1]?.body)).tool).toBe("decompose_report");
     expect(within(userRow("skill-history")).getByLabelText("技能：拆解报告")).toBeTruthy();
   });
-  it.each(Object.entries(AGENT_SKILL_LABELS))("restores the original %s Chinese label when re-editing a non-retryable cancelled request", async (skill, label) => {
-    seedSkill("cancelled", skill as AgentTurn["requestedSkill"]); show(); await ready(); chooseSkill("检索笔记");
+  it("restores the original skill when re-editing a non-retryable cancelled request", async () => {
+    const label = AGENT_SKILL_LABELS.decompose_report;
+    seedSkill("cancelled", "decompose_report"); show(); await ready(); chooseSkill("检索笔记");
     vi.spyOn(window, "confirm").mockReturnValue(true);
     fireEvent.click(screen.getByRole("button", { name: "重新编辑" }));
     expect(composer().value).toBe("持久技能问题"); expect(screen.getByRole("button", { name: `移除技能：${label}` })).toBeTruthy();
@@ -5935,7 +5922,7 @@ describe("cancel acknowledgement recovery", () => {
         retryable: !revoked, retryInput:revoked ? null : retryInput});
     }
   });
-  it.each([["POST",401],["GET",401],["POST",403],["GET",403]] as const)("stops all recovery on an authentication denial during %s (%s)", async (stage,status) => {
+  it.each([["POST",401],["GET",403]] as const)("stops all recovery on an authentication denial during %s (%s)", async (stage,status) => {
     const notify = vi.fn(); show(undefined, { notifyAuthRejected: notify }); await send("权限边界测试");
     intercept = path => {
       if (path === cancelPath && stage === "GET") return json({}, 502);

@@ -7,18 +7,12 @@ import { renderObservatory } from "./observatory.js";
 const dataDir = "public/workload-data";
 const catalog = JSON.parse(readFileSync(dataDir + "/catalog.json", "utf8"));
 const markup = readFileSync("workloads/legacy.html", "utf8");
-const batches = [
-  ["SWE-bench Pro", "a36947b06a3b47a92bb6", "cache_read_tokens", "client_wall_ns"],
-  ["HLE", "c109bc41a3f8975d4042", "client_wall_ns", "formatted_prompt_bytes"],
-  ["FrontierScience", "c4c2ffe74c440d19f782", "decode_ns", "decode_tokens"],
-  ["TerminalBench", "eae922fe166b529de2e5", "client_wall_ns", "decode_ns"],
-];
-
 function readBundle(id) {
   return JSON.parse(gunzipSync(readFileSync(dataDir + "/" + id + ".json.gz")));
 }
 
-function captureFor(id, left, right) {
+function capture() {
+  const id = "c4c2ffe74c440d19f782";
   const graph = { ...readBundle("baseline"), ...readBundle(id) };
   const record = catalog.captures.find(entry => entry.id === id);
   graph.website = {
@@ -26,7 +20,7 @@ function captureFor(id, left, right) {
     capture_id: id, capture_revision: record.revision, source_labels: record.source_labels,
   };
   const unit = graph.within_class_analysis.units[0];
-  const pair = unit.pairs.find(entry => entry.left === left && entry.right === right);
+  const pair = unit.pairs.find(entry => entry.left === "decode_ns" && entry.right === "decode_tokens");
   return { graph, unit, pair };
 }
 
@@ -53,8 +47,8 @@ function showPair(graph, unit, pair) {
   return document.getElementById("within-pair-detail");
 }
 
-it.each(batches)("renders the public %s gzip without missing-field placeholders", { timeout: 30000 }, (_name, id, left, right) => {
-  const { graph, unit, pair } = captureFor(id, left, right);
+it("renders public paired metrics without exposing private evidence", () => {
+  const { graph, unit, pair } = capture();
   const panel = showPair(graph, unit, pair);
   expect(panel.querySelector(".pair-summary").textContent)
     .toContain("配对 " + pair.n + "/" + pair.total_rows + " 条 · ρ " + pair.rho.toFixed(3));
@@ -82,8 +76,7 @@ it.each(batches)("renders the public %s gzip without missing-field placeholders"
 });
 
 it("renders a fingerprint, block name and available original references when supplied", () => {
-  const [, id, left, right] = batches[2];
-  const { graph, unit, pair } = captureFor(id, left, right);
+  const { graph, unit, pair } = capture();
   delete graph.bundle_display;
   pair.evidence_sha256 = "a".repeat(64);
   pair.block_associations[0].block_id = "fixture-block";

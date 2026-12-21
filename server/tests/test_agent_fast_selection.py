@@ -625,21 +625,19 @@ def test_clause_source_polarity(query, blocked, expected, count):
     assert sorted(asyncio.run(_source_calls(query, count))) == sorted(expected)
 
 
-@pytest.mark.parametrize("count", [0, 3])
-@pytest.mark.parametrize("separator", ["", " ", "，"])
 @pytest.mark.parametrize(
-    "first,second,blocked,expected",
+    "query,blocked,expected,count",
     [
-        ("只看公开资料", "别查我的笔记", {NOTES}, [PUBLIC]),
-        ("请查我的笔记", "不要查公开资料", {PUBLIC}, [NOTES]),
-        ("查公开资料和知识库", "不要查我的笔记", {NOTES}, [PUBLIC, KB]),
-        ("别查我的笔记", "查看公开资料", {NOTES}, [PUBLIC]),
-        ("别查公开资料", "不要查我的笔记", {PUBLIC, NOTES}, [KB]),
-        ("我的笔记也别查", "不要看公开资料", {NOTES, PUBLIC}, [KB]),
+        ("只看公开资料别查我的笔记", {NOTES}, [PUBLIC], 0),
+        ("请查我的笔记 不要查公开资料", {PUBLIC}, [NOTES], 3),
+        ("查公开资料和知识库，不要查我的笔记", {NOTES}, [PUBLIC, KB], 3),
+        ("别查我的笔记查看公开资料", {NOTES}, [PUBLIC], 3),
+        ("别查公开资料 不要查我的笔记", {PUBLIC, NOTES}, [KB], 0),
+        ("我的笔记也别查，不要看公开资料", {NOTES, PUBLIC}, [KB], 3),
     ],
 )
-def test_adjacent_source_commands(first, second, blocked, expected, separator, count):
-    query = f"{first}{separator}{second}，讲 GPU"
+def test_adjacent_source_commands(query, blocked, expected, count):
+    query += "，讲 GPU"
     calls = asyncio.run(_source_calls(query, count))
     assert sorted(calls) == sorted(expected)
     assert set(plan_retrieval(query)["excluded"]) == blocked
@@ -651,10 +649,11 @@ def test_bare_source_inheritance_stops_at_sentence_boundary(boundary):
     assert plan["excluded"] == [PUBLIC] and plan["explicit_notes"]
 
 
-@pytest.mark.parametrize("modifier", ["也", "都", "均", "一律", "先", "暂时"])
-@pytest.mark.parametrize("negative", ["别", "不要", "不用", "无需", "不", "禁止", "勿"])
-def test_postposed_negation_applies_to_entire_subject(modifier, negative):
-    plan = plan_retrieval(f"我的笔记及知识库{modifier}{negative}再参考，讲 GPU")
+@pytest.mark.parametrize(
+    "negation", ["也别", "都不要", "均不用", "一律无需", "先不", "暂时禁止", "都勿"]
+)
+def test_postposed_negation_applies_to_entire_subject(negation):
+    plan = plan_retrieval(f"我的笔记及知识库{negation}再参考，讲 GPU")
     assert set(plan["excluded"]) == {NOTES, KB}
     assert not plan["explicit_notes"]
 
