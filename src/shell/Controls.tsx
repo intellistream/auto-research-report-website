@@ -63,10 +63,4 @@ export function DirectoryHeading({ title, count, children, className = "" }: {
   return <header className={`directory-heading ${className}`}><h1>{title}</h1>{count && <span>{count}</span>}{children}</header>;
 }
 
-export function Recovery({ message, detail, children }: { message: string; detail?: string; children: ReactNode }) {
-  return <section className="page-recovery" role="alert">
-    <p>{message}</p>
-    {children}
-    {detail && <details><summary>错误详情</summary><pre tabIndex={0}>{detail}</pre></details>}
-  </section>;
-}
+export { Recovery } from "./Recovery";

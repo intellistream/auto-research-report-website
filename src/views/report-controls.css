@@ -80,22 +80,6 @@
   opacity: 0.55;
   cursor: default;
 }
-.overview-status-card {
-  padding: 28px 24px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
-  background: var(--bg-surface);
-  color: var(--ink-secondary);
-  text-align: center;
-  font-size: 14px;
-}
-
-.overview-status-card.error {
-  border-color: var(--status-warn-border);
-  background: var(--status-warn-bg);
-  color: var(--status-warn-ink);
-}
-
 .eng-search-row .search-field { flex: 1; }
 .tone-vllm {
   color: var(--color-vllm);

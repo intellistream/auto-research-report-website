@@ -54,6 +54,34 @@ async function verifyPinnedReader(page) {
   assert.equal(await source.getByRole("link").getAttribute("href"), "#/topics/aclgraph?view=analysis");
 }
 
+test("the overview retries just its failed index without losing the report links, filters or a draft", async t => {
+  const page = await reader(t);
+  let catalogs = 0, documents = 0;
+  page.on("request", request => {
+    if (request.resourceType() === "document") documents++;
+    if (request.url().endsWith("/catalog.json")) catalogs++;
+  });
+  const index = "**/word-reports/flow-index.json";
+  await page.route(index, route => route.fulfill({ status: 503 }));
+  const url = origin + "/#/?from=2026-11-01";
+  await page.goto(url);
+  const issue = page.locator(".research-day").first();
+  await issue.waitFor();
+  const href = await issue.getAttribute("href");
+  assert.match(href, /^#\/reports\/\d{4}-\d{2}-\d{2}$/);
+  assert.equal(await page.locator(".mx-table").count(), 0);
+  const question = page.getByRole("textbox", { name: "研究问题" });
+  await question.fill("KV Cache");
+  await page.unroute(index);
+  await page.getByRole("button", { name: "重试", exact: true }).press("Enter");
+  await page.locator(".mx-table").waitFor();
+  assert.equal(await question.inputValue(), "KV Cache");
+  assert.equal(await issue.getAttribute("href"), href);
+  assert.equal(page.url(), url);
+  assert.equal(catalogs, 1);
+  assert.equal(documents, 1);
+});
+
 test("a failed lazy reader does not trap history, sibling routes or pinned versions", async t => {
   const page = await reader(t);
   const retry = retryButton(page);

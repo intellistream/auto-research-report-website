@@ -1,3 +1,4 @@
+import { Recovery } from "../shell/Recovery";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -99,12 +100,14 @@ export default function DailyReportReader({
   day,
   version,
   result,
+  onRetry,
 }: {
   catalog: Catalog;
   days: string[];
   day: string;
   version: Version;
   result?: { data?: Report; error?: string };
+  onRetry?: () => void;
 }) {
   const directory = useDirectoryLink("/reports");
   const [query, setQuery] = useSearchParams();
@@ -215,17 +218,14 @@ export default function DailyReportReader({
 
   if (result?.error) {
     return (
-      <div className="reader-state-box error" role="alert">
-        <p>{result.error}。</p>
-        <Link className="docx-secondary" {...directory}>
-          返回日报档案
-        </Link>
-      </div>
+      <Recovery message="日报暂时无法加载" detail={result.error} onRetry={onRetry}>
+        <Link {...directory}>返回日报档案</Link>
+      </Recovery>
     );
   }
   if (!report) return <DailySkeleton day={day} days={days} />;
   if (report.day !== day || report.sha256 !== version.sha256) {
-    return <p className="reader-state-box error" role="alert">日报日期或版本与目录不一致。</p>;
+    return <Recovery message="日报日期或版本与目录不一致" onRetry={onRetry}><Link {...directory}>返回日报档案</Link></Recovery>;
   }
 
   const entries = report.sections.flatMap(item => item.blocks.filter(block => block.kind === "entry"));

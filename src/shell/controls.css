@@ -13,8 +13,6 @@
 .site-shell-root .directory-heading h1, .site-shell-root .gm-page .gm-hero h1 {
   margin: 0; font-size: clamp(1.5rem, 2.2vw, 2rem); line-height: 1.3; color: var(--ink-primary); overflow-wrap: anywhere;
 }
-.page-recovery { padding: 1rem; color: var(--ink-primary); }
-.page-recovery pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 760px), (pointer: coarse) {
   .active-filters button, .back-link { min-height: 44px; }
 }

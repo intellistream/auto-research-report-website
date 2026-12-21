@@ -38,11 +38,12 @@ import { prDirection } from "../pages/direction-distribution";
 
 // Preserve the reading position per history entry, without storing the query or report.
 const homePositions = new Map<string, number>();
-function useHomePosition(root: React.RefObject<HTMLElement | null>, detail: boolean) {
+function useHomePosition(root: React.RefObject<HTMLElement | null>, detail: boolean, unavailable: boolean) {
   const { key } = useLocation();
   const navigation = useNavigationType();
   const first = useRef(true);
   useLayoutEffect(() => {
+    if (unavailable) return;
     const board = root.current?.querySelector<HTMLElement>(".analysis-landing");
     const entering = first.current;
     first.current = false;
@@ -62,7 +63,7 @@ function useHomePosition(root: React.RefObject<HTMLElement | null>, detail: bool
     remember();
     window.addEventListener("scroll", remember, { passive: true });
     return () => window.removeEventListener("scroll", remember);
-  }, [key, navigation, root, detail]);
+  }, [key, navigation, root, detail, unavailable]);
 }
 
 function useDaysPerPage() {
@@ -251,6 +252,7 @@ export default function InferencePanorama({
   observations,
   intros,
   papers,
+  unavailable,
   children,
 }: {
   days: string[];
@@ -259,6 +261,7 @@ export default function InferencePanorama({
   observations: IndexedPR[];
   intros: ChapterIntros;
   papers: number;
+  unavailable?: ReactNode;
   children?: ReactNode;
 }) {
   const [q, setQ] = useSearchParams(),
@@ -278,7 +281,7 @@ export default function InferencePanorama({
   const scope = JSON.stringify([source, q.get("from"), q.get("to"), stage, day]);
   // The selected stage/day is shareable. Opening the reader never changes the page scroll position.
   const open = !!(stage || day || q.get("detail") === "pr");
-  useHomePosition(root, open);
+  useHomePosition(root, open, !!unavailable);
   function explore() {
     const board = root.current?.querySelector<HTMLElement>(".analysis-landing");
     board?.focus({ preventScroll: true });
@@ -439,10 +442,11 @@ export default function InferencePanorama({
       id="lifecycle-explorer"
       ref={root}
       className="overview-lifecycle-anchor panorama mx"
-      aria-labelledby={panel + "-title"}
+      aria-labelledby={unavailable ? undefined : panel + "-title"}
       tabIndex={-1}
       style={{ "--n": Math.max(width, 1), "--tone": accent } as CSSProperties}
     >
+      {unavailable ?? <>
       <div className="engine-runway">
         <header className="engine-head">
           <div className="engine-story">
@@ -471,13 +475,15 @@ export default function InferencePanorama({
       <div className="analysis-landing" tabIndex={-1} role="region" aria-label="数据与分析">
         <OverviewFilters days={days} />
       </div>
+      </>}
       {scopedDays.length === 0 ? (
         <>
-          <p>此范围没有日报，请调整起止日期。</p>
+          {!unavailable && <p>此范围没有日报，请调整起止日期。</p>}
           {children}
         </>
       ) : (
         <div className="mx-layout">
+          {!unavailable && <>
           <div className="mx-main" onClickCapture={rememberTrigger}>
             <div className="mx-table" onKeyDown={moveCell}>
               <div className="mx-grid mx-summary">
@@ -818,7 +824,9 @@ export default function InferencePanorama({
               />
             </div>
           </dialog>
+          </>}
           <div className="mx-reading-area">
+            {!unavailable && <>
             <div className="mx-foot" onClickCapture={rememberTrigger}>
               <div className="mx-actions">
                 <button
@@ -887,6 +895,7 @@ export default function InferencePanorama({
                 />
               )}
             </DetailSlot>
+            </>}
             {children}
           </div>
         </div>
