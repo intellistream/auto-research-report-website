@@ -77,6 +77,18 @@ def test_topic_comments_shared_by_version_with_verified_selection(worlds, tmp_pa
     archive = "page:reports@" + "0" * 64
     assert api.request("GET", route, params={"source": archive}).status_code == 422
     assert api.request("GET", BASE + "/items").json()["total"] == 0
+    reaction = f"{route}/{created.json()['id']}/reaction"
+    respond = dict(target, emoji="👍", active=True)
+    assert (
+        api.client.put(reaction, headers={"Origin": harness.ORIGIN}, json=respond).status_code
+        == 401
+    )
+    assert (
+        api.client.put(reaction, headers=api.headers(csrf=False), json=respond).status_code == 403
+    )
+    assert api.request("PUT", reaction, owner=harness.OTHER, json=respond).status_code == 403
+    assert api.request("PUT", reaction, json=respond).json()["reactions"][0]["mine"] is True
+    assert api.request("GET", BASE + "/items").json()["total"] == 0
 
 
 @pytest.mark.parametrize("multiline", [False, True])

@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Eye, EyeOff, MessageCircle, X } from "lucide-re
 import { resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSelection, type PublicSource } from "./public-content-source";
 import { TopicCommentForm, type CommentDraft, type Thread, type useTopicThreads } from "./WorkbenchTopicCommentForm";
 import { useWorkbenchSession } from "./WorkbenchSession";
+import { CommentReactions } from "./WorkbenchCommentReactions";
 import "./workbench-comment-panel.css";
 
 type Props = {
@@ -32,7 +33,8 @@ export default function WorkbenchCommentPanel({
   sending, onSaving, onOpen, onClose, onToggleMarks, onActivate,
 }: Props) {
   const id = useId();
-  const member = useWorkbenchSession()?.session?.member;
+  const state = useWorkbenchSession();
+  const member = state?.session?.member;
   const canPost = member && member.role !== "viewer" && !member.read_only;
   const trigger = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -129,6 +131,9 @@ export default function WorkbenchCommentPanel({
                 <span className="wb-comments-text">{thread.text}</span>
               </>}
             </button>
+            {!showReplies && thread.id && <CommentReactions key={thread.id} id={thread.id}
+              source={identity} anchor={thread.anchor} reactions={thread.reactions}
+              enabled={!!(selection && canPost && !state?.checking && !state?.validating && !state?.checkError)} />}
             {current && unavailable && <p role="status">找不到对应原文</p>}
             {selection && <button type="button" className="wb-comments-hint" disabled={sending}
               aria-expanded={showReplies} onClick={() => setExpanded(showReplies ? undefined : thread.anchor)}>
