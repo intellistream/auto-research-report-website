@@ -102,8 +102,10 @@ def reverse(component, offset=0, limit=8):
 
 
 def commands(config_id):
-    workload(config_id)
-    return {"requires": "使用已安装工作台、benchmark 和读取器的授权环境，核对材料和实验组。",
+    row=workload(config_id)
+    inspection = {} if row["groups"] else {"inspect_only_after_build":
+        'python -I -m vllm_hust_benchmark.studio_registered_plan '+config_id+' "${work:?}/plan" --inspect-groups'}
+    return {**inspection, "requires": "使用已安装工作台、benchmark 和读取器的授权环境，核对材料和实验组。",
             "preflight": DATA["commands"]["check"].replace("{config_id}", config_id),
             "build_after_authorization": DATA["commands"]["build_verify"].replace("{config_id}", config_id),
             "executed": False}

@@ -138,3 +138,22 @@ it("conserves sample counts across length bands and rejects foreign profiles",()
   expect(()=>validateProfile(p,"c".repeat(64),[["A",2]])).toThrow();
   expect(()=>validateProfile(p,p.config_id,[["A",3]])).toThrow();
 });
+
+import {alignment,inherit} from "./local-profile.js";
+it("assigns scarce pools jointly and keeps time and length paired",()=>{
+  const rows=[{arrival_ms:1000,input_tokens:610},{arrival_ms:100,input_tokens:100}];
+  const fit=suggestMix(rows,{A:{hist:[[100,1],[610,1]]},B:{hist:[[120,1]]}});
+  expect(fit.spec.pool).toBe("B+A");
+  expect(alignment(rows,fit.selected)).toEqual([[0,0,100],[900,1,610]]);
+  expect(suggestMix([{input_tokens:30,status:"timeout"}],{})).toBe(null);
+});
+it("requires an observed witness to inherit a specific recommendation",()=>{
+  const mods=["prefix","compression","mixed"].map(match_rule=>({id:match_rule,match_rule,role:"optimization",evidence:{visibility:"public"}}));
+  const refs=[{source:"A",ids:["prefix","compression"]},{source:"B",ids:["mixed","compression"]}];
+  const rows=[{key:"A",length:10,count:1},{key:"B",length:5000,count:2}];
+  const result=inherit(rows,refs,mods,{mixed_pairs_1s:0,repeated_first32:0});
+  expect(result.passed.map(x=>x.m.id)).toEqual(["compression"]);
+  expect(result.passed[0].related).toEqual(["B"]);
+  expect(inherit(rows,refs,mods,{mixed_pairs_1s:2,repeated_first32:1}).passed.length).toBe(3);
+  expect(inherit(rows,refs.map(r=>({...r,cross:true})),mods,{mixed_pairs_1s:2,repeated_first32:1}).passed.length).toBe(1);
+});

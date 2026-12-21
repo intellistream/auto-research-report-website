@@ -3,7 +3,7 @@ import {download,esc,copyButton} from "./shared.js";
 
 const revision="23033ec40f18be2337c7dfe8e7229a0a26b6162f";
 export const publicScript="https://raw.githubusercontent.com/intellistream/auto-research-report-website/"+revision+"/workloads/workload_mcp.py";
-const scriptPin="7ff4be4b23b6d37d22ffe25c4017ca1c3e05b6369abd62aaa07f86b4783cdeeb";
+const scriptPin="8cb0c099282f96e10521a2682106150e489c7dc0857586047e2116cbae175772";
 const textBytes=s=>new TextEncoder().encode(s);
 const name="workload-public";
 const clients={

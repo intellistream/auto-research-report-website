@@ -16819,11 +16819,16 @@ Studio.sentenceInputs={marcoPanel,marcoInit,mount:d=>{bank=d;},source,panel,init
     return '<section class="load-vars variable-sheet"><h3>本批负载变量</h3><dl>'+rows+'</dl>'+
       '<p>随机种子 '+num(spec.seed)+'。时间由计划生成，未指定并发数。'+(spec.mix?"按来源配额选取输入，不保证会话连续或前缀复用。":"共享与依赖以所选材料及顺序为准。")+'</p>'+Studio.workloads.variableGuide()+'</section>';
   }
-  function serverCommand(spec,source=false) {
+  function serverCommand(spec,source=false,bindDigest=null) {
     const suite=source?"PYTHONPATH=workload-preparation/src python":"python -I";
     const benchmark=source?"PYTHONPATH=../benchmark/src python":"python -I";
     if (spec.pool.includes("+") && !spec.mix) return "";
     const config = {...spec};
+    if(bindDigest){
+      if(!/^[0-9a-f]{64}$/.test(bindDigest)||!spec.mix?.timeline)throw Error("绑定摘要无效");
+      config.mix={...config.mix};
+      delete config.mix.timeline;
+    }
     delete config.authorized;
     const data = JSON.stringify(config).replaceAll("'", "\\u0027");
     const lines=[
@@ -16831,6 +16836,10 @@ Studio.sentenceInputs={marcoPanel,marcoInit,mount:d=>{bank=d;},source,panel,init
       'out=$(mktemp -d) || exit 1; echo "$out"',
       "printf '%s\\n' '" + data + "' > \"$out/config.json\"",
       'recipe() { ' + suite + ' -m llm_serving_workloads.studio.server_recipe "$@"; }',
+      ...(bindDigest?[
+        'recipe bind "$out/config.json" --allow-materials --trace "${STUDIO_TRACE:?}" --expected-id '+bindDigest+' > "$out/bound.json"',
+        'mv "$out/bound.json" "$out/config.json"'
+      ]:[]),
       'recipe check "$out/config.json"',
       'recipe build "$out/config.json" --allow-materials --output "$out/plan" > "$out/receipt.json"',
       benchmark + ' -m vllm_hust_benchmark.studio_plan "$out/plan" --receipt "$out/receipt.json"',
@@ -29814,6 +29823,24 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    parent.append(d);
    if(!files.length){
      const reason={
+       cold_pair:"按时间读入前缀链和页面读写计划，尚需真实缓存与传输环境。",
+       constraint_pair:"需匹配语法、函数或约束解码接口，通用文本请求不能验证约束。",
+       sentence_pair:"需要编码或嵌入接口与对应的分词器。",
+       query_pair:"需要原始候选语料与检索或重排程序。",
+       pro_pair:"需要原生任务清单、仓库环境与评分程序。",
+       vision_pair:"需保留图片、跨轮关系与视觉处理器。",
+       shape_pair:"先核对请求形状和输入准备计划，再在对应引擎配置对照。",
+       exchange_pair:"逐组核对专家分派与跨设备通信计划，实际耗时需另测。",
+       resume_pair:"只核对恢复点与状态清单，恢复行为由服务端验证。",
+       context_pair:"需保留位置、上下文筛选与后续状态，不能当独立文本发送。",
+       active_pair:"仅核对状态量和编码计划，服务运行需要缓存适配。",
+       answer_pair:"这是回答复用边界对照，需要版本、权限与质量检查。",
+       numeric_pair:"需要固定计算精度并核对数值误差。",
+       segment_pair:"需要分段执行器与完整请求对照。",
+       moon_pair:"仅保留匿名轨迹结构，需要原有时间单位与缓存身份。",
+       marco_pair:"需保留查询与文档配对并使用检索评分程序。",
+       revisit_pair:"需要保留重访间隔、请求次序和副本归属。",
+       case:"按文件核对计划和负载结构，需场景专用执行器。",
        placement_pair:"这是放置计划。需准备适配器、设备映射和放置执行器。",
        team_pair:"这是多智能体计划。需按任务依赖调度各角色，记录每次实际调用。",
        dag_pair:"这是调用依赖图。需由工作流执行器保留前驱关系与等待时间。",
@@ -29825,7 +29852,16 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        serving_pair:"需要独立部署及明确的服务条件。"
      }[mode]||"该输入没有登记通用回放协议。请先核对材料格式和专用执行方式。";
      d.open=true;
-     d.innerHTML="<summary>仅支持材料核对 · 暂无通用运行命令</summary><p>"+h(reason)+"</p>";
+     d.innerHTML="<summary>核对专用输入 · 暂无通用推理命令</summary><p>"+h(reason)+"</p>";
+     if(hex(config)){
+       const line='python -I -m vllm_hust_benchmark.studio_registered_plan '+config+' "${work:?}/plan" --inspect-groups';
+       const desc=document.createElement("p");
+       desc.textContent="执行上方构造命令后，在同一终端核对各组文件和结构。不会发起模型请求。";
+       const pre=document.createElement("pre"),button=document.createElement("button");
+       pre.textContent=line;button.type="button";button.textContent="复制分组核对命令";
+       button.onclick=async()=>{try{await navigator.clipboard.writeText(line);button.textContent="已复制";}catch{button.textContent="请手动复制下方命令";}};
+       d.append(desc,button,pre);
+     }
      return;
    }
    const manual=prefix||custom;

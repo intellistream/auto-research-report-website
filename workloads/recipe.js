@@ -94,10 +94,14 @@ export function allocate(spec){
   if(mix.sharing?.pairs>spec.count*(spec.count-1)/2)throw Error("共享对数超过所有可能的请求对。");
   return ids.map((id,i)=>[id,counts[i]]);
 }
-let next, draft;
-export function useSpec(spec,note="已带入所选要求。请核对并调整。"){
+let next, draft, traceDraft;
+export function forgetTrace(){
+  traceDraft=null;
+  if(next?.trace)next=null;
+}
+export function useSpec(spec,note="已带入所选要求。请核对并调整。",trace=null){
   spec=structuredClone(spec);delete spec.authorized;
-  next={spec,note};window.Studio.router.go("recipe");
+  traceDraft=null;next={spec,note,trace};window.Studio.router.go("recipe");
 }
 export function dataset(body,id){
   const keys=options().filter(k=>k.split("~")[0]===id);
@@ -127,7 +131,9 @@ export function dataset(body,id){
 
 export function build(root,selected){
   const keys=options(), id=keys.find(k=>k.toUpperCase()===selected?.toUpperCase());
-  const start=next||{spec:id?initial(id):draft||initial("GSM8K")};next=null;
+  const start=next||{trace:id?null:traceDraft,spec:id?initial(id):draft||initial("GSM8K")};next=null;
+  const trace=start.trace;
+  traceDraft=trace||null;
   root.innerHTML='<section class="portal-form"><h1>构造负载</h1>'+
     '<p>用一句话描述需求、从示例开始，或直接手动填写。核对分配后复制命令，在服务器选取真实材料。</p>'+
     links([["recipe/own","导入文本与会话"],["preview","专用对照模板"]])+goLocal("recipe","使用在线助手与原件筛选")+
@@ -225,7 +231,7 @@ export function build(root,selected){
     version++;out.replaceChildren();draft=null;
     const single=rows().length===1;
     $("#ratio").hidden=single;
-    if(single)unit.value="equal";
+    if(single&&!trace)unit.value="equal";
     for(const row of rows()){
       row.querySelector("button").hidden=single;
       const weight=row.querySelector(".weight");
@@ -248,7 +254,7 @@ export function build(root,selected){
         const available=hist?.reduce((a,[x,m])=>a+(x>=lo&&x<=hi?m:0),0);
         if(!base.includes(key)&&available<n)throw Error(key+" 索引中只有 "+available+" 条符合长度要求。请降低数量或放宽范围。");
         return '<div><strong>'+esc(key)+' · '+n+' 条</strong>　输入 '+lo+'–'+hi+' token，输出上限 '+opt.max_new_tokens+
-          '，'+times[opt.timing||spec.timing]+'，每秒 '+(opt.rate_rps||spec.rate_rps)+' 条'+(opt.offset_ms?"，从 "+opt.offset_ms+" 毫秒开始":"")+
+          (trace?"，按原时刻":'，'+times[opt.timing||spec.timing]+'，每秒 '+(opt.rate_rps||spec.rate_rps)+' 条')+(opt.offset_ms?"，从 "+opt.offset_ms+" 毫秒开始":"")+
           (available==null?"":"。索引中 "+available+" 条落在长度范围内")+
           '<progress max="'+spec.count+'" value="'+n+'"></progress></div>';
       });
@@ -277,20 +283,46 @@ export function build(root,selected){
   form.oninput=()=>{if(!blocked)$("#intent").textContent="";update();};
   form.onsubmit=async e=>{
     e.preventDefault();update();if(!draft)return;
-    const spec=draft, revision=version;
-    const cmd=window.Studio.recipe.serverCommand(spec);
+    const spec=structuredClone(draft), revision=version;
+    if(trace){
+      spec.mix??=structuredClone(start.spec.mix);
+      spec.mix.unit="count";spec.mix.values=start.spec.mix.values;
+      spec.mix.timeline=trace.timeline;
+    }
     try {
       const config=await configId(spec);
+      const cmd=window.Studio.recipe.serverCommand(spec,false,trace&&!trace.example?config:null);
       if(version!==revision||!root.contains(out))return;
       out.innerHTML='<h2>在服务器构造与核验</h2><p>在有权使用原件且<button type="button" class="text-action" data-guide="server">已安装工作台和 benchmark</button> 的 Bash 环境执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
         '<button type="button">复制构造命令</button><details><summary>查看命令</summary><pre></pre></details>';
       out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button:not(.text-action)"),out.querySelector("pre"));
-      localProfile(out,config,allocate(spec));
-      window.Studio.experiment.mount(out,{custom:true,config,recipe:spec});
+      if(trace&&!trace.example)out.querySelector("p").insertAdjacentHTML("afterbegin",'<b>先在服务器将 STUDIO_TRACE 设置为刚刚分析的匿名文件路径。</b> 命令仅携带配比和校验摘要，逐行数据由本机读取。');
+      window.Studio.experiment.mount(out,{custom:true,config,recipe:trace?null:spec});
+      localProfile(out,config,allocate(spec),trace?.example);
+      const info=out.querySelector(".private-profile");
+      if(!trace?.example||!info.querySelector("table"))out.querySelector(".experiment-steps").before(info);
       out.querySelector(".experiment-steps").open=true;
       out.scrollIntoView({block:"start"});
     }catch{if(version===revision)out.textContent="无法计算配置摘要，请通过 HTTPS 或本机地址访问。";}
   };
   $("#intent").textContent=start.note||"";
   set(start.spec);
+  if(trace){
+    const note=document.createElement("section");
+    note.className="private-profile";
+    note.innerHTML="<h3>按原时刻组合 · "+trace.timeline.length+" 条独立文本</h3>"+
+      "<p>保留原始间隔和每个时刻对应的长度档。起点归零，持续 "+trace.timeline.at(-1)[0]+" ms。按长度就近配对，实际偏差在构造后计算。</p>"+
+      '<button type="button" class="minor">解除时序绑定，改用自定义配比</button>';
+    form.before(note);
+    for(const node of [...root.querySelectorAll(".portal-form > *")]){
+      if(node===form||node===note)break;
+      if(node.tagName!=="H1")node.hidden=true;
+    }
+    form.classList.add("trace-bound");
+    if(trace.example&&trace.timeline.length===12)form.querySelector('[type="submit"]').textContent="查看构造结果与实验命令";
+    for(const el of form.querySelectorAll("input,select,button[type=button]"))el.disabled=true;
+    for(const el of form.querySelectorAll(".main-params, .share, #more, #parts details, #parts button, #ratio"))el.hidden=true;
+    for(const title of form.querySelectorAll("h2:not(#r-pool-scope)"))title.hidden=true;
+    note.querySelector("button").onclick=()=>{forgetTrace();build(root);};
+  }
 }

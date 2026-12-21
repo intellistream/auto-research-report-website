@@ -179,3 +179,15 @@ html[data-mode="snapshot"] .mast .studio-mode,[hidden].app-shell{display:none!im
   .mast .mast-inner .main-nav button {padding:6px 8px;height:auto;white-space:nowrap;}
 }
 .portal-output,.private-profile,.experiment-steps {scroll-margin-top:112px}
+.abc-pools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:12px;margin:12px 0}
+.abc-pools>div{background:#edf5fa;border-left:3px solid #137970;border-radius:8px;padding:12px;display:grid;gap:4px;color:#213c5b;overflow-wrap:anywhere}
+.abc-pools strong{font-size:1.15em;font-variant-numeric:tabular-nums}
+.abc-pools small{color:#436284}
+.private-profile div[role=status] p{line-height:1.65}
+.portal-form .builder.trace-bound :is(#parts,#ratio,#more,.main-params,.refs,.share,#r-visual){display:none!important}
+.portal-form .trace-bound .summary{margin-top:0}
+.portal-form .trace-bound .summary progress{accent-color:#197e76}
+.private-profile [role=status] h3 {margin-top:1.35rem}
+.private-profile [role=status] p a{overflow-wrap:anywhere}
+.private-profile [role=status]>p{border-bottom:1px solid #dfe9f4;padding-bottom:.75rem}
+@media(max-width:600px){.private-profile{padding:12px}.private-profile table{font-size:.85rem}.private-profile label{gap:.35rem}.private-profile progress{height:12px}}

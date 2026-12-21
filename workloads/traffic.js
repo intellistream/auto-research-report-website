@@ -1,9 +1,9 @@
-import {suggestMix} from "./local-profile.js";
+import {suggestMix,alignment} from "./local-profile.js";
 import recorder from "./assets/capture_trace.py?raw";
 import {download,localGuide,esc} from "./shared.js";
 import {links} from "./bridge.js";
 import {reproduce} from "./analysis.js";
-import {useSpec} from "./recipe.js";
+import {useSpec,forgetTrace} from "./recipe.js";
 
 const maxBytes=8*1024*1024;
 const states=["completed","failed","timeout","rejected","cancelled"];
@@ -140,36 +140,53 @@ export function traffic(root,mode){
       const mix=!events&&suggestMix(data,window.studioSnapshot.length_pair.sources);
       if(mix){
         const card=document.createElement("section");card.className="private-profile";
-        card.innerHTML="<h3>按输入长度匹配公开材料</h3><p>"+mix.parts.map(esc).join(" ＋ ")+"</p>"+
-          "<p>按短、中、长三档的条数和平均长度选材。默认每秒 1 条，不继承原始时间、语义或共享关系。</p><button>调整配比与发送方式</button>";
-        card.querySelector("button").onclick=()=>useSpec(mix.spec,"已按输入长度分档选材。请核对各来源条件和到达方式。");
+        const timeline=alignment(data,mix.selected);
+        card.innerHTML="<h3>用公开材料组合相似负载</h3>"+
+          '<div class="abc-pools">'+mix.selected.map(({key,n,lo,hi,available,cost},i)=>
+            '<div><b>'+"ABC"[i]+" · "+esc(key)+'</b><strong>'+n+' 条 · '+(100*n/data.length).toFixed(1)+'%</strong><span>'+lo+'–'+hi+' token</span><small>范围内可选 '+available+' 条'+(cost>1?" · 长度偏差较大":"")+'</small></div>').join("")+'</div>'+
+          '<p>在有长度索引的文本池中，联合比较各档的五个输入分位数。来源可以替换，业务语义、输出与共享关系还需另验。</p>'+
+          '<div class="site-line"><button class="change-pools">调整配比与发送方式</button></div>';
+        card.querySelector(".change-pools").onclick=()=>useSpec(mix.spec,"已按长度选材，当前使用合成时序。请调整发送计划。");
+        if(timeline){
+          const direct=document.createElement("button");
+          direct.textContent="保留相对时刻并构造";
+          direct.onclick=()=>useSpec(mix.spec,"时序已绑定。要改变配比或时间，请先解除绑定。",{timeline,example});
+          card.querySelector(".site-line").prepend(direct);
+        }else card.insertAdjacentHTML("beforeend","<p>保留原时刻请选取一周以内、最多 256 条独立文本请求。</p>");
         out.append(card);
       }
       reproduce(out,data,events,example);
       out.append(extra);
-      previous={text,example,pasted:paste.value===text};
+      forgetTrace();previous={text,example,pasted:paste.value===text};
       const rebuild=$("#rebuild");
       if(r.n>5000){rebuild.disabled=true;rebuild.textContent="超过 5,000 条，请选择更小的实验规模";}
       rebuild.onclick=()=>useSpec({mode:"pool_recipe",pool:"GSM8K",count:r.n,rate_rps:r.n,filters:{},seed:42,max_new_tokens:128,timing:"uniform"},
         (example?"示例流量":"匿名流量")+"的峰值为每秒 "+r.n+" 条。以 GSM8K 作为可替换的示例来源，按匀速近似。请另行核对分布。");
-      out.scrollIntoView({block:"start"});
+      out.scrollIntoView({block:"start",behavior:"instant"});
     }catch(e){out.textContent="请检查文件。"+e.message;}
   }
   const paste=$("textarea");
-  paste.oninput=()=>{previous=null;revision++;file.value="";out.replaceChildren();};
+  paste.oninput=()=>{previous=null;forgetTrace();revision++;file.value="";out.replaceChildren();};
+  const abc=document.createElement("button");
+  abc.textContent="试用三组混合流量";abc.className="minor";$("#demo").after(abc);
+  abc.onclick=()=>{
+    revision++;file.value="";paste.value="";
+    show(JSON.stringify([80,6900,1800,70,85,6500,2100,95,75,2000,8800,112].map((input_tokens,i)=>
+      ({arrival_ms:[0,100,120,400,500,1300,1390,1420,2600,3200,6000,6020][i],input_tokens}))),true);
+  };
   $("#demo").onclick=()=>{
     revision++;file.value="";paste.value="";
     show(JSON.stringify([64,128,64,4096].map((input_tokens,i)=>({arrival_ms:[0,100,300,1200][i],input_tokens}))),true);
   };
-  $("#paste").onclick=()=>{previous=null;revision++;file.value="";show(paste.value);};
+  $("#paste").onclick=()=>{previous=null;forgetTrace();revision++;file.value="";show(paste.value);};
   file.onchange=async()=>{
-    previous=null;const id=++revision,f=file.files[0];out.replaceChildren();paste.value="";
+    previous=null;forgetTrace();const id=++revision,f=file.files[0];out.replaceChildren();paste.value="";
     if(!f)return;
     if(f.size>maxBytes){out.textContent="文件超过 8 MiB，请先截取有效窗口。";return;}
     try{const text=await f.text();if(id===revision&&root.contains(out))show(text);}
     catch{if(id===revision)out.textContent="文件读取失败，请重新选择。";}
   };
-  $("#clear-trace").onclick=()=>{revision++;previous=null;paste.value="";file.value="";out.replaceChildren();};
+  $("#clear-trace").onclick=()=>{revision++;previous=null;forgetTrace();paste.value="";file.value="";out.replaceChildren();};
   if(previous){
     if(previous.pasted){paste.value=previous.text;paste.closest("details").open=true;}
     show(previous.text,previous.example);
