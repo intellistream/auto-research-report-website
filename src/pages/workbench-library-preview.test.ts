@@ -41,7 +41,7 @@ const input = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextA
 const send = () => { fireEvent.change(input(), { target: { value: question } }); click("发送"); };
 const skill = () => { click("选择技能与引用"); fireEvent.click(screen.getByRole("option", { name: "@精读论文" })); };
 const open = async () => {
-  click("资料"); click("本地文献与笔记");
+  click("使用范围"); click("本地文献与笔记");
   return within(await screen.findByRole("article", { name: paper.filename }));
 };
 const select = async () => fireEvent.click((await open()).getByRole("button", { name: "引用本文件" }));

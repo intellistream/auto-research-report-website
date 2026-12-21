@@ -1,7 +1,7 @@
 import { DailyReportReader } from "../pages/reader-pages";
 import { useReaderIntent } from "../pages/useReaderIntent";
 import { memo, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUpRight, MessageSquare } from "lucide-react";
+import { Send, ArrowRight, MessageSquare } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
 import type { FlowIndex } from "../pages/chapter-intros";
@@ -69,7 +69,7 @@ function Issue({ catalog, data, day, latest }: { catalog: Catalog; data: FlowInd
         <span>Ascend <b>{counts?.ascend ?? "—"}</b></span>
         {!!counts?.papers && <span>论文 <b>{counts.papers}</b></span>}
       </span>
-      <ArrowUpRight aria-hidden size={20} />
+      <ArrowRight aria-hidden size={20} />
     </Link>
   );
 }
@@ -103,7 +103,7 @@ export function AskResearch() {
         <MessageSquare size={21} aria-hidden />
         <input type="text" aria-label="研究问题" placeholder="输入技术问题、PR 编号或论文关键词"
           maxLength={120} value={question} onChange={e => setQuestion(e.target.value)} />
-        <button type="submit" aria-label="进入研究助手"><ArrowRight size={21} aria-hidden /></button>
+        <button type="submit" aria-label="带到研究助手" title="带到研究助手"><Send size={19} aria-hidden /></button>
       </form>
       <div className="home-suggestions">
         {suggestions.map(word => (
@@ -123,7 +123,7 @@ export default memo(function ResearchIndex({ catalog, data, days }: {
         <div className="research-kicker" lang="en">01 / RESEARCH UPDATES</div>
         <header>
           <h2 id="recent-reports-title">近期研究动态</h2>
-          <Link to="/reports">全部 {days.length} 期日报 <ArrowUpRight size={16} aria-hidden /></Link>
+          <Link to="/reports">全部 {days.length} 期日报 <ArrowRight size={16} aria-hidden /></Link>
         </header>
         <div className="research-days">
           {days.slice(0, 4).map((day, i) => <Issue key={day} latest={i === 0} catalog={catalog} data={data} day={day} />)}
@@ -133,14 +133,14 @@ export default memo(function ResearchIndex({ catalog, data, days }: {
         <div className="research-kicker" lang="en">02 / RESEARCH TOPICS</div>
         <header>
           <h2 id="spotlight-topic-title">核心推理技术专题</h2>
-          <Link to="/topics">全部专题 <ArrowUpRight size={16} aria-hidden /></Link>
+          <Link to="/topics">全部专题 <ArrowRight size={16} aria-hidden /></Link>
         </header>
         <div className="research-topics">
           {topics.map(topic => (
             <Link key={topic.id} to={"/topics/" + topic.id} className="topic-feature">
               <TopicArt kind={topic.kind} />
               <small lang="en">{topic.en}</small>
-              <h3>{topic.title} <ArrowUpRight size={21} aria-hidden /></h3>
+              <h3>{topic.title} <ArrowRight size={21} aria-hidden /></h3>
               <p>{topic.text}</p>
             </Link>
           ))}
@@ -163,8 +163,8 @@ export default memo(function ResearchIndex({ catalog, data, days }: {
         <header>
           <h2 id="home-practice-title">从社区研究到工程实践</h2>
           <div className="practice-links">
-            <Link to="/group-mods">探索组内 MOD <ArrowUpRight size={16} aria-hidden /></Link>
-            <Link to="/group-mods?view=research-community">MOD 与社区对照 <ArrowUpRight size={16} aria-hidden /></Link>
+            <Link to="/group-mods">探索组内 MOD <ArrowRight size={16} aria-hidden /></Link>
+            <Link to="/group-mods?view=research-community">MOD 与社区对照 <ArrowRight size={16} aria-hidden /></Link>
           </div>
         </header>
         <ModRibbon />

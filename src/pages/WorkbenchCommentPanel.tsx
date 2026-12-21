@@ -1,3 +1,4 @@
+import { ReaderTool } from "../shell/ReaderTools";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Eye, EyeOff, MessageCircle, X } from "lucide-react";
 import { resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSelection, type PublicSource } from "./public-content-source";
@@ -6,6 +7,7 @@ import { useWorkbenchSession } from "./WorkbenchSession";
 import "./workbench-comment-panel.css";
 
 type Props = {
+  local?: boolean;
   open: boolean;
   source: PublicSource;
   blocks: PublicProjection;
@@ -26,7 +28,7 @@ type Props = {
 type Row = { thread: Thread; selection?: PublicSelection; position: number };
 
 export default function WorkbenchCommentPanel({
-  open, source, blocks, comments, discussion, drafts, hidden, unavailable, disabled,
+  local, open, source, blocks, comments, discussion, drafts, hidden, unavailable, disabled,
   sending, onSaving, onOpen, onClose, onToggleMarks, onActivate,
 }: Props) {
   const id = useId();
@@ -95,9 +97,9 @@ export default function WorkbenchCommentPanel({
   }, [open, sending, onClose]);
 
   return <>
-    <button type="button" ref={trigger} data-selection-ignore="true" className="public-notes-tab topic-comments-toggle"
+    <ReaderTool local={local}><button type="button" ref={trigger} data-selection-ignore="true" className="public-notes-tab topic-comments-toggle"
       aria-expanded={open} aria-controls={open ? id : undefined} disabled={disabled || sending}
-      onClick={open ? dismiss : onOpen}>评论{total > 0 && <span className="public-notes-count">{total > 99 ? "99+" : total}</span>}</button>
+      onClick={open ? dismiss : onOpen}>评论{total > 0 && <span className="public-notes-count">{total > 99 ? "99+" : total}</span>}</button></ReaderTool>
     {open && <aside className="wb-comments" id={id} aria-label="本页评论" data-selection-ignore="true" data-topic-comment="">
       <header>
         <h2>评论 <span>{total}</span></h2>

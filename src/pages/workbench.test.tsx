@@ -240,7 +240,7 @@ describe("member workbench interactions using controlled fixtures", () => {
   });
   it("deletes one terminal report only after confirming its scope", async () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.click(within(screen.getByTestId("job-j1")).getByLabelText("生成记录 #1 更多操作")); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "删除这份报告" }));
-    const dialog = screen.getByRole("dialog", { name: "删除这份报告" }); expect(within(dialog).getByText(/当前研究和其他报告保留/)).toBeTruthy(); expect(within(dialog).getByText(/在线内容、冷存档、全部格式/)).toBeTruthy(); expect(within(dialog).getByText(/确认后管理员也不能再读取/)).toBeTruthy(); fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
+    const dialog = screen.getByRole("dialog", { name: "删除这份报告" }); expect(within(dialog).getByText(/当前研究和其他报告保留/)).toBeTruthy(); expect(within(dialog).getByText(/在线内容、冷存档、全部格式/)).toBeTruthy(); expect(within(dialog).getByText(/确认后管理员也不能再读取/)).toBeTruthy(); fireEvent.click(within(dialog).getByRole("button", { name: "删除报告" }));
     await waitFor(() => expect(screen.queryByText("第一份报告问题")).toBeNull()); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(studies).toHaveLength(2); expect(charged).toBe(2);
   });
   it("shows report expiry without requesting expired content", async () => {
@@ -309,7 +309,7 @@ describe("independent management navigation and header account", () => {
     expect(within(dialog).getByText("研究乙")).toBeTruthy(); expect(within(dialog).getByText(/在线和归档报告、全部格式和私有内容快照/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" })); expect(fetcher.mock.calls.some(([, options]) => options.method === "DELETE")).toBe(false);
     fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除对话" }));
-    dialog = screen.getByRole("dialog", { name: "删除整个对话" }); fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
+    dialog = screen.getByRole("dialog", { name: "删除整个对话" }); fireEvent.click(within(dialog).getByRole("button", { name: "删除对话" }));
     await waitFor(() => expect(studies).toHaveLength(1)); await waitFor(() => expect(screen.queryByRole("group", { name: "对话 研究乙" })).toBeNull());
     expect(studies[0].id).toBe("s1"); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(screen.getByDisplayValue("保留当前草稿")).toBeTruthy(); expect(charged).toBe(2);
     expect(fetcher.mock.calls.filter(([, options]) => options.method === "DELETE").map(([path]) => path)).toEqual(["/api/research/studies/s2"]);
@@ -324,7 +324,7 @@ describe("independent management navigation and header account", () => {
   it("returns to new study creation after confirming deletion of the selected study", async () => {
     show("/research?study=s1&job=j1"); await screen.findByTitle("当前报告预览");
     const card = screen.getByRole("group", { name: "对话 研究甲" }); fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除对话" }));
-    fireEvent.click(within(screen.getByRole("dialog", { name: "删除整个对话" })).getByRole("button", { name: "确认" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "删除整个对话" })).getByRole("button", { name: "删除对话" }));
     await screen.findByRole("heading", { name: "新对话" }); expect(screen.queryByTitle("当前报告预览")).toBeNull(); expect(screen.queryByRole("group", { name: "对话 研究甲" })).toBeNull();
     expect(studies.map(study => study.id)).toEqual(["s2"]); expect(charged).toBe(2);
   });
@@ -588,7 +588,7 @@ describe("compact report cards and factual quality", () => {
     fireEvent.keyDown(second, { key: "Escape" }); expect(second.closest("details")?.open).toBe(false);
     jobs.reverse(); fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await waitFor(() => expect(screen.getAllByRole("button", { name: "查看报告" })).toHaveLength(2));
     fireEvent.click(screen.getByLabelText("生成记录 #1 更多操作")); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "删除这份报告" }));
-    const dialog = screen.getByRole("dialog", { name: "删除这份报告" }); fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
+    const dialog = screen.getByRole("dialog", { name: "删除这份报告" }); fireEvent.click(within(dialog).getByRole("button", { name: "删除报告" }));
     await waitFor(() => expect(screen.queryByText("第一份报告问题")).toBeNull()); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(studies).toHaveLength(2);
     expect(fetcher.mock.calls.filter(([, options]) => options.method === "DELETE").map(([path]) => path)).toEqual(["/api/research/archives/j1"]);
   });
@@ -672,13 +672,13 @@ describe("compact member table and row-owned operations", () => {
     fireEvent.click(b().getByRole("button", { name: "停用成员" }));
     let dialog = screen.getByRole("dialog", { name: "停用成员" }); expect(within(dialog).getByText(/GitHub ID 22/)).toBeTruthy();
     expect(fetcher.mock.calls.some(([, options]) => options.method === "PATCH")).toBe(false); fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-    fireEvent.click(b().getByRole("button", { name: "停用成员" })); dialog = screen.getByRole("dialog", { name: "停用成员" }); fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
+    fireEvent.click(b().getByRole("button", { name: "停用成员" })); dialog = screen.getByRole("dialog", { name: "停用成员" }); fireEvent.click(within(dialog).getByRole("button", { name: "停用成员" }));
     await b().findByText("成员已停用"); expect(b().getByText("已停用", { exact: true })).toBeTruthy();
     hook = (path, options) => path === "/api/admin/members/member-b" && options.method === "PATCH" ? Promise.resolve(json({ detail: { code: "controlled_conflict", message: "受控启用失败，请刷新后重试。" } }, 409)) : undefined;
-    fireEvent.click(b().getByRole("button", { name: "重新启用" })); fireEvent.click(within(screen.getByRole("dialog", { name: "重新启用成员" })).getByRole("button", { name: "确认" }));
+    fireEvent.click(b().getByRole("button", { name: "重新启用" })); fireEvent.click(within(screen.getByRole("dialog", { name: "重新启用成员" })).getByRole("button", { name: "重新启用成员" }));
     await b().findByText("受控启用失败，请刷新后重试。"); expect(screen.queryByRole("dialog")).toBeNull(); expect(a().queryByRole("alert")).toBeNull();
     expect((a().getByRole("spinbutton", { name: /每日生成上限/ }) as HTMLInputElement).value).toBe("8");
-    hook = undefined; fireEvent.click(b().getByRole("button", { name: "重新启用" })); fireEvent.click(within(screen.getByRole("dialog", { name: "重新启用成员" })).getByRole("button", { name: "确认" }));
+    hook = undefined; fireEvent.click(b().getByRole("button", { name: "重新启用" })); fireEvent.click(within(screen.getByRole("dialog", { name: "重新启用成员" })).getByRole("button", { name: "重新启用成员" }));
     await b().findByText("成员已重新启用"); expect(b().getByText("已开通")).toBeTruthy(); expect((a().getByRole("spinbutton", { name: /每日生成上限/ }) as HTMLInputElement).value).toBe("8");
     expect(fetcher.mock.calls.filter(([, options]) => options.method === "PATCH").every(([path]) => path === "/api/admin/members/member-b")).toBe(true);
   });
@@ -879,7 +879,7 @@ describe("accepted receipt recovery and mutation races", () => {
     hook = (path, options) => path === "/api/research/studies/s1" && options.method === "DELETE" ? new Promise(done => { resolve = done; }) : undefined;
     show(); await screen.findByText("第二份报告问题");
     const card = screen.getByRole("group", { name: "对话 研究甲" }); fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除对话" }));
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "删除对话" }));
     // A route can change while the network write is pending, e.g. browser history.
     fireEvent.click(screen.getByRole("button", { name: /研究乙/, hidden: true })); await screen.findByRole("heading", { name: "研究乙", hidden: true });
     await act(async () => { studies = studies.filter(study => study.id !== "s1"); resolve(new Response(null, { status: 204 })); });

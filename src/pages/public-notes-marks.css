@@ -50,4 +50,4 @@
   .public-notes-mark:hover { transform: none; }
 }
 
-.public-page-notes-root { position:relative; }
+.public-page-notes-root:where(:not(dialog,[role=dialog])) { position:relative; }

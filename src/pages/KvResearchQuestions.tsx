@@ -1,3 +1,4 @@
+import { ChapterSteps } from "./AnalysisControls";
 import { useState } from "react";
 import { ArrowRight, ArrowUpRight, Database, GitFork, Layers3, Network } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -94,7 +95,7 @@ export default function KvResearchQuestions({ selected, onSelect, openCase }: {
     <section id="kv-research-panel" className={"kv-chapter kv-" + selected} aria-labelledby="kv-research-question" key={selected}>
       <header className="kv-chapter-heading">
         <span className="kv-category">{category.category}</span>
-        <h3 id="kv-research-question">{category.question}</h3>
+        <h3 id="kv-research-question" tabIndex={-1}>{category.question}</h3>
       </header>
       <div className="kv-problem-brief">
         <div><h4>背景与场景</h4><p>{category.scene}</p></div>
@@ -141,6 +142,14 @@ export default function KvResearchQuestions({ selected, onSelect, openCase }: {
           <span>{pr.displayTitle}</span><small>{pr.state === "merged" ? "已合入" : "开放"}</small>
         </Link>)}
       </details>
+      <ChapterSteps items={[...researchOrder]} current={selected} onJump={key => {
+        onSelect(key);
+        requestAnimationFrame(() => {
+          const heading = document.getElementById("kv-research-question");
+          heading?.focus({ preventScroll: true });
+          heading?.scrollIntoView?.({ block: "start" });
+        });
+      }} />
     </section>
   </section>;
 }

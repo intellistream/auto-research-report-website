@@ -1,9 +1,10 @@
+import { ActiveFilters, DirectoryHeading, Recovery, SearchField } from "../shell/Controls";
 import inferenceStages from "../inference-stages.json";
 import { normalizeTerms } from "../navigation-terms";
 import { DailyReportReader } from "../pages/reader-pages";
 import { useReaderIntent } from "../pages/useReaderIntent";
 import { startTransition, useMemo, useOptimistic, useRef, useState } from "react";
-import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Download, Layers, Search, SlidersHorizontal, X } from "lucide-react";
+import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Download, Layers, SlidersHorizontal, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { IndexedPR } from "../pages/InferenceMap";
@@ -24,22 +25,14 @@ function getWeekday(day: string) {
 function ArchiveSearch({ query, onSearch }: { query: string; onSearch: (value: string) => void }) {
   // Keep keystrokes synchronous while the router updates the result list.
   const [value, setValue] = useOptimistic(query);
-  const input = useRef<HTMLInputElement>(null);
+
   function search(next: string) {
     startTransition(() => {
       setValue(next);
       onSearch(next);
     });
   }
-  return <div>
-    <Search size={18} aria-hidden />
-    <input ref={input} type="search" aria-label="搜索日报" placeholder="搜日期、关键词或 PR 编号" value={value}
-      onChange={event => search(event.target.value)} />
-    {value && <button type="button" aria-label="清空搜索" onClick={() => {
-      search("");
-      input.current?.focus();
-    }}><X size={16} /></button>}
-  </div>;
+  return <SearchField label="搜索日报" placeholder="搜日期、关键词或 PR 编号" value={value} onValue={search} />;
 }
 
 export default function ArchivePage({ catalog, days }: { catalog: Catalog; days: string[] }) {
@@ -148,29 +141,28 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
     [filteredIssues, isEntryFiltering],
   );
 
-  const filters = [["month", month], ["repo", sources[repo]], ["stage", stageMap[stage]]].filter(([, value]) => value);
+  const filters = ([["month", month], ["repo", sources[repo]], ["stage", stageMap[stage]]] as [string, string][]).filter(([, value]) => value);
   const waiting = !flowResult?.data && !flowResult?.error;
   return (
-    <div className="archive-v3">
-      <header className="archive-heading">
-        <h1>日报档案</h1><span>{days.length} 期</span>
+    <div className="archive-v3" data-directory-pending={waiting || undefined}>
+      <DirectoryHeading className="archive-heading" title="日报档案" count={`${days.length} 期`}>
         <button type="button" onClick={() => show("stats")}><Download size={16} />统计与下载</button>
-      </header>
+      </DirectoryHeading>
       <div className="archive-layout">
         <div>
           <div className="archive-tools">
             <ArchiveSearch query={q} onSearch={value => updateParam("q", value)} />
-            <button type="button" aria-label="筛选" onClick={() => show("filter")}>
+            <button className="field-button" type="button" aria-label="筛选" onClick={() => show("filter")}>
               <SlidersHorizontal size={17} /><span>筛选</span>{filters.length || null}
             </button>
           </div>
-          {!!filters.length && <div className="archive-tags">{filters.map(([key, value]) =>
-            <button type="button" key={key} onClick={() => updateParam(key, "")} aria-label={`移除${value}`}>{value}<X size={14} /></button>
-          )}</div>}
-          {flowResult?.error && <p role="alert">工程索引暂不可用 <button type="button" onClick={() => retry(attempt + 1)}>重试</button></p>}
+          <ActiveFilters items={filters} remove={key => updateParam(key, "")} reset={() => setParams({})} />
+          {flowResult?.error && <Recovery message="工程索引暂不可用" detail={flowResult.error}>
+            <button type="button" onClick={() => retry(attempt + 1)}>重试</button>
+          </Recovery>}
           {isEntryFiltering && waiting ? <div className="archive-pending" role="status" aria-label="检索日报" /> :
             isEntryFiltering && flowResult?.error ? null : !filteredIssues.length ?
-            <div className="archive-reset"><p role="status">没有匹配的日报</p>
+            <div className="archive-reset"><p role="status">0 期 · 没有匹配的日报</p>
               <button type="button" onClick={() => setParams({}, { replace: true })}>查看全部日报</button></div> :
             <>
               {(isEntryFiltering || filters.length > 0) && <p className="archive-found" role="status">
@@ -185,12 +177,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
                       const headline = matchedPRs[0]?.title;
                       const matches = isEntryFiltering && matchedPRs.length > 0;
                       return <li key={day}>
-                        <Link {...intent} className="archive-story" to={`/reports/${day}`} onClick={event => {
-                          if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0 ||
-                            !window.matchMedia?.("(max-width: 760px)")?.matches) return;
-                          event.preventDefault();
-                          show({ day, path: version.path });
-                        }}>
+                        <Link {...intent} className="archive-story" data-directory-item={day} to={`/reports/${day}`}>
                           <time dateTime={day}>{day.slice(8)}<small>{getWeekday(day)}</small></time>
                           <span>
                             <strong>
@@ -207,9 +194,11 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
                           </span>
                           <ChevronRight size={16} aria-hidden />
                         </Link>
+                        <button type="button" className="archive-preview" aria-label={`预览 ${day}`}
+                          onClick={() => show({ day, path: version.path })}>预览</button>
                         {matches && <ul className="archive-hits">{matchedPRs.map(pr =>
                           <li key={pr.number}>
-                            <Link {...intent} to={{ pathname: `/reports/${day}`, search: new URLSearchParams({ section: pr.number, version: pr.version }).toString() }}>
+                            <Link {...intent} data-directory-item={day + "/" + pr.number} to={{ pathname: `/reports/${day}`, search: new URLSearchParams({ section: pr.number, version: pr.version }).toString() }}>
                               {pr.title}
                               <small>{pr.workId.includes("vllm-ascend") ? "Ascend" : "vLLM"} #{pr.workId.split("#").at(-1)} · {stageMap[pr.stage] ?? pr.stage}</small>
                             </Link>
@@ -222,12 +211,12 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
               ))}
             </>}
         </div>
-        {days[0] && <aside className="archive-aside">
-          <Link {...intent} to="/reports/latest" className="archive-feature">
+        {days[0] && <aside className="archive-aside" aria-label="按日期浏览">
+          {!(isEntryFiltering || filters.length) && <Link {...intent} to="/reports/latest" className="archive-feature" data-directory-item="latest">
             <BookOpen size={17} /> 最新一期
             <strong>{Number(days[0].slice(5, 7))} 月 {Number(days[0].slice(8))} 日</strong>
             阅读日报 <ArrowRight size={17} /><Layers aria-hidden />
-          </Link>
+          </Link>}
           <ArchiveCalendar key={month} days={days} months={months} initial={month} />
         </aside>}
       </div>
@@ -252,15 +241,16 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
             event.preventDefault();
             const next = new URLSearchParams(params);
             new FormData(event.currentTarget).forEach((value, key) => value ? next.set(key, String(value)) : next.delete(key));
-            setParams(next, { replace: true });
+            setParams(next);
             dialog.current?.close();
           }}>
-            <label>月份<select name="month" defaultValue={month}><option value="">全部月份</option>
+            <label>月份<select className="site-field" name="month" defaultValue={month}><option value="">全部月份</option>
               {months.map(m => <option key={m} value={m}>{monthName(m)}</option>)}</select></label>
-            <label>来源<select name="repo" defaultValue={repo}><option value="">全部来源</option>
+            <label>来源<select className="site-field" name="repo" defaultValue={repo}><option value="">全部来源</option>
               {Object.entries(sources).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-            <label>环节<select name="stage" defaultValue={stage}><option value="">全部环节</option>
+            <label>环节<select className="site-field" name="stage" defaultValue={stage}><option value="">全部环节</option>
               {stageOptions.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+            <button type="button" onClick={() => dialog.current?.close()}>取消</button>
             <button type="submit">应用筛选</button>
           </form>}
           {sheet && typeof sheet === "object" && <QuickRead {...sheet} />}
@@ -290,7 +280,7 @@ function ArchiveCalendar({ days, months, initial }: { days: string[]; months: st
       {Array.from({ length: start }, (_, i) => <span key={i} />)}
       {Array.from({ length: count }, (_, i) => {
         const day = `${ym}-${String(i + 1).padStart(2, "0")}`;
-        return days.includes(day) ? <Link key={day} aria-label={day} className={day === days[0] ? "latest" : ""}
+        return days.includes(day) ? <Link key={day} data-directory-item={"date/" + day} aria-label={day} className={day === days[0] ? "latest" : ""}
           to={`/reports/${day}`}>{i + 1}</Link> : <span key={day}>{i + 1}</span>;
       })}
     </div>
@@ -307,6 +297,6 @@ function QuickRead({ day, path }: { day: string; path: string }) {
   return <>
     {!excerpt && first && <strong>{first.title}</strong>}
     {preview ? <p>{preview}</p> : !report?.data && !report?.error && <div className="archive-pending" />}
-    <Link to={`/reports/${day}`}>阅读完整日报 <ArrowRight size={17} /></Link>
+    <Link data-directory-item={day} to={`/reports/${day}`}>阅读完整日报 <ArrowRight size={17} /></Link>
   </>;
 }

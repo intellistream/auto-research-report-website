@@ -261,10 +261,12 @@ it("clears private state immediately and ignores a late list response after logo
 it("aborts a pending deletion and ignores its response after identity changes", async()=>{
   let resolve!: (value: unknown)=>void;
   mocks.deleteItem.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
-  vi.spyOn(window,"confirm").mockReturnValue(true);
   const {rerender}=render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={()=>{}} />);
   fireEvent.click(screen.getByRole("button",{name:"笔记"}));
   fireEvent.click(await screen.findByRole("button",{name:"删除"}));
+  expect(mocks.deleteItem).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole("button",{name:"取消"}));
+  fireEvent.click(screen.getByRole("button",{name:"删除笔记"}));
   const signal=mocks.deleteItem.mock.calls[0][1].signal;
   mocks.session.current={member:{role:"researcher",user_id:"other"}};
   mocks.listItems.mockResolvedValue({items:[],hasMore:false});

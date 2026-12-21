@@ -1,3 +1,4 @@
+import { Recovery } from "../shell/Controls";
 import TopicSkeleton from "./TopicSkeleton";
 import type { ComponentProps, ComponentType } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
@@ -23,21 +24,19 @@ export function createTopicRoute(views: Readers) {
     const view = query.get("view");
     if (!topicId) return <TopicDirectory index={index} error={error} />;
     if (topicId === "pipeline-reordering") return <div className="topic-page"><PipelineReorderingTopic /></div>;
-    if (error) return <div className="overview-status-card error" role="alert">暂无可用的专题索引。<Link to="/reports">查看日报档案</Link></div>;
+    if (error) return <Recovery message="暂无可用的专题索引。" detail={error}><Link to="/topics">返回技术专题</Link></Recovery>;
     if (!index) return <TopicSkeleton />;
     if (![1, 2].includes(index.schemaVersion) || !Array.isArray(index.topics))
       return <div className="overview-status-card error" role="alert">专题索引格式不受支持。</div>;
 
     const topic = index.topics.find(row => row.id === topicId);
-    if (!topic) return <div className="overview-status-card">没有找到该专题。<Link to="/topics">查看全部专题</Link></div>;
+    if (!topic) return <Recovery message="没有找到该专题。"><Link to="/topics">返回技术专题</Link></Recovery>;
     const Dedicated = Object.hasOwn(views.topics, topicId) ? views.topics[topicId as keyof typeof views.topics] : undefined;
     const pinned = view === "report" && query.has("version");
     return (
       <div className="topic-page">
-        {(view === "analysis-source" || pinned) &&
-          <ArchivedRelatedGroupMods topicId={topic.id} hideEmpty={topic.id === "rsi" || topic.id === "operator-optimization"} />}
         {view === "analysis-source" ? (
-          <PinnedAnalysis topic={topic.id} version={query.get("version") ?? ""} />
+          <PinnedAnalysis title={topic.title} topic={topic.id} version={query.get("version") ?? ""} />
         ) : pinned ? (
           <PublicTopicVersion topic={topic} version={query.get("version")!} />
         ) : Dedicated ? (
@@ -49,6 +48,8 @@ export function createTopicRoute(views: Readers) {
         ) : (
           <EngineeringTopicWorkbench key={topic.id} topic={topic} />
         )}
+        {(view === "analysis-source" || pinned) &&
+          <ArchivedRelatedGroupMods topicId={topic.id} hideEmpty={topic.id === "rsi" || topic.id === "operator-optimization"} />}
       </div>
     );
   };

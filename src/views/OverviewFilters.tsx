@@ -1,11 +1,12 @@
 import { useEffect, useId, useState } from "react";
+import { sources as labels } from "../navigation-terms";
 import { CalendarDays, RotateCcw } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 
 const sources = [
   ["", "全部来源", "dot-total"],
-  ["github:vllm-project/vllm", "vLLM", "dot-vllm"],
-  ["github:vllm-project/vllm-ascend", "vLLM Ascend", "dot-ascend"],
+  [labels.vllm.workId, labels.vllm.name, labels.vllm.dot],
+  [labels.ascend.workId, labels.ascend.name, labels.ascend.dot],
 ] as const;
 const bounds = [
   ["from", "起始日期"],

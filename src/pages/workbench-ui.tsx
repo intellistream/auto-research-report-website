@@ -10,8 +10,8 @@ export const listDateText = (value?: string, dateOnly = false) => value && !Numb
 export function Notice({ children, error = false }: { children: ReactNode; error?: boolean }) {
   return <div className={`wb-notice${error ? " wb-error" : ""}`} role={error ? "alert" : "status"}>{children}</div>;
 }
-export function ConfirmDialog({ title, children, busy, onConfirm, onCancel }: {
-  title: string; children: ReactNode; busy?: boolean; onConfirm: () => void; onCancel: () => void;
+export function ConfirmDialog({ title, confirmLabel = title, children, busy, onConfirm, onCancel }: {
+  title: string; confirmLabel?: string; children: ReactNode; busy?: boolean; onConfirm: () => void; onCancel: () => void;
 }) {
   const dialog = useRef<HTMLDivElement>(null), backdrop = useRef<HTMLDivElement>(null);
   const state = useRef({ busy, onCancel }); state.current = { busy, onCancel };
@@ -61,6 +61,6 @@ export function ConfirmDialog({ title, children, busy, onConfirm, onCancel }: {
   }, []);
   useEffect(() => { focusInside(); }, [busy]);
   return <div className="wb-backdrop" ref={backdrop}><div className="wb-dialog" role="dialog" aria-modal="true" aria-label={title} ref={dialog} tabIndex={-1} aria-busy={busy || undefined}><h2>{title}</h2><div>{children}</div><div className="wb-actions">
-      <button onClick={onCancel} disabled={busy}>取消</button><button className="wb-danger" onClick={onConfirm} disabled={busy}>{busy ? "正在保存…" : "确认"}</button>
+      <button type="button" onClick={onCancel} disabled={busy}>取消</button><button type="button" className="wb-danger" onClick={onConfirm} disabled={busy}>{busy ? "处理中…" : confirmLabel}</button>
     </div></div></div>;
 }

@@ -1,3 +1,4 @@
+import { DirectoryHeading } from "../shell/Controls";
 import TopicSkeleton from "./TopicSkeleton";
 import type { TopicIndex } from "./TopicPages";
 import type { DirectoryIndex } from "./topic-directory-model";
@@ -25,10 +26,7 @@ export default function TopicDirectory({ index, error }: { index?: TopicIndex | 
 
   return (
     <div className="topic-page">
-      <header className="topic-heading topic-dir-hero">
-        <div>
-          <h1>技术专题</h1>
-        </div>
+      <DirectoryHeading className="topic-heading topic-dir-hero" title="技术专题">
         <div className="topic-dir-summary directory-summary">
           <div>
             <strong>{publishedTopics.length + 1}</strong>
@@ -39,7 +37,7 @@ export default function TopicDirectory({ index, error }: { index?: TopicIndex | 
             <span>相关 PR</span>
           </div>
         </div>
-      </header>
+      </DirectoryHeading>
 
       <ul className="topic-directory">
         {publishedTopics.filter(row => row !== operator && row !== kvReuse).map((row) =>

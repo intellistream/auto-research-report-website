@@ -198,7 +198,7 @@
   .engine-sky { height: 68%; top: 30%; mask-image: radial-gradient(ellipse at center,black,transparent 78%); }
   .engine-caption { bottom: 18px; }
   .engine-caption .mx-range { font-size: clamp(10px,2.7vw,12px); gap: 5px; }
-  .mx .inference-engine button { bottom: -54px; width: 30px; height: 30px; }
+  .mx .inference-engine button { bottom: -61px; width: 44px; height: 44px; }
   .engine-caption .mx-range svg { display: none; }
 }
 @media (max-width: 759px) and (prefers-reduced-motion: no-preference) {

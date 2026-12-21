@@ -1,3 +1,4 @@
+import { PinnedSource } from "./AnalysisControls";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import PublicPageNotes, {type PageNotesDocument} from "./PublicPageNotes";
 import PublicNotesDrawer from "./PublicNotesDrawer";
@@ -70,10 +71,11 @@ export function PinnedPublicPage() {
   return (
     <PublicContentSelection source={{ kind: "page", id: doc.page, version }} blocks={blocks} onAddNote={setNoteSelection} onOpenNotes={setRequestedNotes}>
       <article className="feedback-card page-feedback-source">
+        <PinnedSource version={version} back={doc.route} label="返回当前页面" />
         <h1>{doc.title}</h1>
         {publicPinnedBlocks(doc).map(({ block: b, index: i }) => (
           <div key={i}>
-            {b.context && b.context !== doc.blocks[i - 1]?.context && <h3>{b.context}</h3>}
+            {b.context && b.context !== doc.title && b.context !== doc.blocks[i - 1]?.context && <h3>{b.context}</h3>}
             {b.imageUrl && /^https?:\/\//.test(b.imageUrl) && (
               <a href={b.imageUrl} target="_blank" rel="noreferrer">
                 外链图片原地址
@@ -180,7 +182,7 @@ export function PageContentFeedback() {
       const root=publicPageRoot();
       // DailyReportReader owns the versioned notes and comments. Its lazy fallback
       // has no report pointers yet, so DOM detection alone can mount a second tab.
-      if(reader && !route?.startsWith("/reports/") && root instanceof HTMLElement && !root.querySelector("[data-report-pointer]")){
+      if(reader && !route?.startsWith("/reports/") && root instanceof HTMLElement && !root.querySelector("[data-reader-tools=native],[data-report-pointer]")){
         void published(root).then(({doc,version})=>{
           if(!controller.signal.aborted) {
             setNotePage({source:{kind:"page",id:doc.page,version},doc,container:root,route,owner});
@@ -262,7 +264,7 @@ export function PageContentFeedback() {
         if (controller.signal.aborted || generation !== serial) return;
         const source = { kind: "page" as const, id: doc.page, version };
         const blocks = projection(doc);
-        if (reader && route && root instanceof HTMLElement && !root.querySelector('[data-report-pointer]'))
+        if (reader && route && root instanceof HTMLElement && !root.querySelector('[data-reader-tools=native],[data-report-pointer]'))
           setNotePage({source,doc,container:root,route,owner});
         const heading = doc.blocks.findIndex((b) => b.text.trim() === doc.title);
         if (heading >= 0) {
@@ -439,7 +441,7 @@ export function PageContentFeedback() {
       onPageFeedback={pageChoice ? () => { setLocating(undefined); setCandidate(pageChoice); setPageChoice(undefined); setNotice(""); } : undefined}
       onDismiss={() => { cancelCapture.current(); setLocating(undefined); setNotice(""); setPageChoice(undefined); }} onCopy={() => {}} />}
     {createPortal(<PublicContentSelection
-    onAddNote={reader && candidate && !candidate.feedbackOnly && !container.querySelector('[data-report-pointer]') ? setNoteSelection : undefined}
+    onAddNote={reader && candidate && !candidate.feedbackOnly && !container.querySelector('[data-reader-tools=native],[data-report-pointer]') ? setNoteSelection : undefined}
     source={selected?.selection.source ?? (notePage?.route===route && notePage.owner===owner ? notePage.source : emptySource)}
     blocks={selected?.blocks ?? emptyBlocks}
     external={{container, selection: candidate?.selection ?? null, message: notice,

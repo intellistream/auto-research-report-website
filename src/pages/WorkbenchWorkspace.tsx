@@ -159,7 +159,7 @@ export default function WorkbenchWorkspace({ initialQuestion = "", api, availabl
           draft={drafts[selected] ?? { query: "", days: 30 }} onDraft={draft => setDrafts(old => ({ ...old, [selected]: draft }))} operation={operations[selected]} operationError={opErrors[selected]}
           onGenerate={(draft, retry) => void generate(selected, draft, retry)} onChanged={change} onJob={job => choose(selected, job)} />}
     </main>
-    {projectAction && (projectAction.kind === "delete" ? <ConfirmDialog title="删除整个项目" busy={projectBusy} onCancel={() => setProjectAction(undefined)} onConfirm={() => void saveProjectAction()}><p>{projectAction.project.name}</p><p>{studyDeletionScope.replace("整项研究", "整个项目")} 项目中的全部对话一并删除。</p>{actionError && <Notice error>{actionError}</Notice>}</ConfirmDialog>
+    {projectAction && (projectAction.kind === "delete" ? <ConfirmDialog title="删除整个项目" confirmLabel="删除项目" busy={projectBusy} onCancel={() => setProjectAction(undefined)} onConfirm={() => void saveProjectAction()}><p>{projectAction.project.name}</p><p>{studyDeletionScope.replace("整项研究", "整个项目")} 项目中的全部对话一并删除。</p>{actionError && <Notice error>{actionError}</Notice>}</ConfirmDialog>
       : <ConfirmDialog title="重命名项目" busy={projectBusy} onCancel={() => setProjectAction(undefined)} onConfirm={() => void saveProjectAction()}><label>项目名称<input value={projectName} maxLength={120} onChange={event => setProjectName(event.target.value)} /></label>{actionError && <Notice error>{actionError}</Notice>}</ConfirmDialog>)}
   </div>;
 }

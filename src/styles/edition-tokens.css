@@ -1,0 +1,106 @@
+/* Editorial research design system for the dynamic workbench site.
+   Public mirror retains its print styling when data-edition is absent. */
+:root[data-edition="workbench"] {
+  --bg-canvas: #f8f9fb;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f3f5f8;
+  --bg-muted: #ebeff4;
+  --bg-hover: #eef2f8;
+  --bg-header: rgba(255, 255, 255, 0.92);
+  --bg-code: #f1f5f9;
+
+  --ink-primary: #0f172a;
+  --ink-secondary: #475569;
+  --ink-tertiary: #64748b;
+  --ink-inverse: #ffffff;
+
+  --border-subtle: #edf1f6;
+  --border-default: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --border-accent: #93c5fd;
+
+  --brand-primary: #1d4ed8;
+  --brand-primary-hover: #1e40af;
+  --brand-secondary: #2563eb;
+  --brand-soft: #eff6ff;
+  --brand-soft-hover: #dbeafe;
+  --brand-ring: rgba(37, 99, 235, 0.22);
+
+  --color-vllm: #2563eb;
+  --color-vllm-soft: #eff6ff;
+  --color-vllm-border: #bfdbfe;
+  --color-ascend: #7c3aed;
+  --color-ascend-soft: #f5f3ff;
+  --color-ascend-border: #ddd6fe;
+  --color-paper: #b45309;
+  --color-paper-soft: #fffbeb;
+  --color-paper-border: #fde68a;
+
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 2px 8px -2px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 12px 28px -10px rgba(15, 23, 42, 0.14);
+
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 14px;
+  --header-height: 64px;
+  --site-width: 82rem;
+  --site-reading-width: 76rem;
+
+  /* Harmonious muted editorial chart palette */
+  --chart-1: #2563eb;
+  --chart-2: #0f766e;
+  --chart-3: #d97706;
+  --chart-4: #0284c7;
+  --chart-5: #6d28d9;
+  --chart-6: #be185d;
+  --chart-7: #475569;
+  --chart-8: #4d7c0f;
+  --chart-9: #94a3b8;
+  --chart-10: #c2410c;
+}
+
+:root[data-edition="workbench"][data-theme="dark"] {
+  --bg-canvas: #0b0f19;
+  --bg-surface: #111827;
+  --bg-elevated: #172033;
+  --bg-subtle: #151e2e;
+  --bg-muted: #1e293b;
+  --bg-hover: #243247;
+  --bg-header: rgba(11, 15, 25, 0.92);
+  --bg-code: #1a2436;
+
+  --ink-primary: #f1f5f9;
+  --ink-secondary: #cbd5e1;
+  --ink-tertiary: #94a3b8;
+  --ink-inverse: #0b0f19;
+
+  --border-subtle: #1e293b;
+  --border-default: #263348;
+  --border-strong: #3b4c68;
+  --border-accent: #60a5fa;
+
+  --brand-primary: #60a5fa;
+  --brand-primary-hover: #93c5fd;
+  --brand-secondary: #3b82f6;
+  --brand-soft: rgba(59, 130, 246, 0.16);
+  --brand-soft-hover: rgba(59, 130, 246, 0.24);
+  --brand-ring: rgba(96, 165, 250, 0.3);
+
+  --color-vllm: #60a5fa;
+  --color-vllm-soft: rgba(59, 130, 246, 0.16);
+  --color-vllm-border: rgba(96, 165, 250, 0.34);
+  --color-ascend: #a78bfa;
+  --color-ascend-soft: rgba(139, 92, 246, 0.16);
+  --color-ascend-border: rgba(167, 139, 250, 0.34);
+  --color-paper: #f59e0b;
+  --color-paper-soft: rgba(245, 158, 11, 0.14);
+  --color-paper-border: rgba(245, 158, 11, 0.32);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 14px 32px rgba(0, 0, 0, 0.45);
+}

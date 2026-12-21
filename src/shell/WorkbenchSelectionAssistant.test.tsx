@@ -37,7 +37,7 @@ it("resizes without remounting the workspace or losing selection and restores th
   const dialog = screen.getByRole("dialog", { name: "小马 AI 检索" });
   const resize = screen.getByRole("button", { name: "调整小马 AI 窗口大小" });
   vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue({ x: 200, y: 100, width: 640, height: 500, right: 840, bottom: 600, top: 100, left: 200, toJSON() {} });
-  vi.spyOn(screen.getByRole("button", { name: "打开小马 AI 检索" }), "getBoundingClientRect").mockReturnValue({ x: 750, y: 620, width: 90, height: 48, right: 840, bottom: 668, top: 620, left: 750, toJSON() {} });
+  vi.spyOn(screen.getByRole("button", { name: "打开小马 AI" }), "getBoundingClientRect").mockReturnValue({ x: 750, y: 620, width: 90, height: 48, right: 840, bottom: 668, top: 620, left: 750, toJSON() {} });
   const originalApi = fixture.mounts.mock.lastCall![0].api;
   const originalDraft = fixture.mounts.mock.lastCall![0].initialSelection;
   fireEvent.keyDown(resize, { key: "ArrowLeft" });
@@ -47,7 +47,7 @@ it("resizes without remounting the workspace or losing selection and restores th
   expect(fixture.mounts.mock.lastCall![0].api).toBe(originalApi);
   expect(fixture.mounts.mock.lastCall![0].initialSelection).toBe(originalDraft);
   fireEvent.click(screen.getByRole("button", { name: "关闭 AI 检索" }));
-  fireEvent.click(screen.getByRole("button", { name: "打开小马 AI 检索" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开小马 AI" }));
   expect(screen.getByRole("dialog", { name: "小马 AI 检索" }).style.height).toBe("516px");
   fireEvent.keyDown(screen.getByRole("button", { name: "调整小马 AI 窗口大小" }), { key: "Home" });
   expect(screen.getByRole("dialog", { name: "小马 AI 检索" }).style.width).toBe("");
@@ -67,7 +67,7 @@ it("opens private selections in their owning project before applying the referen
 it("anonymous users get a login state without mounting the private workspace", () => {
   fixture.state = null; render(tree()); fireEvent.click(screen.getByRole("button", { name: "送入" }));
   expect(screen.getByRole("link", { name: "登录并返回此处" }).getAttribute("href")).toContain("/login?next=");
-  expect(screen.queryByRole("link", { name: "完整工作台" })).toBeNull(); expect(fixture.mounts).not.toHaveBeenCalled();
+  expect(screen.queryByRole("link", { name: "打开研究助手" })).toBeNull(); expect(fixture.mounts).not.toHaveBeenCalled();
 });
 it("account changes discard the previous selection before the next workspace opens", async () => {
   const view = render(tree()); fireEvent.click(screen.getByRole("button", { name: "送入" }));
@@ -75,7 +75,7 @@ it("account changes discard the previous selection before the next workspace ope
   fixture.state = { ...fixture.state!, session: { ...fixture.state!.session!, member: { ...fixture.state!.session!.member, user_id: "owner-b" } } };
   view.rerender(tree());
   expect(screen.queryByText(/只在本地的选文/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "打开小马 AI 检索" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开小马 AI" }));
   await screen.findByText("工作台选文：");
   expect(fixture.mounts.mock.lastCall?.[0].initialSelection).toBeUndefined();
 });
@@ -87,7 +87,7 @@ it("private result navigation opens the reader route and closes the floating wor
 });
 it("static public mode does not mount or promise a backend assistant", () => {
   vi.stubEnv("VITE_WORKBENCH_MODE", "public"); render(tree()); fireEvent.click(screen.getByRole("button", { name: "送入" }));
-  expect(screen.queryByRole("button", { name: "打开小马 AI 检索" })).toBeNull(); expect(fixture.mounts).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "打开小马 AI" })).toBeNull(); expect(fixture.mounts).not.toHaveBeenCalled();
 });
 it("refreshes floating credentials without cancelling requests and forwards authentication rejection", async () => {
   const view = render(tree()); fireEvent.click(screen.getByRole("button", { name: "送入" }));
@@ -115,9 +115,9 @@ it("refreshes floating credentials without cancelling requests and forwards auth
 it("opens the supported full workspace route and retains the active session", async () => {
   render(tree()); fireEvent.click(screen.getByRole("button", {name:"送入"}));
   await screen.findByText("工作台选文：只在本地的选文");
-  expect(screen.getByRole("link",{name:"完整工作台"}).getAttribute("href")).toBe("/research");
+  expect(screen.getByRole("link",{name:"打开研究助手"}).getAttribute("href")).toBe("/research");
   act(()=>fixture.mounts.mock.lastCall?.[0].onNavigate("/research?session=one-session"));
-  expect(screen.getByRole("link",{name:"完整工作台"}).getAttribute("href")).toBe("/research?session=one-session");
-  fireEvent.click(screen.getByRole("link",{name:"完整工作台"}));
+  expect(screen.getByRole("link",{name:"打开研究助手"}).getAttribute("href")).toBe("/research?session=one-session");
+  fireEvent.click(screen.getByRole("link",{name:"打开研究助手"}));
   expect(screen.queryByRole("dialog",{name:"小马 AI 检索"})).toBeNull();
 });

@@ -1,8 +1,10 @@
+import { BackLink, Recovery } from "../shell/Controls";
+import { ModFilters } from "../features/group-mods/ModFilters";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { ModTopics,topicTitle } from "../features/group-mods/ModTopics";
 import { useEffect } from "react";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
-import { Boxes, GitBranch, Search } from "lucide-react";
+import { Boxes, GitBranch } from "lucide-react";
 import { useGroupData,groupAsset } from "../features/group-mods/data";
 import { normalize,groupTopics,filterMods,groupHref,invalidFilters,kindLabels,questionKinds,isResearchQuestion,relationStateLabels,resetModFilters } from "../features/group-mods/selectors";
 import { Badge,ComparisonCollection,Empty,External,History,ModCard,Profile,PyramidKvMmluEvidence,QuestionCollection,StageMappingSources } from "../features/group-mods/components";
@@ -50,7 +52,7 @@ export default function GroupMods() {
 }
 function SnapshotGroupMods() {
  const [query]=useSearchParams();const result=useGroupData(query.get("snapshot"));
- if(result.error)return <section className="gm-page"><h1>组内 MOD</h1><p className="gm-error" role="alert">{result.error}</p><button type="button" onClick={() => window.location.reload()}>重试</button> <Link to="/group-mods">打开当前有效快照</Link></section>;
+ if(result.error)return <section className="gm-page"><h1>组内 MOD</h1><Recovery message="MOD 目录暂不可用" detail={result.error}><button type="button" onClick={() => window.location.reload()}>重试</button> <Link to="/group-mods">打开当前有效快照</Link></Recovery></section>;
  if(!result.bundle||!result.index)return <LoadingSkeleton layout="page" label="正在核验并打开组内 MOD 数据…" />;
  return <GroupModContent bundle={result.bundle} index={result.index}/>;
 }
@@ -91,15 +93,14 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
  if(query.has("directory"))linkQuery.set("directory",query.get("directory")!);
  function globalHref(path:string){return "/group-mods"+path+(linkQuery.size?"?"+linkQuery.toString():"");}
  return <div className="gm-page" data-public-reader-kind="group" data-public-reader-id={location.pathname} data-public-reader-version={invalidObject ? undefined : verifiedSnapshot}>
-  <header className="gm-hero"><div><span className="gm-eyebrow"><Boxes size={16} aria-hidden/>GROUP RESEARCH</span><h1>{mod?mod.displayName:segment==="questions"?"后续研究问题":["changes","sources"].includes(segment)?"来源与纳入口径":"MOD 与社区 PR 对照"}</h1>
+  <header className="gm-hero"><div>{(segment || mod) && <BackLink className="gm-back" to={directoryHref}>返回 MOD 目录与筛选</BackLink>}<span className="gm-eyebrow"><Boxes size={16} aria-hidden/>GROUP RESEARCH</span><h1>{mod?mod.displayName:segment==="questions"?"后续研究问题":["changes","sources"].includes(segment)?"来源与纳入口径":"MOD 与社区 PR 对照"}</h1>
    <p>{mod?(mod.facts.problem||mod.facts.summary):"按技术专题和推理环节查看组内 MOD 的实现、实测条件与社区 PR 对照。"}</p>
    <div className="gm-hero-meta"><span>取材截至 {p.asOf}</span><span>资料版本 {bundle.payloadSha256.slice(0,8)}</span><Link to={globalHref("/sources")}>来源与版本</Link></div></div>
-   {["sources","changes"].includes(segment)&&<div className="gm-version"><label htmlFor="gm-snapshot">查看版本</label><select id="gm-snapshot" value={bundle.payloadSha256} onChange={e=>update("snapshot",e.target.value)}>{index.snapshots.map(s=><option key={s.snapshotId} value={s.snapshotId} disabled={s.withdrawn}>{s.asOf+" · "+s.snapshotId.slice(0,8)+(s.withdrawn?"（正文已撤回）":s.isBaseline?" · 初始":"")}</option>)}</select>
+   {["sources","changes"].includes(segment)&&<div className="gm-version"><label htmlFor="gm-snapshot">查看版本</label><select className="site-field" id="gm-snapshot" value={bundle.payloadSha256} onChange={e=>update("snapshot",e.target.value)}>{index.snapshots.map(s=><option key={s.snapshotId} value={s.snapshotId} disabled={s.withdrawn}>{s.asOf+" · "+s.snapshotId.slice(0,8)+(s.withdrawn?"（正文已撤回）":s.isBaseline?" · 初始":"")}</option>)}</select>
     {row?.bundlePath&&<a href={groupAsset(row.bundlePath)} download={"group-mods-"+bundle.payloadSha256.slice(0,8)+".json"}>下载所看版本 JSON</a>}</div>}
   </header>
   <nav className="gm-nav" aria-label="组内 MOD 导航"><Link aria-current={!global?"page":undefined} to={directoryHref}>MOD 与社区 PR</Link><Link aria-current={segment==="questions"?"page":undefined} to={globalHref("/questions")}>后续研究问题</Link><Link aria-current={["sources","changes"].includes(segment)?"page":undefined} to={globalHref("/sources")}>来源与口径</Link></nav>
   {invalidObject?<Empty>未找到所指定的 MOD、视图、关系或问题。</Empty>:mod?<div>
-   <Link className="gm-back" to={directoryHref}>返回 MOD 目录与筛选</Link>
    <div className="gm-card-top"><Badge>{kindLabels[mod.kind]}</Badge><Badge tone={mod.lifecycle==="implemented_restricted"?"warn":""}>{mod.lifecycle==="implemented_restricted"?"已实现，条件受限":"已实现并登记"}</Badge></div>
    {mod.componentId === "pyramidkv-ascend-migration" && <PyramidKvMmluEvidence/>}
    <ModTopics topics={p.coverage.find(c=>c.modId===mod.id)?.topicContexts} detail/>
@@ -111,22 +112,23 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
 
    </>:view==="questions"?<QuestionCollection questions={modQuestions} bundle={bundle} query={query} selectedQuestion={selectedQuestion}/>:<><p className="gm-muted">版本与判断修订记录</p><History bundle={bundle} modId={mod.id}/></>}
   </div>:segment==="questions"?<>
-   <div className="gm-filters"><label>MOD<select value={query.get("mod")||""} onChange={e=>update("mod",e.target.value)}><option value="">全部 MOD</option>{p.mods.map(m=><option key={m.id} value={m.componentId}>{m.displayName}</option>)}</select></label>
-    <label>问题类型<select value={query.get("kind")||""} onChange={e=>update("kind",e.target.value)}><option value="">全部类型</option>{Object.entries(questionKinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
-    <label>状态<select value={query.get("status")||""} onChange={e=>update("status",e.target.value)}><option value="">全部状态</option><option value="proposed">待验证</option><option value="validating">验证中</option><option value="resolved">已形成有据结论</option><option value="contradicted">假设不成立</option></select></label>
-    <label>复核<select value={query.get("review")||""} onChange={e=>update("review",e.target.value)}><option value="">全部</option><option value="needed">仅需复核</option></select></label></div>
+   <div className="gm-filters"><label>MOD<select className="site-field" value={query.get("mod")||""} onChange={e=>update("mod",e.target.value)}><option value="">全部 MOD</option>{p.mods.map(m=><option key={m.id} value={m.componentId}>{m.displayName}</option>)}</select></label>
+    <label>问题类型<select className="site-field" value={query.get("kind")||""} onChange={e=>update("kind",e.target.value)}><option value="">全部类型</option>{Object.entries(questionKinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+    <label>状态<select className="site-field" value={query.get("status")||""} onChange={e=>update("status",e.target.value)}><option value="">全部状态</option><option value="proposed">待验证</option><option value="validating">验证中</option><option value="resolved">已形成有据结论</option><option value="contradicted">假设不成立</option></select></label>
+    <label>复核<select className="site-field" value={query.get("review")||""} onChange={e=>update("review",e.target.value)}><option value="">全部</option><option value="needed">仅需复核</option></select></label></div>
    <QuestionCollection questions={questions} bundle={bundle} query={query} selectedQuestion={selectedQuestion}/>
   </>:["changes","sources"].includes(segment)?<Sources bundle={bundle} historyOpen={segment==="changes"||query.get("view")==="history"}/>:<>
    <div className="gm-metrics"><Metric value={p.mods.length} label="已实现并登记的组内 MOD"/><Metric value={new Set(p.relations.filter(r=>r.reviewStatus==="supported").map(r=>r.modId)).size} label="有据社区对照的 MOD"/><Metric value={p.relations.filter(r=>r.reviewStatus==="supported"&&p.sourceSnapshots.find(s=>s.id===r.sourceSnapshotId)?.kind==="pr").length} label="有据社区 PR 对照"/><Metric value={p.questions.filter(isResearchQuestion).length} label="后续研究问题"/></div>
    <StageDistribution bundle={bundle} selectedStage={isInferenceStage(selectedStage)?selectedStage:null} onSelect={stage=>update("stage",stage)}/>
    {isInferenceStage(selectedStage)&&<section className="gm-panel"><h2>{inferenceStageNames[selectedStage as keyof typeof inferenceStageNames]}关注的问题</h2>{stageExamples.length?<><ul>{stageExamples.map(m=><li key={m.id}><Link to={groupHref(m.componentId,query,{view:"overview"})}>{m.displayName}</Link>：{m.facts.problem||m.facts.summary}</li>)}</ul></>:<p>此环节没有符合筛选条件的 MOD。</p>}</section>}
    {Object.hasOwn(legacyStageLabels,selectedStage)&&<p className="gm-notice" role="status">此链接保留旧辅助分类“{legacyStageLabels[selectedStage]}”的筛选。该分类不对应独立推理环节，不计入八环节图表；选择具体环节或重置可退出旧分类筛选。</p>}
-   <div className="gm-filters"><label className="gm-search"><span><Search size={15} aria-hidden/>检索 MOD</span><input value={query.get("q")||""} onChange={e=>update("q",e.target.value)} placeholder="名称、问题、PR、维护者或指导教师"/></label>
-    <label>技术专题<select value={query.get("topic")||""} onChange={e=>update("topic",e.target.value)}><option value="">全部专题</option>{Array.from(groupTopics(bundle),([id,t])=><option key={id} value={id}>{topicTitle(t)}</option>)}</select></label>
-    <label>推理环节<select value={isInferenceStage(selectedStage)?selectedStage:""} onChange={e=>update("stage",e.target.value)}><option value="">全部环节</option>{Object.entries(inferenceStageNames).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
-    <label>类型<select value={query.get("kind")||""} onChange={e=>update("kind",e.target.value)}><option value="">全部类型</option>{Object.entries(kindLabels).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></label>
-    <label>对照状态<select value={query.get("relationStatus")||""} onChange={e=>update("relationStatus",e.target.value)}><option value="">全部状态</option>{Object.entries(relationStateLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
-    <button type="button" onClick={()=>setQuery(resetModFilters(query))}>重置筛选</button></div>
+   <ModFilters searchKey="q" reset={resetModFilters(query)}
+     primary={{ key: "topic", label: "技术专题", all: "全部专题", options: Array.from(groupTopics(bundle), ([id,t]) => [id, topicTitle(t)]) }}
+     extra={[
+       { key: "stage", label: "推理环节", all: "全部环节", options: Object.entries(inferenceStageNames) },
+       { key: "kind", label: "类型", all: "全部类型", options: Object.entries(kindLabels) },
+       { key: "relationStatus", label: "对照状态", all: "全部状态", options: Object.entries(relationStateLabels) },
+     ]} />
    {invalidFilters(bundle,query).length>0&&<p className="gm-notice">已忽略无效筛选：{invalidFilters(bundle,query).join("、")}</p>}
    <AdditionalMods bundle={bundle} query={query}/>
    <p className="gm-result" role="status">{filtered.length} / {p.mods.length} 个 MOD{selectedStage&&" · "+(isInferenceStage(selectedStage)?inferenceStageNames[selectedStage as keyof typeof inferenceStageNames]:legacyStageLabels[selectedStage]?"旧辅助分类："+legacyStageLabels[selectedStage]:"全部环节")}</p>
@@ -147,7 +149,7 @@ function Sources({bundle,historyOpen=false}:{bundle:Bundle;historyOpen?:boolean}
    <p>快照按离线核查的材料生成。来源版本变化会标记受影响的判断“需复核”。首次收录只建立基线。</p>
    <p>维护者与项目负责人、实现登记与性能验证分别记录。公开范围撤回时，历史正文也停止提供。</p></section>
   <section className="gm-panel"><h2>纳入与未纳入清单</h2>{Object.entries(decisions).map(([decision,label])=><details className="gm-audit" key={decision}><summary>{label} · {p.audit.filter(a=>a.decision===decision).length}</summary><ul>{p.audit.filter(a=>a.decision===decision).map(a=><li key={a.id}><strong>{a.name}</strong><span>{a.reason} · {a.kind||"无正式 MOD 分类"} · {a.lifecycle||"生命周期未明确"}</span></li>)}</ul></details>)}</section>
-  <details className="gm-panel gm-version-history" open={historyOpen}><summary>版本与判断记录</summary><label className="gm-inline-label">仅看 MOD<select value={query.get("mod")||""} onChange={e=>{const next=new URLSearchParams(query);if(e.target.value)next.set("mod",e.target.value);else next.delete("mod");setQuery(next);}}><option value="">全部 MOD</option>{p.mods.map(m=><option key={m.id} value={m.componentId}>{m.displayName}</option>)}</select></label><History bundle={bundle} modId={query.get("mod")?"mod:vllm-hust:"+query.get("mod"):undefined}/></details>
+  <details className="gm-panel gm-version-history" open={historyOpen}><summary>版本与判断记录</summary><label className="gm-inline-label">仅看 MOD<select className="site-field" value={query.get("mod")||""} onChange={e=>{const next=new URLSearchParams(query);if(e.target.value)next.set("mod",e.target.value);else next.delete("mod");setQuery(next);}}><option value="">全部 MOD</option>{p.mods.map(m=><option key={m.id} value={m.componentId}>{m.displayName}</option>)}</select></label><History bundle={bundle} modId={query.get("mod")?"mod:vllm-hust:"+query.get("mod"):undefined}/></details>
  </div>;
 }
 

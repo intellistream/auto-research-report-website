@@ -1562,11 +1562,22 @@
   .mx .mx-tracktitle { gap: 5px; }
   .mx .mx-readout { font-size: 11px; }
   .mx .mx-readout > span { gap: 2px 5px; }
-  .mx .mx-period:has(button[aria-label="最新日期"]) > span { display: none; }
+
 }
 
 @media (max-width: 650px) {
   .mx-dialog > div { padding-inline: 12px; }
   .mx-dialog header { padding-top: 12px; }
   .mx-dialog header button { min-width: 36px; min-height: 36px; }
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .mx .mx-trend header { flex-wrap: wrap; height: auto; gap: .25rem; }
+  .mx .mx-trend .mx-period { order: 3; flex-basis: 100%; justify-content: center; }
+  .mx .mx-trend .mx-period > span { display: inline; font-size: .75rem; }
+  .mx .mx-trend :is(.mx-period, .mx-mode) button,
+  .mx .inference-engine button { min-width: 44px; min-height: 44px; }
+  .mx .mx-trend .mx-mode { margin-left: auto; }
+  .mx .mx-trend button:enabled:active { background: var(--brand-soft); }
+  .engine-caption .mx-range { flex-wrap: wrap; max-width: calc(100% - 48px); line-height: 1.5; }
 }

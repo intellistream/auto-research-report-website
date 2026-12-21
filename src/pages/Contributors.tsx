@@ -1,5 +1,6 @@
-import { ArrowLeft, ArrowUpRight, Github } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Github } from "lucide-react";
+import { useState } from "react";
+import { BackLink, ExternalLink } from "../shell/Controls";
 import "./contributors.css";
 
 // Public GitHub profiles and this repository's README / contribution history.
@@ -20,25 +21,31 @@ const contributors = [
   },
 ] as const;
 
+function Avatar({ person }: { person: typeof contributors[number] }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? <span className="contributor-avatar" aria-hidden>{person.name[0]}</span>
+    : <img className="contributor-avatar" src={`https://avatars.githubusercontent.com/u/${person.avatarId}?s=160&v=4`}
+        alt="" width={56} height={56} decoding="async" onError={() => setFailed(true)} />;
+}
+
 export default function Contributors() {
   return <section className="contributors-page" aria-labelledby="contributors-title">
-    <Link className="contributors-back" to="/"><ArrowLeft size={16} aria-hidden />返回首页</Link>
+    <BackLink to="/">返回优化总览</BackLink>
     <header className="contributors-heading">
       <h1 id="contributors-title">贡献者</h1>
     </header>
     <ul className="contributors-grid">
       {contributors.map(person => <li key={person.username}>
         <article className="contributor-card" aria-labelledby={`contributor-${person.username}`}>
-          <img className="contributor-avatar" src={`https://avatars.githubusercontent.com/u/${person.avatarId}?s=160&v=4`} alt="" width={56} height={56} decoding="async" />
+          <Avatar person={person} />
           <header className="contributor-identity"><h2 id={`contributor-${person.username}`}>{person.name}</h2><span>@{person.username}</span></header>
           <div className="contributor-details">
             <p className="contributor-introduction">{person.introduction}</p>
             {"bio" in person && <p className="contributor-bio" lang="en">{person.bio}</p>}
           </div>
-          <a className="contributor-homepage" href={`https://github.com/${person.username}`} target="_blank" rel="noopener noreferrer"
-            aria-label={`访问 ${person.name} 的 GitHub 主页（新窗口）`}>
-            <Github size={17} aria-hidden />GitHub 主页<ArrowUpRight size={16} aria-hidden />
-          </a>
+          <ExternalLink className="contributor-homepage" href={`https://github.com/${person.username}`}>
+            <Github size={17} aria-hidden /><span className="sr-only">{person.name} 的</span> GitHub 主页
+          </ExternalLink>
         </article>
       </li>)}
     </ul>

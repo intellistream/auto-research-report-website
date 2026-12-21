@@ -1,3 +1,4 @@
+import { PinnedSource } from "./AnalysisControls";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import PublicNotesDrawer from "./PublicNotesDrawer";
 import type { PublicSelection } from "./public-content-source";
@@ -19,7 +20,7 @@ export function AnalysisSelection({ topic, sections, version = versions[topic], 
     <PublicNotesDrawer key={version} source={source} selection={selection} onSelectionHandled={()=>setSelection(null)} requestedNotes={requested} onRequestedNotesHandled={()=>setRequested(null)} /></>;
 }
 
-export function PinnedAnalysis({ topic, version }: { topic: string; version: string }) {
+export function PinnedAnalysis({ topic, version, title }: { topic: string; version: string; title?: string }) {
   const [result, setResult] = useState<{ key: string; document?: AnalysisText }>();
   const key = topic + "/" + version;
   useEffect(() => {
@@ -43,7 +44,8 @@ export function PinnedAnalysis({ topic, version }: { topic: string; version: str
   if (result?.key !== key) return <LoadingSkeleton layout="page" label="正在读取专题剖析原文…" />;
   if (!result.document) return <p role="alert">此版本的专题剖析原文暂不可用。</p>;
   return <AnalysisSelection topic={topic as AnalysisTopic} sections={result.document.sections} version={version}>
-    <article className="acl-analysis"><h1>专题剖析 · 固定版本原文</h1>{result.document.sections.map((section, i) =>
+    <article className="acl-analysis"><PinnedSource back={`/topics/${topic}?view=analysis`} label="返回专题剖析" version={version} />
+      <h1>{title ?? "专题剖析"}</h1>{result.document.sections.map((section, i) =>
       <section className="acl-problem-section" key={section.id}><h2 data-report-pointer={analysisPointer(i)}>{section.title}</h2>
         {section.groups.map((group, j) => <section key={j}><h3 data-report-pointer={analysisPointer(i, j)}>{group.title}</h3>
           {group.paragraphs.map((text, k) => <p key={k} data-report-pointer={analysisPointer(i, j, k)}>{text}</p>)}</section>)}

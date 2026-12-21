@@ -60,7 +60,7 @@ describe("稀疏 KV 专题", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /仅看 PR/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^工程 PR$/ }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "#47455" } });
     expect(screen.queryByRole("button", { name: /翻译 C4 逻辑地址/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /共享索引层冗余/ }));

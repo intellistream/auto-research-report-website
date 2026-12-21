@@ -29,7 +29,7 @@ export function PasswordField({ id, label, value, onChange, autoComplete, disabl
     <input id={id} name={id} type={visible ? "text" : "password"} autoComplete={autoComplete} required value={value} disabled={disabled}
       aria-invalid={!!error} aria-describedby={error ? `${id}-error` : hint ? `${id}-hint` : undefined} onChange={event => onChange(event.target.value)} />
     <button type="button" aria-label={`${visible ? "隐藏" : "显示"}${label}`} aria-pressed={visible} onClick={() => setVisible(old => !old)} disabled={disabled}>{visible ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}</button>
-  </div>{hint && <small id={`${id}-hint`} className="auth-hint">{hint}</small>}{error && <p id={`${id}-error`} className="auth-field-error" role="alert">{error}</p>}</div>;
+  </div>{hint && !error && <small id={`${id}-hint`} className="auth-hint">{hint}</small>}{error && <p id={`${id}-error`} className="auth-field-error" role="alert">{error}</p>}</div>;
 }
 export function AuthPending({ state }: { state: WorkbenchSessionState | null }) {
   if (!state || state.checking) return <LoadingSkeleton layout="inline" label="正在确认登录状态…" />;

@@ -69,14 +69,14 @@ describe("owner archive lifecycle views",()=>{
   });
   it("deletes an archive after parent cleanup, reflects pending purge, and confirms completion explicitly",async()=>{
     isAdmin=false;show("/research/archives");await screen.findByRole("table",{name:"本人归档报告删除目录"});expect(document.body.textContent).not.toContain("must not show private archive question");expect(document.body.textContent).not.toContain("真实目录质量原因");
-    fireEvent.click(screen.getByRole("button",{name:/删除归档报告 #12/}));const dialog=screen.getByRole("dialog",{name:"删除归档报告"});expect(within(dialog).getByText(/确认后管理员也不能再读取/)).toBeTruthy();fireEvent.click(within(dialog).getByRole("button",{name:"确认"}));
+    fireEvent.click(screen.getByRole("button",{name:/删除归档报告 #12/}));const dialog=screen.getByRole("dialog",{name:"删除归档报告"});expect(within(dialog).getByText(/确认后管理员也不能再读取/)).toBeTruthy();fireEvent.click(within(dialog).getByRole("button",{name:"删除报告"}));
     await screen.findByRole("button",{name:"检查清理状态"});expect(deleted.get("cold-1")).toBe("pending");expect(screen.queryByText("删除及文件清理已完成。")).toBeNull();
     purgeComplete=true;fireEvent.click(screen.getByRole("button",{name:"检查清理状态"}));await screen.findByText("删除及文件清理已完成。");expect(screen.queryByTestId("archive-cold-1")).toBeNull();
     expect(fetcher.mock.calls.filter(([,o])=>o.method==="DELETE").map(([path])=>path)).toEqual(["/api/research/archives/cold-1","/api/research/archives/cold-1"]);
     expect(fetcher.mock.calls.some(([path])=>path.includes("naturally-removed-parent"))).toBe(false);
   });
   it("does not retry an uncertain delete automatically or lose its original target",async()=>{
-    loseDelete=true;isAdmin=false;show("/research/archives");await screen.findByRole("table",{name:"本人归档报告删除目录"});fireEvent.click(screen.getByRole("button",{name:/删除归档报告/}));fireEvent.click(within(screen.getByRole("dialog")).getByRole("button",{name:"确认"}));
+    loseDelete=true;isAdmin=false;show("/research/archives");await screen.findByRole("table",{name:"本人归档报告删除目录"});fireEvent.click(screen.getByRole("button",{name:/删除归档报告/}));fireEvent.click(within(screen.getByRole("dialog")).getByRole("button",{name:"删除报告"}));
     await screen.findByRole("button",{name:"检查删除结果"});expect(fetcher.mock.calls.filter(([,o])=>o.method==="DELETE")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button",{name:"检查删除结果"}));await screen.findByRole("button",{name:"检查清理状态"});expect(fetcher.mock.calls.filter(([,o])=>o.method==="DELETE").map(([path])=>path)).toEqual(["/api/research/archives/cold-1","/api/research/archives/cold-1"]);
   });
@@ -92,7 +92,7 @@ describe("owner archive lifecycle views",()=>{
     show("/research?study=s1"); await screen.findByTestId("job-r1");
     fireEvent.click(screen.getByLabelText("生成记录 #7 更多操作"));
     fireEvent.click(within(screen.getByTestId("job-r1")).getByRole("button", { name: "删除这份报告" }));
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "删除报告" }));
     await screen.findByRole("button", { name: "检查删除结果" });
     expect(fetcher.mock.calls.filter(([, options]) => options.method === "DELETE")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "检查删除结果" }));
@@ -153,7 +153,7 @@ describe("explicit read-only admin records and reports",()=>{
   });
   it("loads further member choices and submits stable identity and Beijing time filters",async()=>{
     await administration();fireEvent.click(screen.getByRole("button",{name:"加载更多成员选项"}));await screen.findByRole("option",{name:"@controlled-b（已停用）"});fireEvent.change(screen.getByLabelText("成员",{exact:true}),{target:{value:"b"}});fireEvent.change(screen.getByLabelText("生成状态",{exact:true}),{target:{value:"failed"}});
-    fireEvent.change(screen.getByLabelText("提交起始日",{exact:true}),{target:{value:"2026-11-28"}});fireEvent.change(screen.getByLabelText("提交截止日",{exact:false}),{target:{value:"2026-11-28"}});fireEvent.click(screen.getByRole("button",{name:"筛选"}));
+    fireEvent.change(screen.getByLabelText("提交起始日",{exact:true}),{target:{value:"2026-11-28"}});fireEvent.change(screen.getByLabelText("提交截止日",{exact:false}),{target:{value:"2026-11-28"}});fireEvent.click(screen.getByRole("button",{name:"应用筛选"}));
     await waitFor(()=>expect(fetcher.mock.calls.some(([path])=>{const url=new URL(path,"http://localhost");return url.pathname==="/api/admin/research/records"&&url.searchParams.get("user_id")==="b"&&url.searchParams.get("status")==="failed"&&url.searchParams.get("from")==="2026-11-27T16:00:00.000Z"&&url.searchParams.get("until")==="2026-11-28T16:00:00.000Z";})).toBe(true));
   });
   it("discards a late previous cursor page after changing views",async()=>{

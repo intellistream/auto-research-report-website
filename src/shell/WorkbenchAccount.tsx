@@ -24,6 +24,7 @@ export default function WorkbenchAccount() {
       title="重试退出" aria-label="退出尚未确认，重试退出" onClick={() => void state.logout(logoutRetry)}>
       <LogOut size={16} aria-hidden /><span>重试退出</span>
     </button>;
+    if (location.pathname === "/login" || location.pathname === "/register") return null;
     const content = <><LogIn size={16} aria-hidden /><span>登录</span></>;
     if (state?.checking) return <span className="wb-header-signin wb-header-signin-pending" role="status" aria-label="正在确认登录状态">{content}</span>;
     if (import.meta.env.VITE_WORKBENCH_MODE === "enabled") return <Link className="wb-header-signin" to={loginRouteFor(location.pathname, location.search)} onClick={state?.clearLoginResult} aria-label="登录">{content}</Link>;
