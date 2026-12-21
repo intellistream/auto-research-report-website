@@ -23,7 +23,7 @@ def check_reader_source(source):
 @cache
 def supported_emoji():
     catalog = json.loads(files(__package__).joinpath("comment_emoji.json").read_text("utf-8"))
-    return frozenset(emoji for emoji, _ in catalog["emoji"])
+    return frozenset(emoji for group in catalog["groups"].values() for emoji, _ in group)
 
 
 def with_reactions(db, items, user_id):

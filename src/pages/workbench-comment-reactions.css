@@ -9,30 +9,44 @@
   display: grid; place-items: center; width: 30px; height: 30px; min-height: 0; padding: 0;
   border: none; border-radius: 7px; color: var(--ink-secondary);
 }
-.reaction-action .reaction-trigger:hover:enabled { background: var(--bg-hover); color: var(--brand-primary); }
+.reaction-action .reaction-trigger:is(:hover, [aria-expanded=true]) { background: var(--bg-hover); color: var(--brand-primary); }
 .reaction-action .reaction-picker {
-  --cell: 40px;
+  --cell: 40px; --heading: 24px;
   position: fixed; inset: auto; margin: 0; z-index: 150; box-sizing: border-box;
-  width: 280px; padding: 8px; overflow: auto; overscroll-behavior: contain;
+  width: 294px; padding: 8px 8px 3px; overflow: auto; overscroll-behavior: contain;
   color: var(--ink-primary); background: var(--bg-surface); border: 1px solid var(--border-default);
   border-radius: 15px; box-shadow: 0 8px 30px #0c183321, 0 2px 6px #0c183314;
   font: 14px/1.5 var(--font-sans); text-align: left;
 }
-.reaction-label { padding: 3px 9px 2px; color: var(--ink-secondary); font-size: 12px; line-height: 17px; }
-.reaction-quick, .reaction-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
-.reaction-quick::after { content: ""; grid-column: 1/-1; height: 1px; background: var(--border-default); margin: 6px 8px; }
+.reaction-label { padding: 3px 9px 2px; color: var(--ink-secondary); font: 500 12px/18px var(--font-sans); }
+.reaction-quick, .reaction-cells { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.reaction-quick::after { content: ""; grid-column: 1/-1; height: 1px; background: var(--border-default); margin: 6px 8px 4px; }
 .reaction-grid {
-  height: calc(5 * var(--cell));
+  position: relative; height: calc(5 * var(--cell) + var(--heading));
+  scroll-padding-top: var(--heading); overflow-anchor: none;
   overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
 }
+.reaction-heading { position: sticky; top: 0; height: var(--heading); z-index: 1; background: var(--bg-surface); }
 .reaction-grid::-webkit-scrollbar { display: none; }
 .reaction-picker :is(.reaction-quick, .reaction-grid) button {
   display: grid; place-items: center; padding: 0; border: 0; background: transparent;
   height: var(--cell); width: 100%; min-width: 0; font: 22px/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-  border-radius: 8px; touch-action: pan-y;
+  border-radius: 8px; touch-action: pan-y; outline-offset: -2px;
+}
+.reaction-categories {
+  display: grid; grid-template-columns: repeat(9, minmax(0, 1fr));
+  margin: 6px 3px 0; border-top: 1px solid var(--border-default);
+}
+.reaction-picker .reaction-categories button {
+  position: relative; display: grid; place-items: center; min-width: 0; height: 38px; padding: 0;
+  background: transparent; color: var(--ink-secondary); border: 0; border-radius: 6px;
+}
+.reaction-picker .reaction-categories button[aria-current] { color: var(--brand-primary); }
+.reaction-categories button[aria-current]::before {
+  content: ""; position: absolute; top: -1px; width: 19px; height: 2px; border-radius: 2px; background: currentColor;
 }
 @media (hover: hover) {
-  .reaction-picker :is(.reaction-quick, .reaction-grid) button:hover:enabled { background: var(--bg-hover); }
+  .reaction-picker :is(.reaction-quick, .reaction-grid, .reaction-categories) button:hover:enabled { background: var(--bg-hover); }
 }
 .reaction-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .wb-comments-list > li > .reaction-strip { margin: -3px 16px 10px; }
@@ -52,10 +66,14 @@
 .reaction-error { display: block; color: var(--danger, #bc4841); font-size: 13px; }
 .wb-comments-list > li > .reaction-error { margin: 0 16px; }
 @media (pointer: coarse) {
-  .reaction-action .reaction-picker { --cell: 44px; width: 288px; }
+  .reaction-action .reaction-picker { --cell: 44px; width: 312px; }
+  .reaction-picker .reaction-categories button { height: 44px; }
   .reaction-action button.reaction-trigger, .reaction-strip button[aria-pressed] { min-width: 44px; min-height: 44px; }
   .wb-comments-list > li > .reaction-action { top: 2px; right: 4px; }
   .discussion-message:has(.reaction-action) > time { margin-right: 44px; }
   .discussion-message:has(.reaction-action) > strong { max-width: calc(100% - 44px); }
   .discussion-message:has(.reaction-action) > p { margin-top: 12px; }
+}
+@media (max-width: 370px) {
+  .reaction-action .reaction-picker { width: min(294px, 100vw - 38px); }
 }

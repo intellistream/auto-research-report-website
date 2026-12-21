@@ -119,6 +119,59 @@ it("retains older pages and the draft, rolls back failed writes and ignores doub
   expect(screen.getByText(reply.text)).toBeTruthy();
 });
 
+it("jumps to every category without reacting, then submits only the chosen emoji", async () => {
+  const { write } = setup();
+  render(<Panel />);
+  const trigger = await screen.findByLabelText("添加表情回复");
+  fireEvent.click(trigger);
+  const nav = await screen.findByRole("group", { name: "表情分类" });
+  const buttons = within(nav).getAllByRole("button");
+  const firstEmoji = ["😀", "👋", "🐵", "🍇", "🌍", "🎃", "👓", "🏧", "🏁"];
+  expect(buttons).toHaveLength(firstEmoji.length);
+  for (const [i, button] of buttons.entries()) {
+    fireEvent.click(button);
+    expect(nav.querySelectorAll("[aria-current]")).toHaveLength(1);
+    expect(button.getAttribute("aria-current")).toBe("location");
+    expect(document.activeElement?.textContent).toBe(firstEmoji[i]);
+  }
+  expect(write).not.toHaveBeenCalled();
+  expect(activate).not.toHaveBeenCalled();
+  fireEvent.keyDown(buttons[8], { key: "ArrowRight" });
+  expect(document.activeElement).toBe(buttons[0]);
+  fireEvent.keyDown(buttons[0], { key: "PageDown" });
+  expect(document.activeElement?.textContent).toBe("👋");
+  fireEvent.click(document.activeElement!);
+  await screen.findByTitle("我、陈");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(write.mock.calls[0][1].body)).emoji).toBe("👋");
+  fireEvent.click(trigger);
+  const reopened = await screen.findByRole("group", { name: "表情分类" });
+  expect(reopened.querySelector("[aria-current]")?.getAttribute("aria-label")).toBe("人物与手势");
+});
+
+it("tracks scrolling between sections and keeps the quick row available deep in the catalog", async () => {
+  const { write } = setup();
+  render(<Panel />);
+  fireEvent.click(await screen.findByLabelText("添加表情回复"));
+  const nav = await screen.findByRole("group", { name: "表情分类" });
+  const quick = screen.getByRole("group", { name: "常用表情" });
+  const grid = document.querySelector<HTMLElement>(".reaction-grid")!;
+  // jsdom has no layout. Simulate a 40px cell and the section offsets.
+  vi.spyOn(quick.firstElementChild!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 40, 40));
+  Array.from(grid.children).forEach((section, i) => {
+    Object.defineProperty(section, "offsetTop", { value: i * 20000 });
+  });
+  fireEvent.scroll(grid, { target: { scrollTop: 28000 } });
+  expect(nav.querySelector("[aria-current]")?.getAttribute("aria-label")).toBe("人物与手势");
+  expect(grid.querySelectorAll("button").length).toBeLessThan(400);
+  expect(within(quick).getAllByRole("button")).toHaveLength(6);
+  fireEvent.scroll(grid, { target: { scrollTop: 40000 } });
+  expect(nav.querySelector("[aria-current]")?.getAttribute("aria-label")).toBe("动物与自然");
+  fireEvent.click(within(nav).getByRole("button", { name: "旗帜" }));
+  expect(grid.scrollTop).toBe(160000);
+  expect(write).not.toHaveBeenCalled();
+});
+
 it.each([["viewer", false], ["researcher", true]] as const)("keeps %s (read-only %s) view only", async (role, readOnly) => {
   const { write } = setup(role, readOnly);
   render(<Panel />);

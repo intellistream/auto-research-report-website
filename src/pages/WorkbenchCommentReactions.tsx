@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ThumbsUp } from "lucide-react";
+import { EmojiGrid } from "./WorkbenchEmojiGrid";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import "./workbench-comment-reactions.css";
 
@@ -7,49 +8,6 @@ export type Reaction = { emoji: string; mine: boolean; others: string[] };
 export type ReactionUpdate = { id: string; reactions: Reaction[] };
 export const reactionChanged = "topic-comment-reactions";
 const opening = "topic-comment-picker-opening";
-const columns = 6;
-const batch = 120;
-
-function EmojiGrid({ keyboard, choose }: { keyboard: boolean; choose: (emoji: string) => void }) {
-  const [icons, setIcons] = useState<string[][]>();
-  const [failed, setFailed] = useState(false);
-  const [limit, setLimit] = useState(batch);
-  const grid = useRef<HTMLDivElement>(null);
-  const [focus, setFocus] = useState(keyboard ? 0 : -1);
-
-  function load() {
-    setFailed(false);
-    void import("../../server/src/research_workbench/comment_emoji.json")
-      .then(data => setIcons(data.default.emoji), () => setFailed(true));
-  }
-  useEffect(load, []);
-  useLayoutEffect(() => {
-    if (focus >= 0) grid.current?.querySelector<HTMLButtonElement>('[data-index="' + focus + '"]')?.focus();
-  }, [focus, icons]);
-  if (failed) return <button type="button" onClick={load}>表情加载失败，重试</button>;
-  if (!icons) return <span role="status">正在加载表情…</span>;
-
-  function option([emoji, name]: string[], index: number) {
-    return <button key={emoji} type="button" aria-label={name} title={name} data-index={index}
-      tabIndex={index === Math.max(focus, 0) ? 0 : -1} onClick={() => choose(emoji)}>{emoji}</button>;
-  }
-  return <div ref={grid} onKeyDown={event => {
-    const index = Number((event.target as HTMLElement).dataset.index);
-    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: -columns, ArrowDown: columns }[event.key];
-    if (!step || !Number.isInteger(index)) return;
-    event.preventDefault();
-    const next = Math.max(0, Math.min(index + step, icons.length - 1));
-    if (next >= limit) setLimit(limit + batch);
-    setFocus(next);
-  }}>
-    <div className="reaction-label">常用表情</div>
-    <div className="reaction-quick" role="group" aria-label="常用表情">{icons.slice(0, columns).map(option)}</div>
-    <div className="reaction-grid" onScroll={event => {
-      const el = event.currentTarget;
-      if (limit < icons.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 200) setLimit(limit + batch);
-    }}>{icons.slice(columns, limit).map((item, n) => option(item, n + columns))}</div>
-  </div>;
-}
 
 function Picker({ choose, busy }: { choose: (emoji: string) => void; busy: boolean }) {
   const id = useId();
@@ -58,6 +16,7 @@ function Picker({ choose, busy }: { choose: (emoji: string) => void; busy: boole
   const area = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<"hover" | "click" | "keyboard">();
   const timer = useRef<number>(undefined);
+  const [lastCategory, setLastCategory] = useState(0);
   function close(restoreFocus = false) {
     clearTimeout(timer.current);
     setMode(undefined);
@@ -88,9 +47,13 @@ function Picker({ choose, busy }: { choose: (emoji: string) => void; busy: boole
       // Leave the pinned row visible and fit whole rows below the divider.
       const grid = popup.querySelector<HTMLElement>(".reaction-grid");
       if (grid) {
-        const cell = grid.firstElementChild?.getBoundingClientRect().height;
+        const cell = popup.querySelector(".reaction-quick button")?.getBoundingClientRect().height;
+        const heading = grid.querySelector(".reaction-heading")?.getBoundingClientRect().height ?? 0;
         const chrome = popup.scrollHeight - grid.offsetHeight + 2;
-        if (cell) grid.style.height = Math.max(1, Math.min(5, Math.floor((available - chrome) / cell))) * cell + "px";
+        if (cell) {
+          const rows = Math.max(1, Math.min(5, Math.floor((available - chrome - heading) / cell)));
+          grid.style.height = heading + rows * cell + "px";
+        }
       }
       const rect = popup.getBoundingClientRect();
       popup.style.left = Math.max(left + 8, Math.min(box.right - rect.width, right - rect.width - 8)) + "px";
@@ -158,7 +121,10 @@ function Picker({ choose, busy }: { choose: (emoji: string) => void; busy: boole
       }}><ThumbsUp size={16} aria-hidden /></button>
     {mode && <div ref={menu} id={id} popover="manual" className="reaction-picker" role="group"
       aria-live="off" aria-label="选择表情" aria-disabled={busy}>
-      <EmojiGrid keyboard={mode === "keyboard"} choose={emoji => {
+      <EmojiGrid keyboard={mode === "keyboard"} initialCategory={lastCategory} onJump={category => {
+        setLastCategory(category);
+        if (mode === "hover") setMode("click");
+      }} choose={emoji => {
         if (!busy) { close(true); choose(emoji); }
       }} />
     </div>}
