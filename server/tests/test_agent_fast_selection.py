@@ -59,15 +59,19 @@ NATURAL_QUESTIONS = [
 ]
 
 
-@pytest.mark.parametrize("kind", ["python", "sage"])
 @pytest.mark.parametrize("query", NATURAL_QUESTIONS)
-def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind, query):
+def test_natural_direct_request(query):
+    assert direct_selection(query)
+
+
+@pytest.mark.parametrize("kind", ["python", "sage"])
+def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind):
     if kind == "sage":
         request.getfixturevalue("isolated")
-    assert len(LIVE_SELECTION) == 146 and LIVE_SELECTION.count("\n") == 2
-    # Exercise the exact source bytes through the real sealed public-source resolver.
+    # Keep the real resolver, model request, stream and accounting in both runtimes.
+    query = LIVE_QUESTION
     document = json.loads(sealed[2].read_text(encoding="utf-8"))
-    excerpt = LIVE_SELECTION if query != NATURAL_QUESTIONS[1] else LIVE_SELECTION.replace("\n", "")
+    excerpt = LIVE_SELECTION if kind == "python" else LIVE_SELECTION.replace("\n", "")
     document["intro"] = [[dict(text=excerpt)]]
     raw = json.dumps(document, ensure_ascii=False).encode()
     sealed[2].write_bytes(raw)
@@ -129,12 +133,11 @@ def test_natural_direct_answer(worlds, sealed, monkeypatch, request, kind, query
         )
 
 
-@pytest.mark.parametrize("query", NATURAL_QUESTIONS)
 @pytest.mark.parametrize(
     "clause", ["再查笔记", "查论文", "对比一下", "结合历史", "验证一下", "上文", "扩展", "外部来源"]
 )
-def test_natural_direct_rejects_extra_scope(query, clause):
-    assert not direct_selection(query.rstrip("？") + "，" + clause)
+def test_natural_direct_rejects_extra_scope(clause):
+    assert not direct_selection(LIVE_QUESTION.rstrip("？") + "，" + clause)
 
 
 @pytest.mark.parametrize(

@@ -158,7 +158,7 @@ def test_single_dto_and_bounded_stable_session_pages(env, runtime, monkeypatch):
 
 @pytest.mark.parametrize("limit", [1, 50, 100])
 def test_old_active_turn_is_pinned_on_first_page_without_losing_history(env, runtime, limit):
-    session, identities = many_turns(env, runtime)
+    session, identities = many_turns(env, runtime, count=limit + 3)
     active = identities[0]
     with env.kb.transaction(OWNER) as db:
         db.execute(
@@ -181,7 +181,7 @@ def test_old_active_turn_is_pinned_on_first_page_without_losing_history(env, run
         page = runtime.session_detail(OWNER, session, turns_cursor=cursor, turns_limit=100)
         seen.extend(turn["turnId"] for turn in page["turns"])
         cursor = page["turnsNextCursor"]
-    assert len(seen) == len(set(seen)) == 123
+    assert len(seen) == len(set(seen)) == len(identities)
     assert set(seen) == set(identities)
 
 
@@ -922,14 +922,14 @@ def test_legacy_private_turn_without_accounting_is_pending(env, runtime):
 
 
 def test_cold_turn_pagination_remains_bounded_and_stable(env, runtime):
-    session, identities = many_turns(env, runtime)
+    session, identities = many_turns(env, runtime, count=53)
     assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 100, inactive_seconds=0) == 1
     first = runtime.session_detail(OWNER, session)
     assert len(first["turns"]) == 50
     second = runtime.session_detail(
         OWNER, session, turns_limit=1000, turns_cursor=first["turnsNextCursor"]
     )
-    assert len(second["turns"]) == 73 and second["turnsNextCursor"] is None
+    assert len(second["turns"]) == 3 and second["turnsNextCursor"] is None
     assert {turn["turnId"] for turn in first["turns"] + second["turns"]} == set(identities)
     assert all(
         not turn["retryable"] and turn["retryInput"] is None

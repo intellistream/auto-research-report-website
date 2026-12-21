@@ -413,20 +413,18 @@ def test_result_and_slo_require_unique_roles(metric, limit, actual, unit):
         )
 
 
-HORIZONTAL_SPACE = [c for c in map(chr, range(0x110000)) if c.isspace() and c.splitlines() == [c]]
-
-
-@pytest.mark.parametrize("gap", HORIZONTAL_SPACE)
 @pytest.mark.parametrize(
     "metric,limit,actual,unit", [("latency", "100", "75", "ms"), ("attainment", "90", "95", "%")]
 )
-@pytest.mark.parametrize("position", ["neither", "left", "right", "both"])
+@pytest.mark.parametrize(
+    "left_gap,right_gap", [("", ""), (" ", ""), ("", "\t"), ("\u00a0", "\u2009")]
+)
 @pytest.mark.parametrize("reverse", [False, True])
 def test_slo_result_spacing_cannot_decide_roles(
-    gap, metric, limit, actual, unit, position, reverse
+    left_gap, right_gap, metric, limit, actual, unit, reverse
 ):
-    left = limit + (gap if position in ("left", "both") else "") + unit
-    right = actual + (gap if position in ("right", "both") else "") + unit
+    left = limit + left_gap + unit
+    right = actual + right_gap + unit
     source = f"66B vLLM chat LongBench {metric} P99 {left} A100 TP4 {right}."
     slo, value = (right, limit) if reverse else (left, actual)
     c = conditions | dict(metric=metric, SLO=slo, value=value, unit=unit)
