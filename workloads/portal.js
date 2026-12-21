@@ -44,11 +44,11 @@ import {records} from "./notebook.js";
 import {inspect} from "./analysis.js";
 
 import {forecast} from "./growth.js";
+import {mountNews} from "./growth-news.js";
 import {board} from "./exchange.js";
 
 function sections(){
-  const growth=document.getElementById("view-growth");
-  growth.insertAdjacentHTML("afterbegin",'<div class="site-build growth-actions"><a href="#growth/self">导入业务历史，检验预测 →</a></div>');
+  mountNews(document.getElementById("view-growth"));
   guide();
 }
 function show(key,id,step) {

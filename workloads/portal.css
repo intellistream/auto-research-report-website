@@ -287,3 +287,29 @@ html[data-theme=dark] {
 @media(max-width:540px){.portal-form .measurement-groups fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:12px}
 .portal-form .measurement-groups label{font-size:14px;min-height:40px}
 .portal-form .measurement-groups small{display:none}}
+
+#view-growth .work-news{border:1px solid var(--border-default);background:var(--bg-surface);border-radius:16px;padding:20px 24px;margin:0 auto 24px;max-width:1140px;color:var(--ink-primary);overflow-wrap:anywhere}
+#view-growth .work-news header,#view-growth .growth-actions{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+#view-growth .work-news h2,#view-growth .growth-actions h2{font-size:21px;line-height:1.45;margin:0}
+#view-growth .work-news h3{font-size:17px;margin:5px 0;line-height:1.5}
+#view-growth .work-news h3 a{color:var(--ink-primary);text-decoration:none}
+#view-growth .work-news h3 a:hover{text-decoration:underline}
+#view-growth .work-news a{color:var(--brand-primary)}
+#view-growth .news-time,#view-growth .news-list article div{color:var(--ink-secondary);font-size:14px}
+#view-growth .news-time{margin:4px 0 15px}
+#view-growth .news-topics{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+#view-growth .work-news button{font:inherit;font-size:14px;border-radius:8px;border:1px solid var(--border-default);background:var(--bg-surface);color:var(--brand-primary);padding:7px 12px;cursor:pointer}
+#view-growth .work-news button[aria-pressed="true"]{background:var(--brand-primary);color:var(--bg-surface);border-color:var(--brand-primary)}
+#view-growth .work-news button:disabled{opacity:.6;cursor:progress}
+#view-growth .news-list article{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:16px;align-items:center;border-top:1px solid var(--border-default);padding:14px 0}
+#view-growth .news-list article :is(h3,p,div){grid-column:1}
+#view-growth .news-list article p{font-size:14px;margin:0;line-height:1.6;color:var(--ink-secondary)}
+#view-growth .news-action{grid-column:2;grid-row:1/4;align-self:center;font-size:14px;font-weight:600}
+#view-growth .news-more{display:block;margin:4px auto 0}
+#view-growth .work-news [hidden]{display:none}
+@media(max-width:760px){
+  #view-growth .work-news{padding:14px}
+  #view-growth .news-list article{display:block}
+  #view-growth .news-action{display:inline-block;margin-top:10px}
+  #view-growth .work-news button{padding:8px 10px}
+}
