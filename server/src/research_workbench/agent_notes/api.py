@@ -2,13 +2,14 @@
 
 from time import time
 
-from fastapi import APIRouter, Request
+from fastapi import Request
 from fastapi.routing import APIRoute
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
 from ..agent_storage.control_schema import ControlStoreError
+from ..service_router import ServiceRouter
 from .hmac_auth import (
     HMACAuthenticator,
     canonical_path_and_query,
@@ -84,8 +85,7 @@ def build_agent_notes_router(
     auth_config=None,
     integration_secret_resolver=None,
     clock=time,
-) -> APIRouter:
-    router = APIRouter(route_class=NotesRoute)
+) -> ServiceRouter[NotesService]:
     limits = getattr(auth_config, "notes_security_limits", None)
     if limits is None:
         limits = NotesSecurityLimits.from_env()
@@ -98,6 +98,7 @@ def build_agent_notes_router(
         limits=limits,
         clock=clock,
     )
+    router = ServiceRouter(service, route_class=NotesRoute)
     hmac_auth = HMACAuthenticator(
         control_store, integration_secret_resolver, clock=clock, limits=limits
     )
@@ -293,6 +294,4 @@ def build_agent_notes_router(
             methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             include_in_schema=False,
         )
-    router.service = service
-    router.hmac_auth = hmac_auth
     return router

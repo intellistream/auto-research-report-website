@@ -8,7 +8,7 @@ import threading
 import weakref
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
 from ..blocking import drain_thread
+from ..service_router import ServiceRouter
 from .catalog import composer_files
 from .errors import fail
 from .page_transport import extract_page, page_unavailable
@@ -115,12 +116,14 @@ def read_context(params):
 
 
 def build_local_files_router(
-    *, runtime_router, member_dependency, control_store, kb_store, clock, tree_cache=None
-):
-    router = APIRouter(route_class=FileRoute)
-    service = LocalFileService(control_store, kb_store, clock=clock, tree_cache=tree_cache)
-    router.service = service
-    auth = runtime_router.authenticate
+    *, access, member_dependency, tree_cache=None
+) -> ServiceRouter[LocalFileService]:
+    control_store, kb_store = access.ledger.control_store, access.ledger.kb_store
+    service = LocalFileService(
+        control_store, kb_store, clock=access.ledger.clock, tree_cache=tree_cache
+    )
+    router = ServiceRouter(service, route_class=FileRoute)
+    auth = access.authenticate
 
     def authenticate(request, member):
         return auth(request, member, write=request.method not in {"GET", "HEAD"})[0]

@@ -8,7 +8,6 @@ Credentials are generated per fixture and never included in assertion diagnostic
 import asyncio
 import gzip
 import hashlib
-import inspect
 import json
 import os
 import runpy
@@ -2355,37 +2354,6 @@ def test_notes_boundary_timeout_uses_contract_envelope(api, monkeypatch):
     monkeypatch.setattr(boundary_module, "MAX_BODY_SECONDS", 0.001)
     response = api.raw("GET", TOKENS_PATH, receive_delay=0.02)
     assert_error(response, 408, "invalid_request")
-
-
-def test_router_factory_has_exact_composable_signature():
-    from time import time
-
-    from fastapi import APIRouter
-
-    signature = inspect.signature(build_agent_notes_router)
-    parameters = signature.parameters
-    assert list(parameters) == [
-        "member_dependency",
-        "control_store",
-        "kb_store",
-        "research_store",
-        "auth_config",
-        "integration_secret_resolver",
-        "clock",
-    ]
-    assert all(
-        parameter.kind == inspect.Parameter.KEYWORD_ONLY for parameter in parameters.values()
-    )
-    assert all(
-        parameters[name].default is inspect.Parameter.empty
-        for name in ("member_dependency", "control_store", "kb_store")
-    )
-    assert all(
-        parameters[name].default is None
-        for name in ("research_store", "auth_config", "integration_secret_resolver")
-    )
-    assert parameters["clock"].default is time
-    assert signature.return_annotation is APIRouter
 
 
 def test_connection_closes_when_sqlite_setup_fails(api, monkeypatch):

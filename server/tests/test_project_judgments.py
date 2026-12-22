@@ -5,7 +5,6 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from types import SimpleNamespace
 
 import pytest
 import test_project_evidence as pins
@@ -14,7 +13,6 @@ from fastapi import Request
 from research_workbench.agent_storage import apply_report_cold_archive, purge_deleted_report
 from research_workbench.auth.security import cookie, fingerprint
 from research_workbench.project_judgments import build_project_judgments_router
-from research_workbench.public_content_source import PublicSourceResolver
 from research_workbench.research_contracts import CONDITION_FIELDS, RouteFields
 
 env, evidence, no_network = pins.env, pins.evidence, pins.no_network
@@ -33,18 +31,10 @@ def judgments(evidence, env):
             ).fetchone()
         return env.members[row[0]] if row else None
 
-    runtime = SimpleNamespace(
-        authenticate=evidence.store.authenticate,
-        service=SimpleNamespace(
-            kb_store=env.kb, ledger=evidence.store.ledger, control_store=env.control
-        ),
-    )
     router = build_project_judgments_router(
-        runtime_router=runtime,
+        access=evidence.store.session_access,
+        resolver=evidence.store.resolver,
         member_dependency=member,
-        research_store=env.research,
-        public_resolver=PublicSourceResolver(evidence.static),
-        clock=env.clock,
     )
     evidence.client.app.include_router(router)
     return evidence

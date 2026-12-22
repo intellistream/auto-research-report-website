@@ -215,7 +215,7 @@ def test_phrase_outranks_scattered_cjk_bigrams_and_keeps_its_original_anchor(pub
 
 
 def configure(worlds, publication, monkeypatch):
-    module = importlib.import_module("research_workbench.app")
+    module = importlib.import_module("research_workbench.public_content_source")
     monkeypatch.setattr(
         module,
         "PublicSourceResolver",

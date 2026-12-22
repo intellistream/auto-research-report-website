@@ -2,16 +2,18 @@
 
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
+from ..agent_runtime.access import AgentAccess
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
 from ..archive_backup import RECOVERY_GENERATION_BLOCK
 from ..research.errors import ResearchError
+from ..service_router import ServiceRouter
 from .resolver import EvidenceResolver, fail
 from .store import AddEvidence, ProjectEvidenceStore
 
@@ -65,17 +67,13 @@ def parameters(request, allowed):
 
 
 def build_project_evidence_router(
-    *, runtime_router, member_dependency, research_store, public_resolver=None, clock
-):
-    resolver = EvidenceResolver(
-        runtime_router.service.kb_store,
-        research_store,
-        public_resolver=public_resolver,
-        clock=clock,
-    )
-    service = ProjectEvidenceStore(runtime_router, research_store, resolver, clock=clock)
-    router = APIRouter(prefix="/api/agent/projects", route_class=EvidenceRoute)
-    router.service = service
+    *,
+    access: AgentAccess,
+    resolver: EvidenceResolver,
+    member_dependency,
+) -> ServiceRouter[ProjectEvidenceStore]:
+    service = ProjectEvidenceStore(access, resolver)
+    router = ServiceRouter(service, prefix="/api/agent/projects", route_class=EvidenceRoute)
 
     @router.get("/{projectId}/evidence")
     def list_evidence(projectId: str, request: Request, member=Depends(member_dependency)):

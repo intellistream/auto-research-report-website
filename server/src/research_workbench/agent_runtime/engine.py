@@ -112,6 +112,7 @@ class AgentRuntimeService:
     ):
         from threading import local
 
+        from .access import AgentAccess
         from .request_work import AgentRequests
 
         self.requests = AgentRequests()
@@ -138,6 +139,7 @@ class AgentRuntimeService:
         self.feedback_store = None
         self.circuit_breaker = CircuitBreaker(clock=clock)
         self.ledger = AgentLedgerManager(control_store, kb_store, clock=clock)
+        self.access = AgentAccess(self.ledger, auth_config)
         self.journal = EventJournal(
             kb_store,
             clock=clock,

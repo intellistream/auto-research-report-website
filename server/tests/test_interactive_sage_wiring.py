@@ -163,7 +163,11 @@ def test_http(env, isolated, monkeypatch, scan):
     service = router.service
     app.include_router(router)
     app.include_router(
-        build_local_files_router(**shared, runtime_router=router, tree_cache=service.tree_cache)
+        build_local_files_router(
+            member_dependency=shared["member_dependency"],
+            access=service.access,
+            tree_cache=service.tree_cache,
+        )
     )
     file_id = str(uuid4())
     with env.kb.transaction(OWNER) as db:
