@@ -7,6 +7,7 @@ visibility or private bytes survive across requests or validation passes.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from .conversation_history import message_sources
@@ -153,18 +154,25 @@ class HistoryPage:
         )
         return cls(data, messages, count, links)
 
-    def project(self, runtime, owner, session, turns, next_cursor):
-        from .skill_contract import requested_skill
-
+    def project(self, runtime, owner, session, turns, next_cursor, db):
         session_id = session["session_id"]
         ledger = ledger_rows(runtime, owner, session_id, list(self.data))
         payloads = [
             runtime._project_turn(owner, key, session, ledger[key], self.data[key])
             for key in (turn["turn_id"] for turn in turns)
         ]
+        return dict(
+            **session_payload(session, self.count),
+            messages=self._messages(runtime, owner, session_id, db) if self.messages else [],
+            turns=payloads,
+            turnsNextCursor=next_cursor,
+        )
+
+    def _messages(self, runtime, owner, session_id, db):
+        from .skill_contract import requested_skill
+
         messages = []
         with (
-            runtime.kb_store.connection(owner) as db,
             runtime.control_store.connection() as control,
             source_snapshot(db, runtime.journal) as graph,
         ):
@@ -202,21 +210,16 @@ class HistoryPage:
                 ):
                     item["answerKind"] = answer
                 messages.append(item)
-        return dict(
-            **session_payload(session, self.count),
-            messages=messages,
-            turns=payloads,
-            turnsNextCursor=next_cursor,
-        )
+        return messages
 
 
-def check_messages(runtime, owner, session, result, page):
+def check_messages(runtime, owner, session, result, page, *, private=None):
     """Reopen the owner and control gates and validate against a new snapshot."""
     session_id = session["session_id"]
     archived = session["archived_at"] is not None
     originals = {row["message_id"]: row for row in page.messages} if archived and page else {}
     with (
-        runtime.kb_store.connection(owner) as db,
+        runtime.kb_store.connection(owner) if private is None else nullcontext(private) as db,
         runtime.control_store.connection() as control,
         source_snapshot(db, runtime.journal) as graph,
     ):
