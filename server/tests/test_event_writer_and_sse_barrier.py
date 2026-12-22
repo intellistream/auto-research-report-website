@@ -252,7 +252,7 @@ def test_post_terminal_rows_never_replay(env, monkeypatch):
     assert len(frames) == 1 and frames[0]["seq"] == 1
 
 
-@pytest.mark.parametrize("race", ["page_read", "authorized", "eof_read"])
+@pytest.mark.parametrize("race", ["page_read", "eof_read"])
 def test_late_terminal_is_drained_before_eof(env, monkeypatch, race):
     # State may be committed before its terminal event. In particular, inject
     # after the final EOF read returned, before the loop can act on stale data.

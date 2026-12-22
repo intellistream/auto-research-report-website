@@ -16,20 +16,9 @@ from typing import Protocol
 from ..agent_storage.cold_retention import archive_inactive_sessions
 from ..agent_storage.user_kb_store import validate_strict_user_id
 from ..archive_backup import RECOVERY_GENERATION_BLOCK
+from ..blocking import drain_thread
 
 LOG = logging.getLogger(__name__)
-
-
-async def drain_thread(function):
-    task = asyncio.create_task(asyncio.to_thread(function))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        try:
-            await task
-        except Exception:
-            LOG.error("agent_worker_failed")
-        raise
 
 
 class ExecutionRecoveryWorker:

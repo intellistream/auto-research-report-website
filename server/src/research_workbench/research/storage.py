@@ -500,16 +500,39 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         return row
 
     def _study_payload(self, conn, row):
+        return self._study_payloads(conn, row["owner_user_id"], [row])[0]
+
+    def _study_payloads(self, conn, owner, rows):
+        """Fetch counts for this authorized page, never all of an owner's jobs."""
+        if not rows:
+            return []
+        ids = [row["id"] for row in rows]
+        marks = ",".join("?" for _ in ids)
         now = self.clock()
-        reports = conn.execute(
-            "SELECT COUNT(*),MAX(user_readable_until) FROM wb_research_reports WHERE study_id=? AND owner_user_id=? AND content_state='ready' AND delete_requested_at IS NULL AND user_readable_until>?",
-            (row["id"], row["owner_user_id"], now),
-        ).fetchone()
-        active = conn.execute(
-            "SELECT COUNT(*) FROM wb_research_jobs WHERE study_id=? AND status IN ('queued','running')",
-            (row["id"],),
-        ).fetchone()[0]
-        expires = max(row["updated_at"] + self.config.study_retention_seconds, reports[1] or 0)
+        reports = {
+            study: (count, until)
+            for study, count, until in conn.execute(
+                f"""SELECT study_id,COUNT(*),MAX(user_readable_until)
+                FROM wb_research_reports WHERE study_id IN ({marks}) AND owner_user_id=?
+                AND content_state='ready' AND delete_requested_at IS NULL AND user_readable_until>?
+                GROUP BY study_id""",
+                (*ids, owner, now),
+            )
+        }
+        active = dict(
+            conn.execute(
+                f"""SELECT study_id,COUNT(*) FROM wb_research_jobs WHERE study_id IN ({marks})
+            AND owner_user_id=? AND status IN ('queued','running') GROUP BY study_id""",
+                (*ids, owner),
+            )
+        )
+        return [
+            self._study_summary(row, *reports.get(row["id"], (0, 0)), active.get(row["id"], 0))
+            for row in rows
+        ]
+
+    def _study_summary(self, row, report_count, readable_until, active):
+        expires = max(row["updated_at"] + self.config.study_retention_seconds, readable_until)
         return dict(
             id=row["id"],
             name=row["name"],
@@ -517,7 +540,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
             createdAt=_iso(row["created_at"]),
             updatedAt=_iso(row["updated_at"]),
             expiresAt=None if active else _iso(expires),
-            reportCount=reports[0],
+            reportCount=report_count,
             activeJobCount=active,
         )
 
@@ -667,7 +690,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
                 (*args, limit, offset),
             ).fetchall()
             return dict(
-                studies=[self._study_payload(conn, r) for r in rows],
+                studies=self._study_payloads(conn, owner, rows),
                 limit=limit,
                 offset=offset,
                 total=total,

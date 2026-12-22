@@ -835,15 +835,10 @@ def test_proc_disappearance_never_switches_mode_and_closes_connection(unprivileg
                 raise FileNotFoundError(errno.ENOENT, "proc disappeared after connect")
             return original_readlink(path, *args, **kwargs)
 
-        def forbidden(*args, **kwargs):
-            pytest.fail("normal open silently switched to no-proc mode")
-
         try:
             with pytest.MonkeyPatch.context() as patch:
                 patch.setattr(control, "_proc_fd_available", probe)
                 patch.setattr(kb_module, "_proc_fd_available", probe)
-                patch.setattr(control, "_ControlPathGuard", forbidden)
-                patch.setattr(kb_module, "_ControlPathGuard", forbidden)
                 patch.setattr(sqlite3, "connect", connect)
                 patch.setattr(os, "readlink", readlink)
                 with pytest.raises((ValueError, OSError)):
@@ -868,7 +863,8 @@ def test_kb_execute_only_ancestor_guard(unprivileged, proc_mode, unsafe):
         pool = UserKBConnectionPool(data)
         try:
             with execute_only(ancestor, 0o311 if unsafe else 0o111):
-                if unsafe and not proc_mode:
+                # Both modes now require a verifiable path through every ancestor.
+                if unsafe:
                     with pytest.raises((ValueError, OSError)):
                         with pool.acquire(OWNER):
                             pytest.fail("writable unwatchable ancestor accepted")
