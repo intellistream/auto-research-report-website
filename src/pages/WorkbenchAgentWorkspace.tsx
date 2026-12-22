@@ -7,12 +7,13 @@ import type { WorkbenchAgentWorkspaceProps, WorkbenchAgentReportSlotProps } from
 export type { WorkbenchAgentWorkspaceProps, WorkbenchAgentReportSlotProps } from "./workbench-workspace-props";
 import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import { useScopedLocalFiles } from "./workbench/useScopedLocalFiles";
-import { fileHasPublishedContent } from "./workbench-local-files-types";
+import { fileHasPublishedContent, fileReference } from "./workbench-local-files-types";
 import "./workbench-local-files.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { FileText, Maximize2, Minimize2, X } from "lucide-react";
 import { WorkbenchError, errorMessage, validId, type Job, type Study, type WorkbenchApi } from "./workbench-api";
 import { agentAbortable, WorkbenchAgentApi } from "./workbench-agent-api";
+import { useWorkspacePages } from "./workbench-agent-index";
 import WorkbenchSessionProjectDialog from "./WorkbenchSessionProjectDialog";
 import { MAX_REVALIDATION_EVENTS, sleepWithAbort, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
@@ -31,19 +32,21 @@ import {
 import type { PendingTurnOperation, PendingNatureOperation } from "./workbench-composer-drafts";
 import { parseAgentResearchParams, researchPath, validSectionParam } from "./workbench-navigation";
 import WorkbenchWorkspaceResize, { useAgentReaderWidth, useAgentSidebarWidth } from "./WorkbenchWorkspaceResize";
-import WorkbenchReportPanel from "./WorkbenchReportPanel";
-import WorkbenchReportOverview from "./WorkbenchReportOverview";
+import { deferredPanel } from "./WorkbenchDeferredPanel";
 import WorkbenchAgentSessionList from "./WorkbenchAgentSessionList";
 import WorkbenchAgentConversation from "./WorkbenchAgentConversation";
 import WorkbenchAgentComposer from "./WorkbenchAgentComposer";
 import WorkbenchAgentExamples from "./WorkbenchAgentExamples";
-import WorkbenchMemoryPanel from "./WorkbenchMemoryPanel";
 import { contentFailure, localizedRequestMessage } from "./WorkbenchContentState";
 import WorkbenchProjectReports from "./WorkbenchProjectReports";
 import { WorkbenchResearchArtifactsPanel } from "./WorkbenchResearchArtifactsPanel";
 import { renderSafeSkillMarkdown } from "./WorkbenchSkillRunPanel";
 import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
 import { isNatureSkill, natureSkillRequest } from "./workbench-agent-skills";
+
+const WorkbenchReportPanel = deferredPanel(() => import("./WorkbenchReportPanel"), "正在加载报告阅读器");
+const WorkbenchReportOverview = deferredPanel(() => import("./WorkbenchReportOverview"), "正在加载报告列表");
+const WorkbenchMemoryPanel = deferredPanel(() => import("./WorkbenchMemoryPanel"), "正在加载记忆");
 
 function sessionConfirmed(state: AgentWorkspaceState) {
   const id = state.activeSessionId;
@@ -594,52 +597,22 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const rememberedMemory = new Map([...rememberedSessions].map(id => [id, sessionMemory(id)]));
     const publish = (action: AgentWorkspaceAction) => { if (indexCurrent()) dispatch(action); };
     dispatch({ type: "PATCH", patch: { projectsLoading: true, sessionsLoading: true, projectsError: "", sessionsError: "" } });
-    const promise = Promise.all([
-      request(async signal => {
-        const rows = new Map<string, Study>(); let offset = 0, total: number | undefined, authoritative = true;
-        for (;;) { const page = await api.studies(offset, "", signal); const before = rows.size;
-          if (signal.aborted) throw abortError();
-          if (page.offset !== offset || page.limit !== 20 || page.items.length > 20 || !Number.isSafeInteger(page.total) || page.total < 0 || (total !== undefined && page.total !== total)) authoritative = false;
-          if (total === undefined) total = page.total;
-          for (const item of page.items) { if (rows.has(item.id)) authoritative = false; rows.set(item.id, item); }
-          offset += page.items.length;
-          if (offset > total) authoritative = false;
-          if (!authoritative || !page.items.length || rows.size === before || offset >= total) return { projects: [...rows.values()], authoritative: authoritative && rows.size === total && offset === total };
-        }
-      }, controller.signal, false).then(({ projects, authoritative }) => {
+    const route = parseAgentResearchParams(propsRef.current.researchSearch);
+    const projectId = selected.activeProjectId || route.projectId || route.legacyStudyId;
+    const sessionId = selected.activeSessionId || route.sessionId;
+    const query = { ...(projectId && { projectId }), ...(sessionId && { sessionId }) };
+    const promise = request(signal => agentApi.workspace(query, signal), controller.signal, false)
+      .then(page => {
         if (!indexCurrent()) return;
-        if (!authoritative) failed = true;
-        // Even a consistent count and distinct IDs can hide an insertion between pages.
-        if (authoritative && propsRef.current.composerDraftStore) {
-          const owned = new Set(projects.map(project => project.id));
+        const { projects, nextCursor } = page;
+        const sessions = [...additions.values(), ...page.sessions.filter(item => !additions.has(item.sessionId))];
+        if (propsRef.current.composerDraftStore) {
+          const known = new Set(projects.map(project => project.id));
           for (const [id, before] of projectCandidates) {
-            if (!owned.has(id) && id !== checkProject) verifyProject(id, before);
+            if (!known.has(id) && id !== checkProject) verifyProject(id, before);
           }
-        }
-        publish({ type: "PATCH", patch: { projects, projectsLoading: false } });
-      })
-        .catch(error => { failed = true; if (epoch === generation.current && version === readVersions.current.index) showReadError(error, message => ({ type: "PATCH", patch: { projectsError: message, projectsLoading: false } })); }),
-      request(async signal => {
-        const rows = new Map<string, AgentSession>(); let offset = 0, total: number | undefined, authoritative = true;
-        for (;;) { const page = await agentApi.listSessions({ limit: 100, offset }, signal);
-          if (signal.aborted) throw abortError();
-          if (!Number.isSafeInteger(page.total) || page.total! < 0 || (total !== undefined && page.total !== total)) authoritative = false;
-          if (total === undefined) total = page.total;
-          const before = rows.size;
-          for (const item of page.sessions) {
-            if (rows.has(item.sessionId)) authoritative = false;
-            rows.set(item.sessionId, item);
-          }
-          offset += page.sessions.length;
-          if (total !== undefined && (offset > total || (page.hasMore !== undefined && page.hasMore !== (offset < total)))) authoritative = false;
-          if (!page.sessions.length || rows.size === before || page.hasMore === false || (total !== undefined && offset >= total) || (total === undefined && page.hasMore === undefined)) {
-            return { sessions: [...rows.values()], authoritative: authoritative && rows.size === total };
-          }
-        }
-      }, controller.signal, false).then(({ sessions, authoritative }) => {
-        if (!indexCurrent()) return;
-        sessions = [...additions.values(), ...sessions.filter(item => !additions.has(item.sessionId))];
-        if (authoritative && propsRef.current.composerDraftStore) {
+          // An incomplete page is never evidence of deletion. Resolve any
+          // missing draft owners individually before exposing their contents.
           const owned = new Set(sessions.map(item => item.sessionId));
           for (const id of rememberedSessions) {
             const before = rememberedMemory.get(id)!;
@@ -660,11 +633,15 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           }
         }
         const detail = current.current.sessionDetail, summary = sessions.find(item => item.sessionId === detail?.sessionId);
-        publish({ type: "PATCH", patch: { sessions, sessionsLoading: false,
+        publish({ type: "PATCH", patch: { projects, projectsLoading: false, sessions, sessionsLoading: false, indexCursor: nextCursor,
           ...(detail && summary ? { sessionDetail: { ...detail, title: summary.title } } : {}) } });
       })
-        .catch(error => { failed = true; if (epoch === generation.current && version === readVersions.current.index) showReadError(error, message => ({ type: "PATCH", patch: { sessionsError: message, sessionsLoading: false } })); }),
-    ]).then(() => {
+      .catch(error => {
+        failed = true;
+        if (indexCurrent()) showReadError(error, message => ({ type: "PATCH", patch: {
+          projectsError: message, projectsLoading: false, sessionsLoading: false,
+        } }));
+      }).then(() => {
       if (indexFlight.current?.promise === promise) {
         indexReady.current = !failed;
         indexFlight.current = null;
@@ -680,6 +657,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       ? { ...result, cards: result.cards.filter(card => !supersededCards.current.has(card.callId)) } : undefined;
   }, [agentApi, request]);
   useEffect(() => { if (props.available && !cleared.current) { if (!indexReady.current) void loadIndex(); void loadUsage(); } }, [props.available, loadIndex, loadUsage]);
+
+  const pagination = useWorkspacePages(state, current, dispatch, agentApi, props.available,
+    readVersions.current.index, props.sessionValidation?.loginGeneration, request);
 
   // Only the session endpoint can establish deletion. Cards, usage, turns
   // and other sibling reads may independently return 404/410.
@@ -2190,7 +2170,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     data-mobile-pane={state.reader.mobilePane} data-memory-open={state.memoryDrawerOpen}>
     <button className="wb-agent-drawer-backdrop" hidden={!state.drawerOpen} tabIndex={-1} aria-label="关闭项目抽屉" onClick={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
     <aside id={sidebarId} ref={sidebarRef} className="wb-agent-sidebar" aria-label="项目与对话" role={state.drawerOpen ? "dialog" : undefined} aria-modal={state.drawerOpen || undefined} tabIndex={-1} inert={state.memoryDrawerOpen || (readerDrawer && !state.drawerOpen) || (viewportWidth < 1024 && !state.drawerOpen)}>
-      <WorkbenchAgentSessionList state={state} evidenceCounts={nature.evidenceCounts} memberRole={session.member.role} disabled={!props.available} busy={busy} collapsed={sidebarCollapsed && !state.drawerOpen} onToggleSidebar={() => setSidebarCollapsed(value => !value)}
+      <WorkbenchAgentSessionList pagination={pagination} state={state} evidenceCounts={nature.evidenceCounts} memberRole={session.member.role} disabled={!props.available} busy={busy} collapsed={sidebarCollapsed && !state.drawerOpen} onToggleSidebar={() => setSidebarCollapsed(value => !value)}
         onSearch={searchQuery => dispatch({ type: "PATCH", patch: { searchQuery } })} onToggleProject={projectId => dispatch({ type: "TOGGLE_PROJECT", projectId })}
         onSelectProject={selectProject} onSelectSession={selectSession} onNewSession={id => void startNewSession(id)}
         onCreateProject={name => perform(async signal => {
@@ -2289,7 +2269,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!canEditComposer()}
           textDisabled={!props.available || sourceRevoked.current || cleared.current || busy || nature.preparing || (uncertain && !nature.retryMatches) || !sessionReady}
           revocationEditorEpoch={revocationEditorEpoch}
-          settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, parseVersion: file.parseVersion || undefined, label: file.filename }))}
+          settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(fileReference)}
           streaming={!!composerTurnId} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}
           onTextInput={editText}
           onChange={patch => { if (!canEditComposer()) return; setComposerNotice(""); dispatch({ type: "COMPOSER", patch }); }} onSelectSkill={skill => {
@@ -2315,7 +2295,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     <div className="wb-agent-memory-drawer" ref={memoryDrawerRef} hidden={!state.memoryDrawerOpen} tabIndex={-1}>
       {state.memoryDrawerOpen && (props.renderMemoryPanel ? props.renderMemoryPanel(memoryPanelProps) : <WorkbenchMemoryPanel {...memoryPanelProps} />)}
     </div>
-    {movingSession && <WorkbenchSessionProjectDialog title={movingSession.title} projects={state.projects} currentProjectId={state.sessionDetail?.sessionId === movingSession.sessionId ? state.sessionDetail.studyId : movingSession.studyId}
+    {movingSession && <WorkbenchSessionProjectDialog pagination={pagination} title={movingSession.title} projects={state.projects} currentProjectId={state.sessionDetail?.sessionId === movingSession.sessionId ? state.sessionDetail.studyId : movingSession.studyId}
       onMove={(projectId, newProjectName) => moveSession(movingSession, projectId, newProjectName)} onClose={() => setMovingSession(null)} />}
     <WorkbenchMaterialsMenu {...{ dialogs, state, session, projectSettings, updateSettings, setMovingSession }}
       available={props.available} disabled={busy || uncertain} />

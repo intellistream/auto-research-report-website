@@ -123,7 +123,7 @@ export interface AgentLiveTurn {
 type TurnDenial = Partial<Record<"receipt" | AgentMessage["role"], true>>;
 export interface AgentWorkspaceState {
   projects: Study[]; projectsLoading: boolean; projectsError: string; collapsedProjectIds: ReadonlySet<string>;
-  sessions: AgentSession[]; sessionsLoading: boolean; sessionsError: string; searchQuery: string;
+  sessions: AgentSession[]; sessionsLoading: boolean; sessionsError: string; searchQuery: string; indexCursor: string | null;
   activeProjectId: string | null; activeSessionId: string | null;
   turnDenials: ReadonlyMap<string, TurnDenial>;
   sessionDetail: AgentSessionDetail | null; sessionLoading: boolean; sessionError: string;
@@ -147,7 +147,7 @@ export interface AgentWorkspaceState {
 export function createInitialAgentWorkspaceState(): AgentWorkspaceState {
   return {
     projects: [], projectsLoading: false, projectsError: "", collapsedProjectIds: new Set(),
-    sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", activeProjectId: null, activeSessionId: null,
+    sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", indexCursor: null, activeProjectId: null, activeSessionId: null,
     turnDenials: new Map(), sessionDetail: null, sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
     usage: null, usageError: "", researchCards: [], researchCardsLoading: false, researchCardsError: "", activeTurn: null,
     pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, composerPage: "project", quarantinedSessions: new Set(), parkedDrafts: [], researchComposerSources: {},

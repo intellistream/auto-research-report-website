@@ -39,24 +39,29 @@ function startReader(routes) {
     link.href = "/" + asset;
     document.head.appendChild(link);
   }
-  // Transferred once to the session provider. No local storage or shared cache.
-  const controller = new AbortController();
-  const pending = fetch("/api/session", {
-    cache: "no-store", credentials: "same-origin", redirect: "error", signal: controller.signal,
-  });
-  pending.catch(() => {});
-  function discard() {
-    if (window.readerSession === take) delete window.readerSession;
-    controller.abort();
+  // In-memory only. Unclaimed reads are aborted on exit and expire quickly.
+  function readOnce(key, url) {
+    const controller = new AbortController();
+    const pending = fetch(url, {
+      cache: "no-store", credentials: "same-origin", redirect: "error", signal: controller.signal,
+    });
+    pending.catch(() => {});
+    function discard() {
+      if (window[key] === take) delete window[key];
+      controller.abort();
+    }
+    const timeout = setTimeout(discard, 15000);
+    function take(signal) {
+      delete window[key];
+      clearTimeout(timeout);
+      removeEventListener("pagehide", discard);
+      if (signal.aborted) discard();
+      else signal.addEventListener("abort", discard, { once: true });
+      return pending;
+    }
+    window[key] = take;
+    addEventListener("pagehide", discard, { once: true });
   }
-  const timeout = setTimeout(discard, 15000);
-  function take(signal) {
-    delete window.readerSession;
-    clearTimeout(timeout);
-    removeEventListener("pagehide", discard);
-    signal.addEventListener("abort", discard, { once: true });
-    return pending;
-  }
-  window.readerSession = take;
-  addEventListener("pagehide", discard, { once: true });
+  readOnce("readerSession", "/api/session");
+  if (path === "/research" && !location.search) readOnce("readerWorkspace", "/api/agent/workspace");
 }

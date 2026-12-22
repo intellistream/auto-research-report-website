@@ -1,16 +1,18 @@
-import WorkbenchLocalNotesLibrary from "./WorkbenchLocalNotesLibrary";
-import WorkbenchLocalFilesPanel from "./WorkbenchLocalFilesPanel";
-import WorkbenchLocalFileUploadPanel from "./WorkbenchLocalFileUploadPanel";
+import { deferredPanel } from "./WorkbenchDeferredPanel";
 import WorkbenchLocalFileStatus from "./WorkbenchLocalFileStatus";
 import { FileTransfers } from "./WorkbenchLocalFileUpload";
-import WorkbenchLocalFileReader from "./WorkbenchLocalFileReader";
-import WorkbenchNoteReferencePicker from "./WorkbenchNoteReferencePicker";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
 import type { useWorkbenchFileDialogs } from "./workbench/useWorkbenchFileDialogs";
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "./workbench-agent-state";
 import type { NotesClientLike } from "./workbench-agent-contracts";
 import type { useScopedLocalFiles } from "./workbench/useScopedLocalFiles";
 import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
+
+const WorkbenchLocalNotesLibrary = deferredPanel(() => import("./WorkbenchLocalNotesLibrary"), "正在加载文献笔记");
+const WorkbenchLocalFilesPanel = deferredPanel(() => import("./WorkbenchLocalFilesPanel"), "正在加载文献");
+const WorkbenchLocalFileUploadPanel = deferredPanel(() => import("./WorkbenchLocalFileUploadPanel"), "正在加载上传工具");
+const WorkbenchLocalFileReader = deferredPanel(() => import("./WorkbenchLocalFileReader"), "正在加载文献阅读器");
+const WorkbenchNoteReferencePicker = deferredPanel(() => import("./WorkbenchNoteReferencePicker"), "正在加载笔记");
 
 type FileProps = {
   dialogs: ReturnType<typeof useWorkbenchFileDialogs>;

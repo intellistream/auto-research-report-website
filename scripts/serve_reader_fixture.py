@@ -26,6 +26,7 @@ def site(root, host):
     app.include_router(reader_router(static.publication, negotiate_encoding))
 
     @app.get("/api/session")
+    @app.get("/api/agent/workspace")
     def guest():
         return error_response(401, "unauthenticated", "Guest")
 

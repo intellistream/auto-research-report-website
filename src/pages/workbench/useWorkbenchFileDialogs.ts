@@ -4,7 +4,7 @@ import { AgentApiError, type StructuredReferenceChip } from "../workbench-agent-
 import type { AgentWorkspaceAction, AgentWorkspaceState } from "../workbench-agent-state";
 import type { WorkbenchLocalFilesApi } from "../workbench-local-files-api";
 import type { useScopedLocalFiles } from "./useScopedLocalFiles";
-import { fileReference } from "../WorkbenchLocalFilesPanel";
+import { fileReference } from "../workbench-local-files-types";
 
 type FileContext = {
   current: RefObject<AgentWorkspaceState>;

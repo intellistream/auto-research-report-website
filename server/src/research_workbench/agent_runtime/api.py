@@ -9,6 +9,7 @@ its already verified session fingerprint in request.state.auth_session_hash.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 from time import monotonic, time
@@ -19,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
-from ..auth.security import check_csrf, cookie, fingerprint
+from ..auth.security import check_csrf, cookie, csrf_token, fingerprint
 from ..request_timing import measure, observe, record
 from .engine import DEFAULT_SETTINGS, AgentRuntimeService, requested_skill
 from .ledger import member_field, validate_idempotency_key
@@ -92,7 +93,7 @@ class AgentRoute(APIRoute):
     async def handle(self, scope, receive, send):
         if self.path.endswith("/{turn_id}/events"):
             return await observe("events", super().handle, scope, receive, send)
-        if self.path.endswith("/sessions") and scope["method"] == "GET":
+        if self.path.endswith(("/sessions", "/workspace")) and scope["method"] == "GET":
             return await observe("sessions", super().handle, scope, receive, send)
         return await super().handle(scope, receive, send)
 
@@ -444,6 +445,46 @@ def build_agent_runtime_router(
                         owner, session_id, mode, consent_version=consent, now=clock()
                     )
         return service.sessions.summary(owner, session_id)
+
+    @router.get("/workspace")
+    @router.post("/workspace")
+    async def workspace(request: Request, member=Depends(member_dependency)):
+        from .context_work import context_work
+        from .sse import TurnRuntimeState
+        from .workspace_index import workspace_index
+
+        # Keep search terms, position tokens and selected IDs out of access logs.
+        if request.query_params:
+            raise fail("invalid_request")
+        params = (
+            await strict_body(request, {"cursor", "search", "projectId", "sessionId"})
+            if request.method == "POST"
+            else {}
+        )
+        detached = detached_request(request)
+        pending = TurnRuntimeState("index", member_field(member, "user_id"), "", 0)
+
+        def read(worker, snapshot):
+            owner, _, _ = authenticate(detached, member)
+            with measure("list_ms"):
+                result = workspace_index(worker, owner, params)
+            record("session_count", len(result["sessions"]))
+            authenticate(detached, member)
+            response = JSONResponse(result)
+            if detached.method == "GET":
+                for name in ("__Host-workbench_session", "workbench_session"):
+                    token = cookie(detached, name)
+                    if token and fingerprint(token) == detached.state.agent_auth_session_hash:
+                        # Only identifies whether a speculative response belongs
+                        # to the login confirmed by /api/session. Never accepted
+                        # as an authentication, CSRF or authorization credential.
+                        response.headers["X-Workspace-Binding"] = hashlib.sha256(
+                            ("workspace-v1:" + csrf_token(token)).encode()
+                        ).hexdigest()
+                        break
+            return response
+
+        return await context_work(service, pending, read, content=False, index=True)
 
     @router.get("/sessions")
     async def sessions(request: Request, member=Depends(member_dependency)):

@@ -1,8 +1,10 @@
 import { useRef, useState } from "react";
 import type { Study } from "./workbench-api";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
+import type { WorkspacePagination } from "./workbench-agent-index";
 
-export default function WorkbenchSessionProjectDialog({ title, projects, currentProjectId, onMove, onClose }: {
+export default function WorkbenchSessionProjectDialog({ title, projects, currentProjectId, onMove, onClose, pagination }: {
+  pagination?: WorkspacePagination;
   title: string; projects: readonly Study[]; currentProjectId: string | null;
   onMove: (projectId: string | null, newProjectName?: string) => Promise<void>; onClose: () => void;
 }) {
@@ -20,6 +22,8 @@ export default function WorkbenchSessionProjectDialog({ title, projects, current
         .then(onClose).catch(cause => setError(cause instanceof Error ? cause.message : "移动失败，请重试。"))
         .finally(() => { submitting.current = false; setBusy(false); });
     }}>
+      {pagination?.hasMore && <button type="button" disabled={busy || pagination.busy} onClick={pagination.more}>加载更多项目</button>}
+      {pagination?.error && <p role="alert">{pagination.error}</p>}
       <label>目标项目<select aria-label="目标项目" value={target} disabled={busy} onChange={event => setTarget(event.target.value)}>
         {projects.filter(project => project.id !== currentProjectId).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         {currentProjectId !== null && <option value="">未归入项目</option>}
