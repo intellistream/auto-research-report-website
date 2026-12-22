@@ -18,7 +18,7 @@ import { useDirectoryLink } from "../shell/DirectoryHistory";
 import { SearchField, BackLink } from "../shell/Controls";
 import ChapterIntro from "./ChapterIntro";
 import { hasChapterIntro } from "./chapter-intros";
-import { cleanReaderNote, publicDailyIntro } from "./public-reader-notes";
+import { cleanReaderNote } from "./public-reader-notes";
 import InferenceFlow, { type FlowEntry } from "./InferenceFlow";
 import { normalizeTerms, sources } from "../navigation-terms";
 import {
@@ -34,8 +34,8 @@ import "../views/reader.css";
 
 import PublicContentSelection from "./PublicContentSelection";
 import PublicNotesDrawer from "./PublicNotesDrawer";
-import { publicEntryRows, projectDaily, type ParsedPublicRow as ParsedRow, type PublicSelection } from "./public-content-source";
-import { validateDailyStructure } from "./daily-report-v2.mjs";
+import type { PublicSelection } from "./public-content-source";
+import { prepareDaily } from "./daily-report-projection";
 
 type Part = Report["intro"][number][number];
 
@@ -114,15 +114,14 @@ export default function DailyReportReader({
   const directory = useDirectoryLink("/reports");
   const [query, setQuery] = useSearchParams();
   const record = catalog.days[day];
-  const structureError = useMemo(() => {
-    if (!result?.data) return undefined;
-    try { validateDailyStructure(result.data); }
-    catch (error) { return error instanceof Error ? error.message : "结构化字段无效"; }
+  const { prepared, structureError } = useMemo(() => {
+    if (!result?.data) return {};
+    try { return { prepared: prepareDaily(result.data) }; }
+    catch (error) { return { structureError: error instanceof Error ? error.message : "结构化字段无效" }; }
   }, [result?.data]);
-  const report = structureError ? undefined : result?.data;
-  const readerIntro = useMemo(() => report ? publicDailyIntro(report) : [], [report]);
+  const report = prepared?.report;
+  const readerIntro = prepared?.intro ?? [];
   const publicWarnings = useMemo(() => report?.warnings.filter(warning => cleanReaderNote(warning)) ?? [], [report]);
-  const projection = useMemo(() => report ? projectDaily(report) : new Map<string, string>(), [report]);
   const flow = useMemo(() => (report ? reportFlow(report, version.sha256) : []), [report, version.sha256]);
   const section = query.get("section");
 
@@ -154,10 +153,7 @@ export default function DailyReportReader({
         if (block.kind !== "entry") return;
         totalEntries++;
         if (sourceFilter && entrySourceKind(block.number, block.workId) !== sourceFilter) return;
-        if (needle) {
-          const body = block.paragraphs.flatMap(p => p.map(x => x.text)).join(" ");
-          if (!normalizeTerms(`${block.number} ${block.title} ${block.workId ?? ""} ${body}`).includes(needle)) return;
-        }
+        if (needle && !prepared!.entries.get(block)!.searchText.includes(needle)) return;
         matches.add(index);
       });
       matchedEntryCount += matches.size;
@@ -165,7 +161,7 @@ export default function DailyReportReader({
       return [{ item, sectionIndex, matches }];
     });
     return { sections, totalEntries, matchedEntryCount };
-  }, [report, isFiltering, sourceFilter, needle]);
+  }, [report, prepared, isFiltering, sourceFilter, needle]);
   const filteredAnchor = isFiltering && section && !sections.some(({ item, matches }) =>
     item.key === section || item.blocks.some((block, i) => matches.has(i) && block.kind === "entry" && block.number === section),
   );
@@ -230,7 +226,7 @@ export default function DailyReportReader({
       </Recovery>
     );
   }
-  if (!report) return <DailySkeleton day={day} days={days} />;
+  if (!prepared || !report) return <DailySkeleton day={day} days={days} />;
   if (report.day !== day || report.sha256 !== version.sha256) {
     return <Recovery message="日报日期或版本与目录不一致" onRetry={onRetry}><Link {...directory}>返回日报档案</Link></Recovery>;
   }
@@ -263,7 +259,7 @@ export default function DailyReportReader({
 
 
   return (
-    <PublicContentSelection source={{ kind: "daily", id: day, version: version.sha256 }} blocks={projection}
+    <PublicContentSelection source={{ kind: "daily", id: day, version: version.sha256 }} blocks={prepared.blocks}
       onAddNote={setNoteSelection} onOpenNotes={setRequestedNotes}>
     <div className="reader-v3">
       <div className="reader-progress-track" aria-hidden="true">
@@ -520,9 +516,7 @@ export default function DailyReportReader({
                     if (!matches.has(index)) return null;
 
                     const sourceTone = entrySourceKind(block.number, block.workId);
-                    const parsedRows = publicEntryRows(block, report.schemaVersion);
-                    const bodyRows = parsedRows.filter((r) => r.kind !== "source");
-                    const sourceRows = parsedRows.filter((r): r is Extract<ParsedRow, { kind: "source" }> & { paragraphIndex: number } => r.kind === "source");
+                    const { bodyRows, sourceRows } = prepared.entries.get(block)!;
                     const flags = [
                       block.needsReview && "未核实",
                       block.provisionalLocation && "分类待确认",

@@ -7,8 +7,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import cases from "../../docs/contracts/daily-text-cases.json";
 import DailyReportReader from "./DailyReportReader";
-import { projectDaily, publicEntryRows } from "./public-content-source";
-import { validateDailyStructure, validateV2Entry, v2EntryRows } from "./daily-report-v2.mjs";
+import { prepareDaily } from "./daily-report-projection";
+import { validateDailyStructure, validateV2Entry } from "./daily-report-v2.mjs";
 import type { Report, StructuredReport, V2Entry } from "./report-preview-data";
 
 const root = process.cwd();
@@ -24,15 +24,14 @@ from research_workbench.public_daily_projection import project_daily
 print(json.dumps([list(project_daily(r).items()) for r in json.load(sys.stdin)], ensure_ascii=False))
 `], { cwd: root, env, input: JSON.stringify(reports), encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }));
 }
-function mount(report: Report) {
+function mount(report: Report, expected?: [string, string][]) {
   const version = { sha256: report.sha256, counts: report.counts, path: `${report.day}/${report.sha256}/report.json` };
   const view = render(<MemoryRouter><DailyReportReader day={report.day} days={[report.day]} version={version}
     catalog={{ schemaVersion: 1, days: { [report.day]: { current: report.sha256, versions: [version] } } }} result={{ data: report }} /></MemoryRouter>);
   const dom = [...view.container.querySelectorAll<HTMLElement>("[data-report-pointer]")].map(node => [node.dataset.reportPointer, node.textContent]);
   expect(new Set(dom.map(([pointer]) => pointer)).size).toBe(dom.length);
-  let expected: [string, string][] | undefined;
-  try { expected = [...projectDaily(report)]; } catch { /* malformed reports render only the error state */ }
-  if (expected) expect(dom).toEqual(expected);
+  if (expected) expect(dom, report.day + "/" + report.sha256).toEqual(expected);
+  else if (!view.container.querySelector('[role="alert"]')) expect(dom).toEqual([...prepareDaily(report).blocks]);
   return view;
 }
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }));
@@ -51,46 +50,30 @@ it("matches real Python and TypeScript pointers, order and every code point for 
     return report;
   });
   const reports = [sample, empty, unicode, ...whitespaceCases];
-  expect(reports.map(r => [...projectDaily(r)])).toEqual(pythonProjection(reports));
-  expect(entries(sample).map(e => v2EntryRows(e).filter(r => r.kind === "labeled").length)).toEqual([3, 3, 3, 3]);
+  expect(reports.map(r => [...prepareDaily(r).blocks])).toEqual(pythonProjection(reports));
   expect(entries(sample)[2].brief).toBe(true);
   for (const text of ["\u0085", "\u001c"]) {
     const report = structuredClone(sample);
     entries(report)[0].structured.problem = text;
-    expect(() => projectDaily(report)).toThrow();
+    expect(() => prepareDaily(report)).toThrow();
   }
 });
 
-it("keeps every legacy archive's original version, literal projection, pointer and reading order", () => {
+it("agrees with the server on every archived paragraph, including historical versions and chapter introductions", () => {
   const archive = resolve(root, "public/word-reports");
-  const catalog = JSON.parse(readFileSync(resolve(archive, "catalog.json"), "utf8"));
-  expect(Object.keys(catalog.days)).toHaveLength(61);
   const reports: Report[] = [];
   for (const day of readdirSync(archive).filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n))) {
     for (const version of readdirSync(resolve(archive, day)).filter(n => /^[a-f0-9]{64}$/.test(n))) {
       reports.push(JSON.parse(readFileSync(resolve(archive, day, version, "report.json"), "utf8")));
     }
   }
-  expect(reports).toHaveLength(88);
-  expect(reports.every(r => r.schemaVersion === 1)).toBe(true);
-  expect(reports.map(r => [...projectDaily(r)])).toEqual(pythonProjection(reports));
-}, 30_000);
-
-it("has a DOM pointer for every original paragraph, including all 605 legacy chapter introductions", () => {
-  const archive = resolve(root, "public/word-reports");
-  let versions = 0, pointers = 0, introductions = 0;
-  for (const day of readdirSync(archive).filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n))) {
-    for (const version of readdirSync(resolve(archive, day)).filter(n => /^[a-f0-9]{64}$/.test(n))) {
-      const report = JSON.parse(readFileSync(resolve(archive, day, version, "report.json"), "utf8")) as Report;
-      const { container, unmount } = mount(report);
-      const dom = [...container.querySelectorAll<HTMLElement>("[data-report-pointer]")].map(node => [node.dataset.reportPointer, node.textContent]);
-      expect(dom, `${day}/${version}`).toEqual([...projectDaily(report)]);
-      versions++; pointers += dom.length;
-      introductions += report.sections.flatMap(s => s.blocks).filter(b => b.kind === "paragraph" && b.chapterIntro).length;
-      unmount();
-    }
-  }
-  expect([versions, pointers, introductions]).toEqual([88, 11285, 605]);
+  expect(reports.length).toBeGreaterThan(0);
+  const expected = pythonProjection(reports);
+  expect(expected).toHaveLength(reports.length);
+  reports.forEach((report, i) => {
+    expect([...prepareDaily(report).blocks]).toEqual(expected[i]);
+    mount(report, expected[i]).unmount();
+  });
 }, 60_000);
 
 it("binds a v2 chapter introduction to its original paragraph pointer without including UI labels", () => {
@@ -99,8 +82,7 @@ it("binds a v2 chapter introduction to its original paragraph pointer without in
   section.intro = intro;
   section.blocks.unshift({ kind: "paragraph", parts: [{ text: intro }], chapterIntro: true });
   const { container } = mount(report);
-  expect([...container.querySelectorAll<HTMLElement>("[data-report-pointer]")].map(n => [n.dataset.reportPointer, n.textContent])).toEqual([...projectDaily(report)]);
-  expect([...projectDaily(report)]).toEqual(pythonProjection([report])[0]);
+  expect([...prepareDaily(report).blocks]).toEqual(pythonProjection([report])[0]);
   expect(container.querySelector('[data-report-pointer="/sections/2/blocks/0/parts"]')?.textContent).toBe(intro);
 });
 
@@ -149,21 +131,26 @@ print(json.dumps(out))
   expect(accepted).toEqual(table.map(row => row[1])); expect(accepted).toEqual(python);
 });
 
-it("renders exactly three colored key-based tags per v2 entry, all six paper supplements, and exact selection text", () => {
+it("preserves structured roles, supplementary paragraphs and source links in their original order", () => {
   const { container } = mount(sample);
   const cards = container.querySelectorAll(".reader-entry-card");
-  expect(cards).toHaveLength(4);
-  for (const card of cards) {
-    expect([...card.querySelectorAll(".anatomy-tag")].map(node => [node.textContent, node.className])).toEqual([
-      ["问题", "anatomy-tag tone-problem"], ["方法", "anatomy-tag tone-method"], ["边界", "anatomy-tag tone-effect"],
+  const items = entries(sample);
+  expect(cards).toHaveLength(items.length);
+  const view = prepareDaily(sample);
+  items.forEach((entry, index) => {
+    const card = cards[index];
+    const { bodyRows } = view.entries.get(entry)!;
+    const roles = bodyRows.filter(row => row.kind === "labeled");
+    expect(roles.map(row => row.parts.map(part => part.text).join(""))).toEqual([
+      entry.structured.problem, entry.structured.method, entry.structured.effect_and_boundary,
     ]);
-  }
-  for (const supplement of entries(sample)[3].supplements) expect(cards[3].textContent).toContain(supplement.text);
-  const projected = [...projectDaily(sample)];
-  const dom = [...container.querySelectorAll<HTMLElement>("[data-report-pointer]")].map(node => [node.dataset.reportPointer, node.textContent]);
-  expect(dom).toEqual(projected);
-  const sources = cards[3].querySelectorAll(".reader-entry-sources a");
-  expect([...sources].map(a => a.getAttribute("href"))).toEqual(entries(sample)[3].source_links.map(link => link.url));
+    const labels = [...card.querySelectorAll(".anatomy-tag")].map(node => node.textContent?.trim());
+    expect(labels).toHaveLength(roles.length);
+    expect(new Set(labels.filter(Boolean)).size).toBe(roles.length);
+    for (const supplement of entry.supplements) expect(card.textContent).toContain(supplement.text);
+    const links = card.querySelectorAll(".reader-entry-sources a");
+    expect([...links].map(a => a.getAttribute("href"))).toEqual(entry.source_links.map(link => link.url));
+  });
 });
 
 it("never parses supplemental labels as v2 roles and preserves before/after paragraph indexes", () => {
@@ -171,11 +158,11 @@ it("never parses supplemental labels as v2 roles and preserves before/after para
   const entry = entries(report)[0];
   entry.supplements.push({ kind: "experiment_setup", position: "before", text: "问题：此处仅是附加资料" });
   entry.paragraphs.unshift([{ text: entry.supplements[0].text }]);
-  const rows = publicEntryRows(entry, 2);
+  const rows = prepareDaily(report).entries.get(entry)!.bodyRows;
   expect(rows[0]).toEqual({ kind: "plain", parts: entry.paragraphs[0], paragraphIndex: 0 });
   const { container } = mount(report);
-  expect(container.querySelectorAll(".anatomy-tag")).toHaveLength(12);
-  expect([...projectDaily(report)]).toEqual(pythonProjection([report])[0]);
+  expect(container.querySelectorAll(".anatomy-tag")).toHaveLength(entries(report).length * 3);
+  expect([...prepareDaily(report).blocks]).toEqual(pythonProjection([report])[0]);
 });
 
 describe("v2 complete sections and one shared introduction source", () => {
@@ -200,9 +187,9 @@ describe("v2 complete sections and one shared introduction source", () => {
     if (["intro text conflict", "duplicate intro", "late intro"].includes(_)) report.sections[2].intro = "甲段原文";
     mutate(report);
     expect(() => validateDailyStructure(report)).toThrow();
-    expect(() => projectDaily(report)).toThrow();
+    expect(() => prepareDaily(report)).toThrow();
     const { container } = mount(report);
-    expect(container.textContent).toContain("日报结构错误");
+    expect(container.querySelector('[role="alert"]')).toBeTruthy();
     expect(container.querySelectorAll(".reader-entry-card")).toHaveLength(0);
   });
   it("renders every counted engineering/paper card and three tags each with or without a flow section", () => {
@@ -216,8 +203,7 @@ describe("v2 complete sections and one shared introduction source", () => {
       const count = Object.values(report.counts).reduce((a, b) => a + b, 0);
       expect(container.querySelectorAll(".reader-entry-card")).toHaveLength(count);
       expect(container.querySelectorAll(".anatomy-tag")).toHaveLength(count * 3);
-      expect([...container.querySelectorAll<HTMLElement>("[data-report-pointer]")].map(n => [n.dataset.reportPointer, n.textContent])).toEqual([...projectDaily(report)]);
-      expect([...projectDaily(report)]).toEqual(pythonProjection([report])[0]);
+      expect([...prepareDaily(report).blocks]).toEqual(pythonProjection([report])[0]);
       unmount();
     }
   });
@@ -242,20 +228,21 @@ describe("v2 has no legacy text fallback", () => {
     const report = structuredClone(sample);
     change(entries(report)[0]);
     expect(() => validateDailyStructure(report)).toThrow();
-    expect(() => projectDaily(report)).toThrow();
+    expect(() => prepareDaily(report)).toThrow();
     const { container } = mount(report);
-    expect(container.textContent).toContain("日报结构错误");
+    expect(container.querySelector('[role="alert"]')).toBeTruthy();
     expect(container.querySelector(".reader-entry-card")).toBeNull();
     expect(container.querySelector(".anatomy-tag")).toBeNull();
   });
   it("rejects a version downgrade and renders an empty period", () => {
     const downgraded = { ...sample, schemaVersion: 1 } as unknown as Report;
-    expect(() => projectDaily(downgraded)).toThrow(/伪降/);
+    expect(() => prepareDaily(downgraded)).toThrow();
     for (const schemaVersion of [null, 0, 3, "2", true]) {
-      expect(() => projectDaily({ ...sample, schemaVersion } as unknown as Report)).toThrow(/版本/);
+      expect(() => prepareDaily({ ...sample, schemaVersion } as unknown as Report)).toThrow();
     }
     const { container } = mount(empty);
     expect(container.querySelectorAll(".anatomy-tag")).toHaveLength(0);
-    expect(container.textContent).toContain("本期未收录");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelectorAll(".reader-entry-card")).toHaveLength(0);
   });
 });

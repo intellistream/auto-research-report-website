@@ -99,6 +99,18 @@ export function validateV2Entry(entry, at = "entry") {
   require(equal(entry.paragraphs, paragraphs(entry)), `${at}.paragraphs`, "只读派生视图与 structured/supplements/source_links 不一致");
 }
 export function validateDailyStructure(report) {
+  checkStructure(report);
+}
+
+// Build rows while validation already has the entry in hand. Callers get a
+// complete result only after the report-wide checks (including counts) pass.
+export function structuredRows(report) {
+  const results = new Map();
+  checkStructure(report, results);
+  return results;
+}
+
+function checkStructure(report, results) {
   const version = Object.hasOwn(report, "schemaVersion") ? report.schemaVersion : 1;
   require(version === 1 || version === 2, "schemaVersion", "不支持的日报版本");
   if (version === 2) {
@@ -136,6 +148,7 @@ export function validateDailyStructure(report) {
     const at = `${report.day}.sections[${s}].blocks[${b}](${entry.number})`;
     if (version === 2) {
       validateV2Entry(entry, at);
+      results?.set(entry, v2EntryRows(entry));
       require(!numbers.has(entry.number) && !works.has(entry.workId), at, "重复编号或 workId");
       numbers.add(entry.number); works.add(entry.workId);
       require(/^[AVP][1-9][0-9]*$/.test(entry.number), at, "编号无效");
@@ -147,8 +160,7 @@ export function validateDailyStructure(report) {
   }));
   if (version === 2) require(equal(report.counts, counts), "counts", "来源计数与正文不一致");
 }
-export function v2EntryRows(entry) {
-  validateV2Entry(entry);
+function v2EntryRows(entry) {
   const rows = [];
   const plain = item => rows.push({ kind: "plain", parts: [{ text: item.text }], paragraphIndex: rows.length });
   entry.supplements.filter(s => s.position === "before").forEach(plain);
