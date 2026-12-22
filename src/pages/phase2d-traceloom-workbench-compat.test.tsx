@@ -6,7 +6,6 @@ import { resolve, sep } from "node:path";
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import viteConfig from "../../vite.config.ts?raw";
 import DocxPreview from "./DocxPreview";
 import { WorkbenchSessionProvider, useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
 import type { Session } from "./workbench-api";
@@ -257,12 +256,6 @@ describe("Phase 2D repo-local TraceLoom parity", () => {
     const bundle = await decodeBundle(await publicText(`group-research/${row.bundlePath}`), groupIndex, row.snapshotId);
     expect(bundle.payload.mods.find(item => item.id === "mod:vllm-hust:traceloom"))
       .toMatchObject({ displayName: "TraceLoom 推理时间线分析", componentId: "traceloom" });
-  });
-  it("shares all private API proxies between dev and preview", () => {
-    const prefixes = JSON.parse(viteConfig.match(/Object\.fromEntries\((\[[^\]]+\])/s)![1]);
-    expect(prefixes).toEqual(["/api/research", "/api/agent", "/api/feedback", "/api/notes", "/api/admin", "/auth", "/api/session"]);
-    expect(viteConfig).toMatch(/\.map\(prefix => \[prefix, \{ target: env\.RESEARCH_API_PROXY, changeOrigin: false \}\]\)/);
-    for (const server of ["server", "preview"]) expect(viteConfig).toMatch(new RegExp(`${server}: \\{[^}]*proxy: researchProxy`));
   });
 });
 

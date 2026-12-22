@@ -3628,8 +3628,9 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     if (status === "confirmed" || status === "confirming") {
       const progress = screen.getByRole("region", { name: "研究进度" });
       expect(within(progress).getByRole("heading", { name: old.query })).toBeTruthy();
-      expect(within(progress).getByRole("status").textContent).toBe("搜索");
-      expect(screen.getByRole("alert").textContent).toMatch(/重复|二次扣费/);
+      const current = within(progress).getByRole("listitem", { current: "step" });
+      expect(current.textContent).toBe(within(progress).getByRole("status").textContent);
+      expect(calls("/api/agent/tool-calls/old-call/confirm")).toHaveLength(0);
       expect(screen.getByRole("alert").textContent).toContain("old-call");
       expect(screen.queryByRole("button", { name: "重新核对研究请求" })).toBeNull();
       // Refresh the retained old card to completion; its report link must use the original job.

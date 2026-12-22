@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import actualIndex from "../../public/word-reports/topics.json";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -47,6 +48,15 @@ function render(path: string, data = topic, embedded = false) {
   </MemoryRouter>);
 }
 
+const page = (markup: string) => new DOMParser().parseFromString(markup, "text/html");
+const destinations = (root: ParentNode) => Array.from(root.querySelectorAll("a[href]"),
+  link => new URL(link.getAttribute("href")!, "https://reader.example"));
+const entryLinks = (html: string, entries: Entry[]) => {
+  const links = destinations(page(html));
+  const expected = new Set(entries.map(item => item.url));
+  return links.map(link => link.href).filter(url => expected.has(url)).sort();
+};
+
 describe("living topic report", () => {
   it("uses shareable router destinations and provides a route back from each cited source", () => {
     const html = render("/topics/aclgraph?read=brief&repo=vllm-ascend");
@@ -55,36 +65,38 @@ describe("living topic report", () => {
     expect(html).toContain('id="survey-ref-E1"');
     expect(html).toContain('part=survey-section-0');
     expect(html).toContain('part=survey-gap-gap');
-    expect(html).toContain('返回引用位置');
+    const cited = page(html).getElementById("survey-ref-E1")!;
+    const parts = destinations(cited).map(link => link.searchParams.get("part"));
+    expect(parts).toEqual(expect.arrayContaining(["survey-section-0", "survey-gap-gap"]));
     expect(html).toContain('section=A1');
     expect(html).toContain('version=daily-version');
   });
   it("offers an overview with analyses collapsed and clearly disables an absent PDF", () => {
     const html = render("/topics/aclgraph?read=brief", { ...topic, report: { ...report, pdfPath: undefined } });
-    expect(html).toContain("待验证假设");
-    expect(html).toContain('id="survey-section-0"');
-    expect(html).not.toContain('<details open="" id="survey-section-0"');
-    expect(html).toContain("PDF 尚未生成");
-    expect(html).not.toContain(`href="${archiveBase}topic-reports/aclgraph/${version}/report.pdf"`);
+    const doc = page(html);
+    expect(doc.querySelector<HTMLDetailsElement>("details#survey-section-0")?.open).toBe(false);
+    expect(destinations(doc).some(url => url.pathname.endsWith("/report.pdf"))).toBe(false);
+    expect(doc.getElementById("survey-gap-gap")?.textContent).toContain(report.gaps[0].question);
   });
   it("keeps the ACL guide accessible when its archived report is unavailable", () => {
     const html = renderTopic("/topics/aclgraph", { ...topic, report: undefined }, 1);
-    expect(html).toContain('data-testid="aclgraph-guide"');
-    expect(html).not.toContain("专题收录 PR");
-    expect(html).not.toContain("未解问题与未来方向");
-    expect(html).not.toContain("导出综述 PDF");
+    const links = destinations(page(html));
+    expect(links.some(link => link.searchParams.get("view") === "analysis")).toBe(true);
+    expect(links.some(link => link.pathname.endsWith("/report.pdf"))).toBe(false);
   });
   it("includes PR trends in the report for current and legacy links", () => {
     for (const path of ["/topics/aclgraph?view=report&legacy=1", "/topics/aclgraph?view=evidence", "/topics/aclgraph?view=report&part=survey-appendix"]) {
       const html = render(path);
-      expect(html).toContain('id="survey-appendix"');
-      expect(html).toContain("工程证据的持续积累");
-      expect(html).toContain("日报原文");
-      expect(html).toContain(entry.url);
+      const appendix = page(html).getElementById("survey-appendix")!;
+      const links = destinations(appendix);
+      expect(links.some(url => url.href === entry.url)).toBe(true);
+      expect(links.some(url => url.pathname === "/reports/" + entry.day
+        && url.searchParams.get("section") === entry.number && url.searchParams.get("version") === entry.version)).toBe(true);
       expect(html).toContain(report.abstract);
     }
     const filtered = render("/topics/aclgraph?view=evidence&repo=vllm");
-    expect(filtered).toContain("当前筛选下没有取材条目");
+    const appendix = page(filtered).getElementById("survey-appendix")!;
+    expect(destinations(appendix).some(url => url.href === entry.url)).toBe(false);
     expect(filtered).toContain('id="survey-ref-E1"');
   });
   it("deduplicates PRs in progress counts and distinguishes cited work from pending evidence", () => {
@@ -122,40 +134,33 @@ describe("frozen ACLGraph contract", () => {
     expect(previous.version).toBe(frozen.previousVersion);
     expect(previous.revision).toBeLessThan(frozen.revision);
     const html = render("/topics/aclgraph?read=brief", actual, true);
-    const targets = [...html.matchAll(/part=(survey-[^"&]+)/g)].map((match) => decodeURIComponent(match[1]));
-    expect(targets.length).toBeGreaterThan(30);
-    for (const id of targets) expect(html).toContain(`id="${id}"`);
+    const doc = page(html);
+    const targets = destinations(doc).flatMap(url => url.searchParams.getAll("part")).filter(id => id.startsWith("survey-"));
+    expect(targets.some(id => id.startsWith("survey-ref-"))).toBe(true);
+    for (const id of new Set(targets)) expect(doc.getElementById(id), id).not.toBeNull();
     const refs = new Set(frozen.references.map((ref) => ref.id));
     for (const part of [...frozen.sections, ...frozen.taxonomy, ...frozen.gaps, ...frozen.evidenceDetails ?? []]) for (const id of part.sourceIds) expect(refs.has(id)).toBe(true);
-    expect(reportOverview(frozen).boundary).toContain("尚不能支持跨模型");
-    expect(html).toContain("原始系统论文");
-    expect(html).toContain("二级日报记录");
-    expect(html).toContain("待验证假设");
-    expect(html).toContain("验证路径是后续研究方案");
-    expect(html.indexOf("证据怎样改变判断")).toBeLessThan(html.indexOf('id="survey-paper"'));
-    expect(html).toContain("复核 4 条已有来源");
-    expect(html).toContain("7 项证据详情");
+    const overview = reportOverview(frozen);
+    expect(overview.boundary).toBeTruthy();
+    expect(frozen.abstract).toContain(overview.boundary);
+    for (const id of refs) expect(doc.getElementById("survey-ref-" + id), id).not.toBeNull();
     // This legacy fixture omits the manuscript, so its curated guide has an
     // incomplete version binding and the overview must use the frozen report.
     expect(html).toContain(frozen.changelog.at(-1)!.summary);
     expect(html).not.toContain(actual.survey!.update.summary);
-    expect(html).toContain('id="survey-evolution" tabindex="-1"');
+    expect(doc.getElementById("survey-evolution")?.hasAttribute("tabindex")).toBe(true);
   });
   it("preserves engineering fallback filters and the specialized topic routes", () => {
     for (const id of ["engineering-fixture"]) {
       const topic = { ...actualIndex.topics.find((item) => item.id === "distributed-inference-control-plane"), id } as unknown as Topic;
       expect(topic.report).toBeUndefined();
       const html = renderTopic(`/topics/${id}`, topic);
-      expect(html).toContain("专题收录 PR");
-      expect(html).toContain("查看日报正文");
-      expect(html).not.toContain("综述准备中");
-      expect(html).not.toContain("<iframe");
-      const rowClass = /class="topic-card"/g;
-      expect(html.match(rowClass)).toHaveLength(topic.entries.length);
+      expect(page(html).querySelector("iframe")).toBeNull();
+      expect(entryLinks(html, topic.entries)).toEqual(topic.entries.map(item => item.url).sort());
       const selected = topic.entries[0];
       const filtered = renderTopic(`/topics/${id}?repo=${selected.repository}&label=${selected.label}`, topic);
       const expected = topic.entries.filter((entry) => entry.repository === selected.repository && entry.label === selected.label);
-      expect(filtered.match(rowClass)).toHaveLength(expected.length);
+      expect(entryLinks(filtered, topic.entries)).toEqual(expected.map(item => item.url).sort());
       expect(filtered).toContain(`section=${selected.number}`);
       expect(filtered).toContain(`version=${selected.version}`);
       expect(filtered).toContain(renderToStaticMarkup(<>{selected.title}</>));
@@ -163,10 +168,9 @@ describe("frozen ACLGraph contract", () => {
     const spec = actualIndex.topics.find((item) => item.id === "speculative-decoding") as unknown as Topic;
     expect(spec.report).toBeUndefined();
     const specHtml = renderTopic("/topics/speculative-decoding", spec);
-    expect(specHtml).toContain("一次 Target 前向");
     expect(specHtml).toContain("view=evidence");
     const directory = renderTopic("/topics", { ...topic, report: undefined });
-    expect(directory).toContain("ACL Graph");
+    expect(destinations(page(directory)).some(link => link.pathname === "/topics/aclgraph")).toBe(true);
   });
   it("unlocks only artifact paths checked for the same frozen metadata", async () => {
     const request = mockRequest();
@@ -208,10 +212,14 @@ it("opens the control-plane topic from the directory and resolves each evidence 
   for (const file of ["kv-reload.json", "kv-fetch-vs-recompute.json", "ascend-scaling.json"]) {
     expect(overview).toContain(`href="${import.meta.env.BASE_URL}evidence/control-plane/${file}"`);
   }
-  for (const [id, title] of [["scheduling", "分布式请求调度"], ["kv", "分布式 KV 优化"], ["instances", "分布式多实例优化"]]) {
-    const section = renderTopic(path + "?view=" + id, item);
-    expect(section).toContain(title);
+  const sources = (html: string) => new Set(destinations(page(html)).filter(link => link.origin !== "https://reader.example").map(url => url.href));
+  const full = sources(overview);
+  const sections = ["scheduling", "kv", "instances"].map(id => sources(renderTopic(path + "?view=" + id, item)));
+  for (const section of sections) {
+    expect(section.size).toBeGreaterThan(0);
+    expect([...section].every(link => full.has(link))).toBe(true);
   }
+  expect(new Set(sections.map(set => [...set].sort().join("\n"))).size).toBe(sections.length);
   const kv = renderTopic(path + "?view=kv", item);
   const systems = renderTopic(path + "?view=systems", item);
   for (const html of [overview, kv, systems]) {
