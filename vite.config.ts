@@ -169,13 +169,21 @@ export default defineConfig(({ mode, command, isPreview }) => {
       : undefined), workloadModules(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { modulePreload: { polyfill: false }, rollupOptions: {
       input: { workbench: "index.html", workloads: "workloads/index.html" },
+      onwarn(warning, warn) {
+        // A cycle between output chunks can evaluate a derived class before
+        // its base, even when the source modules have no circular imports.
+        if (warning.code === "CIRCULAR_CHUNK" || warning.code === "CYCLIC_CROSS_CHUNK_REEXPORT") {
+          throw new Error(warning.message);
+        }
+        warn(warning);
+      },
       output: {
         onlyExplicitManualChunks: true,
         manualChunks(id) {
           if (id.includes("/lucide-react/dist/esm/")) return "icons";
           // The account contracts, codecs and clients are used together.
           // Leave the retention model independent for the archive.
-          if (/\/src\/pages\/workbench-(?:agent-(?:api|contracts|paragraphs|skills)|local-files-(?:api|types)|notes-api|selection-prompts)\.ts$/.test(id)) {
+          if (/\/src\/pages\/workbench-(?:agent-(?:api|contracts|http|paragraphs|skills)|workspace-client|local-files-(?:api|types)|notes-api|selection-prompts)\.ts$/.test(id)) {
             return "workspace-client";
           }
         },

@@ -11,16 +11,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from functools import lru_cache
 from time import monotonic, time
 from uuid import uuid4
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from pydantic import TypeAdapter, ValidationError
 
 from ..auth.security import cookie, csrf_token, fingerprint
 from ..request_timing import measure, observe, record
 from ..service_router import ServiceRouter
+from . import http_contracts as wire
 from .engine import AgentRuntimeService
 from .ledger import member_field, validate_idempotency_key
 from .session_service import turns_query
@@ -172,9 +175,30 @@ async def strict_body(request, allowed, required=(), *, optional=False):
         json_line(value)
     except (ValueError, UnicodeError, RecursionError, TimeoutError):
         raise fail("invalid_request") from None
+    if isinstance(allowed, wire.JsonInput):
+        try:
+            return allowed.adapter.validate_python(value)
+        except ValidationError:
+            raise fail("invalid_request") from None
     if type(value) is not dict or set(value) - set(allowed) or set(required) - set(value):
         raise fail("invalid_request")
     return value
+
+
+@lru_cache(maxsize=16)
+def _adapter(model):
+    return TypeAdapter(model)
+
+
+def _response(request, value, status):
+    # Private queries must encode in the worker. A raw Response bypasses
+    # FastAPI validation, so enforce the declared wire projection here.
+    model = request.scope["route"].response_model
+    if model is None:
+        return JSONResponse(value, status_code=status)
+    adapter = _adapter(model)
+    data = adapter.dump_json(adapter.validate_python(value))
+    return Response(data, status_code=status, media_type="application/json")
 
 
 def text_field(value, *, maximum=32000, minimum=1):
@@ -234,7 +258,7 @@ def build_agent_runtime_router(
             authenticate(detached, member)
             if verify is not None:
                 verify(worker, owner, result)
-            response = JSONResponse(result, status_code=status)
+            response = _response(detached, result, status)
             if bind_login:
                 # Correlate speculative reads with the confirmed login.
                 # Never accepted as a credential or CSRF token.
@@ -251,37 +275,41 @@ def build_agent_runtime_router(
             service, member_field(member, "user_id"), project, lane=lane
         )
 
-    @router.post("/sessions", status_code=201)
+    @router.post(
+        "/sessions",
+        status_code=201,
+        operation_id="createSession",
+        response_model=wire.AgentSession,
+        openapi_extra=wire.CREATE.openapi,
+        responses={200: {"model": wire.AgentSession, "description": "Reused empty session"}},
+    )
     async def create_session(request: Request, member=Depends(member_dependency)):
         owner, epoch, session_hash = await authenticate_async(request, member, write=True)
-        body = await strict_body(
-            request, {"title", "studyId", "memoryMode", "consentVersion", "reuseEmpty"}
-        )
+        body = await strict_body(request, wire.CREATE)
         return await service.requests.run(
-            service, owner, insert_session, owner, epoch, session_hash, body, lane="write"
+            service,
+            owner,
+            insert_session,
+            owner,
+            epoch,
+            session_hash,
+            body,
+            detached_request(request),
+            lane="write",
         )
 
-    def insert_session(service, owner, epoch, session_hash, body):
+    def insert_session(service, owner, epoch, session_hash, body, request):
         kb_store = service.kb_store
         title = text_field(body.get("title", ""), maximum=200, minimum=0)
         reuse_empty = body.get("reuseEmpty", False)
-        if type(reuse_empty) is not bool:
-            raise fail("invalid_request")
         study = body.get("studyId")
         if study is not None:
-            if not isinstance(study, str):
-                raise fail("invalid_request")
             service.project_settings(owner, study)
         mode, consent = body.get("memoryMode", "confirm_first"), body.get("consentVersion")
-        if (
-            not isinstance(mode, str)
-            or mode not in {"confirm_first", "auto_commit_with_undo"}
-            or (
-                mode == "auto_commit_with_undo"
-                and (not isinstance(consent, str) or not consent.strip())
-            )
-            or (mode == "confirm_first" and consent is not None)
-        ):
+        if mode == "auto_commit_with_undo":
+            if consent is None or not consent.strip():
+                raise fail("invalid_request")
+        elif consent is not None:
             raise fail("invalid_request")
         with control_store.transaction() as control:
             service.ledger.authorize(
@@ -325,21 +353,22 @@ def build_agent_runtime_router(
                             owner, session_id, mode, consent_version=consent, now=clock()
                         )
         payload = service.sessions.mutation_result(owner, session_id, epoch, session_hash)
-        return JSONResponse(payload, status_code=200) if reused else payload
+        return _response(request, payload, 200 if reused else 201)
 
-    @router.get("/workspace")
-    @router.post("/workspace")
+    @router.get("/workspace", operation_id="getWorkspace", response_model=wire.WorkspacePage)
+    @router.post(
+        "/workspace",
+        operation_id="queryWorkspace",
+        response_model=wire.WorkspacePage,
+        openapi_extra=wire.QUERY.openapi,
+    )
     async def workspace(request: Request, member=Depends(member_dependency)):
         from .workspace_index import workspace_index
 
         # Keep search terms, position tokens and selected IDs out of access logs.
         if request.query_params:
             raise fail("invalid_request")
-        params = (
-            await strict_body(request, {"cursor", "search", "projectId", "sessionId"})
-            if request.method == "POST"
-            else {}
-        )
+        params = await strict_body(request, wire.QUERY) if request.method == "POST" else {}
 
         def read(worker, owner, detached):
             with measure("list_ms"):
@@ -349,7 +378,12 @@ def build_agent_runtime_router(
 
         return await private_query(request, member, read, bind_login=request.method == "GET")
 
-    @router.get("/sessions")
+    @router.get(
+        "/sessions",
+        operation_id="listSessions",
+        response_model=wire.AgentSessionListPage,
+        openapi_extra=wire.SESSION_PARAMS,
+    )
     async def sessions(request: Request, member=Depends(member_dependency)):
         def read(worker, owner, detached):
             with measure("list_ms"):
@@ -364,10 +398,15 @@ def build_agent_runtime_router(
             raise fail("invalid_request")
         return await authenticate_async(request, member, session_id=session_id)
 
-    @router.patch("/sessions/{session_id}")
+    @router.patch(
+        "/sessions/{session_id}",
+        operation_id="renameSession",
+        response_model=wire.AgentSession,
+        openapi_extra=wire.RENAME.openapi,
+    )
     async def rename_session(session_id: str, request: Request, member=Depends(member_dependency)):
         owner, epoch, session_hash = await session_write(request, member, session_id)
-        body = await strict_body(request, {"title"}, {"title"})
+        body = await strict_body(request, wire.RENAME)
         return await service.requests.run(
             service,
             owner,
@@ -382,10 +421,15 @@ def build_agent_runtime_router(
             return await service.interactive.mutate(owner, reason, operation)
         return await operation()
 
-    @router.patch("/sessions/{session_id}/project")
+    @router.patch(
+        "/sessions/{session_id}/project",
+        operation_id="moveSession",
+        response_model=wire.AgentSession,
+        openapi_extra=wire.MOVE.openapi,
+    )
     async def move_session(session_id: str, request: Request, member=Depends(member_dependency)):
         owner, epoch, session_hash = await session_write(request, member, session_id)
-        body = await strict_body(request, {"studyId", "expectedStudyId"}, {"studyId"})
+        body = await strict_body(request, wire.MOVE)
         expected = (
             {"expected_study_id": body["expectedStudyId"]} if "expectedStudyId" in body else {}
         )
@@ -399,7 +443,9 @@ def build_agent_runtime_router(
             owner, "move_session", lambda: service.requests.run(service, owner, move, lane="write")
         )
 
-    @router.delete("/sessions/{session_id}")
+    @router.delete(
+        "/sessions/{session_id}", operation_id="deleteSession", response_model=wire.SessionDeleted
+    )
     async def delete_session(session_id: str, request: Request, member=Depends(member_dependency)):
         owner, epoch, session_hash = await session_write(request, member, session_id)
         await strict_body(request, set(), optional=True)
@@ -614,20 +660,29 @@ def build_agent_runtime_router(
             ),
         )
 
-    @router.get("/projects/{study_id}/settings")
+    @router.get(
+        "/projects/{study_id}/settings",
+        operation_id="getProjectSettings",
+        response_model=wire.ProjectKnowledgeSettings,
+    )
     async def settings(study_id: str, request: Request, member=Depends(member_dependency)):
         return await private_query(
             request, member, lambda worker, owner, _: worker.project_settings(owner, study_id)
         )
 
-    @router.patch("/projects/{study_id}/settings")
+    @router.patch(
+        "/projects/{study_id}/settings",
+        operation_id="updateProjectSettings",
+        response_model=wire.ProjectKnowledgeSettings,
+        openapi_extra=wire.PATCH.openapi,
+    )
     async def update_settings(study_id: str, request: Request, member=Depends(member_dependency)):
         owner, epoch, session_hash = await authenticate_async(request, member, write=True)
         await service.requests.run(
             service, owner, lambda worker: worker.project_settings(owner, study_id)
         )
-        body = await strict_body(request, set(DEFAULT_SETTINGS))
-        if not body or any(type(value) is not bool for value in body.values()):
+        body = await strict_body(request, wire.PATCH)
+        if not body:
             raise fail("invalid_request")
         return await mutate(
             owner,

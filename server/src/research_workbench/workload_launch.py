@@ -170,7 +170,8 @@ def attach_launch(router, config, writer):
             if (
                 len(jobs) >= 32
                 or sum(t.state == "building" for t in jobs.values()) >= 2
-                or sum(t.owner == member.user_id for t in jobs.values()) >= 5
+                or sum(t.owner == member.user_id and t.state != "claimed" for t in jobs.values())
+                >= 5
             ):
                 raise HTTPException(429)
             jobs[key] = task
@@ -209,12 +210,16 @@ def attach_launch(router, config, writer):
             or request.headers.get("content-type") != "text/plain"
         ):
             raise HTTPException(403)
-        raw = await request.body()
+        raw = bytearray()
+        async for part in request.stream():
+            if len(raw) + len(part) > 64:
+                raise HTTPException(400)
+            raw.extend(part)
         if not re.fullmatch(b"[0-9a-f]{64}", raw):
             raise HTTPException(400)
         with lock:
             prune()
-            for task in jobs.values():
+            for key, task in jobs.items():
                 if task.state == "ready" and secrets.compare_digest(
                     task.summary["fingerprint"], raw.decode()
                 ):
@@ -222,5 +227,6 @@ def attach_launch(router, config, writer):
                     task.payload = None
                     task.summary = None
                     task.state = "claimed"
+                    asyncio.get_running_loop().call_later(30, expire, key)
                     return Response(payload, media_type="application/octet-stream", headers=PRIVATE)
         raise HTTPException(410)

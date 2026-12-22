@@ -48,6 +48,7 @@ def test_site_transfer(members, monkeypatch):
         claim = receipts.ROOT + "/claim"
         assert owner.post(claim, content=digest, headers=headers).status_code == 403
         assert terminal.post(claim, content=digest).status_code == 403
+        assert terminal.post(claim, content=digest + "x", headers=headers).status_code == 400
         assert terminal.post(claim, content=digest, headers=headers).content == payload
         assert terminal.post(claim, content=digest, headers=headers).status_code == 410
         assert owner.get(job).json()["state"] == "claimed"

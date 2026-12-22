@@ -186,10 +186,15 @@ async function checkWorkloadNavigation(browser, base) {
   await file.waitFor({ state: "attached" });
   await panel.locator("details.experiment-steps").evaluate(node => { node.open = true; });
   await panel.locator(".ex-mod").selectOption("pyramidkv-ascend-migration");
-  assert.match(await panel.locator(".ex-commands").textContent(), /--arm on/);
+  const execution = panel.locator(".web-run");
+  assert.match(await execution.textContent(), /pyramidkv-ascend-migration 关闭端口/);
+  assert.match(await execution.textContent(), /pyramidkv-ascend-migration 开启端口/);
+  assert.equal(await execution.locator('input[name^="port"]').count(), 2);
   await file.selectOption("1");
   assert.equal(await panel.locator(".wp-arm").inputValue(), "1");
-  assert.doesNotMatch(await panel.locator(".ex-commands").textContent(), /--arm on|pyramidkv/);
+  assert.doesNotMatch(await execution.textContent(), /pyramidkv/);
+  assert.equal(await execution.locator('input[name^="port"]').count(), 1);
+  assert.equal(await panel.locator(".ex-mod").inputValue(), "baseline");
   // The records list and the inherited report comparison have separate routes.
   await panel.locator('a[href="/workloads/runs/compare"]').last().click();
   await page.locator(".experiment-review .ex-plan li").first().waitFor();
@@ -208,7 +213,8 @@ async function checkWorkloadNavigation(browser, base) {
   await page.goto(base + "/workloads/recipe/LONGBENCH");
   await page.locator('input[name="count"]').fill("17");
   await page.getByRole("button", { name: "生成实验方案" }).click();
-  await page.locator(".private-profile input[type=file]").waitFor({ state: "attached" });
+  await page.getByRole("button", { name: "在网站构造并查看实际分布" }).waitFor();
+  assert.equal(await page.locator(".private-profile input[type=file]").count(), 0);
   await page.locator('a[href$="/recipe/LONGBENCH/mix"]').click();
   await page.locator("#natural").waitFor();
   assert.equal(await page.locator('.main-params [name=count]').inputValue(), "17");
@@ -247,7 +253,7 @@ async function checkReturnedRecords(browser, base) {
     config: "077085830ecc897098508df3a999b6e870f4faa1cee5c295464e8d35916bec04", group: "baseline.requests.jsonl",
   };
   const items = [], accepted = [];
-  let proposal;
+  let proposal, build;
   await context.route("**/*", async route => {
     const req = route.request(), url = new URL(req.url());
     if (url.origin !== origin) return route.abort();
@@ -257,6 +263,22 @@ async function checkReturnedRecords(browser, base) {
     }
     if (req.method() === "POST" && url.pathname === "/api/workloads/v1/suggest") {
       return route.fulfill({ json: { recipe: proposal, reason: "fixture" } });
+    }
+    if (req.method() === "POST" && url.pathname === "/api/workloads/v1/build") {
+      build = req.postDataJSON();
+      return route.fulfill({ status: 202, json: { id } });
+    }
+    if (req.method() === "GET" && url.pathname === "/api/workloads/v1/build/" + id) {
+      const { config } = build;
+      if (build.preview) return route.fulfill({ json: { state: "profile", config, profile: {
+        schema: "studio-local-profile/1", runtime: "not_executed", config_id: config, manifest_sha256: sha,
+        lengths: { GSM8K: [[50, 4]], LONGBENCH: [[4097, 4]] }, count: 8,
+        peaks: [{ width_ms: 1000, requests: 4 }],
+      } } });
+      return route.fulfill({ json: {
+        state: "ready", config, expires_in: 60, requests: 8, output: 512, tokenizer: sha,
+        groups: [{ requests: 8, min: 50, max: 4097, last_ms: 1750 }], command: "python3 -I -S -c fixture",
+      } });
     }
     if (req.method() !== "GET") return route.abort();
     if (url.pathname === "/api/session") return route.fulfill({ json: { member: { user_id: "test" }, csrf_token: "fixture" } });
@@ -323,7 +345,20 @@ async function checkReturnedRecords(browser, base) {
     await page.locator("#ai-send").click();
     await page.locator("#intent").filter({ hasText: /AI 建议/ }).waitFor();
     await submit.click();
-    await page.locator(".portal-output pre").first().waitFor({ state: "attached" });
+    await page.locator(".portal-output .private-profile table").waitFor();
+    assert.equal(build.preview, true);
+    const run = page.locator(".portal-output .web-run");
+    await run.locator('[name=model]').fill("example");
+    await run.locator('button[type=submit]').click();
+    await run.locator(".run-copy").waitFor();
+    assert.equal(build.manifest, sha);
+    assert.equal(build.recipe.count, 8);
+    assert.equal(build.model, "example");
+    assert.equal(build.context, 32768);
+    assert.deepEqual(build.steps, [{ group: null, mod: "baseline", arm: "off", port: 8000 }]);
+    assert.equal(await run.locator("pre").textContent(), "python3 -I -S -c fixture");
+    await run.locator('[name=model]').fill("different");
+    assert.equal(await run.locator(".run-copy").count(), 0);
   } finally {
     await context.close();
   }

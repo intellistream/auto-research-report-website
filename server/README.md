@@ -283,3 +283,22 @@ schemes, credential URLs and other links rejected by the existing public-link
 policy drop that item; other valid results remain available. An empty accepted
 list retains the existing no-results behavior. This filtering catches only link
 validation errors, preserving authorization, provider and billing failures.
+
+
+## Workspace JSON operations
+
+The authenticated session index, session mutations and project settings declare
+their wire models in `agent_runtime/http_contracts.py`. Bind a model and a stable
+operation ID on the FastAPI route. Keep the bounded decoder for request bodies,
+the last owner and source checks for reads, and the React client's account-aware
+transport. Private queries encode their declared projection on a worker.
+
+Run `PYTHONPATH=server/src python server/scripts/export_research_contracts.py`
+from the repository root. It exports the registered JSON operations offline to
+`server/schemas/Workspace.openapi.json` and builds the typed TypeScript client.
+The backend contract tests repeat this without credentials or a running service
+and reject stale files. The production documentation endpoint stays disabled.
+
+Use the independent event, upload, document and turn recovery codecs for their
+respective streams. They enforce size, sequencing and identity checks beyond
+the JSON object shapes.
