@@ -716,10 +716,24 @@ class EventJournal:
             raise fail("stream_resume_unavailable") from None
 
     def persist_refs(
-        self, owner, db, source_ids, target_type, target_id, *, session_id, retained_source_ids=()
+        self,
+        owner,
+        db,
+        source_ids,
+        target_type,
+        target_id,
+        *,
+        session_id,
+        retained_source_ids=(),
+        control=None,
     ):
         refs, archived = self.verify_sources(
-            owner, source_ids, db=db, session_id=session_id, retained_source_ids=retained_source_ids
+            owner,
+            source_ids,
+            db=db,
+            session_id=session_id,
+            retained_source_ids=retained_source_ids,
+            control=control,
         )
         real = {
             key

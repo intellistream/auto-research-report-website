@@ -1152,7 +1152,7 @@ class AgentRuntimeService:
                 if current is None or current[0] in TERMINAL_STATES:
                     raise fail("stream_conflict")
                 if not disconnected:
-                    self.check_side_effects(state)
+                    self._check_side_effects(state, control, db)
                 refs, _ = self.journal.persist_refs(
                     state.owner_user_id,
                     db,
@@ -1161,6 +1161,7 @@ class AgentRuntimeService:
                     f"{state.turn_id}:assistant",
                     session_id=state.session_id,
                     retained_source_ids=state.retained_source_ids,
+                    control=control,
                 )
                 real_excerpts = {
                     ref
@@ -1225,13 +1226,13 @@ class AgentRuntimeService:
                     db=control,
                 )
                 with self.kb_store.transaction(state.owner_user_id) as db:
-                    self.verify_sources(state, state.source_ids, db=db)
+                    self.verify_sources(state, state.source_ids, db=db, control=control)
                     db.execute(
                         "UPDATE agent_turns SET state='completed',completed_at=? WHERE turn_id=?",
                         (self.clock(), state.turn_id),
                     )
                     superseded = commit_auto_candidates(self, state, batch) if batch else ()
-                    self._index_session(state)
+                    self._index_session(state, control=control)
                     self.journal.update_metadata(
                         state.owner_user_id, state.turn_id, errorCode=None, completionPending=True
                     )
@@ -1449,27 +1450,28 @@ class AgentRuntimeService:
                     retained_source_ids=state.retained_source_ids,
                 )
 
-    def _index_session(self, state):
+    def _index_session(self, state, *, control=None):
         owner = state.owner_user_id
         with self.kb_store.transaction(owner) as db:
             rows = db.execute(
-                "SELECT * FROM agent_messages WHERE session_id=? ORDER BY created_at,message_id",
+                "SELECT m.*, t.state AS turn_state FROM agent_messages m "
+                "LEFT JOIN agent_turns t ON t.turn_id=m.turn_id "
+                "WHERE m.session_id=? ORDER BY m.created_at,m.message_id",
                 (state.session_id,),
             ).fetchall()
             visible, refs, retained = [], set(), set()
             for row in rows:
-                turn = db.execute(
-                    "SELECT state FROM agent_turns WHERE turn_id=?", (row["turn_id"],)
-                ).fetchone()
                 if (
                     not row["body"]
-                    or turn is None
+                    or row["turn_state"] is None
                     or row["role"] not in {"user", "assistant"}
-                    or (row["role"] == "assistant" and turn[0] != "completed")
+                    or (row["role"] == "assistant" and row["turn_state"] != "completed")
                 ):
                     continue
                 try:
-                    sources, kept = message_sources(self, owner, state.session_id, db, row)
+                    sources, kept = message_sources(
+                        self, owner, state.session_id, db, row, control=control
+                    )
                     from ..local_files.retrieval import filter_refs
 
                     # Index only history allowed by this turn's selection/exclusions.
@@ -1483,7 +1485,7 @@ class AgentRuntimeService:
                 refs.update(sources)
                 refs.add(self.journal.history_ref(db, row))
                 retained.update(kept)
-            self.verify_sources(state, refs, retained_source_ids=retained)
+            self.verify_sources(state, refs, retained_source_ids=retained, db=db, control=control)
             if retained or any(
                 not ref.startswith("history:")
                 and not db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
@@ -1500,7 +1502,7 @@ class AgentRuntimeService:
                 try:
                     # An existing derived source retains its old provenance. Do not
                     # overwrite or resurrect it after that lineage becomes unreadable.
-                    self.verify_sources(state, (key,), db=db)
+                    self.verify_sources(state, (key,), db=db, control=control)
                 except AgentRuntimeError:
                     return
             session = self.live_session(owner, state.session_id)

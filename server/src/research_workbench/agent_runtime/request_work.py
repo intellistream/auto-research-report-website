@@ -61,7 +61,7 @@ class AgentRequests:
     def __init__(self):
         self.local = local()
         self.pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix="agent-http")
-        self.stores = WorkerStores()
+        self.stores = WorkerStores(limit=32)
         self.stores.enter()
         self.closed = False
 
@@ -92,7 +92,7 @@ class AgentRequests:
 
             def run():
                 record("dep_queue_ms", (monotonic() - queued) * 1000)
-                with worker_view(service, self.stores, {}) as worker:
+                with worker_view(service, self.stores, {}, owner) as worker:
                     return operation(worker, *args)
 
             return await drain_thread(run, executor=self.pool)

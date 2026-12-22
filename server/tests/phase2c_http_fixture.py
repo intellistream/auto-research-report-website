@@ -100,7 +100,7 @@ async def answer(*, evidence, **_):
 
 
 @asynccontextmanager
-async def offline_workbench(root, version):
+async def offline_workbench(root, version, *, accelerated=True):
     assert sqlite3.sqlite_version_info >= (3, 42, 0)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     database = root / "workbench.sqlite3"
@@ -138,8 +138,8 @@ async def offline_workbench(root, version):
             dispatcher_factory=QuietDispatcher,
             agent_systemone_client=remote,
             agent_answer_generator=answer,
-            agent_heartbeat_seconds=0.05,
-            agent_outbox_poll_interval=3600,
+            agent_heartbeat_seconds=0.05 if accelerated else None,
+            agent_outbox_poll_interval=3600 if accelerated else None,
         )
         try:
             yield app, listener, origin, auth_config, database

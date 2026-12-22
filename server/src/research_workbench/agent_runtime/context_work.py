@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import threading
+from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
 from time import monotonic
 
@@ -42,10 +43,11 @@ class WorkerStores:
     while holding a control-plane or private writer.
     """
 
-    def __init__(self):
+    def __init__(self, *, limit=4):
         self.lock = threading.Lock()
         self.active = 0
-        self.idle = []
+        self.limit = limit
+        self.idle = OrderedDict()
 
     def enter(self):
         with self.lock:
@@ -56,8 +58,8 @@ class WorkerStores:
             self.active -= 1
             if self.active:
                 return []
-            old, self.idle = self.idle, []
-            return old
+            old, self.idle = self.idle, OrderedDict()
+            return old.values()
 
     @staticmethod
     def close(stores):
@@ -65,31 +67,36 @@ class WorkerStores:
             for store in stores:
                 stack.callback(store.pool.close_all)
 
-    def take(self, service):
+    def take(self, service, owner):
+        # Keep owner affinity. Cycling through unrelated two-slot pools was
+        # repeatedly reopening and verifying a whole private DB schema.
         with self.lock:
-            if self.idle:
-                return self.idle.pop()
+            store = self.idle.pop(owner, None)
+        if store is not None:
+            return store
         return UserKBStore(
             service.kb_store.data_dir,
             clock=service.clock,
             revocation_dir=service.kb_store.revocation_dir,
-            max_connections=2,
+            max_connections=1,
         )
 
-    def put(self, store):
+    def put(self, owner, store):
         with self.lock:
-            if self.active and len(self.idle) < 4:
-                self.idle.append(store)
-                return
+            if self.active and owner not in self.idle:
+                self.idle[owner] = store
+                if len(self.idle) <= self.limit:
+                    return
+                _, store = self.idle.popitem(last=False)
         store.pool.close_all()
 
 
 @contextmanager
-def worker_view(service, stores, states):
+def worker_view(service, stores, states, owner):
     """A worker owns its KB handles and never sees another task's turn state."""
     worker = copy.copy(service)
     worker.states = states
-    worker.kb_store = stores.take(service)
+    worker.kb_store = stores.take(service, owner)
     components = []
     success = False
     try:
@@ -114,7 +121,7 @@ def worker_view(service, stores, states):
                 if getattr(component, name, None) is worker:
                     setattr(component, name, None)
         if success:
-            stores.put(worker.kb_store)
+            stores.put(owner, worker.kb_store)
         else:
             worker.kb_store.pool.close_all()
 
@@ -174,7 +181,9 @@ async def context_work(
             states = {snapshot.turn_id: snapshot} if hasattr(snapshot, "turn_id") else {}
             # Only active streams retain a bounded number of idle stores.
             # The last stream drains them, including late work after cancellation.
-            with worker_view(service, service.streams.readers, states) as worker:
+            with worker_view(
+                service, service.streams.readers, states, getattr(snapshot, "owner_user_id", None)
+            ) as worker:
                 if serialized_files is not None:
                     snapshot.full_file_context = json.loads(serialized_files)
                 result = function(worker, snapshot, *args)

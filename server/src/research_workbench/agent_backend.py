@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sqlite3
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Callable
@@ -229,7 +230,13 @@ async def start_workspace(
     from .retrieval.tree_cache import KBTreeCache
 
     configure_lifecycle_logging()
+    from .agent_storage.control_pool import ControlConnections
+
     control, kb = _open_stores(life, config, store.site_budget, clock)
+    if sqlite3.threadsafety == 3:
+        connections = ControlConnections(config.database)
+        life.close_in_thread(connections.close)
+        control.connections = auth.store.connections = store.connections = connections
     shared = dict(
         member_dependency=require_agent_member,
         control_store=control,

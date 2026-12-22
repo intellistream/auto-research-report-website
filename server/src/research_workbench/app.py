@@ -334,6 +334,9 @@ def create_app(
             life.expose(live_reports=reports)
 
             if v4 and config.agent.enabled:
+                from .agent_storage import replay_index
+
+                life.enter_context(replay_index.installed(config))
                 await start_workspace(
                     application,
                     life,

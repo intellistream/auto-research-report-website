@@ -27,6 +27,10 @@ from uuid import uuid4
 import httpx
 import uvicorn
 
+from research_workbench.agent_storage.revocation_log import (
+    replay_revocations,
+    write_recovery_layout,
+)
 from research_workbench.agent_storage.writer_metrics import (
     get_writer_metrics_snapshot,
     reset_writer_metrics,
@@ -79,7 +83,13 @@ def resources():
 
 
 async def server(pipe, root, users, size):
-    async with offline_workbench(root, 4) as (app, listener, origin, auth_config, _):
+    async with offline_workbench(root, 4, accelerated=False) as (
+        app,
+        listener,
+        origin,
+        auth_config,
+        _,
+    ):
         original = app.router.lifespan_context
         identities = []
 
@@ -87,6 +97,12 @@ async def server(pipe, root, users, size):
         async def seeded(application):
             async with original(application):
                 identities.extend(seed(application, auth_config, users, size))
+                # Exercise the enrolled authority even before the first delete.
+                write_recovery_layout(
+                    root, revocation_dir=app.state.control_store.revocation_dir
+                )
+                if not replay_revocations(root)["ready"]:
+                    raise RuntimeError("offline authority is not ready")
                 yield
 
         app.router.lifespan_context = seeded
