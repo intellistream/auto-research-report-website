@@ -1220,10 +1220,17 @@ def record_revocation(
 
 
 @contextmanager
-def _snapshot(layout, owner=None, *, all_owners=False, adopt=True):
+def _snapshot(layout, owner=None, *, all_owners=False, adopt=True, online_data=None):
     root, deployment = layout["revocation_dir"], layout["deployment_id"]
     if deployment is None:
         raise RecoveryRequiredError()
+    if online_data is not None and not all_owners and adopt:
+        from .replay_index import verified_snapshot
+
+        current = verified_snapshot(online_data, layout, owner)
+        if current is not None:
+            yield current
+            return
     with tempfile.TemporaryFile(mode="w+b") as spool:
         with _authority_lock(root, shared=True):
             cursors = {}
@@ -1288,6 +1295,31 @@ def _meta_put(db, key, value, *, private=False):
         )
 
 
+# Both the file service and the derived KB sources must remain denied after
+# restoring a DB. The primary key is (source_type, source_id).
+_FILE_DENIALS = """(SELECT count(*) FROM kb_tombstones WHERE source_type='local_file'
+                    AND source_id IN ({file},'local_file:'||{file})
+                    AND permanently_blocked=1)=2"""
+
+
+# Indexed probes for a restored row that still contains private data. Use
+# exactly the same predicates for individual replay and verified batches.
+_SURVIVING_PRIVATE = {
+    "judgment": "SELECT 1 FROM agent_research_judgments WHERE judgment_id={target}",
+    "note": """SELECT 1 FROM highlight_notes WHERE note_id={target} AND
+               (deleted_at IS NULL OR highlight_text!='' OR note_markdown!='')""",
+    "memory": """SELECT 1 FROM agent_memories WHERE memory_id={target} AND
+                 (state!='retracted' OR body!='' OR source_refs_json!='[]')""",
+    "session": """SELECT 1 FROM agent_sessions WHERE session_id={target} AND
+                  (deleted_at IS NULL OR title!='' OR summary!=''
+                   OR notepad_json!='{{}}' OR cold_storage_key IS NOT NULL)""",
+    "kb_node": "SELECT 1 FROM kb_nodes WHERE node_id={target}",
+    "local_file": "SELECT 1 FROM local_files WHERE file_id={target} AND state!='deleted'",
+    "report": """SELECT 1 FROM kb_sources WHERE source_type='report'
+                 AND source_id={target} AND state!='deleted'""",
+}
+
+
 def _private_effect_present(db, event):
     kind, target = event["kind"], event["target_id"]
     if (
@@ -1311,52 +1343,21 @@ def _private_effect_present(db, event):
                 (target, event["min_version"]),
             ).fetchone()
         )
-    if not private_identity_denied(db, kind, target):
+    if kind == "local_file" and _uuid(target):
+        if not db.execute("SELECT " + _FILE_DENIALS.format(file="?1"), (target,)).fetchone()[0]:
+            return False
+    elif not private_identity_denied(db, kind, target):
         return False
     for identity in _private_targets(db, event):
-        if kind == "judgment":
-            if db.execute(
-                "SELECT 1 FROM agent_research_judgments WHERE judgment_id=?", (identity,)
-            ).fetchone():
-                return False
-        elif kind == "note":
-            if db.execute(
-                "SELECT 1 FROM highlight_notes WHERE note_id=? AND (deleted_at IS NULL OR highlight_text!='' OR note_markdown!='')",
-                (identity,),
-            ).fetchone():
-                return False
-        elif kind == "memory":
-            if db.execute(
-                "SELECT 1 FROM agent_memories WHERE memory_id=? AND (state!='retracted' OR body!='' OR source_refs_json!='[]')",
-                (identity,),
-            ).fetchone():
-                return False
-        elif kind == "session":
-            if db.execute(
-                "SELECT 1 FROM agent_sessions WHERE session_id=? AND (deleted_at IS NULL OR title!='' OR summary!='' OR notepad_json!='{}' OR cold_storage_key IS NOT NULL)",
-                (identity,),
-            ).fetchone():
-                return False
-        elif kind == "kb_node":
-            if db.execute("SELECT 1 FROM kb_nodes WHERE node_id=?", (identity,)).fetchone():
-                return False
-        elif kind == "local_file":
-            if db.execute(
-                "SELECT 1 FROM local_files WHERE file_id=? AND state!='deleted'", (identity,)
-            ).fetchone():
-                return False
+        if db.execute(_SURVIVING_PRIVATE[kind].format(target="?"), (identity,)).fetchone():
+            return False
+        if kind == "local_file":
             database = next(
                 row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"
             )
             if _uuid(identity) and os.path.lexists(
                 Path(database).parent / "local-files" / (identity + ".raw")
             ):
-                return False
-        elif kind == "report":
-            if db.execute(
-                "SELECT 1 FROM kb_sources WHERE source_type='report' AND source_id=? AND state!='deleted'",
-                (identity,),
-            ).fetchone():
                 return False
     return True
 
@@ -1678,7 +1679,9 @@ def _savepoint(db):
         raise
 
 
-def _control_snapshot_apply(db, spool, cursors, data, artifacts, *, layout=None, batch_size=100):
+def _control_snapshot_apply(
+    db, spool, cursors, data, artifacts, *, layout=None, batch_size=100, online=False
+):
     if "wb_runtime_meta" not in _tables(db):
         raise RevocationReplayError("schema_invalid")
     applied, already = 0, None
@@ -1688,7 +1691,9 @@ def _control_snapshot_apply(db, spool, cursors, data, artifacts, *, layout=None,
             # The caller already validated this snapshot. Reopen only after a
             # replay batch; the writer path below always takes a fresh snapshot.
             if layout is not None and not first:
-                current, heads = stack.enter_context(_snapshot(layout))
+                current, heads = stack.enter_context(
+                    _snapshot(layout, online_data=data if online else None)
+                )
             else:
                 current, heads = spool, cursors
             first = False
@@ -1712,7 +1717,9 @@ def _control_snapshot_apply(db, spool, cursors, data, artifacts, *, layout=None,
                 return applied, already or 0
         with writer_transaction(db), ExitStack() as stack:
             if layout is not None:
-                current, heads = stack.enter_context(_snapshot(layout))
+                current, heads = stack.enter_context(
+                    _snapshot(layout, online_data=data if online else None)
+                )
             else:
                 current, heads = spool, cursors
             saved = _applied(db, heads, current)
@@ -2645,9 +2652,15 @@ def _replay_control(
                 if layout["deployment_id"] is None:
                     raise RecoveryRequiredError()
             if layout["deployment_id"] is not None:
-                with _snapshot(layout) as (spool, cursors):
+                with _snapshot(layout, online_data=data_dir) as (spool, cursors):
                     _control_snapshot_apply(
-                        connection, spool, cursors, data_dir, layout["artifact_root"], layout=layout
+                        connection,
+                        spool,
+                        cursors,
+                        data_dir,
+                        layout["artifact_root"],
+                        layout=layout,
+                        online=True,
                     )
             # Only advance retained legacy-source markers after their imported
             # control facts have committed. Capture before import so an append
@@ -2769,7 +2782,7 @@ def _ensure_owner_revocations_replayed(
                 raise RecoveryRequiredError()
         with _row_connection(connection):
             if layout["deployment_id"] is not None:
-                with _snapshot(layout, owner) as (spool, cursors):
+                with _snapshot(layout, owner, online_data=data_dir) as (spool, cursors):
                     counts = _owner_snapshot_apply(connection, spool, cursors, data_dir, owner)
             else:
                 counts = (0, 0)

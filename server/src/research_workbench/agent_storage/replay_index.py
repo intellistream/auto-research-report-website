@@ -6,6 +6,7 @@ authority invalidates all views. A cache miss, busy refresh or unavailable watch
 uses the existing locked streaming reader. Offline tools never use this index.
 """
 
+import json
 import os
 import sqlite3
 import struct
@@ -155,6 +156,69 @@ def _stamp(path):
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_ctime_ns, info.st_mtime_ns
 
 
+class _PrivateStream:
+    """Group exact UUID targets. Recheck DB effects and raw files on every read."""
+
+    def __init__(self, frames):
+        others, ids = [], defaultdict(set)
+        for frame in frames:
+            event = frame["event"]
+            kind, identity = event["kind"], event["target_id"]
+            # A UUID maps to one row for these kinds. Reports and notes can
+            # carry aliases and suppression has separate expiry semantics.
+            if kind in {"local_file", "memory", "session", "kb_node", "judgment"} and log._uuid(
+                identity
+            ):
+                ids[kind].add(identity)
+            else:
+                others.append(frame)
+        self.rows = tuple(others)
+        self.names = frozenset(identity + ".raw" for identity in ids.get("local_file", ()))
+        self.groups = []
+        for kind, targets in ids.items():
+            denial = (
+                log._FILE_DENIALS.format(file="f.value")
+                if kind == "local_file"
+                else """EXISTS(SELECT 1 FROM kb_tombstones WHERE source_type=?1
+                            AND source_id IN (f.value,?1||':'||f.value) AND permanently_blocked=1)"""
+            )
+            present = log._SURVIVING_PRIVATE[kind].format(target="f.value")
+            self.groups.append(
+                (
+                    f"""SELECT 1 FROM json_each(?2) f WHERE NOT ({denial}) OR EXISTS({present}) LIMIT 1""",
+                    (kind, json.dumps(sorted(targets))),
+                )
+            )
+
+    def erased(self, db):
+        if any(db.execute(query, args).fetchone() for query, args in self.groups):
+            return False
+        if not self.names:
+            return True
+        database = next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main")
+        directory = Path(database).parent / "local-files"
+        try:
+            # A deleted file left on disk is a pending denial even when all
+            # its SQL rows look correct. Bound scanning in a very large library.
+            with os.scandir(directory) as entries:
+                for i, entry in enumerate(entries):
+                    if entry.name in self.names:
+                        return False
+                    if i >= 32 + len(self.names):
+                        break
+                else:
+                    return True
+        except FileNotFoundError:
+            return True
+        for name in self.names:
+            try:
+                os.lstat(directory / name)
+            except FileNotFoundError:
+                continue
+            return False
+        return True
+
+
 class _View:
     """Only constructed under a new, already armed set of directory watches."""
 
@@ -240,7 +304,24 @@ class _View:
         control = streams["control"]
         common = {name: self.cursors[name] for name in (enrollment, control)}
         self.rows = {k: tuple(v) for k, v in frames.rows.items()}
-        self.control_rows = self.rows.get(control, ())
+        # Only reports from the common log can erase private sources. For
+        # already-applied control cursors the highest epoch per user implies
+        # all older epochs. Replay itself always sees the original frames.
+        roles, reports = {}, defaultdict(list)
+        other = []
+        for frame in self.rows.get(control, ()):
+            event = frame["event"]
+            owner = event["owner_user_id"]
+            if event["kind"] == "role_epoch":
+                if owner not in roles or roles[owner]["event"]["min_epoch"] < event["min_epoch"]:
+                    roles[owner] = frame
+            else:
+                other.append(frame)
+                if event["kind"] == "report":
+                    reports[owner].append(frame)
+        self.control_rows = (*roles.values(), *other)
+        self.private_reports = {owner: tuple(v) for owner, v in reports.items()}
+        self.private_streams = {}
         self.control = _Checkpoint(
             common, {k: v for group in legacy.values() for k, v in group.items()}
         )
@@ -253,12 +334,16 @@ class _View:
             stream = streams.get("owners/" + owner)
             if stream:
                 heads = {**common, stream: self.cursors[stream]}
+                self.private_streams[owner] = _PrivateStream(self.rows.get(stream, ()))
             self.owners[owner] = _Checkpoint(heads, legacy[owner])
 
-    def current(self, owner):
+    def current(self, owner, *, all_streams=False):
+        private = (
+            self.private_files.values() if all_streams else (self.private_files.get(owner, {}),)
+        )
         return _stamp(self.data)[:3] == self.identity and all(
             _stamp(path) == expected
-            for files in (self.common_files, self.private_files.get(owner, {}))
+            for files in (self.common_files, *private)
             for path, expected in files.items()
         )
 
@@ -272,8 +357,16 @@ class _View:
                 return False
             rows = self.control_rows
             if private:
-                stream = self.registry["streams"].get("owners/" + owner)
-                rows += self.rows.get(stream, ())
+                rows = self.private_reports.get(owner, ())
+                if not db.execute(
+                    "SELECT 1 FROM agent_kb_meta WHERE singleton=1 AND owner_user_id=?", (owner,)
+                ).fetchone():
+                    return False
+                stream = self.private_streams.get(owner)
+                if stream is not None:
+                    if not stream.erased(db):
+                        return False
+                    rows += stream.rows
             if not rows:
                 return True
             heads = checkpoint.heads
@@ -284,19 +377,28 @@ class _Index:
     def __init__(self, data, root):
         self.data, self.root = data, root
         self.pid = os.getpid()
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()
         self.view = None
         self.building = self.closed = False
 
     def close(self):
         with self.lock:
             self.closed = True
+            self.lock.notify_all()
             if self.view:
                 self.view.watch.close()
                 self.view = None
 
     def current(self):
+        from .optional_work import deadline
+
         with self.lock:
+            if self.building and deadline.get() is None:
+                # Don't launch a full scan in every foreground request when a
+                # new owner is enrolled. A failed refresh still fails closed.
+                self.lock.wait_for(lambda: not self.building or self.closed, timeout=0.25)
+                if self.view is None:
+                    return None
             if self.closed or self.building:
                 return None
             if self.view is not None:
@@ -320,9 +422,23 @@ class _Index:
         finally:
             with self.lock:
                 self.building = False
+                self.lock.notify_all()
             if watch is not None:
                 watch.close()
         return None
+
+    def confirm(self, view, owner, *, all_streams=False):
+        # Never hold a read transaction across the authority lock.
+        with log._authority_lock(self.root, shared=True):
+            unchanged = view.current(owner, all_streams=all_streams)
+            with self.lock:
+                if self.view is not view:
+                    return False
+                if unchanged and view.watch.clean():
+                    return True
+                view.watch.close()
+                self.view = None
+                return False
 
 
 @contextmanager
@@ -356,6 +472,29 @@ def known_deployment(data, root):
     return view.layout["deployment_id"] if view is not None else None
 
 
+def verified_snapshot(data, layout, owner):
+    """Reuse verified *inputs* to replay, including enrollment frames.
+
+    This may run under a SQLite writer. Do not build an index or wait on
+    another builder here. Validate every registered stream, as the streaming
+    reader does, then release the authority lock before replaying the rows.
+    """
+    index = _online(data, layout["revocation_dir"])
+    view = index.view if index else None
+    if view is None or view.layout != layout:
+        return None
+    try:
+        if not index.confirm(view, owner, all_streams=True):
+            return None
+        checkpoint = view.control if owner is None else view.owners.get(owner, view.initial)
+        return (
+            tuple(row for key in checkpoint.heads for row in view.rows.get(key, ())),
+            checkpoint.heads.copy(),
+        )
+    except (OSError, ValueError, log.RevocationError):
+        return None
+
+
 def replayed(data, db, *, owner=None, root=None, artifacts=None, journal=None, expected=None):
     index = _online(data, root)
     if index is None or db.in_transaction:
@@ -380,15 +519,7 @@ def replayed(data, db, *, owner=None, root=None, artifacts=None, journal=None, e
             return False
         # Join any durable append already in progress. Recheck after all SQL
         # probes, without retaining a read transaction across the lock.
-        with log._authority_lock(index.root, shared=True):
-            unchanged = view.current(owner)
-            with index.lock:
-                if index.view is not view:
-                    return False
-                if unchanged and view.watch.clean():
-                    return True
-                view.watch.close()
-                index.view = None
+        return index.confirm(view, owner)
     except (_Miss, AttributeError, OSError, ValueError, log.RevocationError, sqlite3.Error):
         # The unoptimized gate owns all errors and pending replay.
         pass
