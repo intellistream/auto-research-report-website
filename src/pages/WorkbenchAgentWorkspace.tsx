@@ -24,6 +24,7 @@ import {
   type WorkbenchMemoryPanelProps, type WorkbenchMemoryProposalProps, type WorkbenchReportPanelAgentProps,
 } from "./workbench-agent-contracts";
 import {
+  mergeMessagePage, compareHistoryTime,
   agentFailure, agentWorkspaceReducer, collectComposerDrafts, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
   liveTurnContentUnavailable, savedAnswerState, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type AgentWorkspaceState, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
@@ -1038,17 +1039,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const remainingTurnIds = new Set(previousTurns.map(turn => turn.turnId));
     const maxPages = Math.min(Math.max(Math.ceil(previousTurns.length / 50) + 2, 4), 20);
     const active = (turn: AgentTurn) => ["prepared", "running"].includes(turn.state);
-    // Date.parse truncates sub-millisecond precision retained in the server's ISO timestamps.
-    const subMillisecond = (turn: AgentTurn) => (turn.createdAt.match(/\.(\d+)/)?.[1].slice(3) || "").replace(/0+$/, "");
     const compareTurns = (left: AgentTurn, right: AgentTurn) => {
-      const time = Date.parse(left.createdAt) - Date.parse(right.createdAt);
-      if (time) return time;
-      const leftFraction = subMillisecond(left), rightFraction = subMillisecond(right);
-      return leftFraction < rightFraction ? -1 : leftFraction > rightFraction ? 1
-        : left.turnId < right.turnId ? -1 : left.turnId > right.turnId ? 1 : 0;
+      return compareHistoryTime(left.createdAt, right.createdAt)
+        || (left.turnId < right.turnId ? -1 : left.turnId > right.turnId ? 1 : 0);
     };
     return request(async signal => {
       const detail = await readSession(sessionId, readVersions.current.detail, signal);
+      let messages = detail.messages;
       const turns = new Map((detail.turns || []).map(turn => [turn.turnId, turn]));
       for (const turnId of turns.keys()) remainingTurnIds.delete(turnId);
       // Ignore a covered active turn's pinned position; an unseen former active turn may now be terminal.
@@ -1067,10 +1064,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         const page = await agentApi.getSession(sessionId, signal, { turnsLimit: 50, turnsCursor: cursor });
         if (page.sessionId !== detail.sessionId || page.studyId !== detail.studyId) throw new AgentApiError("会话与项目不匹配。", "context_mismatch", 400);
         for (const turn of page.turns || []) { turns.set(turn.turnId, turn); remainingTurnIds.delete(turn.turnId); }
+        messages = mergeMessagePage(messages, page);
         cursor = page.turnsNextCursor;
         pages++; pastBoundary = passedBoundary(page);
       }
-      return { ...detail, turns: [...turns.values()], turnsNextCursor: cursor ?? null };
+      return { ...detail, messages, turns: [...turns.values()], turnsNextCursor: cursor ?? null };
     }, abort);
   }
   async function refreshSessionMessages(sessionId: string, signal?: AbortSignal) {

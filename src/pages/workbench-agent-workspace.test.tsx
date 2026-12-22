@@ -3940,6 +3940,32 @@ describe("F2 durable per-request recovery and safe retries", () => {
     expect(state.turnDenials.size).toBe(0);
   });
 
+  it("merges independent message pages around a pinned turn, preserving ties and sub-milliseconds", () => {
+    const turn = seed({ state: "completed" });
+    savedAnswer(turn.turnId);
+    const [question, answer] = details.s1.messages;
+    const stampAt = (us: number) => `2026-12-01T00:00:00.000${us}Z`;
+    const newest = { ...details.s1, turnsNextCursor: "next", messages: [
+      { ...question, createdAt: stampAt(105) }, { ...answer, createdAt: stampAt(105) },
+    ] };
+    const older = { ...turn, turnId: "older", userMessageId: "older-user" };
+    const pinned = { ...turn, turnId: "pinned", userMessageId: "pinned-user" };
+    newest.turns = [turn, pinned];
+    newest.messages.unshift({ ...question, turnId: "pinned", messageId: "pinned-user", createdAt: stampAt(100) });
+    const page = { ...details.s1, turns: [older, pinned], messages: [
+      newest.messages[0],
+      { ...question, turnId: "older", messageId: "older-user", createdAt: stampAt(102) },
+      { ...answer, turnId: "older", messageId: "older-answer", createdAt: stampAt(103) },
+      { ...answer, sessionId: "s2", turnId: "older", messageId: "other-session" },
+    ] };
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: newest });
+    state = agentWorkspaceReducer(state, { type: "SESSION_TURNS_PAGE", detail: page, cursor: "next" });
+    expect(state.sessionDetail!.messages.map(m => m.messageId))
+      .toEqual(["pinned-user", "older-user", "older-answer", question.messageId, answer.messageId]);
+    expect(state.sessionDetail!.turns).toHaveLength(3);
+  });
+
   function lateQuestionPage() {
     seed({ state: "cancelled", settlementState: "settled", referencesUnavailable: true,
       retryable: true, retryInput: { message: "不应重试", references: [sectionRef] } }, true);

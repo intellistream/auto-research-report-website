@@ -69,9 +69,9 @@ from .auto_retrieval import (
     search_variants,
 )
 from .conversation_history import message_sources
-from .history_links import index_cold_history_links, restore_links
 from .ledger import AgentLedgerManager, integer
 from .reference_contract import ReferenceResolver, clean_string
+from .session_history import HistoryPage, check_messages, ledger_rows
 from .session_service import SessionService, closing_cold_records, session_payload
 from .sse import (
     CONTENT_EVENTS,
@@ -3214,16 +3214,22 @@ class AgentRuntimeService:
         except (AgentRuntimeError, ValueError, TypeError, RecursionError):
             return None
 
-    def turn_payload(self, owner, turn_id, *, _data=None):
+    def turn_payload(self, owner, turn_id):
         """Owner-only durable projection. This path never hydrates execution state."""
-        row = self._recovery_ledger(owner, turn_id, _data)
+        row = self._recovery_ledger(owner, turn_id)
         session = self._recovery_session(owner, row["session_id"])
-        if _data is None and session["archived_at"] is not None:
+        if session["archived_at"] is not None:
             with closing_cold_records(
                 load_cold_session(self.kb_store, owner, row["session_id"], now=self.clock())
             ) as records:
-                _data = self._cold_turn_data(records, {turn_id})[turn_id]
-        data = _data if _data is not None else self._turn_data(owner, turn_id, ledger=row)
+                data = self._cold_turn_data(records, {turn_id})[turn_id]
+        else:
+            data = self._turn_data(owner, turn_id, ledger=row)
+        payload = self._project_turn(owner, turn_id, session, row, data)
+        self.revalidate_turn_payload(owner, payload)
+        return payload
+
+    def _project_turn(self, owner, turn_id, session, row, data):
         if "turn" not in data or data["turn"]["session_id"] != row["session_id"]:
             raise fail("not_found")
         turn, meta = data["turn"], data["meta"]
@@ -3294,7 +3300,6 @@ class AgentRuntimeService:
         ):
             payload["retryInput"] = self._retry_input(owner, session, data, references, context)
             payload["retryable"] = payload["retryInput"] is not None
-        self.revalidate_turn_payload(owner, payload)
         return payload
 
     def _report_arguments_unavailable(self, owner, meta, context):
@@ -3314,14 +3319,6 @@ class AgentRuntimeService:
             return True
 
     def revalidate_turn_payload(self, owner, payload):
-        with self.kb_store.connection(owner) as db:
-            payload["sourceNotices"] = [
-                json.loads(row[0])
-                for row in db.execute(
-                    "SELECT cursor FROM note_sync_cursors WHERE source_app LIKE ? ORDER BY source_app LIMIT 100",
-                    ("@local-files:deleted:" + payload["turnId"] + ":%",),
-                )
-            ]
         session = self._recovery_session(owner, payload["sessionId"])
         row = self._recovery_ledger(
             owner, payload["turnId"], dict(turn=dict(session_id=payload["sessionId"]))
@@ -3339,6 +3336,21 @@ class AgentRuntimeService:
                 data = self._turn_data(owner, payload["turnId"], ledger=row)
             except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
                 data = dict(meta={}, user=None)
+        with self.kb_store.connection(owner) as db:
+            self._check_turn(owner, session, payload, row, data, db)
+        self._recovery_session(owner, payload["sessionId"])
+
+    def _check_turn(self, owner, session, payload, row, data, db):
+        key = payload["turnId"]
+        prefix = "@local-files:deleted:" + key + ":"
+        payload["sourceNotices"] = [
+            json.loads(entry[0])
+            for entry in db.execute(
+                "SELECT cursor FROM note_sync_cursors WHERE source_app>=? AND source_app<? ORDER BY source_app LIMIT 100",
+                (prefix, prefix[:-1] + ";"),
+            )
+        ]
+        payload["requestedSkill"] = None
         meta = data["meta"] if type(data["meta"]) is dict else {}
         request = meta.get("request")
         request_unavailable = (
@@ -3346,18 +3358,17 @@ class AgentRuntimeService:
         )
         if not request_unavailable:
             payload["requestedSkill"] = requested_skill(request)
-        with self.kb_store.connection(owner) as db:
-            if db.execute(
-                "SELECT 1 FROM kb_tombstones WHERE source_type='turn' AND source_id IN (?,?) AND permanently_blocked=1",
-                (payload["turnId"], "turn:" + payload["turnId"]),
-            ).fetchone():
-                payload.update(
-                    references=[],
-                    referencesUnavailable=True,
-                    retryable=False,
-                    retryInput=None,
-                    requestedSkill=None,
-                )
+        if db.execute(
+            "SELECT 1 FROM kb_tombstones WHERE source_type='turn' AND source_id IN (?,?) AND permanently_blocked=1",
+            (payload["turnId"], "turn:" + payload["turnId"]),
+        ).fetchone():
+            payload.update(
+                references=[],
+                referencesUnavailable=True,
+                retryable=False,
+                retryInput=None,
+                requestedSkill=None,
+            )
         context = SkillContext(
             self.skills,
             TurnRuntimeState(payload["turnId"], owner, payload["sessionId"], row["authz_version"]),
@@ -3388,7 +3399,6 @@ class AgentRuntimeService:
         payload["referencesUnavailable"] |= unavailable
         if unavailable:
             payload.update(retryable=False, retryInput=None)
-        self._recovery_session(owner, payload["sessionId"])
 
     async def turn_status(self, owner, turn_id):
         return self.turn_payload(owner, turn_id)
@@ -4823,8 +4833,6 @@ class AgentRuntimeService:
                 ).fetchone()
             if first:
                 session = dict(session, title=summarize_title(first[0]))
-        cold_data = {}
-        initial_cold_links = None
         if not include_messages:
             if session["archived_at"] is not None:
                 # Stream only a count; never materialize cold turn/request bodies
@@ -4838,199 +4846,68 @@ class AgentRuntimeService:
                     message_count = db.execute(
                         "SELECT count(*) FROM agent_messages WHERE session_id=?", (session_id,)
                     ).fetchone()[0]
-            messages = []
-        elif session["archived_at"] is not None:
+            result = session_payload(session, message_count)
+            check_messages(self, owner, session, result, None)
+            self._recovery_session(owner, session_id)
+            return result
+
+        first = turns_cursor is None
+        if session["archived_at"] is not None:
             with closing_cold_records(
                 load_cold_session(self.kb_store, owner, session_id, now=self.clock())
             ) as records:
-                messages = [
-                    record["row"] for record in records if record["table"] == "agent_messages"
-                ]
-                metadata = {
-                    record["row"]["turn_id"]: json.loads(record["row"]["output_json"] or "{}")
-                    for record in records
-                    if record["table"] == "agent_tool_calls"
-                    and record["row"]["call_id"] == record["row"]["turn_id"] + ":runtime"
-                }
-                for message in messages:
-                    meta = metadata.get(message["turn_id"], {})
-                    message["requested_skill"] = requested_skill(meta.get("request"))
-                    message["answer_kind"] = meta.get("answerKind")
-                message_count = len(messages)
-                turns, next_cursor = self.sessions.turn_page(
+                turns, cursor = self.sessions.turn_page(
                     owner,
                     session_id,
                     turns_cursor=turns_cursor,
                     turns_limit=turns_limit,
                     records=records,
                 )
-                cold_data = self._cold_turn_data(records, {turn["turn_id"] for turn in turns})
-                cold_index = index_cold_history_links(records)
-                initial_cold_links = {
-                    message["message_id"]: restore_links(
-                        self, owner, session, message, cold_index=cold_index
-                    )
-                    for message in messages
-                }
-                del cold_index
+                page = HistoryPage.cold(self, records, turns, first=first)
         else:
-            with self.kb_store.connection(owner) as db:
-                messages = [
-                    dict(row)
-                    for row in db.execute(
-                        "SELECT m.*, json_extract(t.output_json, '$.answerKind') AS answer_kind, "
-                        "json_extract(t.output_json, '$.request.tool') AS requested_skill, "
-                        "json_type(t.output_json, '$.request.arguments.automatic') = 'true' AS automatic_skill "
-                        "FROM agent_messages m LEFT JOIN agent_tool_calls t ON t.call_id=m.turn_id||':runtime' "
-                        "WHERE m.session_id=? ORDER BY m.created_at,m.message_id",
-                        (session_id,),
-                    )
-                ]
-                message_count = len(messages)
-            turns, next_cursor = self.sessions.turn_page(
+            turns, cursor = self.sessions.turn_page(
                 owner, session_id, turns_cursor=turns_cursor, turns_limit=turns_limit
             )
-        with self.kb_store.connection(owner) as db:
-            refs = [
-                row[0]
-                for row in db.execute(
-                    "SELECT source_id FROM agent_source_refs WHERE target_type='session' AND target_id=?",
-                    (session_id,),
-                )
-            ]
-        try:
-            self.journal.verify_sources(owner, refs, session_id=session_id)
-        except AgentRuntimeError:
-            session.update(title="", summary="", notepad_json="{}")
-        if not include_messages:
-            # Index DTOs expose only the checked session header and a count.
-            # Do not load/revalidate every message body just to discard it.
-            self._recovery_session(owner, session_id)
-            return session_payload(session, message_count)
-        turn_payloads = [
-            self.turn_payload(owner, turn["turn_id"], _data=cold_data.get(turn["turn_id"]))
-            for turn in turns
-        ]
-        for message in messages:
-            try:
-                with self.kb_store.connection(owner) as db:
-                    refs, _ = message_sources(self, owner, session_id, db, message)
-                    from .message_citations import message_citations
-
-                    message["citations"], message["citation_notice"] = message_citations(
-                        self, db, message, refs
-                    )
-            except AgentRuntimeError:
-                message.update(body="", source_refs_json="[]", source_redacted=True)
-        normalized = [
-            dict(
-                messageId=message["message_id"],
-                turnId=message["turn_id"] or "",
-                sessionId=session_id,
-                role=message["role"] if message["role"] != "tool" else "system",
-                body=message["body"],
-                **(
-                    {"answerKind": message["answer_kind"]}
-                    if message["role"] == "assistant"
-                    and message.get("answer_kind") in ("synthesized", "retrieval_only")
-                    and not message.get("source_redacted")
-                    else {}
-                ),
-                sourceRefs=json.loads(message["source_refs_json"]),
-                citations=message.get("citations", []),
-                citationNotice=message.get("citation_notice"),
-                createdAt=utc_iso(message["created_at"]),
-                sourceRedacted=bool(message.get("source_redacted", False)),
-                requestedSkill=requested_skill(
-                    dict(
-                        tool=message.get("requested_skill"),
-                        arguments={"automatic": bool(message.get("automatic_skill"))},
-                    )
-                )
-                if message["role"] == "user" and not message.get("source_redacted")
-                else None,
-            )
-            for message in messages
-        ]
-        result = dict(
-            **session_payload(session, len(normalized)),
-            messages=normalized,
-            turns=turn_payloads,
-            turnsNextCursor=next_cursor,
-        )
-        self.revalidate_session_detail(owner, result, initial_cold_links=initial_cold_links)
+            page = HistoryPage.hot(self, owner, session_id, turns, first=first)
+        result = page.project(self, owner, session, turns, cursor)
+        self.revalidate_session_detail(owner, result, initial_page=page)
         return result
 
-    def revalidate_session_detail(self, owner, result, *, initial_cold_links=None):
-        """Last content gate, also called after the router's final auth check."""
+    def revalidate_session_detail(self, owner, result, *, initial_page=None):
+        """Reopen sources and accounting after the final authentication check.
+
+        Archived records have already passed the redaction loader in the
+        projection pass. A subsequent pass reloads the archive exactly once.
+        """
         session_id = result["sessionId"]
         session = self._recovery_session(owner, session_id)
-        for turn in result["turns"]:
-            self.revalidate_turn_payload(owner, turn)
-        with ExitStack() as resources:
-            cold_index = None
-            archived = session["archived_at"] is not None
-            if archived and initial_cold_links is None and result["messages"]:
-                records = resources.enter_context(
-                    closing_cold_records(
-                        load_cold_session(self.kb_store, owner, session_id, now=self.clock())
-                    )
-                )
-                cold_index = index_cold_history_links(records)
-            db = resources.enter_context(self.kb_store.connection(owner))
-            refs = [
-                row[0]
-                for row in db.execute(
-                    "SELECT source_id FROM agent_source_refs WHERE target_type='session' AND target_id=?",
-                    (session_id,),
-                )
-            ]
-            try:
-                self.journal.verify_sources(owner, refs, session_id=session_id, db=db)
-            except AgentRuntimeError:
-                result["title"] = ""
-            for message in result["messages"]:
-                source = dict(
-                    turn_id=message["turnId"],
-                    message_id=message["messageId"],
-                    source_refs_json=json_line(message["sourceRefs"]),
-                    role=message["role"],
-                    source_redacted=message["sourceRedacted"],
-                    body=message["body"],
-                )
-                try:
-                    message_sources(self, owner, session_id, db, source)
-                    if not archived:
-                        current = db.execute(
-                            "SELECT body,source_refs_json FROM agent_messages WHERE message_id=? AND session_id=?",
-                            (message["messageId"], session_id),
-                        ).fetchone()
-                        if (
-                            current is None
-                            or current["body"] != message["body"]
-                            or json.loads(current["source_refs_json"]) != message["sourceRefs"]
-                        ):
-                            raise fail("stream_resume_unavailable")
-                    if message["sourceRedacted"]:
-                        message.pop("answerKind", None)
-                        message.pop("paragraphs", None)
-                        message.update(citations=[], references=[])
-                    elif archived and initial_cold_links is not None:
-                        message.update(initial_cold_links[message["messageId"]])
-                    else:
-                        message.update(
-                            restore_links(self, owner, session, source, cold_index=cold_index)
-                        )
-                except AgentRuntimeError:
-                    message.pop("answerKind", None)
-                    message.pop("paragraphs", None)
-                    message.update(
-                        body="",
-                        sourceRefs=[],
-                        sourceRedacted=True,
-                        requestedSkill=None,
-                        citations=[],
-                        references=[],
-                        citationNotice=None,
-                    )
-        self._recovery_session(owner, session_id)
+        if session["study_id"] != result["studyId"] or (
+            (session["archived_at"] is None) != (result["archivedAt"] is None)
+        ):
+            raise fail("state_conflict")
+        ids = [t["turnId"] for t in result["turns"]]
+        turns = [{"turn_id": key} for key in ids]
+        if session["archived_at"] is not None:
+            if initial_page is not None and initial_page.links is not None:
+                page = initial_page
+            else:
+                with closing_cold_records(
+                    load_cold_session(self.kb_store, owner, session_id, now=self.clock())
+                ) as records:
+                    page = HistoryPage.cold(self, records, turns, first=True)
+        else:
+            page = HistoryPage.hot(
+                self, owner, session_id, turns, first=False, recheck=result["turns"]
+            )
+        ledger = ledger_rows(self, owner, session_id, ids)
+        with self.kb_store.connection(owner) as db:
+            for payload in result["turns"]:
+                key = payload["turnId"]
+                if payload["sessionId"] != session_id or (
+                    page.data[key].get("turn", {}).get("session_id") != session_id
+                ):
+                    raise fail("not_found")
+                self._check_turn(owner, session, payload, ledger[key], page.data[key], db)
+        check_messages(self, owner, session, result, page)
+        if self._recovery_session(owner, session_id)["study_id"] != session["study_id"]:
+            raise fail("state_conflict")
