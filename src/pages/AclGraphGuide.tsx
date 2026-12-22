@@ -1,4 +1,5 @@
 import TimeBlock from "./TimeBlock";
+import AclGraphLayout from "./AclGraphLayout";
 import { useState } from "react";
 import {
   ArrowRight, Box, Check, Clapperboard, Cpu, Factory, GitBranch,
@@ -321,4 +322,6 @@ export function AclGraphGuide() {
   );
 }
 
-export default AclGraphGuide;
+export default function AclGraphGuidePage() {
+  return <AclGraphLayout><AclGraphGuide /></AclGraphLayout>;
+}
