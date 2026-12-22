@@ -763,6 +763,32 @@ def test_slow_sends_drain_current_page_without_extra_pings(memory_store, monkeyp
     asyncio.run(check())
 
 
+def test_parallel_revocation_cannot_interrupt_the_executor_waiting_to_settle():
+    async def scenario():
+        state = TurnRuntimeState("turn", OWNER, "session", 1)
+        settling = asyncio.Event()
+
+        async def producer():
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                state.settling = True
+                settling.set()
+                async with state.lock:
+                    return state.terminal
+
+        async with state.lock:
+            state.task = asyncio.create_task(producer())
+            await asyncio.sleep(0)
+            state.interrupt_execution()
+            await asyncio.wait_for(settling.wait(), 1)
+            state.interrupt_execution()
+            state.terminal = True
+        assert await state.task
+
+    asyncio.run(scenario())
+
+
 def test_terminal_append_during_heartbeat_is_drained_before_eof(memory_store, monkeypatch):
     from itertools import chain, repeat
 

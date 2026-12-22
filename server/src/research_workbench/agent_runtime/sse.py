@@ -1064,6 +1064,21 @@ class TurnRuntimeState:
     public_sources: dict[str, dict] = field(default_factory=dict)
     execution_began: float | None = None
     first_token_observed: bool = False
+    prepared: bool = True
+    settling: bool = False
+
+    def interrupt_execution(self):
+        # The producer may already be waiting for this same state lock to
+        # settle a revocation. Do not inject a second cancellation into cleanup.
+        task = self.task
+        if (
+            task is not None
+            and task is not asyncio.current_task()
+            and not task.done()
+            and not task.cancelling()
+            and not self.settling
+        ):
+            task.cancel()
 
 
 class StreamHandle(NamedTuple):
@@ -1415,12 +1430,7 @@ class StreamCoordinator:
                 state.connected.set()
             else:
                 state.connected.clear()
-            if (
-                state.task is not None
-                and state.task is not asyncio.current_task()
-                and not state.task.done()
-            ):
-                state.task.cancel()
+            state.interrupt_execution()
         if grace_expired:
             observe_lifecycle(
                 "grace_expired",
@@ -1564,7 +1574,7 @@ class StreamCoordinator:
                 )
 
             try:
-                after, lease = await stream_work(service, state, prepare)
+                after, lease, prepared = await stream_work(service, state, prepare)
             except asyncio.CancelledError:
                 # A disconnected HTTP request can be cancelled after the lease
                 # commits. stream_work has joined the worker at this point.
@@ -1597,6 +1607,7 @@ class StreamCoordinator:
             state.superseded_event = asyncio.Event()
             superseded = state.superseded_event
             state.fence, state.connection_id = fence, connection_id
+            state.prepared = prepared
             state.auth_session_hash = auth_session_hash
             state.disconnect_deadline = None
             state.disconnect_monotonic_deadline = None
@@ -1637,10 +1648,19 @@ class StreamCoordinator:
         )
         try:
             # Serialize final private validation with erasure after lease admission.
-            with service.kb_store.transaction(state.owner_user_id):
+            with service.kb_store.transaction(state.owner_user_id) as db:
                 session = service.live_session(state.owner_user_id, state.session_id)
                 if session["archived_at"] is not None:
                     raise fail("stream_resume_unavailable")
+                # A remote tailer must not attempt to execute a running turn.
+                # The actual claim still verifies both stores atomically.
+                prepared = (
+                    db.execute(
+                        "SELECT 1 FROM agent_turns WHERE turn_id=? AND state='prepared'",
+                        (state.turn_id,),
+                    ).fetchone()
+                    is not None
+                )
                 service.journal.update_metadata(
                     state.owner_user_id,
                     state.turn_id,
@@ -1660,7 +1680,7 @@ class StreamCoordinator:
                     (state.turn_id, connection_id, lease["fence"]),
                 )
             raise
-        return after, lease
+        return after, lease, prepared
 
     def _abandon_connection(self, turn_id, connection_id):
         with self.service.control_store.transaction() as control:

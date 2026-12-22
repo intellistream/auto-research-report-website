@@ -4,11 +4,14 @@ import asyncio
 import json
 import math
 from dataclasses import dataclass, replace
+from functools import partial
 from time import monotonic
 from uuid import uuid4
 
 from ..agent_storage.history_refs import history_ref
 from ..agent_storage.memory_records import POLICY, suppressed
+from ..agent_storage.optional_work import deadline
+from ..blocking import drain_thread
 from ..retrieval.transport_security import bounded_integer
 from .answer_llm import ZDR_BASE_URLS, ZDR_MODELS, AnswerLLMError, build_configured_answer_client
 from .answer_send import authorize_answer_send
@@ -70,6 +73,17 @@ def create_client(answer_config, config, *, gennova_9470=None):
         ),
         gennova_9470,
     )
+
+
+async def _record_usage(operation, *args, **kwargs):
+    # Receiving usage makes accounting mandatory even if optional extraction
+    # has run out of time or another writer currently holds the control DB.
+    # A cancellation must join this commit before turn settlement reads it.
+    token = deadline.set(None)
+    try:
+        return await drain_thread(partial(operation, *args, **kwargs))
+    finally:
+        deadline.reset(token)
 
 
 async def extract(service, state, *, query, answer, evidence, cited):
@@ -256,19 +270,11 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                 async def barrier(attempt, handle):
                     before_send()
 
-                async def run_ledger(operation, *args, **kwargs):
-                    # Financial finalization must survive the optional work limit.
-                    from ..agent_storage.optional_work import deadline
-
-                    token = deadline.set(None)
-                    try:
-                        return await asyncio.to_thread(operation, *args, **kwargs)
-                    finally:
-                        deadline.reset(token)
-
                 stream = client.metered_stream(
                     messages,
-                    hooks=LedgerMeteringHooks(service.ledger, prepare_attempt, barrier, run_ledger),
+                    hooks=LedgerMeteringHooks(
+                        service.ledger, prepare_attempt, barrier, _record_usage
+                    ),
                     logical_id=physical.logical_id,
                     deadline=state.memory_deadline,
                     cancel_event=state.cancel_event,
@@ -285,7 +291,8 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                         and chunk.cost_nusd is not None
                     ):
                         if not routed:
-                            service.ledger.complete_call(
+                            await _record_usage(
+                                service.ledger.complete_call,
                                 call["call_id"],
                                 input_tokens=chunk.input_tokens,
                                 output_tokens=chunk.output_tokens,

@@ -942,6 +942,41 @@ def test_legacy_optional_memory_keeps_its_original_timeout(worlds, monkeypatch):
     )
 
 
+def test_completed_optional_usage_is_joined_before_settlement_on_cancellation():
+    import threading
+
+    from research_workbench.agent_runtime.memory_extraction import _record_usage
+    from research_workbench.agent_storage.optional_work import deadline
+
+    async def scenario():
+        started = asyncio.Event()
+        commit = threading.Event()
+        loop = asyncio.get_running_loop()
+        recorded = []
+
+        def record():
+            loop.call_soon_threadsafe(started.set)
+            assert commit.wait(2)
+            recorded.append(deadline.get())
+
+        token = deadline.set(monotonic() - 1)
+        try:
+            task = asyncio.create_task(_record_usage(record))
+            await asyncio.wait_for(started.wait(), 1)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            commit.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert recorded == [None] and deadline.get() is not None
+        finally:
+            commit.set()
+            deadline.reset(token)
+
+    asyncio.run(scenario())
+
+
 def _catalog_source(world, title, *, owner=matrix.OWNER, study=None, kind="report", nodes=1):
     from uuid import uuid4
 
