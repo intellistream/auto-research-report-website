@@ -210,11 +210,13 @@ def test_stream_writes_do_not_starve_history_or_hide_revocation(
 
 
 def test_contention_gate_cannot_write_or_leak_the_reservation(env, runtime):
+    from research_workbench.agent_runtime.validation import stable_validation
+
     session, _ = recovery.many_turns(env, runtime, 1)
     with env.kb.connection(OWNER) as db:
         timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
         with pytest.raises(sqlite3.OperationalError) as read_only:
-            with runtime.sessions.stable_validation(OWNER) as view:
+            with stable_validation(runtime.kb_store, OWNER) as view:
                 view.execute("DELETE FROM agent_sessions WHERE session_id=?", (session,))
         assert read_only.value.sqlite_errorcode == sqlite3.SQLITE_READONLY
         assert not db.in_transaction and not db.execute("PRAGMA query_only").fetchone()[0]
@@ -223,7 +225,7 @@ def test_contention_gate_cannot_write_or_leak_the_reservation(env, runtime):
         try:
             with writer, pytest.raises(AgentRuntimeError) as busy:
                 writer.execute("BEGIN IMMEDIATE")
-                with runtime.sessions.stable_validation(OWNER):
+                with stable_validation(runtime.kb_store, OWNER):
                     pytest.fail("returned data without a stable recheck")
             assert busy.value.status_code == 429
         finally:

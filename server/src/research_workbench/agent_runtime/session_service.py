@@ -8,11 +8,9 @@ import json
 import math
 import os
 import re
-import sqlite3
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from heapq import nlargest
-from time import monotonic
 
 from ..agent_storage.cold_retention import (
     _COLD_KEY,
@@ -28,7 +26,6 @@ from ..agent_storage.cold_retention import (
     iter_cold_session,
     locked_archive,
 )
-from ..agent_storage.optional_work import bounded_work, deadline
 from ..agent_storage.queries import read_stamp
 from ..agent_storage.session_provenance import (
     deletion_index,
@@ -38,11 +35,11 @@ from ..agent_storage.session_provenance import (
     target as deletion_target,
 )
 from ..agent_storage.user_kb_store import _regular_file
-from ..agent_storage.writer_metrics import writer_attempt
 from ..retrieval.tree_builder import build_search_text
 from .reference_contract import uuid_id
 from .source_graph import source_snapshot
 from .sse import AgentRuntimeError, fail, utc_iso
+from .validation import stable_validation
 
 _DELETE_INTENT = "@session-v1:delete:"
 _REWRITE_INTENT = "@session-v1:rewrite:"
@@ -331,40 +328,12 @@ class SessionService:
             policies = self.project_policies(control, owner, projects, settings=linked)
         return selected, policies
 
-    @contextmanager
-    def stable_validation(self, owner):
-        """Last resort when unrelated WAL commits repeatedly invalidate a page.
-
-        Reserve just this owner's writer on a request worker, only for the
-        final database checks. No decompression, provider calls or mutations.
-        Use the existing short SQLite handoff for both databases, including
-        nested control replay, to avoid waiting on an opposite-order writer.
-        """
-        store = self.runtime.kb_store
-        with store.connection(owner) as db:
-            if db.in_transaction or deadline.get() is not None:
-                raise fail("state_conflict")
-            try:
-                with bounded_work(monotonic() + 0.5), writer_attempt(db):
-                    try:
-                        with store.read_snapshot(owner) as private:
-                            yield private
-                    finally:
-                        db.rollback()
-            except TimeoutError:
-                raise fail("rate_limited") from None
-            except sqlite3.OperationalError as exc:
-                code = (getattr(exc, "sqlite_errorcode", 0) or 0) & 255
-                if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT):
-                    raise fail("rate_limited") from None
-                raise
-
     def summaries(self, owner, ids, *, counts=True, selected=None):
         if not ids:
             return []
         hidden, archives = set(), {}
         for reserved in (False, False, True):
-            with self.stable_validation(owner) if reserved else nullcontext():
+            with stable_validation(self.runtime.kb_store, owner) if reserved else nullcontext():
                 result = self._summaries(owner, ids, counts, selected, hidden, archives, reserved)
                 if result is not None:
                     return result

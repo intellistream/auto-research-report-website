@@ -7,7 +7,9 @@ artifacts through the existing live-snapshot lease / SafeDirectory boundary.
 import hashlib
 import re
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
+from functools import lru_cache
 from urllib.parse import quote, unquote
 
 from .public_daily_projection import SPACE, _reader_summary
@@ -23,6 +25,30 @@ from .report_release import (
 )
 
 PUBLIC_PROJECTION = "public-text-v1"
+
+_evidence_documents = ContextVar("verified_evidence_documents", default=None)
+
+
+@contextmanager
+def evidence_documents():
+    """Share only decoding and block projection during one synchronous project read.
+
+    The cache key contains the exact bytes verified on that read. A new lease,
+    digest check, coordinate validation and media checks are still required
+    for every reference. Do not retain selection text or authorization results.
+    """
+
+    @lru_cache(maxsize=4)
+    def decode(identity, analysis, raw):
+        document = strict_json_loads(raw)
+        return document, project_document(identity, document, analysis=analysis)
+
+    token = _evidence_documents.set(decode)
+    try:
+        yield
+    finally:
+        _evidence_documents.reset(token)
+        decode.cache_clear()
 
 
 def _page_blocks(document):
@@ -190,13 +216,18 @@ def _excerpt(blocks, pointer, start, last, end, expected_text=None):
 
 def resolve_document(identity, anchor, document, expected_text=None):
     kind, _, _ = parse_source_identity(identity)
-    pointer, start, last, end = decode_public_anchor(anchor)
+    selection = decode_public_anchor(anchor)
     blocks = project_document(
-        identity, document, analysis=kind == "topic" and pointer.startswith("/analysis/")
+        identity, document, analysis=kind == "topic" and selection[0].startswith("/analysis/")
     )
+    return _from_projection(identity, anchor, selection, document, blocks, expected_text)
+
+
+def _from_projection(identity, anchor, selection, document, blocks, expected_text):
+    pointer, start, last, end = selection
     excerpt = _excerpt(blocks, pointer, start, last, end, expected_text)
     extra = {}
-    if kind == "page":
+    if identity.startswith("page:"):
         first_row = document["blocks"][int(pointer.split("/")[-1])]
         extra["pageTitle"] = document["title"]
         extra["context"] = first_row["context"]
@@ -274,17 +305,20 @@ class PublicSourceResolver:
 
     def resolve_for_evidence(self, target):
         """Return the validated excerpt and its document from one publication lease."""
-        return self._resolve(target)
+        return self._resolve(target, documents=_evidence_documents.get())
 
     def verified_text(self, target, expected_text=None):
         """Verify bytes on every read. Reuse only the sealed, exact text projection."""
         resolved, _ = self._resolve(target, expected_text, text_only=True)
         return resolved["highlightText"]
 
-    def _resolve(self, target, expected_text=None, *, for_generation=False, text_only=False):
+    def _resolve(
+        self, target, expected_text=None, *, for_generation=False, text_only=False, documents=None
+    ):
         identity, anchor = target.get("dailyReportId"), target.get("anchor")
         kind, key, version = parse_source_identity(identity)
-        pointer, start, last, end = decode_public_anchor(anchor)
+        selection = decode_public_anchor(anchor)
+        pointer, start, last, end = selection
         analysis = kind == "topic" and pointer.startswith("/analysis/")
         folder = key if kind == "daily" else f"topic-reports/{key}"
         path = f"word-reports/{folder}/{version}/report.json"
@@ -313,8 +347,14 @@ class PublicSourceResolver:
                 if blocks is not None:
                     excerpt = _excerpt(blocks, pointer, start, last, end, expected_text)
                     return {"highlightText": excerpt}, None
-            document = strict_json_loads(raw)
-            result = resolve_document(identity, anchor, document, expected_text)
+            if documents is not None and len(raw) <= 512 * 1024:
+                document, blocks = documents(identity, analysis, raw)
+                result = _from_projection(
+                    identity, anchor, selection, document, blocks, expected_text
+                )
+            else:
+                document = strict_json_loads(raw)
+                result = resolve_document(identity, anchor, document, expected_text)
             if for_generation and kind == "page":
                 route = document.get("route", "").partition("?")[0]
                 if not re.fullmatch(

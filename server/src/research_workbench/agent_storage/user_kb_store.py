@@ -46,7 +46,7 @@ from .queries import bind_groups, registered_sources
 from .read_fence import _FencedConnection, guarded_connection
 from .research_schema import ensure_research_schema
 from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
-from .writer_metrics import writer_attempt
+from .writer_metrics import writer_attempt, writer_transaction
 
 Pathish = str | os.PathLike[str]
 
@@ -313,6 +313,14 @@ _LOOKUP_INDEXES = {
     "pdf_page_locations": "local_file_locations(file_id,parse_version,page_number,ordinal) WHERE page_number IS NOT NULL",
 }
 PRIVATE_INDEXES = ReadIndexes(EXPORT_READ_INDEXES | _LOOKUP_INDEXES, RETIRED_EXPORT_INDEXES)
+# Research tables are created independently of the v4 core. Keep these
+# secondary indexes out of the structural schema used to verify old backups.
+PROJECT_INDEXES = ReadIndexes(
+    {
+        "project_evidence_page": "agent_project_evidence(study_id,evidence_id)",
+        "project_judgments_page": "agent_research_judgments(study_id,judgment_id,revision)",
+    }
+)
 
 
 def _execute_schema(db):
@@ -893,6 +901,9 @@ class UserKBConnectionPool:
                                 db.rollback()
                                 raise
                     ensure_research_schema(db)
+                    if PROJECT_INDEXES.changes(db):
+                        with writer_transaction(db):
+                            PROJECT_INDEXES.install(db)
                     _check_kb_inode(directory, identity, connection=db, guard=guard)
                     _sidecars(
                         directory,

@@ -1,22 +1,15 @@
 """Versioned scientific records; every projection rechecks live source permissions."""
 
-import base64
-import hashlib
 import json
-import re
 from uuid import uuid4
 
 from fastapi import HTTPException
 
 from ..agent_storage.memory_records import meta_readable
-from ..agent_storage.user_kb_store import SourceArchivedError, SourceDeletedError
 from ..local_files.policy import allowed
 from ..project_evidence.access import ProjectScope, ProjectStore
 from ..project_evidence.resolver import fail
-from ..project_evidence.store import canonical
-from ..research.errors import ResearchError
 from ..research_contracts import (
-    CONDITION_FIELDS,
     FalsifiableJudgmentCard,
     JudgmentEvidenceRelation,
     MechanismMatrixEntry,
@@ -24,6 +17,7 @@ from ..research_contracts import (
     WriteJudgment,
     validate_ready_judgment,
 )
+from .reader import Lineage, condition_mismatch
 from .revocation import erase_judgment
 
 
@@ -36,33 +30,15 @@ class ProjectJudgmentsStore(ProjectStore):
         if row is None:
             raise fail(404, "not_found")
         item = ProjectEvidenceItem.model_validate_json(row["projection_json"])
+        if item.projectId != project or item.id != identity:
+            raise fail(404, "not_found")
         self.resolver.resolve(
             owner, project, db, control, item.sourceKey, item.pinnedRevision, item.locator
         )
         return item, row["locator_key"]
 
     def _visible(self, owner, project, db, control, card):
-        try:
-            # A new revision can retain prose from an older citation even after
-            # its evidence ID is removed. Recheck the complete scientific lineage
-            # before cleanup has had a chance to erase the dependent records.
-            ancestors = db.execute(
-                "SELECT body_json FROM agent_research_judgments WHERE study_id=? "
-                "AND judgment_id=? AND revision<=? ORDER BY revision",
-                (project, card.id, card.revision),
-            ).fetchall()
-            visible = None
-            for row in ancestors:
-                ancestor = FalsifiableJudgmentCard.model_validate_json(row[0])
-                self._check_visible(owner, project, db, control, ancestor)
-                if ancestor.revision == card.revision:
-                    visible = ancestor
-            if visible is None:
-                raise fail(404, "not_found")
-            self.kb._deny_revoked(db, "judgment", card.id)
-            return visible
-        except (SourceDeletedError, SourceArchivedError, ResearchError, ValueError):
-            raise fail(404, "not_found") from None
+        return Lineage(self, owner, project, db, control).read(card.id, card.revision)
 
     def _check_visible(self, owner, project, db, control, card):
         # Check all original dependencies, including sources whose pin was unlinked.
@@ -102,9 +78,8 @@ class ProjectJudgmentsStore(ProjectStore):
                 (card.id, card.revision),
             )
         )
-        for identity in ids:
-            if identity not in {item.id for item in card.unlinkedEvidence}:
-                self._evidence(owner, project, db, control, identity)
+        for identity in ids - {item.id for item in card.unlinkedEvidence}:
+            self._evidence(owner, project, db, control, identity)
         return card
 
     @staticmethod
@@ -210,15 +185,7 @@ class ProjectJudgmentsStore(ProjectStore):
             if key in invalidated:
                 continue
             item, locator_key = evidence[key]
-            mismatch = [
-                name
-                for name in CONDITION_FIELDS
-                if getattr(card.conditions, name) is None
-                or getattr(item.conditions, name) is None
-                or getattr(card.conditions, name) != getattr(item.conditions, name)
-            ]
-            if card.conditions.unknownFields or item.conditions.unknownFields:
-                mismatch.append("unknownFields")
+            mismatch = condition_mismatch(card.conditions, item.conditions)
             relation = (
                 relations[key].relation
                 if key in relations
@@ -328,170 +295,6 @@ class ProjectJudgmentsStore(ProjectStore):
             self._authorize(control, owner, epoch, session_hash, project, write=True)
             self.kb._bump(db)
             return card
-
-    def list(
-        self,
-        scope: ProjectScope,
-        *,
-        cursor=None,
-        limit=50,
-        mechanismKey=None,
-        lifecycle=None,
-        epistemicStatus=None,
-        includeHistory=False,
-    ):
-        owner, epoch, session_hash, project = scope
-        filters = hashlib.sha256(
-            canonical(
-                [owner, project, mechanismKey, lifecycle, epistemicStatus, includeHistory]
-            ).encode()
-        ).hexdigest()
-        after = ("", 0)
-        if cursor:
-            try:
-                value = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
-                if (
-                    not isinstance(value, list)
-                    or len(value) != 3
-                    or value[0] != filters
-                    or not isinstance(value[1], str)
-                    or not re.fullmatch(r"[a-f0-9-]{36}", value[1])
-                    or type(value[2]) is not int
-                    or value[2] < 1
-                ):
-                    raise ValueError
-                after = (value[1], value[2])
-            except (ValueError, TypeError, UnicodeError):
-                raise fail(422, "invalid_cursor") from None
-        items = []
-        with self.kb.connection(owner) as db, self.control.connection() as control:
-            self._authorize(control, owner, epoch, session_hash, project)
-            while len(items) <= limit:
-                rows = db.execute(
-                    "SELECT j.* FROM agent_research_judgments j WHERE study_id=? "
-                    "AND (judgment_id,revision)>(?,?) "
-                    + (
-                        ""
-                        if includeHistory
-                        else "AND revision=(SELECT max(h.revision) FROM agent_research_judgments h WHERE h.judgment_id=j.judgment_id) "
-                    )
-                    + "ORDER BY judgment_id,revision LIMIT 100",
-                    (project, *after),
-                ).fetchall()
-                if not rows:
-                    break
-                for row in rows:
-                    after = (row["judgment_id"], row["revision"])
-                    card = FalsifiableJudgmentCard.model_validate_json(row["body_json"])
-                    if (
-                        mechanismKey is not None
-                        and card.mechanismKey != mechanismKey
-                        or lifecycle is not None
-                        and card.lifecycle != lifecycle
-                        or epistemicStatus is not None
-                        and card.epistemicStatus != epistemicStatus
-                    ):
-                        continue
-                    try:
-                        items.append(self._visible(owner, project, db, control, card))
-                    except (SourceDeletedError, SourceArchivedError, ResearchError, ValueError):
-                        continue
-                    except HTTPException as exc:
-                        if exc.status_code in {404, 409, 422}:
-                            continue
-                        raise
-                    if len(items) > limit:
-                        break
-                if len(rows) < 100:
-                    break
-            # Revalidate at the return boundary, never rely on cached projection JSON.
-            visible = []
-            for card in items[:limit]:
-                try:
-                    visible.append(self._visible(owner, project, db, control, card))
-                except (
-                    HTTPException,
-                    SourceDeletedError,
-                    SourceArchivedError,
-                    ResearchError,
-                    ValueError,
-                ):
-                    continue
-            self._authorize(control, owner, epoch, session_hash, project)
-        next_cursor = (
-            base64.urlsafe_b64encode(
-                canonical([filters, items[limit - 1].id, items[limit - 1].revision]).encode()
-            ).decode()
-            if len(items) > limit
-            else None
-        )
-        return {"items": visible, "nextCursor": next_cursor}
-
-    def matrix(self, scope: ProjectScope, *, mechanismKey=None, includeHistory=False, **conditions):
-        # The matrix is the same live, current judgment projection; never an aggregate
-        # that could silently merge incompatible experimental conditions.
-        page = self.list(
-            scope,
-            mechanismKey=mechanismKey,
-            includeHistory=includeHistory,
-            limit=100,
-        )
-        cards = list(page["items"])
-        while page["nextCursor"]:
-            page = self.list(
-                scope,
-                mechanismKey=mechanismKey,
-                includeHistory=includeHistory,
-                limit=100,
-                cursor=page["nextCursor"],
-            )
-            cards.extend(page["items"])
-        owner, epoch, session_hash, project = scope
-        items = []
-        with self.kb.connection(owner) as db, self.control.connection() as control:
-            for card in cards:
-                if any(getattr(card.conditions, key) != value for key, value in conditions.items()):
-                    continue
-                try:
-                    self._visible(owner, project, db, control, card)
-                except (
-                    HTTPException,
-                    SourceDeletedError,
-                    SourceArchivedError,
-                    ResearchError,
-                    ValueError,
-                ):
-                    continue
-                for row in db.execute(
-                    "SELECT body_json FROM agent_mechanism_entries WHERE judgment_id=? AND judgment_revision=? ORDER BY evidence_id",
-                    (card.id, card.revision),
-                ):
-                    stored = MechanismMatrixEntry.model_validate_json(row[0])
-                    evidence, _ = self._evidence(owner, project, db, control, stored.evidenceId)
-                    mismatch = [
-                        name
-                        for name in CONDITION_FIELDS
-                        if getattr(card.conditions, name) is None
-                        or getattr(evidence.conditions, name) is None
-                        or getattr(card.conditions, name) != getattr(evidence.conditions, name)
-                    ]
-                    if card.conditions.unknownFields or evidence.conditions.unknownFields:
-                        mismatch.append("unknownFields")
-                    items.append(
-                        stored.model_copy(
-                            update={
-                                "conditions": card.conditions,
-                                "evidenceConditions": evidence.conditions,
-                                "comparable": not mismatch,
-                                "conditionMismatch": mismatch,
-                                "judgmentLifecycle": card.lifecycle,
-                                "epistemicStatus": card.epistemicStatus,
-                                "needsReview": card.needsReview,
-                            }
-                        )
-                    )
-            self._authorize(control, owner, epoch, session_hash, project)
-        return {"items": items}
 
     def remove(self, scope: ProjectScope, identity, expected=None):
         owner, epoch, session_hash, project = scope

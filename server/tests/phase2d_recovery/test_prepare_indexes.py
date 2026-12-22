@@ -6,13 +6,15 @@ from test_agent_v4_storage_and_kb import ADMIN, OWNER
 
 from research_workbench import prepare_indexes
 from research_workbench.agent_storage import recovery
-from research_workbench.agent_storage.user_kb_store import PRIVATE_INDEXES
+from research_workbench.agent_storage.user_kb_store import PRIVATE_INDEXES, PROJECT_INDEXES
 from research_workbench.feedback_store import FeedbackStore
 from research_workbench.runtime import InstanceLock
 
 
 def _old_store(private, owner):
     with private.transaction(owner) as db:
+        for name in PROJECT_INDEXES.current:
+            db.execute(f"DROP INDEX {name}")
         db.execute("DROP INDEX session_messages")
         db.execute("DROP INDEX notes_head_sequence")
         db.execute("DROP INDEX notes_wire_target")
@@ -46,7 +48,9 @@ def test_fenced_upgrade_preserves_content_and_feedback_authority(control, privat
     owner_before = _snapshot(path)
     journal = feedback.journal.read_bytes()
     plan = prepare_indexes.prepare(data)
-    assert plan == dict(databases=2, changed=0, pending=2, creates=4, drops=1)
+    assert plan == dict(
+        databases=2, changed=0, pending=2, creates=4 + len(PROJECT_INDEXES.current), drops=1
+    )
     assert _snapshot(path) == owner_before
     with InstanceLock(data), pytest.raises(recovery.OperationError) as failure:
         prepare_indexes.prepare(data, apply=True)
@@ -59,7 +63,7 @@ def test_fenced_upgrade_preserves_content_and_feedback_authority(control, privat
     assert prepare_indexes.prepare(data, apply=True) == {**plan, "pending": 0, "changed": 2}
     indexes, metadata, records = _snapshot(path)
     assert "custom_session_index" in indexes and "notes_export_sequence" not in indexes
-    assert set(PRIVATE_INDEXES.current) <= indexes
+    assert set(PRIVATE_INDEXES.current) | set(PROJECT_INDEXES.current) <= indexes
     assert (metadata, records) == owner_before[1:]
     assert prepare_indexes.prepare(data, apply=True)["changed"] == 0
     assert prepare_indexes.prepare(data)["pending"] == 0

@@ -9,10 +9,12 @@ from starlette.concurrency import run_in_threadpool
 
 from ..agent_runtime.access import AgentAccess
 from ..agent_runtime.api import strict_body
+from ..agent_runtime.reference_contract import uuid_id
 from ..project_evidence.api import EvidenceRoute, parameters, project_dependency
 from ..project_evidence.resolver import EvidenceResolver, fail
 from ..research_contracts import CONDITION_FIELDS, WriteJudgment
 from ..service_router import ServiceRouter
+from .reader import JudgmentQuery
 from .store import ProjectJudgmentsStore
 
 
@@ -65,13 +67,31 @@ def build_project_judgments_router(
 
     @router.get("/{projectId}/judgments")
     def list_judgments(request: Request, scope=scoped):
+        return page(request, scope, matrix=False)
+
+    @router.get("/{projectId}/mechanism-matrix")
+    def matrix(request: Request, scope=scoped):
+        return page(request, scope, matrix=True)
+
+    def page(request, scope, *, matrix):
+        filters = set(CONDITION_FIELDS) if matrix else {"lifecycle", "epistemicStatus"}
         params = parameters(
             request,
-            {"cursor", "limit", "mechanismKey", "lifecycle", "epistemicStatus", "includeHistory"},
+            {
+                "cursor",
+                "limit",
+                "judgmentId",
+                "mechanismKey",
+                "includeHistory",
+                *filters,
+            },
         )
         limit = params.pop("limit", "50")
+        cursor = params.pop("cursor", None)
         if not re.fullmatch(r"[1-9][0-9]{0,2}", limit) or int(limit) > 100:
             raise fail(422, "invalid_limit")
+        if "judgmentId" in params:
+            params["judgmentId"] = uuid_id(params["judgmentId"])
         for key in ("lifecycle", "epistemicStatus"):
             if key in params and params[key] not in (
                 {"active", "superseded", "retracted"}
@@ -82,7 +102,13 @@ def build_project_judgments_router(
         history = params.pop("includeHistory", "false")
         if history not in {"true", "false"}:
             raise fail(422, "invalid_filter")
-        return service.list(scope, limit=int(limit), includeHistory=history == "true", **params)
+        conditions = None
+        if matrix:
+            if any(not value.strip() for value in params.values()):
+                raise fail(422, "invalid_filter")
+            conditions = tuple((key, params.pop(key)) for key in CONDITION_FIELDS if key in params)
+        query = JudgmentQuery(**params, includeHistory=history == "true", conditions=conditions)
+        return query.page(service, scope, cursor=cursor, limit=int(limit))
 
     @router.post("/{projectId}/judgments", status_code=201)
     async def create_judgment(request: Request, response: Response, scope=scoped):
@@ -116,15 +142,5 @@ def build_project_judgments_router(
         parameters(request, set())
         service.remove(scope, judgmentId, if_match(request, required=False))
         return Response(status_code=204)
-
-    @router.get("/{projectId}/mechanism-matrix")
-    def matrix(request: Request, scope=scoped):
-        params = parameters(request, {"mechanismKey", "includeHistory", *CONDITION_FIELDS})
-        history = params.pop("includeHistory", "false")
-        if history not in {"true", "false"}:
-            raise fail(422, "invalid_filter")
-        if any(not value.strip() for value in params.values()):
-            raise fail(422, "invalid_filter")
-        return service.matrix(scope, includeHistory=history == "true", **params)
 
     return router

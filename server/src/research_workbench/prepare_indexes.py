@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .agent_storage import recovery
 from .agent_storage.control_schema import _open_control, verify_control_plane_v4
-from .agent_storage.user_kb_store import PRIVATE_INDEXES, _check_owner
+from .agent_storage.user_kb_store import PRIVATE_INDEXES, PROJECT_INDEXES, _check_owner
 from .agent_storage.writer_metrics import writer_transaction
 from .archive_contract import ARCHIVE_MIGRATION_PENDING
 from .feedback_store import FEEDBACK_INDEXES
@@ -36,7 +36,15 @@ def _check(db):
 
 def _changes(db, owner):
     try:
-        return _validate(db, owner).changes(db)
+        commands = _validate(db, owner).changes(db)
+        if (
+            owner is not None
+            and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_research_schema'"
+            ).fetchone()
+        ):
+            commands.extend(PROJECT_INDEXES.changes(db))
+        return commands
     except recovery.OperationError:
         raise
     except ValueError:

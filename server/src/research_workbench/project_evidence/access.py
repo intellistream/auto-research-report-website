@@ -3,6 +3,9 @@
 from typing import NamedTuple
 
 from ..agent_runtime.access import AgentAccess
+from ..agent_runtime.validation import stable_validation
+from ..agent_storage.queries import read_stamp
+from ..public_content_source import evidence_documents
 from ..research.errors import ResearchError
 from .resolver import EvidenceResolver, fail
 
@@ -43,3 +46,28 @@ class ProjectStore:
             (project,),
         ).fetchone():
             raise fail(404, "not_found")
+
+    def read_page(self, scope: ProjectScope, project_page):
+        """Reject mixed snapshots without starving readers during a stream.
+
+        First try without a reservation. Only if private commits repeatedly
+        overlap, take the same short owner-local, query-only handoff as history.
+        Never infer session or source authority from a database version.
+        """
+        for reserved in (False, False, True):
+            with (
+                (
+                    stable_validation(self.kb, scope.owner)
+                    if reserved
+                    else self.kb.connection(scope.owner)
+                ) as db,
+                self.control.connection() as control,
+            ):
+                self._authorize(control, *scope)
+                before = read_stamp(db)
+                with evidence_documents():
+                    page = project_page(db, control)
+                self._authorize(control, *scope)
+                if read_stamp(db) == before:
+                    return page
+        raise fail(503, "project_changed")

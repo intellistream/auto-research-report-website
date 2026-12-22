@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from ..agent_runtime.access import AgentAccess
 from ..agent_runtime.api import strict_body
+from ..agent_runtime.reference_contract import uuid_id
 from ..agent_runtime.sse import AgentRuntimeError
 from ..archive_backup import RECOVERY_GENERATION_BLOCK
 from ..research.errors import ResearchError
@@ -48,6 +49,8 @@ class EvidenceRoute(APIRoute):
                     else error.status_code
                 )
                 response = JSONResponse({"detail": error.detail}, status_code=status)
+                if status in {429, 503} and request.method == "GET":
+                    response.headers["Retry-After"] = "1"
             response.headers.update(
                 {"Cache-Control": "no-store", "Vary": "Cookie", "X-Content-Type-Options": "nosniff"}
             )
@@ -93,7 +96,13 @@ def build_project_evidence_router(
 
     @router.get("/{projectId}/evidence")
     def list_evidence(request: Request, scope=scoped):
-        params = parameters(request, {"cursor", "limit", "kind", "arxivId", "prKey"})
+        params = parameters(request, {"cursor", "limit", "kind", "arxivId", "prKey", "evidenceIds"})
+        wanted = ()
+        if "evidenceIds" in params:
+            identities = params.pop("evidenceIds").split(",")
+            if len(identities) > 24:
+                raise fail(422, "invalid_filter")
+            wanted = tuple(sorted({uuid_id(key) for key in identities}))
         raw_limit = params.pop("limit", "50")
         if not re.fullmatch(r"[1-9][0-9]{0,2}", raw_limit) or int(raw_limit) > 100:
             raise fail(422, "invalid_limit")
@@ -105,7 +114,7 @@ def build_project_evidence_router(
             "report_excerpt",
         }:
             raise fail(422, "invalid_kind")
-        return service.list(scope, limit=int(raw_limit), **params)
+        return service.list(scope, limit=int(raw_limit), wanted=wanted, **params)
 
     @router.post("/{projectId}/evidence", status_code=201)
     async def add_evidence(request: Request, scope=scoped):

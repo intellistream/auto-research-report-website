@@ -58,6 +58,7 @@ from .sse import (
     safe_error_payload,
     utc_iso,
 )
+from .validation import stable_validation
 
 _RETRYABLE_TURN_ERRORS = frozenset(
     {
@@ -1807,7 +1808,7 @@ class AgentRuntimeService:
                 if stamp == read_stamp(db):
                     return
                 initial_page = None
-        with self.sessions.stable_validation(owner) as db:
+        with stable_validation(self.kb_store, owner) as db:
             self._validate_detail(owner, result, page, db)
 
     def _validate_detail(self, owner, result, initial_page, db):
