@@ -1,5 +1,4 @@
-import { DailyReportReader } from "../pages/reader-pages";
-import { useReaderIntent } from "../pages/useReaderIntent";
+import { useReaderIntent, warmLinkedReport } from "../pages/useReaderIntent";
 import { memo, useState, type FormEvent } from "react";
 import { Send, ArrowRight, MessageSquare } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -50,12 +49,13 @@ function IssuePrint() {
   </svg>;
 }
 
-function Issue({ catalog, data, day, latest }: { catalog: Catalog; data?: FlowIndex; day: string; latest: boolean }) {
-  const intent = useReaderIntent(DailyReportReader.preload);
+function Issue({ catalog, data, leads, day, latest }: { catalog: Catalog; data?: FlowIndex; leads?: Map<string, string>; day: string; latest: boolean }) {
+  const intent = useReaderIntent(warmLinkedReport);
   const record = catalog.days[day];
   const counts = record.versions.find(v => v.sha256 === record.current)?.counts;
   const entry = data?.entries.find(item => item.day === day && item.version === record.current && item.title?.trim());
-  const title = headlines[record.current] || (entry ? "本期选读 · " + entry.title : "vLLM 与 vLLM Ascend 推理性能日报");
+  const lead = leads?.get(day) ?? entry?.title;
+  const title = headlines[record.current] || (lead ? "本期选读 · " + lead : "vLLM 与 vLLM Ascend 推理性能日报");
   return (
     <Link {...intent} className="research-day" data-latest={latest || undefined} to={"/reports/" + day}>
       {latest && <>
@@ -114,8 +114,8 @@ export function AskResearch() {
   );
 }
 
-export default memo(function ResearchIndex({ catalog, data, days }: {
-  catalog: Catalog; data?: FlowIndex; days: string[];
+export default memo(function ResearchIndex({ catalog, data, leads, days }: {
+  catalog: Catalog; data?: FlowIndex; leads?: Map<string, string>; days: string[];
 }) {
   return (
     <div className="research-index">
@@ -126,7 +126,7 @@ export default memo(function ResearchIndex({ catalog, data, days }: {
           <Link to="/reports">全部 {days.length} 期日报 <ArrowRight size={16} aria-hidden /></Link>
         </header>
         <div className="research-days">
-          {days.slice(0, 4).map((day, i) => <Issue key={day} latest={i === 0} catalog={catalog} data={data} day={day} />)}
+          {days.slice(0, 4).map((day, i) => <Issue key={day} latest={i === 0} catalog={catalog} data={data} leads={leads} day={day} />)}
         </div>
       </section>
       <section aria-labelledby="spotlight-topic-title">

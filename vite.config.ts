@@ -1,3 +1,5 @@
+import { readerPublication } from "./scripts/reader-publication";
+import { readerRenderer } from "./scripts/reader-renderer";
 import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
 import { ACLGRAPH_PROBLEMS } from "./src/pages/aclgraph-problems";
 import { defineConfig, loadEnv, type Plugin } from "vite";
@@ -159,8 +161,17 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), workloadModules(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
-    build: { rollupOptions: { input: { workbench: "index.html", workloads: "workloads/index.html" } } },
+    plugins: [react(), readerPublication(env.VITE_WORKBENCH_MODE === "enabled"
+      ? () => readerRenderer([react(), aclGraphSummary, homeMods, topicMods, topicDirectoryData(true)])
+      : undefined), workloadModules(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
+    build: { rollupOptions: {
+      input: { workbench: "index.html", workloads: "workloads/index.html" },
+      output: {
+        manualChunks(id) {
+          if (id.includes("/lucide-react/dist/esm/")) return "icons";
+        },
+      },
+    } },
     server: { port: 5173, strictPort: true, proxy: researchProxy },
     preview: { port: 5173, strictPort: true, proxy: researchProxy },
   };

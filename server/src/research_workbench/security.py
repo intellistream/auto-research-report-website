@@ -36,6 +36,7 @@ class CacheTier(Enum):
     INDEX_SHORT = b"public, max-age=0, s-maxage=60"
     STATIC_MEDIUM = b"public, max-age=0, s-maxage=300"
     HTML_ENTRY = b"public, max-age=0, must-revalidate"
+    READER_ENTRY = b"public, max-age=0, s-maxage=30, must-revalidate"
     NO_STORE = b"no-store"
 
 

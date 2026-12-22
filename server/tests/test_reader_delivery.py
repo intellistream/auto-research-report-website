@@ -1,0 +1,167 @@
+"""The page, catalog, search results and citations must agree on one publication."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from test_static_cache_and_live_reports import (
+    DAY,
+    ORIGIN,
+    VERSION,
+    activate,
+    snapshot_build,
+    web_build,
+)
+
+from research_workbench.app import _BoundaryFastAPI
+from research_workbench.reader_delivery import END, START, reader_router
+from research_workbench.reader_index import PAGES, REPORTS, UPSTREAM, ReaderIndex, encode
+from research_workbench.report_release import LiveReportsManager
+from research_workbench.security import StaticCacheToken
+from research_workbench.web import WorkbenchStaticFiles, negotiate_encoding
+
+
+def entry(day, stage, num, title):
+    return dict(
+        day=day,
+        stage=stage,
+        number=f"V{num}",
+        title=title,
+        workId=f"{UPSTREAM}#{num}",
+        version=VERSION,
+    )
+
+
+def fixture():
+    other = "2026-11-01"
+    days = [DAY, other]
+    entries = [
+        entry(DAY, "decode", 1, "</script><script>unexpected()</script>"),
+        entry(other, "prefill", 1, "KV Cache"),
+        *[entry(other, "decode", i, "Alias") for i in range(2, 130)],
+    ]
+    return {
+        REPORTS[0]: encode(
+            dict(
+                schemaVersion=1,
+                days={
+                    date: dict(
+                        current=VERSION,
+                        versions=[
+                            dict(
+                                counts=dict(upstream=1, ascend=0, papers=1),
+                                path=f"{date}/{VERSION}/report.json",
+                                sha256=VERSION,
+                            )
+                        ],
+                    )
+                    for date in days
+                },
+            )
+        ),
+        REPORTS[1]: encode(dict(schemaVersion=1, entries=entries)),
+        REPORTS[2]: encode(dict(schemaVersion=2, topics=[])),
+        PAGES: encode({"/": VERSION}),
+    }
+
+
+@pytest.fixture
+def reader(tmp_path):
+    root = tmp_path / "web"
+    files = fixture()
+    config = dict(labels={"decode": "D", "prefill": "P"}, related=[])
+    seed = ReaderIndex(files.__getitem__, **config).seed
+    files["index.html"] = b"<html>" + START + encode(seed) + END + b"</html>"
+    files["reader/config.json"] = encode(config)
+    web_build(root, files, compressed=("index.html",))
+    token = StaticCacheToken()
+    static = WorkbenchStaticFiles(root, cache_token=token)
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    manager = LiveReportsManager(reports, prepare_reader=static.reader.prepare)
+    static.live_reports = manager
+    app = _BoundaryFastAPI(
+        boundary_config=SimpleNamespace(origin=ORIGIN, host="workbench.example"), static_token=token
+    )
+    app.include_router(reader_router(static.publication, negotiate_encoding))
+    app.mount("/", static)
+    try:
+        with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as client:
+            yield client, seed, manager, reports
+    finally:
+        manager.close()
+
+
+def test_initial_response_is_public_escaped_and_revalidates(reader):
+    client, seed, _, _ = reader
+    html = client.get("/")
+    assert b"unexpected()" in html.content and html.content.count(b"<script") == 1
+    assert b"workId" not in html.content and b"Alias" not in html.content
+    assert html.headers["content-encoding"] == "gzip"
+    assert "public" in html.headers["cache-control"]
+    assert json.loads(html.content.split(START)[1].split(END)[0]) == dict(seed, server=True)
+    assert client.get("/", headers={"if-none-match": html.headers["etag"]}).status_code == 304
+    assert client.head("/").content == b""
+    fresh = client.get("/api/reader/snapshot")
+    cached = client.get(
+        "/api/reader/snapshot",
+        headers={"If-None-Match": fresh.headers["etag"], "Accept-Encoding": "identity"},
+    )
+    assert cached.status_code == 304 and cached.content == b""
+    assert cached.headers["etag"] == fresh.headers["etag"]
+    segment = client.get("/", headers={"Range": "bytes=4-7", "Accept-Encoding": "identity"})
+    assert segment.status_code == 206 and segment.content == html.content[4:8]
+
+
+def test_bounded_reads_keep_aliases_and_select_current_observation(reader):
+    client, seed, _, _ = reader
+
+    def read(kind, **params):
+        response = client.post("/api/reader/query", json=dict(key=seed["key"], kind=kind, **params))
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        return response.json()
+
+    (match,) = read("command", query="KV 缓存")["entries"]
+    assert match["day"] == DAY and match["stage"] == "classification_conflict"
+    assert "searchText" not in match
+    assert read("page", route="/") == {"version": VERSION}
+    assert read("page", route="/unknown") == {"version": None}
+    rows = read("evidence", day=DAY, limit=8)
+    assert rows["total"] == 1 and rows["entries"][0]["stage"] == "decode"
+    a, b = [read("archive", query="Alias", offset=n, limit=80) for n in (0, 80)]
+    assert len(a["entries"]) == 80 and b["total"] == a["total"] == 128
+    assert len({e["workId"] for e in a["entries"] + b["entries"]}) == 128
+    for params in (dict(limit=1000), dict(offset=-1), dict(query="x" * 513), dict(owner="x")):
+        assert (
+            client.post(
+                "/api/reader/query", json=dict(key=seed["key"], kind="archive", **params)
+            ).status_code
+            == 422
+        )
+
+
+def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reader):
+    client, seed, manager, reports = reader
+    old = client.get("/")
+    identity, _ = snapshot_build(reports)
+    activate(reports, identity)
+    manager.reload_if_changed()
+    assert manager.summary()["activeSnapshotId"] == identity
+    new = client.get("/", headers={"If-None-Match": old.headers["etag"]})
+    assert new.status_code == 200 and new.headers["etag"] != old.headers["etag"]
+    active = client.get("/api/reader/snapshot").json()
+    assert active["key"] != seed["key"]
+    assert (
+        client.post("/api/reader/query", json=dict(kind="command", key=seed["key"])).status_code
+        == 409
+    )
+    rows = client.post("/api/reader/query", json=dict(kind="command", key=active["key"])).json()[
+        "entries"
+    ]
+    assert len(rows) == 1 and rows[0]["day"] == DAY
+    activate(reports, "c" * 64)
+    manager.reload_if_changed()
+    assert manager.summary()["degraded"]
+    assert client.get("/").content == new.content

@@ -52,7 +52,7 @@ from .runtime import InstanceLock
 from .security import RequestBoundary, StaticCacheToken, error_response
 from .site_budget import SiteBudget
 from .site_budget_api import SiteBudgetBoundary
-from .web import WorkbenchStaticFiles
+from .web import WorkbenchStaticFiles, negotiate_encoding
 
 LOG = logging.getLogger(__name__)
 BACKEND_SOURCE_COMMIT = read_build_commit()
@@ -684,6 +684,12 @@ def create_app(
                 if config.feedback_cycle.enabled and feedback_scheduler is None:
                     raise ValueError("Feedback automation requires an initialized v4 agent backend")
                 if static is not None:
+                    if static.reader is not None:
+                        from .reader_delivery import reader_router
+
+                        application.include_router(
+                            reader_router(static.publication, negotiate_encoding)
+                        )
                     application.mount("/", static, name="workbench-static")
                 _maintenance(config, store, clock)
                 application.state.maintenance_failed = False
@@ -693,7 +699,10 @@ def create_app(
                     _maintenance_loop(application, config, store, clock)
                 )
                 if config.reports_dir is not None:
-                    live_reports = LiveReportsManager(config.reports_dir)
+                    live_reports = LiveReportsManager(
+                        config.reports_dir,
+                        prepare_reader=static.reader.prepare if static and static.reader else None,
+                    )
                     if static is not None:
                         static.live_reports = live_reports
                     await asyncio.to_thread(live_reports.reload_if_changed)

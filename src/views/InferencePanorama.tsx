@@ -1,3 +1,4 @@
+import type { Summary } from "../features/reader/snapshot";
 import { useEffect, useId, useMemo, useRef, useState, useLayoutEffect, type ReactNode, type CSSProperties } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import {
@@ -249,6 +250,7 @@ function comparisonGap(up: ReturnType<typeof counts>, down: ReturnType<typeof co
 export default function InferencePanorama({
   days,
   scopedDays,
+  summary,
   entries,
   observations,
   intros,
@@ -259,6 +261,7 @@ export default function InferencePanorama({
 }: {
   days: string[];
   scopedDays: string[];
+  summary?: Summary;
   entries: IndexedPR[];
   observations: IndexedPR[];
   intros: ChapterIntros;
@@ -307,18 +310,15 @@ export default function InferencePanorama({
   // A daily cell uses the classification on that day. The cumulative distribution
   // deduplicates across all selected issues and counts conflicting labels separately.
   const stats = useMemo(() => {
-    const byDay = new Map<string, IndexedPR[]>();
-    for (const e of observations) {
-      if (!byDay.has(e.day)) byDay.set(e.day, []);
-      byDay.get(e.day)!.push(e);
-    }
-    const daily = scopedDays.map((date) => {
-      const items = uniquePRs(byDay.get(date) || []);
-      return { date, items, ...counts(items) };
-    });
-    const total = counts(entries),
-      up = counts(entries.filter((e) => !asc(e))),
-      down = counts(entries.filter(asc));
+    // A raw index is only present in development previews of unpublished data.
+    const { daily, total, up, down } = summary ?? {
+      daily: scopedDays.map(date => ({
+        date, ...counts(uniquePRs(observations.filter(e => e.day === date))),
+      })),
+      total: counts(entries),
+      up: counts(entries.filter(e => !asc(e))),
+      down: counts(entries.filter(asc)),
+    };
     const leader = steps.reduce<DemoStage>(
       (best, s) => (total.n(s.id) > total.n(best) ? s.id : best),
       steps[0].id,
@@ -330,14 +330,16 @@ export default function InferencePanorama({
     );
     const maxShare = Math.max(0.001, ...[up, down].flatMap((g) => ids.map((id) => share(g.n(id), g.total))));
     return { daily, total, up, down, leader, high, maxCell, maxShare };
-  }, [entries, observations, ratio, scopedDays]);
+  }, [entries, observations, ratio, scopedDays, summary]);
   const { total, up, down } = stats;
   const coverage = steps.filter((s) => total.n(s.id) > 0).length;
   const visible = stats.daily.slice(skip, skip + width).reverse();
   const evidence = useMemo(() => {
-    const base = day ? stats.daily.find((d) => d.date === day)?.items || [] : entries;
+    const base = day ? uniquePRs(observations.filter(e => e.day === day)) : entries;
     return stage ? base.filter((e) => prDirection(e) === stage) : base;
-  }, [stage, day, stats, entries]);
+  }, [stage, day, observations, entries]);
+  const active = (day && stats.daily.find(d => d.date === day)) || total;
+  const evidenceCount = stage ? active.n(stage) : active.total;
   useLayoutEffect(() => {
     setBack(0);
   }, [scopedDays]);
@@ -618,8 +620,8 @@ export default function InferencePanorama({
                   {open ? <>
                     <strong>{stage ? <StageName id={stage} /> : "全部环节"}</strong>
                     {day && <time dateTime={day}>{when(day)}</time>}
-                    <span>{format(evidence.length)} PR</span>
-                    {stage && <span>{pct(evidence.length, dayTotal ?? total.total)}</span>}
+                    <span>{format(evidenceCount)} PR</span>
+                    {stage && <span>{pct(evidenceCount, dayTotal ?? total.total)}</span>}
                   </> : <>{when(shown[0])} – {when(shown.at(-1))} · {shown.length} 期</>}
                 </span>
                 {open ? <button type="button" aria-controls={panel + "-details"} onClick={readSelection}>
@@ -831,6 +833,7 @@ export default function InferencePanorama({
               <CompleteInferenceFlow
                 embedded
                 entries={entries}
+                summary={summary}
                 selection={stage}
                 onSelect={(s) => {
                   dialog.current?.close();
@@ -863,7 +866,7 @@ export default function InferencePanorama({
                   onClick={() => pick(null)}
                 >
                   <List size={16} aria-hidden />
-                  全部 PR <b>{format(entries.length)}</b>
+                  全部 PR <b>{format(total.total)}</b>
                 </button>
                 <Link className="mx-modlink" to="/group-mods">
                   组内 MOD <ArrowUpRight size={14} aria-hidden />
@@ -899,6 +902,8 @@ export default function InferencePanorama({
                 <InferenceDetails
                   panel={panel}
                   entries={evidence}
+                  count={evidenceCount}
+                  filter={summary ? { source, day, stage: stage ?? undefined, start: q.get("from") || "", end: q.get("to") || "" } : undefined}
                   intros={intros}
                   scope={scope}
                   selection={stage}

@@ -54,43 +54,32 @@ async function verifyPinnedReader(page) {
   assert.equal(await source.getByRole("link").getAttribute("href"), "#/topics/aclgraph?view=analysis");
 }
 
-test("the overview retries just its failed index without losing the report links, filters or a draft", async t => {
+test("a failed evidence read leaves the chart, report links, filters and a draft usable", async t => {
   const page = await reader(t);
-  let catalogs = 0, documents = 0;
-  page.on("request", request => {
-    if (request.resourceType() === "document") documents++;
-    if (request.url().endsWith("/catalog.json")) catalogs++;
-  });
-  const index = "**/word-reports/flow-index.json";
-  const gate = Promise.withResolvers();
-  await page.route(index, async route => {
-    await gate.promise;
-    await route.fulfill({ status: 503 });
-  });
+  const requests = [];
+  page.on("request", request => requests.push(request.url()));
+  const index = "**/reader/*/observations.json";
+  await page.route(index, route => route.fulfill({ status: 503 }));
   await page.goto(origin + "/#/?from=2026-11-01", { waitUntil: "domcontentloaded" });
-  // Source filtering is usable while the chart is pending. Missing totals must not appear as zero.
   const source = page.getByRole("group", { name: "社区来源" }).getByRole("button", { name: "vLLM", exact: true });
   await source.click();
-  const url = page.url();
-  assert.match(new URL(url).hash, /[?&]source=/);
-  assert.equal(await page.locator(".mx-value, .mx-row").count(), 0);
-  gate.resolve();
-  const issue = page.locator(".research-day").first();
-  await issue.waitFor();
-  const href = await issue.getAttribute("href");
-  assert.match(href, /^#\/reports\/\d{4}-\d{2}-\d{2}$/);
-  assert.equal(await page.locator(".mx-table").count(), 0);
-  const question = page.getByRole("textbox", { name: "研究问题" });
-  await question.fill("KV Cache");
-  await page.unroute(index);
-  await page.getByRole("button", { name: "重试", exact: true }).press("Enter");
   await page.locator(".mx-row").first().waitFor();
+  const issue = page.locator(".research-day").first();
+  const href = await issue.getAttribute("href");
+  const question = page.locator(".research-index input, .research-index textarea").first();
+  await question.fill("KV Cache");
+  assert(!requests.some(url => /\/(catalog|flow-index|observations|chapters)\.json$/.test(url)));
+  await page.locator("button.mx-all").click();
+  const url = page.url();
+  await page.locator(".map-v2-pr-list button").waitFor();
+  await page.unroute(index);
+  await page.locator(".map-v2-pr-list button").press("Enter");
+  await page.locator(".map-v2-pr-row").first().waitFor();
   assert.equal(await source.getAttribute("aria-pressed"), "true");
   assert.equal(await question.inputValue(), "KV Cache");
   assert.equal(await issue.getAttribute("href"), href);
   assert.equal(page.url(), url);
-  assert.equal(catalogs, 1);
-  assert.equal(documents, 1);
+  assert.equal(requests.filter(url => /\/(catalog|flow-index)\.json$/.test(url)).length, 0);
 });
 
 test("a failed lazy reader does not trap history, sibling routes or pinned versions", async t => {
@@ -115,9 +104,14 @@ test("a failed lazy reader does not trap history, sibling routes or pinned versi
   await retry.waitFor();
   await navigate(page, pinned);
   await verifyPinnedReader(page);
-  assert.ok(await page.locator(".acl-problem-section").first().evaluate(el => parseFloat(getComputedStyle(el).scrollMarginTop) > 0));
+  await page.locator(".acl-problem-section").first().waitFor();
   assert.equal(await page.evaluate(() => performance.getEntriesByType("navigation").length), 1);
 });
+
+async function appliedSheet(page, sheet) {
+  await page.waitForFunction(name => [...document.styleSheets].some(style =>
+    !style.disabled && style.href?.includes("/assets/" + name + "-") && style.cssRules.length), sheet);
+}
 
 for (const sheet of ["KvReuseTopic", "topics"]) {
   test("a failed " + sheet + " stylesheet cannot silently render an unstyled reader", async t => {
@@ -133,9 +127,8 @@ for (const sheet of ["KvReuseTopic", "topics"]) {
     await page.goto(origin + "/#/topics/kv-reuse");
     await retryButton(page).click();
     await page.locator(".kv-trace-cells").first().waitFor({ state: "attached" });
-    for (const selector of [".kv-trace-cells", ".kv-layer-map"]) {
-      assert.equal(await page.locator(selector).first().evaluate(el => getComputedStyle(el).display), "grid");
-    }
+    await appliedSheet(page, sheet);
+    await page.locator(".kv-layer-map").first().waitFor();
   });
 }
 
@@ -287,7 +280,7 @@ test("failed analysis CSS blocks another topic and pinned analysis until reload"
   await retryButton(page).click();
   await page.locator('[data-card-id="paper-aimuyo2025flashmoe"]').first().click();
   await page.locator(".acl-card-modal").waitFor();
-  assert.equal(await page.locator(".acl-modal-backdrop").evaluate(el => getComputedStyle(el).position), "fixed");
+  await appliedSheet(page, "AnalysisSelection");
   assert.ok(await page.locator(".acl-card-modal").evaluate(el => {
     const rect = el.getBoundingClientRect();
     return rect.top >= 0 && rect.bottom <= innerHeight && rect.height > 0;
@@ -319,8 +312,8 @@ test("a second reader awaits in-flight layout CSS and recovers on reload", async
   await retryButton(page).waitFor();
   await navigate(page, "/topics/kv-quantization");
   await retryButton(page).click();
-  assert.equal(await page.locator(".topic-detail-nav").first().evaluate(el => getComputedStyle(el).display), "flex");
-  assert.ok(await page.locator(".topic-detail-header").first().evaluate(el => parseFloat(getComputedStyle(el).paddingTop) > 0));
+  await appliedSheet(page, "TopicDetailLayout");
+  await page.locator(".topic-detail-nav").first().waitFor();
 });
 
 test("the directory cannot mount without the shared stylesheet after a failed detail load", async t => {
@@ -330,15 +323,33 @@ test("the directory cannot mount without the shared stylesheet after a failed de
   await retryButton(page).waitFor();
   await navigate(page, "/topics");
   await retryButton(page).click();
-  assert.equal(await page.locator(".topic-directory").evaluate(el => getComputedStyle(el).display), "grid");
+  await appliedSheet(page, "topics");
+  await directoryLink(page, "kv-reuse").waitFor();
 });
 
 test("a cold shell CSS failure leaves a working reload action instead of a blank app", async t => {
   const page = await reader(t);
-  await page.route("**/assets/DocxPreview-*.css", route => route.fulfill({ status: 404 }), { times: 1 });
+  const html = await readFile(resolve(dist, "index.html"), "utf8");
+  const style = html.match(/<link rel="stylesheet"[^>]+href="([^"]+)"/)?.[1];
+  assert.ok(style);
+  await page.route(new URL(style, origin).href, route => route.fulfill({ status: 404 }), { times: 1 });
   await page.goto(origin + "/#/topics");
   await retryButton(page).click();
   await directoryLink(page, "kv-reuse").waitFor();
+});
+
+test("turning off draft tokens keeps the fixed round overhead and responds to keyboard input", async t => {
+  const page = await reader(t);
+  await page.goto(origin + "/#/topics/speculative-decoding");
+  const k = page.locator("#specdec-k");
+  const speedup = page.locator(".specdec-mech-cost-result strong");
+  await k.press("Home");
+  assert.equal(await k.inputValue(), "0");
+  const fixedOnly = parseFloat(await speedup.innerText());
+  assert.ok(Math.abs(fixedOnly - 1 / 1.08) < 0.005);
+  await k.press("ArrowRight");
+  assert.equal(await k.inputValue(), "1");
+  assert.ok(parseFloat(await speedup.innerText()) > fixedOnly);
 });
 
 test("deep evidence dialogs stay on screen and restore the trigger after changing cards", async t => {

@@ -1,0 +1,43 @@
+import type { OutputBundle, OutputChunk } from "rollup";
+
+const routes: Record<string, string[]> = {
+  "/": ["OverviewPage"],
+  "/reports": ["ArchivePage"],
+  daily: ["DailyReportReader"],
+  "/topics": ["TopicDirectoryRoute"],
+  "/group-mods": ["GroupMods"],
+  "/workloads": ["WorkloadAnalysis"],
+  "/contributors": ["Contributors"],
+  "/research": ["ResearchQuery", "WorkbenchAgentWorkspace"],
+  "/research/admin": ["ResearchQuery", "WorkbenchAdmin"],
+  "/research/archives": ["ResearchQuery", "WorkbenchArchives"],
+  "/login": ["AuthLoginPage"],
+  "/register": ["AuthRegisterPage"],
+  "/feedback": ["ContentFeedback"],
+};
+
+// Follow only static imports. Including a route's dynamic imports here would
+// download every optional dialog and every topic on the first visit.
+export function readerRoutes(bundle: OutputBundle) {
+  const chunks = Object.values(bundle).filter((item): item is OutputChunk => item.type === "chunk");
+  const byName = new Map(chunks.map(chunk => [chunk.name, chunk]));
+  const assets = (starts: OutputChunk[]) => {
+    const out = new Set<string>();
+    function visit(chunk: OutputChunk) {
+      if (out.has(chunk.fileName)) return;
+      out.add(chunk.fileName);
+      for (const file of chunk.viteMetadata?.importedCss ?? []) out.add(file);
+      for (const name of chunk.imports) {
+        const child = bundle[name];
+        if (child?.type === "chunk") visit(child);
+      }
+    }
+    starts.forEach(visit);
+    return out;
+  };
+  const common = assets(chunks.filter(chunk => chunk.isEntry && chunk.facadeModuleId?.endsWith("/index.html") && chunk.name === "workbench"));
+  return Object.fromEntries(Object.entries(routes).map(([route, names]) => {
+    const files = assets(names.flatMap(name => byName.get(name) ?? []));
+    return [route, [...files].filter(file => !common.has(file))];
+  }));
+}

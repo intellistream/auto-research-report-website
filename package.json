@@ -13,7 +13,7 @@
     "typecheck": "tsc -b",
     "check:public-pages": "node scripts/check-public-pages.mjs",
     "test:unit": "vitest run --exclude src/pages/workbench-phase2c-fullstack-e2e.test.tsx",
-    "test:workbench-fullstack": "vitest run src/pages/workbench-phase2c-fullstack-e2e.test.tsx",
+    "test:workbench-fullstack": "vitest run src/pages/workbench-phase2c-fullstack-e2e.test.tsx && node --test scripts/tests/reader-delivery.node.mjs",
     "preview": "vite preview --host 0.0.0.0",
     "check:topic-survey": "node scripts/check-topic-surveys.mjs",
     "predev": "npm run check:topic-survey && node scripts/prepare-catalog.mjs && npm run check:group-mods",

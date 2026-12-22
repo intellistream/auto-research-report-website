@@ -1526,7 +1526,7 @@ def test_app_lifespan_poll_health_and_shutdown(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "_maintenance", lambda *a: None)
     monkeypatch.setattr(app_module, "_generation_storage_ready", lambda _: True)
     manager = LiveReportsManager(reports)
-    monkeypatch.setattr(app_module, "LiveReportsManager", lambda _: manager)
+    monkeypatch.setattr(app_module, "LiveReportsManager", lambda _, **options: manager)
     app = create_app(
         config=config,
         auth_config=AuthConfig(ORIGIN, "client", "secret", bootstrap_github_id=1),

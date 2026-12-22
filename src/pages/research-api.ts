@@ -1,3 +1,4 @@
+import { readerUrl } from "../features/reader/links";
 import { createResearchApiResolver, ResearchEndpointUnavailableError } from "./research-endpoint";
 
 type ResearchStatus = "queued" | "running" | "complete" | "failed";
@@ -44,11 +45,7 @@ export function researchTaskHref(id: string, pageUrl: string) {
   if (!isResearchTaskId(id)) throw new Error("调研任务链接无效。");
   const url = new URL(pageUrl);
   if (!["http:", "https:"].includes(url.protocol)) throw new Error("调研任务链接无效。");
-  url.username = "";
-  url.password = "";
-  url.search = "";
-  url.hash = "/research?" + new URLSearchParams({ task: id.toLowerCase() }).toString();
-  return url.href;
+  return readerUrl("/research?" + new URLSearchParams({ task: id.toLowerCase() }), pageUrl).href;
 }
 
 export function researchApiBase(configured: string | undefined, origin: string) {

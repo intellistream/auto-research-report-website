@@ -231,7 +231,7 @@ test("real publisher preserves pixels-only archives, accepts live content, and r
   try {
     for (const path of [
       "src", "schemas", "public", "topics", "workloads", "index.html", "vite.config.ts", "package-lock.json", "package.json",
-      "server/src/research_workbench/comment_emoji.json",
+      "server/src/research_workbench/comment_emoji.json", "server/src/research_workbench/reader_index.py",
       "data/group-research/inference-stage-mapping.v1.json", "data/group-research/research-atlas.v1.json",
       "data/group-research/research-audit.v3.json", "data/group-research/research-comparisons.v1.json",
     ])
@@ -242,6 +242,8 @@ test("real publisher preserves pixels-only archives, accepts live content, and r
     for (const file of [
       "freeze-public-pages.mjs", "check-public-pages.mjs", "check-public-reader-notes.mjs",
       "public-feedback-release.mjs", "local-file-upload-proxy.ts", "workload-modules.ts",
+      "reader-publication.ts", "reader-bootstrap.js", "reader-routes.ts", "reader-renderer.ts",
+      "render-reader.tsx", "compile_reader.py",
     ])
       await cp(join(root, "scripts", file), join(dir, "scripts", file));
     await write("src/main.tsx", shell);

@@ -1,3 +1,4 @@
+import { currentReaderPath, readerLink } from "../features/reader/links";
 import { ConfirmDialog } from "./workbench-ui";
 import { loginRouteFor } from "./workbench-navigation";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
@@ -89,7 +90,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
   const apiRef = useRef<WorkbenchNotesApi | null>(null);
   apiRef.current = state ? new WorkbenchNotesApi(state.api) : null;
   const login = import.meta.env.VITE_WORKBENCH_MODE === "enabled"
-    ? "#" + loginRouteFor(window.location.hash.slice(1) || "/")
+    ? readerLink(loginRouteFor(currentReaderPath()))
     : workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PrivateNoteItem[]>([]);

@@ -1,3 +1,4 @@
+import type { Scope } from "../features/reader/query";
 import { useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { ChevronDown, ChevronUp, ArrowUpRight, X, BookOpen, List } from "lucide-react";
@@ -13,6 +14,8 @@ const stages = Object.keys(inferenceDemos) as DemoStage[];
 
 export function InferenceDetails({
   entries,
+  count = entries.length,
+  filter,
   intros = {},
   selection,
   select,
@@ -25,6 +28,8 @@ export function InferenceDetails({
   changeView,
 }: {
   entries: IndexedPR[];
+  count?: number;
+  filter?: Scope;
   intros?: ChapterIntros;
   selection: Stage | null;
   select: (stage: Stage | null) => void;
@@ -123,7 +128,7 @@ export function InferenceDetails({
               </button>
               <button type="button" aria-pressed={!showingGuide} onClick={() => changeView?.("pr")}>
                 <List size={16} />
-                PR 明细 <b>{entries.length.toLocaleString("en-US")}</b>
+                PR 明细 <b>{count.toLocaleString("en-US")}</b>
               </button>
             </div>
           )}
@@ -151,7 +156,7 @@ export function InferenceDetails({
             }}
             onChangeCapture={resetReaderScroll}
             className="mx-related"
-            aria-label={`查看 ${entries.length} 条实际 PR`}
+            aria-label={`查看 ${count} 条实际 PR`}
           >
             <div className="mx-pr-summary">
               {day && (
@@ -165,7 +170,7 @@ export function InferenceDetails({
                   </Link>
                 </div>
               )}
-              {stage && (!day || chapter?.day === day) && (
+              {!filter && stage && (!day || chapter?.day === day) && (
                 <ChapterIntro chapter={chapter || undefined} omitIntroPrefix />
               )}
               {selection === "classification_conflict" && (
@@ -175,6 +180,9 @@ export function InferenceDetails({
             <PRList
               key={scope}
               items={entries}
+              filter={filter}
+              enabled={!showingGuide}
+              showChapter={!!stage}
               searchLabel={stage ? "搜索所选环节 PR" : "搜索 PR"}
               emptyMessage={day ? "当日所选范围没有收录 PR。" : "当前日期与来源范围内没有匹配的 PR。"}
             />

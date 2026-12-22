@@ -1,3 +1,6 @@
+import { usePublication } from "../features/reader/snapshot";
+import { useReaderQuery } from "../features/reader/query";
+import { matchCommandPR } from "../features/reader/search";
 import { sources } from "../navigation-terms";
 import stageNames from "../inference-stages.json";
 import { navigationTerm, normalizeTerms } from "../navigation-terms";
@@ -18,8 +21,6 @@ import { DISTRIBUTED_PARALLEL_PROBLEMS, DISTRIBUTED_PARALLEL_PATH } from "../pag
 import { topicsInDisplayOrder } from "../pages/topic-order";
 import { matchingReadings, researchCategories, researchOrder } from "../pages/kv-research-reading";
 import { KV_DESCRIPTION, KV_PATH, KV_PROBLEMS, kvAnalysisLink, kvReadingPath } from "../pages/kv-reuse";
-
-const normalizePRSearch = (value: string) => normalizeTerms(value).replace(/[-_\u2010-\u2015]+/g, " ").replace(/\s+/g, " ").trim();
 
 const pipelineTopicSearchEntry = {
   id: "pipeline-reordering", title: "流水线优化",
@@ -66,13 +67,14 @@ type SearchResultItem = {
   to: string;
 };
 
-export function computeCommandSearchResults({ query, category, topics, days, catalog, deduplicatedPRs, mods, aclProblems }: {
+export function computeCommandSearchResults({ query, category, topics, days, catalog, deduplicatedPRs, matched = false, mods, aclProblems }: {
   query: string;
   category: SearchCategory;
   topics?: ReadonlyArray<Pick<TopicIndex["topics"][number], "id" | "title" | "description">>;
   days: string[];
   catalog?: Catalog;
   deduplicatedPRs: ReturnType<typeof uniquePRs>;
+  matched?: boolean;
   mods: Parameters<typeof searchMods>[0];
   aclProblems: readonly AclGraphProblem[];
 }): SearchResultItem[] {
@@ -304,16 +306,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
           to: `${DISTRIBUTED_PARALLEL_PATH}?${params}` });
       }
     }
-    const prNeedle = normalizePRSearch(needle);
-    const matchedPRs = needle
-      ? deduplicatedPRs.filter((item) => {
-          const prNum = item.workId.split("#").at(-1) ?? "";
-          const repoName = item.workId.includes("vllm-ascend") ? "vllm-ascend ascend 昇腾" : "vllm upstream";
-          const stageName = stageLabels[item.stage] ?? item.stage;
-          return !!prNeedle && normalizePRSearch(`${item.title} ${item.originalTitle ?? ""} ${item.searchText ?? ""} ${prNum} ${item.day} ${repoName} ${stageName} ${item.number}`)
-            .includes(prNeedle);
-        })
-      : deduplicatedPRs.slice(0, 8);
+    const matchedPRs = matched ? deduplicatedPRs : deduplicatedPRs.filter(item => matchCommandPR(item, needle));
 
     for (const pr of matchedPRs.slice(0, category === "pr" ? 40 : needle ? 18 : 6)) {
       const isAscend = pr.workId.includes("vllm-ascend");
@@ -364,8 +357,9 @@ export interface CommandSearchModalProps {
 
 export default function CommandSearchModal({ open, onClose, days, catalog, initialQuery = "" }: CommandSearchModalProps) {
   const [attempts, setAttempts] = useState({ report: 0, mod: 0, pr: 0, topic: 0 });
-  const fallbackCatalog = useJson<Catalog>(open && !catalog ? "catalog.json" : undefined, { attempt: attempts.report });
-  const resolvedCatalog = catalog || fallbackCatalog?.data;
+  const reader = usePublication();
+  const fallbackCatalog = useJson<Catalog>(open && !reader && !catalog ? "catalog.json" : undefined, { attempt: attempts.report });
+  const resolvedCatalog = reader?.catalog ?? catalog ?? fallbackCatalog?.data;
   const resolvedDays = days.length ? days : Object.keys(resolvedCatalog?.days || {}).sort().reverse();
   const modIndex = useFullModSearchIndex(open, attempts.mod);
   const [query, setQuery] = useState(initialQuery);
@@ -376,8 +370,15 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
 
-  const flowResult = useJson<FlowIndex>(open ? "flow-index.json" : undefined, { attempt: attempts.pr });
-  const topicResult = useJson<TopicIndex>(open ? "topics.json" : undefined, { attempt: attempts.topic });
+  const wantPR = open && (category === "all" || category === "pr");
+  const wantTopics = open && (category === "all" || category === "topic");
+  const previewFlow = useJson<FlowIndex>(import.meta.env.DEV && !reader && wantPR ? "flow-index.json" : undefined, { attempt: attempts.pr });
+  const previewTopics = useJson<TopicIndex>(!reader && wantTopics ? "topics.json" : undefined, { attempt: attempts.topic });
+  const needle = query.trim().replace(/^#\s*/, "");
+  const matches = useReaderQuery(wantPR ? { kind: "command", query: needle, limit: category === "pr" ? 40 : needle ? 18 : 6 } : undefined, attempts.pr);
+  const directory = useReaderQuery(wantTopics ? { kind: "topics" } : undefined, attempts.topic);
+  const flowResult = reader ? matches : previewFlow;
+  const topicResult = reader ? directory : previewTopics;
 
   useEffect(() => {
     if (!open) return;
@@ -399,18 +400,18 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   const deduplicatedPRs = useMemo(() => {
     const raw = flowResult?.data?.entries;
     if (!Array.isArray(raw)) return [];
-    return uniquePRs(raw);
-  }, [flowResult?.data]);
+    return reader ? raw : uniquePRs(raw);
+  }, [flowResult?.data, reader]);
 
-  const knownPrCount = useMemo(() => new Set([
+  const knownPrCount = useMemo(() => reader?.seed.searchCount ?? new Set([
     ...deduplicatedPRs.map(pr => pr.workId),
     ...DISTRIBUTED_PARALLEL_PROBLEMS.flatMap(problem => problem.prs.map(pr => pr.prId)),
-  ]).size, [deduplicatedPRs]);
+  ]).size, [deduplicatedPRs, reader]);
 
   const results = useMemo(() => computeCommandSearchResults({
     query, category, topics: topicResult?.data?.topics, days: resolvedDays, catalog: resolvedCatalog,
-    deduplicatedPRs, mods: modIndex.data?.modSearchIndex || [], aclProblems: ACLGRAPH_PROBLEMS,
-  }), [resolvedCatalog, category, resolvedDays, deduplicatedPRs, query, topicResult?.data, modIndex.data]);
+    deduplicatedPRs, matched: !!reader, mods: modIndex.data?.modSearchIndex || [], aclProblems: ACLGRAPH_PROBLEMS,
+  }), [reader, resolvedCatalog, category, resolvedDays, deduplicatedPRs, query, topicResult?.data, modIndex.data]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -495,7 +496,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
           {(
             [
               ["all", "全部"],
-              ["pr", `工程 PR (${knownPrCount}${flowResult?.data ? "" : " 已知"})`],
+              ["pr", `工程 PR (${knownPrCount}${reader || flowResult?.data ? "" : " 已知"})`],
               ["report", `日报期次 (${resolvedDays.length})`],
               ["topic", "专题与推理环节"],
               ["mod", "组内 MOD"],
