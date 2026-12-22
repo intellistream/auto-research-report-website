@@ -1,4 +1,5 @@
 import { Activity, BookOpen, Box, Columns2, Compass, Database, Layers, LayoutDashboard, SlidersHorizontal, TrendingUp } from "lucide-react";
+import { usesPaths } from "../reader/links";
 
 export const sections = [
   { key: "home", title: "负载概览", icon: LayoutDashboard },
@@ -14,7 +15,15 @@ export const sections = [
 ];
 
 export function workspacePath(route = "") {
-  return !route || route === "home" ? "/workloads" : "/workloads/" + route;
+  // A package ID can itself contain slashes. Use a reversible path segment
+  // on the server, where encoded path separators are intentionally blocked.
+  const path = usesPaths() ? route.replaceAll("~", "~~").replaceAll("%", "~") : route;
+  return !route || route === "home" ? "/workloads" : "/workloads/" + path;
+}
+
+export function workspaceRoute(path: string) {
+  const route = path.replace(/^\/workloads\/?/, "").replace(/\/$/, "") || "home";
+  return usesPaths() ? route.replace(/~~|~(?=[a-f0-9]{2})/gi, token => token === "~~" ? "~" : "%") : route;
 }
 
 export function activeSection(key: string) {

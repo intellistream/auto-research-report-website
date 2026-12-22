@@ -80,7 +80,8 @@ export function mountTrends(host,studio,snapshot){
   const focus=host.querySelector("#fr-focus");
   if(!focus)return;
   function refresh(){
-    const id=host.querySelector('#fr-nav a[aria-current="page"]')?.hash.split("/").at(-1);
+    const active=host.querySelector('#fr-nav a[aria-current="page"]');
+    const id=(active?.dataset.workloadTarget||active?.hash)?.split("/").at(-1);
     const root=focus.querySelector(".evo-head");
     const period=snapshot.evolution.frontier?.periods?.[id];
     const from=focus.querySelector("#tp-from"),to=focus.querySelector("#tp-to"),measure=focus.querySelector("#tp-metric");

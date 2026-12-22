@@ -1,8 +1,8 @@
 # 负载分析
 
-主站和 Pages 的入口均为 `#/workloads`。从数据集找负载，或从优化方向、MOD 反查配置。详情页给出机制依据、适用条件和服务器命令。推荐顺序表示建议试验的顺序，不能推断已经加速。
+主站入口为 `/workloads`，Pages 保留 `#/workloads`。从数据集找负载，或从优化方向、MOD 反查配置。详情页给出机制依据、适用条件和服务器命令。推荐顺序表示建议试验的顺序，不能推断已经加速。
 
-主站的 React 页面在 `src/pages/WorkloadAnalysis.tsx`，目录、概览和工具在 `src/features/workloads`。Vite 通过 `scripts/workload-modules.ts` 从校验过的发行包提取轻量索引。首次打开研究详情或实验命令时才加载完整离线数据和渲染器。渲染器在自己的 Shadow DOM 中运行，使用主站路由，未在浏览器全局注册 Studio 或第二套路由监听。匿名流量和导入的结果不写入链接或本地存储。
+主站的 React 页面在 `src/pages/WorkloadAnalysis.tsx`，目录、概览和工具在 `src/features/workloads`。Vite 通过 `scripts/workload-modules.ts` 从校验过的发行包提取轻量索引。打开研究详情时，独立线程按路由读取经过内容校验的数据。演进、构造和结果比较各自只装载相关模块。图表按实验配置和因素取数。渲染器在自己的 Shadow DOM 中运行，使用主站路由，未在浏览器全局注册 Studio 或第二套路由监听。匿名流量和导入的结果不写入链接或本地存储。
 
 ## 技术方向导航
 
@@ -14,7 +14,7 @@
 
 ## 验证入口
 
-- `#/workloads/library` 搜索 FrontierScience 或 GSM8K，切换数据集并进入相关负载。下列短地址均为旧版片段，在主站使用时将开头的 `#` 替换为 `#/workloads/`。
+- `#/workloads/library` 搜索 FrontierScience 或 GSM8K，切换数据集并进入相关负载。下列短地址均为旧版片段，使用旧书签可将开头的 `#` 替换为 `#/workloads/`。主站会将片段链接规范化为可刷新的路径。实验 ID 中的 `%2F` 对应路径中的 `~2F`，原有的 `~` 转义成 `~~`。
 - `#instances/detail/catalog%2FE02%2Feviction` 查看推荐与仓库，展开「选择实验方案与获取服务器命令」，选择实现后核对两组命令。
 - `#recipe` 选择自然语言、手动输入或例句。用 GSM8K 和 LongBench 做 60% 与 40% 的混合，20 条应分为 12 和 8 条。还可配置共享前缀、图文、分来源长度和发送时间。在获准服务器独立核验和构造。
 - #report 先选要分析的业务指标。用单独的输出长度、完整的四个基础字段或混合会话与检索字段试用。切换接入业务代码和已有日志，检查下载的 workload_trace.py 中 SELECTED 与勾选项一致。
@@ -36,6 +36,6 @@
 
 在负载研究仓 workload-preparation 目录执行 `python tools/export_report_site.py <审核过的工作台发行包> <本站源码根目录>`。它提取离线统计数据，按工作台入口清单拼接前端代码，生成 workloads 下的 index.html、assets.json 和 workloads/assets 下的四项资源（含公开采集器）。index.html 同时提供研究详情的 DOM 模板，portal.js 负责把原有书签转到主站，portal.css 保留研究视图的基础样式。workspace.js 把构造、流量分析、实验记录、演进和安装指南接到同一份主站会话。仅提交审核后的派生资源。不得拷贝发行包、原件、私有服务配置或用户报告。
 
-重新导出后，检查入口仍加载 `portal.js` 并提供 `#overview`、`.studio-mode`、`#toast`。如果发行包更改了启动逻辑或路由接口，同步检查 `studioModule` 和 `studio.ts`。回归测试会将全部目录链接逐条对照原发行包。高级目录通过 `directory-controls.js` 接入筛选、清空和结果计数。切换目录后，核对清空关键词能保留分类，并检查明暗主题是否跟随主站。
+重新导出后，检查入口仍加载 `portal.js` 并提供 `#overview`、`.studio-mode`、`#toast`。如果发行包更改了启动逻辑或路由接口，同步检查 `scripts/workload-compiler.ts`、`scripts/workload-data.ts` 和 `studio.ts`。编译器只解析固定发行包的语法与数据，启动接口不符时构建失败。回归测试会将全部目录链接逐条对照原发行包。高级目录通过 `directory-controls.js` 接入筛选、清空和结果计数。切换目录后，核对清空关键词能保留分类，并检查明暗主题是否跟随主站。
 
 `studio-copy.js` 通过现有视图更新监听器精简离线界面文案。静态说明按原文匹配，动态计数只处理指定字段。发行包升级后检查六个演进主题、切换参数后的组数与样本数，以及优化方向中的同一组证据。原始数据、报告和实验命令保留原文。

@@ -3,22 +3,23 @@ import { resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import type { Plugin } from "vite";
+import { configurations, destination, splitWorkloads } from "./workload-data";
+import type { parseProgram } from "./workload-compiler";
 import pins from "../workloads/assets.json";
 
-type Recipe = {
+export type Recipe = {
   direction: string; use: string; stage: string; label: string; route: string; sources: string[];
   local: { mode: string; pool?: string; filters?: { min_input_tokens: number; max_input_tokens: number }; max_new_tokens?: number };
 };
-type Snapshot = {
+export type Snapshot = {
   sources: { id: string; category: string }[];
-  direction_index: { directions: { id: string; title: string; question: string; uses: { id: string; title: string }[] }[] };
+  direction_index: { directions: { id: string; title: string; question: string; uses: { id: string; title: string; required: string[]; injectable: string[]; auxiliary: string[]; must_measure: string[] }[] }[] };
   factor_index: { factors: { id: string; name: string; ref: string }[] };
   factor_guide: { cards: Record<string, { rule: string }> };
   mod_routes: { rows: { id: string; name: string; uses: string[] }[] };
   use_coverage: { records: Recipe[] };
 };
 
-// Match Studio's identity rule: two uses of one configuration share a single entry.
 type ResearchGroup = {id: string; name: string; questions: {id: string; name: string}[]};
 function researchQuestions(source: string) {
   // The same signed-off directory as build_public_mcp.py. Never evaluate the bundle.
@@ -32,25 +33,17 @@ function researchQuestions(source: string) {
   })));
 }
 
-export function projectDirectory(data: Snapshot, source: string) {
-  const configurations = new Map<string, { title: string; key: string; sources: string[]; uses: string[] }>();
+// Match Studio's identity rule: two uses of one configuration share a single entry.
+export function projectDirectory(data: Snapshot, source = read("app.js").toString("utf8")) {
   const names: Record<string, string> = {
     eviction: "同一对话集中与交替访问", prefill: "长短请求先后到达", mixed: "图文与纯文本混合请求",
     "locomo-shared": "同一对话共享前缀", "longwriter-budget": "长回复与输出预算", "ultrachat-consecutive": "多轮对话连续访问",
   };
-  for (const { stage, local, direction, use, sources, label, route } of data.use_coverage.records) {
-    if (stage !== "verified_generation") continue;
-    const identity = JSON.stringify(local, (_, v) => v && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
-    const key = local.mode === "pool_recipe" && local.pool === "LONGALPACA"
-      ? "profiles/LONGALPACA/band/" + [local.filters!.min_input_tokens, local.filters!.max_input_tokens, local.max_new_tokens].join("!")
-      : route;
-    if (!configurations.has(identity)) configurations.set(identity, { title: names[label] || label, key, sources, uses: [] });
-    configurations.get(identity)!.uses.push(direction + "/" + use);
-  }
   return {
     questions: researchQuestions(source),
-    configurations: [...configurations.values()],
+    configurations: configurations(data.use_coverage.records).map(({ entry, uses }) => ({
+      title: names[entry.label] || entry.label, key: destination(entry), sources: entry.sources, uses,
+    })),
     sources: data.sources.map(({ id, category }) => ({ id, category })),
     directions: data.direction_index.directions.map(({ id, title, question, uses }) =>
       ({ id, title, question, uses: uses.map(u => ({ id: u.id, title: u.title })) })),
@@ -60,50 +53,60 @@ export function projectDirectory(data: Snapshot, source: string) {
   };
 }
 
-// The upstream snapshot is an offline distribution, not an npm package.
-// Keep it byte-for-byte on disk. Expose its renderer without global startup,
-// history or document listeners. Fail at build time if its interface changes.
-export function studioModule(source: string) {
-  const boot = source.lastIndexOf("  start().catch(");
-  const startup = source.lastIndexOf("(() => {", boot);
-  const router = "Studio.router = { go, mount, remember, datasetRoute };";
-  if (startup < 0 || !source.slice(startup, boot).includes("    router.mount();") || !source.includes(router) || !source.includes("window.Studio = {"))
-    throw Error("负载工作台发行包的入口已变更，请检查适配器");
-  return [
-    "export default function createStudio(window, document) {",
-    "let Studio; const { location, history } = window;",
-    source.slice(0, startup)
-      .replace("window.Studio = {", "Studio = {")
-      .replace(router, "Studio.router = { go, render, remember, datasetRoute };"),
-    "return " + source.slice(startup, boot).replace("    router.mount();", ""),
-    "return start().then(() => Studio); })();",
-    "}",
-  ].join("\n");
+function read(name: "catalog.json.gz" | "app.js") {
+  const bytes = readFileSync(resolve("workloads/assets", name));
+  if (createHash("sha256").update(bytes).digest("hex") !== pins[name])
+    throw Error("工作台资源与校验清单不一致 " + name);
+  return bytes;
 }
 
 export function workloadModules(): Plugin {
-  const directory = "virtual:workload-directory", engine = "virtual:workload-engine";
+  const directory = "virtual:workload-directory", manifest = "virtual:workload-manifest";
+  const prefix = "virtual:workload-part/", renderers = "virtual:workload-engine/";
+  let data: Snapshot | undefined;
+  let code: ReturnType<typeof parseProgram> | undefined;
+  let pieces: ReturnType<typeof splitWorkloads> | undefined;
+  let dev = false;
   return {
     name: "workload-offline-modules",
     resolveId(id) {
-      if (id === directory || id === engine) return "\0" + id;
+      if (id === directory || id === manifest || id.startsWith(prefix) || id.startsWith(renderers))
+        return "\0" + id;
     },
-    load(id) {
-      if (id !== "\0" + directory && id !== "\0" + engine) return;
-      const name = id === "\0" + directory ? "catalog.json.gz" : "app.js";
-      const path = resolve("workloads/assets", name);
-      this.addWatchFile(path);
-      const bytes = readFileSync(path);
-      if (createHash("sha256").update(bytes).digest("hex") !== pins[name])
-        throw Error("工作台资源与校验清单不一致 " + name);
-      if (name === "app.js") return studioModule(bytes.toString("utf8"));
-      const renderer = resolve("workloads/assets/app.js");
-      this.addWatchFile(renderer);
-      const source = readFileSync(renderer);
-      if (createHash("sha256").update(source).digest("hex") !== pins["app.js"])
-        throw Error("研究方向目录与校验清单不一致");
-      const summary = projectDirectory(JSON.parse(gunzipSync(bytes).toString("utf8")), source.toString("utf8"));
-      return "export default " + JSON.stringify(summary);
+    configureServer(server) {
+      dev = true;
+      server.middlewares.use((req, res, next) => {
+        const path = req.url?.split("?")[0].replace(/^\//, "");
+        const body = path && pieces?.files.get(path);
+        if (!body) return next();
+        res.setHeader("Content-Type", "application/json");
+        res.end(body);
+      });
     },
+    watchChange(path) {
+      if (path.startsWith(resolve("workloads/assets") + "/")) {
+        data = code = pieces = undefined;
+      }
+    },
+    async load(id) {
+      if (!id.startsWith("\0virtual:workload-")) return;
+      const key = id.slice(1);
+      this.addWatchFile(resolve("workloads/assets/catalog.json.gz"));
+      this.addWatchFile(resolve("workloads/assets/app.js"));
+      data ??= JSON.parse(gunzipSync(read("catalog.json.gz")).toString("utf8")) as Snapshot;
+      if (key === directory) return "export default " + JSON.stringify(projectDirectory(data));
+      const compiler = await import("./workload-compiler");
+      code ??= compiler.parseProgram(read("app.js").toString("utf8"));
+      if (key.startsWith(prefix)) return code.blocks.get(key.slice(prefix.length));
+      if (key.startsWith(renderers)) return code.renderer(key.slice(renderers.length));
+      if (key === manifest) {
+        pieces ??= splitWorkloads(data, code.assets);
+        if (!dev) for (const [fileName, source] of pieces.files) {
+          this.emitFile({ type: "asset", fileName, source });
+        }
+        return "export default " + JSON.stringify(pieces.manifest);
+      }
+    },
+    closeBundle() { data = code = pieces = undefined; },
   };
 }

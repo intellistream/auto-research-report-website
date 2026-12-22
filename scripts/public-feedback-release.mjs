@@ -108,7 +108,8 @@ export async function readerInputs(base = root) {
     }
   }
   for (const path of ["src", "public", "schemas", "topics"]) await visit(path);
-  entries.push("scripts/reader-publication.ts", "scripts/reader-bootstrap.js", "scripts/reader-renderer.ts",
+  entries.push("scripts/workload-modules.ts", "scripts/workload-data.ts", "scripts/workload-compiler.ts", "workloads/assets.json",
+    "scripts/reader-publication.ts", "scripts/reader-bootstrap.js", "scripts/reader-renderer.ts",
     "scripts/reader-routes.ts", "scripts/render-reader.tsx", "scripts/compile_reader.py", "server/src/research_workbench/reader_index.py",
     "index.html", "vite.config.ts", "package-lock.json", "scripts/freeze-public-pages.mjs",
     "scripts/public-feedback-release.mjs", "data/group-research/inference-stage-mapping.v1.json",

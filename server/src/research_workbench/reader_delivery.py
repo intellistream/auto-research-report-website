@@ -26,7 +26,7 @@ MOUNT = b'<div id="root"></div>'
 ROUTE = re.compile(
     r"/(?:reports(?:/(?:latest|[0-9]{4}-[0-9]{2}-[0-9]{2}))?"
     r"|(?:topics|group-mods)(?:/[a-z0-9-]+)?|contributors"
-    r"|workloads(?:/[a-zA-Z0-9_~-]+)*|feedback(?:-source/[a-z0-9-]+)?"
+    r"|workloads(?:/[a-zA-Z0-9_~!@.-]+)*|feedback(?:-source/[a-z0-9-]+)?"
     r"|research(?:/archives|/admin)?|login|register)/?"
 )
 PRIVATE = {"/research", "/research/admin", "/research/archives", "/login", "/register", "/feedback"}

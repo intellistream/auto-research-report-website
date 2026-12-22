@@ -4,11 +4,44 @@ import { RefreshCw } from "lucide-react";
 
 type Workspace = Awaited<ReturnType<typeof import("./studio").createWorkspace>>;
 export function session() {
-  let pending: Promise<Workspace> | undefined;
-  return () => pending ??= import("./studio").then(m => m.createWorkspace()).catch(error => {
-    pending = undefined;
-    throw error;
-  });
+  // Keep the current view only. A switched tab cancels both network reads
+  // and JSON parsing; no late failure can evict the replacement workspace.
+  let active: {
+    key: string; controller: AbortController; promise: Promise<Workspace>;
+    current: AbortSignal; ready: boolean;
+  } | undefined;
+  return (route: string, signal: AbortSignal) => {
+    const key = route.split("/")[0] === "growth" ? "growth" : route;
+    // The comparison plan is held only in the renderer that created it.
+    // Retain that renderer for this transition. Leaving comparison discards the
+    // plan together with the imported reports, even when navigating back.
+    if (key === "runs/compare" && active?.ready && /^(instances|recipe|profiles)(\/|$)/.test(active.key))
+      active.key = key;
+    if (key !== active?.key) {
+      active?.controller.abort();
+      const controller = new AbortController();
+      const promise = import("./studio").then(module => {
+        controller.signal.throwIfAborted();
+        return module.createWorkspace(route, controller.signal);
+      }).then(workspace => {
+        if (active?.controller === controller) active.ready = true;
+        return workspace;
+      }).catch(error => {
+        if (active?.controller === controller) active = undefined;
+        throw error;
+      });
+      active = { key, controller, promise, current: signal, ready: false };
+    }
+    const selected = active;
+    selected.current = signal;
+    signal.addEventListener("abort", () => queueMicrotask(() => {
+      if (active === selected && selected.current === signal) {
+        active = undefined;
+        selected.controller.abort();
+      }
+    }), { once: true });
+    return selected.promise;
+  };
 }
 
 export type LoadWorkspace = ReturnType<typeof session>;
@@ -25,7 +58,7 @@ export function ResearchView({ load, route, recipe }: { load: LoadWorkspace; rou
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [attempt, retry] = useState(0);
   useEffect(() => {
-    let cancelled = false;
+
     // A picker may have already rendered its new selection and merely
     // replaced the URL. Reattaching here destroys the input and its focus.
     const reflectedHere = reflected.current === location.pathname;
@@ -34,9 +67,12 @@ export function ResearchView({ load, route, recipe }: { load: LoadWorkspace; rou
     attached.current?.();
     attached.current = undefined;
     setPhase("loading");
-    load().then(workspace => {
-      if (cancelled || !target.current) return;
-      attached.current = workspace.attach(target.current, route, (to, replace) => {
+    const controller = new AbortController();
+    let detach: (() => void) | undefined;
+    attached.current = () => { controller.abort(); detach?.(); };
+    load(route, controller.signal).then(workspace => {
+      if (controller.signal.aborted || !target.current) return;
+      detach = workspace.attach(target.current, route, (to, replace) => {
         const { navigate, location } = router.current;
         if (replace && (/^\/workloads\/catalog\/mods(?:\/|$)/.test(to) ||
             /^\/workloads\/library\/[^/]+$/.test(to))) reflected.current = to;
@@ -44,12 +80,14 @@ export function ResearchView({ load, route, recipe }: { load: LoadWorkspace; rou
       }, recipe);
       setPhase("ready");
     }).catch(error => {
-      if (!cancelled) {
+      if (!controller.signal.aborted) {
+        controller.abort();
+        target.current?.replaceChildren();
         console.error("负载研究视图载入失败", error);
         setPhase("error");
       }
     });
-    return () => { cancelled = true; };
+
   }, [route, load, attempt, location.pathname, recipe]);
   return <>
     {phase === "loading" && <div className="wk-loading" role="status"><span />正在载入研究数据…</div>}

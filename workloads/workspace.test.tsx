@@ -56,7 +56,8 @@ it("routes the full builder, selective collection, returned records and guide th
     ));
     expect(link.getAttribute("aria-current")).toBe("page");
   }
-  expect(start).toHaveBeenCalledTimes(1);
+  expect(start.mock.calls.map(([route]) => route)).toEqual(["recipe", "report", "runs", "guide"]);
+  expect(start.mock.calls.map(([, signal]) => signal.aborted)).toEqual([true, true, true, false]);
 });
 
 it("counts the LongBench sampling entry without claiming a fixed configuration", () => {

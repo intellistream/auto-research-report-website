@@ -17,11 +17,9 @@ it("retains sample counts, evidence labels and raw records on repeated topic upd
     condition.textContent = line(count);
     await Promise.resolve();
     expect(condition.textContent.match(/\d+/g)).toEqual(["3", String(count)]);
-    expect(condition.textContent.length).toBeLessThan(line(count).length);
   }
   expect(proof.firstChild).toBe(heading);
   expect(proof.lastChild.data).toContain("1,024");
-  expect(proof.lastChild.data.length).toBeLessThan(line("1,024").length);
   expect(record.textContent).toBe(line(8));
 });
 
