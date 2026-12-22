@@ -610,6 +610,8 @@ class LocalFileService:
                             self._enqueue(db, file_id)
             self._bind(db, file_id, scope, target)
             self.kb._bump(db, generation=True)
+        if getattr(self, "worker", None):
+            self.worker.notify()
         with self.directory(owner) as fd:
             try:
                 os.unlink(upload["uploadId"] + ".part", dir_fd=fd)
@@ -670,6 +672,8 @@ class LocalFileService:
                     else full_retry("previous_parse_failed", row["parse_version"])
                 )
                 self._enqueue(db, file_id, plan=plan)
+        if getattr(self, "worker", None):
+            self.worker.notify()
         return self.detail(owner, file_id)
 
     def location(self, owner, file_id, location_id, *, session_id=None, manage=False):

@@ -3583,7 +3583,6 @@ def no_proc(monkeypatch):
     control_module._control_path_watch.cache_clear()
     gc.collect()
     assert len(original_listdir("/proc/self/fd")) == before
-    assert None not in kb_module._REUSABLE_SQLITE_FDS
 
 
 def test_no_proc_control_read_write_migrate_and_reopen(tmp_path, no_proc):
@@ -3925,7 +3924,7 @@ def test_no_proc_kb_first_create_reuse_reopen_replay_and_eviction(tmp_path, no_p
         memory = store.propose_memory(OWNER, session, "no proc memory")
         store.confirm_memory(OWNER, memory)
         entry = store.pool._entries[OWNER]
-        assert entry.sqlite_fd is None and entry.path_guard is not None
+        assert entry.path_guard is not None
         with store.connection(OWNER) as db:
             assert db is entry.connection
         record_revocation(tmp_path, kind="memory", owner_user_id=OWNER, target_id=memory)
@@ -3951,7 +3950,7 @@ def test_no_proc_kb_first_create_reuse_reopen_replay_and_eviction(tmp_path, no_p
 
 
 @pytest.mark.parametrize("close_error", [False, True])
-def test_entry_without_sqlite_fd_closes_guard_and_directory(monkeypatch, close_error):
+def test_entry_closes_guard_and_directory(monkeypatch, close_error):
     calls = []
 
     def close_connection():
@@ -3963,7 +3962,6 @@ def test_entry_without_sqlite_fd_closes_guard_and_directory(monkeypatch, close_e
         SimpleNamespace(close=close_connection),
         123,
         (1, 2),
-        None,
         path_guard=SimpleNamespace(close=lambda: calls.append("guard")),
     )
     monkeypatch.setattr(os, "fstat", lambda fd: pytest.fail(f"unexpected fstat({fd})"))
@@ -3974,7 +3972,6 @@ def test_entry_without_sqlite_fd_closes_guard_and_directory(monkeypatch, close_e
     else:
         entry.close()
     assert calls == ["connection", "guard", 123]
-    assert None not in kb_module._REUSABLE_SQLITE_FDS
 
 
 def test_invalid_checkout_evicts_without_touching_failed_connection(monkeypatch):
@@ -3984,7 +3981,6 @@ def test_invalid_checkout_evicts_without_touching_failed_connection(monkeypatch)
         SimpleNamespace(close=lambda: closed.append("connection")),
         123,
         (1, 2),
-        None,
         path_guard=SimpleNamespace(close=lambda: closed.append("guard")),
     )
     pool._entries[OWNER] = entry

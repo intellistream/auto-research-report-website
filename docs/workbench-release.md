@@ -189,3 +189,29 @@ Keep original login, four compact management tables, current-member/CSRF checks,
 multi-study/multi-report behavior and actual quality labels. Build fresh complete
 frontend/backend artifacts after module integration. Never send an intermediate
 schema candidate to the real entry under the earlier login-only update approval.
+
+## Reader publication and rollback
+
+The main build embeds the public catalog projection, a content-hashed startup
+script and a sealed renderer. Static Pages uses the same compiler with separate,
+on-demand data shards. Both builds need Python 3.11+ (standard library only).
+Regenerate the feedback receipt with the Linux snapshot workflow after changing
+public reader inputs.
+
+For a release with web assets under `<release>/web`, install a trusted Node 22
+runtime supporting `--permission` as `<release>/renderer/node`, read-only for
+the service. Include its runtime libraries in the service root. Keep it with
+that version for rollback. The service runs the verified program once per new
+publication with an empty environment and a separate descriptor for untrusted
+public JSON. User data, model calls and server code never enter rendered HTML.
+Absence of the binary permits client rendering for development. A failing
+installed renderer blocks a new publication and keeps the previous snapshot.
+
+Before activation, serve the sealed artifact through the actual backend.
+Check that `/`, `/reports`, `/reports/latest` and `/topics` contain readable
+main content with scripts disabled, that the same nodes survive hydration
+and that `/research` and private responses use no-store. CI exercises these
+checks in `scripts/tests/reader-delivery.node.mjs`. Compare the current report
+date and version to the active reports release after sync. A changed snapshot
+invalidates old lookup keys with HTTP 409. Restore the entire previous release
+if activation fails, retaining report data and recovery material.

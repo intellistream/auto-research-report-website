@@ -1,5 +1,5 @@
 import {workspace} from "./workspace-context.js";
-import {suggestMix,alignment} from "./local-profile.js";
+import {suggestMix,alignment,textReplayBlocker} from "./local-profile.js";
 import {collect} from "./collection.js";
 import {decodeSelection,analyzeSelected,median} from "./observations.js";
 export {median} from "./observations.js";
@@ -151,8 +151,8 @@ export function traffic(root){
         '<div class="site-grid">'+cards.join("")+'</div>'+analyzeSelected(trace)+
         (failed||ended.length&&ended.length<data.length?'<p>'+failed+' 条未成功，'+(data.length-ended.length)+' 条未记录终态或尚未结束。</p>':'');
       $("#clear-trace").onclick=clear;
-      const dependent=data.some(x=>x.session!=null||x.parent!=null||x.branch!=null||x.task!=null||x.tool_count>0||x.attempt>0||x.frames>0||x.audio_ms>0||x.video_ms>0||x.media_tokens>0||x.media_group!=null);
-      const mix=!dependent&&!events&&layer!==2&&layer!==1&&complete&&suggestMix(data,workspace.studioSnapshot.length_pair.sources);
+      const blocker=events||layer===2||layer===1?"存在调用关系或网关事件":textReplayBlocker(data);
+      const mix=!blocker&&complete&&suggestMix(data,workspace.studioSnapshot.length_pair.sources);
       if(mix){
         const card=document.createElement("section");card.className="private-profile";
         const timeline=timed===data.length?alignment(data,mix.selected):null;
@@ -170,8 +170,10 @@ export function traffic(root){
           card.querySelector(".site-line").append(save);
         }
         out.append(card);
-      }else if(dependent||layer===2||events||layer===1||failed||groups.length||data.some(x=>x.image_count||x.prefix_evidence)){
-        const p=document.createElement("p");p.textContent="这批记录包含调用关系、媒体、网关事件或失败信息，单靠长度无法复现，未自动替换为文本请求。";out.append(p);
+      }else if(blocker){
+        const p=document.createElement("p");
+        p.textContent=blocker+"，不能按独立文本复现。仍可查看本批统计，请按原任务类型设计对照。";
+        out.append(p);
       }
       if(!complete){
         const hint=document.createElement("p");

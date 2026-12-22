@@ -135,7 +135,8 @@ def validate_selected(data):
         for k, v in zip(keys, row):
             kind = BUSINESS_FIELDS[k]
             low = 1 if kind == "group" else -(10**9) if kind == "signed" else 0
-            if v is not None and (type(v) is not int or not low <= v <= LIMITS.get(kind, 10**9)):
+            high = 20_000 if k in ("call", "parent") else LIMITS.get(kind, 10**9)
+            if v is not None and (type(v) is not int or not low <= v <= high):
                 raise ValueError
         item = dict(zip(keys, row))
         times = [item.get(k) for k in ("admitted_ms", "forward_ms", "first_ms", "end_ms")]

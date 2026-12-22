@@ -151,6 +151,11 @@ class FeedbackStore:
                         PRIMARY KEY(comment_id, emoji, owner)
                     )""")
                     db.execute("PRAGMA user_version=8")
+                # The latest decision is MAX(rowid) for one revision. SQLite
+                # already appends rowid to this index, including on old stores.
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS decisions_revision ON decisions(id,revision)"
+                )
         initialized.touch(mode=0o600, exist_ok=True)
 
     @contextmanager

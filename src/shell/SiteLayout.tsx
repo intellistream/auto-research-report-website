@@ -19,7 +19,8 @@ import { sources } from "../navigation-terms";
 import { clearHomeQuestion } from "../pages/research-prefill";
 import { Link, NavLink, useLocation, useNavigationType } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
-import { TopicDirectoryRoute } from "../pages/reader-pages";
+import { preloadSection } from "../pages/navigation-pages";
+import { useReaderIntent } from "../pages/useReaderIntent";
 import { workbenchEntry } from "../pages/workbench-api";
 import DeferredCommandSearch from "./DeferredCommandSearch";
 import { ReaderTools } from "./ReaderTools";
@@ -32,6 +33,7 @@ import WorkbenchAccount from "./WorkbenchAccount";
 import { DirectoryOrigin, useDirectoryHistory } from "./DirectoryHistory";
 import { ExternalLink } from "./Controls";
 import SiteToast from "./SiteToast";
+import { useInteractive } from "./useInteractive";
 
 function getPublicMirrorOrigin(): { href: string; host: string } | undefined {
   if (import.meta.env.VITE_WORKBENCH_MODE === "enabled") return undefined;
@@ -67,12 +69,16 @@ const pageTitles: Record<string, string> = {
   "/feedback": "内容反馈", "/research/admin": "管理后台", "/research/archives": "已归档报告",
 };
 
+function warmSection(target: HTMLElement) {
+  preloadSection(target.dataset.section ?? "");
+}
+
 function NavigationLinks({ workload }: { workload: string }) {
+  const intent = useReaderIntent(warmSection);
   return <>
     {sections.map(({ to, title, icon: Icon }) =>
        <NavLink key={to} to={to === "/workloads" ? workload : to} end={to === "/"} className={to === "/research" ? "primary-research" : undefined}
-          onPointerEnter={to === "/topics" ? TopicDirectoryRoute.preload : undefined}
-          onFocus={to === "/topics" ? TopicDirectoryRoute.preload : undefined}>
+          data-section={to} {...intent}>
           <Icon size={15} aria-hidden />{title}
         </NavLink>)}
     <ExternalLink className="site-inference-lab nav-overflow" href="https://ws.sage.org.ai/">推理实验室</ExternalLink>
@@ -141,9 +147,10 @@ export default function SiteLayout({
   const [searchOpen, setSearchOpen] = useState(false);
   const menuToggle = useRef<HTMLButtonElement>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
-
-  useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
+  const interactive = useInteractive();
+  const [preference, setTheme] = useState<"light" | "dark">(getInitialTheme);
+  const theme = interactive ? preference : "light";
+  useEffect(() => { document.documentElement.setAttribute("data-theme", preference); }, [preference]);
 
   const legacyWorkbenchChat = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && import.meta.env.VITE_CHAT_API_URL?.trim() === "/api/chat";
   const workbenchAssistant = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
@@ -156,7 +163,12 @@ export default function SiteLayout({
     if (!["/research", "/login", "/register"].includes(pathname)) clearHomeQuestion();
     setMobileMenuOpen(false);
     if (previousPath.current === pathname) return;
+    const previous = previousPath.current;
     previousPath.current = pathname;
+    // Workload pickers reflect the active filter in place, even on each keystroke.
+    if (navigation === "REPLACE" && ["/workloads/library", "/workloads/catalog/mods"].some(
+      base => (previous === base || previous.startsWith(base + "/")) && pathname.startsWith(base + "/")
+    )) return;
     // The overview restores its position after the asynchronous index loads.
     if (pathname !== "/" || navigation !== "POP") {
       window.scrollTo({ top: 0, left: 0, behavior: "instant" });
@@ -282,7 +294,7 @@ export default function SiteLayout({
             >
               <Search size={15} aria-hidden />
               <span className="site-search-placeholder">全站搜索</span>
-              <kbd aria-hidden="true">{searchShortcut}</kbd>
+              <kbd aria-hidden="true">{interactive ? searchShortcut : "Ctrl K"}</kbd>
             </button>
 
             <button

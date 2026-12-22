@@ -4,7 +4,7 @@ export type DirectoryTopic = Pick<Topic, "id" | "title" | "description" | "label
 export type DirectoryIndex = { schemaVersion: TopicIndex["schemaVersion"]; topics: DirectoryTopic[] };
 
 // Dedicated cards do not render archived reports, manuscript assets or evidence entries.
-const dedicatedCards = new Set([
+export const dedicatedCards = new Set([
   "aclgraph", "speculative-decoding", "distributed-inference-control-plane",
   "inference-diagnosis", "slo-inference-execution", "kv-quantization",
   "distributed-parallel-optimization", "pd-disaggregation", "rsi", "sparse-kv", "kv-eviction",

@@ -1,3 +1,8 @@
+import { Contributors, ResearchQuery, GroupMods, WorkloadAnalysis } from "./navigation-pages";
+import { warmReport } from "./useReaderIntent";
+import { canPrefetch } from "./report-preview-data";
+import { revalidateReader, usePublication, type Publication } from "../features/reader/snapshot";
+import { useInteractive } from "../shell/useInteractive";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Link, Route, Routes, useLocation, useMatch, useNavigationType, useSearchParams } from "react-router-dom";
 import { loadCatalog, loadFlowIndex } from "./report-index";
@@ -5,7 +10,7 @@ import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
 import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPages";
 import type { TopicIndex } from "./TopicPages";
-import { loadTopicIndex } from "./topic-index";
+import { loadTopicIndex, topicKey } from "./topic-index";
 import TopicSkeleton from "./TopicSkeleton";
 import { RoutePending } from "../shell/LoadingSkeleton";
 import { ArchiveSkeleton, DailySkeleton } from "../views/ReportFrame";
@@ -15,23 +20,21 @@ import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
 import "../views/report-controls.css";
 
-const Contributors = lazy(() => import("./Contributors"));
-const ResearchQuery = lazy(() => import("./ResearchQuery"));
 const ContentFeedback = lazy(() => import("./ContentFeedback"));
 const PageContentFeedback = lazy(() => import("./PageContentFeedback").then(m=>({default:m.PageContentFeedback})));
 const PinnedPublicPage = lazy(() => import("./PageContentFeedback").then(m=>({default:m.PinnedPublicPage})));
-const WorkloadAnalysis = lazy(() => import("./WorkloadAnalysis"));
-const GroupMods = lazy(() => import("./GroupMods"));
 const AuthLoginPage = lazy(() => import("./AuthLoginPage"));
 const AuthRegisterPage = lazy(() => import("./AuthRegisterPage"));
 
-function ReaderRoute({ catalog, days, day }: { catalog: Catalog; days: string[]; day: string }) {
+function ReaderRoute({ catalog, days, day, initial }: { catalog: Catalog; days: string[]; day: string; initial?: Report }) {
   const [query] = useSearchParams();
   const record = catalog.days[day];
   const requested = query.get("version") ?? record?.current;
   const version = record?.versions.find((item) => item.sha256 === requested);
   const [attempt, retry] = useState(0);
-  const result = useJson<Report>(version?.path, { transition: true, attempt });
+  const embedded = initial?.day === day && initial.sha256 === version?.sha256 ? initial : undefined;
+  const loaded = useJson<Report>(embedded ? undefined : version?.path, { transition: true, attempt });
+  const result = embedded && version ? { path: version.path, attempt, data: embedded } : loaded;
 
   if (!version) {
     return (
@@ -46,7 +49,8 @@ function ReaderRoute({ catalog, days, day }: { catalog: Catalog; days: string[];
   );
 }
 
-export default function DocxPreview() {
+export default function DocxPreview({ publication, report }: { publication?: Publication; report?: Report } = {}) {
+  const interactive = useInteractive();
   const { pathname, search } = useLocation();
   const daily = useMatch("/reports/:day");
   const archive = !!useMatch("/reports");
@@ -80,8 +84,26 @@ export default function DocxPreview() {
   const feedbackRoute = pathname === "/feedback" && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const overview = pathname === "/";
   const [attempt, retry] = useState(0);
-  const result = useJson<Catalog>(sourceRoute || authRoute || topicRoute || groupRoute || feedbackRoute || workloadRoute ? undefined : "catalog.json", { attempt, load: loadCatalog });
-  const catalog = result?.data;
+  const current = usePublication();
+  const reader = publication ?? current;
+  useEffect(() => {
+    if (!reader?.seed.server || (!overview && !archive) || !canPrefetch()) return;
+    const warm = () => {
+      if (!canPrefetch()) return;
+      if (overview) ArchivePage.preload();
+      else warmReport("latest");
+    };
+    if (!window.requestIdleCallback) {
+      const timer = window.setTimeout(warm, 450);
+      return () => window.clearTimeout(timer);
+    }
+    const idle = window.requestIdleCallback(warm, { timeout: 1200 });
+    return () => window.cancelIdleCallback(idle);
+  }, [overview, archive, reader]);
+  const needsCatalog = overview || archive || !!daily;
+  useEffect(() => { if (needsCatalog || topicRoute) void revalidateReader(); }, [pathname, needsCatalog, topicRoute]);
+  const result = useJson<Catalog>(!reader && needsCatalog ? "catalog.json" : undefined, { attempt, load: loadCatalog });
+  const catalog = reader?.catalog ?? result?.data;
   const days = useMemo(
     () => (catalog?.schemaVersion === 1 ? Object.keys(catalog.days).sort().reverse() : []),
     [catalog],
@@ -89,12 +111,12 @@ export default function DocxPreview() {
   const research = useMatch("/research");
   const workbenchRoute = !!research || pathname === "/research/admin" || pathname === "/research/archives";
   const [flowAttempt, retryFlow] = useState(0);
-  const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined, { attempt: flowAttempt, load: loadFlowIndex });
+  const flow = useJson<FlowIndex>(import.meta.env.DEV && !reader && overview ? "flow-index.json" : undefined, { attempt: flowAttempt, load: loadFlowIndex });
   // Start the reader alongside its own index, even on a deep link.
   useEffect(() => { preloadTopicReader(pathname, search); }, [pathname, search]);
   const topicId = useMatch("/topics/:topicId")?.params.topicId;
   const needsTopicIndex = topicRoute && topicId !== "pipeline-reordering" && (import.meta.env.DEV || !!topicId);
-  const topics = useJson<TopicIndex>(needsTopicIndex ? (import.meta.env.DEV ? "topics.json" : topicId) : undefined, {
+  const topics = useJson<TopicIndex>(needsTopicIndex ? (import.meta.env.DEV ? "topics.json" : topicKey(topicId!)) : undefined, {
     transition: true, load: import.meta.env.DEV ? undefined : loadTopicIndex,
   });
   const awaitingIndex = needsTopicIndex && !topics?.data && !topics?.error;
@@ -120,7 +142,7 @@ export default function DocxPreview() {
     if (workbenchRoute) return <ResearchQuery />;
     if (topicRoute) {
       if (awaitingIndex) return fallback;
-      if (topicDirectoryRoute) return <TopicDirectoryRoute index={topics?.data} error={topics?.error} />;
+      if (topicDirectoryRoute) return <TopicDirectoryRoute index={reader?.seed.directory ?? topics?.data} error={topics?.error} />;
       return <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>;
     }
     if (!overview && !archive && !daily) {
@@ -134,22 +156,22 @@ export default function DocxPreview() {
     );
     if (catalog && !days.length) return <Recovery message="暂无可用日报" onRetry={() => retry(n => n + 1)} />;
     // Start the real cover as soon as its code is ready, independently of both indexes.
-    if (overview) return <OverviewPage catalog={catalog} days={days} result={flow}
+    if (overview) return <OverviewPage reader={reader} catalog={catalog} days={days} result={flow}
       onRetry={() => retryFlow(n => n + 1)} />;
     if (!catalog) return fallback;
-    if (archive) return <ArchivePage catalog={catalog} days={days} />;
-    return <ReaderRoute catalog={catalog} days={days} day={day ?? days[0]} />;
+    if (archive) return <ArchivePage reader={reader} catalog={catalog} days={days} />;
+    return <ReaderRoute catalog={catalog} days={days} day={day ?? days[0]} initial={report} />;
   }
 
   const routeKey = topicRoute ? topicReaderKey(pathname, search) : workbenchRoute ? "research" : workloadRoute ? "workloads" : pathname;
-  const selectable = (topicRoute || groupRoute || pathname === "/contributors" || (days.length > 0 && (daily || (overview && flow?.data))))
+  const selectable = (topicRoute || groupRoute || pathname === "/contributors" || (days.length > 0 && (daily || (overview && (reader || flow?.data)))))
     && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN);
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
       <Suspense key={routeKey} fallback={fallback}>
         <AsyncLoadBoundary fallback={<PageLoadError />} onError={pageFailed}>
           {renderPage()}
-          {selectable && (
+          {selectable && interactive && (
             <AsyncLoadBoundary fallback={<Recovery compact message="选文批注暂时不可用"
               description="重新加载前，请先保存未发送的内容。" retryLabel="重新加载网页" onRetry={() => window.location.reload()} />}>
               <Suspense fallback={null}><PageContentFeedback /></Suspense>

@@ -18,9 +18,28 @@ from starlette.concurrency import run_in_threadpool
 
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
+from ..blocking import drain_thread
 from .errors import fail
 from .page_transport import extract_page, page_unavailable
 from .service import LocalFileService
+
+
+def _write_chunk(fd, digest, chunk):
+    digest.update(chunk)
+    view = memoryview(chunk)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("upload stalled")
+        view = view[written:]
+
+
+def _read_chunk(fd, size, offset, revalidate):
+    revalidate()
+    chunk = os.pread(fd, size, offset)
+    if not chunk:
+        raise fail("storage_unavailable")
+    return chunk
 
 
 class FileStreamingResponse(StreamingResponse):
@@ -191,13 +210,10 @@ def build_local_files_router(
                     size += len(chunk)
                     if size > admission["limits"]["singleFileBytes"][admission["format"]]:
                         raise fail("file_too_large")
-                    digest.update(chunk)
                     if len(first) < 8192:
                         first.extend(chunk[: 8192 - len(first)])
-                    view = memoryview(chunk)
-                    while view:
-                        count = os.write(descriptor, view)
-                        view = view[count:]
+                    if chunk:
+                        await drain_thread(_write_chunk, descriptor, digest, chunk)
             if length is not None and size != length:
                 raise fail("invalid_content")
             if admission["format"] == "pdf" and not bytes(first).lstrip().startswith(b"%PDF-"):
@@ -211,7 +227,7 @@ def build_local_files_router(
                     and not bytes(first).startswith((b"\xff\xfe", b"\xfe\xff"))
                 ):
                     raise fail("invalid_content")
-            os.fsync(descriptor)
+            await drain_thread(os.fsync, descriptor)
             os.close(descriptor)
             descriptor = None
             await run_in_threadpool(authenticate, request, member)
@@ -447,10 +463,13 @@ def build_local_files_router(
                 try:
                     offset = 0
                     while offset < size:
-                        await run_in_threadpool(revalidate)
-                        chunk = os.pread(output.descriptor, min(65536, size - offset), offset)
-                        if not chunk:
-                            raise fail("storage_unavailable")
+                        chunk = await drain_thread(
+                            _read_chunk,
+                            output.descriptor,
+                            min(65536, size - offset),
+                            offset,
+                            revalidate,
+                        )
                         offset += len(chunk)
                         yield chunk
                 finally:
@@ -521,10 +540,13 @@ def build_local_files_router(
                 offset = start
                 try:
                     while offset <= end:
-                        await run_in_threadpool(revalidate)
-                        chunk = os.pread(descriptor, min(65536, end - offset + 1), offset)
-                        if not chunk:
-                            break
+                        chunk = await drain_thread(
+                            _read_chunk,
+                            descriptor,
+                            min(65536, end - offset + 1),
+                            offset,
+                            revalidate,
+                        )
                         offset += len(chunk)
                         yield chunk
                 finally:

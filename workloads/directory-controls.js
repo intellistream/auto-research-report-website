@@ -3,6 +3,22 @@ import { formatStudioCopy } from "./studio-copy.js";
 // The exported studio replaces a view's markup on navigation. Leave its data,
 // selectors and handlers in place and enhance only the mounted field rows.
 export function connectDirectoryControls(root) {
+  // When the filter is empty there is no factor to chart or link to.
+  root.addEventListener("click", event => {
+    if (!event.target.closest?.("#fx-compare")) return;
+    const choice = root.querySelector("#fx-factor");
+    if (choice && !choice.value) {
+      const filter = root.querySelector("#fx-search");
+      if (root.querySelector("#fx-main")?.hidden && filter) {
+        filter.value = "";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        if (choice.value) return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      filter?.focus();
+    }
+  }, true);
   function prepare(input) {
     const row = input.closest(".at-tools");
     if (!row || row.querySelector(".portal-clear")) return;

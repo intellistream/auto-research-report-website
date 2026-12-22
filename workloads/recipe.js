@@ -1,3 +1,4 @@
+import {checkSchedule} from "./arrival.js";
 import {workspace} from "./workspace-context.js";
 import {localProfile} from "./local-profile.js";
 import {siteClient} from "./client.js";
@@ -16,27 +17,35 @@ const options = () => [...new Set([...base,...visual,...Object.keys(workspace.st
 const initial = pool => ({mode:"pool_recipe",pool,filters:{},count:4,max_new_tokens:128,seed:42,timing:"uniform",rate_rps:1});
 const grid = (name,title,value="",min=0,max=32768,attrs="") =>
   '<label>'+title+'<input type="number" name="'+name+'" min="'+min+'" max="'+max+'" value="'+esc(value)+'" '+attrs+'></label>';
-const inputFields = (source=false) => grid("min_input_tokens","输入下限（token）")+grid("max_input_tokens","输入上限（token）")+
+const inputFields = (source=false) => grid("min_input_tokens","输入下限（token）")+grid("max_input_tokens","输入上限（token）","",1)+
   grid("max_new_tokens","每条输出上限（token）","",1,32767,source?"":"required")+
   grid("rate_rps","计划速率（请求/秒）","",0.001,100000,'step="any" '+(source?"":"required"))+
   '<label>到达方式<select name="timing">'+(source?'<option value="">跟随整批</option>':'')+
   Object.entries(times).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join("")+'</select></label>';
+
+// Parse explicit constraints once for both the form and AI responses.
+function constraints(text){
+  const fields={}, filters={};
+  const put=(o,k,v)=>{if(o[k]!=null&&o[k]!==v)throw Error("同一项出现不同的要求，请保留一种。");o[k]=v;};
+  const take=(re,fn)=>{text=text.replace(re,(...a)=>{fn(...a);return " ";});};
+  take(/(\d+(?:\.\d+)?)\s*(?:RPS|(?:个?请求|条|次)\s*\/\s*秒)|(?:每秒|速率|RPS)\s*(?:为|=|:)?\s*(\d+(?:\.\d+)?)\s*(?:条|次|个|请求|RPS)?/g,(_,suffix,prefix)=>put(fields,"rate_rps",Number(suffix??prefix)));
+  take(/(?:输入|上下文)(?:长度)?\s*(\d+)\s*(?:到|至|[-~–])\s*(\d+)/g,(_,x,y)=>{put(filters,"min_input_tokens",+x);put(filters,"max_input_tokens",+y);});
+  take(/输入(?:长度)?\s*(至少|不低于|下限|>=|不超过|最多|上限|<=)\s*(\d+)/g,(_,op,n)=>put(filters,(/至少|不低于|下限|>=/.test(op)?"min":"max")+"_input_tokens",+n));
+  take(/(?:每条|每次|单条)?\s*(?:最大)?输出(?:长度)?\s*(?:上限|最多|不超过|限制|<=)?\s*(?:为|=|:)?\s*(\d+)/g,(_,n)=>put(fields,"max_new_tokens",+n));
+  take(/(?:随机)?种子\s*(\d+)/g,(_,n)=>put(fields,"seed",+n));
+  take(/(匀速|均匀|泊松|突发)(?:到达|发送)?/g,(_,t)=>put(fields,"timing",({"泊松":"poisson","突发":"burst"})[t]||"uniform"));
+  return {rest:text,fields,filters,put};
+}
 
 export function parseIntent(raw, keys, current=initial("GSM8K")){
   let text=raw.normalize("NFKC").trim().toUpperCase();
   if(!text)throw Error("先写一句要求，或选下方的例子。");
   if(/(?:精确|恰好|固定)?输出(?:长度)?\s*(?:为|恰好|等于|固定为?)?\s*\d/.test(text)&&!text.includes("最大输出"))
     throw Error("实际输出长度由模型决定。若要限制生成量，请写“输出最多 512 token”。");
-  const values={}, fields={}, filters={}, seen=[];
-  const put=(o,k,v)=>{if(o[k]!=null&&o[k]!==v)throw Error("同一项出现不同的要求，请保留一种。");o[k]=v;};
+  const values={}, seen=[];
+  const {rest:remaining,fields,filters,put}=constraints(text);
+  text=remaining;
   const take=(re,fn)=>{text=text.replace(re,(...a)=>{fn(...a);return " ";});};
-  take(/(?:每秒|速率(?:为)?|RPS\s*=?)[ ]*(\d+(?:\.\d+)?)\s*(?:条|次|个|请求|RPS)?/g,(_,n)=>put(fields,"rate_rps",+n));
-  take(/(\d+(?:\.\d+)?)\s*(?:RPS|(?:个?请求|条|次)\/秒)/g,(_,n)=>put(fields,"rate_rps",+n));
-  take(/(?:输入|上下文)(?:长度)?\s*(\d+)\s*(?:到|至|[-~–])\s*(\d+)/g,(_,x,y)=>{put(filters,"min_input_tokens",+x);put(filters,"max_input_tokens",+y);});
-  take(/输入(?:长度)?\s*(至少|不低于|下限|>=|不超过|最多|上限|<=)\s*(\d+)/g,(_,op,n)=>put(filters,(/至少|不低于|下限|>=/.test(op)?"min":"max")+"_input_tokens",+n));
-  take(/(?:每条|每次|单条)?\s*(?:最大)?输出(?:长度)?\s*(?:上限|最多|不超过|限制|<=|为)?\s*(\d+)/g,(_,n)=>put(fields,"max_new_tokens",+n));
-  take(/(?:随机)?种子\s*(\d+)/g,(_,n)=>put(fields,"seed",+n));
-  take(/(匀速|均匀|泊松|突发)(?:到达|发送)?/g,(_,t)=>put(fields,"timing",({"泊松":"poisson","突发":"burst"})[t]||"uniform"));
   const specific={};
   let unit;
   take(/共享前缀\s*(\d+)/g,(_,n)=>{put(specific,"width",+n);});
@@ -105,6 +114,8 @@ export function useSpec(spec,note="已带入所选要求。请核对并调整。
   traceDraft=null;next={spec,note,trace};workspace.Studio.router.go("recipe");
 }
 export function dataset(body,id){
+  const existing=[...body.querySelectorAll("a")].find(link=>link.hash==="#instances/source/"+id);
+  if(existing)existing.textContent="查看现成负载";
   const keys=options().filter(k=>k.split("~")[0]===id);
   if(!keys.length)return;
   const bar=document.createElement("div");bar.className="site-build";
@@ -245,9 +256,10 @@ export function build(root,selected){
       const spec=read(), {sources,views}=workspace.studioSnapshot.length_pair;
       $(".refs").hidden=!Object.keys(values($(".refs"))).length&&(spec.mix||!withReference.includes(spec.pool));
       const counts=allocate(spec);
+      checkSchedule(spec,counts,trace?.timeline);
       const lines=counts.map(([key,n])=>{
         const opt={...spec.filters,max_new_tokens:spec.max_new_tokens,...spec.mix?.options?.[key]};
-        const lo=opt.min_input_tokens??0, hi=Math.min(opt.max_input_tokens??32768,32768-opt.max_new_tokens);
+        const lo=Math.max(1,opt.min_input_tokens??1), hi=Math.min(opt.max_input_tokens??32768,32768-opt.max_new_tokens);
         if(lo>hi)throw Error(key+" 的长度范围冲突。请降低输入下限或输出上限，合计不超过 32,768 token。");
         if(visual.includes(key)&&n>128)throw Error("每个图文来源最多取 128 条。");
         const hist=spec.selection?null:(sources[key]||views[key])?.hist;
@@ -384,24 +396,19 @@ export function validateSuggestion(raw,suggested,keys){
   const reject=()=>{throw Error("建议与原要求不一致，请明确数据集、数量、长度或速率后重试。");};
   if(selected.length>3||spec.count>5000||spec.count<1)reject();
   const check=(re,value)=>{for(const m of normalized.matchAll(re))if(Number(m[1])!==value)reject();};
-  check(/(?:共|总数|总计|一共)\s*(\d+)\s*(?:条|个|次)/g,spec.count);
-  check(/每秒\s*(\d+(?:\.\d+)?)/g,spec.rate_rps);
-  check(/(?:输出上限|输出最多|最大输出)\s*(\d+)/g,spec.max_new_tokens);
-  check(/输入(?:长度)?\s*(?:至少|下限|不低于|>=)\s*(\d+)/g,spec.filters.min_input_tokens);
-  check(/输入(?:长度)?\s*(?:不超过|上限|最多|<=)\s*(\d+)/g,spec.filters.max_input_tokens);
-  for(const m of normalized.matchAll(/输入(?:长度)?\s*(\d+)\s*(?:到|至|[-~–])\s*(\d+)/g)){
-    if(+m[1]!==spec.filters.min_input_tokens||+m[2]!==spec.filters.max_input_tokens)reject();
-  }
-  for(const [word,value] of Object.entries({匀速:"uniform",突发:"burst",泊松:"poisson"})){
-    if(normalized.includes(word)&&spec.timing!==value)reject();
-  }
+  const explicit=constraints(normalized);
+  for(const [key,n] of Object.entries(explicit.fields))if(spec[key]!==n)reject();
+  for(const [key,n] of Object.entries(explicit.filters))if(spec.filters[key]!==n)reject();
+  check(/(?:共|总数|总计|一共|数量)\s*(\d+)\s*(?:条|个|次)/g,spec.count);
   const allocations=new Map(allocate(spec));
+  if(spec.filters.max_input_tokens===0)reject();
+  checkSchedule(spec,allocations);
   if(/(?:图文|图像|图片|视觉)/.test(normalized)&&!selected.some(k=>visual.includes(k)))reject();
   check(/各\s*(\d+)\s*条/g,[...allocations.values()].every(n=>n===allocations.get(selected[0]))?allocations.get(selected[0]):null);
   check(/共享前缀\s*(\d+)/g,spec.mix?.sharing?.tokens);
   check(/共享\s*(\d+)\s*对/g,spec.mix?.sharing?.pairs);
   check(/种子\s*(\d+)/g,spec.seed);
-  const counts=[...normalized.matchAll(/(\d+)\s*条/g)].filter(m=>!/(?:每秒|各)\s*$/.test(normalized.slice(0,m.index)));
+  const counts=[...explicit.rest.matchAll(/(\d+)\s*(?:条|次|个请求)/g)].filter(m=>!/各\s*$/.test(explicit.rest.slice(0,m.index)));
   if(counts.length===1&&!/各\s*\d+/.test(normalized)&&+counts[0][1]!==spec.count)reject();
   for(const key of keys){
     const name=key.toUpperCase().replace(/[^\w~]/g,"\\$&");

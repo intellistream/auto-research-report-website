@@ -1,3 +1,4 @@
+import { lastArrival } from "../../../workloads/arrival.js";
 import { useRef, useState } from "react";
 import { ArrowRight, FileText, Pencil, Upload } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -20,6 +21,7 @@ export function Recipe({ source, load }: { source?: string; load: LoadWorkspace 
     draft = { ...values, [field]: value };
     setValues(draft);
   }
+  const tooLong = +values.count >= 1 && +values.count <= 5000 && +values.rate > 0 && lastArrival({ count: +values.count, timing: values.timing, rate_rps: +values.rate, seed: +values.seed }) > 604800000;
   function number(index: number) {
     const [key, label, min, max] = fields[index];
     return <label>{label}
@@ -46,6 +48,7 @@ export function Recipe({ source, load }: { source?: string; load: LoadWorkspace 
       <ResearchView load={load} route="recipe" recipe={spec} />
     </> : <form className="wk-box" onSubmit={event => {
       event.preventDefault();
+      if (tooLong) return;
       draft = values;
       setSpec({ mode: "pool_recipe", pool: values.pool, filters: {}, count: +values.count, seed: +values.seed,
         timing: values.timing, rate_rps: +values.rate, max_new_tokens: +values.limit });
@@ -59,8 +62,9 @@ export function Recipe({ source, load }: { source?: string; load: LoadWorkspace 
           {Object.entries(arrivals).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
         {number(2)}{number(3)}
       </div>
+      {tooLong && <p role="alert">最后一条请求的到达时间超过七天，请提高速率或减少请求数。</p>}
       <div className="wk-form-footer"><span>可用样本数由服务器核验</span>
-        <button type="submit" className="wk-primary">生成实验方案<ArrowRight size={16} /></button></div>
+        <button type="submit" disabled={tooLong} className="wk-primary">生成实验方案<ArrowRight size={16} /></button></div>
     </form>}
   </>;
 }

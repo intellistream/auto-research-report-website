@@ -123,3 +123,29 @@ it("uses earliest tied peaks and rejects sensitive or unsafe input fields", () =
     { arrival_ms: -1, input_tokens: 1 }, { arrival_ms: 0, input_tokens: 2 ** 54 },
   ]) expect(() => analyzeTraffic(JSON.stringify(input))).toThrow();
 });
+
+it.each([
+  ["library/explore", "library/F-AGENT-05@2"],
+  ["catalog/mods", "catalog/mods/stateaxis-automatic-prefix-cache"],
+])("preserves active filters during %s URL replacement", async (initial, selected) => {
+  const detach = vi.fn();
+  const attach = vi.fn((host: HTMLElement, _route: string, change: (to: string, replace: boolean) => void) => {
+    const input = document.createElement("input");
+    input.setAttribute("aria-label", "filter");
+    input.oninput = () => change("/workloads/" + selected, true);
+    host.replaceChildren(input);
+    return detach;
+  });
+  start.mockResolvedValue({ attach });
+  site("/workloads/" + initial);
+  const input = await screen.findByLabelText("filter") as HTMLInputElement;
+  input.focus();
+  fireEvent.input(input, {target: {value: "kv"}});
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("kv");
+  expect(attach).toHaveBeenCalledTimes(1);
+  expect(detach).not.toHaveBeenCalled();
+  const nav = within(screen.getByRole("navigation", { name: "主导航" }));
+  fireEvent.click(nav.getByRole("link", { name: "技术专题" }));
+  expect(detach).toHaveBeenCalledTimes(1);
+});

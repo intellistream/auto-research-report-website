@@ -151,8 +151,31 @@ export function localProfile(out,id,counts,demo=false){
 
 // Fit non-overlapping length intervals to distinct public pools. Do not pick
 // a first match greedily: it can exhaust the only viable pool for a later band.
+// Numeric finish/admission are the version-2 collector's enum indices.
+// Missing indicators are unknown. Only positive evidence rules out text fitting.
+export function textReplayBlocker(rows){
+  const requests=new Set();
+  for(const row of rows){
+    if(row.image_count>0||row.width>0||row.height>0||row.frames>0||row.sample_hz>0||
+       row.audio_ms>0||row.video_ms>0||row.media_tokens>0||row.media_group!=null)
+      return "存在图片、音频或视频";
+    if((row.status&&row.status!=="completed")||row.finish===3||row.finish===4||
+       row.admission===1||row.admission===2||row.tool_failed===1)
+      return "存在未成功、受限或未结束的调用";
+    if(row.attempt>0||row.retry>0||row.logical!=null&&requests.has(row.logical))
+      return "存在重试或同一请求的多次尝试";
+    if(row.logical!=null)requests.add(row.logical);
+    if(row.session!=null||row.parent!=null||row.branch!=null||row.task!=null||row.turn>0||
+       row.tool_count>0||row.tool_ms>0||row.tool_tokens>0||row.tool_type!=null||
+       row.prefix_group!=null||row.prefix_evidence||row.prefix_tokens>0)
+      return "存在会话、工具、依赖或共享关系";
+  }
+  return "";
+}
+
 export function suggestMix(rows,pools){
-  if(!rows.length||rows.length>5000||rows.some(r=>!Number.isSafeInteger(r.input_tokens)||r.input_tokens<1||r.input_tokens>32640||r.image_count||r.prefix_group||r.prefix_evidence||r.status&&r.status!=="completed"))return null;
+  if(!rows.length||rows.length>5000||textReplayBlocker(rows)||
+     rows.some(r=>!Number.isSafeInteger(r.input_tokens)||r.input_tokens<1||r.input_tokens>32640))return null;
   const groups=[];
   for(const [low,high] of bins){
     const targets=rows.map(r=>r.input_tokens).filter(x=>x>=low&&x<=high).sort((a,b)=>a-b);

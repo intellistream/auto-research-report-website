@@ -1,3 +1,4 @@
+import { publicJson, publicResource, readyResource } from "../features/reader/public-resource";
 import { startTransition, useEffect, useState } from "react";
 
 type Part = { text: string; url?: string };
@@ -70,6 +71,7 @@ export function isImmutableReportOrBundlePath(input: string, baseUrl: string = i
   if (parts.some(part => !part || part.startsWith(".") || !/^[A-Za-z0-9._-]+$/.test(part))) return false;
   const hash = /^[a-f0-9]{64}$/;
   if (parts[0] === "word-reports") {
+    if (parts[1] === "topic-index" && parts.length === 4) return hash.test(parts[2]) && /^[a-z0-9-]+\.json$/.test(parts[3]);
     if (parts.length >= 4 && /^\d{4}-\d{2}-\d{2}$/.test(parts[1]) && hash.test(parts[2])) {
       const date = new Date(`${parts[1]}T00:00:00.000Z`);
       return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === parts[1];
@@ -86,14 +88,13 @@ export function staticJsonFetchCache(input: string, baseUrl: string = import.met
 
 export async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
   const url = reportAsset(path);
-  const response = await fetch(url, { signal, cache: staticJsonFetchCache(url) });
-  if (!response.ok) throw new Error(`无法读取 ${path}（HTTP ${response.status}）`);
-  return response.json();
+  const cache = staticJsonFetchCache(url);
+  return publicResource(url, signal, worker => publicJson<T>(url, worker, cache), cache === "default" ? 600_000 : 0);
 }
 
 export function canPrefetch() {
-  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
-  return !document.hidden && !connection?.saveData;
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  return !document.hidden && !connection?.saveData && !/2g$/.test(connection?.effectiveType ?? "");
 }
 
 export function useJson<T>(path: string | undefined, { attempt = 0, transition = false, load = readJson<T> } = {}) {
@@ -118,5 +119,10 @@ export function useJson<T>(path: string | undefined, { attempt = 0, transition =
       });
     return () => controller.abort();
   }, [path, attempt, transition, load]);
-  return state?.path === path && state?.attempt === attempt ? state : undefined;
+  if (state?.path === path && state?.attempt === attempt) return state;
+  if (path && !attempt && load === readJson) {
+    const data = readyResource<T>(reportAsset(path));
+    if (data !== undefined) return { path, attempt, data, error: undefined };
+  }
+  return undefined;
 }

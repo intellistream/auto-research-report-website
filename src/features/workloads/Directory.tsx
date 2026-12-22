@@ -48,14 +48,14 @@ export function Directory({ section }: { section: DirectoryKey }) {
     words.every(word => "longbench qasper 长文档问答 论文长输入 分块预填充".includes(word));
   const entries = section === "instances" ? index.instances.filter(item =>
     (!source || item.sources.includes(source)) && (!direction || item.uses.some(u => u.startsWith(direction + "/")))
-  ) : index[section];
+  ) : section === "catalog" && q.trim() ? [...data.questions, ...index.catalog] : index[section];
   const filtered = entries.filter(item => {
     const text = [item.title, item.subtitle, item.meta, item.terms].join(" ").toLowerCase();
     return words.every(word => text.includes(word));
   });
   const pageSize = 24, pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const count = filtered.length + Number(supplemental);
-  const unit = section === "instances" && !supplemental ? "份配置" : section === "catalog" ? "个优化用途" : "项";
+  const unit = section === "instances" && !supplemental ? "份配置" : section === "catalog" && !q.trim() ? "个优化用途" : "项";
   const page = Math.max(1, Math.min(pages, Math.floor(Number(params.get("page"))) || 1));
   function update(key: string, value: string) {
     const next = new URLSearchParams(params);

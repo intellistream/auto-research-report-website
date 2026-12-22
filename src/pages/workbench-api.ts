@@ -367,8 +367,12 @@ export class WorkbenchApi {
       let response: Response;
       try {
         checkCancelled();
-        response = await abortable(fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-          credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal }), controller.signal);
+        const early = path === "/api/session" && method === "GET" && !epoch && !this.authEpoch
+          && typeof window !== "undefined" && window.readerSession;
+        response = await abortable(early ? early(controller.signal) : fetch(path, {
+          method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+          credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
+        }), controller.signal);
       } catch {
         checkCancelled();
         throw new WorkbenchError(localAuth ? authErrorMessage("network_error") : write ? uncertain : unavailable, "network_error", 0, write && !localAuth);

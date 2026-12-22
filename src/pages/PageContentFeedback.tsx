@@ -1,3 +1,6 @@
+import { usePublication } from "../features/reader/snapshot";
+import { queryReader } from "../features/reader/query";
+import { publicJson, publicResource } from "../features/reader/public-resource";
 import { PinnedSource } from "./AnalysisControls";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import PublicPageNotes, {type PageNotesDocument} from "./PublicPageNotes";
@@ -125,6 +128,7 @@ const emptySource = {kind: "page" as const, id: "pending", version: "0".repeat(6
 const emptyBlocks = new Map<string, string>();
 type Candidate = { feedbackOnly?: boolean; cardRange?: Range; selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
 export function PageContentFeedback() {
+  const publication = usePublication();
   const location = useLocation();
   // The archive is a dynamic index, not a versioned reading surface.
   const route = /^\/reports\/*$/.test(location.pathname) ? null : publicPageRoute(location.pathname + location.search);
@@ -166,11 +170,11 @@ export function PageContentFeedback() {
         pendingRoute = key;
       }
       return (pending ??= (async () => {
-        const r = await fetch(base + "index.json", { signal: controller.signal, cache: "no-cache" });
-        if (!r.ok) throw Error("反馈原文目录暂不可用，请稍后重试。");
-        const index = (await r.json()) as Record<string, string>;
-        if (!Object.hasOwn(index, key)) throw Error("此页面状态尚无可核验的公开版本。");
-        const version = index[key];
+        const signal = controller.signal;
+        const version = publication
+          ? (await queryReader({ kind: "page", route: key }, signal, publication.seed.key)).version
+          : (await publicResource<Record<string, string>>(base + "index.json", signal, s => publicJson(base + "index.json", s, "no-cache")))[key];
+        if (!version || !/^[a-f0-9]{64}$/.test(version)) throw Error("此页面状态尚无可核验的公开版本。");
         return { version, doc: await loadDocument(version, controller.signal) };
       })().catch((e) => {
         pending = undefined;
@@ -430,7 +434,7 @@ export function PageContentFeedback() {
       document.removeEventListener("click", click, true);
       document.removeEventListener("keydown", keyboard, true);
     };
-  }, [reader, route, owner, location.key, state?.onClearMemory]);
+  }, [publication, reader, route, owner, location.key, state?.onClearMemory]);
   const notes=notePage?.route===route && notePage.owner===owner ? <PublicPageNotes key={route} document={notePage} selection={noteSelection} onSelectionHandled={()=>setNoteSelection(null)}/> : null;
   if (!host) return notes;
   const selected = candidate ?? pageChoice;

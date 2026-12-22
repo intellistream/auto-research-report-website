@@ -17,7 +17,7 @@ export function decodeSelection(d){
       const type=catalog.get(key).type,v=row[i];
       if(v===null)return;
       const low=type==="signed"?-1e9:type==="group"?1:0;
-      const high=enums[type]?enums[type].length-1:limits[type]??1e9;
+      const high=key==="call"||key==="parent"?20000:enums[type]?enums[type].length-1:limits[type]??1e9;
       valid(Number.isInteger(v)&&v>=low&&v<=high);
       item[key]=key==="status"?enums.status[v]:v;
     });

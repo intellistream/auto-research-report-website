@@ -19,7 +19,20 @@ type Snapshot = {
 };
 
 // Match Studio's identity rule: two uses of one configuration share a single entry.
-export function projectDirectory(data: Snapshot) {
+type ResearchGroup = {id: string; name: string; questions: {id: string; name: string}[]};
+function researchQuestions(source: string) {
+  // The same signed-off directory as build_public_mcp.py. Never evaluate the bundle.
+  const block = source.split("const domains=", 2)[1]?.split(";", 1)[0];
+  if (!block) throw Error("找不到研究方向目录");
+  const groups: ResearchGroup[] = JSON.parse(block.replace(/,\s*\]$/, "]"));
+  return groups.flatMap(g => g.questions.map(q => ({
+    title: q.name, subtitle: g.name, meta: q.id,
+    route: "catalog/domain/" + g.id + "/" + q.id,
+    terms: q.id === "R61" ? "AF分离 AF 分离 Attention FFN" : q.id === "R60" ? "PD分离 PD 分离 Prefill Decode" : "",
+  })));
+}
+
+export function projectDirectory(data: Snapshot, source: string) {
   const configurations = new Map<string, { title: string; key: string; sources: string[]; uses: string[] }>();
   const names: Record<string, string> = {
     eviction: "同一对话集中与交替访问", prefill: "长短请求先后到达", mixed: "图文与纯文本混合请求",
@@ -36,6 +49,7 @@ export function projectDirectory(data: Snapshot) {
     configurations.get(identity)!.uses.push(direction + "/" + use);
   }
   return {
+    questions: researchQuestions(source),
     configurations: [...configurations.values()],
     sources: data.sources.map(({ id, category }) => ({ id, category })),
     directions: data.direction_index.directions.map(({ id, title, question, uses }) =>
@@ -83,7 +97,12 @@ export function workloadModules(): Plugin {
       if (createHash("sha256").update(bytes).digest("hex") !== pins[name])
         throw Error("工作台资源与校验清单不一致 " + name);
       if (name === "app.js") return studioModule(bytes.toString("utf8"));
-      const summary = projectDirectory(JSON.parse(gunzipSync(bytes).toString("utf8")));
+      const renderer = resolve("workloads/assets/app.js");
+      this.addWatchFile(renderer);
+      const source = readFileSync(renderer);
+      if (createHash("sha256").update(source).digest("hex") !== pins["app.js"])
+        throw Error("研究方向目录与校验清单不一致");
+      const summary = projectDirectory(JSON.parse(gunzipSync(bytes).toString("utf8")), source.toString("utf8"));
       return "export default " + JSON.stringify(summary);
     },
   };

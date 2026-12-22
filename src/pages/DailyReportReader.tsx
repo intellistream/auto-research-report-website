@@ -1,3 +1,4 @@
+import { readerUrl } from "../features/reader/links";
 import { Recovery } from "../shell/Recovery";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -242,11 +243,10 @@ export default function DailyReportReader({
   };
 
   function copyAnchorLink(anchor: string) {
-    const url = new URL(window.location.href);
-    const hashBase = `#/reports/${day}`;
+    const path = `/reports/${day}`;
     const sp = new URLSearchParams(query);
     sp.set("section", anchor);
-    url.hash = `${hashBase}?${sp.toString()}`;
+    const url = readerUrl(`${path}?${sp.toString()}`);
     navigator.clipboard?.writeText(url.toString()).then(() => {
       setCopiedId(anchor);
       window.setTimeout(() => setCopiedId((curr) => (curr === anchor ? "" : curr)), 1800);
@@ -451,9 +451,6 @@ export default function DailyReportReader({
                             ),
                           ),
                         ],
-                        workIds: item.blocks.flatMap((block) =>
-                          block.kind === "entry" && block.workId ? [block.workId] : [],
-                        ),
                       }}
                     />
                   </div>

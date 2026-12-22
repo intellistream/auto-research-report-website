@@ -16,7 +16,7 @@ import stat
 import threading
 import time
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -1028,6 +1028,7 @@ class LiveReportSnapshot:
     encodings: object
     release_format: str
     _lease: _SnapshotLease
+    reader: object | None = None
 
     @property
     def root_fd(self):
@@ -1165,7 +1166,8 @@ def validate_reports_dir_preflight(reports_dir):
 class LiveReportsManager:
     """One reload at a time; cheap polling, bounded diagnostics, last-known-good service."""
 
-    def __init__(self, reports_dir, *, retry_interval=30.0):
+    def __init__(self, reports_dir, *, retry_interval=30.0, prepare_reader=None):
+        self.prepare_reader = prepare_reader
         self.reports_dir = Path(reports_dir)
         self.retry_interval = retry_interval
         self._lock = threading.Lock()
@@ -1232,6 +1234,10 @@ class LiveReportsManager:
                             candidate = validate_snapshot(
                                 root.child("snapshots/" + snapshot_id), snapshot_id
                             )
+                            if self.prepare_reader is not None:
+                                candidate = replace(
+                                    candidate, reader=self.prepare_reader(candidate)
+                                )
                         if read_active(root) != snapshot_id:
                             if candidate is not None:
                                 candidate.release()

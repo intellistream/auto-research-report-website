@@ -228,3 +228,12 @@ def test_downloaded_selection_anonymizes_and_delivers_to_its_browser(
             assert row["business"] == row["model"] == 1 and row["score"] == 80
         if "output_tokens" in selection:
             assert row["output_tokens"] == 12
+
+
+def test_selected_capture_shared_call_namespace():
+    data = dict(version=2, scope="all", fields=["call", "parent", "session"], skipped=0)
+    valid = dict(data, rows=[[19_999, 20_000, 10_000]])
+    assert wt.validate_selected(valid) == valid
+    for row in [[20_001, 1, 1], [1, 20_001, 1], [1, 1, 10_001], [0, 1, 1]]:
+        with pytest.raises(ValueError):
+            wt.validate_selected(dict(data, rows=[row]))

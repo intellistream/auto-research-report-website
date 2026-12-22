@@ -80,3 +80,44 @@ it("retains the group directory's own count without announcing it twice", async 
     root.remove();
   }
 });
+
+it("ignores empty comparisons and allows the next valid selection", () => {
+  const root = document.createElement("main");
+  connectDirectoryControls(root);
+  root.innerHTML = '<button id="fx-compare">比较</button><div id="fx-main"><input id="fx-search"><select id="fx-factor"></select></div>';
+  const compare = root.querySelector("#fx-compare"), choice = root.querySelector("#fx-factor");
+  let rendered = 0;
+  compare.onclick = () => { rendered++; };
+  compare.click();
+  expect(rendered).toBe(0);
+  choice.add(new Option("任务数", "F1"));
+  compare.click();
+  expect(rendered).toBe(1);
+  choice.replaceChildren();
+  root.querySelector("#fx-main").hidden = true;
+  root.querySelector("#fx-search").oninput = () => choice.add(new Option("任务数", "F1"));
+  compare.click();
+  expect(rendered).toBe(2);
+});
+
+it("blocks empty input limits in the whole recipe and individual source overrides", async () => {
+  const {activate} = await import("./workspace-context.js");
+  const {build} = await import("./recipe.js");
+  const release = activate({studioSnapshot:{length_pair:{sources:{},views:{}}}});
+  try {
+    const root = document.createElement("div");
+    build(root, "GSM8K");
+    const button = root.querySelector('.builder [type="submit"]');
+    const limits = root.querySelectorAll('[name="max_input_tokens"]');
+    expect(limits).toHaveLength(2);
+    for (const input of limits) {
+      for (const [value,blocked] of [["0",true],["128",false]]) {
+        input.value = value;
+        input.dispatchEvent(new Event("input", {bubbles:true}));
+        expect(button.disabled).toBe(blocked);
+      }
+    }
+  } finally {
+    release();
+  }
+});

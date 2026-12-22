@@ -350,3 +350,40 @@ def test_cancel_kills_and_reaps_real_parser_process(files, monkeypatch):
     assert not list(folder.glob("parse-*"))
     with files[1].kb.connection(harness.OWNER) as db:
         assert db.execute("SELECT state FROM local_file_jobs").fetchone()[0] == "queued"
+
+
+def test_submit_while_worker_is_finishing_empty_scan_wakes_the_next_claim(monkeypatch):
+    worker = LocalFileWorker(SimpleNamespace(), concurrency=1)
+    first, resume, claimed = (threading.Event() for _ in range(3))
+
+    def scan():
+        if not first.is_set():
+            first.set()
+            resume.wait(5)
+        else:
+            claimed.set()
+        return False
+
+    monkeypatch.setattr(worker, "run_once", scan)
+
+    async def scenario():
+        task = asyncio.create_task(worker.loop())
+        try:
+            await until(first.is_set)
+            await asyncio.to_thread(worker.notify)
+            resume.set()
+            await until(claimed.is_set, timeout=0.75)
+        finally:
+            resume.set()
+            worker.stop()
+            await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(scenario())
+
+
+def test_idle_claim_does_not_compete_for_owner_writer(files, monkeypatch):
+    worker = LocalFileWorker(files[1])
+    with files[1].kb.connection(harness.OWNER):
+        pass
+    monkeypatch.setattr(files[1].kb, "transaction", lambda *args: pytest.fail("unneeded writer"))
+    assert worker.claim() is None

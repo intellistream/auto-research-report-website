@@ -1,3 +1,4 @@
+import { readerUrl } from "../features/reader/links";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useRef, useState } from "react";
 import { PanelRightOpen, RefreshCw } from "lucide-react";
@@ -130,7 +131,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
     } finally { if (mounted.current) setBusy(false); }
   }
   async function copy(job?: string) {
-    const url = new URL(window.location.href); url.search = ""; url.hash = "/research?conversation=" + encodeURIComponent(id) + (job ? "&job=" + encodeURIComponent(job) : "");
+    const url = readerUrl("/research?conversation=" + encodeURIComponent(id) + (job ? "&job=" + encodeURIComponent(job) : ""));
     try { await navigator.clipboard.writeText(url.href); if (mounted.current) setCopyMessage(job ? "报告链接已复制，仅本人登录后可访问。" : "研究链接已复制，仅本人登录后可访问。"); }
     catch { if (mounted.current) setCopyMessage("复制不可用，请复制浏览器地址。链接只供本人登录后定位。"); }
   }

@@ -24,7 +24,7 @@ def elapsed(start):
     return (time.monotonic_ns() - start) // 1000000
 
 
-def _encode(name, kind, val):
+def _encode(name, kind, val, pending):
     if val is None:
         return None
     if kind == "group":
@@ -32,7 +32,12 @@ def _encode(name, kind, val):
             raise ValueError
         domain = "call" if name == "parent" else name
         ids = _groups.setdefault(domain, {})
-        return ids.setdefault(val, len(ids) + 1)
+        if val in ids:
+            return ids[val]
+        # Rejected rows must not consume IDs. A parent and a call share a
+        # namespace and can introduce two distinct IDs in one accepted row.
+        new = pending.setdefault(domain, {})
+        return new.setdefault(val, len(ids) + len(new) + 1)
     if kind in ENUMS:
         return ENUMS[kind].index(val)
     if kind == "flag" and type(val) is bool:
@@ -52,13 +57,16 @@ def record(values):
             _dropped += 1
             return False
         try:
-            row = {k: _encode(k, t, values.get(k)) for k, t in SELECTED.items()}
+            pending = {}
+            row = {k: _encode(k, t, values.get(k), pending) for k, t in SELECTED.items()}
             times = [row.get(k) for k in ("admitted_ms", "forward_ms", "first_ms", "end_ms")]
             known = [v for v in times if v is not None]
             if known != sorted(known) or (row.get("stream") == 0 and row.get("first_ms") is not None):
                 raise ValueError
             if all(v is None for v in row.values()):
                 raise ValueError
+            for domain, ids in pending.items():
+                _groups[domain].update(ids)
             _rows.append(list(row.values()))
             return True
         except (AttributeError, TypeError, ValueError):
