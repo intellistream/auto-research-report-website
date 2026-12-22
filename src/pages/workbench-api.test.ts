@@ -123,9 +123,12 @@ describe("unified local authentication contract", () => {
       expect(failure).toMatchObject({ code, status, uncertain: false }); expect(failure.message).toMatch(/[\u4e00-\u9fff]/); expect(failure.message).not.toMatch(/Traceback|SECRET/); expect(rejected).not.toHaveBeenCalled();
     }
   });
-  it.each(["60", "Sun, 29 Nov 2026 00:01:00 GMT"])("renders a safe Retry-After hint for %s", async retry => {
+  it.each(["60", "Sun, 29 Nov 2026 00:01:00 GMT", "-1", "99999999999999999999", "tomorrow"])("only shows a delay for a valid Retry-After (%s)", async retry => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: { code: "account_locked" } }), { status: 429, headers: { "Retry-After": retry } })));
-    await expect(new WorkbenchApi().localLogin("Alice.dev_1", "password")).rejects.toThrow("60 秒后重试");
+    const failure = await new WorkbenchApi().localLogin("Alice.dev_1", "password").catch(error => error);
+    expect(failure).toMatchObject({ code: "account_locked", status: 429 });
+    if (retry === "60" || retry.startsWith("Sun,")) expect(failure.message).toMatch(/60\s*秒/);
+    else expect(failure.message).not.toMatch(/\d+\s*秒/);
   });
   it("never reports malformed local responses as a session rejection", async () => {
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response("Traceback SECRET", { status: 403 })));

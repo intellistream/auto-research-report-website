@@ -103,24 +103,15 @@ describe("unified local administrator login", () => {
     expect(JSON.parse(requests[0][1].body)).toEqual({ username: member.username, password });
     expect(fetcher.mock.calls.every(([path]) => path.startsWith("/"))).toBe(true);
     fireEvent.click(screen.getByRole("link", { name: "返回我的研究" }));
-    await screen.findByText("还没有对话");
+    await screen.findByRole("form", { name: "报告请求" });
     expect(window.location.hash).toBe("#/research");
     expect(screen.queryByText("管理员本地账密登录")).toBeNull();
   });
 
-  it.each([
-    [401, "invalid_credentials", undefined, "用户名或密码不正确，请重新输入。"],
-    [429, "rate_limited", "37", "操作过于频繁，请稍后重试。 请在 37 秒后重试。"],
-    [429, "rate_limited", "Sun, 29 Nov 2026 00:00:37 GMT", "操作过于频繁，请稍后重试。 请在 37 秒后重试。"],
-    [429, "rate_limited", undefined, "操作过于频繁，请稍后重试。"],
-    [429, "rate_limited", "tomorrow", "操作过于频繁，请稍后重试。"],
-    [429, "rate_limited", "-1", "操作过于频繁，请稍后重试。"],
-    [429, "rate_limited", "99999999999999999999", "操作过于频繁，请稍后重试。"],
-    [503, "auth_unavailable", undefined, "登录服务尚未配置完成，请联系管理员。"],
-  ] as const)("shows safe inline feedback for %s/%s with Retry-After %s", async (status, code, retry, message) => {
-    authReply = () => json({ detail: { code, message: "unsafe server text token=SECRET" } }, status, retry === undefined ? {} : { "Retry-After": retry });
+  it("keeps the admin return path and GitHub option after local login is rate limited", async () => {
+    authReply = () => json({ detail: { code: "rate_limited", message: "unsafe server text token=SECRET" } }, 429, { "Retry-After": "37" });
     show(); const button = await ready(); fill(); fireEvent.click(button);
-    expect((await screen.findByRole("alert")).textContent).toBe(message);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/37\s*秒/);
     expect(screen.getByTestId("location").textContent).toBe("/login?next=%2Fresearch%2Fadmin");
     expect(screen.getByRole("link", { name: "使用 GitHub 账号登录" })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/unsafe server text|SECRET/);

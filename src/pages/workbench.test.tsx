@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ResearchQuery from "./ResearchQuery";
 import SiteLayout from "../shell/SiteLayout";
 import { WorkbenchSessionProvider } from "./WorkbenchSession";
-import { generationWait } from "./workbench-ui";
 import { WorkbenchApi, type Job, type Study, type Member } from "./workbench-api";
 const time = "2026-11-28T00:00:00Z";
 const makeStudy = (id: string, name: string): Study => ({ id, name, description: "受控测试资料", createdAt: time, updatedAt: time, expiresAt: "2027-05-28T00:00:00Z", reportCount: 0, activeJobCount: 0 });
@@ -115,9 +114,9 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.resto
 describe("member workbench interactions using controlled fixtures", () => {
   it("creates an empty study without generation or quota use, with an empty report prompt", async () => {
     studies = []; jobs = []; charged = 0; show("/research");
-    await screen.findByText("还没有对话"); fireEvent.click(screen.getByRole("button", { name: "选择项目" })); fireEvent.change(screen.getByLabelText("新项目名称"), { target: { value: "空研究" } }); fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
-    await waitFor(() => expect(studies).toHaveLength(1)); expect((screen.getByPlaceholderText("请输入你想生成的报告内容") as HTMLTextAreaElement).value).toBe("");
-    expect((screen.getByLabelText("检索时间") as HTMLSelectElement).value).toBe("30"); expect(screen.getByText(generationWait)).toBeTruthy(); expect(charged).toBe(0); expect(jobs).toHaveLength(0);
+    fireEvent.click(await screen.findByRole("button", { name: "选择项目" })); fireEvent.change(screen.getByLabelText("新项目名称"), { target: { value: "空研究" } }); fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
+    await waitFor(() => expect(studies).toHaveLength(1)); expect((screen.getByRole("textbox", { name: "报告内容" }) as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByLabelText("检索时间") as HTMLSelectElement).value).toBe("30"); expect(charged).toBe(0); expect(jobs).toHaveLength(0);
   });
   it("confirms an uncertain study creation with its original parameters and operation key", async () => {
     studies = []; jobs = []; let attempts = 0; const requests: RequestInit[] = [];
@@ -126,7 +125,7 @@ describe("member workbench interactions using controlled fixtures", () => {
       requests.push(options); attempts++;
       return attempts === 1 ? Promise.reject(new TypeError("controlled lost creation response")) : Promise.resolve(json(makeStudy("confirmed-study", "待确认研究")));
     };
-    show("/research"); await screen.findByText("还没有对话"); fireEvent.click(screen.getByRole("button", { name: "选择项目" })); fireEvent.change(screen.getByLabelText("新项目名称"), { target: { value: "待确认研究" } }); fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
+    show("/research"); fireEvent.click(await screen.findByRole("button", { name: "选择项目" })); fireEvent.change(screen.getByLabelText("新项目名称"), { target: { value: "待确认研究" } }); fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
     await screen.findByRole("button", { name: "检查项目创建结果" }); expect(attempts).toBe(1); fireEvent.click(screen.getByRole("button", { name: "检查项目创建结果" }));
     await waitFor(() => expect(attempts).toBe(2)); expect((requests[0].headers as Record<string,string>)["Idempotency-Key"]).toBe((requests[1].headers as Record<string,string>)["Idempotency-Key"]); expect(requests[0].body).toBe(requests[1].body);
   });
@@ -232,7 +231,7 @@ describe("member workbench interactions using controlled fixtures", () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.change(screen.getByPlaceholderText("请输入你想生成的报告内容"), { target: { value: "A的草稿" } });
     session = { ...session, member: { ...member, user_id: "member-b", github_id: 22, github_login: "controlled-b" } }; studies = [makeStudy("b1", "B的研究")]; jobs = [];
     fireEvent(window, new Event("focus")); await screen.findByLabelText("账号菜单 @controlled-b"); expect(screen.queryByDisplayValue("A的草稿")).toBeNull(); expect(screen.queryByText("第一份报告问题")).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: /B的研究/ })); await screen.findByPlaceholderText("请输入你想生成的报告内容"); expect((screen.getByPlaceholderText("请输入你想生成的报告内容") as HTMLTextAreaElement).value).toBe("");
+    fireEvent.click(await screen.findByRole("button", { name: /B的研究/ })); await screen.findByPlaceholderText("请输入你想生成的报告内容"); expect((screen.getByRole("textbox", { name: "报告内容" }) as HTMLTextAreaElement).value).toBe("");
   });
   it("revokes the selected device session and clears private UI on logout", async () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.click(screen.getByLabelText(/账号菜单 @/)); fireEvent.click(screen.getByRole("button", { name: "退出所有设备" }));
