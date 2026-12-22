@@ -932,28 +932,24 @@ def test_repeated_same_engine_revision_does_not_fabricate_new_progress_time(env)
 
 
 def test_study_page_uses_one_wal_snapshot(env, monkeypatch):
-    from contextlib import contextmanager
-
     initial = {env.study()["id"] for _ in range(20)}
-    connection = env.store._connection
-    inserted = []
+    resolve = env.store._member
+    inserted = False
 
-    @contextmanager
-    def interleave(*, write=False):
-        with connection(write=write) as db:
-
-            def insert_before_page(sql):
-                if sql.startswith("SELECT * FROM wb_research_studies WHERE NOT EXISTS"):
-                    env.clock[0] += 1
-                    inserted.append(env.study()["id"])
-
-            if not write:
-                db.set_trace_callback(insert_before_page)
-            yield db
+    def insert_after_identity(db, user):
+        nonlocal inserted
+        member = resolve(db, user)
+        # The first authenticated read pins the WAL snapshot. Commit a
+        # concurrent project before both the visible count and the page.
+        if not inserted:
+            inserted = True
+            env.clock[0] += 1
+            env.study()
+        return member
 
     with monkeypatch.context() as patch:
-        patch.setattr(env.store, "_connection", interleave)
+        patch.setattr(env.store, "_member", insert_after_identity)
         page = env.store.list_studies("A")
-    assert len(inserted) == 1 and page["total"] == 20
+    assert inserted and page["total"] == 20
     assert {item["id"] for item in page["studies"]} == initial
     assert env.store.list_studies("A")["total"] == 21
