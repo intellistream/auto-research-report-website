@@ -314,7 +314,7 @@ def create_app(
     static_token = StaticCacheToken()
     live_reports = None
     static = (
-        WorkbenchStaticFiles(config.web_dir, cache_token=static_token)
+        WorkbenchStaticFiles(config.web_dir, cache_token=static_token, prepare_search=True)
         if config.web_dir is not None
         else None
     )

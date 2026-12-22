@@ -13,6 +13,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response
 
+from .public_content_search import PublicationIndex
 from .reader_index import PAGES, ReaderIndex, encode
 from .reader_render import render
 from .report_release import MAX_JSON_BYTES, ReleaseValidationError, strict_json_loads
@@ -60,6 +61,7 @@ class ReaderPublication:
     index: ReaderIndex
     shell: Document
     pages: dict[str, Document]
+    search: PublicationIndex | None
 
     def entry(self, path, query):
         # Never hand a link to a pinned revision or a filter the default markup.
@@ -77,7 +79,8 @@ def verified(root, files, name):
 class ReaderTemplate:
     """Only an audited website contributes markup. An overlay supplies JSON, never HTML."""
 
-    def __init__(self, root, files):
+    def __init__(self, root, files, *, prepare_search=False):
+        self.prepare_search = prepare_search
         self.config = strict_json_loads(verified(root, files, "reader/config.json"))
         self.pages = verified(root, files, PAGES)
         self.before, start, tail = verified(root, files, "index.html").partition(START)
@@ -168,7 +171,10 @@ class ReaderTemplate:
                     documents[path] = Document.of(
                         head + self.styles.get(route, b"") + self.after.replace(MOUNT, markup)
                     )
-            return ReaderPublication(index, Document.of(head + self.after), documents)
+            search = None
+            if self.prepare_search and PAGES in files:
+                search = PublicationIndex.build(files, lambda path: strict_json_loads(read(path)))
+            return ReaderPublication(index, Document.of(head + self.after), documents, search)
         except ReleaseValidationError:
             raise
         except (

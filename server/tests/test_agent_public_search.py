@@ -3,13 +3,15 @@
 import hashlib
 import importlib
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 import test_phase2b_fault_matrix_e2e as matrix
 import test_public_content_source as public
 
-from research_workbench.public_content_search import search_publications
+from research_workbench.public_content_search import PublicationIndex, search_publications
 from research_workbench.public_content_source import PublicSourceResolver, SourceResolutionError
 
 templates, worlds = matrix.templates, matrix.worlds
@@ -106,6 +108,70 @@ def test_scanning_limit_is_reported_instead_of_false_global_zero(publication, mo
     result = search_publications(PublicSourceResolver(publication), "普通段落")
     assert result["results"] == [] and result["truncated"]
     assert result["scannedDocuments"] == 1 and result["totalDocuments"] == 2
+
+
+def prepare(publication):
+    resolver = PublicSourceResolver(publication)
+    with resolver.snapshot() as (root, files):
+        index = PublicationIndex.build(
+            files, lambda path: resolver.read_document(root, files, path)
+        )
+    publication.reader = SimpleNamespace(fallback=SimpleNamespace(search=index))
+    return resolver
+
+
+def test_prepared_search_covers_the_tail_and_replays_concurrent_results(publication):
+    versions = {}
+    for i in range(80):
+        document = dict(
+            page=f"topics-test-{i}",
+            route=f"/topics/test-{i:03}",
+            title=f"Article {i}",
+            blocks=[
+                dict(text=f"Article 内容 {i} code{i} ＧＰＵ", context="section") for _ in range(4)
+            ],
+        )
+        version = hashlib.sha256(json.dumps(document, ensure_ascii=False).encode()).hexdigest()
+        write_publication(publication, f"feedback-pages/documents/{version}.json", document)
+        versions[document["route"]] = version
+    write_publication(publication, "feedback-pages/index.json", versions)
+    resolver = prepare(publication)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outputs = list(pool.map(lambda q: search_publications(resolver, q), ["code79", "GPU"] * 8))
+    for last, common in zip(outputs[::2], outputs[1::2], strict=True):
+        assert last["scannedDocuments"] == last["totalDocuments"] == 82
+        assert not last["truncated"] and len(last["results"]) == 4
+        assert common["truncated"] and len(common["results"]) == 20
+        assert len({r["target"]["dailyReportId"] for r in common["results"]}) == 20
+        for hit in last["results"]:
+            assert "code79" in hit["text"]
+            assert resolver.resolve(hit["target"])["highlightText"] == hit["text"]
+            assert resolver.verified_text(hit["target"]) == hit["text"]
+
+
+def test_prepared_search_rejects_changed_sources_cancellation_and_stale_pages(publication):
+    _, _, path = add_topic_page(publication, text="firstedition")
+    resolver = prepare(publication)
+    cancel = Event()
+    cancel.set()
+    with pytest.raises(TimeoutError):
+        search_publications(resolver, "firstedition", cancelled=cancel)
+    target = search_publications(resolver, "firstedition")["results"][0]["target"]
+    assert resolver.verified_text(target) == "firstedition"
+    with pytest.raises(SourceResolutionError, match="quote_mismatch"):
+        resolver.verified_text(target, "wrong quote")
+    (publication.directory / path).write_text("changed")
+    with pytest.raises(SourceResolutionError):
+        resolver.verified_text(target)
+    with pytest.raises(SourceResolutionError):
+        search_publications(resolver, "firstedition")
+    add_topic_page(publication, text="secondedition")
+    prepare(publication)
+    assert not search_publications(resolver, "firstedition")["results"]
+    assert search_publications(resolver, "secondedition")["results"]
+    (publication.directory / "feedback-pages/index.json").write_text("{}")
+    with pytest.raises(SourceResolutionError):
+        search_publications(resolver, "firstedition")
 
 
 def configure(worlds, publication, monkeypatch):

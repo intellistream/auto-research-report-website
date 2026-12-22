@@ -133,7 +133,7 @@ def _byte_range(value, size):
 
 
 class WorkbenchStaticFiles:
-    def __init__(self, directory, *, cache_token=None, live_reports=None):
+    def __init__(self, directory, *, cache_token=None, live_reports=None, prepare_search=False):
         self.directory = Path(directory).absolute()
         self.cache_token = cache_token
         self.live_reports = live_reports
@@ -177,7 +177,11 @@ class WorkbenchStaticFiles:
                         raise ValueError("workbench static artifact verification failed")
                     files[name] = {"sha256": expected, "size": size}
                 self.encodings, self.immutable_assets = self._encodings(root, files)
-                self.reader = ReaderTemplate(root, files) if "reader/config.json" in files else None
+                self.reader = (
+                    ReaderTemplate(root, files, prepare_search=prepare_search)
+                    if "reader/config.json" in files
+                    else None
+                )
             except OSError:
                 raise ValueError("workbench static artifact verification failed") from None
         self.files = files
