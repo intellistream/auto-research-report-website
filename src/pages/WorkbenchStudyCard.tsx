@@ -67,7 +67,7 @@ export default function WorkbenchStudyCard({ api, study, selected, pinned, avail
           <button onClick={() => void copy()}>复制链接</button>
           <button disabled={!available || busy || legacy} onClick={() => { setOpen(false); setName(study.name); setRename(true); setError(""); setMessage(""); }}>重命名</button>
           <details className="wb-study-info"><summary>{noun}信息</summary>
-            <p>{noun}保留至 {dateText(study.expiresAt)}</p><p>报告文件逐份到期</p>{study.description && <p className="wb-study-description">{study.description}</p>}
+            {study.expiresAt && <p>{noun}保留至 {dateText(study.expiresAt)}</p>}<p>报告文件逐份到期</p>{study.description && <p className="wb-study-description">{study.description}</p>}
           </details>
           <button className="wb-danger-text wb-study-delete" disabled={!available || busy || study.activeJobCount > 0} title={study.activeJobCount > 0 ? "有生成尚未结束，暂不能删除整项研究" : undefined} onClick={() => { setOpen(false); setRemove(true); setError(""); setMessage(""); }}>删除{noun}</button>
           {study.activeJobCount > 0 && <p className="wb-meta">有生成尚未结束，暂不能删除整项研究。</p>}

@@ -2,7 +2,7 @@ import { researchValidator as validator } from "./workbench-research-validator";
 import {
   AgentHttpClient, agentAbortable, agentAbortError, agentPathId, parseAgentApiError,
   readAgentAuthErrorBody, resolveAgentAuth, type AgentClientOptions,
-} from "./workbench-agent-api";
+} from "./workbench-agent-http";
 import { AgentApiError, isAgentAbortError, type AgentClientAuthProvider } from "./workbench-agent-contracts";
 import { noReadableMaterial, isManifestRebuildError } from "./workbench-material-manifest-api";
 import type { NatureSkillKey } from "./workbench-agent-skills";

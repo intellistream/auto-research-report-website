@@ -1,3 +1,5 @@
+import type { AgentSession } from "./workbench-workspace-client";
+export type { AgentSession, AgentSessionListPage, ProjectKnowledgeSettings } from "./workbench-workspace-client";
 import type { LocalFileAnchor, LocalFileNoteTarget } from "./workbench-local-files-types";
 import type { RefObject } from "react";
 import { WorkbenchError, type WorkbenchApi, type MemberRole } from "./workbench-api";
@@ -77,12 +79,7 @@ export function createAgentAuthProvider(api: WorkbenchApi, onAuthLost?: (error: 
   };
 }
 
-export type MemoryMode = "confirm_first" | "auto_commit_with_undo";
-export interface AgentSession {
-  sessionId: string; title: string; studyId: string | null; memoryMode: MemoryMode;
-  consentVersion?: string | null; createdAt?: string; lastActiveAt?: string; archivedAt?: string | null; messageCount?: number;
-}
-export interface AgentSessionListPage { sessions: AgentSession[]; total?: number; limit?: number; offset?: number; hasMore?: boolean; }
+export type MemoryMode = AgentSession["memoryMode"];
 export type AnswerKind = "synthesized" | "retrieval_only";
 export function isAnswerKind(value: unknown): value is AnswerKind {
   return value === "synthesized" || value === "retrieval_only";
@@ -190,7 +187,6 @@ export interface Track2UsageSummary {
   limits: Track2QuotaCounters; used: Track2QuotaCounters; remaining: Track2QuotaCounters;
 }
 export interface AgentUsageSummary { track1: Track1UsageSummary; track2: Track2UsageSummary; }
-export interface ProjectKnowledgeSettings { use_reports: boolean; use_notes: boolean; use_global_memory: boolean; use_public_daily: boolean; }
 
 export type ResearchDays = 7 | 30 | 90 | 180 | 365;
 export interface ResearchDraftQuota {

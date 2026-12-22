@@ -1,3 +1,4 @@
+import { agentAbortable } from "./workbench-agent-http";
 import "./workbench-base.css";
 import "./workbench.css";
 import "./workbench-agent.css";
@@ -16,7 +17,7 @@ import "./workbench-local-files.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { FileText, Maximize2, Minimize2, X } from "lucide-react";
 import { WorkbenchError, errorMessage, validId, type Job, type Study, type WorkbenchApi } from "./workbench-api";
-import { agentAbortable, WorkbenchAgentApi } from "./workbench-agent-api";
+import { WorkbenchAgentApi } from "./workbench-agent-api";
 import { useWorkspacePages } from "./workbench-agent-index";
 import WorkbenchSessionProjectDialog from "./WorkbenchSessionProjectDialog";
 import { MAX_REVALIDATION_EVENTS, sleepWithAbort, WorkbenchAgentStreamClient, type AgentTurnStreamHandle } from "./workbench-agent-stream";

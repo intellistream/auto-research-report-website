@@ -1,5 +1,5 @@
 import { parseComposerFiles } from "./workbench-local-files-types";
-import { AgentHttpClient, agentObject, agentPathId, agentQuery } from "./workbench-agent-api";
+import { AgentHttpClient, agentObject, agentPathId, agentQuery } from "./workbench-agent-http";
 import { AgentApiError } from "./workbench-agent-contracts";
 import type { LocalFileAnchor, LocalFileContent, LocalFileContext, LocalFileLimits, LocalFileList, LocalFileQuota, LocalFileReaderMetadata, LocalFileRecord, LocalFileSegment, NewFileBinding } from "./workbench-local-files-types";
 function fileRecord(value: unknown): LocalFileRecord {

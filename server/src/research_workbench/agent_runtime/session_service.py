@@ -74,22 +74,29 @@ def session_payload(session, message_count):
 def session_query(params):
     pairs = list(params.multi_items())
     values = dict(pairs)
-    if (
-        len(values) != len(pairs)
-        or values.keys() - {"studyId", "standaloneOnly", "limit", "offset"}
-        or ("studyId" in values and values.get("standaloneOnly") == "true")
+    from pydantic import ValidationError
+
+    from .http_contracts import SESSION_FILTER
+
+    if len(values) != len(pairs) or (
+        "studyId" in values and values.get("standaloneOnly") == "true"
     ):
         raise fail("invalid_request")
-    if "studyId" in values and (not values["studyId"].strip() or len(values["studyId"]) > 200):
+    if "studyId" in values and not values["studyId"].strip():
         raise fail("invalid_request")
-    if "standaloneOnly" in values and values["standaloneOnly"] not in {"true", "false"}:
-        raise fail("invalid_request")
-    for key, default, low, high in (("limit", "100", 1, 100), ("offset", "0", 0, 1_000_000)):
+    if "standaloneOnly" in values:
+        if values["standaloneOnly"] not in {"true", "false"}:
+            raise fail("invalid_request")
+        values["standaloneOnly"] = values["standaloneOnly"] == "true"
+    for key, default in (("limit", "100"), ("offset", "0")):
         value = values.get(key, default)
-        if not re.fullmatch(r"[0-9]{1,7}", value) or not low <= int(value) <= high:
+        if not re.fullmatch(r"[0-9]{1,7}", value):
             raise fail("invalid_request")
         values[key] = int(value)
-    return values
+    try:
+        return SESSION_FILTER.validate_python(values)
+    except ValidationError:
+        raise fail("invalid_request") from None
 
 
 def turns_query(params):
@@ -193,7 +200,7 @@ class SessionService:
             if study is not None:
                 where += " AND study_id=?"
                 args.append(study)
-            if query.get("standaloneOnly") == "true":
+            if query.get("standaloneOnly"):
                 where += " AND study_id IS NULL"
             total = db.execute(
                 f"SELECT count(*) FROM agent_sessions s WHERE {where}", args

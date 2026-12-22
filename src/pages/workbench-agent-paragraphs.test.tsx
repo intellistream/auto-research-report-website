@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
+import { parseAgentApiError } from "./workbench-agent-http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import WorkbenchAgentMessage from "./WorkbenchAgentMessage";
-import { normalizeAgentSessionDetail, parseAgentApiError } from "./workbench-agent-api";
+import { normalizeAgentSessionDetail } from "./workbench-agent-api";
 import { parseAgentSSEFrame } from "./workbench-agent-stream";
 import { agentWorkspaceReducer, createInitialAgentWorkspaceState } from "./workbench-agent-state";
 import type { AgentCitation, AgentMessage, AgentParagraph, AgentSSEEvent, AgentSSEEventType } from "./workbench-agent-contracts";
