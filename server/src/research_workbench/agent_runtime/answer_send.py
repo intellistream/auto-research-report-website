@@ -2,9 +2,12 @@
 
 import fcntl
 import os
+import sqlite3
 from contextlib import ExitStack, contextmanager
+from time import monotonic
 
 from ..agent_storage import revocation_log as revocations
+from ..agent_storage.optional_work import checkpoint, deadline
 from ..agent_storage.revocation_log import (
     _authority_lock,
     ensure_control_revocations_replayed,
@@ -94,13 +97,34 @@ def _require_replayed_snapshot(service, owner, control, db, layout, legacy_befor
         raise fail("stream_resume_unavailable")
 
 
-def authorize_answer_send(service, state, call_id):
+def authorize_answer_send(service, state, call_id, *, answer_input=False):
     """Grant this producer permission immediately before HTTP dispatch.
 
     Revocations committed before the grant deny it. Later revocations concern an
     admitted in-flight request and remain checked at output/save/replay. No lock
     or SQLite transaction crosses an await or the network operation.
     """
+    from .context_work import check_cancelled
+
+    # A concurrent lease update can win either nonblocking BEGIN. Retry
+    # only this local grant, after dropping *all* fences and taking a fresh
+    # snapshot. Never retry provider I/O, usage, or a denied authorization.
+    until = monotonic() + 0.1
+    if (limit := deadline.get()) is not None:
+        until = min(until, limit)
+    while True:
+        check_cancelled(state)
+        checkpoint()
+        try:
+            return _grant(service, state, call_id, answer_input)
+        except sqlite3.OperationalError as exc:
+            remaining = until - monotonic()
+            if (getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF not in (5, 6) or remaining <= 0:
+                raise
+            state.thread_cancel_event.wait(min(remaining, 0.005))
+
+
+def _grant(service, state, call_id, answer_input):
     store, owner = service.kb_store, state.owner_user_id
     root = resolve_recovery_layout(store.data_dir, revocation_dir=store.revocation_dir)[
         "revocation_dir"
@@ -187,7 +211,10 @@ def authorize_answer_send(service, state, call_id):
                         db=db,
                         control=control,
                     )
-                    service.journal.update_metadata(owner, state.turn_id, answerSendGrant=call_id)
+                    metadata = {"answerSendGrant": call_id}
+                    if answer_input:
+                        metadata.update(answerContextSent=True, answerInputCallId=call_id)
+                    service.journal.update_metadata(owner, state.turn_id, **metadata)
         finally:
             for conn, timeout in zip((control, db), timeouts):
                 conn.execute(f"PRAGMA busy_timeout={timeout}")

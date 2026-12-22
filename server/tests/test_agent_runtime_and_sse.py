@@ -15,7 +15,7 @@ import socket
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import AsyncExitStack, closing, contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -203,7 +203,10 @@ def env(tmp_path):
             )
         studies[owner] = study
     ledger = AgentLedgerManager(control, kb, clock=clock)
+    resources = AsyncExitStack()
+    resources.callback(kb.pool.close_all)
     yield SimpleNamespace(
+        resources=resources,
         clock=clock,
         control=control,
         kb=kb,
@@ -213,7 +216,7 @@ def env(tmp_path):
         ledger=ledger,
         studies=studies,
     )
-    kb.pool.close_all()
+    asyncio.run(resources.aclose())
 
 
 def limits(env, **values):
@@ -267,6 +270,9 @@ def app_for(env, *, owner=OWNER, config=True, **options):
         heartbeat_seconds=0.03,
         **options,
     )
+    # ASGITransport skips lifespan. OfflineClient can also issue separate
+    # requests from different event loops against the same application.
+    env.resources.push_async_callback(router.service.requests.aclose)
     app.include_router(router)
     return app, router.service
 

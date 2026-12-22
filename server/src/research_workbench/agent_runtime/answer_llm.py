@@ -12,7 +12,6 @@ import inspect
 import json
 import logging
 import socket
-import sqlite3
 import ssl
 import time
 from dataclasses import dataclass, field
@@ -1167,28 +1166,7 @@ def build_answer_generator(client, *, allow_fallback=True):
 
                     check_cancelled(snapshot)
                     worker.ledger.mark_call_sent_unknown(call_id)
-                    # SSE lease writers can briefly race this thread. Retry only
-                    # local, provably unsent admission after all fences/DBs close;
-                    # every attempt replays revocations and reads a fresh ACL.
-                    for attempt in range(20):
-                        check_cancelled(snapshot)
-                        try:
-                            authorize_answer_send(worker, snapshot, call_id)
-                            if not _planning:
-                                worker.journal.update_metadata(
-                                    snapshot.owner_user_id,
-                                    snapshot.turn_id,
-                                    answerContextSent=True,
-                                    answerInputCallId=call_id,
-                                )
-                            return
-                        except sqlite3.OperationalError as exc:
-                            if (getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF not in {
-                                5,
-                                6,
-                            } or attempt == 19:
-                                raise
-                            snapshot.thread_cancel_event.wait(0.005)
+                    authorize_answer_send(worker, snapshot, call_id, answer_input=not _planning)
 
                 await context_work(service, state, admit, call["call_id"], content=False)
                 send_admitted = True

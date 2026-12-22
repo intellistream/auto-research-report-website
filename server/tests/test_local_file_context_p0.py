@@ -949,7 +949,7 @@ def test_after_preflight_live_changes_block_transport(files, change, code, monke
     client = full.model(files, lambda request: sent.append(request) or full.response("unexpected"))
     admission = answer_llm.authorize_answer_send
 
-    def changed(service, state, call_id):
+    def changed(service, state, call_id, *, answer_input):
         with service.kb_store.transaction(h.OWNER) as db:
             if change == "unbind":
                 db.execute("DELETE FROM local_file_bindings WHERE file_id=?", (file["fileId"],))
@@ -964,7 +964,7 @@ def test_after_preflight_live_changes_block_transport(files, change, code, monke
                 db.execute(
                     "UPDATE local_files SET sha256=? WHERE file_id=?", ("a" * 64, file["fileId"])
                 )
-        return admission(service, state, call_id)
+        return admission(service, state, call_id, answer_input=answer_input)
 
     monkeypatch.setattr(answer_llm, "authorize_answer_send", changed)
     try:

@@ -32,7 +32,7 @@ class _LockUnavailable(TimeoutError):
 
 
 def _flock(fd, operation):
-    from .optional_work import deadline
+    from .optional_work import deadline, handoff_seconds
 
     limit = deadline.get()
     if operation == fcntl.LOCK_UN or limit is None:
@@ -41,7 +41,7 @@ def _flock(fd, operation):
     # background writers yield immediately. Optional memory workers may
     # wait for one brief handoff, never past the enclosing turn deadline.
     now = monotonic()
-    stop = min(limit, now + 0.025) if math.isfinite(limit) else now
+    stop = now + handoff_seconds(limit, now)
     delay = 0.0005
     while monotonic() < limit:
         try:

@@ -103,7 +103,7 @@ def context_fixture(env, turn, monkeypatch):
 
     service.emit = emit
 
-    def authorize(worker, snapshot, call_id):
+    def authorize(worker, snapshot, call_id, *, answer_input=False):
         verify()
         service.grants.append(call_id)
 
