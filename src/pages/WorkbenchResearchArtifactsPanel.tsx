@@ -27,7 +27,7 @@ export type WorkbenchResearchArtifactsPanelProps = ResearchArtifactsScope & {
   data?: ResearchArtifactsData;
   feed?: import("./workbench-research-turns").ResearchFeed;
   onOriginal?: (anchor: import("./workbench-local-files-types").LocalFileAnchor) => void;
-  onCitationEvidenceNeeded?: () => void;
+  onCitationEvidenceNeeded?: (ids: readonly string[]) => void;
   onQuote?: () => void;
   skillRunsApi: WorkbenchSkillRunsApi;
   canWrite?: boolean;

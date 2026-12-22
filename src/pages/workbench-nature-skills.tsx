@@ -91,11 +91,11 @@ export function useWorkbenchNatureSkills(options: Options) {
   const resumeConfirmation = useRef<(() => void) | undefined>(undefined);
   const [unknownConfirmation, setUnknownConfirmation] = useState(false);
   const [citationGuard] = useState(createProjectEpochGuard);
-  const citationRequested = useRef<number | null>(null);
+  const citationRequested = useRef<string | null>(null);
   const citationDenied = useRef(false);
   // The host appends UI generation/context counters to the permission identity.
   const authIdentity = authorizationIdentity(options);
-  const [citationEvidence, setCitationEvidence] = useState<{ scope: string; session: string; evidence: ProjectEvidenceItem[] }>();
+  const [citationEvidence, setCitationEvidence] = useState<{ key: string; scope: string; session: string; evidence: ProjectEvidenceItem[] }>();
   const legacyRuns = useRef<Record<string, Record<string, string[]>>>({});
   const busy = useRef(false), loadVersion = useRef(0);
   const loadingScope = useRef<string | null>(null);
@@ -217,24 +217,20 @@ export function useWorkbenchNatureSkills(options: Options) {
     return () => { citationGuard.advance(); };
   }, [scope, sessionBoundary, available, clients, citationGuard, authIdentity]);
   useLayoutEffect(() => { setCitationEvidence(undefined); }, [scope, sessionBoundary, viewAvailable, clients, authIdentity]);
-  const loadCitationEvidence = useCallback(async () => {
-    const id = projectId, session = sessionId, capturedScope = scope, token = citationGuard.capture();
+  const loadCitationEvidence = useCallback(async (ids: readonly string[]) => {
+    const id = projectId, session = sessionId, capturedScope = scope;
+    const key = JSON.stringify([scope, session, [...new Set(ids)].sort()]);
     if (!id || !session || capturedScope !== currentScope.current || latest.current.sessionId !== session || !latest.current.available
-      || loadingScope.current === capturedScope || citationDenied.current || citationRequested.current === token.epoch) return;
-    citationRequested.current = token.epoch;
+      || loadingScope.current === capturedScope || citationDenied.current || citationRequested.current === key) return;
+    citationGuard.advance();
+    citationRequested.current = key;
+    if (citationEvidence?.key === key) return;
+    setCitationEvidence(undefined);
+    const token = citationGuard.capture();
     const active = () => token.isCurrent() && currentScope.current === capturedScope && latest.current.sessionId === session && latest.current.available;
     try {
-      const evidence: ProjectEvidenceItem[] = [], seen = new Set<string>();
-      let cursor: string | undefined;
-      do {
-        const page = await clients.evidence.list(id, { limit: 100, cursor }, token.signal);
-        if (!active()) return;
-        evidence.push(...page.items); cursor = page.nextCursor ?? undefined;
-        if (cursor && seen.has(cursor)) throw new Error("Repeated evidence cursor");
-        if (cursor) seen.add(cursor);
-      } while (cursor);
-      setCitationEvidence({ scope: capturedScope, session, evidence });
-      setCounts(previous => ({ ...previous, [id]: evidence.length }));
+      const evidence = await clients.evidence.byIds(id, ids, token.signal);
+      if (active()) setCitationEvidence({ key, scope: capturedScope, session, evidence });
     } catch (failure) {
       if (!active() || isAgentAbortError(failure)) return;
       const reason = accessLoss(failure);
@@ -243,7 +239,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       // Keep authorized text readable as plain citations on a transient failure.
       // Do not loop: an explicit visit to project materials can retry the read.
     }
-  }, [scope, projectId, sessionId, citationGuard, clients, invalidate, authIdentity]);
+  }, [scope, projectId, sessionId, citationGuard, clients, invalidate, authIdentity, citationEvidence?.key]);
   useLayoutEffect(() => {
     if (confirming.current) {
       if (!viewAvailable) setUnknownConfirmation(true);
@@ -391,7 +387,7 @@ export function useWorkbenchNatureSkills(options: Options) {
       if (tab === "项目资料" && !matches && loadingScope.current !== scope) void reload();
     },
     reportFocused, onShowRun: () => focusReport(false), onMatrix: loadMatrix,
-    onCitationEvidenceNeeded: !matches && !citationMatches && available ? loadCitationEvidence : undefined,
+    onCitationEvidenceNeeded: !matches && available ? loadCitationEvidence : undefined,
     onInvalidated: invalidate,
     evidenceActions: { loading, error: "", onRetry: () => { void reload(); },
       onRemove: item => mutate(signal => clients.evidence.remove(item.projectId, item.id, item.revision, signal)) },

@@ -6,7 +6,7 @@ import type { ProjectEvidenceItem } from "./workbench-research-contracts";
 export type AddProjectEvidence = Pick<ProjectEvidenceItem, "sourceKey" | "pinnedRevision" | "locator">
   & Partial<Pick<ProjectEvidenceItem, "kind" | "paperIdentity" | "readDepth" | "evidenceLevel" | "conditions" | "limitations">>;
 export type ProjectEvidencePage = { items: ProjectEvidenceItem[]; nextCursor: string | null };
-export type ProjectEvidenceFilters = { cursor?: string; limit?: number; kind?: ProjectEvidenceItem["kind"]; arxivId?: string; prKey?: string };
+export type ProjectEvidenceFilters = { evidenceIds?: string; cursor?: string; limit?: number; kind?: ProjectEvidenceItem["kind"]; arxivId?: string; prKey?: string };
 
 // Validate responses against PR-1's generated schema, with no second wire model.
 const validate = researchValidator<ProjectEvidenceItem>("ProjectEvidenceItem");
@@ -23,6 +23,21 @@ export class WorkbenchProjectEvidenceApi extends AgentHttpClient {
         || (value.nextCursor !== null && typeof value.nextCursor !== "string")) throw new Error("Invalid evidence page");
       return { items: value.items.map(item => evidence(item, projectId)), nextCursor: value.nextCursor as string | null };
     } });
+  }
+  /** A direct artifact entry needs its own pins, never the entire project's collection. */
+  async byIds(projectId: string, ids: readonly string[], signal?: AbortSignal): Promise<ProjectEvidenceItem[]> {
+    const keys = [...new Set(ids)].sort(), items: ProjectEvidenceItem[] = [];
+    // Twenty-four UUIDs fit the API's 1 KiB parameter limit.
+    for (let start = 0; start < keys.length; start += 24) {
+      const batch = keys.slice(start, start + 24);
+      const page = await this.list(projectId, { evidenceIds: batch.join(","), limit: batch.length }, signal);
+      const pending = new Set(batch);
+      if (page.nextCursor !== null || !page.items.every(item => pending.delete(item.id))) {
+        throw new Error("Unscoped evidence response");
+      }
+      items.push(...page.items);
+    }
+    return items;
   }
   add(projectId: string, input: AddProjectEvidence, signal?: AbortSignal): Promise<ProjectEvidenceItem> {
     return this.request(root(projectId), { method: "POST", body: input, signal, parse: value => evidence(value, projectId) });
