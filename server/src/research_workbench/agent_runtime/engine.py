@@ -4063,6 +4063,11 @@ class AgentRuntimeService:
             check_unified_completion(state)
             async with state.lock:
                 if not state.terminal:
+                    if candidates:
+                        try:
+                            await state.before_optional_io()
+                        except TimeoutError:
+                            candidates = ()
                     if getattr(state, "local_context_turn", False):
                         from .context_work import context_work
 

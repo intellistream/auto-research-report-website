@@ -21,7 +21,13 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from ..runtime import open_private_directory
-from .control_schema import _ControlPathGuard, _open_control, _proc_fd_available
+from .control_schema import (
+    ControlPathError,
+    _ControlPathGuard,
+    _open_control,
+    _proc_fd_available,
+    borrowed_path_guard,
+)
 from .history_refs import history_message
 from .note_quota import QUOTA_KEY, active_note_count, install_note_quota
 from .note_sync import (
@@ -362,68 +368,41 @@ def _database_identity(directory):
 
 
 _SQLITE_DESCRIPTOR_LOCK = threading.RLock()
-_REUSABLE_SQLITE_FDS = {}
 
 
-def _descriptor_identities(*, proc_fd=True):
-    if not proc_fd:
-        return {}
-    result = {}
-    for descriptor in os.listdir("/proc/self/fd"):
-        try:
-            info = os.fstat(int(descriptor))
-            result[int(descriptor)] = info.st_dev, info.st_ino
-        except OSError:
-            pass
-    return result
+def _check_kb_inode(directory, identity, *, connection, guard=None):
+    """The guarded open pins main. A checkout proves the name still designates it.
 
-
-def _check_kb_inode(directory, identity, previous_fds=None, *, connection=None, guard=None):
+    Do not infer SQLite ownership by observing other threads' fd numbers. They
+    can be closed, reused or retained by SQLite between fstat and readlink.
+    Never open auxiliary handles to a DB or sidecar with active POSIX locks.
+    """
+    name = "agent_kb.sqlite3"
     if guard is not None:
-        guard.check("agent_kb.sqlite3")
+        guard.check(name)
         guard.verify()
-        pinned, current = os.fstat(guard.directory), os.fstat(directory)
-        if (pinned.st_dev, pinned.st_ino) != (current.st_dev, current.st_ino):
-            raise OwnerMismatchError("private database directory replaced")
-        info = _stat_database_file(directory, "agent_kb.sqlite3")
-        if (info.st_dev, info.st_ino) != identity:
-            raise OwnerMismatchError("private database replaced during open")
-        canonical = str(guard.verified_dir / "agent_kb.sqlite3")
-        main = next(
-            (row[2] for row in connection.execute("PRAGMA database_list") if row[1] == "main"), None
-        )
-        if not main or os.path.normpath(main) != canonical or os.path.realpath(main) != canonical:
-            raise OwnerMismatchError("SQLite opened a different private database path")
-        _sidecars(directory)
-        guard.verify()
-        guard.check("agent_kb.sqlite3")
-        return None
-    info = _stat_database_file(directory, "agent_kb.sqlite3")
+        _same_directory(guard.directory, directory)
+        canonical = str(guard.verified_dir / name)
+    else:
+        canonical = os.readlink(f"/proc/self/fd/{directory}") + "/" + name
+    info = _stat_database_file(directory, name)
     if (info.st_dev, info.st_ino) != identity:
         raise OwnerMismatchError("private database replaced during open")
-    canonical = os.readlink(f"/proc/self/fd/{directory}") + "/agent_kb.sqlite3"
-    found = None
-    for descriptor in os.listdir("/proc/self/fd"):
-        try:
-            info = os.fstat(int(descriptor))
-            target = os.readlink(f"/proc/self/fd/{descriptor}").removesuffix(" (deleted)")
-        except OSError:
-            continue
-        actual = info.st_dev, info.st_ino
-        if target == canonical and actual != identity:
-            raise OwnerMismatchError("SQLite opened a different private database inode")
-        fd = int(descriptor)
-        if actual == identity and (
-            previous_fds is None
-            or previous_fds.get(fd) != actual
-            or _REUSABLE_SQLITE_FDS.get(fd) == actual
-        ):
-            found = fd
-    if found is None:
-        raise OwnerMismatchError("SQLite private database descriptor did not match expected inode")
-    if previous_fds is not None:
-        _REUSABLE_SQLITE_FDS.pop(found, None)
-    return found
+    main = next(
+        (row[2] for row in connection.execute("PRAGMA database_list") if row[1] == "main"), None
+    )
+    if not main or os.path.normpath(main) != canonical or os.path.realpath(main) != canonical:
+        raise OwnerMismatchError("SQLite opened a different private database path")
+    _sidecars(directory)
+    if guard is not None:
+        guard.verify()
+        guard.check(name)
+
+
+def _same_directory(pinned, current):
+    before, after = os.fstat(pinned), os.fstat(current)
+    if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+        raise OwnerMismatchError("private database directory replaced")
 
 
 def _sidecars(directory, *, newly_created=()):
@@ -588,7 +567,6 @@ class _Entry:
     connection: sqlite3.Connection
     directory: int
     identity: tuple[int, int]
-    sqlite_fd: int | None
     in_use: int = 0
     thread_id: int | None = None
     path_guard: Any = None
@@ -597,14 +575,6 @@ class _Entry:
         try:
             with _SQLITE_DESCRIPTOR_LOCK:
                 self.connection.close()
-                if self.sqlite_fd is not None:
-                    try:
-                        info = os.fstat(self.sqlite_fd)
-                    except OSError:
-                        _REUSABLE_SQLITE_FDS.pop(self.sqlite_fd, None)
-                    else:
-                        if (info.st_dev, info.st_ino) == self.identity:
-                            _REUSABLE_SQLITE_FDS[self.sqlite_fd] = self.identity
         finally:
             try:
                 if self.path_guard is not None:
@@ -687,58 +657,49 @@ class UserKBConnectionPool:
         try:
             with private_user_directory(self.data_dir, owner, create=True) as directory:
                 # Only the directory is pinned. SQLite alone owns DB/SHM descriptors.
-                with _SQLITE_DESCRIPTOR_LOCK:
-                    # Close the first-create fd before any pool can open SQLite:
-                    # closing any fd for its inode drops this process's POSIX locks.
-                    if not proc_fd:
-                        guard = _ControlPathGuard(self.data_dir / "private-agents" / owner)
-                        pinned, current = os.fstat(guard.directory), os.fstat(directory)
-                        if (pinned.st_dev, pinned.st_ino) != (current.st_dev, current.st_ino):
-                            raise OwnerMismatchError("private database directory replaced")
-                    identity = _database_identity(directory)
-                    existing_sidecars = _sidecars(directory)
-                    if proc_fd:
-                        previous_fds = _descriptor_identities()
-                        for fd, previous in list(_REUSABLE_SQLITE_FDS.items()):
-                            if previous_fds.get(fd) != previous:
-                                _REUSABLE_SQLITE_FDS.pop(fd)
-                        db = sqlite3.connect(
-                            f"/proc/self/fd/{directory}/agent_kb.sqlite3",
-                            timeout=30,
-                            isolation_level=None,
-                            check_same_thread=False,
-                            factory=_FencedConnection,
-                        )
-                    else:
-                        guard.enable_entries()
+                path = self.data_dir / "private-agents" / owner
+                # Chroots without proc keep an owned guard through checkout.
+                # On Linux with proc, the pinned directory provides the stable
+                # name and a borrowed inotify queue witnesses the entire open.
+                if not proc_fd:
+                    guard = _ControlPathGuard(path)
+                db = None
+                try:
+                    with (
+                        _SQLITE_DESCRIPTOR_LOCK,
+                        borrowed_path_guard(path) if proc_fd else nullcontext(guard) as opening,
+                    ):
+                        _same_directory(opening.directory, directory)
+                        identity = _database_identity(directory)
+                        existing_sidecars = _sidecars(directory)
+                        opening.enable_entries()
                         info = _stat_database_file(directory, "agent_kb.sqlite3")
                         if (info.st_dev, info.st_ino) != identity:
                             raise OwnerMismatchError("private database replaced during open")
-                        guard.verify()
-                        guard.check("agent_kb.sqlite3")
+                        opening.verify()
+                        opening.check("agent_kb.sqlite3")
+                        target = (
+                            f"/proc/self/fd/{directory}/agent_kb.sqlite3"
+                            if proc_fd
+                            else (opening.verified_dir / "agent_kb.sqlite3").as_uri() + "?mode=rw"
+                        )
                         db = sqlite3.connect(
-                            (guard.verified_dir / "agent_kb.sqlite3").as_uri() + "?mode=rw",
-                            uri=True,
+                            target,
+                            uri=not proc_fd,
                             timeout=30,
                             isolation_level=None,
                             check_same_thread=False,
                             factory=_FencedConnection,
                         )
-                    try:
-                        # Install once before publishing the fresh handle or
-                        # accepting a caller's authorizer; retain pool identity.
                         db = guarded_connection(db)
                         db.execute("PRAGMA schema_version").fetchone()
-                        sqlite_fd = (
-                            _check_kb_inode(directory, identity, previous_fds)
-                            if proc_fd
-                            else _check_kb_inode(
-                                directory, identity, None, connection=db, guard=guard
-                            )
-                        )
-                    except BaseException:
+                        _check_kb_inode(directory, identity, connection=db, guard=opening)
+                except BaseException as exc:
+                    if db is not None:
                         db.close()
-                        raise
+                    if proc_fd and isinstance(exc, ControlPathError):
+                        raise OwnerMismatchError("private database path changed") from exc
+                    raise
                 try:
                     db.row_factory = sqlite3.Row
                     db.execute("PRAGMA busy_timeout=10000")
@@ -861,7 +822,7 @@ class UserKBConnectionPool:
                     )
                     self._replay(owner, db)
                     _check_kb_inode(directory, identity, connection=db, guard=guard)
-                    return _Entry(db, os.dup(directory), identity, sqlite_fd, path_guard=guard)
+                    return _Entry(db, os.dup(directory), identity, path_guard=guard)
                 except BaseException:
                     db.close()
                     raise
@@ -874,13 +835,14 @@ class UserKBConnectionPool:
     def _validate(self, owner, entry):
         self._check_pending()
         with private_user_directory(self.data_dir, owner) as directory:
+            _same_directory(entry.directory, directory)
             _check_kb_inode(
                 directory, entry.identity, connection=entry.connection, guard=entry.path_guard
             )
             _check_owner(entry.connection, owner)
-            _sidecars(directory)
         self._replay(owner, entry.connection)
         with private_user_directory(self.data_dir, owner) as directory:
+            _same_directory(entry.directory, directory)
             _check_kb_inode(
                 directory, entry.identity, connection=entry.connection, guard=entry.path_guard
             )

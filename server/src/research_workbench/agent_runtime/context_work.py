@@ -184,7 +184,16 @@ async def context_work(
                             component.service = None
 
         queued = monotonic()
-        result = await drain_thread(run, on_cancel=snapshot.thread_cancel_event.set)
+        if stream:
+            state.stream_jobs += 1
+            state.stream_idle.clear()
+        try:
+            result = await drain_thread(run, on_cancel=snapshot.thread_cancel_event.set)
+        finally:
+            if stream:
+                state.stream_jobs -= 1
+                if not state.stream_jobs:
+                    state.stream_idle.set()
         if cancellable:
             check_cancelled(state)
         if stream:

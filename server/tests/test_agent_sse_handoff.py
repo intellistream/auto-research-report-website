@@ -937,3 +937,37 @@ def test_lost_lease_pauses_admission_until_reconnect(monkeypatch, disconnect):
         assert state.allow_new_side_effects and not state.cancelled
 
     asyncio.run(scenario())
+
+
+def test_optional_writes_join_their_own_readers_without_delaying_other_turns(monkeypatch):
+    from research_workbench.agent_runtime import context_work
+
+    async def scenario():
+        now = asyncio.get_running_loop().time
+        current = TurnRuntimeState("one", OWNER, "s1", 1)
+        other = TurnRuntimeState("two", OTHER, "s2", 1)
+        service = SimpleNamespace(
+            _context_slots=None, _slots=SimpleNamespace(stream=asyncio.Semaphore(4))
+        )
+        entered, unblock = asyncio.Event(), asyncio.Event()
+
+        async def parked(*args, **kwargs):
+            entered.set()
+            await unblock.wait()
+
+        monkeypatch.setattr(context_work, "drain_thread", parked)
+        job = asyncio.create_task(context_work.stream_work(service, current, None))
+        await entered.wait()
+        current.memory_deadline = now() - 1
+        with pytest.raises(TimeoutError):
+            await current.before_optional_io()
+        current.memory_deadline = now() + 2
+        pending = asyncio.create_task(current.before_optional_io())
+        await asyncio.wait_for(other.before_optional_io(), 1)
+        assert not pending.done()
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        await asyncio.wait_for(pending, 1)
+
+    asyncio.run(scenario())

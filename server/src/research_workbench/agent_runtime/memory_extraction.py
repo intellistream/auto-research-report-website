@@ -124,6 +124,7 @@ async def _extract(service, state, *, query, answer, evidence, cited):
     try:
         async with asyncio.timeout_at(state.memory_deadline):
             async with state.lock:
+                await state.before_optional_io()
                 service.check_side_effects(state)
                 service.verify_sources(state, state.source_ids)
                 with service.kb_store.transaction(owner) as db:
@@ -251,6 +252,7 @@ async def _extract(service, state, *, query, answer, evidence, cited):
 
                 async def prepare_attempt(attempt):
                     nonlocal call
+                    await state.before_optional_io()
                     if state.cancel_event.is_set() or monotonic() >= state.memory_deadline:
                         raise asyncio.CancelledError
                     service.check_side_effects(state)
@@ -268,6 +270,7 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                     return call
 
                 async def barrier(attempt, handle):
+                    await state.before_optional_io()
                     before_send()
 
                 stream = client.metered_stream(
@@ -309,6 +312,7 @@ async def _extract(service, state, *, query, answer, evidence, cited):
             candidates = parse_candidates(
                 "".join(text), assertions, claims, max_items=config.max_items
             )
+            await state.before_optional_io()
             service.check_side_effects(state)
             service.verify_sources(state, state.source_ids)
             return candidates

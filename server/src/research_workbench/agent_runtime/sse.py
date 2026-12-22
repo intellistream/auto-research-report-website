@@ -1066,6 +1066,19 @@ class TurnRuntimeState:
     first_token_observed: bool = False
     prepared: bool = True
     settling: bool = False
+    stream_jobs: int = 0
+    stream_idle: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def before_optional_io(self):
+        """Join this turn's in-flight journal checks before nonblocking SQL.
+
+        Only the event loop touches this counter. Never hold a DB handle while
+        waiting, block a lease check, or wait past the optional deadline.
+        """
+        if self.stream_jobs:
+            async with asyncio.timeout_at(self.memory_deadline):
+                while self.stream_jobs:
+                    await self.stream_idle.wait()
 
     def interrupt_execution(self):
         # The producer may already be waiting for this same state lock to
