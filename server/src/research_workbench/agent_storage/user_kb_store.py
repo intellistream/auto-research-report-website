@@ -28,7 +28,7 @@ from .control_schema import (
     _proc_fd_available,
     borrowed_path_guard,
 )
-from .history_refs import history_message
+from .history_refs import history_message, history_messages
 from .note_quota import QUOTA_KEY, active_note_count, install_note_quota
 from .note_sync import (
     EXPIRY_MIGRATION,
@@ -41,6 +41,7 @@ from .note_sync import (
     migrate_before_redaction,
 )
 from .note_targets import sanitize_report_target
+from .queries import bind_groups
 from .read_fence import _FencedConnection, guarded_connection
 from .research_schema import ensure_research_schema
 from .session_titles import DEFAULT_TITLES, apply_initial_title, install_session_titles
@@ -487,23 +488,108 @@ def _source_key(db, identity):
     return rows[0][0]
 
 
-def _source_ancestors(db, source_keys):
-    result = set()
-    for key in source_keys:
-        # Keep the discovered frontier outermost: reordering this join can walk
-        # every source edge instead of seeking (target_type, target_id).
-        result.update(
-            r[0]
-            for r in db.execute(
-                """WITH RECURSIVE ancestors(source_key) AS (
-                 SELECT source_key FROM kb_sources WHERE source_key=?
-                 UNION SELECT r.source_id FROM ancestors a CROSS JOIN agent_source_refs r
-                 ON r.target_type='source' AND r.target_id=a.source_key
-                ) SELECT source_key FROM ancestors""",
-                (key,),
-            )
+def _source_keys(db, identities):
+    """An exact key always wins. Resolve only actual aliases individually."""
+    identities = set(identities)
+    if len(identities) <= 1:
+        return {_source_key(db, key) for key in identities}
+    if any(not isinstance(key, str) or not key for key in identities):
+        raise ValueError("source key required")
+    known = {
+        row[0]
+        for slots, group in bind_groups(identities)
+        for row in db.execute(
+            f"SELECT source_key FROM kb_sources WHERE source_key IN ({slots})", group
         )
-    return result
+    }
+    return known | {_source_key(db, key) for key in identities - known}
+
+
+# Keep the frontier outermost so only (target_type, target_id) paths from
+# these roots are visited. UNION terminates cycles independently for each root.
+_ANCESTORS = """WITH RECURSIVE ancestors(root,source_key) AS (
+ SELECT source_key,source_key FROM kb_sources WHERE source_key IN ({slots})
+ UNION SELECT a.root,r.source_id FROM ancestors a CROSS JOIN agent_source_refs r
+ ON r.target_type='source' AND r.target_id=a.source_key
+) """
+
+
+def _source_ancestors(db, source_keys):
+    return {
+        row[0]
+        for slots, keys in bind_groups(source_keys)
+        for row in db.execute(
+            _ANCESTORS.format(slots=slots) + "SELECT source_key FROM ancestors", keys
+        )
+    }
+
+
+_SOURCE_BLOCK = """SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1
+ AND (source_type='account' OR (source_type={kind}
+ AND source_id IN ({identity},{key},{kind}||':'||{identity})))"""
+
+
+def source_lineages(db, roots):
+    """Yield (root, ancestor, readable) from a single private read snapshot."""
+    blocked = _SOURCE_BLOCK.format(kind="s.source_type", identity="s.source_id", key="a.source_key")
+    for slots, keys in bind_groups(roots):
+        query = (
+            _ANCESTORS.format(slots=slots)
+            + f"""
+            SELECT a.root,a.source_key,s.source_type,s.source_id,s.state,s.readable_until,
+                   EXISTS({blocked}) AS denied
+            FROM ancestors a LEFT JOIN kb_sources s ON s.source_key=a.source_key"""
+        )
+        for row in db.execute(query, keys):
+            try:
+                if row["denied"] or row["source_type"] is None:
+                    raise SourceDeletedError("source lineage unavailable")
+                UserKBStore._check_live_source(
+                    db, row["source_key"], row, row["source_type"], row["source_id"]
+                )
+            except SourceDeletedError:
+                yield row["root"], row, False
+            else:
+                yield row["root"], row, True
+
+
+def _verified_ancestors(db, roots, now, *, excerpt):
+    """Verify once per distinct source in a private transaction, including cycles."""
+    roots = set(roots)
+    blocked = _SOURCE_BLOCK.format(kind="s.source_type", identity="s.source_id", key="a.source_key")
+    found = {}
+    history = []
+    for slots, group in bind_groups(roots):
+        rows = db.execute(
+            f"""WITH RECURSIVE ancestors(source_key) AS (
+                SELECT source_key FROM kb_sources WHERE source_key IN ({slots})
+                UNION SELECT r.source_id FROM ancestors p CROSS JOIN agent_source_refs r
+                ON r.target_type='source' AND r.target_id=p.source_key)
+                SELECT s.source_key,s.source_type,s.source_id,s.state,s.readable_until,s.study_id,
+                       EXISTS({blocked}) AS denied
+                FROM ancestors a LEFT JOIN kb_sources s ON s.source_key=a.source_key""",
+            group,
+        )
+        for row in rows:
+            key = row["source_key"]
+            if not key or row["denied"]:
+                raise SourceDeletedError("source lineage unavailable")
+            if key in found:
+                continue
+            UserKBStore._check_source_state(db, row, row["source_type"], row["source_id"])
+            if excerpt and _report_unreadable(row, now):
+                raise SourceArchivedError("report excerpt expired")
+            if key.startswith("history:") or row["source_type"] == "history":
+                history.append(key)
+            found[key] = row
+    if not roots <= found.keys():
+        raise ValueError("source not found")
+    try:
+        for _, group in bind_groups(history, size=64):
+            history_messages(db, group, session_check=UserKBStore._session)
+    except (ValueError, TypeError, KeyError):
+        raise SourceDeletedError("history identity unavailable") from None
+    return found
 
 
 def _derived_sources(db, source_key):
@@ -573,6 +659,7 @@ class _Entry:
     in_use: int = 0
     thread_id: int | None = None
     path_guard: Any = None
+    canonical_path: str | None = None
 
     def close(self):
         try:
@@ -603,10 +690,12 @@ def private_checkout_conflict(pool, db_path):
 
 
 @contextmanager
-def _track_checkout(pool, owner):
+def _track_checkout(pool, owner, canonical_path):
     # Observe only the caller's active checkout. Do not change pool scheduling,
     # connection guards, writer transactions, backup behavior, or read fences.
-    path = private_db_path(pool.data_dir, owner)
+    # Native pool entries already have an absolute, component-verified path.
+    # Alternate pool implementations may accept path aliases.
+    path = canonical_path or private_db_path(pool.data_dir, owner)
     pool_id = id(pool)  # The active context retains pool, so its identity cannot be reused.
     if not hasattr(_checkout_state, "pools"):
         _checkout_state.pools, _checkout_state.paths = {}, {}
@@ -827,7 +916,13 @@ class UserKBConnectionPool:
                     )
                     self._replay(owner, db)
                     _check_kb_inode(directory, identity, connection=db, guard=guard)
-                    return _Entry(db, os.dup(directory), identity, path_guard=guard)
+                    return _Entry(
+                        db,
+                        os.dup(directory),
+                        identity,
+                        path_guard=guard,
+                        canonical_path=str(path / "agent_kb.sqlite3"),
+                    )
                 except BaseException:
                     db.close()
                     raise
@@ -916,7 +1011,7 @@ class UserKBConnectionPool:
                     raise
             from .optional_work import bounded_sql
 
-            with bounded_sql(entry.connection), _track_checkout(self, owner):
+            with bounded_sql(entry.connection), _track_checkout(self, owner, entry.canonical_path):
                 yield entry.connection
         finally:
             with self._condition:
@@ -1116,19 +1211,26 @@ class UserKBStore:
             }:
                 source_type, source_id = kind, identity
         if db.execute(
-            """SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1
-            AND (source_type='account' OR (source_type=?
-              AND source_id IN (?,?,?||':'||?)))""",
-            (source_type, source_id, source_key, source_type, source_id),
+            _SOURCE_BLOCK.format(kind="?1", identity="?2", key="?3"),
+            (source_type, source_id, source_key),
         ).fetchone():
             raise SourceDeletedError("source permanently deleted")
-        if source is not None and source["state"] in {"deleted", "blocked"}:
-            raise SourceDeletedError("source unavailable")
+        return UserKBStore._check_live_source(db, source_key, source, source_type, source_id)
+
+    @staticmethod
+    def _check_live_source(db, source_key, source, source_type, source_id):
+        UserKBStore._check_source_state(db, source, source_type, source_id)
         if source_key.startswith("history:") or source_type == "history":
             try:
                 history_message(db, source_key, session_check=UserKBStore._session)
             except (ValueError, TypeError, KeyError):
                 raise SourceDeletedError("history identity unavailable") from None
+        return source
+
+    @staticmethod
+    def _check_source_state(db, source, source_type, source_id):
+        if source is not None and source["state"] in {"deleted", "blocked"}:
+            raise SourceDeletedError("source unavailable")
         memory_id = source_id if source_type == "memory" else None
         if (
             memory_id is not None
@@ -1138,7 +1240,6 @@ class UserKBStore:
             ).fetchone()
         ):
             raise SourceDeletedError("memory permanently retracted")
-        return source
 
     @staticmethod
     def _generation(db, expected):
@@ -1158,6 +1259,8 @@ class UserKBStore:
             raise ValueError("source not found")
         archived = _report_unreadable(source, now)
         for key in _source_ancestors(db, [source_id]):
+            if key == source_id:
+                continue
             ancestor = UserKBStore._live_source(db, key)
             if ancestor is None:
                 raise SourceDeletedError("source lineage unavailable")
@@ -1167,13 +1270,23 @@ class UserKBStore:
         return source, archived
 
     @staticmethod
-    def _refs(db, source_ids, target_type, target_id, now, *, excerpt=False):
-        for source_id in {_source_key(db, ref) for ref in source_ids}:
-            UserKBStore._source(db, source_id, now, excerpt=excerpt)
-            db.execute(
-                "INSERT OR IGNORE INTO agent_source_refs VALUES(?,?,?)",
-                (source_id, target_type, target_id),
-            )
+    def _refs(db, source_ids, target_type, target_id, now, *, excerpt=False, session_id=None):
+        keys = _source_keys(db, source_ids)
+        if not keys:
+            return
+        _verified_ancestors(db, keys, now, excerpt=excerpt)
+        UserKBStore._link(db, keys, target_type, target_id, session_id)
+
+    @staticmethod
+    def _link(db, keys, target_type, target_id, session_id):
+        """Attach verified canonical keys before leaving the writer snapshot."""
+        targets = [(target_type, target_id)]
+        if session_id is not None:
+            targets.append(("session", session_id))
+        db.executemany(
+            "INSERT OR IGNORE INTO agent_source_refs VALUES(?,?,?)",
+            ((key, kind, identity) for kind, identity in targets for key in keys),
+        )
 
     @staticmethod
     def _session(db, session_id, *, writable=True):
@@ -1234,15 +1347,13 @@ class UserKBStore:
                 ).fetchone()
             ):
                 raise VersionConflictError("source identity already has a key")
-            source_refs = {_source_key(db, ref) for ref in source_refs} | {
+            source_refs = _source_keys(db, source_refs) | {
                 r[0]
                 for r in db.execute(
                     "SELECT source_id FROM agent_source_refs WHERE target_type='source' AND target_id=?",
                     (key,),
                 )
             }
-            for ref in source_refs:
-                self._source(db, ref, now)
             if expected_source_version is not None and (
                 old is None or old["source_version"] != _source_version(expected_source_version)
             ):
@@ -1298,15 +1409,17 @@ class UserKBStore:
                     now,
                 ),
             )
-            self._refs(db, source_refs, "source", key, now)
-            for ref in _source_ancestors(db, [key]):
-                ancestor = db.execute(
-                    "SELECT * FROM kb_sources WHERE source_key=?", (ref,)
-                ).fetchone()
-                if (
-                    ancestor["source_type"] == "report"
-                    and _summary_chars(db, ref) > MAX_RETAINED_SUMMARY_CHARS
-                ):
+            ancestors = _verified_ancestors(db, source_refs, now, excerpt=False)
+            if source_refs:
+                db.executemany(
+                    "INSERT OR IGNORE INTO agent_source_refs VALUES(?,'source',?)",
+                    ((ref, key) for ref in source_refs),
+                )
+            reports = {ref for ref, row in ancestors.items() if row["source_type"] == "report"}
+            if source_type == "report":
+                reports.add(key)
+            for ref in reports:
+                if _summary_chars(db, ref) > MAX_RETAINED_SUMMARY_CHARS:
                     raise ValueError("report summary budget exceeded")
             self._bump(db)
             return "updated" if old else "created"
@@ -1332,24 +1445,20 @@ class UserKBStore:
     ):
         # Provenance is monotonic: omitting an older edge on an update must not
         # evade its lifecycle fence or its share of a report's summary budget.
-        source_refs = {_source_key(db, ref) for ref in source_refs} | {
+        source_refs = _source_keys(db, source_refs) | {
             r[0]
             for r in db.execute(
                 "SELECT source_id FROM agent_source_refs WHERE target_type='node' AND target_id=?",
                 (node_id,),
             )
         }
-        source, archived = self._source(
-            db, source_id, now, excerpt=retention_class == "source_excerpt"
-        )
+        keys = {source_id, *source_refs}
+        lineage = _verified_ancestors(db, keys, now, excerpt=retention_class == "source_excerpt")
         self._check_node_identity(db, node_id, kind, memory_id=memory_id, note_id=note_id)
-        report_keys = set()
-        for ref in _source_ancestors(db, {source_id, *source_refs}):
-            referenced, _ = self._source(db, ref, now, excerpt=retention_class == "source_excerpt")
-            if referenced["source_type"] == "report":
-                report_keys.add(ref)
         if retention_class == "user_summary":
-            for report in report_keys:
+            for report, ancestor in lineage.items():
+                if ancestor["source_type"] != "report":
+                    continue
                 retained = _summary_chars(db, report, exclude_node=node_id)
                 if retained + len(body) + len(title[:256]) > MAX_RETAINED_SUMMARY_CHARS:
                     raise ValueError("report summary budget exceeded")
@@ -1388,7 +1497,7 @@ class UserKBStore:
                 title,
                 body,
                 "" if kind == "notes_wire_metadata" else build_search_text(title + " " + body),
-                study_id if study_id is not None else source["study_id"],
+                study_id if study_id is not None else lineage[source_id]["study_id"],
                 session_id,
                 memory_id,
                 note_id,
@@ -1396,9 +1505,7 @@ class UserKBStore:
                 now,
             ),
         )
-        self._refs(db, {source_id, *source_refs}, "node", node_id, now)
-        if session_id is not None:
-            self._refs(db, {source_id, *source_refs}, "session", session_id, now)
+        self._link(db, keys, "node", node_id, session_id)
 
     @staticmethod
     def _check_node_identity(db, node_id, kind, *, memory_id=None, note_id=None):
@@ -1453,7 +1560,9 @@ class UserKBStore:
             source_id = source_key or source_id
             self._generation(db, expected_kb_generation)
             self._check_node_identity(db, node_id, kind)
-            current, _ = self._source(db, source_id, self._now(now))
+            current = self._live_source(db, source_id)
+            if current is None:
+                raise ValueError("source not found")
             if source_version is None:
                 raise VersionConflictError("source writes require source_version")
             for version in (source_version, expected_source_version):
@@ -1478,12 +1587,16 @@ class UserKBStore:
 
     @staticmethod
     def _delete_nodes(db, node_ids):
-        for node_id in node_ids:
+        for slots, group in bind_groups(node_ids):
             db.execute(
-                "WITH RECURSIVE subtree(id,node_id) AS (SELECT id,node_id FROM kb_nodes WHERE node_id=? UNION SELECT n.id,n.node_id FROM kb_nodes n JOIN subtree s ON n.parent_id=s.id) DELETE FROM agent_source_refs WHERE target_type='node' AND target_id IN (SELECT node_id FROM subtree)",
-                (node_id,),
+                f"""WITH RECURSIVE subtree(id,node_id) AS (
+                      SELECT id,node_id FROM kb_nodes WHERE node_id IN ({slots})
+                      UNION SELECT n.id,n.node_id FROM kb_nodes n JOIN subtree s ON n.parent_id=s.id)
+                    DELETE FROM agent_source_refs WHERE target_type='node'
+                    AND target_id IN (SELECT node_id FROM subtree)""",
+                group,
             )
-            db.execute("DELETE FROM kb_nodes WHERE node_id=?", (node_id,))
+            db.execute(f"DELETE FROM kb_nodes WHERE node_id IN ({slots})", group)
         _rebuild_fts(db)
 
     def delete_kb_node(self, owner_user_id, node_id):
@@ -1623,7 +1736,7 @@ class UserKBStore:
     ):
         message_id, now = message_id or str(uuid4()), self._now(now)
         with self.transaction(owner_user_id) as db:
-            self._session(db, session_id)
+            session = self._session(db, session_id)
             if (
                 turn_id
                 and not db.execute(
@@ -1632,18 +1745,15 @@ class UserKBStore:
                 ).fetchone()
             ):
                 raise ValueError("turn does not belong to session")
-            self._refs(db, source_ids, "message", message_id, now, excerpt=True)
-            self._refs(db, source_ids, "session", session_id, now)
+            self._refs(
+                db, source_ids, "message", message_id, now, excerpt=True, session_id=session_id
+            )
             db.execute(
                 "INSERT INTO agent_messages VALUES(?,?,?,?,?,?,?)",
                 (message_id, session_id, turn_id, role, body, _json(sorted(set(source_ids))), now),
             )
-            if role == "user" and body.strip():
-                first = db.execute(
-                    "SELECT body FROM agent_messages WHERE session_id=? AND role='user' AND trim(body)<>'' ORDER BY created_at,message_id LIMIT 1",
-                    (session_id,),
-                ).fetchone()
-                apply_initial_title(db, session_id, first[0], now)
+            if role == "user" and body.strip() and session["title_origin"] == "pending":
+                apply_initial_title(db, session_id, now)
             db.execute(
                 "UPDATE agent_sessions SET last_active_at=? WHERE session_id=?", (now, session_id)
             )
@@ -1669,8 +1779,15 @@ class UserKBStore:
             seq = db.execute(
                 "SELECT COALESCE(MAX(seq),0)+1 FROM agent_turn_events WHERE turn_id=?", (turn_id,)
             ).fetchone()[0]
-            self._refs(db, source_ids, "event", f"{turn_id}:{seq}", now, excerpt=True)
-            self._refs(db, source_ids, "session", turn["session_id"], now)
+            self._refs(
+                db,
+                source_ids,
+                "event",
+                f"{turn_id}:{seq}",
+                now,
+                excerpt=True,
+                session_id=turn["session_id"],
+            )
             db.execute(
                 "INSERT INTO agent_turn_events VALUES(?,?,?,?,?,?)",
                 (turn_id, seq, event_type, encoded, _json(sorted(set(source_ids))), now),
@@ -1700,8 +1817,9 @@ class UserKBStore:
                 "DELETE FROM agent_source_refs WHERE target_type='notepad' AND target_id=?",
                 (session_id,),
             )
-            self._refs(db, source_ids, "notepad", session_id, now, excerpt=True)
-            self._refs(db, source_ids, "session", session_id, now)
+            self._refs(
+                db, source_ids, "notepad", session_id, now, excerpt=True, session_id=session_id
+            )
             db.execute(
                 "UPDATE agent_sessions SET notepad_json=?,last_active_at=? WHERE session_id=?",
                 (_json(notepad), now, session_id),
@@ -1721,8 +1839,9 @@ class UserKBStore:
                 raise sqlite3.IntegrityError("memory identity already exists")
             self._deny_revoked(db, "memory", memory_id)
             self._session(db, session_id)
-            self._refs(db, source_ids, "memory", memory_id, now, excerpt=True)
-            self._refs(db, source_ids, "session", session_id, now)
+            self._refs(
+                db, source_ids, "memory", memory_id, now, excerpt=True, session_id=session_id
+            )
             db.execute(
                 "INSERT INTO agent_memories(memory_id,session_id,body,state,source_refs_json,created_at,updated_at) VALUES(?,?,?,'proposed',?,?,?)",
                 (memory_id, session_id, body, _json(sorted(set(source_ids))), now, now),
@@ -1733,8 +1852,7 @@ class UserKBStore:
     def _commit_memory(self, db, memory, now, consent_version):
         self._deny_revoked(db, "memory", memory["memory_id"])
         sources = json.loads(memory["source_refs_json"])
-        for source_id in sources:
-            self._source(db, source_id, now, excerpt=True)
+        _verified_ancestors(db, sources, now, excerpt=True)
         source_id = sources[0] if sources else "memory:" + memory["memory_id"]
         if not sources:
             db.execute(

@@ -17,6 +17,7 @@ from test_agent_runtime_and_sse import (
 
 from research_workbench.agent_runtime import AgentRuntimeError, session_service
 from research_workbench.agent_runtime.workspace_index import workspace_index
+from research_workbench.agent_storage import UserKBStore
 from research_workbench.agent_storage.cold_retention import archive_inactive_sessions
 
 env = fixture.env
@@ -104,6 +105,51 @@ def test_search_continues_across_empty_batches_and_pins_off_page_deep_links(env)
     assert len(project["sessions"]) == 40
     rest = workspace_index(runtime, OWNER, {"search": "样例00", "cursor": project["nextCursor"]})
     assert {s["sessionId"] for s in project["sessions"] + rest["sessions"]} == set(ids[1::2])
+
+
+@pytest.mark.parametrize("update", ["rename", "erase", "change_member"])
+def test_page_rechecks_after_an_independent_commit(env, monkeypatch, update):
+    runtime = service(env)
+    _, ids = seed(env, count=2)
+    writer = UserKBStore(env.kb.data_dir, clock=env.clock)
+    original = runtime.sessions.summaries
+    committed = False
+
+    def race(*args, **kwargs):
+        nonlocal committed
+        if not committed:
+            committed = True
+            if update == "change_member":
+                with env.control.transaction() as db:
+                    db.execute(
+                        "UPDATE wb_auth_members SET status='disabled' WHERE user_id=?", (OWNER,)
+                    )
+            else:
+                with writer.transaction(OWNER) as db:
+                    if update == "rename":
+                        db.execute(
+                            "UPDATE agent_sessions SET title=? WHERE session_id=?",
+                            ("changed", ids[0]),
+                        )
+                    else:
+                        db.execute(
+                            "INSERT INTO kb_tombstones VALUES('session',?,1,1,?)",
+                            (ids[0], env.clock()),
+                        )
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(runtime.sessions, "summaries", race)
+    try:
+        if update == "rename":
+            result = workspace_index(runtime, OWNER, {"search": "changed"})
+            assert [s["sessionId"] for s in result["sessions"]] == ids[:1]
+        else:
+            with pytest.raises(AgentRuntimeError) as denied:
+                workspace_index(runtime, OWNER, {})
+            assert denied.value.code == ("forbidden" if update == "change_member" else "not_found")
+        assert committed
+    finally:
+        writer.pool.close_all()
 
 
 def test_unavailable_titles_do_not_match_or_leak_in_search(env, monkeypatch):

@@ -228,37 +228,7 @@ def test_runner_configuration_read_does_not_import_runtime(tmp_path, monkeypatch
     assert runner.load_configuration(path) == settings
 
 
-@pytest.mark.parametrize(
-    "module_name,symbol",
-    [
-        ("research_workbench.agent_storage.revocation_log", "record_revocation"),
-        ("research_workbench.agent_storage.revocation_log", "recovery_ready"),
-        ("research_workbench.agent_storage.writer_metrics", "get_writer_metrics_snapshot"),
-        ("research_workbench.agent_notes.secret_resolver", "EnvOrFileIntegrationSecretResolver"),
-        ("research_workbench.agent_notes.pull_sync", "NotesPullSyncRunner"),
-        ("research_workbench.agent_notes.pull_sync", "PullSyncProviderConfig"),
-        ("research_workbench.agent_notes.pull_sync", "parse_pull_sync_providers"),
-    ],
-)
-@pytest.mark.parametrize("value", ["absent", None])
-def test_existing_partial_optional_module_never_uses_package_fallback(
-    monkeypatch, module_name, symbol, value
-):
-    module = ModuleType(module_name)
-    if value is None:
-        setattr(module, symbol, None)
-    monkeypatch.setitem(sys.modules, module_name, module)
-    package_name = module_name.rsplit(".", 1)[0]
-    package = importlib.import_module(package_name)
-    monkeypatch.setattr(package, symbol, lambda: pytest.fail("unsafe fallback"), raising=False)
-    with pytest.raises((AttributeError, ImportError)):
-        workers.optional_attribute(module_name, symbol, legacy_modules=(package_name,))
-
-
-def test_partial_optional_modules_fail_closed_at_call_sites(monkeypatch):
-    from research_workbench.agent_storage import control_schema
-
-    monkeypatch.delattr(control_schema, "seed_default_agent_quotas")
+def test_incomplete_runtime_installation_fails_closed(monkeypatch):
     for suffix in (
         "agent_storage.revocation_log",
         "agent_storage.writer_metrics",
@@ -270,7 +240,6 @@ def test_partial_optional_modules_fail_closed_at_call_sites(monkeypatch):
     for call in (
         lambda: session_service._record_session_revocation(None, "owner", "session"),
         workers.writer_metrics_snapshot,
-        workers.default_quota_seeder,
         lambda: workers.build_notes_secret_resolver(config.NotesConfig()),
         lambda: workers.build_notes_pull_runner(config.NotesConfig(), None, None, None),
     ):
@@ -288,11 +257,8 @@ def common():
     return module
 
 
-@pytest.mark.parametrize("helper_source", ["runtime", "offline"])
 @pytest.mark.parametrize("missing", ["submodule", "parent", "dependency", "import_error"])
-def test_only_genuinely_missing_optional_modules_permit_fallback(
-    monkeypatch, common, helper_source, missing
-):
+def test_only_genuinely_missing_optional_modules_permit_fallback(monkeypatch, common, missing):
     name = "research_workbench.agent_notes.pull_sync"
     missing_name = {
         "submodule": name,
@@ -310,7 +276,7 @@ def test_only_genuinely_missing_optional_modules_permit_fallback(
         raise error
 
     monkeypatch.setattr(importlib, "import_module", broken_import)
-    helper = workers.optional_module if helper_source == "runtime" else common.optional_module
+    helper = common.optional_module
     if missing in {"submodule", "parent"}:
         assert helper(name) is None
     else:
@@ -342,23 +308,6 @@ def test_offline_operations_reject_partially_advertised_v4_contract(monkeypatch,
     for _ in range(2):
         with pytest.raises(common.Refused, match="^v4_cli_contract_incomplete$"):
             operations.supports("backup-v4")
-
-
-def test_native_quota_seeder_requires_canonical_symbol(monkeypatch):
-    import research_workbench.agent_storage as storage
-    import research_workbench.agent_storage.control_schema as schema
-
-    name = "research_workbench.agent_storage.revocation_log"
-    monkeypatch.setitem(sys.modules, name, ModuleType(name))
-    monkeypatch.delattr(schema, "seed_default_agent_quotas", raising=False)
-    monkeypatch.setattr(
-        storage,
-        "seed_default_agent_quotas",
-        lambda *_: pytest.fail("unsafe fallback"),
-        raising=False,
-    )
-    with pytest.raises(AttributeError):
-        workers.default_quota_seeder()
 
 
 @pytest.mark.parametrize("native", [False, True])

@@ -5,10 +5,11 @@ versioned tree as ingestion from its verified artifact, then intersect with the
 owner's persisted nodes. Client labels never establish identity or provenance.
 """
 
+import ipaddress
 import json
 import math
 import re
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 
 from ..public_content_source import (
     SourceResolutionError,
@@ -17,6 +18,54 @@ from ..public_content_source import (
 )
 from ..retrieval.tree_builder import build_report_tree, report_selection_text
 from .sse import AgentRuntimeError, fail
+
+
+def public_url(value):
+    if not isinstance(value, str) or len(value) > 4096:
+        raise fail("invalid_request")
+    decoded = unquote(value)
+    if any(ord(c) < 33 or ord(c) == 127 for c in decoded) or "\\" in decoded:
+        raise fail("invalid_request")
+    try:
+        url = urlsplit(value)
+        host = (url.hostname or "").rstrip(".").lower()
+        if (
+            url.scheme not in {"http", "https"}
+            or not host
+            or url.username is not None
+            or url.password is not None
+        ):
+            raise ValueError
+        if url.port is not None and not 1 <= url.port <= 65535:
+            raise ValueError
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            if (
+                host in {"localhost", "localhost.localdomain"}
+                or "." not in host
+                or host.endswith((".localhost", ".local", ".internal", ".home", ".lan"))
+                or not re.fullmatch(r"[a-z0-9.-]+", host)
+                or all(part.isdigit() or part.startswith("0x") for part in host.split("."))
+            ):
+                raise ValueError from None
+        else:
+            if not address.is_global:
+                raise ValueError
+    except (ValueError, TypeError):
+        raise fail("invalid_request") from None
+    return value
+
+
+def public_url_or_none(value):
+    """Reject one unusable retrieval link without swallowing source/auth errors."""
+    try:
+        return public_url(value)
+    except AgentRuntimeError as error:
+        if error.code != "invalid_request":
+            raise
+        return None
+
 
 _FIELDS = frozenset(
     {

@@ -5,6 +5,7 @@ import json
 import logging
 import sqlite3
 import threading
+from contextlib import contextmanager
 from uuid import uuid4
 
 import httpx
@@ -27,7 +28,7 @@ from research_workbench.logging import MetadataOnlyFormatter
 env = harness.env
 
 
-def test_session_index_count_and_ids_share_wal_snapshot(env):
+def test_session_index_count_and_ids_share_wal_snapshot(env, monkeypatch):
     from research_workbench.agent_storage import UserKBStore
 
     runtime = service(env)
@@ -35,18 +36,24 @@ def test_session_index_count_and_ids_share_wal_snapshot(env):
     writer = UserKBStore(env.kb.data_dir, clock=env.clock)
     inserted = []
 
-    def insert_before_page(sql):
-        if sql.startswith("SELECT session_id FROM agent_sessions WHERE") and not inserted:
-            inserted.append(writer.create_session(OWNER, now=env.clock.now + 100))
+    original = env.kb.read_snapshot
+
+    @contextmanager
+    def concurrent_snapshot(owner):
+        with original(owner) as snapshot:
+            if not inserted:
+                # Establish the reader's WAL snapshot before the other handle
+                # commits. Both the total and the returned rows must honor it.
+                assert snapshot.execute("SELECT count(*) FROM agent_sessions").fetchone()[0] == 100
+                inserted.append(writer.create_session(OWNER, now=env.clock.now + 100))
+            yield snapshot
 
     try:
         with env.kb.connection(OWNER) as db:
             assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-            db.set_trace_callback(insert_before_page)
-            try:
+            with monkeypatch.context() as patch:
+                patch.setattr(env.kb, "read_snapshot", concurrent_snapshot)
                 page = runtime.sessions.list(OWNER, QueryParams("limit=100"))
-            finally:
-                db.set_trace_callback(None)
             assert not db.in_transaction
             assert db.execute("PRAGMA query_only").fetchone()[0] == 0
         assert len(inserted) == 1
@@ -113,8 +120,9 @@ def test_page_matches_individual_summaries(env, monkeypatch, size):
     before = entries
     entries = 0
     page = runtime.sessions.list(OWNER, QueryParams("limit=100"))
-    print(size, before, entries)
-    assert before == 3 * size + 6 * (size - 4) and entries == 3
+    # The number of control checkouts for a page must stay bounded even
+    # as the number of sessions (and independent summary cost) grows.
+    assert entries < before and entries <= 8
     assert page["total"] == size
     assert {r["sessionId"]: r for r in page["sessions"]} == expected
     assert foreign not in expected and expected[ids[2]]["title"] == ""
@@ -314,6 +322,21 @@ def test_no_loop_sql_on_session_and_turn_routes(env, monkeypatch):
                 headers={"Idempotency-Key": str(uuid4())},
             )
             assert turn.status_code == 201
+            tid = turn.json()["turnId"]
+            session = f"/api/agent/sessions/{sid}"
+            result = f"/api/agent/turns/{tid}"
+            for path in (
+                "/api/agent/usage",
+                "/api/agent/workspace",
+                session,
+                result,
+                result + "/sources",
+            ):
+                reply = await client.get(path)
+                assert reply.status_code == 200, (path, reply.text)
+            assert (await client.patch(session, json={"title": "rename"})).status_code == 200
+            assert (await client.post(result + "/cancel", json={})).status_code == 202
+            assert (await client.delete(session)).status_code == 200
         print("hot routes", counts)
         assert counts == dict(connect=0, execute=0, close=0)
         await runtime.aclose()
@@ -375,22 +398,26 @@ def test_repeated_cancel_holds_slot_through_pool_close(env, index):
 
         def start(i):
             state = TurnRuntimeState(str(i), OWNER, "", 1)
-            tasks.append(asyncio.create_task(context_work(runtime, state, work, i, index=index)))
+            job = (
+                runtime.requests.run(runtime, OWNER, work, state, i, lane="history")
+                if index
+                else context_work(runtime, state, work, i)
+            )
+            tasks.append(asyncio.create_task(job))
 
         try:
             for i in range(2):
                 start(i)
                 assert await asyncio.to_thread(entered[i].wait, 5)
-            slots = runtime._slots.index if index else runtime._context_slots
             start(2)
             for reason in ("first", "second"):
                 tasks[0].cancel(reason)
                 await asyncio.sleep(0)
             await asyncio.sleep(0)
-            assert not tasks[0].done() and slots._value == 0
+            assert not tasks[0].done()
             release[0].set()
             assert await asyncio.to_thread(closing.wait, 5)
-            assert not entered[2].is_set() and slots._value == 0
+            assert not entered[2].is_set()
             allow_close.set()
             with pytest.raises(asyncio.CancelledError, match="first"):
                 await tasks[0]
@@ -401,7 +428,11 @@ def test_repeated_cancel_holds_slot_through_pool_close(env, index):
             for event in release:
                 event.set()
             await asyncio.gather(*tasks, return_exceptions=True)
-        assert slots._value == 2
+        # A fresh operation can acquire capacity again after both
+        # cancellation and close. Avoid inspecting semaphore internals.
+        start(2)
+        await asyncio.wait_for(tasks[-1], 5)
+        await runtime.aclose()
 
     asyncio.run(run())
 

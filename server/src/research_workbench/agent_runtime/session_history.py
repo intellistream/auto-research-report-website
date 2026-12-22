@@ -7,12 +7,14 @@ visibility or private bytes survive across requests or validation passes.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from .conversation_history import message_sources
 from .history_links import index_cold_history_links, restore_links
 from .message_citations import message_citations
 from .session_service import session_payload
+from .source_graph import source_snapshot
 from .sse import REPLAY_SECONDS, AgentRuntimeError, fail, json_line, utc_iso
 
 
@@ -152,26 +154,36 @@ class HistoryPage:
         )
         return cls(data, messages, count, links)
 
-    def project(self, runtime, owner, session, turns, next_cursor):
-        from .engine import requested_skill
-
+    def project(self, runtime, owner, session, turns, next_cursor, db):
         session_id = session["session_id"]
         ledger = ledger_rows(runtime, owner, session_id, list(self.data))
         payloads = [
             runtime._project_turn(owner, key, session, ledger[key], self.data[key])
             for key in (turn["turn_id"] for turn in turns)
         ]
+        return dict(
+            **session_payload(session, self.count),
+            messages=self._messages(runtime, owner, session_id, db) if self.messages else [],
+            turns=payloads,
+            turnsNextCursor=next_cursor,
+        )
+
+    def _messages(self, runtime, owner, session_id, db):
+        from .skill_contract import requested_skill
+
         messages = []
         with (
-            runtime.kb_store.connection(owner) as db,
             runtime.control_store.connection() as control,
+            source_snapshot(db, runtime.journal) as graph,
         ):
             for m in self.messages:
                 entry = self.data.get(m["turn_id"], {})
                 meta = entry.get("meta", {})
                 redacted = bool(m.get("source_redacted"))
                 try:
-                    refs, _ = message_sources(runtime, owner, session_id, db, m, control=control)
+                    refs, _ = message_sources(
+                        runtime, owner, session_id, db, m, control=control, graph=graph
+                    )
                     _, notice = message_citations(runtime, db, m, refs)
                 except AgentRuntimeError:
                     redacted, notice = True, None
@@ -198,20 +210,26 @@ class HistoryPage:
                 ):
                     item["answerKind"] = answer
                 messages.append(item)
-        return dict(
-            **session_payload(session, self.count),
-            messages=messages,
-            turns=payloads,
-            turnsNextCursor=next_cursor,
-        )
+        return messages
 
 
-def check_messages(runtime, owner, session, result, page):
-    """Recheck bodies and current source policy on live, non-snapshot handles."""
+def check_messages(runtime, owner, session, result, page, *, private=None):
+    """Reopen the owner and control gates and validate against a new snapshot."""
     session_id = session["session_id"]
     archived = session["archived_at"] is not None
     originals = {row["message_id"]: row for row in page.messages} if archived and page else {}
-    with runtime.kb_store.connection(owner) as db, runtime.control_store.connection() as control:
+    with (
+        runtime.kb_store.connection(owner) if private is None else nullcontext(private) as db,
+        runtime.control_store.connection() as control,
+        source_snapshot(db, runtime.journal) as graph,
+    ):
+        # Derive pending titles only at the final gate. An erased first
+        # message must not survive through an earlier title projection.
+        result["title"] = session["title"]
+        if session.get("title_origin") == "pending" and not archived:
+            from ..agent_storage.session_titles import initial_titles
+
+            result["title"] = initial_titles(db, (session_id,)).get(session_id, session["title"])
         refs = [
             row[0]
             for row in db.execute(
@@ -221,7 +239,7 @@ def check_messages(runtime, owner, session, result, page):
         ]
         try:
             runtime.journal.verify_sources(
-                owner, refs, session_id=session_id, db=db, control=control
+                owner, refs, session_id=session_id, db=db, control=control, graph=graph
             )
         except AgentRuntimeError:
             result["title"] = ""
@@ -235,7 +253,9 @@ def check_messages(runtime, owner, session, result, page):
                 body=message["body"],
             )
             try:
-                message_sources(runtime, owner, session_id, db, source, control=control)
+                message_sources(
+                    runtime, owner, session_id, db, source, control=control, graph=graph
+                )
                 current = (
                     originals.get(message["messageId"])
                     if archived

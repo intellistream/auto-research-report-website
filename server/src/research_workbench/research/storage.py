@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import time
@@ -86,6 +86,7 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         self._next_prune_at = 0
         self._generation_config = None
         self._request_ttl_seconds = None
+        self.connections = None
         self._journal_session = uuid4().hex
         self.journal = Path(
             self.config.deletion_journal or self.path.with_suffix(".deletions.jsonl")
@@ -97,17 +98,19 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
 
     @contextmanager
     def _connection(self, *, write=False):
-        connection = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys=ON")
-        try:
-            from ..agent_storage.writer_metrics import writer_transaction
+        from ..agent_storage.writer_metrics import writer_transaction
 
+        with (
+            self.connections.borrow(timeout=10)
+            if self.connections
+            else closing(sqlite3.connect(self.path, timeout=10, isolation_level=None))
+        ) as connection:
+            if self.connections is None:
+                connection.row_factory = sqlite3.Row
+                connection.execute("PRAGMA foreign_keys=ON")
             self._replay_revocations(connection)
             with writer_transaction(connection) if write else nullcontext():
                 yield connection
-        finally:
-            connection.close()
 
     def _replay_revocations(self, connection):
         from ..agent_storage.revocation_log import ensure_control_revocations_replayed

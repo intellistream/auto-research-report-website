@@ -1,3 +1,4 @@
+import { abortable as agentAbortable, abortError as agentAbortError, fetchRead, RequestGroup, sleepWithAbort } from "./workbench-requests";
 import { parseComposerFiles } from "./workbench-local-files-types";
 import { normalizeAgentParagraphs } from "./workbench-agent-paragraphs";
 import { parseStudy, WorkbenchApi, type Study } from "./workbench-api";
@@ -37,16 +38,7 @@ export function agentObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
-export function agentAbortError(): DOMException { return new DOMException("Aborted", "AbortError"); }
-export function agentAbortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => signal.removeEventListener("abort", abort);
-    const abort = () => { cleanup(); reject(agentAbortError()); };
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-    promise.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
-  });
-}
+export { agentAbortable, agentAbortError };
 export function resolveAgentAuth(auth: WorkbenchApi | AgentClientAuthProvider): AgentClientAuthProvider {
   return auth instanceof WorkbenchApi ? createAgentAuthProvider(auth) : auth;
 }
@@ -78,13 +70,7 @@ export async function readAgentAuthErrorBody(response: Response, signal: AbortSi
   signal.addEventListener("abort", abortTimer, { once: true });
   const milliseconds = Number.isFinite(options.errorBodyTimeoutMs)
     ? Math.max(0, options.errorBodyTimeoutMs!) : 1000;
-  const sleep = options.sleep ?? ((ms: number, timeoutSignal?: AbortSignal) => new Promise<void>((resolve, reject) => {
-    const cleanup = () => timeoutSignal?.removeEventListener("abort", abort);
-    const timeout = setTimeout(() => { cleanup(); resolve(); }, ms);
-    const abort = () => { clearTimeout(timeout); cleanup(); reject(agentAbortError()); };
-    timeoutSignal?.addEventListener("abort", abort, { once: true });
-    if (timeoutSignal?.aborted) abort();
-  }));
+  const sleep = options.sleep ?? sleepWithAbort;
   try {
     return await agentAbortable(Promise.race([
       response.json().then(body => ({ body, timedOut: false }), () => ({ timedOut: false })),
@@ -124,18 +110,20 @@ async function workspaceResponse(take: NonNullable<Window["readerWorkspace"]>, c
 export class AgentHttpClient {
   protected readonly auth: AgentClientAuthProvider;
   protected readonly fetchImpl: typeof fetch;
-  private readonly controllers = new Set<AbortController>();
+  private readonly requests: RequestGroup;
   private generation = 0;
   constructor(auth: WorkbenchApi | AgentClientAuthProvider, private readonly options: AgentClientOptions = {}) {
     this.auth = resolveAgentAuth(auth);
+    this.requests = new RequestGroup(this.auth.requestVersion);
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   }
   cancelPending(): void {
     this.generation++;
-    for (const controller of this.controllers) controller.abort();
-    this.controllers.clear();
+    this.requests.cancel();
   }
   clear(): void { this.cancelPending(); }
+  /** Start a fresh snapshot without interrupting other views or pending writes. */
+  beginRefresh(): void { this.requests.version.revision++; }
   private uploadRequest(path: string, init: RequestInit, progress: (loaded: number, total: number) => void): Promise<Response> {
     return new Promise((resolve, reject) => {
       const xhr = this.options.xhrFactory?.() ?? new XMLHttpRequest(), signal = init.signal;
@@ -165,95 +153,100 @@ export class AgentHttpClient {
     }
     const method = options.method ?? "GET", csrfRequired = method !== "GET" && method !== "HEAD", write = csrfRequired && !options.readOnly;
     const generation = this.generation, epoch = this.auth.currentAuthEpoch?.(), csrf = this.auth.getCsrfToken();
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    this.controllers.add(controller);
-    let timedOut = false;
-    const timer = options.timeoutMs && setTimeout(() => { timedOut = true; abort(); }, options.timeoutMs);
-    if (options.signal?.aborted) abort(); else options.signal?.addEventListener("abort", abort, { once: true });
-    const check = () => {
-      if (controller.signal.aborted || generation !== this.generation || epoch !== this.auth.currentAuthEpoch?.()
-        || csrf !== this.auth.getCsrfToken()) { controller.abort(); throw agentAbortError(); }
-    };
-    let dispatched = false;
-    try {
-      check();
-      if (csrfRequired && !csrf) throw new AgentApiError("Authentication is required.", "unauthenticated", 401, { dispatched: false, write });
-      const headers: Record<string, string> = { Accept: "application/json", ...options.headers };
-      if (csrfRequired) headers["X-CSRF-Token"] = csrf;
-      if (options.idempotencyKey !== undefined) headers["Idempotency-Key"] = agentIdempotencyKey(options.idempotencyKey);
-      let body: string | Blob | undefined = options.rawBody;
-      if (options.body !== undefined) {
-        try { body = JSON.stringify(options.body); }
-        catch { throw new AgentApiError("Invalid request body.", "invalid_request", 400, { dispatched: false, write }); }
-        headers["Content-Type"] = "application/json";
-      }
-      check();
-      const pending = this.auth.pendingSessionCheck?.();
-      if (pending) {
-        const confirmed = await agentAbortable(pending, controller.signal);
-        check();
-        if (!confirmed) throw new AgentApiError("登录状态已变化，请确认后重试。", "session_changed", 0, { dispatched: false, write });
-      }
-      dispatched = true;
-      const init = { method, headers, body, signal: controller.signal, credentials: "include" as const, cache: "no-store" as const, redirect: "error" as const, ...(options.priority ? { priority: options.priority } : {}) };
-      const send = () => {
-        check();
-        return options.onUploadProgress && options.rawBody
-          ? this.uploadRequest(path, init, options.onUploadProgress) : this.fetchImpl(path, init);
+    const current = () => generation === this.generation && epoch === this.auth.currentAuthEpoch?.()
+      && csrf === this.auth.getCsrfToken();
+    const pending = this.auth.pendingSessionCheck?.();
+    const share = method === "GET" && !pending && !options.headers && !options.idempotencyKey &&
+      options.body === undefined && options.rawBody === undefined && !options.responseType;
+    const timeoutMs = options.timeoutMs ?? (options.rawBody ? 120_000
+      : options.responseType === "blob" ? 60_000 : write ? 30_000 : 15_000);
+    return this.requests.run({
+      signal: options.signal, write, timeoutMs, current,
+      readKey: share ? timeoutMs + ":" + path : undefined,
+    }, async life => {
+      const check = () => {
+        if (life.signal.aborted || !current()) { life.abort(); throw agentAbortError(); }
       };
-      const preload = method === "GET" && path === "/api/agent/workspace" && !this.options.fetchImpl
-        && typeof window !== "undefined" && window.readerWorkspace;
-      const response = await agentAbortable(preload
-        ? workspaceResponse(preload, csrf, controller.signal, send) : send(), controller.signal);
-      check();
-      if (response.status === 204) return undefined as T;
-      if (response.status === 401 || response.status === 403) {
-        const { body, timedOut } = await readAgentAuthErrorBody(response, controller.signal, this.options);
-        check();
-        const error = parseAgentApiError(response, body, { dispatched, write });
-        // A completed Viewer denial retains its existing contract. An unclosed
-        // auth response cannot keep private state and an open request alive.
-        throw timedOut ? new AgentApiError(error.message, error.code, error.status, { ...error, authLost: true }) : error;
-      }
-      if (response.ok && options.responseType === "none") return undefined as T;
-      if (response.ok && options.responseType === "blob") {
-        const blob = await agentAbortable(response.blob(), controller.signal); check(); return blob as T;
-      }
-      let data: unknown;
-      try { data = await agentAbortable(response.json(), controller.signal); }
-      catch {
-        check();
-        if (!response.ok) throw parseAgentApiError(response, undefined, { dispatched, write });
-        throw new AgentApiError("Invalid server response.", "invalid_response", response.status, { dispatched, write });
-      }
-      check();
-      if (!response.ok) throw parseAgentApiError(response, data, { dispatched, write });
+      let dispatched = false;
       try {
-        if (!agentObject(data) && !(options.responseType === "nullable-json" && data === null)) throw new Error("Expected object");
-        return options.parse ? options.parse(data) : data as T;
-      } catch (cause) {
-        if (cause instanceof AgentApiError) throw cause;
-        throw new AgentApiError("Invalid server response.", "invalid_response", response.status, { dispatched, write });
+        check();
+        if (csrfRequired && !csrf) throw new AgentApiError("Authentication is required.", "unauthenticated", 401, { dispatched: false, write });
+        const headers: Record<string, string> = { Accept: "application/json", ...options.headers };
+        if (csrfRequired) headers["X-CSRF-Token"] = csrf;
+        if (options.idempotencyKey !== undefined) headers["Idempotency-Key"] = agentIdempotencyKey(options.idempotencyKey);
+        let body: string | Blob | undefined = options.rawBody;
+        if (options.body !== undefined) {
+          try { body = JSON.stringify(options.body); }
+          catch { throw new AgentApiError("Invalid request body.", "invalid_request", 400, { dispatched: false, write }); }
+          headers["Content-Type"] = "application/json";
+        }
+        check();
+        if (pending) {
+          const confirmed = await agentAbortable(pending, life.signal);
+          check();
+          if (!confirmed) throw new AgentApiError("登录状态已变化，请确认后重试。", "session_changed", 0, { dispatched: false, write });
+        }
+        dispatched = true;
+        const init = { method, headers, body, signal: life.signal, credentials: "include" as const, cache: "no-store" as const, redirect: "error" as const, ...(options.priority ? { priority: options.priority } : {}) };
+        const send = () => {
+          check();
+          return options.onUploadProgress && options.rawBody
+            ? this.uploadRequest(path, init, (loaded, total) => {
+              life.refresh();
+              options.onUploadProgress!(loaded, total);
+            }) : this.fetchImpl(path, init);
+        };
+        const preload = method === "GET" && path === "/api/agent/workspace" && !this.options.fetchImpl
+          && typeof window !== "undefined" && window.readerWorkspace;
+        const fresh = () => share && (path === "/api/agent/workspace" || path.startsWith("/api/agent/sessions"))
+          ? fetchRead(send, life.signal) : agentAbortable(send(), life.signal);
+        const response = preload
+          ? await agentAbortable(workspaceResponse(preload, csrf, life.signal, fresh), life.signal)
+          : await fresh();
+        check();
+        if (response.status === 204) return undefined as T;
+        if (response.status === 401 || response.status === 403) {
+          const { body, timedOut } = await readAgentAuthErrorBody(response, life.signal, this.options);
+          check();
+          const error = parseAgentApiError(response, body, { dispatched, write });
+          // A completed Viewer denial retains its existing contract. An unclosed
+          // auth response cannot keep private state and an open request alive.
+          throw timedOut ? new AgentApiError(error.message, error.code, error.status, { ...error, authLost: true }) : error;
+        }
+        if (response.ok && options.responseType === "none") return undefined as T;
+        if (response.ok && options.responseType === "blob") {
+          const blob = await agentAbortable(response.blob(), life.signal); check(); return blob as T;
+        }
+        let data: unknown;
+        try { data = await agentAbortable(response.json(), life.signal); }
+        catch {
+          check();
+          if (!response.ok) throw parseAgentApiError(response, undefined, { dispatched, write });
+          throw new AgentApiError("Invalid server response.", "invalid_response", response.status, { dispatched, write });
+        }
+        check();
+        if (!response.ok) throw parseAgentApiError(response, data, { dispatched, write });
+        try {
+          if (!agentObject(data) && !(options.responseType === "nullable-json" && data === null)) throw new Error("Expected object");
+          return options.parse ? options.parse(data) : data as T;
+        } catch (cause) {
+          if (cause instanceof AgentApiError) throw cause;
+          throw new AgentApiError("Invalid server response.", "invalid_response", response.status, { dispatched, write });
+        }
+      } catch (failure) {
+        if (life.timedOut && current()) throw new AgentApiError("Request timed out.", "network_error", 0, { dispatched, write });
+        check();
+        if (isAgentAbortError(failure)) throw failure;
+        const error = failure instanceof AgentApiError ? failure
+          : new AgentApiError("Unable to reach the server.", "network_error", 0, { dispatched, write });
+        if (error.authLost) {
+          this.cancelPending();
+          try { this.auth.onAuthLost?.(error); }
+          finally { if (this.options.onAuthLost !== this.auth.onAuthLost) this.options.onAuthLost?.(error); }
+        }
+        throw error;
       }
-    } catch (failure) {
-      if (timedOut && !options.signal?.aborted && generation === this.generation && epoch === this.auth.currentAuthEpoch?.()
-        && csrf === this.auth.getCsrfToken()) throw new AgentApiError("Request timed out.", "network_error", 0, { dispatched, write });
-      check();
-      if (isAgentAbortError(failure)) throw failure;
-      const error = failure instanceof AgentApiError ? failure
-        : new AgentApiError("Unable to reach the server.", "network_error", 0, { dispatched, write });
-      if (error.authLost) {
-        this.cancelPending();
-        try { this.auth.onAuthLost?.(error); }
-        finally { if (this.options.onAuthLost !== this.auth.onAuthLost) this.options.onAuthLost?.(error); }
-      }
-      throw error;
-    } finally {
-      if (timer) clearTimeout(timer);
-      options.signal?.removeEventListener("abort", abort);
-      this.controllers.delete(controller);
-    }
+    });
   }
 }
 

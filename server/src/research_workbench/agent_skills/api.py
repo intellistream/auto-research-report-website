@@ -3,24 +3,21 @@
 import asyncio
 import json
 import re
-import shutil
 import sqlite3
 from time import time
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from ..agent_storage.control_schema import ControlStoreError
-from ..archive_backup import RECOVERY_GENERATION_BLOCK
 from ..auth.security import check_csrf, cookie, fingerprint
+from ..generation import generation_ready
 from ..research.common import _field
 from ..research.errors import ResearchError
-from .outbox_worker import AgentOutboxWorker
+from ..service_router import ServiceRouter
 from .research_skill import MESSAGES, ResearchSkillBridge, ResearchSkillError
-
-__all__ = ["build_agent_skills_router", "ResearchSkillBridge", "AgentOutboxWorker"]
 
 HEADERS = {
     "Cache-Control": "no-store",
@@ -141,7 +138,7 @@ def build_agent_skills_router(
         clock=clock,
         confirmation_ttl_seconds=confirmation_ttl_seconds,
     )
-    router = APIRouter(route_class=PrivateRoute)
+    router = ServiceRouter(bridge, route_class=PrivateRoute)
 
     def member(request: Request, user=Depends(member_dependency)):
         request.state.research_skill_session_token_hash = None
@@ -209,25 +206,9 @@ def build_agent_skills_router(
             else getattr(request.app.state, "research_worker", None)
         )
         if readiness_check is not None:
-            ready = bool(readiness_check())
+            ready = bool(await asyncio.to_thread(readiness_check))
         else:
-            ready = bool(
-                worker is not None and callable(getattr(worker, "ready", None)) and worker.ready()
-            )
-            host_config = getattr(request.app.state, "workbench_config", None)
-            if host_config is not None:
-                try:
-                    ready = ready and (
-                        not getattr(host_config, "maintenance", False)
-                        and not (host_config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
-                        and not getattr(request.app.state, "maintenance_failed", False)
-                        and all(
-                            shutil.disk_usage(path).free >= host_config.minimum_free_bytes
-                            for path in (host_config.data_dir, host_config.artifact_root)
-                        )
-                    )
-                except OSError:
-                    ready = False
+            ready = await asyncio.to_thread(generation_ready, request.app.state, worker)
         model = model_identity
         if model is None:
             config = getattr(request.app.state, "workbench_config", None)

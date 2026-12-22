@@ -82,22 +82,19 @@ def preflight(service, db, owner, event):
         raise NotesError(400, "validation_failed")
 
 
-def view(service, db, owner, record, row, event, *, session_id=None, external=False):
-    if external:
-        return None
+def view(db, control, owner, record, row, event, *, session_id=None):
     target = event["target"]
     file = db.execute("SELECT * FROM local_files WHERE file_id=?", (target["fileId"],)).fetchone()
     deleted = file is None or file["deleted_at"] is not None
     permitted = False
     if not deleted:
-        with service.control.connection() as control:
-            permitted = allowed(
-                db,
-                target["fileId"],
-                session_id or target["sessionId"],
-                control=control,
-                owner=owner,
-            )
+        permitted = allowed(
+            db,
+            target["fileId"],
+            session_id or target["sessionId"],
+            control=control,
+            owner=owner,
+        )
     state = "deleted" if deleted else "available" if permitted else "scope_unavailable"
     if not permitted:
         event["target"] = {

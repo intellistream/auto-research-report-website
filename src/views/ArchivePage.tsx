@@ -281,6 +281,7 @@ function monthName(ym: string) {
 }
 
 function ArchiveCalendar({ days, months, initial }: { days: string[]; months: string[]; initial: string }) {
+  const intent = useReaderIntent(warmLinkedReport);
   const [index, setIndex] = useState(Math.max(0, months.indexOf(initial)));
   const ym = months[index] ?? months[0];
   const [year, month] = ym.split("-").map(Number);
@@ -296,7 +297,7 @@ function ArchiveCalendar({ days, months, initial }: { days: string[]; months: st
       {Array.from({ length: start }, (_, i) => <span key={i} />)}
       {Array.from({ length: count }, (_, i) => {
         const day = `${ym}-${String(i + 1).padStart(2, "0")}`;
-        return days.includes(day) ? <Link key={day} data-directory-item={"date/" + day} aria-label={day} className={day === days[0] ? "latest" : ""}
+        return days.includes(day) ? <Link {...intent} key={day} data-directory-item={"date/" + day} aria-label={day} className={day === days[0] ? "latest" : ""}
           to={`/reports/${day}`}>{i + 1}</Link> : <span key={day}>{i + 1}</span>;
       })}
     </div>
@@ -304,6 +305,7 @@ function ArchiveCalendar({ days, months, initial }: { days: string[]; months: st
 }
 
 function QuickRead({ day, path }: { day: string; path: string }) {
+  const intent = useReaderIntent(warmLinkedReport);
   const report = useJson<Report>(path);
   const first = report?.data?.sections.flatMap(s => s.blocks).find(b => b.kind === "entry");
   const excerpt = report?.data?.sections.find(s => s.key === "summary")?.blocks.flatMap(block =>
@@ -313,6 +315,6 @@ function QuickRead({ day, path }: { day: string; path: string }) {
   return <>
     {!excerpt && first && <strong>{first.title}</strong>}
     {preview ? <p>{preview}</p> : !report?.data && !report?.error && <div className="archive-pending" />}
-    <Link data-directory-item={day} to={`/reports/${day}`}>阅读完整日报 <ArrowRight size={17} /></Link>
+    <Link {...intent} data-directory-item={day} to={`/reports/${day}`}>阅读完整日报 <ArrowRight size={17} /></Link>
   </>;
 }

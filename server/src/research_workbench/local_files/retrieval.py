@@ -4,6 +4,7 @@ import json
 import re
 
 from ..agent_runtime.sse import fail
+from ..agent_storage.queries import bind_groups
 from .policy import allowed, citation_fields
 from .service import uuid_value
 
@@ -20,15 +21,16 @@ def filter_refs(context, db, refs):
         for c in getattr(context.state, "references", [])
         if c.get("kind") == "note"
     }
-    explicitly_selected_note = bool(set(refs) & selected_notes)
-    for key in refs:
-        source = db.execute(
-            "SELECT source_type,source_id FROM kb_sources WHERE source_key=?", (key,)
-        ).fetchone()
-        if source and source["source_type"] == "local_file":
-            if source["source_id"] in excluded or (
-                selected and source["source_id"] not in selected and not explicitly_selected_note
-            ):
+    if not selected and not excluded:
+        return
+    refs = set(refs)
+    restrict = selected and not (refs & selected_notes)
+    for slots, group in bind_groups(refs):
+        for (identity,) in db.execute(
+            f"SELECT source_id FROM kb_sources WHERE source_type='local_file' AND source_key IN ({slots})",
+            group,
+        ):
+            if identity in excluded or (restrict and identity not in selected):
                 raise fail("stream_resume_unavailable")
 
 
@@ -180,7 +182,7 @@ def selected_hits(runtime, context, query):
 
 
 def enrich_output(runtime, context, output):
-    from ..agent_runtime.engine import SkillOutput
+    from ..agent_runtime.skill_contract import SkillOutput
 
     data = dict(output.data)
     hits = data.get("hits")

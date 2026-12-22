@@ -67,6 +67,51 @@ def test_connected_checkpoint_services_heartbeat_and_rechecks_revocation(runtime
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "all_sessions,expected", [(False, "unauthenticated"), (True, "authz_stale")]
+)
+def test_connected_checkpoint_discards_grant_returned_after_logout(
+    runtime_env, monkeypatch, all_sessions, expected
+):
+    from research_workbench.auth.store import AuthStore
+
+    env = runtime_env
+
+    async def scenario():
+        runtime = runtime_tests.service(env)
+        row = runtime_tests.reserve(env)
+        state = runtime.state(OWNER, row["turn_id"])
+        token = env.tokens[OWNER]
+        state.auth_session_hash = fingerprint(token)
+        lease = env.control.acquire_stream_lease(
+            OWNER,
+            state.turn_id,
+            auth_session_hash=state.auth_session_hash,
+            connection_id=str(uuid4()),
+            authz_version=state.authz_version,
+            lease_seconds=runtime.streams.lease_seconds,
+        )
+        state.connection_id, state.fence = lease["connection_id"], lease["fence"]
+        check = type(runtime).check_side_effects
+
+        def check_then_revoke(worker, snapshot):
+            grant = check(worker, snapshot)
+            AuthStore(env.control.database_path, clock=env.clock).revoke(
+                token, all_sessions=all_sessions
+            )
+            return grant
+
+        monkeypatch.setattr(type(runtime), "check_side_effects", check_then_revoke)
+        try:
+            with pytest.raises(AgentRuntimeError) as failure:
+                await runtime.wait_connected(state)
+            assert failure.value.code == expected
+        finally:
+            await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_source_validation_gates_once_and_rereads_settings_and_revocations(
     runtime_env, monkeypatch
 ):

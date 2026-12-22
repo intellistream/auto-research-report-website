@@ -20,8 +20,7 @@ from test_agent_runtime_and_sse import FakeSystemOne, frames
 from test_phase2b_fault_matrix_e2e import ADMIN, OTHER, OWNER, Browser
 from test_research_skill_and_outbox import EXCERPT, raw_rows, report_data
 
-from research_workbench.agent_runtime import AgentRuntimeError, session_service
-from research_workbench.agent_runtime.engine import AgentRuntimeService
+from research_workbench.agent_runtime import AgentRuntimeError, AgentRuntimeService, session_service
 from research_workbench.agent_storage.cold_retention import (
     archive_inactive_sessions,
     load_cold_session,
@@ -1249,8 +1248,38 @@ def test_delete_transitive_json_only_memory_and_all_dependents(env, identity_pre
     assert_private_bytes_erased(env, SECRET)
 
 
+def test_archive_scan_leaves_control_writer_available_and_rechecks_logout(env, monkeypatch):
+    env.kb.append_message(OWNER, env.session, NEW)
+    assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 1, inactive_seconds=0) == 1
+    opened, resume = Event(), Event()
+    read = session_service.locked_archive
+
+    @contextmanager
+    def stalled(*args):
+        with read(*args) as records:
+            opened.set()
+            assert resume.wait(10)
+            yield records
+
+    monkeypatch.setattr(session_service, "locked_archive", stalled)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        deletion = pool.submit(env.request, "DELETE", f"/api/agent/sessions/{env.session}")
+        try:
+            assert opened.wait(5)
+            with closing(sqlite3.connect(env.control.database_path, timeout=1)) as db, db:
+                db.execute("UPDATE wb_auth_sessions SET revoked_at=1")
+        finally:
+            resume.set()
+        error(deletion.result(timeout=10), 401, "unauthenticated")
+    assert env.runtime.session(OWNER, env.session)["deleted_at"] is None
+    with load_cold_session(env.kb, OWNER, env.session) as records:
+        assert any(record["row"].get("body") == NEW for record in records)
+
+
 @pytest.mark.parametrize("json_only", [False, True])
-def test_delete_rewrites_derived_cold_archive_without_secret_bytes(env, json_only):
+def test_delete_rewrites_derived_cold_archive_without_secret_bytes(env, json_only, monkeypatch):
+    from research_workbench.agent_storage import cold_retention
+
     memory, session_b, _ = copy_report_memory(env)
     safe_session = env.new_session()
     env.kb.append_message(OWNER, safe_session, NEW)
@@ -1268,8 +1297,14 @@ def test_delete_rewrites_derived_cold_archive_without_secret_bytes(env, json_onl
                 "DELETE FROM agent_source_refs WHERE target_id=? OR source_id=?",
                 (session_b, "memory:" + memory),
             )
-    response = env.request("DELETE", f"/api/agent/sessions/{env.session}")
+    # A single streaming codec fits, a materialized archive does not. Even
+    # unrelated history must be checked without reserving every archive.
+    budget = cold_retention._ColdByteBudget(32 * 1024 * 1024)
+    with monkeypatch.context() as patch:
+        patch.setattr(cold_retention, "_COLD_BUDGET", budget)
+        response = env.request("DELETE", f"/api/agent/sessions/{env.session}")
     assert response.status_code == 200, response.text
+    assert budget.used == 0
     assert cold.exists()
     assert SECRET.encode() not in gzip.decompress(cold.read_bytes())
     current = env.runtime.session(OWNER, session_b)
@@ -1414,7 +1449,7 @@ def test_cold_rewrite_crash_preserves_independent_message(
     old = env.runtime.session(OWNER, session_b)
     path = env.kb.data_dir / "private-agents" / OWNER / old["cold_storage_key"]
     replace = session_service.os.replace
-    finish = env.runtime.sessions._finish_rewrite
+    finish = session_service.SessionService._finish_rewrite
     crashed = False
 
     def crash_after_replace(src, dst, **kwargs):
@@ -1424,15 +1459,15 @@ def test_cold_rewrite_crash_preserves_independent_message(
             crashed = True
             raise RuntimeError("injected crash after archive replacement")
 
-    def crash_after_prepare(owner, intent):
+    def crash_after_prepare(worker, owner, intent):
         nonlocal crashed
         if crash_stage == "prepared" and intent["session_id"] == session_b and not crashed:
             crashed = True
             raise RuntimeError("injected crash after private prepare commit")
-        return finish(owner, intent)
+        return finish(worker, owner, intent)
 
     monkeypatch.setattr(session_service.os, "replace", crash_after_replace)
-    monkeypatch.setattr(env.runtime.sessions, "_finish_rewrite", crash_after_prepare)
+    monkeypatch.setattr(session_service.SessionService, "_finish_rewrite", crash_after_prepare)
     deletion = f"/api/agent/sessions/{env.session}"
     error(env.request("DELETE", deletion), 500, "internal_error")
     assert crashed
@@ -1511,8 +1546,15 @@ def test_delete_retires_native_rewrite_journal_after_hash_commit(env, monkeypatc
             saved = dict(intent)
             # The service has committed the new hash and removed its SQL intent;
             # only the native journal cleanup remains at this exact crash point.
-            assert env.runtime.session(OWNER, session_b)["cold_sha256"] == intent["new_sha256"]
-            with env.kb.connection(OWNER) as db:
+            # Inspect the writer's existing lease. Checking out an unrelated
+            # reader would itself trigger recovery and retire the crash journal.
+            with kb.connection(owner) as db:
+                assert (
+                    db.execute(
+                        "SELECT cold_sha256 FROM agent_sessions WHERE session_id=?", (session_b,)
+                    ).fetchone()[0]
+                    == intent["new_sha256"]
+                )
                 assert not db.execute(
                     "SELECT 1 FROM note_sync_cursors WHERE source_app=?",
                     ("@session-v1:rewrite:" + session_b,),
@@ -2009,14 +2051,14 @@ def test_delete_rechecks_concurrent_derived_sse_and_message_writes(env, monkeypa
     worker = AgentRuntimeService(control_store=env.control, kb_store=kb, clock=env.clock)
     private_path = env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3"
     paused, resume = Event(), Event()
-    rewrite = env.runtime.sessions._rewrite_archives
+    rewrite = session_service.SessionService._rewrite_archives
 
     def pause_after_prepare(*args):
         paused.set()
         assert resume.wait(10)
         return rewrite(*args)
 
-    monkeypatch.setattr(env.runtime.sessions, "_rewrite_archives", pause_after_prepare)
+    monkeypatch.setattr(session_service.SessionService, "_rewrite_archives", pause_after_prepare)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
             deletion = pool.submit(env.request, "DELETE", f"/api/agent/sessions/{env.session}")
@@ -2098,6 +2140,14 @@ def test_delete_rechecks_concurrent_derived_sse_and_message_writes(env, monkeypa
         kb.pool.close_all()
 
 
+def test_control_rollback_preserves_the_borrowers_timeout(env):
+    with pytest.raises(TimeoutError):
+        with env.control.transaction() as db:
+            db.execute("INSERT INTO wb_runtime_meta VALUES('timeout-test','pending')")
+            raise TimeoutError
+    assert not env.rows("SELECT * FROM wb_runtime_meta WHERE key='timeout-test'")
+
+
 def test_stale_sql_rewrite_after_native_recovery_and_new_report_generation(env, monkeypatch):
     _, session_b, _ = copy_report_memory(env)
     independent = "Independent B content survives two archive generations"
@@ -2106,17 +2156,19 @@ def test_stale_sql_rewrite_after_native_recovery_and_new_report_generation(env, 
     report, _, _ = published(env)
     env.kb.append_message(OWNER, session_b, "separate purge evidence", source_ids=[report])
     assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 1, inactive_seconds=0) == 2
-    finish = env.runtime.sessions._finish_rewrite
+    # A method bound to the original app would re-enter its pool instead
+    # of the one held by the active deletion worker during crash recovery.
+    finish = session_service.SessionService._finish_rewrite
     saved = None
 
-    def crash_after_prepare(owner, intent):
+    def crash_after_prepare(worker, owner, intent):
         nonlocal saved
         if intent["session_id"] == session_b and saved is None:
             saved = intent
             raise RuntimeError("crash after SQL rewrite prepare")
-        return finish(owner, intent)
+        return finish(worker, owner, intent)
 
-    monkeypatch.setattr(env.runtime.sessions, "_finish_rewrite", crash_after_prepare)
+    monkeypatch.setattr(session_service.SessionService, "_finish_rewrite", crash_after_prepare)
     deletion = f"/api/agent/sessions/{env.session}"
     error(env.request("DELETE", deletion), 500, "internal_error")
     assert saved is not None
@@ -2306,7 +2358,7 @@ def test_delete_does_not_replay_unrelated_sql_rewrite_intent(env, monkeypatch):
     def unrelated_recovery(*_):
         pytest.fail("deletion must not attempt unrelated SQL rewrite recovery")
 
-    monkeypatch.setattr(env.runtime.sessions, "_finish_rewrite", unrelated_recovery)
+    monkeypatch.setattr(session_service.SessionService, "_finish_rewrite", unrelated_recovery)
     response = env.request("DELETE", f"/api/agent/sessions/{env.session}")
     assert response.status_code == 200, response.text
     with env.kb.connection(OWNER) as db:

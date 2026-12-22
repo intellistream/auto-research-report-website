@@ -1562,7 +1562,7 @@ def test_app_lifespan_poll_health_and_shutdown(tmp_path, monkeypatch):
     research = SimpleNamespace(site_budget=object())
     monkeypatch.setattr(app_module, "_services", lambda *a: (service, research, worker, service))
     monkeypatch.setattr(app_module, "_maintenance", lambda *a: None)
-    monkeypatch.setattr(app_module, "_generation_storage_ready", lambda _: True)
+    config.artifact_root.mkdir(parents=True, exist_ok=True)
     manager = LiveReportsManager(reports)
     monkeypatch.setattr(app_module, "LiveReportsManager", lambda _, **options: manager)
     app = create_app(

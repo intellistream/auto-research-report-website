@@ -12,17 +12,14 @@ SEMANTIC_DIGEST_VERSION = 2
 MAX_NOTE_VERSION = 9_007_199_254_740_991
 EXPIRY_MIGRATION = PREFIX + "migration:expiry-tracking-v1"
 EXPORT_FILTER_FIELDS = {"report": "reportId", "project": "projectId", "source": "sourceApp"}
-# Every equality precedes sequence, including when callers combine filters.
-EXPORT_SEQUENCE_INDEXES = {
-    (filters, tombstones): "notes_"
-    + ("export" if tombstones else "active")
-    + "".join("_" + field for field in filters)
-    + "_sequence"
+# A single tree for each filter set. Deleted rows have their own seek range;
+# sync merges both ranges while interactive readers skip deleted rows entirely.
+_SEQUENCES = {
+    filters: "notes_head" + "".join("_" + field for field in filters) + "_sequence"
     for size in range(len(EXPORT_FILTER_FIELDS) + 1)
     for filters in combinations(EXPORT_FILTER_FIELDS, size)
-    for tombstones in (False, True)
 }
-EXPORT_READ_INDEXES = (*EXPORT_SEQUENCE_INDEXES.values(), "notes_tombstone_source")
+EXPORT_READ_INDEXES = (*_SEQUENCES.values(), "notes_tombstone_source")
 
 
 def encoded(value):
@@ -76,23 +73,47 @@ def migrate_before_redaction(db, note, wire, record):
 
 
 def install_export_sequence(db):
-    """Seek by every supplied filter, then stream only matching sequence entries."""
-    for (filters, tombstones), index in EXPORT_SEQUENCE_INDEXES.items():
+    """Filter and operation equalities precede the monotonically increasing sequence."""
+    for filters, index in _SEQUENCES.items():
         columns = [f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[field]}')" for field in filters]
-        columns.extend(("updated_at", "source_app"))
-        predicate = "source_app GLOB '@notes-v1:item:*'"
-        if not tombstones:
-            predicate += " AND json_extract(cursor,'$.operation')!='delete'"
+        # Rows already contain the 80-byte identity. The sequence is the
+        # export cursor, so duplicating the identity in every tree is wasteful.
+        columns.extend(("json_extract(cursor,'$.operation')", "updated_at"))
         db.execute(
             f"CREATE INDEX IF NOT EXISTS {index} ON note_sync_cursors({','.join(columns)}) "
-            f"WHERE {predicate}"
+            "WHERE source_app GLOB '@notes-v1:item:*'"
         )
+        for old in ("active", "export"):
+            db.execute(f"DROP INDEX IF EXISTS {index.replace('notes_head', 'notes_' + old)}")
+    # The report tree also serves as the repair queue's report lookup.
+    db.execute("DROP INDEX IF EXISTS notes_record_report")
     # Rendering an active note checks source IDs across tombstone types. Keep
     # that guard bounded too when unrelated deleted notes accumulate.
     db.execute(
         "CREATE INDEX IF NOT EXISTS notes_tombstone_source "
         "ON kb_tombstones(source_id,source_type,permanently_blocked)"
     )
+
+
+def seek_notes(db, after, *, source, project, report, tombstones):
+    values = {"source": source, "project": project, "report": report}
+    filters = tuple(field for field in EXPORT_FILTER_FIELDS if values[field] is not None)
+    clauses = [
+        "source_app GLOB '@notes-v1:item:*'",
+        *(f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[key]}')=?" for key in filters),
+        "json_extract(cursor,'$.operation')=?",
+        "updated_at>?",
+    ]
+    query = (
+        f"SELECT source_app,cursor,updated_at FROM note_sync_cursors INDEXED BY {_SEQUENCES[filters]} "
+        f"WHERE {' AND '.join(clauses)}"
+    )
+    args = [values[field] for field in filters]
+    params = [*args, "upsert", after]
+    if tombstones:
+        query += " UNION ALL " + query
+        params.extend([*args, "delete", after])
+    return db.execute(query + " ORDER BY updated_at", params)
 
 
 def install_repair_tracking(db):
@@ -109,7 +130,6 @@ def install_repair_tracking(db):
         "CREATE INDEX IF NOT EXISTS kb_sources_identity ON kb_sources(source_id)",
         "CREATE INDEX IF NOT EXISTS highlight_notes_source ON highlight_notes(source_id)",
         "CREATE INDEX IF NOT EXISTS highlight_notes_report ON highlight_notes(report_id)",
-        "CREATE INDEX IF NOT EXISTS notes_record_report ON note_sync_cursors(json_extract(cursor,'$.reportId')) WHERE source_app GLOB '@notes-v1:item:*'",
     ]
     for table, action, condition, identity in [
         ("highlight_notes", "INSERT", "1", "NEW.note_id"),

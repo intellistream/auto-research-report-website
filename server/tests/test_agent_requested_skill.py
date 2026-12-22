@@ -10,7 +10,7 @@ import pytest
 import test_agent_runtime_and_sse as harness
 import test_agent_turn_recovery as recovery
 
-from research_workbench.agent_runtime.engine import SkillSpec
+from research_workbench.agent_runtime import SkillSpec
 from research_workbench.agent_storage.cold_retention import (
     archive_inactive_sessions,
     load_cold_session,

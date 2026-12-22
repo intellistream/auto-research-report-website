@@ -9,6 +9,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+from ..scheduling import native_capacity
 from .errors import fail
 
 PAGE_TIMEOUT = 12
@@ -40,6 +41,7 @@ def page_unavailable(reason):
     return fail("page_unavailable", reason=reason)
 
 
+@native_capacity()
 def extract_page(descriptor, page, *, probe=False):
     """Return an owned anonymous output (or None for a legacy page-count probe).
 

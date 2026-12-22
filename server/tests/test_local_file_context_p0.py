@@ -18,10 +18,9 @@ import pytest
 import test_fulltext_paragraph_answers as full
 import test_local_files as h
 
-from research_workbench.agent_runtime import answer_llm
+from research_workbench.agent_runtime import AgentRuntimeService, SkillContext, answer_llm
 from research_workbench.agent_runtime.answer_context import request_messages
 from research_workbench.agent_runtime.context_work import context_work
-from research_workbench.agent_runtime.engine import AgentRuntimeService, SkillContext
 from research_workbench.agent_runtime.sse import SAFE_ERROR_MESSAGES, AgentRuntimeError
 from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.local_files.full_context import selected_context
@@ -950,7 +949,7 @@ def test_after_preflight_live_changes_block_transport(files, change, code, monke
     client = full.model(files, lambda request: sent.append(request) or full.response("unexpected"))
     admission = answer_llm.authorize_answer_send
 
-    def changed(service, state, call_id):
+    def changed(service, state, call_id, *, answer_input):
         with service.kb_store.transaction(h.OWNER) as db:
             if change == "unbind":
                 db.execute("DELETE FROM local_file_bindings WHERE file_id=?", (file["fileId"],))
@@ -965,7 +964,7 @@ def test_after_preflight_live_changes_block_transport(files, change, code, monke
                 db.execute(
                     "UPDATE local_files SET sha256=? WHERE file_id=?", ("a" * 64, file["fileId"])
                 )
-        return admission(service, state, call_id)
+        return admission(service, state, call_id, answer_input=answer_input)
 
     monkeypatch.setattr(answer_llm, "authorize_answer_send", changed)
     try:

@@ -9,8 +9,8 @@ import pytest
 import test_agent_runtime_and_sse as runtime_tests
 from test_agent_runtime_and_sse import OWNER, context_for, service
 
+from research_workbench.agent_runtime import SkillOutput
 from research_workbench.agent_runtime.answer_llm import deterministic_answer
-from research_workbench.agent_runtime.engine import SkillOutput
 from research_workbench.agent_runtime.public_daily import PublishedDailySearch
 
 env = runtime_tests.env
@@ -201,7 +201,7 @@ def test_mixed_published_and_private_preserves_retention_without_laundering(
 
 
 def test_final_hit_selection_clips_lineage_citations_and_mixed_classification():
-    from research_workbench.agent_runtime.engine import SkillRuntime
+    from research_workbench.agent_runtime import SkillRuntime
 
     hits = [
         {"resourceId": "summary", "sourceId": "report", "sourceArchived": True},

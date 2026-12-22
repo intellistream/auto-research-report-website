@@ -1,0 +1,214 @@
+"""History cost, consistency and privacy under fan-out and mixed writes."""
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+import test_agent_runtime_and_sse as harness
+import test_agent_turn_recovery as recovery
+from test_agent_conversation_history import seed
+
+from research_workbench.agent_runtime import AgentRuntimeError, session_history
+from research_workbench.agent_storage.history_refs import history_ref
+from research_workbench.agent_storage.user_kb_store import SourceDeletedError
+
+env, runtime, no_network = recovery.env, recovery.runtime, recovery.no_network
+OWNER = recovery.OWNER
+
+
+@contextmanager
+def reads(db):
+    count = [0]
+
+    def trace(statement):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+            count[0] += 1
+
+    db.set_trace_callback(trace)
+    try:
+        yield count
+    finally:
+        db.set_trace_callback(None)
+
+
+def dense_history(env, runtime, count):
+    session, turns = recovery.many_turns(env, runtime, count + 1)
+    refs = []
+    with env.kb.transaction(OWNER) as db:
+        for turn in turns[1:]:
+            env.kb.append_message(
+                OWNER,
+                session,
+                "answer",
+                role="assistant",
+                turn_id=turn,
+                message_id=turn + ":assistant",
+            )
+            for role in ("user", "assistant"):
+                identity = turn + ":" + role
+                db.execute(
+                    "UPDATE agent_messages SET source_refs_json=? WHERE message_id=?",
+                    (json.dumps(refs), identity),
+                )
+                refs.append(
+                    history_ref(
+                        db,
+                        db.execute(
+                            "SELECT * FROM agent_messages WHERE message_id=?", (identity,)
+                        ).fetchone(),
+                    )
+                )
+    return session, turns[1:], refs
+
+
+def test_history_http_does_not_export_owner_identities_and_rechecks_all_edges(env, runtime):
+    session, turns, _ = dense_history(env, runtime, 24)
+    with env.kb.connection(OWNER) as db, reads(db) as cost:
+        page, _ = runtime.history_candidate(OWNER, session)
+        runtime.revalidate_session_detail(OWNER, page)
+        assert len(page["messages"]) == 49
+        assert all(m["body"] for m in page["messages"])
+        # Includes body, metadata, terminal event, title and retry verification.
+        # Re-checking every ancestor separately quickly exceeds this budget.
+        assert cost[0] < 50 * len(page["messages"])
+    app, _ = harness.app_for(env)
+    with harness.OfflineClient(
+        app, base_url=harness.ORIGIN, headers=harness.headers(env)
+    ) as client:
+        url = "/api/agent/sessions/" + session
+        response = client.get(url)
+        assert response.status_code == 200
+        assert "history:[" not in response.text
+        assert len(response.content) < 80_000
+        assert all(m["body"] for m in response.json()["messages"])
+        with env.kb.transaction(OWNER) as db:
+            db.execute(
+                "INSERT INTO kb_tombstones VALUES('message',?,1,1,?)",
+                (turns[5] + ":assistant", env.clock()),
+            )
+        checked = {m["messageId"]: m for m in client.get(url).json()["messages"]}
+        assert checked[turns[5] + ":user"]["body"]
+        for turn in turns[5:]:
+            message = checked[turn + ":assistant"]
+            assert message["sourceRedacted"] and not message["body"] and not message["citations"]
+
+
+def test_recheck_sees_revocation_committed_during_a_pinned_read(env, runtime, monkeypatch):
+    session, turns, _ = dense_history(env, runtime, 4)
+    page, _ = runtime.history_candidate(OWNER, session)
+    original = session_history.restore_links
+    fired = False
+
+    def revoke(*args, **kwargs):
+        nonlocal fired
+        if not fired:
+            fired = True
+            path = kwargs["connection"].execute("PRAGMA database_list").fetchone()[2]
+            writer = sqlite3.connect(path, timeout=1)
+            try:
+                with writer:
+                    writer.execute(
+                        "INSERT INTO kb_tombstones VALUES('message',?,1,1,?)",
+                        (turns[1] + ":user", env.clock()),
+                    )
+            finally:
+                writer.close()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(session_history, "restore_links", revoke)
+    runtime.revalidate_session_detail(OWNER, page)
+    assert fired
+    by_id = {m["messageId"]: m for m in page["messages"]}
+    assert by_id[turns[0] + ":user"]["body"]
+    assert not by_id[turns[-1] + ":assistant"]["body"]
+
+
+def test_index_append_preserves_unchanged_rows_and_revocation_crosses_shared_edges(env, runtime):
+    session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+    report = harness.add_report(env)
+    with env.kb.transaction(OWNER):
+        for i in range(16):
+            seed(
+                env,
+                session,
+                question="first " + str(i),
+                answer="uniquetransitivevalue " + str(i),
+                refs=(report,),
+            )
+    context, _ = harness.context_for(env, runtime, session=session)
+    key = "session:" + session
+
+    def index():
+        with env.kb.connection(OWNER) as db, reads(db) as cost:
+            runtime._index_session(context.state)
+            nodes = dict(db.execute("SELECT node_id,id FROM kb_nodes WHERE source_id=?", (key,)))
+            edges = db.execute(
+                """SELECT count(*) FROM agent_source_refs r JOIN kb_nodes n ON n.node_id=r.target_id
+                    WHERE r.target_type='node' AND n.source_id=?""",
+                (key,),
+            ).fetchone()[0]
+            assert edges <= len(nodes) * 2
+            assert cost[0] < 100 * len(nodes)
+        assert env.kb.verify_fts_integrity(OWNER)
+        return nodes
+
+    first = index()
+    assert len(first) >= 32
+    with env.kb.transaction(OWNER) as db:
+        # Simulate a later append without relying on random tied message IDs.
+        db.execute("""CREATE TEMP TRIGGER keep_appends BEFORE DELETE ON kb_nodes
+               BEGIN SELECT RAISE(ABORT,'rewrote existing node'); END""")
+    env.clock.now += 1
+    seed(env, session)
+    second = index()
+    assert first.items() < second.items()
+    with env.kb.connection(OWNER) as db, reads(db) as cost:
+        tree, _ = runtime.skills._tree(context)
+        entry = SimpleNamespace(tree=tree)
+        runtime.skills._authorize_tree(context, entry)
+        leaves = [n for n in tree.at_level(3) if n.source_key == key]
+        assert len(leaves) >= 34
+        assert all(report in n.source_ids for n in leaves)
+        assert cost[0] < len(leaves) * 25
+    assert env.kb.search_kb_nodes(OWNER, "uniquetransitivevalue", now=env.clock())
+    with env.kb.transaction(OWNER) as db:
+        db.execute("DROP TRIGGER keep_appends")
+        db.execute(
+            "UPDATE kb_sources SET readable_until=? WHERE source_key=?", (env.clock(), report)
+        )
+    assert not env.kb.search_kb_nodes(OWNER, "uniquetransitivevalue", now=env.clock())
+    with pytest.raises(AgentRuntimeError):
+        runtime.journal.verify_sources(OWNER, [key], session_id=session)
+    with pytest.raises(AgentRuntimeError):
+        runtime.skills._authorize_tree(context, entry)
+
+
+def test_index_rollback_keeps_old_manifest_and_does_not_resurrect_denied_nodes(env, runtime):
+    session = env.kb.create_session(OWNER)
+    seed(env, session)
+    context, _ = harness.context_for(env, runtime, session=session)
+    runtime._index_session(context.state)
+    with env.kb.transaction(OWNER) as db:
+        identity = db.execute(
+            "SELECT node_id FROM kb_nodes WHERE session_id=? AND level=1", (session,)
+        ).fetchone()[0]
+        db.execute("INSERT INTO kb_tombstones VALUES('kb_node',?,1,1,?)", (identity, env.clock()))
+        old = db.execute(
+            "SELECT output_json FROM agent_tool_calls WHERE call_id=?",
+            (session + ":history-index",),
+        ).fetchone()[0]
+    seed(env, session, answer="cannotresurrect")
+    with pytest.raises(SourceDeletedError):
+        runtime._index_session(context.state)
+    with env.kb.connection(OWNER) as db:
+        assert (
+            db.execute(
+                "SELECT output_json FROM agent_tool_calls WHERE call_id=?",
+                (session + ":history-index",),
+            ).fetchone()[0]
+            == old
+        )
+        assert not db.execute("SELECT 1 FROM kb_nodes WHERE body='cannotresurrect'").fetchone()
+    assert env.kb.verify_fts_integrity(OWNER)

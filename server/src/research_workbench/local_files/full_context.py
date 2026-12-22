@@ -121,7 +121,7 @@ async def prepare_selected_context(service, state, query):
     import inspect
 
     from ..agent_runtime.context_work import context_work
-    from ..agent_runtime.engine import SkillContext
+    from ..agent_runtime.skill_contract import SkillContext
 
     if not any(chip.get("kind") == "local_file" for chip in state.references):
         return
@@ -147,7 +147,7 @@ async def prepare_selected_context(service, state, query):
             content=False,
         )
         if any(not settings[flag] for flag in flags):
-            from ..agent_runtime.engine import SkillNotAllowedError
+            from ..agent_runtime.skill_contract import SkillNotAllowedError
 
             raise SkillNotAllowedError()
     state.full_file_context = await context_work(

@@ -710,7 +710,7 @@ def test_final_serialization_rechecks_concurrent_revocation(
     chip["label"] = "late-private-reference"
     turn = failed_published(env, [chip])
     runtime = env.runtime
-    name = "turn_payload" if boundary == "turn" else "session_detail"
+    name = "turn_payload" if boundary == "turn" else "history_candidate"
     original = getattr(runtime, name)
     fired = False
 
