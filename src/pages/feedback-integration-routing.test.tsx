@@ -14,7 +14,8 @@ vi.mock("./report-preview-data", async importOriginal => ({
 vi.mock("../shell/SiteLayout", () => ({ default: ({ children, wide }: { children: React.ReactNode; wide?: boolean }) => <main data-testid="layout" data-wide={String(wide)}>{children}</main> }));
 vi.mock("./WorkloadAnalysis", () => ({ default: () => <p>Workload route</p> }));
 vi.mock("./ContentFeedback", () => ({ default: () => <p>Feedback route</p> }));
-vi.mock("./PageContentFeedback", () => ({ PageContentFeedback: () => null, PinnedPublicPage: () => <p>Pinned page route</p> }));
+vi.mock("./PageContentFeedback", () => ({ PageContentFeedback: () => null }));
+vi.mock("./PinnedPublicPage", () => ({ default: () => <p>Pinned page route</p> }));
 vi.mock("./DistributedParallelTopic", () => ({ default: () => <p>Parallel topic route</p>, DistributedParallelTopicCard: () => null }));
 vi.mock("./PublicTopicVersion", () => ({ default: ({ version }: { version: string }) => <p>Report version {version}</p> }));
 vi.mock("./AnalysisSelection", () => ({ PinnedAnalysis: ({ version }: { version: string }) => <p>Analysis version {version}</p>, AnalysisSelection: ({ children }: { children: React.ReactNode }) => children }));

@@ -71,6 +71,12 @@
   padding: 8px var(--site-gutter);
 }
 
+/* While the HTML is streaming, space-between would briefly push a partial
+   navigation to the right edge before the action group reaches the parser. */
+.site-header-inner:not(:has(> .site-header-actions)) .site-nav-desktop {
+  visibility: hidden;
+}
+
 .site-brand {
   display: inline-flex;
   align-items: center;

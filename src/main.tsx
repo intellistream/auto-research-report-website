@@ -3,6 +3,7 @@ import { createRoot, hydrateRoot } from "react-dom/client";
 import { BrowserRouter, HashRouter } from "react-router-dom";
 import "./base.css";
 import { ReaderApp } from "./ReaderApp";
+import { prepareHydration } from "./pages/reader-pages";
 import { usesPaths } from "./features/reader/links";
 import { RoutePending } from "./shell/LoadingSkeleton";
 import { PageLoadError } from "./shell/AsyncLoadBoundary";
@@ -29,9 +30,14 @@ const app = (
     </Router>
   </React.StrictMode>
 );
-if (restored) hydrateRoot(root, app);
-else {
-  root.replaceChildren();
-  document.documentElement.removeAttribute("data-route-changed");
-  createRoot(root).render(app);
+async function start() {
+  if (restored) await prepareHydration(location.pathname);
+  if (restored && root.dataset.route === location.pathname + location.search) {
+    hydrateRoot(root, app);
+  } else {
+    root.replaceChildren();
+    document.documentElement.removeAttribute("data-route-changed");
+    createRoot(root).render(app);
+  }
 }
+void start();

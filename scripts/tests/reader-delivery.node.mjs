@@ -77,19 +77,38 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     });
     await page.addInitScript(() => {
       localStorage.setItem("sage-research-theme", "dark");
+      const initial = location.pathname.startsWith("/reports/") ? "main [data-report-pointer]"
+        : location.pathname === "/" ? "main .mx-stat" : location.pathname === "/reports"
+          ? "main .archive-story" : "main a[href^='/topics/']";
       new MutationObserver((_, observer) => {
         const main = document.querySelector("#root main");
-        if (main) { window.initialMain = main; observer.disconnect(); }
+        const content = document.querySelector(initial);
+        if (main && content) {
+          window.initialMain = main;
+          window.initialContent = content;
+          observer.disconnect();
+        }
       }).observe(document, { childList: true, subtree: true });
     });
     for (const path of ["/", "/reports", "/reports/latest", "/topics"]) {
       requests.length = 0;
       await page.goto(base + path, { waitUntil: "networkidle" });
-      assert(await page.evaluate(() => document.querySelector("main") === window.initialMain), path);
+      assert(await page.evaluate(() => document.querySelector("main") === window.initialMain &&
+        window.initialContent?.isConnected), path);
+      // No separate request for a style already delivered in this document.
+      const embedded = await page.locator("style[data-site-href]").evaluateAll(styles =>
+        styles.map(style => style.dataset.siteHref));
+      assert(!requests.some(name => embedded.includes(name)), path);
       assert.equal(requests.filter(path => path === "/api/session").length, 1);
       assert(!requests.some(path => /\/(flow-index|catalog)\.json$/.test(path) && path.startsWith("/word-reports/")));
       if (path === "/reports/latest") assert(!requests.some(url => url.endsWith("/report.json")));
     }
+    await page.goto(base + "/index.html", { waitUntil: "domcontentloaded" });
+    await page.waitForURL(base + "/");
+    await page.locator("main .mx-stat").first().waitFor();
+    await page.goto(base + "/reports/", { waitUntil: "domcontentloaded" });
+    await page.waitForURL(base + "/reports");
+    await page.locator('main a[href="/reports/latest"]').waitFor();
     await page.goto(base + "/#/reports", { waitUntil: "networkidle" });
     await page.locator('main a[href="/reports/latest"]').click();
     await page.locator("[data-report-pointer]:visible").first().waitFor({ state: "visible" });

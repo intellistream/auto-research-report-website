@@ -1,34 +1,50 @@
-# Cache public report indexes at the edge
+# Public workbench cache rule
 
-The workbench origin returns `public, max-age=0, s-maxage=60` for verified public report indexes. The Cache Rule makes the catalog, full flow index and lightweight flow summary eligible at Cloudflare. The edge follows the origin's shared TTL, and browsers continue to revalidate against the edge. On older releases the summary returns `404` with `no-store`. The expression is limited to the exact workbench host and paths with an empty query string. Use the existing default cache key.
+The sealed HTML at the public entry points contains no account data. Its
+origin response allows shared reuse for 30 seconds and requires browser
+revalidation. The embedded report revision also scopes every follow-up query.
+The origin sends immutable caching headers for versioned public objects. The
+live catalog and flow index remain uncacheable. Private pages, session reads,
+authenticated APIs, errors and query strings are outside this rule.
 
-## Deploy the rule
+## Apply with the zone owner's credentials
 
-Find the zone's `http_request_cache_settings` entry point and check for the rule with ref `workbench_public_report_indexes`. Add the [rule payload](workbench-report-index-cache.json) to that ruleset with `POST /zones/{zone_id}/rulesets/{ruleset_id}/rules`. Update it with `PATCH /zones/{zone_id}/rulesets/{ruleset_id}/rules/{rule_id}` if the ref already exists. Check overlapping rules and their ordering with Cloudflare Trace. Keep the existing ruleset and its other rules. [Cloudflare API guide](https://developers.cloudflare.com/cache/how-to/cache-rules/create-api/)
+Cloudflare's [default behavior](https://developers.cloudflare.com/cache/concepts/default-cache-behavior/)
+does not make HTML or JSON cacheable. Inspect the serving zone's
+`http_request_cache_settings` entry point, save the previous rule and order,
+and check overlaps with Cloudflare Trace. Use the
+[rule settings](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/)
+that bypass the cache without explicit origin instructions. Never override
+the response TTL, use a custom cache key or turn on cache-everything for the site.
 
-## Verify and purge after publishing
+Add [workbench-public-reader.json](workbench-public-reader.json) to the existing
+ruleset using `POST /zones/{zone_id}/rulesets/{ruleset_id}/rules`, or update
+the single rule with ref `workbench_public_reader` using
+`PATCH /zones/{zone_id}/rulesets/{ruleset_id}/rules/{rule_id}`. Retire the
+superseded `workbench_public_report_indexes` rule if it is present. Preserve
+all other rules. See the [Rulesets API](https://developers.cloudflare.com/cache/how-to/cache-rules/create-api/).
 
-Once the origin switches to the validated report snapshot, purge the canonical URLs in a single request under the zone. Follow the same sequence after restoring a previous snapshot.
+## Verify and roll back
 
-```sh
-curl --fail-with-body --silent --show-error \
-  --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-  --json '{"files":["https://workbench.sage.org.ai/word-reports/catalog.json","https://workbench.sage.org.ai/word-reports/flow-index.json","https://workbench.sage.org.ai/word-reports/flow-summary.json"]}' \
-  "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/purge_cache"
-```
+After publishing, restoring a snapshot or rolling back, [purge the exact
+public entry URLs](https://developers.cloudflare.com/cache/how-to/purge-cache/purge-by-single-file/)
+in the rule. Allow the shared lifetime to elapse if purging is unavailable.
+Do not purge immutable files when publishing a compatible release. Check
+two sequential GETs in one point of presence.
 
-Check for `success: true` in the response. Use the canonical URLs to warm and probe the edge. Add `flow-summary` to the loop after the first snapshot that includes it is published. Make the requests from the same location within the 60-second TTL.
-
-```sh
-for index in catalog flow-index; do
+~~~sh
+for uri in / /reports /reports/latest /topics /research /api/session; do
   for attempt in 1 2; do
-    curl --fail --silent --show-error --compressed --dump-header - --output /dev/null \
-      --write-out 'TTFB %{time_starttransfer}s\n' \
-      "https://workbench.sage.org.ai/word-reports/$index.json"
+    curl --silent --show-error --compressed --dump-header - --output /dev/null \
+      --write-out 'TTFB %{time_starttransfer}s\n' "https://workbench.sage.org.ai$uri" |
+      grep -iE '^(HTTP/|TTFB|age:|cache-control:|cf-ray:|cf-cache-status:)'
   done
 done
-```
+~~~
 
-Compare the Cloudflare location in `CF-Ray`, and record `CF-Cache-Status`, `Age` and TTFB. Expect a `HIT` on the repeated GET in the same location. In a browser, verify that statically published reports still resolve to the version recorded in the catalog and that index entries point to each day's current version. Also verify a normal page navigation, which revalidates the index. Use Cloudflare Trace for a query-string probe and `/api/session` to verify that the rule matches only the intended requests.
-
-To roll back the edge change, disable the rule by ID and purge the same URLs. [Cloudflare cache purge](https://developers.cloudflare.com/cache/how-to/purge-cache/purge-by-single-file/)
+Require a repeated public hit with the expected report revision, CSP and no
+Set-Cookie. Verify anonymous and signed-in responses contain the same public
+HTML. Check that `/research` and `/api/session` stay `no-store` without hits.
+Test a pinned report, login and session change. Disable just this rule and
+purge the affected entry URLs on any inconsistency. The website works without
+the rule, including the same route preload and snapshot checks at the origin.

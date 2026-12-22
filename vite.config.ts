@@ -30,8 +30,11 @@ const sharedCssPreload: Plugin = {
     if (!code.includes(lookup) || !css.test(code)) {
       this.error("Vite preload helper changed. Recheck shared CSS loading and run the topic recovery tests.");
     }
+    // The workbench serves the current page's exact styles inline. Subsequent
+    // dynamic imports must reuse them as they would a loaded stylesheet.
     return code
-      .replace(lookup, "if (dep in seen) return seen[dep];")
+      .replace(lookup, `if (dep in seen) return seen[dep];
+        if (dep.endsWith(".css") && document.querySelector('style[data-site-href="' + dep + '"]')) return;`)
       .replace(css, "if (isCss) { return seen[dep] = new Promise(");
   },
 };

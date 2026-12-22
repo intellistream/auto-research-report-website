@@ -22,7 +22,7 @@ import "../views/report-controls.css";
 
 const ContentFeedback = lazy(() => import("./ContentFeedback"));
 const PageContentFeedback = lazy(() => import("./PageContentFeedback").then(m=>({default:m.PageContentFeedback})));
-const PinnedPublicPage = lazy(() => import("./PageContentFeedback").then(m=>({default:m.PinnedPublicPage})));
+const PinnedPublicPage = lazy(() => import("./PinnedPublicPage"));
 const AuthLoginPage = lazy(() => import("./AuthLoginPage"));
 const AuthRegisterPage = lazy(() => import("./AuthRegisterPage"));
 
@@ -132,7 +132,11 @@ export default function DocxPreview({ publication, report }: { publication?: Pub
     : <RoutePending label={`正在打开${title}…`} />;
 
   function renderPage() {
-    if (sourceRoute) return <Routes><Route path="/feedback-source/:id" element={<PinnedPublicPage />} /></Routes>;
+    if (sourceRoute) return (
+      <Routes>
+        <Route path="/feedback-source/:id" element={<PinnedPublicPage key={pathname + search} />} />
+      </Routes>
+    );
     if (authRoute && failedPage) return fallback;
     if (authRoute) return pathname === "/login" ? <AuthLoginPage /> : <AuthRegisterPage />;
     if (feedbackRoute) return <ContentFeedback />;

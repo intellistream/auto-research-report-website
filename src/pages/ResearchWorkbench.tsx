@@ -9,9 +9,8 @@ import { sessionActionsBlocked } from "./workbench-session-access";
 import { useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
 import { adminLocation, archivesLocation, safeResearchContext, loginRouteFor, safeNextPath, githubLoginHref, registerRouteFor } from "./workbench-navigation";
 import { WorkbenchError, type Session, type WorkbenchApi } from "./workbench-api";
+import "./workbench-base.css";
 import "./workbench.css";
-import "./workbench-agent.css";
-import "./workbench-agent-layout.css";
 
 const WorkbenchWorkspace = lazy(() => import("./WorkbenchWorkspace"));
 const WorkbenchAgentWorkspace = lazy(() => import("./WorkbenchAgentWorkspace"));

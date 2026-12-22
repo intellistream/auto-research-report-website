@@ -1,3 +1,7 @@
+import "./workbench-base.css";
+import "./workbench.css";
+import "./workbench-agent.css";
+import "./workbench-agent-layout.css";
 import { selectionPreviewFor } from "./WorkbenchSelectionPreview";
 import { useWorkbenchFileDialogs } from "./workbench/useWorkbenchFileDialogs";
 import { WorkbenchFileDialogs, ComposerFiles } from "./WorkbenchFileDialogs";

@@ -1,13 +1,9 @@
 import { usePublication } from "../features/reader/snapshot";
 import { queryReader } from "../features/reader/query";
 import { publicJson, publicResource } from "../features/reader/public-resource";
-import { PinnedSource } from "./AnalysisControls";
-import LoadingSkeleton from "../shell/LoadingSkeleton";
-import PublicPageNotes, {type PageNotesDocument} from "./PublicPageNotes";
-import PublicNotesDrawer from "./PublicNotesDrawer";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useLocation, useParams, useSearchParams } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { workbenchLoginEntry } from "./workbench-api";
 import {
@@ -16,10 +12,7 @@ import {
   sourceIdentity,
   type PublicSelection,
 } from "./public-content-source";
-import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
-import PublicContentSelection from "./PublicContentSelection";
 import {
-  byteHash,
   graphicFingerprint,
   feedbackGraphicAt,
   matchPageRange,
@@ -31,78 +24,17 @@ import {
   type RenderedBlock,
 } from "./public-page-dom";
 import "./content-feedback.css";
-import { publicPinnedBlocks } from "./public-reader-notes";
 
-const base = import.meta.env.BASE_URL + "feedback-pages/";
+import type { PageNotesDocument } from "./PublicPageNotes";
+import { base, loadDocument, pointer, projection } from "./public-page-document";
+
+// Keep selection capture and keyboard navigation live without transferring
+// the notes editor, local file tools and submission controls on every page.
+const PublicPageNotes = lazy(() => import("./PublicPageNotes"));
+const PublicContentSelection = lazy(() => import("./PublicContentSelection"));
+const WorkbenchTopicSelection = lazy(() => import("./WorkbenchTopicSelection"));
 const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
 const mirrorLogin = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
-const digest = /^[a-f0-9]{64}$/;
-const pointer = (i: number) => "/blocks/" + i;
-const projection = (doc: PageDocument) => new Map(publicPinnedBlocks(doc).map(({ block, index }) => [pointer(index), block.text]));
-async function loadDocument(version: string, signal: AbortSignal) {
-  if (!digest.test(version)) throw Error("原文版本无效。");
-  const url = base + "documents/" + version + ".json";
-  return publicResource(url, signal, async shared => {
-    const response = await fetch(url, { signal: shared, credentials: "omit" });
-    if (!response.ok) throw Error("该版本的原文暂不可用。");
-    const bytes = await response.arrayBuffer();
-    if ((await byteHash(bytes)) !== version) throw Error("该版本的原文核验失败。");
-    return JSON.parse(new TextDecoder().decode(bytes)) as PageDocument;
-  }, 300_000);
-}
-
-export function PinnedPublicPage() {
-  const { id } = useParams(),
-    [params] = useSearchParams(),
-    version = params.get("version") ?? "";
-  const [noteSelection,setNoteSelection]=useState<PublicSelection|null>(null);
-  const [requestedNotes,setRequestedNotes]=useState<string[]|null>(null);
-  const [result, setResult] = useState<{ version: string; doc?: PageDocument }>();
-  useEffect(() => {
-    const c = new AbortController();
-    loadDocument(version, c.signal)
-      .then((doc) => {
-        if (!c.signal.aborted) setResult({ version, doc });
-      })
-      .catch(() => {
-        if (!c.signal.aborted) setResult({ version });
-      });
-    return () => c.abort();
-  }, [version]);
-  const doc = result?.version === version && result.doc?.page === id ? result.doc : undefined;
-  const blocks = useMemo(() => (doc ? projection(doc) : new Map<string, string>()), [doc]);
-  if (!doc) return result?.version === version
-    ? <p role="status">该版本的页面原文暂不可用。</p>
-    : <LoadingSkeleton label="正在读取固定版本原文…" layout="page" />;
-  return (
-    <PublicContentSelection source={{ kind: "page", id: doc.page, version }} blocks={blocks} onAddNote={setNoteSelection} onOpenNotes={setRequestedNotes}>
-      <article className="feedback-card page-feedback-source">
-        <PinnedSource version={version} back={doc.route} label="返回当前页面" />
-        <h1>{doc.title}</h1>
-        {publicPinnedBlocks(doc).map(({ block: b, index: i }) => (
-          <div key={i}>
-            {b.context && b.context !== doc.title && b.context !== doc.blocks[i - 1]?.context && <h3>{b.context}</h3>}
-            {b.imageUrl && /^https?:\/\//.test(b.imageUrl) && (
-              <a href={b.imageUrl} target="_blank" rel="noreferrer">
-                外链图片原地址
-              </a>
-            )}
-            {b.media && digest.test(b.media) && (
-              <img
-                className="feedback-figure"
-                alt={b.text}
-                src={base + "media/" + b.media + ".png"}
-                loading="lazy"
-              />
-            )}
-            <p data-report-pointer={pointer(i)}>{b.text}</p>
-          </div>
-        ))}
-      </article>
-      <PublicNotesDrawer source={{kind:"page",id:doc.page,version}} selection={noteSelection} onSelectionHandled={()=>setNoteSelection(null)} requestedNotes={requestedNotes} onRequestedNotesHandled={()=>setRequestedNotes(null)} />
-    </PublicContentSelection>
-  );
-}
 
 function boundary(blocks: RenderedBlock[], node: Node, offset: number, end: boolean) {
   let textNode = node,
@@ -378,23 +310,26 @@ export function PageContentFeedback() {
         setLocating(undefined);
       }
     }
-    function focusImages() {
-      const root = publicPageRoot();
-      if (!root) return;
-      for (const image of root.querySelectorAll("img, svg[role=img], figure svg, canvas")) {
-        if (
-          image.closest("button,a,[data-page-feedback],[data-selection-ignore=true],[aria-hidden=true]") ||
-          image.hasAttribute("tabindex")
-        )
-          continue;
-        image.setAttribute("tabindex", "0");
-        image.setAttribute("aria-keyshortcuts", "Enter");
-        image.setAttribute("data-feedback-focusable", "");
-      }
+    const graphics = "img, svg[role=img], figure svg, canvas";
+    function makeFocusable(image: Element) {
+      if (image.hasAttribute("tabindex") ||
+        image.closest("button,a,[data-page-feedback],[data-selection-ignore=true],[aria-hidden=true]")) return;
+      image.setAttribute("tabindex", "0");
+      image.setAttribute("aria-keyshortcuts", "Enter");
+      image.setAttribute("data-feedback-focusable", "");
     }
-    focusImages();
+    function focusImages(root: Element) {
+      if (root.matches(graphics)) makeFocusable(root);
+      root.querySelectorAll(graphics).forEach(makeFocusable);
+    }
     const main = document.getElementById("main-content");
-    const observer = new MutationObserver(focusImages);
+    if (main) focusImages(main);
+    // Streaming and changing a filter must not rescan the full article.
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node instanceof Element && node.isConnected) focusImages(node);
+      }
+    });
     if (main) observer.observe(main, { childList: true, subtree: true });
     function change() {
       window.clearTimeout(timer);
@@ -441,12 +376,17 @@ export function PageContentFeedback() {
       document.removeEventListener("keydown", keyboard, true);
     };
   }, [publication, reader, route, owner, location.key, state?.onClearMemory]);
-  const notes=notePage?.route===route && notePage.owner===owner ? <PublicPageNotes key={route} document={notePage} selection={noteSelection} onSelectionHandled={()=>setNoteSelection(null)}/> : null;
-  if (!host) return notes;
+  const notes = notePage?.route === route && notePage.owner === owner ? (
+    <Suspense fallback={null}>
+      <PublicPageNotes key={route} document={notePage} selection={noteSelection} onSelectionHandled={() => setNoteSelection(null)} />
+    </Suspense>
+  ) : null;
+  if (!host || !(candidate || pageChoice || locating || notice)) return notes;
   const selected = candidate ?? pageChoice;
   const container = selected?.container ?? publicPageRoot();
   if (!(container instanceof HTMLElement)) return notes;
   return <>{notes}
+    <Suspense fallback={<span role="status" className="site-toast" data-selection-ignore="true">正在核对选文…</span>}>
     {locating && <WorkbenchTopicSelection range={locating} selection={null} message={notice}
       onPageFeedback={pageChoice ? () => { setLocating(undefined); setCandidate(pageChoice); setPageChoice(undefined); setNotice(""); } : undefined}
       onDismiss={() => { cancelCapture.current(); setLocating(undefined); setNotice(""); setPageChoice(undefined); }} onCopy={() => {}} />}
@@ -464,5 +404,7 @@ export function PageContentFeedback() {
         setCandidate(pageChoice); setPageChoice(undefined); setNotice("");
       }}>改为反馈整页（引用页面标题）</button> : undefined,
     }}
-  >{null}</PublicContentSelection>, host)}</>;
+  >{null}</PublicContentSelection>, host)}
+    </Suspense>
+  </>;
 }

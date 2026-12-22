@@ -6,7 +6,7 @@ import archived from "../../public/word-reports/2026-12-09/0d2e3327157c7430a30f3
 import december13 from "../../public/word-reports/2026-12-13/37178dd0b1a025faacb42bcc833542da450e45b68d02dee59cd8cba71589a8dc/report.json";
 import frozen from "../../public/feedback-pages/documents/86c6b70c66a8177dc6350c77f1e4e025a81761ee0a505b6bffa465bc7454e10f.json";
 import DailyReportReader from "./DailyReportReader";
-import { PinnedPublicPage } from "./PageContentFeedback";
+import PinnedPublicPage from "./PinnedPublicPage";
 import { projectDaily } from "./public-content-source";
 import { cleanReaderNote, isInternalReview, publicDailyIntro, publicPinnedBlocks } from "./public-reader-notes";
 import * as pageDom from "./public-page-dom";
