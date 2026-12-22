@@ -65,6 +65,109 @@ def test_recheck_control_effects_and_new_epoch(enrolled):
         assert enrolled.get_member_authz(OWNER)["role"] == "viewer"
         enrolled.set_member_role(OWNER, "researcher")
         assert enrolled.get_member_authz(OWNER)["authz_version"] == 3
+        with enrolled.connection() as db:
+            assert index.replayed(data, db)
+            db.execute(
+                "UPDATE wb_auth_members SET role='viewer',authz_version=2 WHERE user_id=?",
+                (OWNER,),
+            )
+            assert not index.replayed(data, db)
+        assert enrolled.get_member_authz(OWNER)["authz_version"] == 3
+
+
+@pytest.mark.parametrize("kind", ["session", "memory", "kb_node", "judgment"])
+def test_current_uuid_deletions_match_individual_replay(enrolled, private, kind):
+    private.create_session(OWNER)
+    data = private.data_dir
+    with warm(enrolled):
+        target = str(uuid4())
+        log.record_revocation(data, kind=kind, owner_user_id=OWNER, target_id=target)
+        with private.connection(OWNER) as db:
+            assert index.replayed(data, db, owner=OWNER)
+            db.execute(
+                """DELETE FROM kb_tombstones WHERE source_type=? AND source_id IN (?,?)""",
+                (kind, target, kind + ":" + target),
+            )
+            assert not index.replayed(data, db, owner=OWNER)
+        with private.connection(OWNER) as db:
+            assert index.replayed(data, db, owner=OWNER)
+            assert log.private_identity_denied(db, kind, target)
+
+
+@pytest.mark.parametrize(
+    "loss", ["tombstone", "alias", "both", "resurrected_row", "raw", "many_files"]
+)
+def test_file_replay_rechecks_effects_instead_of_trusting_the_cursor(enrolled, private, loss):
+    session = private.create_session(OWNER)
+    data = private.data_dir
+    identities = [str(uuid4()) for _ in range(10)]
+    with warm(enrolled):
+        for target in identities:
+            log.record_revocation(data, kind="local_file", owner_user_id=OWNER, target_id=target)
+        target = identities[-1]
+        folder = data / "private-agents" / OWNER / "local-files"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        with private.connection(OWNER) as db:
+            assert index.replayed(data, db, owner=OWNER)
+            if loss in {"tombstone", "alias", "both"}:
+                db.execute(
+                    "DELETE FROM kb_tombstones WHERE source_type='local_file' AND source_id IN (?,?)",
+                    (
+                        target if loss != "alias" else None,
+                        "local_file:" + target if loss != "tombstone" else None,
+                    ),
+                )
+            elif loss == "resurrected_row":
+                db.execute(
+                    """INSERT OR REPLACE INTO local_files(file_id,filename,format,byte_length,
+                       sha256,state,phase,created_at,updated_at) VALUES(?, 'test.txt','txt',1,?,'ready','ready',?,?)""",
+                    (target, "a" * 64, NOW, NOW),
+                )
+            else:
+                if loss == "many_files":
+                    for _ in range(80):
+                        (folder / (str(uuid4()) + ".raw")).touch(mode=0o600)
+                    assert index.replayed(data, db, owner=OWNER)
+                (folder / (target + ".raw")).touch(mode=0o600)
+            assert not index.replayed(data, db, owner=OWNER)
+        with private.connection(OWNER) as db:
+            assert index.replayed(data, db, owner=OWNER)
+            assert (
+                db.execute(
+                    """SELECT count(*) FROM kb_tombstones WHERE source_type='local_file'
+                   AND source_id IN (?,?) AND permanently_blocked=1""",
+                    (target, "local_file:" + target),
+                ).fetchone()[0]
+                == 2
+            )
+            assert not (folder / (target + ".raw")).exists()
+            assert db.execute(
+                "SELECT 1 FROM agent_sessions WHERE session_id=?", (session,)
+            ).fetchone()
+
+
+def test_indexed_replay_matches_streaming_and_refuses_a_changed_sibling(
+    enrolled, private, monkeypatch
+):
+    data = private.data_dir
+    for owner in (OWNER, ADMIN):
+        private.create_session(owner)
+        log.record_revocation(data, kind="local_file", owner_user_id=owner, target_id=str(uuid4()))
+    with warm(enrolled) as cfg:
+        layout = log.resolve_recovery_layout(data)
+        for owner in (None, OWNER, ADMIN):
+            with log._snapshot(layout, owner, adopt=False) as (raw, heads):
+                expected = (tuple(log._frames(raw)), heads)
+            assert index.verified_snapshot(data, layout, owner) == expected
+        monkeypatch.setattr(index._Watch, "clean", lambda self: True)
+        # Even a replay for the other owner must check the entire registry.
+        path = cfg.revocation_dir / "owners" / ADMIN / "revocations.jsonl"
+        with path.open("r+b") as f, mmap.mmap(f.fileno(), 0) as content:
+            content[0] = ord("!")
+            content.flush()
+        assert index.verified_snapshot(data, layout, OWNER) is None
+        with pytest.raises(log.RevocationError), log._snapshot(layout, OWNER, online_data=data):
+            pytest.fail("corrupt registry cannot be reused")
 
 
 def test_private_journal_before_and_after_first_delete(enrolled, private):
