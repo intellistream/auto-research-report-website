@@ -63,12 +63,15 @@ def test_topic_comments_shared_by_version_with_verified_selection(worlds, tmp_pa
     assert [row["text"] for row in result["items"]] == [body["text"]]
     assert set(result["items"][0]) == {"id", "author", "createdAt", "text"}
     preview = api.request(
-        "GET", route, owner=harness.OTHER, params={"source": target["source"], "preview": True}
+        "GET",
+        route,
+        owner=harness.OTHER,
+        params={"source": target["source"], "head": created.json()["id"]},
     ).json()
     first = result["items"][0]
-    assert preview["items"] == [{"anchor": target["anchor"], "count": 1, **first}]
+    assert preview["items"] == [{"anchor": target["anchor"], **first}]
     assert api.request("GET", route, params={"source": target["source"]}).json()["items"] == [
-        {"anchor": target["anchor"], "count": 1}
+        {"anchor": target["anchor"], "count": 1, "head": first["id"]}
     ]
     assert (
         api.request("GET", route, params={"source": "page:topics-demo@" + "0" * 64}).json()["items"]

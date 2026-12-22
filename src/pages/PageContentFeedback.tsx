@@ -41,11 +41,14 @@ const pointer = (i: number) => "/blocks/" + i;
 const projection = (doc: PageDocument) => new Map(publicPinnedBlocks(doc).map(({ block, index }) => [pointer(index), block.text]));
 async function loadDocument(version: string, signal: AbortSignal) {
   if (!digest.test(version)) throw Error("原文版本无效。");
-  const r = await fetch(base + "documents/" + version + ".json", { signal });
-  if (!r.ok) throw Error("该版本的原文暂不可用。");
-  const bytes = await r.arrayBuffer();
-  if ((await byteHash(bytes)) !== version) throw Error("该版本的原文核验失败。");
-  return JSON.parse(new TextDecoder().decode(bytes)) as PageDocument;
+  const url = base + "documents/" + version + ".json";
+  return publicResource(url, signal, async shared => {
+    const response = await fetch(url, { signal: shared, credentials: "omit" });
+    if (!response.ok) throw Error("该版本的原文暂不可用。");
+    const bytes = await response.arrayBuffer();
+    if ((await byteHash(bytes)) !== version) throw Error("该版本的原文核验失败。");
+    return JSON.parse(new TextDecoder().decode(bytes)) as PageDocument;
+  }, 300_000);
 }
 
 export function PinnedPublicPage() {
@@ -169,7 +172,8 @@ export function PageContentFeedback() {
         pending = undefined;
         pendingRoute = key;
       }
-      return (pending ??= (async () => {
+      if (pending) return pending;
+      const request = (async () => {
         const signal = controller.signal;
         const version = publication
           ? (await queryReader({ kind: "page", route: key }, signal, publication.seed.key)).version
@@ -177,9 +181,11 @@ export function PageContentFeedback() {
         if (!version || !/^[a-f0-9]{64}$/.test(version)) throw Error("此页面状态尚无可核验的公开版本。");
         return { version, doc: await loadDocument(version, controller.signal) };
       })().catch((e) => {
-        pending = undefined;
+        if (pending === request) pending = undefined;
         throw e;
-      }));
+      });
+      pending = request;
+      return request;
     }
     // Reuse the adapter's verified publication; restore notes without requiring a new selection.
     const preload=requestAnimationFrame(()=>{

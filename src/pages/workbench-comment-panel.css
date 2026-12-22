@@ -144,3 +144,7 @@ body:has(> .wb-comments) .public-notes-tab { visibility: hidden; }
   .wb-comments-list { padding: 10px; }
   .wb-comments .topic-discussion ol { max-height: 20dvh; }
 }
+
+.wb-comments .wb-comments-more button {
+  width: 100%; min-height: 44px; color: var(--brand-primary); text-align: center;
+}
