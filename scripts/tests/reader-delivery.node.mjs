@@ -101,6 +101,7 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       assert(!requests.some(name => embedded.includes(name)), path);
       assert.equal(requests.filter(path => path === "/api/session").length, 1);
       assert(!requests.some(path => /\/(flow-index|catalog)\.json$/.test(path) && path.startsWith("/word-reports/")));
+      if (path === "/reports") await checkArchiveIntent(page, requests);
       if (path === "/reports/latest") assert(!requests.some(url => url.endsWith("/report.json")));
     }
     await page.goto(base + "/index.html", { waitUntil: "domcontentloaded" });
@@ -121,6 +122,29 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
 
     await checkWorkloadNavigation(browser, base);
   });
+
+async function checkArchiveIntent(page, requests) {
+  const reports = () => requests.filter(path => path.endsWith("/report.json"));
+  const reader = path => /\/assets\/DailyReportReader-[^/]+\.js$/.test(path);
+  // A hydrated archive at network idle should not have chosen an issue.
+  assert.deepEqual(reports(), []);
+  assert(!requests.some(reader));
+
+  const story = page.locator(".archive-story").nth(1);
+  const day = await story.getAttribute("data-directory-item");
+  const [report] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/report.json")),
+    page.waitForResponse(r => reader(new URL(r.url()).pathname)),
+    story.focus(),
+  ]);
+  const path = new URL(report.url()).pathname;
+  assert(path.startsWith("/word-reports/" + day + "/"));
+  assert.equal(new URL(page.url()).pathname, "/reports");
+  await story.press("Enter");
+  await page.locator("[data-report-pointer]:visible").first().waitFor();
+  assert.equal(new URL(page.url()).pathname, "/reports/" + day);
+  assert.deepEqual(reports(), [path]);
+}
 
 async function checkWorkloadNavigation(browser, base) {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
