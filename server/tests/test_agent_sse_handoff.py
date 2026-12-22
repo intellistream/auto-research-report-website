@@ -408,7 +408,7 @@ def stream_service(store, db):
     service = SimpleNamespace(
         kb_store=store,
         authorize_state=lambda *args, **kwargs: None,
-        journal=SimpleNamespace(page=page, frame=frame),
+        journal=SimpleNamespace(page=page, frame=frame, metadata=lambda db, turn: {}),
     )
     service.streams = StreamCoordinator(service)
 

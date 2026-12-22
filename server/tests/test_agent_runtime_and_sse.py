@@ -3899,7 +3899,7 @@ def test_two_instances_reconnect_at_14_seconds_tails_one_execution(env):
 @pytest.mark.parametrize("after_expiry", [1, 15, 3615])
 @pytest.mark.parametrize("reconcile", ["explicit", "watchdog"])
 def test_vanished_tailer_lease_starts_durable_grace_for_remote_unknown_call(
-    env, after_expiry, reconcile
+    env, after_expiry, reconcile, monkeypatch
 ):
     async def scenario():
         add_report(env)
@@ -3967,10 +3967,25 @@ def test_vanished_tailer_lease_starts_durable_grace_for_remote_unknown_call(
                 assert a.journal.metadata(db, sa.turn_id)["disconnectDeadline"] is None
             assert sa.allow_new_side_effects and sa.disconnect_deadline is None
             assert not sa.cancel_event.is_set()
+            # Force the producer to stop between the private terminal commit
+            # and settlement. The remote subscriber must still deliver exactly
+            # one durable terminal frame, without executing the model again.
+            release = threading.Event()
+            settle = a.ledger.settle_turn_if_reconciled
+
+            def paused_settlement(*args, **kwargs):
+                assert release.wait(5)
+                return settle(*args, **kwargs)
+
+            monkeypatch.setattr(a.ledger, "settle_turn_if_reconciled", paused_settlement)
             gate.set()
-            wire = await asyncio.wait_for(consume(resumed), 3)
+            try:
+                wire = await asyncio.wait_for(consume(resumed), 3)
+            finally:
+                release.set()
             await sa.task
             assert frames(wire)[-1]["payload"]["status"] == "completed"
+            assert wire.count(b"event: turn.completed") == 1 and model.calls == 1
             assert env.ledger.turn(sa.turn_id)["state"] == "settled"
             await c.aclose()
         else:

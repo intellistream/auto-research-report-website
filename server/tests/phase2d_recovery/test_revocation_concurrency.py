@@ -958,7 +958,10 @@ def test_replay_rejects_replaced_deployment_even_without_saved_cursors(replay_ga
 
 def test_first_empty_send_journal_needs_no_writer(replay_gate):
     data, db, private, replay = replay_gate
-    write_legacy_journal(data, private=private, nonempty=False)
+    if not private:
+        (data / "private-agents").mkdir(mode=0o700, exist_ok=True)
+        (data / "private-agents" / OWNER).mkdir(mode=0o700, exist_ok=True)
+    write_legacy_journal(data, private=True, nonempty=False)
     db.execute("PRAGMA query_only=ON")
     try:
         assert replay() == ((0, 0) if private else None)

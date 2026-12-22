@@ -1764,6 +1764,15 @@ class StreamCoordinator:
                 )
 
         def eof_read(worker, snapshot):
+            if snapshot.task is None:
+                # A different executor (or a crashed one) can own this turn.
+                # Its private terminal commit precedes settlement and the
+                # terminal frame. Use the same idempotent recovery as a fresh
+                # connection, then read the high-water mark. Never replay work.
+                with worker.kb_store.connection(snapshot.owner_user_id) as db:
+                    pending = worker.journal.metadata(db, snapshot.turn_id).get("completionPending")
+                if pending and authorized(worker, snapshot):
+                    worker.finalize_completed_turn(snapshot.owner_user_id, snapshot.turn_id)
             validation = worker.kb_store.validation_fence(snapshot.owner_user_id)
             revision = validation.snapshot()
             private, high = private_read(worker, snapshot)
