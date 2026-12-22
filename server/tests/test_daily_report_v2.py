@@ -154,9 +154,18 @@ def test_indexes_reject_tampering_even_when_file_digest_is_recomputed(tmp_path, 
         list(daily_entries(report))
 
 
-def test_all_historical_v1_files_and_61_catalog_days_validate_without_writes():
-    indexes = check(ROOT / "public")
-    assert len(indexes["catalog.json"]["days"]) == 61
+def test_catalog_and_unlisted_legacy_revisions_validate_without_writes():
+    from research_workbench.daily_report_contract import LEGACY_V1
+
+    public = ROOT / "public"
+    indexes = check(public)
+    assert indexes["catalog.json"]["days"]
+    # The catalog can grow and rotate. Every pinned legacy revision must
+    # remain available and validate against its registered source bytes.
+    assert LEGACY_V1
+    for (day, version), expected in LEGACY_V1.items():
+        raw = (public / "word-reports" / day / version / "report.json").read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == expected
 
 
 def test_downgrade_and_unindexed_historical_v2_are_also_rejected(tmp_path):
