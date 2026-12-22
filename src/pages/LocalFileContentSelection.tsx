@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { sliceByCodePoints } from "./WorkbenchReportSelection";
+import { sliceByCodePoints } from "./workbench-text-anchors";
 import { paragraphOffset, paragraphText } from "./public-selection-dom";
 
 export interface OriginalTextSelection { start: number; end: number; text: string; }

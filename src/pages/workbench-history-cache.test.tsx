@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import {cleanup,render,screen,fireEvent} from '@testing-library/react';
-import {afterEach,describe,expect,it,vi} from 'vitest';
-import Conversation,{type WorkbenchAgentConversationProps} from './WorkbenchAgentConversation';
+import { beforeAll, afterEach,describe,expect,it,vi} from 'vitest';
+import Conversation,{prepareConversation, type WorkbenchAgentConversationProps } from './WorkbenchAgentConversation';
 import {agentWorkspaceReducer as reduce,createInitialAgentWorkspaceState} from './workbench-agent-state';
 import type {AgentMessage,AgentSSEEvent,AgentSSEEventType} from './workbench-agent-contracts';
 const stamp='2026-12-05T00:00:00Z';
 const msg=(patch:Partial<AgentMessage>={}):AgentMessage=>({messageId:'m1',sessionId:'s1',turnId:'old',role:'assistant',body:'Original body',sourceRefs:[],createdAt:stamp,...patch});
 function initial(messages:AgentMessage[]=[msg()]){return {...createInitialAgentWorkspaceState(),activeProjectId:'p1',activeSessionId:'s1',sessionDetail:{sessionId:'s1',studyId:'p1',title:'Audit conversation',memoryMode:'confirm_first' as const,createdAt:stamp,messages}};}
 function props(state:ReturnType<typeof initial>):WorkbenchAgentConversationProps {const noop=()=>{};return {state,knowledgeCount:3,onOpenReport:vi.fn(),onToggleReader:noop,examples:null,onAvailableSources:noop,onRenameTitle:async()=>{},onToggleDrawer:noop,onRefresh:noop,onRefreshFailure:noop,onRetrySupersede:noop,onRetryUncertainTurn:noop,onPrepareResearch:noop,onConfirmResearch:noop,onRejectResearch:noop,onRefreshResearch:noop,onStartResearch:noop,memoryProposalProps:()=>{throw Error('No memory proposal expected');}};}
+beforeAll(prepareConversation);
 afterEach(cleanup);
 describe('historical message cache updates',()=>{
  it('replaces same-id body and citations after authoritative refetch, then removes redacted body and references',()=>{

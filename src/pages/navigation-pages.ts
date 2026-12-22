@@ -3,6 +3,7 @@ import { ArchivePage, OverviewPage, TopicDirectoryRoute } from "./reader-pages";
 
 export const Contributors = lazyReader(() => import("./Contributors"));
 export const ResearchQuery = lazyReader(() => import("./ResearchQuery"));
+export const AgentWorkspace = lazyReader(() => import("./WorkbenchAgentWorkspace"));
 export const GroupMods = lazyReader(() => import("./GroupMods"));
 export const WorkloadAnalysis = lazyReader(() => import("./WorkloadAnalysis"));
 
@@ -15,6 +16,6 @@ const pages = new Map<string, { preload(): void }>([
 export function preloadSection(path: string) {
   pages.get(path)?.preload();
   if (path === "/research" && import.meta.env.VITE_WORKBENCH_MODE === "enabled") {
-    void import("./WorkbenchAgentWorkspace").catch(() => {});
+    AgentWorkspace.preload();
   }
 }

@@ -1,4 +1,4 @@
-import { codePointOffsetToUtf16Offset, utf16OffsetToCodePointOffset } from "./WorkbenchReportSelection";
+import { codePointOffsetToUtf16Offset, utf16OffsetToCodePointOffset } from "./workbench-text-anchors";
 import type { LocalFileSegment } from "./workbench-local-files-types";
 
 export async function originalText(blob: Blob): Promise<string> {

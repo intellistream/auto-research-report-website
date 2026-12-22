@@ -1,7 +1,7 @@
 import WorkbenchAgentUsage from "./WorkbenchAgentUsage";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 import { useState, type ReactNode } from "react";
-import WorkbenchMemoryProposal from "./WorkbenchMemoryProposal";
+import { deferredPanel } from "./WorkbenchDeferredPanel";
 import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
 import type { NoteLookupPage } from "./agent-note-results";
 import type { Study } from "./workbench-api";
@@ -10,6 +10,8 @@ import { THINKING_PHASE_LABELS, RESEARCH_DAYS, researchReportAvailability, norma
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import { dateText } from "./workbench-ui";
 import { parseResearchQuality, researchQualityCopy, researchReasonLabel, researchRequirementLabel, researchTitle } from "./workbench-quality";
+
+const WorkbenchMemoryProposal = deferredPanel(() => import("./WorkbenchMemoryProposal"), "正在读取记忆建议");
 
 export function ThinkingPhaseCard({ phase, status }: { phase: AgentThinkingPhase; status?: AgentThinkingStatus }) {
   if (!Object.hasOwn(THINKING_PHASE_LABELS, phase)) return null;

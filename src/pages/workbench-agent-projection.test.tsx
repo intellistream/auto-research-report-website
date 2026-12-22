@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
-import WorkbenchAgentConversation, { type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
+import WorkbenchAgentConversation, { prepareConversation, type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
 import { ResearchProgressCard } from "./WorkbenchAgentToolCard";
 import type { AgentSSEEvent, AgentTurn, ResearchCard } from "./workbench-agent-contracts";
 import { agentWorkspaceReducer, createInitialAgentWorkspaceState, type AgentWorkspaceState } from "./workbench-agent-state";
 import { parseAgentSSEFrame, streamAgentTurn } from "./workbench-agent-stream";
 
+beforeAll(prepareConversation);
 afterEach(cleanup);
 const at = "2026-12-19T00:00:00Z";
 const receipt: AgentTurn = { turnId: "t", sessionId: "s", state: "running", errorCode: null, retryable: false,

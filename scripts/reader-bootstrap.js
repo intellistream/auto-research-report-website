@@ -25,6 +25,10 @@ function startReader(routes) {
     if (upgradeLink()) dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
   });
   const path = location.pathname.replace(/\/$/, "") || "/";
+  // Don't let non-critical module imports sit ahead of the two private
+  // reads on connections with only a few available requests.
+  readOnce("readerSession", "/api/session");
+  if (path === "/research" && !location.search) readOnce("readerWorkspace", "/api/agent/workspace");
   const route = path.startsWith("/reports/") ? "daily"
     : path.startsWith("/topics/") ? path
     : path.startsWith("/workloads/growth/") ? "/workloads/growth"
@@ -68,6 +72,4 @@ function startReader(routes) {
     window[key] = take;
     addEventListener("pagehide", discard, { once: true });
   }
-  readOnce("readerSession", "/api/session");
-  if (path === "/research" && !location.search) readOnce("readerWorkspace", "/api/agent/workspace");
 }

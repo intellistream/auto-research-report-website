@@ -6,6 +6,7 @@ import { clearHomeQuestion, homeQuestion, retainForSignIn } from "./research-pre
 import { Github } from "lucide-react";
 import { Notice } from "./workbench-ui";
 import { sessionActionsBlocked } from "./workbench-session-access";
+import { AgentWorkspace as WorkbenchAgentWorkspace } from "./navigation-pages";
 import { useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
 import { adminLocation, archivesLocation, safeResearchContext, loginRouteFor, safeNextPath, githubLoginHref, registerRouteFor } from "./workbench-navigation";
 import { WorkbenchError, type Session, type WorkbenchApi } from "./workbench-api";
@@ -13,7 +14,6 @@ import "./workbench-base.css";
 import "./workbench.css";
 
 const WorkbenchWorkspace = lazy(() => import("./WorkbenchWorkspace"));
-const WorkbenchAgentWorkspace = lazy(() => import("./WorkbenchAgentWorkspace"));
 const WorkbenchAdmin = lazy(() => import("./WorkbenchAdmin"));
 const WorkbenchArchives = lazy(() => import("./WorkbenchArchives"));
 

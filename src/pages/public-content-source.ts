@@ -1,6 +1,6 @@
 import type { Report } from "./report-preview-data";
 import type { ResearchReport } from "./topic-report";
-import { codePointLength, encodeReportSelectionAnchor, sliceByCodePoints } from "./WorkbenchReportSelection";
+import { codePointLength, encodeReportSelectionAnchor, sliceByCodePoints } from "./workbench-text-anchors";
 
 import { paragraphAt, paragraphOffset, paragraphRange, paragraphText } from "./public-selection-dom";
 import { publicDailyIntro } from "./public-reader-notes";

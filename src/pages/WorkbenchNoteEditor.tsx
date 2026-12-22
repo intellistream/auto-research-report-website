@@ -1,7 +1,7 @@
 import { Check, LockKeyhole, Palette, Tags } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { AgentApiError, type NoteColor } from "./workbench-agent-contracts";
-import { codePointLength } from "./WorkbenchReportSelection";
+import { codePointLength } from "./workbench-text-anchors";
 import { Notice } from "./workbench-ui";
 import { NoteField } from "./WorkbenchNoteField";
 import "./workbench-reader.css";

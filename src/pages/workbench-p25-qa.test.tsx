@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import WorkbenchAgentConversation, { type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import WorkbenchAgentConversation, { prepareConversation, type WorkbenchAgentConversationProps } from "./WorkbenchAgentConversation";
 import WorkbenchReportOutline from "./WorkbenchReportOutline";
 import { type AgentSessionDetail, type AgentSSEEvent, type AgentTurn, type RetrievalTraceHit } from "./workbench-agent-contracts";
 import { agentWorkspaceReducer, createInitialAgentWorkspaceState, type AgentWorkspaceState } from "./workbench-agent-state";
 import { parseStructuredReport } from "./workbench-report-model";
 import * as markdown from "../shell/ResearchAssistantMarkdown";
 
+beforeAll(prepareConversation);
 afterEach(cleanup);
 const at = "2026-12-01T08:00:00Z";
 const draft = "已流出的部分正文，尚未完成核验。";

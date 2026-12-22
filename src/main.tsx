@@ -4,6 +4,7 @@ import { BrowserRouter, HashRouter } from "react-router-dom";
 import "./base.css";
 import { ReaderApp } from "./ReaderApp";
 import { prepareHydration } from "./pages/reader-pages";
+import { preloadSection } from "./pages/navigation-pages";
 import { usesPaths } from "./features/reader/links";
 import { RoutePending } from "./shell/LoadingSkeleton";
 import { PageLoadError } from "./shell/AsyncLoadBoundary";
@@ -35,6 +36,7 @@ async function start() {
   if (restored && root.dataset.route === location.pathname + location.search) {
     hydrateRoot(root, app);
   } else {
+    if (paths && !missingStyles) preloadSection(location.pathname);
     root.replaceChildren();
     document.documentElement.removeAttribute("data-route-changed");
     createRoot(root).render(app);

@@ -6,8 +6,8 @@ export const DailyReportReader = lazyReader(() => import("./DailyReportReader"))
 export const TopicDirectoryRoute = lazyReader(() => import("./TopicDirectoryRoute"));
 
 export function prepareHydration(path: string) {
-  if (path === "/") return OverviewPage.prepareHydration();
-  if (path === "/reports") return ArchivePage.prepareHydration();
-  if (path.startsWith("/reports/")) return DailyReportReader.prepareHydration();
-  if (path === "/topics") return TopicDirectoryRoute.prepareHydration();
+  if (path === "/") return OverviewPage.preload();
+  if (path === "/reports") return ArchivePage.preload();
+  if (path.startsWith("/reports/")) return DailyReportReader.preload();
+  if (path === "/topics") return TopicDirectoryRoute.preload();
 }

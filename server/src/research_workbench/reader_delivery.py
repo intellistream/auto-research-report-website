@@ -69,7 +69,9 @@ class ReaderPublication:
     def entry(self, path, query):
         # Never hand a link to a pinned revision or a filter the default markup.
         path = "/" if path == "/index.html" else path.rstrip("/") or "/"
-        return self.shell if query else self.pages.get(path, self.shell)
+        if query and path not in PRIVATE:
+            return self.shell
+        return self.pages.get(path, self.shell)
 
 
 def verified(root, files, name):
@@ -158,6 +160,17 @@ class ReaderTemplate:
             seed = dict(index.seed, server=True)
             head = self.before + START + encode(seed) + END
             documents = {}
+
+            def styled(path, route, body):
+                marked = head.replace(
+                    b"<html ", b'<html data-rendered-path="' + path.encode("ascii") + b'" ', 1
+                )
+                return Document.of(marked + self.styles.get(route, b"") + body)
+
+            # Private routes share only build-time CSS. Identity and content
+            # are supplied by separate, authorised no-store requests.
+            for path in PRIVATE.intersection(self.styles):
+                documents[path] = styled(path, path, self.after)
             if self.program and self.node.is_file():
                 for path, content, report in render(self.node, self.program, seed, read):
                     markup = (
@@ -174,12 +187,7 @@ class ReaderTemplate:
                             + END
                         )
                     route = "daily" if path.startswith("/reports/") else path
-                    marked = head.replace(
-                        b"<html ", b'<html data-rendered-path="' + path.encode("ascii") + b'" ', 1
-                    )
-                    documents[path] = Document.of(
-                        marked + self.styles.get(route, b"") + self.after.replace(MOUNT, markup)
-                    )
+                    documents[path] = styled(path, route, self.after.replace(MOUNT, markup))
             search = None
             if self.prepare_search and PAGES in files:
                 search = PublicationIndex.build(files, lambda path: strict_json_loads(read(path)))
