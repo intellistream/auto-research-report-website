@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ThumbsUp } from "lucide-react";
 import { EmojiGrid } from "./WorkbenchEmojiGrid";
+import { sessionActionsBlocked } from "./workbench-session-access";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import "./workbench-comment-reactions.css";
 
@@ -137,12 +138,11 @@ export function CommentReactions({ id, source, anchor, reactions = [], unavailab
   const state = useWorkbenchSession();
   const member = state?.session?.member;
   // Preserve the picker and its scroll position during routine session checks.
-  // Pause writes until revalidation completes, just like text comments.
   const canReact = member && member.role !== "viewer" && !member.read_only && !unavailable &&
-    !state.checking && !state.checkError && (!state.validating || state.routineRevalidating);
+    !sessionActionsBlocked(state);
   const [pending, setPending] = useState<Reaction[]>();
   const [failed, setFailed] = useState(false);
-  const busy = !!pending || !!state?.validating;
+  const busy = !!pending;
   async function choose(emoji: string) {
     if (!canReact || !state || busy) return;
     const current = reactions.find(r => r.emoji === emoji);

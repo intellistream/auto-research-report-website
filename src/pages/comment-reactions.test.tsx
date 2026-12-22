@@ -113,7 +113,8 @@ it("keeps the active draft across session checks, pagination and failed reaction
     rerender(editor());
     expect(document.activeElement).toBe(field);
     expect(field.selectionStart).toBe(1);
-    fireEvent.submit(field.form!);
+    expect((field.form!.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(!!check.checkError);
+    if (check.checkError) fireEvent.submit(field.form!);
   }
   vi.mocked(session.useWorkbenchSession).mockReturnValue(state);
   rerender(editor());
@@ -214,17 +215,19 @@ it("keeps a confirmed reaction if a slower read returns the old preview", async 
 
 it("retains the open picker across routine session checks without allowing unconfirmed writes", async () => {
   const { write, state: original } = setup();
+  let confirm!: (approved: boolean) => void;
+  const pending = new Promise<boolean>(resolve => { confirm = resolve; });
+  const api = new WorkbenchApi(() => pending);
+  api.adoptSession(original.session!);
   const { rerender } = render(<Panel />);
   fireEvent.click(await screen.findByLabelText("添加表情回复"));
   const option = await screen.findByText("🎉");
-  vi.mocked(session.useWorkbenchSession).mockReturnValue({ ...original, validating: true, routineRevalidating: true });
+  vi.mocked(session.useWorkbenchSession).mockReturnValue({ ...original, api, validating: true, routineRevalidating: true });
   rerender(<Panel />);
   expect(screen.getByText("🎉")).toBe(option);
   fireEvent.click(option);
   expect(write).not.toHaveBeenCalled();
-  vi.mocked(session.useWorkbenchSession).mockReturnValue(original);
-  rerender(<Panel />);
-  fireEvent.click(option);
+  await act(async () => confirm(true));
   await screen.findByTitle("我、陈");
   expect(write).toHaveBeenCalledTimes(1);
 });

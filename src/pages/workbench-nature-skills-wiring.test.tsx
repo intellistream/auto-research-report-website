@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as conversation from "./WorkbenchAgentConversation";
 import WorkbenchAgentWorkspace from "./WorkbenchAgentWorkspace";
 import { createComposerDraftStore } from "./workbench-composer-drafts";
+import { sessionActionsBlocked } from "./workbench-session-access";
 import { WorkbenchSessionProvider, useWorkbenchSession } from "./WorkbenchSession";
 import type { WorkbenchAgentReportSlotProps, WorkbenchAgentWorkspaceProps } from "./WorkbenchAgentWorkspace";
 import { WorkbenchApi, WorkbenchError, type Session } from "./workbench-api";
@@ -1034,7 +1035,7 @@ it("erases project A on switching and fences a delayed artifact body", async () 
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull(); expect(streams.every(stream => stream.closed)).toBe(true);
 });
 it.each(["source.revoked", "401", "logout"])("immediately clears private report, draft, materials and artifacts on %s", async reason => {
-  await mount(false, { draftEditable: true }); await prepare(); await confirm();
+  await mount(false); await prepare(); await confirm();
   const composing = input(); composing.focus(); fireEvent.compositionStart(composing);
   fireEvent.change(composing, { target: { value: "PRIVATE DRAFT" } });
   if (reason === "logout") act(() => { clearPrivate!(); });
@@ -1090,7 +1091,7 @@ it.each([true, false])("discards a late session index after source revocation (r
 
 type SourceRevocation = "source.revoked" | "403" | "410";
 async function revokeComposingDraft(reason: SourceRevocation) {
-  await mount(false, { draftEditable: true }); await prepare(); await confirm();
+  await mount(false); await prepare(); await confirm();
   const old = input(); old.focus(); fireEvent.compositionStart(old);
   fireEvent.change(old, { target: { value: "OLDge" } });
   if (reason === "source.revoked") {
@@ -1959,7 +1960,7 @@ it.each(["drift", "stable", "deleted", "gone", "insert", "timeout", "503", "offs
 function CheckedWorkspace({ withSelection = true }: { withSelection?: boolean }) {
   const state = useWorkbenchSession()!;
   return state.session ? <><button onClick={() => void state.logout(false)}>退出登录</button><Harness overrides={{ api: state.api, session: state.session,
-    available: !state.checking && !state.validating && !state.checkError && Date.parse(state.session.expires_at) > Date.now(),
+    available: !sessionActionsBlocked(state),
     routineRevalidating: state.routineRevalidating, sessionValidation: state.sessionValidation,
     onClearMemory: state.onClearMemory, notifyAuthRejected: state.notifyAuthRejected, initialSelection: withSelection ? selected : undefined }} /></> : <p>未登录</p>;
 }
@@ -2065,7 +2066,6 @@ it.each(["credentials", "question", "unchanged"])("binds the redacted retry to t
   let resume!: (response: Response) => void;
   interceptor = path => path === "/api/session" ? new Promise(resolve => { resume = resolve; }) : undefined;
   await act(async () => { window.dispatchEvent(new Event("focus")); });
-  fireEvent.click(button);
   expect(posts(confirmPath)).toHaveLength(1);
   await act(async () => { resume(json(change === "credentials" ? { ...login, csrf_token: "rotated-test-value" } : login)); });
   if (change === "question") fireEvent.change(input(), { target: { value: "请改为分析另一个实验" } });
@@ -2269,7 +2269,7 @@ it("quarantines an unreadable 202 instead of offering another ordinary confirmat
   expect(posts("/research-materials/preview")).toHaveLength(1);
 });
 
-it("preserves the exact card and citations across two 15s checks and focus, blocks new work, and confirms only manually", async () => {
+it("preserves the exact card and citations and enabled controls across timer and focus checks without starting work", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   directCitationHistory(3); await checkedWorkspace();
@@ -2289,9 +2289,7 @@ it("preserves the exact card and citations across two 15s checks and focus, bloc
     });
     expect(screen.getByRole("region", { name: "材料确认清单" })).toBe(card);
     expect(document.querySelector("button.wb-citation")).toBe(citation);
-    expect((screen.getByRole("button", { name: "确认并开始分析" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "确认并开始分析" }));
-    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect((screen.getByRole("button", { name: "确认并开始分析" }) as HTMLButtonElement).disabled).toBe(false);
     expect(posts("/confirm-and-start")).toHaveLength(0);
     expect(posts("/research-materials/preview")).toHaveLength(1);
     expect(collectionReads()).toHaveLength(evidenceReads);

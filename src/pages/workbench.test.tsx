@@ -480,10 +480,14 @@ describe("automatic session checks and failure-only retry", () => {
 
   it("ignores a successful check arriving after a protected request rejects the session", async () => {
     show(); await screen.findByText("第二份报告问题"); let resolve!: (response: Response) => void;
+    let deny!: (response: Response) => void;
     hook = (path) => path === "/api/session" ? new Promise((done) => { resolve = done; })
-      : path.startsWith("/api/research/studies/s1/jobs?") ? Promise.resolve(json({ detail: { code: "session_revoked" } }, 401)) : undefined;
+      : path.startsWith("/api/research/studies/s1/jobs?") ? new Promise((done) => { deny = done; }) : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(deny).toBeDefined());
     fireEvent(window, new Event("focus")); await waitFor(() => expect(checks()).toBe(2));
-    fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await screen.findByText("登录已失效");
+    await act(async () => deny(json({ detail: { code: "session_revoked" } }, 401)));
+    await screen.findByText("登录已失效");
     await act(async () => { resolve(json(session)); });
     expect(screen.queryByText("第一份报告问题")).toBeNull(); expect(screen.queryByLabelText(/账号菜单 @/)).toBeNull();
     expect(screen.getByRole("link", { name: "使用 GitHub 账号登录" })).toBeTruthy();

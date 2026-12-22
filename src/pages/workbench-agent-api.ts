@@ -169,6 +169,12 @@ export class AgentHttpClient {
         headers["Content-Type"] = "application/json";
       }
       check();
+      const pending = this.auth.pendingSessionCheck?.();
+      if (pending) {
+        const confirmed = await agentAbortable(pending, controller.signal);
+        check();
+        if (!confirmed) throw new AgentApiError("登录状态已变化，请确认后重试。", "session_changed", 0, { dispatched: false, write });
+      }
       dispatched = true;
       const init = { method, headers, body, signal: controller.signal, credentials: "include" as const, cache: "no-store" as const, redirect: "error" as const, ...(options.priority ? { priority: options.priority } : {}) };
       const response = await agentAbortable(options.onUploadProgress && options.rawBody

@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { createComposerDraftStore, type ComposerDraftStore } from "./workbench-composer-drafts";
 import { WorkbenchApi, WorkbenchError, isAbort, type Session } from "./workbench-api";
+import { sameAccess } from "./workbench-session-access";
 import SiteToast from "../shell/SiteToast";
 import { adminLocation, loginLocation, registerLocation, loginRouteFor, researchPath, type ResearchContext } from "./workbench-navigation";
 
@@ -85,7 +86,8 @@ function EnabledSession({ children }: { children: ReactNode }) {
   const location = useLocation(), navigate = useNavigate();
   const locationRef = useRef(location); locationRef.current = location;
   const [research, setResearch] = useState<ResearchContext>(() => ({ path: location.pathname === "/research" ? researchPath(location.search) : "/research", scrollY: 0 }));
-  const [api] = useState(() => new WorkbenchApi());
+  const flight = useRef<{ request: Promise<void>; confirmed?: Promise<boolean> } | null>(null);
+  const [api] = useState(() => new WorkbenchApi(() => flight.current?.confirmed));
   const [session, setSession] = useState<Session>();
   const [checking, setChecking] = useState(true), [validating, setValidating] = useState(false);
   const checkGeneration = useRef(0);
@@ -95,7 +97,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
   const [logoutRetry, setLogoutRetry] = useState<boolean | null>(null);
   const logoutPending = useRef(false), logoutNeedsServerCheck = useRef(false), loginResult = useRef("");
   const current = useRef<Session | undefined>(undefined);
-  const flight = useRef<Promise<void> | null>(null), generation = useRef(0);
+  const generation = useRef(0);
   const signingOut = useRef(false), alive = useRef(true);
   const clearLoginResult = useCallback(() => {
     loginResult.current = ""; setMessage(""); setLoginDiagnosticId(undefined);
@@ -165,7 +167,9 @@ function EnabledSession({ children }: { children: ReactNode }) {
   }, [reject]);
   const checkSession = useCallback((): Promise<void> => {
     if (!alive.current || signingOut.current || logoutPending.current) return Promise.resolve();
-    if (flight.current) return flight.current;
+    if (flight.current) return flight.current.request;
+    const previous = current.current;
+    let confirmed: Session | undefined;
     const expected = generation.current, expectedAuthOp = authOp.current, expectedApiAuthEpoch = api.currentAuthEpoch();
     const check = ++checkGeneration.current;
     setValidation(old => ({ ...old, checkGeneration: check }));
@@ -176,11 +180,17 @@ function EnabledSession({ children }: { children: ReactNode }) {
         if (!alive.current || expected !== generation.current || expectedAuthOp !== authOp.current || expectedApiAuthEpoch !== api.currentAuthEpoch()) return;
         if (current.current && (current.current.member.user_id !== next.member.user_id
           || current.current.member.authz_version !== next.member.authz_version)) clearMemory();
+        confirmed = next;
         clearLoginResult(); current.current = next; setSession(next); setCheckError("");
         setValidation({ checkGeneration: check, confirmedGeneration: check });
       } catch (error) {
         if (!alive.current || expected !== generation.current || expectedAuthOp !== authOp.current || expectedApiAuthEpoch !== api.currentAuthEpoch() || isAbort(error)) return;
-        if (!current.current && authAbort.current !== null && error instanceof WorkbenchError && error.status === 401 && anonymousCodes.has(error.code)) return;
+        // An unchanged guest is not a logout. Do not dismiss public selections
+        // or the sign-in prompt on every anonymous response.
+        if (!current.current && error instanceof WorkbenchError && error.status === 401 && anonymousCodes.has(error.code)) {
+          if (!authAbort.current) setCheckError("");
+          return;
+        }
         if (error instanceof WorkbenchError && businessResult(error)) reject(error);
         else {
           const denied = error instanceof WorkbenchError && ([401, 403].includes(error.status) || error.code === "authz_stale");
@@ -192,11 +202,15 @@ function EnabledSession({ children }: { children: ReactNode }) {
         }
       }
     }).finally(() => {
-      if (flight.current !== request) return;
+      if (flight.current?.request !== request) return;
       flight.current = null;
       if (alive.current) { setChecking(false); setValidating(false); }
     });
-    flight.current = request;
+    flight.current = {
+      request,
+      confirmed: previous && request.then(() => !!confirmed && confirmed === current.current
+        && expected === generation.current && sameAccess(previous, confirmed) && Date.parse(confirmed.expires_at) > Date.now()),
+    };
     return request;
   }, [api, reject, clearMemory, clearLoginResult]);
   useEffect(() => {
