@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { createHash } from "node:crypto";
+import { beforeAll, it } from "vitest";
+
+import { parseProgram } from "../scripts/workload-compiler";
+import { destination, packCounts, splitWorkloads } from "../scripts/workload-data";
+import { projectDirectory } from "../scripts/workload-modules";
+import { selectShards } from "../src/features/workloads/distribution";
+import { materialize, unpackCounts } from "../src/features/workloads/tables";
+
+const read = (name: string) => readFileSync("workloads/assets/" + name);
+const snapshot = JSON.parse(gunzipSync(read("catalog.json.gz")).toString("utf8"));
+let split: ReturnType<typeof splitWorkloads>;
+let assets: ReturnType<typeof parseProgram>["assets"];
+
+beforeAll(() => {
+  assets = parseProgram(read("app.js").toString("utf8")).assets;
+  split = splitWorkloads(snapshot, assets);
+}, 25_000);
+
+function shard(key: string) {
+  const record = split.manifest.shards[key];
+  const body = split.files.get(record.file)!;
+  assert.equal(record.bytes, body.length);
+  assert.ok(record.file.endsWith(createHash("sha256").update(body).digest("hex") + ".json"));
+  return JSON.parse(body.toString("utf8"));
+}
+
+it("round trips every measurement, including sub-second times and irregular weights", () => {
+  const full = materialize(selectShards("library/F-LEN-01@2").map(shard));
+  const { samples } = full.catalog.factor_guide as typeof snapshot.factor_guide;
+  for (const [ref, entries] of Object.entries(snapshot.factor_guide.samples)) {
+    const original = (entries as { counts: number[][] }[]).map(row => row.counts);
+    assert.deepEqual(samples[ref].map((s: { counts: number[][] }) => s.counts), original, ref);
+  }
+  for (const rows of [
+    [[1.2, 4], [0.001, 5], [0.001, 11]],
+    [[-1, 2], [Number.MAX_VALUE, 1], [1 / 3, 2]], [],
+  ] as [number, number][][]) assert.deepEqual(unpackCounts(packCounts(rows)), rows);
+}, 15_000);
+
+it("retains package, group, metric and plan IDs for every published experiment", () => {
+  const plots = assets.workloadData as { lookup: Record<string, number[]>; groups: {metrics: object}[]; samples: object[] };
+  const available = new Map<string, string>();
+  for (const key of Object.keys(split.manifest.shards).filter(key => key.startsWith("plots/"))) {
+    const part = shard(key).assets;
+    for (const [digest, indices] of Object.entries(part.workloadData.lookup)) {
+      assert.deepEqual(indices, plots.lookup[digest]);
+      for (const i of plots.lookup[digest]) {
+        assert.deepEqual(part.workloadData.groups[i], plots.groups[i]);
+        assert.deepEqual(part.planRelations[i], assets.planRelations[i]);
+        for (const metric of Object.values(plots.groups[i].metrics))
+          if (typeof metric === "number") assert.deepEqual(part.workloadData.samples[metric], plots.samples[metric]);
+      }
+      available.set(digest, key);
+    }
+  }
+  assert.equal(available.size, Object.keys(plots.lookup).length);
+  for (const row of snapshot.use_coverage.records) {
+    if (row.stage !== "verified_generation") continue;
+    const usage = row.direction + "/" + row.use;
+    const digest = snapshot.default_packages.lookup[usage]?.[row.key]?.[0];
+    if (!available.has(digest)) continue;
+    const route = "instances/detail/" + encodeURIComponent(destination(row)) + "/" + usage;
+    assert.ok(selectShards(route).includes(available.get(digest)!), route);
+  }
+}, 15_000);
+
+it("keeps the growth view independent of the experiment corpus", () => {
+  const keys = selectShards("growth/topic/context");
+  const { catalog } = materialize(keys.map(shard));
+  assert.deepEqual(catalog.evolution, snapshot.evolution);
+  assert.equal((catalog.configurations as object[]).length, projectDirectory(snapshot).configurations.length);
+  assert.ok(!catalog.use_coverage && !catalog.default_packages);
+});
+
+it("the offline archive retains all referenced evidence and its common measurement definitions", () => {
+  const archive = (file: string) => readFileSync("workloads/history/" + file);
+  const catalog = JSON.parse(archive("catalog.json").toString("utf8"));
+  const shared = JSON.parse(gunzipSync(archive("baseline.json.gz")).toString("utf8"));
+  assert.ok(catalog.captures.length > 0);
+  const seen = new Set();
+  for (const { id, raw_files_local } of catalog.captures) {
+    assert.match(id, /^[a-f0-9]{20}$/);
+    assert.equal(raw_files_local, false);
+    assert.ok(!seen.has(id));
+    seen.add(id);
+    const graph = { ...shared, ...JSON.parse(gunzipSync(archive(id + ".json.gz")).toString("utf8")) };
+    assert.ok(graph.nodes.length && graph.relations.length);
+  }
+});

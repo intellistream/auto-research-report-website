@@ -1,7 +1,7 @@
-"""Refresh the checked-in Workbench data from the source repository's verified result bundles.
+"""Refresh the offline observation archive from verified result bundles.
 
 Usage: python scripts/import-workload-bundles.py PATH_TO_LLM_WORKLOAD_MOD_EVIDENCE
-The website builds and runs from its own source and data; this is only a data import.
+The live workload catalog and the archive have independent release paths.
 """
 import argparse
 import gzip
@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-DEST = Path(__file__).resolve().parents[1] / "public" / "workload-data"
+DEST = Path(__file__).resolve().parents[1] / "workloads" / "history"
 
 
 REVIEWED_BUNDLES = (

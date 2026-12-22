@@ -97,4 +97,57 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
     await page.waitForURL(base + "/research");
     assert.match((await page.reload()).headers()["cache-control"], /no-store/);
     assert.deepEqual(errors, []);
+
+    await checkWorkloadNavigation(browser, base);
   });
+
+async function checkWorkloadNavigation(browser, base) {
+  const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  page.setDefaultTimeout(8_000);
+  const errors = [], transfers = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("response", response => {
+    if (response.status() >= 400 && response.status() !== 401) errors.push(response.url());
+    transfers.push(response.request().sizes());
+  });
+  const start = base + "/workloads/growth";
+  await page.goto(start, { waitUntil: "networkidle" });
+  await page.locator("#fr-nav").waitFor();
+  const bytes = (await Promise.all(transfers)).reduce((sum, transfer) => sum + transfer.responseBodySize, 0);
+  assert.ok(bytes < 2 * 1024 * 1024, "cold growth transfer: " + bytes);
+  const themes = await page.locator("#fr-nav a").evaluateAll(links => links.map(link => link.pathname));
+  assert.ok(themes.length > 1);
+  for (const path of themes) {
+    assert.ok(path.startsWith("/workloads/growth/topic/"));
+    await page.locator('#fr-nav a[href="' + path + '"]').click();
+    await page.waitForURL(base + path);
+    await page.locator('#fr-nav a[href="' + path + '"][aria-current="page"]').waitFor();
+    await page.locator("details:has(#fr-factor)").evaluate(section => { section.open = true; });
+    await page.locator("#fr-factor").waitFor();
+    assert.ok(await page.locator("#fr-factor").inputValue());
+  }
+
+  // Legacy links can contain encoded path separators. A shared detail
+  // must also survive a direct HTTP refresh under the canonical path.
+  await page.goto(base + "/#/workloads/instances/detail/catalog%2FA03%2Fmain%2Fquery-depth-1");
+  await page.locator("#wl-panel .ex-file").waitFor({ state: "attached" });
+  const canonical = page.url();
+  assert.ok(canonical.startsWith(base + "/workloads/instances/detail/"));
+  assert.equal((await page.reload()).status(), 200);
+  const panel = page.locator("#wl-panel");
+  const file = panel.locator(".ex-file");
+  await file.waitFor({ state: "attached" });
+  await panel.locator("details.experiment-steps").evaluate(node => { node.open = true; });
+  await panel.locator(".ex-mod").selectOption("pyramidkv-ascend-migration");
+  assert.match(await panel.locator(".ex-commands").textContent(), /--arm on/);
+  await file.selectOption("1");
+  assert.equal(await panel.locator(".wp-arm").inputValue(), "1");
+  assert.doesNotMatch(await panel.locator(".ex-commands").textContent(), /--arm on|pyramidkv/);
+  await panel.locator('a[href="/workloads/runs"]').last().click();
+  await page.locator(".experiment-review .ex-plan li").first().waitFor();
+  await page.goBack();
+  await file.waitFor({ state: "attached" });
+  assert.equal(page.url(), canonical);
+  assert.deepEqual(errors, []);
+  await page.close();
+}

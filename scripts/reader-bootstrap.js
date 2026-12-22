@@ -7,6 +7,9 @@ function startReader(routes) {
     if (!/^\/(?!\/)/.test(route) || /[\\\u0000-\u001f]/.test(route)) return;
     const next = new URL(route, location.origin);
     if (next.origin !== location.origin || !/^\/(?:$|reports|topics|research|workloads|group-mods|contributors|feedback(?:-source)?|login|register)(?:\/|$)/.test(next.pathname)) return;
+    if (next.pathname.startsWith("/workloads/")) {
+      next.pathname = next.pathname.replaceAll("~", "~~").replaceAll("%", "~");
+    }
     history.replaceState(history.state, "", next);
     return true;
   }
@@ -19,7 +22,9 @@ function startReader(routes) {
   const path = location.pathname.replace(/\/$/, "") || "/";
   const route = path.startsWith("/reports/") ? "daily"
     : path.startsWith("/topics/") ? path
-    : path.startsWith("/workloads/") ? "/workloads"
+    : path.startsWith("/workloads/growth/") ? "/workloads/growth"
+    : path.startsWith("/workloads/instances/detail/") ? "/workloads/instances/detail"
+    : path.startsWith("/workloads/") && !routes[path] ? "/workloads"
     : path.startsWith("/group-mods/") ? "/group-mods"
     : path;
   // HTTP delivery, stylesheet parsing and module fetches start before React.
