@@ -121,41 +121,42 @@ class AgentLedgerManager:
                     auth_session_hash=auth_session_hash,
                     db=connection,
                 )
-        member = db.execute("SELECT * FROM wb_auth_members WHERE user_id=?", (owner,)).fetchone()
-        if member is None or member["status"] != "active":
+        # One statement pins the member, login and write policy to the same
+        # SQLite snapshot, including when called outside a transaction.
+        row = db.execute(
+            """SELECT m.user_id, m.role, m.status, m.authz_version, m.is_admin,
+                      s.expires_at, s.revoked_at, s.authz_version AS session_epoch,
+                      a.state AS agent_state
+               FROM wb_auth_members m
+               LEFT JOIN wb_auth_sessions s ON s.token_hash=? AND s.user_id=m.user_id
+               LEFT JOIN wb_agent_meta a ON ? AND a.owner_user_id=m.user_id
+               WHERE m.user_id=?""",
+            (auth_session_hash, write, owner),
+        ).fetchone()
+        if row is None:
             raise fail("forbidden")
-        if authz_version is not None and (
-            type(authz_version) is not int
-            or authz_version <= 0
-            or authz_version != member["authz_version"]
+        if auth_session_hash is not None and (
+            row["revoked_at"] is not None
+            or type(row["expires_at"]) not in (int, float)
+            or not math.isfinite(row["expires_at"])
+            or row["expires_at"] <= self.clock()
+        ):
+            raise fail("unauthenticated")
+        if row["status"] != "active":
+            raise fail("forbidden")
+        epoch = row["authz_version"]
+        if (
+            type(epoch) is not int
+            or epoch <= 0
+            or authz_version is not None
+            and (type(authz_version) is not int or authz_version != epoch)
+            or auth_session_hash is not None
+            and row["session_epoch"] != epoch
         ):
             raise fail("authz_stale")
-        if member["authz_version"] <= 0:
-            raise fail("authz_stale")
-        if write and member["role"] == "viewer":
+        if write and (row["role"] == "viewer" or row["agent_state"] != "ready"):
             raise fail("forbidden")
-        if auth_session_hash is not None:
-            session = db.execute(
-                "SELECT * FROM wb_auth_sessions WHERE token_hash=?", (auth_session_hash,)
-            ).fetchone()
-            if (
-                session is None
-                or session["user_id"] != owner
-                or session["revoked_at"] is not None
-                or type(session["expires_at"]) not in (int, float)
-                or not math.isfinite(session["expires_at"])
-                or session["expires_at"] <= self.clock()
-            ):
-                raise fail("unauthenticated")
-            if session["authz_version"] <= 0 or session["authz_version"] != member["authz_version"]:
-                raise fail("authz_stale")
-        if write:
-            meta = db.execute(
-                "SELECT state FROM wb_agent_meta WHERE owner_user_id=?", (owner,)
-            ).fetchone()
-            if meta is None or meta[0] != "ready":
-                raise fail("forbidden")
-        return dict(member)
+        return {key: row[key] for key in ("user_id", "role", "status", "authz_version", "is_admin")}
 
     def turn(self, turn_id, *, owner_user_id=None, _db=None):
         with self.control_store.connection() if _db is None else nullcontext(_db) as db:

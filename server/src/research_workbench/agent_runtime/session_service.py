@@ -9,6 +9,7 @@ import math
 import os
 import re
 from contextlib import contextmanager
+from dataclasses import dataclass
 from heapq import nlargest
 
 from ..agent_storage.cold_retention import (
@@ -25,6 +26,7 @@ from ..agent_storage.cold_retention import (
     iter_cold_session,
     locked_archive,
 )
+from ..agent_storage.queries import read_stamp
 from ..agent_storage.session_provenance import (
     deletion_index,
     hot_provenance,
@@ -168,6 +170,13 @@ def _record_session_revocation(runtime, owner_user_id, session_id, recorder=None
         raise TypeError("revocation recorder must be synchronous")
 
 
+@dataclass
+class _Page:
+    rows: dict
+    sources: dict
+    stamp: tuple
+
+
 class SessionService:
     def __init__(self, runtime, *, revocation_recorder=None):
         self.runtime = runtime
@@ -194,7 +203,7 @@ class SessionService:
                 (*args, query["limit"], query["offset"]),
             ).fetchall()
             ids = [row[0] for row in rows]
-            selected = self.page_rows(db, ids)
+            selected = self.page_rows(db, ids, counts=True)
         sessions = self.summaries(owner, ids, selected=selected)
         # The original no-filter empty response is a frozen v2B client contract.
         if not params and total == 0:
@@ -208,15 +217,21 @@ class SessionService:
         )
 
     @staticmethod
-    def page_rows(db, ids):
+    def page_rows(db, ids, *, counts=False):
         if not ids:
-            return {}, {}
+            return None
+        stamp = read_stamp(db)
+        messages = (
+            ",(SELECT count(*) FROM agent_messages m WHERE m.session_id=s.session_id) AS message_count"
+            if counts
+            else ""
+        )
         marks = ",".join("?" for _ in ids)
         rows = {
             r["session_id"]: dict(r)
             for r in db.execute(
                 f"""SELECT session_id,study_id,title,title_origin,memory_mode,consent_version,
-                   created_at,last_active_at,archived_at,cold_storage_key,cold_sha256
+                   created_at,last_active_at,archived_at,cold_storage_key,cold_sha256{messages}
                    FROM agent_sessions s WHERE session_id IN ({marks})
             AND {VISIBLE_SESSION}""",
                 ids,
@@ -246,19 +261,27 @@ class SessionService:
             sources[ref[0]][ref[1]] = tuple(ref)[2:]
         if len(rows) != len(ids):
             raise fail("not_found")
-        return rows, sources
+        return _Page(rows, sources, stamp)
 
     @staticmethod
-    def project_policies(control, owner, projects):
+    def project_policies(control, owner, projects, *, settings=True):
         policies = {}
         if projects:
             placeholders = ",".join("?" for _ in projects)
+            where = f"""WHERE s.owner_user_id=? AND s.id IN ({placeholders})
+                AND NOT EXISTS (SELECT 1 FROM wb_research_tombstones
+                    WHERE kind='study' AND object_id=s.id)"""
+            if not settings:
+                visible = control.execute(
+                    f"SELECT count(*) FROM wb_research_studies s {where}", (owner, *projects)
+                ).fetchone()[0]
+                if visible != len(projects):
+                    raise fail("not_found")
+                return {}
             found = control.execute(
                 f"""SELECT s.id,p.* FROM wb_research_studies s
                 LEFT JOIN wb_project_settings p ON p.study_id=s.id AND p.owner_user_id=s.owner_user_id
-                WHERE s.owner_user_id=? AND s.id IN ({placeholders})
-                AND NOT EXISTS (SELECT 1 FROM wb_research_tombstones
-                    WHERE kind='study' AND object_id=s.id)""",
+                {where}""",
                 (owner, *projects),
             ).fetchall()
             if len(found) != len(projects):
@@ -266,36 +289,43 @@ class SessionService:
             policies = {row[0]: tuple(row)[1:] for row in found}
         return policies
 
-    def _checked_page(self, owner, ids, selected=None):
+    def _checked_page(self, owner, ids, selected=None, previous=None, counts=False):
         """Open fresh replay gates on both sides of the page, including cold reads."""
         runtime = self.runtime
         if selected is None:
             with runtime.kb_store.read_snapshot(owner) as db:
-                selected = self.page_rows(db, ids)
-        rows, sources = selected
-        projects = {row["study_id"] for row in rows.values() if row["study_id"]}
+                # Re-enter the full replay gate even when the private database
+                # is unchanged. Reuse data only, never the control decision.
+                selected = (
+                    previous
+                    if previous is not None and read_stamp(db) == previous.stamp
+                    else self.page_rows(db, ids, counts=counts)
+                )
+        linked = any(selected.sources.values())
+        if (
+            previous is None
+            and not linked
+            and not (
+                counts and any(row["archived_at"] is not None for row in selected.rows.values())
+            )
+        ):
+            # The page needs no secondary reads of external sources or
+            # archives. Enforce membership and scope at the final gate.
+            return selected, {}
+        projects = {row["study_id"] for row in selected.rows.values() if row["study_id"]}
         with runtime.control_store.connection() as control:
             runtime.ledger.authorize(owner, db=control)
-            policies = self.project_policies(control, owner, projects)
-        return rows, policies, sources
+            policies = self.project_policies(control, owner, projects, settings=linked)
+        return selected, policies
 
     def summaries(self, owner, ids, *, retry=True, hidden=frozenset(), counts=True, selected=None):
         if not ids:
             return []
-        marks = ",".join("?" for _ in ids)
-        rows, policies, refs = self._checked_page(owner, ids, selected)
+        page, policies = self._checked_page(owner, ids, selected, None, counts)
+        rows, refs = page.rows, page.sources
         hidden = set(hidden)
         runtime = self.runtime
-        totals = {}
-        if counts:
-            with runtime.kb_store.connection(owner) as db:
-                totals = dict(
-                    db.execute(
-                        f"""SELECT session_id,count(*) FROM agent_messages
-                        WHERE session_id IN ({marks}) GROUP BY session_id""",
-                        ids,
-                    )
-                )
+        totals = {sid: row.get("message_count", 0) for sid, row in rows.items()}
         for sid, row in rows.items():
             if counts and row["archived_at"] is not None:
                 with iter_cold_session(
@@ -317,7 +347,8 @@ class SessionService:
                             )
                         except AgentRuntimeError:
                             hidden.add(sid)
-        final, current_policies, current_refs = self._checked_page(owner, ids)
+        current, current_policies = self._checked_page(owner, ids, None, page, counts)
+        final, current_refs = current.rows, current.sources
         if any(final[sid]["study_id"] != rows[sid]["study_id"] for sid in ids):
             raise fail("not_found")
         for sid, row in rows.items():
@@ -352,35 +383,34 @@ class SessionService:
         self.runtime.ledger.authorize(owner, epoch, auth_session_hash=session_hash)
         return payload
 
-    def turn_page(self, owner, session_id, *, turns_cursor=None, turns_limit=50, records=None):
+    def turn_page(self, db, session_id, *, turns_cursor=None, turns_limit=50, records=None):
         if type(turns_limit) is not int or turns_limit < 1:
             raise fail("invalid_request")
         limit = min(turns_limit, 100)
         after, pinned = _read_turn_cursor(session_id, turns_cursor)
         if records is None:
-            with self.runtime.kb_store.connection(owner) as db:
-                where, args = "session_id=?", [session_id]
-                if after is not None:
-                    where += " AND (created_at,turn_id)<(?,?)"
-                    args.extend(after)
-                if pinned:
-                    where += " AND turn_id!=?"
-                    args.append(pinned)
-                rows = [
-                    dict(row)
-                    for row in db.execute(
-                        f"SELECT * FROM agent_turns WHERE {where} ORDER BY created_at DESC,turn_id DESC LIMIT ?",
-                        (*args, limit + 1),
-                    )
-                ]
-                active = (
-                    db.execute(
-                        "SELECT * FROM agent_turns WHERE session_id=? AND state IN ('prepared','running') ORDER BY created_at DESC,turn_id DESC LIMIT 1",
-                        (session_id,),
-                    ).fetchone()
-                    if turns_cursor is None
-                    else None
+            where, args = "session_id=?", [session_id]
+            if after is not None:
+                where += " AND (created_at,turn_id)<(?,?)"
+                args.extend(after)
+            if pinned:
+                where += " AND turn_id!=?"
+                args.append(pinned)
+            rows = [
+                dict(row)
+                for row in db.execute(
+                    f"SELECT * FROM agent_turns WHERE {where} ORDER BY created_at DESC,turn_id DESC LIMIT ?",
+                    (*args, limit + 1),
                 )
+            ]
+            active = (
+                db.execute(
+                    "SELECT * FROM agent_turns WHERE session_id=? AND state IN ('prepared','running') ORDER BY created_at DESC,turn_id DESC LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+                if turns_cursor is None
+                else None
+            )
         else:
             rows = nlargest(
                 limit + 1,

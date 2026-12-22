@@ -1,6 +1,5 @@
 """Session, CSRF and current-role checks shared by private workspace requests."""
 
-import math
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -67,25 +66,12 @@ class AgentAccess:
                         else "csrf_rejected"
                     )
                 raise fail("forbidden") from None
-        with self.ledger.control_store.connection() as db:
-            session = db.execute(
-                "SELECT * FROM wb_auth_sessions WHERE token_hash=?", (session_hash,)
-            ).fetchone()
-            if (
-                session is None
-                or session["user_id"] != owner
-                or session["revoked_at"] is not None
-                or type(session["expires_at"]) not in (int, float)
-                or not math.isfinite(session["expires_at"])
-                or session["expires_at"] <= self.ledger.clock()
-            ):
-                raise fail("unauthenticated")
-            epoch = member_field(member, "authz_version", None)
-            if epoch is None:
-                epoch = session["authz_version"]
-            authoritative = self.ledger.authorize(
-                owner, epoch, write=write, auth_session_hash=session_hash, db=db
-            )
+        authoritative = self.ledger.authorize(
+            owner,
+            member_field(member, "authz_version", None),
+            write=write,
+            auth_session_hash=session_hash,
+        )
         # CurrentMember.role is intentionally not an authorization authority.
         request.state.agent_authz_version = authoritative["authz_version"]
         request.state.agent_auth_session_hash = session_hash

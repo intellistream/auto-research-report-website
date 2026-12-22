@@ -17,6 +17,11 @@ def read_version(db):
     return tuple(version)
 
 
+def read_stamp(db):
+    """Only comparable on one live handle, never across requests or connections."""
+    return db, db.total_changes, read_version(db)
+
+
 @contextmanager
 def read_snapshot(db):
     owned = not db.in_transaction
