@@ -1025,11 +1025,20 @@
       ]
     },
     "2026-12-18": {
-      "current": "d51556f5a2ae96c04b2dbd5bf9098f4c37f2917a6fe1189dd0fb921413869096",
+      "current": "5c2e0b3228c712e63d995fcbb577b00ef88017c6f2423be8ad5519840897991e",
       "versions": [
         {
           "sha256": "d51556f5a2ae96c04b2dbd5bf9098f4c37f2917a6fe1189dd0fb921413869096",
           "path": "2026-12-18/d51556f5a2ae96c04b2dbd5bf9098f4c37f2917a6fe1189dd0fb921413869096/report.json",
+          "counts": {
+            "upstream": 22,
+            "ascend": 6,
+            "papers": 19
+          }
+        },
+        {
+          "sha256": "5c2e0b3228c712e63d995fcbb577b00ef88017c6f2423be8ad5519840897991e",
+          "path": "2026-12-18/5c2e0b3228c712e63d995fcbb577b00ef88017c6f2423be8ad5519840897991e/report.json",
           "counts": {
             "upstream": 22,
             "ascend": 6,
@@ -1067,11 +1076,20 @@
       ]
     },
     "2026-12-21": {
-      "current": "54ceb791ef92477d1eb1fecdfda333dbb74f69cfaf9817ffafe72ba48ce0c3f4",
+      "current": "c838bdbe8214ce182286533f2aac5568dd2c051e70a06d37b692cfab086a959a",
       "versions": [
         {
           "sha256": "54ceb791ef92477d1eb1fecdfda333dbb74f69cfaf9817ffafe72ba48ce0c3f4",
           "path": "2026-12-21/54ceb791ef92477d1eb1fecdfda333dbb74f69cfaf9817ffafe72ba48ce0c3f4/report.json",
+          "counts": {
+            "upstream": 15,
+            "ascend": 10,
+            "papers": 13
+          }
+        },
+        {
+          "sha256": "c838bdbe8214ce182286533f2aac5568dd2c051e70a06d37b692cfab086a959a",
+          "path": "2026-12-21/c838bdbe8214ce182286533f2aac5568dd2c051e70a06d37b692cfab086a959a/report.json",
           "counts": {
             "upstream": 15,
             "ascend": 10,
