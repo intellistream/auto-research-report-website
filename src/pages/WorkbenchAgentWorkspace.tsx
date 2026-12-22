@@ -38,13 +38,12 @@ import { parseAgentResearchParams, researchPath, validSectionParam } from "./wor
 import WorkbenchWorkspaceResize, { useAgentReaderWidth, useAgentSidebarWidth } from "./WorkbenchWorkspaceResize";
 import { deferredPanel } from "./WorkbenchDeferredPanel";
 import WorkbenchAgentSessionList from "./WorkbenchAgentSessionList";
-import WorkbenchAgentConversation from "./WorkbenchAgentConversation";
+import WorkbenchAgentConversation, { prepareConversation } from "./WorkbenchAgentConversation";
 import WorkbenchAgentComposer from "./WorkbenchAgentComposer";
 import WorkbenchAgentExamples from "./WorkbenchAgentExamples";
 import { contentFailure, localizedRequestMessage } from "./WorkbenchContentState";
 import WorkbenchProjectReports from "./WorkbenchProjectReports";
 import { WorkbenchResearchArtifactsPanel } from "./WorkbenchResearchArtifactsPanel";
-import { renderSafeSkillMarkdown } from "./WorkbenchSkillRunPanel";
 import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
 import { isNatureSkill, natureSkillRequest } from "./workbench-agent-skills";
 
@@ -671,6 +670,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const readSession = useCallback(async (id: string, version: number, signal?: AbortSignal) => {
     const currentRead = () => version === readVersions.current.detail && current.current.activeSessionId === id;
     try {
+      prepareConversation();
       const detail = await request(next => agentApi.getSession(id, next), signal);
       if (!currentRead()) throw abortError();
       finishSessionCheck(detail);
@@ -1526,6 +1526,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const input: CreateAgentTurnInput = retryInput ? structuredClone(retryInput) : composerInput(selected.composer, draft);
     await perform(async signal => {
       readVersions.current.detail++;
+      prepareConversation();
       const sessionId = await ensureSession(signal);
       const operation = { idempotencyKey: crypto.randomUUID(), sessionId, projectId: current.current.activeProjectId, input, baselineTurnIds: new Set(current.current.sessionDetail?.messages.map(message => message.turnId) || []), checkedTerminalTurnIds: new Set<string>(),
         requestFingerprint: JSON.stringify(input) };
@@ -2290,7 +2291,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         </button>}
         <button className="wb-agent-icon-button" aria-label={state.reader.fullscreen ? "退出全屏" : "全屏阅读"} title={state.reader.fullscreen ? "退出全屏" : "全屏阅读"} onClick={() => dispatch({ type: "READER", patch: { fullscreen: !state.reader.fullscreen, open: true } })}>{state.reader.fullscreen ? <Minimize2 size={17} aria-hidden="true" /> : <Maximize2 size={17} aria-hidden="true" />}</button>
         <button className="wb-agent-icon-button" aria-label="关闭报告栏" title="关闭报告栏" onClick={closeReader}><X size={18} aria-hidden="true" /></button></div></header>
-        <WorkbenchResearchArtifactsPanel {...nature.panelProps} onOriginal={openLocalFile} onQuote={() => { if (readerDrawer) closeReader(); }} renderMarkdown={props.renderResearchMarkdown ?? renderSafeSkillMarkdown}
+        <WorkbenchResearchArtifactsPanel {...nature.panelProps} onOriginal={openLocalFile} onQuote={() => { if (readerDrawer) closeReader(); }} renderMarkdown={props.renderResearchMarkdown}
           renderReportPanel={() => props.renderReportPanel ? props.renderReportPanel(slotProps) : state.reader.jobId ? <WorkbenchReportPanel {...slotProps} onBack={returnToReportList} /> : null}
           renderProjectReports={() => <WorkbenchProjectReports key={state.activeProjectId || "all"} api={readerApi} projectId={state.activeProjectId} jobs={slotProps.jobs} status={state.reader.projectJobsStatus} onRetry={refreshProjectJobs} available={props.available} onOpen={openReport} onDeleted={props.onReportDeleted} />} />
       </section>

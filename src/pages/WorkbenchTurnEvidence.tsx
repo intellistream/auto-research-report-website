@@ -2,7 +2,7 @@ import LoadingSkeleton from "../shell/LoadingSkeleton";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 import { useEffect, useState } from "react";
 import { AgentApiError, type TurnEvidence } from "./workbench-agent-contracts";
-import { isSafeHttpUrl } from "./WorkbenchAgentMessage";
+import { isSafeHttpUrl } from "../shell/safe-http-url";
 
 const SOURCE_TYPES: Record<string, string> = { public_daily: "公开日报", report: "项目报告", session: "历史对话", history: "历史对话", note: "笔记", notes: "笔记", local_file: "本地文献", memory: "记忆" };
 

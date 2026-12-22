@@ -3,10 +3,16 @@ import { useId, useLayoutEffect, useState, type ReactNode } from "react";
 import WorkbenchProjectEvidencePanel, { type ProjectEvidencePanelProps } from "./WorkbenchProjectEvidencePanel";
 import { WorkbenchMechanismMatrix } from "./WorkbenchMechanismMatrix";
 import { WorkbenchFalsifiableCard } from "./WorkbenchFalsifiableCard";
-import { WorkbenchSkillRunPanel } from "./WorkbenchSkillRunPanel";
+import { deferredPanel } from "./WorkbenchDeferredPanel";
+import type { WorkbenchSkillRunPanelProps } from "./WorkbenchSkillRunPanel";
 import { createProjectEpochGuard, type ProjectEpochToken, type SkillRunInvalidation, type WorkbenchSkillRunsApi } from "./workbench-skill-runs-api";
 import type { FalsifiableJudgmentCard, MechanismMatrixEntry, ProjectEvidenceItem, WriteJudgment } from "./workbench-research-contracts";
 import "./workbench-research-artifacts.css";
+
+const WorkbenchSkillRunPanel = deferredPanel<WorkbenchSkillRunPanelProps>(
+  () => import("./WorkbenchSkillRunPanel").then(module => ({ default: module.WorkbenchSkillRunPanel })),
+  "正在读取科研成果",
+);
 
 export type ResearchArtifactsScope = { projectId: string; authzEpoch: string | number; revocationEpoch?: string | number };
 /** The host must stamp async data with the scope that originally requested it. */

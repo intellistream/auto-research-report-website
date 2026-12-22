@@ -2,7 +2,7 @@ import WorkbenchAgentUsage from "./WorkbenchAgentUsage";
 import type { LocalFileAnchor } from "./workbench-local-files-types";
 import { useState, type ReactNode } from "react";
 import WorkbenchMemoryProposal from "./WorkbenchMemoryProposal";
-import { AgentSkillBadge } from "./WorkbenchAgentMessage";
+import { AgentSkillBadge } from "./WorkbenchAgentSkillBadge";
 import type { NoteLookupPage } from "./agent-note-results";
 import type { Study } from "./workbench-api";
 import type { AgentThinkingPhase, AgentThinkingStatus, AgentUsageSummary, MemberRole, ResearchCard, ResearchDays, RetrievalTraceHit, WorkbenchMemoryProposalProps } from "./workbench-agent-contracts";
