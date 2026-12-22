@@ -14,7 +14,7 @@ function startReader(routes) {
     return true;
   }
   const upgraded = upgradeLink();
-  if (location.pathname === "/index.html" || /^\/(?:reports(?:\/(?:latest|\d{4}-\d{2}-\d{2}))?|topics|research|group-mods|workloads)\/$/.test(location.pathname)) {
+  if (location.pathname === "/index.html" || /^\/(?:reports(?:\/(?:latest|\d{4}-\d{2}-\d{2}))?|topics(?:\/[a-z0-9-]+)?|research|group-mods|workloads)\/$/.test(location.pathname)) {
     const page = location.pathname === "/index.html" ? "/" : location.pathname.slice(0, -1);
     history.replaceState(history.state, "", page + location.search + location.hash);
   }
@@ -30,7 +30,7 @@ function startReader(routes) {
   readOnce("readerSession", "/api/session");
   if (path === "/research" && !location.search) readOnce("readerWorkspace", "/api/agent/workspace");
   const route = path.startsWith("/reports/") ? "daily"
-    : path.startsWith("/topics/") ? path
+    : path.startsWith("/topics/") && location.search ? ""
     : path.startsWith("/workloads/growth/") ? "/workloads/growth"
     : path.startsWith("/workloads/instances/detail/") ? "/workloads/instances/detail"
     : path.startsWith("/workloads/") && !routes[path] ? "/workloads"
@@ -41,11 +41,14 @@ function startReader(routes) {
     const link = document.createElement("link");
     // A rendered page carries its exact styles. A shell or a hash upgrade
     // needs the new route's styles alongside its code.
-    const style = asset.endsWith(".css");
+    const style = asset.endsWith(".css"), image = asset.endsWith(".svg");
     if (style && root.dataset.renderedPath === path) continue;
-    link.rel = style ? "preload" : "modulepreload";
+    link.rel = style || image ? "preload" : "modulepreload";
     if (style) link.as = "style";
-    link.crossOrigin = "anonymous";
+    if (image) {
+      link.as = "image";
+      link.fetchPriority = "high";
+    } else link.crossOrigin = "anonymous";
     link.href = "/" + asset;
     document.head.appendChild(link);
   }

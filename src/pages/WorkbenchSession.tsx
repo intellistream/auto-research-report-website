@@ -216,11 +216,14 @@ function EnabledSession({ children }: { children: ReactNode }) {
   useEffect(() => {
     alive.current = true; api.onSessionRejected = reject; void checkSession();
     const refresh = () => { if (!document.hidden) void checkSession(); };
+    // Initial pageshow can fire well after the bootstrap read completes.
+    // Only BFCache restores resume a page without mounting this provider.
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
     const interval = setInterval(refresh, 15_000);
-    window.addEventListener("focus", refresh); window.addEventListener("pageshow", refresh); document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh); window.addEventListener("pageshow", restore); document.addEventListener("visibilitychange", refresh);
     return () => {
       alive.current = false; clearInterval(interval);
-      window.removeEventListener("focus", refresh); window.removeEventListener("pageshow", refresh); document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh); window.removeEventListener("pageshow", restore); document.removeEventListener("visibilitychange", refresh);
       // React StrictMode replays the effect synchronously. Reuse its in-flight request
       // so a one-use login notice cannot be consumed by an immediately aborted duplicate.
       queueMicrotask(() => { if (!alive.current) { generation.current++; cancelLocalAuth(); api.onSessionRejected = undefined; api.clear(); flight.current = null; } });

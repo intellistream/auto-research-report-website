@@ -11,7 +11,7 @@ export async function readerRenderer(plugins: PluginOption[]) {
     plugins: [{
       name: "reader-renderer",
       resolveDynamicImport(id, importer) {
-        if (importer.endsWith("/reader-pages.ts")) return null;
+        if (importer.endsWith("/reader-pages.ts") || importer.endsWith("/BrowserTopicPages.tsx")) return null;
         if (typeof id === "string" && (id.startsWith(".") || id.startsWith("virtual:mod-detail/"))) return "\0browser-only";
       },
       load(id) {

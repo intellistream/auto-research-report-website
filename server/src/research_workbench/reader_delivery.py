@@ -172,7 +172,17 @@ class ReaderTemplate:
             for path in PRIVATE.intersection(self.styles):
                 documents[path] = styled(path, path, self.after)
             if self.program and self.node.is_file():
-                for path, content, report in render(self.node, self.program, seed, read):
+                # Guide paths must be known by the sealed application and
+                # present in this publication. The pipeline guide is static.
+                guides = [
+                    path
+                    for path in self.styles
+                    if path.startswith("/topics/")
+                    and (path == "/topics/pipeline-reordering" or path[8:] in index.topic_by_id)
+                ]
+                for path, content, report in render(
+                    self.node, self.program, seed, read, guides=guides
+                ):
                     markup = (
                         b'<div id="root" data-route="'
                         + path.encode("ascii")
