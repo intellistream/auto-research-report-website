@@ -1,4 +1,5 @@
-import { useReaderIntent, warmLinkedReport } from "../pages/useReaderIntent";
+import { useReaderIntent } from "../pages/useReaderIntent";
+import { warmLinkedReport } from "../pages/report-intent";
 import { memo, useState, type FormEvent } from "react";
 import { Send, ArrowRight, MessageSquare } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
