@@ -171,22 +171,44 @@ def test_last_site_budget_is_reserved_by_only_one_optional_call(env):
     assert sum(env.ledger.turn(turn["turn_id"])["reserved_tokens"] for turn in turns) == 1000
 
 
-def test_optional_work_never_waits_for_a_busy_ledger_lock():
-    import threading
-    from time import monotonic
+@pytest.mark.parametrize("budget,wait", [(6, 0.125), (0.025, 0.025), (float("inf"), 0)])
+def test_busy_ledger_cannot_stall_a_turn_or_background_work(monkeypatch, budget, wait):
+    from research_workbench.agent_storage import optional_work
 
-    from research_workbench.agent_storage.optional_work import bounded_work, lock_scope
+    attempts = []
 
-    lock = threading.Lock()
-    lock.acquire()
-    try:
-        started = monotonic()
-        with pytest.raises(TimeoutError), bounded_work(started + 6):
-            with lock_scope(lock):
-                pytest.fail("busy lock was admitted")
-        assert monotonic() - started < 0.25
-    finally:
-        lock.release()
+    class Busy:
+        def acquire(self, *, timeout):
+            attempts.append(timeout)
+            return False
+
+    monkeypatch.setattr(optional_work, "monotonic", lambda: 0)
+    with pytest.raises(TimeoutError), optional_work.bounded_work(budget):
+        with optional_work.lock_scope(Busy()):
+            pytest.fail("busy lock was admitted")
+    assert attempts == [wait]
+
+
+def test_late_lock_handoff_releases_without_starting_expired_work(monkeypatch):
+    from research_workbench.agent_storage import optional_work
+
+    class Delayed:
+        now = 0
+        released = False
+
+        def acquire(self, *, timeout):
+            self.now = 2
+            return True
+
+        def release(self):
+            self.released = True
+
+    lock = Delayed()
+    monkeypatch.setattr(optional_work, "monotonic", lambda: lock.now)
+    with pytest.raises(TimeoutError), optional_work.bounded_work(1):
+        with optional_work.lock_scope(lock):
+            pytest.fail("expired work was admitted")
+    assert lock.released
 
 
 def test_busy_revocation_authority_is_not_corruption_and_cannot_be_skipped(tmp_path):
