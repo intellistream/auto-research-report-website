@@ -133,8 +133,21 @@ class AgentLedgerManager:
                WHERE m.user_id=?""",
             (auth_session_hash, write, owner),
         ).fetchone()
-        if row is None:
+        if row is None or row["status"] != "active":
             raise fail("forbidden")
+        # A running execution carries the authorization version under which
+        # it was started. Global revocation fences that entire generation,
+        # even when the associated login was revoked in the same commit.
+        epoch = row["authz_version"]
+        if (
+            type(epoch) is not int
+            or epoch <= 0
+            or (
+                authz_version is not None
+                and (type(authz_version) is not int or authz_version != epoch)
+            )
+        ):
+            raise fail("authz_stale")
         if auth_session_hash is not None and (
             row["revoked_at"] is not None
             or type(row["expires_at"]) not in (int, float)
@@ -142,17 +155,7 @@ class AgentLedgerManager:
             or row["expires_at"] <= self.clock()
         ):
             raise fail("unauthenticated")
-        if row["status"] != "active":
-            raise fail("forbidden")
-        epoch = row["authz_version"]
-        if (
-            type(epoch) is not int
-            or epoch <= 0
-            or authz_version is not None
-            and (type(authz_version) is not int or authz_version != epoch)
-            or auth_session_hash is not None
-            and row["session_epoch"] != epoch
-        ):
+        if auth_session_hash is not None and row["session_epoch"] != epoch:
             raise fail("authz_stale")
         if write and (row["role"] == "viewer" or row["agent_state"] != "ready"):
             raise fail("forbidden")
