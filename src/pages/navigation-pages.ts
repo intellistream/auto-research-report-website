@@ -1,11 +1,8 @@
 import { lazyReader } from "./lazy-reader";
-import { ArchivePage, OverviewPage, TopicDirectoryRoute } from "./reader-pages";
+import { ArchivePage, Contributors, GroupMods, OverviewPage, TopicDirectoryRoute, WorkloadAnalysis } from "./reader-pages";
 
-export const Contributors = lazyReader(() => import("./Contributors"));
 export const ResearchQuery = lazyReader(() => import("./ResearchQuery"));
 export const AgentWorkspace = lazyReader(() => import("./WorkbenchAgentWorkspace"));
-export const GroupMods = lazyReader(() => import("./GroupMods"));
-export const WorkloadAnalysis = lazyReader(() => import("./WorkloadAnalysis"));
 
 const pages = new Map<string, { preload(): void }>([
   ["/", OverviewPage], ["/reports", ArchivePage], ["/topics", TopicDirectoryRoute],

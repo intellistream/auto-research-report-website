@@ -165,7 +165,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
     plugins: [react(), readerPublication(env.VITE_WORKBENCH_MODE === "enabled"
-      ? () => readerRenderer([react(), aclGraphSummary, homeMods, topicMods, topicDirectoryData(true)])
+      ? () => readerRenderer([react(), aclGraphSummary, homeMods, topicMods, topicDirectoryData(true), workloadModules(), groupValidator])
       : undefined), workloadModules(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { modulePreload: { polyfill: false }, rollupOptions: {
       input: { workbench: "index.html", workloads: "workloads/index.html" },

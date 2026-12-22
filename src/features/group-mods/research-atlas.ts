@@ -80,6 +80,7 @@ export function filterResearchMods(atlas: ResearchAtlas, query: URLSearchParams,
     if (team && mod.team !== team) return false;
     if (category && mod.classification !== category) return false;
     if (status && mod.registryStatus !== status) return false;
+    if (!words.length) return true;
     const text = normalized([mod.id, mod.displayName, mod.englishName, mod.classification, atlas.categories.find(c => c.id === mod.classification)?.name, mod.subcategory, mod.background, mod.problem, mod.idea, mod.people, mod.contribution, mod.effect, ...Object.values(mod.summary), comparisonText?.(mod.id)].join(" "));
     return words.every(word => text.includes(word));
   });
