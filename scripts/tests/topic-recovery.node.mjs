@@ -85,7 +85,7 @@ test("a failed evidence read leaves the chart, report links, filters and a draft
 test("a failed lazy reader does not trap history, sibling routes or pinned versions", async t => {
   const page = await reader(t);
   const retry = retryButton(page);
-  await page.route("**/assets/AclGraphTopic-*.js", route => route.fulfill({ status: 404 }));
+  await page.route("**/assets/AclGraphGuide-*.js", route => route.fulfill({ status: 404 }));
   await page.goto(origin + "/#/topics/kv-reuse");
   const title = page.locator(".topic-page h1").first();
   await title.waitFor();
@@ -167,6 +167,51 @@ test("idle directory loads no details and focus warms just the selected topic on
   await navigate(page, "/topics/pipeline-reordering");
   await page.locator(".pipeline-topic").first().waitFor({ state: "attached" });
   assert.deepEqual(requests, ["operator-optimization.json"]);
+});
+
+function aclReaderRequests(page) {
+  const loaded = new Set();
+  page.on("request", request => {
+    const asset = new URL(request.url()).pathname.match(/\/assets\/(AclGraphGuide|AclGraphAnalysisPage|aclgraph-problems)-[^/]+\.js$/);
+    if (asset) loaded.add(asset[1]);
+  });
+  return loaded;
+}
+
+test("the ACL Graph guide defers analysis and problem data until the section is opened", async t => {
+  const page = await reader(t);
+  const loaded = aclReaderRequests(page);
+  await page.goto(origin + "/#/topics/aclgraph");
+  await page.getByTestId("aclgraph-guide").waitFor();
+  assert.deepEqual([...loaded], ["AclGraphGuide"]);
+  await page.locator('.topic-detail-nav a[href="#/topics/aclgraph?view=analysis"]').press("Enter");
+  await page.getByTestId("aclgraph-analysis").waitFor();
+  assert.ok(loaded.has("AclGraphAnalysisPage"));
+  assert.ok(loaded.has("aclgraph-problems"));
+  await page.goBack();
+  await page.getByTestId("aclgraph-guide").waitFor();
+});
+
+test("a legacy ACL Graph evidence link opens its problem without fetching the guide", async t => {
+  const page = await reader(t);
+  const loaded = aclReaderRequests(page);
+  await page.goto(origin + "/#/topics/aclgraph?view=evidence&problem=p4");
+  await page.waitForURL(url => url.hash === "#/topics/aclgraph?view=analysis&problem=p4");
+  await page.locator('[data-card-id="paper-aimuyo2025flashmoe"]').first().waitFor();
+  assert.equal(loaded.has("AclGraphGuide"), false);
+});
+
+test("focusing the ACL Graph analysis link warms only the requested section", async t => {
+  const page = await reader(t);
+  const loaded = aclReaderRequests(page);
+  await page.goto(origin + "/#/topics");
+  const link = page.locator('.topic-section-links a[href="#/topics/aclgraph?view=analysis"]');
+  const warm = page.waitForRequest("**/assets/AclGraphAnalysisPage-*.js");
+  await link.focus();
+  await warm;
+  await link.press("Enter");
+  await page.getByTestId("aclgraph-analysis").waitFor();
+  assert.equal(loaded.has("AclGraphGuide"), false);
 });
 
 test("the topic reader links to MODs without fetching the research atlas until navigation", async t => {
@@ -268,11 +313,15 @@ async function failOnFocus(page, sheet) {
   await page.waitForFunction(() => window.preloadFailed);
 }
 
-test("failed analysis CSS blocks another topic and pinned analysis until reload", async t => {
+test("failed analysis CSS spares the guide but blocks live and pinned analysis until reload", async t => {
   const page = await reader(t);
   await failOnFocus(page, "AnalysisSelection");
   await directoryLink(page, "aclgraph").click();
+  await page.getByTestId("aclgraph-guide").waitFor();
+  await page.locator('.topic-detail-nav a[href="#/topics/aclgraph?view=analysis"]').click();
   await retryButton(page).waitFor();
+  await page.goBack();
+  await page.getByTestId("aclgraph-guide").waitFor();
   assert.notEqual(await page.evaluate(() => document.body.style.overflow), "hidden");
   await navigate(page, pinned);
   await retryButton(page).waitFor();

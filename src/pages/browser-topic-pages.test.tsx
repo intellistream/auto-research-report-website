@@ -6,9 +6,13 @@ import DocxPreview from "./DocxPreview";
 
 const loaded = vi.hoisted(() => new Set<string>());
 vi.mock("../shell/SiteLayout", () => ({ default: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
-vi.mock("./AclGraphTopic", () => {
+vi.mock("./AclGraphGuide", () => {
   loaded.add("acl");
   return { default: () => <p>ACL reader</p> };
+});
+vi.mock("./AclGraphAnalysisPage", () => {
+  loaded.add("analysis");
+  return { default: () => <p>ACL analysis</p> };
 });
 vi.mock("./KvReuseTopic", () => {
   loaded.add("kv");
@@ -33,6 +37,7 @@ it("starts the matching chunk before the index resolves, but still verifies publ
   vi.stubGlobal("fetch", fetcher);
   open("aclgraph");
   await waitFor(() => expect(loaded.has("acl")).toBe(true));
+  expect(loaded.has("analysis")).toBe(false);
   expect(loaded.has("kv")).toBe(false);
   expect(fetcher).toHaveBeenCalledWith(expect.stringMatching(/topics\.json$/), expect.objectContaining({cache: "no-cache"}));
   expect(screen.queryByText("ACL reader")).toBeNull();
