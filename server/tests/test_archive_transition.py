@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,7 +19,7 @@ def source(tmp_path):
     root = tmp_path / "controlled-source"
     root.mkdir(mode=0o700)
     database = root / "workbench.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.executescript("""
         CREATE TABLE wb_runtime_meta(key TEXT PRIMARY KEY,value TEXT);
         INSERT INTO wb_runtime_meta VALUES('origin','https://archive-controlled.example');
@@ -64,7 +65,7 @@ def stage(source, target, **extra):
 def catalog_stub(monkeypatch, events):
     def initial(database, artifacts, **kwargs):
         assert (database.parent / ARCHIVE_MIGRATION_PENDING).exists()
-        with sqlite3.connect(database) as conn:
+        with closing(sqlite3.connect(database)) as conn, conn:
             assert (
                 conn.execute("SELECT html FROM wb_research_jobs").fetchone()[0] == "controlled-html"
             )
@@ -81,7 +82,7 @@ def catalog_stub(monkeypatch, events):
     def finish(database, artifacts, **kwargs):
         assert (database.parent / "archive-validation.json").exists()
         events.append("finalize")
-        with sqlite3.connect(database) as conn:
+        with closing(sqlite3.connect(database)) as conn, conn:
             conn.execute("UPDATE wb_research_jobs SET report_json=NULL,html=NULL,pdf=NULL")
         return {"controlledStubOnly": True}
 
@@ -121,7 +122,7 @@ def test_rehearsal_cannot_be_used_against_an_unmarked_source(source, tmp_path):
     ["UPDATE wb_research_jobs SET status='running'", "UPDATE wb_research_deliveries SET cleaned=0"],
 )
 def test_work_must_be_drained_before_any_candidate_write(source, tmp_path, change):
-    with sqlite3.connect(source[0] / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(source[0] / "workbench.sqlite3")) as conn, conn:
         conn.execute(change)
     with pytest.raises(ValueError):
         stage(source, tmp_path / "active", execute=True)
@@ -145,14 +146,14 @@ def test_backup_precedes_schema_and_validation_precedes_content_clear(
     assert Path(result["backupReceipt"]).is_file()
     assert result["legacyBigColumnsIntentionallyRetained"]
     assert (target / ARCHIVE_MIGRATION_PENDING).is_file()
-    with sqlite3.connect(target / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(target / "workbench.sqlite3")) as conn, conn:
         assert conn.execute("SELECT html FROM wb_research_jobs").fetchone()[0] == "controlled-html"
     evidence = validation(target)
     finished = transition.finalize_archive(target, evidence, execute=True)
     assert finished["readyForReviewedStartup"] and not finished["promotedToLive"]
     assert not (target / ARCHIVE_MIGRATION_PENDING).exists()
     assert events == ["stage", "verify", "verify", "finalize"]
-    with sqlite3.connect(source[0] / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(source[0] / "workbench.sqlite3")) as conn, conn:
         assert conn.execute("SELECT html FROM wb_research_jobs").fetchone()[0] == "controlled-html"
         assert conn.execute("SELECT version FROM wb_research_meta").fetchone()[0] == 2
 
@@ -165,7 +166,7 @@ def test_incomplete_permission_evidence_never_clears_legacy_columns(source, tmp_
     with pytest.raises(ValueError):
         transition.finalize_archive(target, evidence, execute=True)
     assert (target / ARCHIVE_MIGRATION_PENDING).exists()
-    with sqlite3.connect(target / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(target / "workbench.sqlite3")) as conn, conn:
         assert conn.execute("SELECT html FROM wb_research_jobs").fetchone()[0] == "controlled-html"
 
 

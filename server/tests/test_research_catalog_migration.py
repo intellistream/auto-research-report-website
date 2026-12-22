@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,7 +27,7 @@ def candidate(tmp_path):
     sql = (FIXTURES / "archive_v2.sql").read_text()
     assert hashlib.sha256(sql.encode()).hexdigest() == info["sqlSha256"]
     database = tmp_path / "workbench.sqlite3"
-    with sqlite3.connect(database) as c:
+    with closing(sqlite3.connect(database)) as c, c:
         c.executescript(sql)
         c.execute("PRAGMA user_version=37")
     database.chmod(0o600)
@@ -95,14 +96,14 @@ def test_schema2_is_unchanged_on_startup_refusal_and_requires_explicit_export(tm
     for label in ("deleted", "legacy-cleared"):
         identity = info["ids"][label]["job"]
         assert not (root / "objects" / identity).exists()
-        with sqlite3.connect(database) as c:
+        with closing(sqlite3.connect(database)) as c, c:
             assert (
                 c.execute(
                     "SELECT 1 FROM wb_research_reports WHERE report_id=?", (identity,)
                 ).fetchone()
                 is None
             )
-    with sqlite3.connect(database) as c:
+    with closing(sqlite3.connect(database)) as c, c:
         assert (
             c.execute(
                 "SELECT COUNT(*) FROM wb_research_jobs WHERE report_json IS NOT NULL"
@@ -116,7 +117,7 @@ def test_schema2_is_unchanged_on_startup_refusal_and_requires_explicit_export(tm
     assert (
         finalize_legacy_catalog(database, root, deletion_journal=journal, now=info["now"]) == final
     )
-    with sqlite3.connect(database) as c:
+    with closing(sqlite3.connect(database)) as c, c:
         assert (
             c.execute(
                 "SELECT COUNT(*) FROM wb_research_jobs WHERE report_json IS NOT NULL OR html IS NOT NULL OR pdf IS NOT NULL"
@@ -136,7 +137,7 @@ def test_candidate_live_lock_inflight_unsafe_path_and_corrupt_file_refuse_before
     with InstanceLock(tmp_path), pytest.raises(RuntimeError):
         stage_legacy_catalog(database, root, deletion_journal=journal, now=info["now"])
     assert database.read_bytes() == before and not root.exists()
-    with sqlite3.connect(database) as c:
+    with closing(sqlite3.connect(database)) as c, c:
         c.execute(
             "UPDATE wb_research_jobs SET status='running' WHERE id=?",
             (info["ids"]["online"]["job"],),
@@ -144,7 +145,7 @@ def test_candidate_live_lock_inflight_unsafe_path_and_corrupt_file_refuse_before
     with pytest.raises(ValueError, match="in-flight"):
         stage_legacy_catalog(database, root, deletion_journal=journal, now=info["now"])
     assert not root.exists()
-    with sqlite3.connect(database) as c:
+    with closing(sqlite3.connect(database)) as c, c:
         c.execute(
             "UPDATE wb_research_jobs SET status='complete' WHERE id=?",
             (info["ids"]["online"]["job"],),
@@ -161,7 +162,7 @@ def test_candidate_live_lock_inflight_unsafe_path_and_corrupt_file_refuse_before
     artifact.write_bytes(b"controlled corruption")
     with pytest.raises(Exception):
         finalize_legacy_catalog(database, root, deletion_journal=journal, now=info["now"])
-    with sqlite3.connect(database) as c:
+    with closing(sqlite3.connect(database)) as c, c:
         assert (
             c.execute(
                 "SELECT COUNT(*) FROM wb_research_jobs WHERE report_json IS NOT NULL"
@@ -176,14 +177,14 @@ def test_latest_authoritative_delete_wins_older_schema2_payload_without_recreati
     # then applied to an older backup with copied complete bytes for that same ID.
     deleted = info["ids"]["deleted"]
     online = info["ids"]["online"]
-    with sqlite3.connect(database) as c:
+    with closing(sqlite3.connect(database)) as c, c:
         c.execute("DELETE FROM wb_research_tombstones WHERE object_id=?", (deleted["job"],))
         c.execute(
             "INSERT INTO wb_research_jobs SELECT ?,?,owner_user_id,1,'controlled deleted backup',days,fingerprint,model_json,retry_of,status,stage,stages_json,created_at,updated_at,finished_at,started_at,error_code,retryable,report_expires_at,report_json,html,pdf,report_version,synthesis_status,review_status FROM wb_research_jobs WHERE id=?",
             (deleted["job"], deleted["study"], online["job"]),
         )
     stage_legacy_catalog(database, root, deletion_journal=journal, now=info["now"])
-    with sqlite3.connect(database) as c:
+    with closing(sqlite3.connect(database)) as c, c:
         assert (
             c.execute("SELECT 1 FROM wb_research_jobs WHERE id=?", (deleted["job"],)).fetchone()
             is None

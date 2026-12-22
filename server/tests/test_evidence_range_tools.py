@@ -9,7 +9,7 @@ import socket
 import sqlite3
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -649,7 +649,7 @@ def test_actual_reads_are_readonly_and_do_not_replay_or_call_models(rig, monkeyp
         ("private", rig.env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3"),
     ):
         # Native logical snapshots capture all tables without counting WAL locks.
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             before[name] = "\n".join(db.iterdump())
 
     def forbidden(*args, **kwargs):
@@ -665,7 +665,7 @@ def test_actual_reads_are_readonly_and_do_not_replay_or_call_models(rig, monkeyp
         ("control", rig.env.control.database_path),
         ("private", rig.env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3"),
     ):
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             assert "\n".join(db.iterdump()) == before[name]
 
 
