@@ -6,7 +6,7 @@ import { NATURE_SKILLS, type NatureSkillKey } from "./workbench-agent-skills";
 import { isManifestRebuildError } from "./workbench-material-manifest-api";
 import { accessLoss, LibraryPreviewApi, previewScope, selectionScope, selectedFiles, type ScopeLine, type LibraryPreview } from "./workbench-library-preview";
 import { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
-import type { LocalFileRecord } from "./workbench-local-files-types";
+import type { ComposerFile } from "./workbench-local-files-types";
 import { ScopeComparison, WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
 import { WorkbenchProjectEvidenceApi, type AddProjectEvidence } from "./workbench-project-evidence-api";
 import { WorkbenchProjectJudgmentsApi } from "./workbench-project-judgments-api";
@@ -18,7 +18,7 @@ import type { AgentWorkspaceState } from "./workbench-agent-state";
 import type { PendingNatureOperation } from "./workbench-composer-drafts";
 
 type Options = {
-  catalog: LocalFileRecord[];
+  catalog: ComposerFile[];
   draft: AgentWorkspaceState["composer"]; auth: AgentClientAuthProvider; projectId: string | null; sessionId: string | null; authzEpoch: string;
   available: boolean; canWrite: boolean; recoveryReady: boolean;
   routineRevalidating?: boolean; sessionExpiresAt?: string; loginGeneration?: number;

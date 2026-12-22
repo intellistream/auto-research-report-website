@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { sliceByCodePoints } from "./WorkbenchReportSelection";
 import { paragraphOffset, paragraphText } from "./public-selection-dom";
 
 export interface OriginalTextSelection { start: number; end: number; text: string; }
@@ -16,7 +17,7 @@ export default function LocalFileContentSelection({ local, children }: LocalCont
     if (!element.contains(range.startContainer) || !element.contains(range.endContainer)) return;
     if ((range.startContainer.parentElement?.closest("[data-selection-ignore=true]")) || range.endContainer.parentElement?.closest("[data-selection-ignore=true]")) return;
     const text = paragraphText(element), start = paragraphOffset(element, range.startContainer, range.startOffset, text), end = paragraphOffset(element, range.endContainer, range.endOffset, text);
-    const quote = [...text].slice(start, end).join("");
+    const quote = sliceByCodePoints(text, start, end);
     if (!quote.trim() || end <= start) { setSelection(undefined); return; }
     setSelection({ start, end, text: quote }); setError("");
     const box = element.getBoundingClientRect(), rect = range.getBoundingClientRect?.() || box;

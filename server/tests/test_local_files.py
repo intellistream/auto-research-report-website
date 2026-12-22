@@ -116,6 +116,13 @@ def test_upload_parse_locations_range_and_scope(files, env):
     assert result.status_code == 200, result.text
     segment = result.json()["segments"][-1]
     assert segment["location"]["lineStart"] == 3
+    assert (
+        client.get(
+            f"/api/agent/local-files/{identity}/content",
+            params=dict(sessionId=a, parseVersion=version, page=1),
+        ).status_code
+        == 400
+    )
     assert "12 ms" in segment["text"] and segment["representation"] == "native"
     assert (
         client.get(
@@ -146,6 +153,75 @@ def test_upload_parse_locations_range_and_scope(files, env):
     with pytest.raises(Exception) as error:
         service.detail(OTHER, identity)
     assert error.value.status_code == 404
+
+
+def test_session_includes_only_current_visible_attachment_summaries(files, env):
+    client, service, _, _, session = files
+    other = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+    file = ready(files)
+    fid = file["fileId"]
+
+    def catalog(sid):
+        detail = client.get(f"/api/agent/sessions/{sid}")
+        assert detail.status_code == 200, detail.text
+        loaded = detail.json()["composerFiles"]
+        refresh = client.get("/api/agent/local-files", params=dict(view="composer", sessionId=sid))
+        assert refresh.status_code == 200
+        assert refresh.json()["files"] == loaded
+        return loaded
+
+    assert not catalog(other)
+    visible = catalog(session)
+    assert len(visible) == 1 and visible[0]["fileId"] == fid
+    assert not {"bindings", "sha256", "text"} & visible[0].keys()
+    assert not {"missing", "issues", "usablePages"} & visible[0]["coverage"].keys()
+    grant = service.bind(OWNER, fid, dict(scope="study", studyId=env.studies[OWNER]))
+    assert catalog(other) == visible
+    binding = next(b for b in grant["file"]["bindings"] if b["scope"] == "study")
+    service.unbind(OWNER, fid, binding["bindingId"])
+    assert not catalog(other)
+    assert catalog(session) == visible
+    service.delete(OWNER, fid)
+    assert not catalog(session)
+    for params in (dict(view="composer"), dict(view="composer", sessionId=session, offset=0)):
+        assert client.get("/api/agent/local-files", params=params).status_code == 400
+
+
+def test_file_listing_reads_a_bounded_number_of_batches(files, env):
+    _, service, _, _, session = files
+    study = env.studies[OWNER]
+
+    def listing(count):
+        statements = []
+        with env.kb.connection(OWNER) as db, env.control.connection() as control:
+            db.set_trace_callback(statements.append)
+            control.set_trace_callback(statements.append)
+            try:
+                page = service.list(OWNER, session_id=session, limit=100)
+            finally:
+                db.set_trace_callback(None)
+                control.set_trace_callback(None)
+        assert page["total"] == len(page["files"]) == count
+        assert all(len(f["bindings"]) == 2 for f in page["files"])
+        return sum(sql.lstrip().upper().startswith("SELECT") for sql in statements)
+
+    def insert(n):
+        with env.kb.transaction(OWNER) as db:
+            for i in range(n):
+                fid = str(uuid4())
+                db.execute(
+                    """INSERT INTO local_files(file_id,filename,format,byte_length,sha256,
+                        state,phase,created_at,updated_at) VALUES(?,?,'txt',1,?,'processing','queued',?,?)""",
+                    (fid, f"{fid}.txt", fid, i, i),
+                )
+                service._bind(db, fid, "session", session)
+                service._bind(db, fid, "study", study)
+
+    insert(1)
+    single = listing(1)
+    insert(99)
+    assert single > 0
+    assert listing(100) <= single + 1
 
 
 def test_duplicate_idempotency_and_zero_binding_quota(files):

@@ -240,7 +240,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const canWrite = () => propsRef.current.available && propsRef.current.session.member.role !== "viewer" && !cleared.current && !sourceRevoked.current;
   const authzEpoch = `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}:${renderedContext}`;
   const localFiles = useScopedLocalFiles(localFilesApi, state.activeProjectId, state.activeSessionId,
-    authzEpoch, props.available && !cleared.current, canWrite, contextCurrent);
+    authzEpoch, props.available && !cleared.current, canWrite, contextCurrent,
+    state.sessionDetail?.sessionId === state.activeSessionId ? state.sessionDetail.composerFiles : null);
   // File transfers can finish after navigation or while recovery owns the input.
   function dispatchFileDraft(action: AgentWorkspaceAction) {
     if (contextCurrent() && canPrefill()) dispatch(action);

@@ -568,6 +568,7 @@ def build_agent_runtime_router(
 
     @router.get("/sessions/{session_id}")
     async def session_detail(session_id: str, request: Request, member=Depends(member_dependency)):
+        from ..local_files.catalog import composer_files
         from .context_work import context_work
         from .sse import TurnRuntimeState
 
@@ -576,9 +577,15 @@ def build_agent_runtime_router(
 
         def read(worker, snapshot):
             owner, _, _ = authenticate(detached, member)
-            result = worker.session_detail(owner, session_id, **turns_query(detached.query_params))
+            query = turns_query(detached.query_params)
+            result = worker.session_detail(owner, session_id, **query)
             authenticate(detached, member)
             worker.revalidate_session_detail(owner, result)
+            if query["turns_cursor"] is None:
+                # On the first page resolve grants on live handles after the
+                # final authentication check. Never read them from an archive.
+                with worker.kb_store.read_snapshot(owner) as db, control_store.connection() as ctl:
+                    result["composerFiles"] = composer_files(db, ctl, owner, session_id)
             return result
 
         return JSONResponse(await context_work(service, pending, read, content=False, index=True))

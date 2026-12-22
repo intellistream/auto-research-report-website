@@ -4,7 +4,7 @@ import { Upload } from "lucide-react";
 import { localFileError, type WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import type { LocalFileQuota } from "./workbench-local-files-types";
 import { fileBytes } from "./workbench-local-files-types";
-import type { FileTransfer } from "./useWorkbenchLocalFiles";
+import type { FileTransfer } from "./workbench-local-files-types";
 export function FileQuota({ quota }: { quota?: LocalFileQuota }) {
   return quota ? <p className="wb-file-quota">单文件上限：PDF {fileBytes(quota.limits.singleFileBytes.pdf)}，TXT {fileBytes(quota.limits.singleFileBytes.txt)}，MD {fileBytes(quota.limits.singleFileBytes.md)}，HTML {fileBytes(quota.limits.singleFileBytes.html)}。{(quota.remaining.files < 1 || quota.remaining.bytes < 1) && <><br />当前剩余上传额度不足：{fileBytes(quota.remaining.bytes)} / {quota.remaining.files} 件。</>}</p> : null;
 }

@@ -373,6 +373,22 @@ TXT/MD/HTML 的行号、标题和选区仍逐段保留。`local_files_read` 与
 普通检索使用当前版本；历史选择及回跳固定到原版本。知识树、位置、页信息、覆盖、
 FTS 与 ready 状态在同一个事务发布；派生 search_text 和 external-content FTS 保留。
 
+会话详情的第一页附带 `composerFiles`，按创建时间倒序列出当前可见的至多 100 份附件。
+每项含标识、文件名、处理状态、阶段、版本、错误和页数摘要。刷新使用
+`GET /api/agent/local-files?view=composer&sessionId=…`，服务端重新核对范围。
+绑定、哈希、详细诊断及限额按管理或上传操作分别读取。
+
+`GET /api/agent/local-files/{fileId}/content` 带 `page` 时必须同时提供
+`parseVersion`。页号从 1 开始，`offset`、`limit`、`total` 仅作用于该页。
+返回 `fileId`、`parseVersion`、`page`、`segments` 及分页字段。已知物理页数
+范围内的缺字页允许零条结果。页码超界返回 404，原版本不可用返回 409。
+
+新 TXT 位置的 `originalStart` 和 `originalEnd` 使用原文统一换行后的 Unicode
+码点偏移，左闭右开。选择原文时，`GET /api/agent/local-files/{fileId}/text-position`
+按 `sessionId`、`parseVersion`、`start`、`end` 返回首个重叠正文片段 `segment`。
+旧版本缺少绝对位置时按已发布顺序在原件中定位，保持既有 ID。保存笔记仍须逐条
+验证原文摘录和授权。定位索引只包含派生键，可以随所有者库重建。
+
 旧库迁移先核对两份正文/标题及当前 coverage 的一致性，补入缺失的当前版本记录，
 再拆分共用页信息并删除重复字段；所有 ID、版本、顺序和来源关系保持不变。
 安装使用 savepoint，不隐式提交外层事务；数据差异或 SQL 失败回滚整笔迁移后可重试，

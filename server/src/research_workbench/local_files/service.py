@@ -13,8 +13,10 @@ from time import time
 from uuid import UUID, uuid4
 
 from ..interactive_writes import fenced
+from .catalog import bindings_by_file, stale_bindings
+from .content import pdf_segments, segment, text_position
 from .errors import fail
-from .policy import allowed, citation_fields
+from .policy import LIVE_FILES, allowed, visible_scope
 
 DEFAULT_LIMITS = dict(
     singleFileBytes=dict(pdf=20 * 1048576, txt=2 * 1048576, md=2 * 1048576, html=2 * 1048576),
@@ -141,6 +143,40 @@ class LocalFileService:
             finally:
                 os.close(descriptor)
 
+    def original_descriptor(self, owner, file):
+        descriptor = None
+        try:
+            with self.directory(owner) as directory:
+                try:
+                    descriptor = os.open(
+                        file["file_id"] + ".raw", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory
+                    )
+                except FileNotFoundError:
+                    raise fail("not_found") from None
+            info = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_size != file["byte_length"]
+            ):
+                raise fail("storage_unavailable")
+            return os.fdopen(descriptor, "rb"), info
+        except BaseException:
+            if descriptor is not None:
+                os.close(descriptor)
+            raise
+
+    def original_text(self, owner, file):
+        from .parsing import MAX_CHARS, decode
+
+        source, _ = self.original_descriptor(owner, file)
+        with source:
+            # Any valid publication is bounded by the TXT parser's character limit.
+            raw = source.read(MAX_CHARS * 4 + 5)
+            if len(raw) != file["byte_length"] or hashlib.sha256(raw).hexdigest() != file["sha256"]:
+                raise fail("storage_unavailable")
+            return decode(raw)
+
     def target(self, owner, value):
         if type(value) is not dict:
             raise fail("invalid_request")
@@ -173,9 +209,10 @@ class LocalFileService:
             raise fail("invalid_request")
         return scope, target
 
-    def _get(self, db, file_id, *, deleted=False):
+    def _get(self, db, file_id, *, deleted=False, diagnostics=True):
+        table = "local_files_read" if diagnostics else "local_files"
         row = db.execute(
-            "SELECT * FROM local_files_read WHERE file_id=?", (uuid_value(file_id),)
+            f"SELECT * FROM {table} WHERE file_id=?", (uuid_value(file_id),)
         ).fetchone()
         if row is None:
             raise fail("not_found")
@@ -183,8 +220,10 @@ class LocalFileService:
             raise fail("source_deleted")
         return row
 
-    def authorize(self, owner, db, file_id, *, session_id=None, study_id=None, manage=False):
-        row = self._get(db, file_id)
+    def authorize(
+        self, owner, db, file_id, *, session_id=None, study_id=None, manage=False, diagnostics=False
+    ):
+        row = self._get(db, file_id, diagnostics=diagnostics)
         if manage and session_id is None and study_id is None:
             return row
         if session_id is None and study_id is None:
@@ -200,16 +239,9 @@ class LocalFileService:
                 raise fail("file_scope_unavailable")
         return row
 
-    def _view(self, db, row):
-        bindings = []
-        for b in db.execute(
-            "SELECT * FROM local_file_bindings WHERE file_id=? ORDER BY created_at,binding_id",
-            (row["file_id"],),
-        ):
-            item = dict(bindingId=b["binding_id"], scope=b["scope"])
-            if b["scope"] != "global":
-                item["sessionId" if b["scope"] == "session" else "studyId"] = b["target_id"]
-            bindings.append(item)
+    def _view(self, db, row, bindings=None):
+        if bindings is None:
+            bindings = bindings_by_file(db, [row["file_id"]])[row["file_id"]]
         return dict(
             fileId=row["file_id"],
             filename=row["filename"],
@@ -236,6 +268,7 @@ class LocalFileService:
                 session_id=session_id,
                 study_id=study_id,
                 manage=session_id is None and study_id is None,
+                diagnostics=True,
             )
             return dict(file=self._view(db, row))
 
@@ -268,23 +301,21 @@ class LocalFileService:
             )
 
     def list(self, owner, *, session_id=None, study_id=None, limit=50, offset=0):
-        if session_id:
-            self.target(owner, dict(scope="session", sessionId=session_id))
-        if study_id:
-            self.target(owner, dict(scope="study", studyId=study_id))
+        if session_id is not None:
+            session_id = uuid_value(session_id)
+        if study_id is not None:
+            study_id = uuid_value(study_id)
         self.prune_bindings(owner)
-        with self.kb.connection(owner) as db, self.control.connection() as control:
-            actual_study = study_id
-            if session_id:
-                actual_study = db.execute(
-                    "SELECT study_id FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL",
-                    (session_id,),
-                ).fetchone()[0]
+        with self.kb.read_snapshot(owner) as db, self.control.connection() as control:
             where = "f.deleted_at IS NULL"
             parameters = ()
             if session_id or study_id:
-                where += " AND EXISTS (SELECT 1 FROM local_file_bindings b WHERE b.file_id=f.file_id AND (b.scope='global' OR (b.scope='session' AND b.target_id=?) OR (b.scope='study' AND b.target_id=?)))"
-                parameters = (session_id or "", actual_study or "")
+                where = LIVE_FILES
+                parameters = visible_scope(
+                    db, session_id, study_id=study_id, control=control, owner=owner
+                )
+                if parameters is None:
+                    raise fail("not_found")
             total = db.execute(
                 "SELECT count(*) FROM local_files f WHERE " + where, parameters
             ).fetchone()[0]
@@ -294,38 +325,17 @@ class LocalFileService:
                 + " ORDER BY f.created_at DESC,f.file_id LIMIT ? OFFSET ?",
                 (*parameters, limit, offset),
             ).fetchall()
-            rows = [
-                r
-                for r in rows
-                if not (session_id or study_id)
-                or allowed(
-                    db, r["file_id"], session_id, study_id=study_id, control=control, owner=owner
-                )
-            ]
+            bindings = bindings_by_file(db, [r["file_id"] for r in rows])
             return dict(
-                files=[self._view(db, r) for r in rows], total=total, limit=limit, offset=offset
+                files=[self._view(db, r, bindings[r["file_id"]]) for r in rows],
+                total=total,
+                limit=limit,
+                offset=offset,
             )
 
     def prune_bindings(self, owner):
         with self.kb.connection(owner) as db, self.control.connection() as control:
-            stale = [
-                b["binding_id"]
-                for b in db.execute("SELECT * FROM local_file_bindings WHERE scope!='global'")
-                if (
-                    b["scope"] == "session"
-                    and not db.execute(
-                        "SELECT 1 FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL",
-                        (b["target_id"],),
-                    ).fetchone()
-                )
-                or (
-                    b["scope"] == "study"
-                    and not control.execute(
-                        "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?",
-                        (b["target_id"], owner),
-                    ).fetchone()
-                )
-            ]
+            stale = stale_bindings(db, control, owner)
         if stale:
             self._drop_bindings(owner, stale)
 
@@ -685,22 +695,41 @@ class LocalFileService:
             ).fetchone()
             if row is None:
                 raise fail("location_unavailable")
-            return dict(
-                segment=dict(
-                    resourceId=row["node_id"],
-                    text=row["text"],
-                    title=row["title"],
-                    **citation_fields(db, row["node_id"]),
-                )
+            return dict(segment=segment(row))
+
+    def text_position(self, owner, file_id, session_id, version, start, end):
+        with self.kb.read_snapshot(owner) as db:
+            file = self.authorize(owner, db, file_id, session_id=session_id)
+            if file["format"] != "txt" or not file["parse_version"]:
+                raise fail("invalid_request")
+            result = text_position(
+                db, file["file_id"], version, start, end, lambda: self.original_text(owner, file)
             )
+        # An old publication may have required a read of its original bytes.
+        with self.kb.connection(owner) as db:
+            self.authorize(owner, db, file_id, session_id=session_id)
+        return dict(segment=result)
 
     def content(
-        self, owner, file_id, *, session_id=None, manage=False, version=None, limit=50, offset=0
+        self,
+        owner,
+        file_id,
+        *,
+        session_id=None,
+        manage=False,
+        version=None,
+        limit=50,
+        offset=0,
+        page=None,
     ):
-        with self.kb.connection(owner) as db:
-            file = self.authorize(owner, db, file_id, session_id=session_id, manage=manage)
+        with self.kb.read_snapshot(owner) as db:
+            file = self.authorize(
+                owner, db, file_id, session_id=session_id, manage=manage, diagnostics=page is None
+            )
             if file["parse_version"] is None:
                 raise fail("file_not_ready")
+            if page is not None:
+                return pdf_segments(db, file, version, page, limit, offset)
             version = version or file["parse_version"]
             rows = db.execute(
                 "SELECT * FROM local_file_locations_read WHERE file_id=? AND parse_version=? ORDER BY ordinal LIMIT ? OFFSET ?",
@@ -717,17 +746,10 @@ class LocalFileService:
                 (file_id, version),
             ).fetchone()
             return dict(
+                fileId=file_id,
                 file=self._view(db, file),
                 parseVersion=version,
-                segments=[
-                    dict(
-                        resourceId=r["node_id"],
-                        text=r["text"],
-                        title=r["title"],
-                        **citation_fields(db, r["node_id"]),
-                    )
-                    for r in rows
-                ],
+                segments=[segment(r) for r in rows],
                 total=total,
                 limit=limit,
                 offset=offset,

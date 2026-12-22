@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WorkbenchLocalFileUploadPanel from "./WorkbenchLocalFileUploadPanel";
 import WorkbenchLocalFilesPanel from "./WorkbenchLocalFilesPanel";
-import { useWorkbenchLocalFiles, type FileTransfer } from "./useWorkbenchLocalFiles";
+import { useScopedLocalFiles } from "./workbench/useScopedLocalFiles";
+import type { FileTransfer } from "./workbench-local-files-types";
 import { AgentApiError, selectionPageCount } from "./workbench-agent-contracts";
 import type { WorkbenchLocalFilesApi } from "./workbench-local-files-api";
 import type { LocalFileQuota, LocalFileRecord } from "./workbench-local-files-types";
@@ -57,9 +58,9 @@ describe("upload view", () => {
     });
     api.detail.mockReturnValue(new Promise(resolve => { ready = resolve; }));
     function Harness() {
-      const files = useWorkbenchLocalFiles(asApi(api), "s1", true);
+      const files = useScopedLocalFiles(asApi(api), null, "s1", "a", true, () => true, () => true, []);
       return <WorkbenchLocalFileUploadPanel {...props} api={asApi(api)} transfers={files.transfers.filter(item => item.batchId === "this")}
-        onUpload={selected => files.upload(selected, { sessionId: "s1" }, "this")} onRetry={item => void files.retryTransfer(item)} onDismiss={files.dismissTransfer} />;
+        onUpload={selected => files.upload(selected, { sessionId: "s1" }, "this", () => true)} onRetry={item => void files.retryTransfer(item)} onDismiss={files.dismissTransfer} />;
     }
     render(<Harness />); await screen.findByText(/TXT 2.0 MiB/);
     const selected = new File(["test"], "本次.txt");
