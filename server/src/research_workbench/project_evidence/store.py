@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import Field, model_validator
 
+from ..agent_runtime.access import AgentAccess
 from ..research.errors import ResearchError
 from ..research_contracts import (
     Conditions,
@@ -21,7 +22,7 @@ from ..research_contracts import (
     normalize_pr_key,
     parse_arxiv_id,
 )
-from .resolver import fail
+from .resolver import EvidenceResolver, fail
 
 
 class AddEvidence(StrictContract):
@@ -59,14 +60,15 @@ def canonical(value):
 
 
 class ProjectEvidenceStore:
-    def __init__(self, runtime_router, research_store, resolver, *, clock):
-        self.authenticate = runtime_router.authenticate
-        self.ledger = runtime_router.service.ledger
-        self.control = runtime_router.service.control_store
-        self.kb = runtime_router.service.kb_store
-        self.research = research_store
+    def __init__(self, access: AgentAccess, resolver: EvidenceResolver):
+        self.session_access = access
+        self.authenticate = access.authenticate
+        self.ledger = access.ledger
+        self.control = self.ledger.control_store
+        self.kb = self.ledger.kb_store
+        self.research = resolver.research
         self.resolver = resolver
-        self.clock = clock
+        self.clock = self.ledger.clock
 
     def _context(self, request, member, project, *, write=False):
         # The owner always comes from the real session, never the body/query.

@@ -4,10 +4,11 @@ import asyncio
 import re
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from ..agent_runtime.access import AgentAccess
 from ..agent_runtime.api import strict_body
 from ..agent_runtime.sse import AgentRuntimeError
 from ..project_evidence.api import EvidenceRoute, parameters
@@ -20,6 +21,7 @@ from ..research_contracts import (
     SkillArtifact,
     SkillRunView,
 )
+from ..service_router import ServiceRouter
 from . import paper_dossier, slide_export
 from . import research_turns as turns
 from .artifact_store import ArtifactStore
@@ -37,32 +39,29 @@ class SkillStartResolution(BaseModel):
     run: SkillRunView | None
 
 
+class SkillRunRouter(ServiceRouter[ArtifactStore]):
+    def __init__(self, store: ArtifactStore, runner: WorkflowRunner):
+        super().__init__(store, prefix="/api/agent", route_class=EvidenceRoute)
+        self.runner = runner
+
+
 def build_skill_run_router(
     *,
-    runtime_router,
+    access: AgentAccess,
+    resolver: EvidenceResolver,
     member_dependency,
-    research_store,
-    public_resolver=None,
-    clock,
     executor=None,
     timeouts=None,
     poll_seconds=0.25,
     defer_execution=False,
-):
-    resolver = EvidenceResolver(
-        runtime_router.service.kb_store,
-        research_store,
-        public_resolver=public_resolver,
-        clock=clock,
-    )
-    store = ArtifactStore(runtime_router, research_store, resolver, clock=clock)
+) -> SkillRunRouter:
+    store = ArtifactStore(access, resolver)
     store.paper_window = getattr(getattr(executor, "config", None), "context_window_tokens", 128000)
     store.paper_request_bytes = getattr(
         getattr(executor, "config", None), "max_request_bytes", 128 * 1024
     )
     runner = WorkflowRunner(store, executor, timeouts=timeouts)
-    router = APIRouter(prefix="/api/agent", route_class=EvidenceRoute)
-    router.service, router.runner = store, runner
+    router = SkillRunRouter(store, runner)
 
     async def identity(request, member, *, write=False, stream=False):
         return await asyncio.to_thread(store.identity, request, member, write=write, stream=stream)

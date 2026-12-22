@@ -36,7 +36,6 @@ from ..agent_storage.user_kb_store import _regular_file
 from ..retrieval.tree_builder import build_search_text
 from .reference_contract import uuid_id
 from .sse import AgentRuntimeError, fail, utc_iso
-from .workers import optional_attribute
 
 _DELETE_INTENT = "@session-v1:delete:"
 _REWRITE_INTENT = "@session-v1:rewrite:"
@@ -142,19 +141,11 @@ def closing_cold_records(records):
 
 
 def _record_session_revocation(runtime, owner_user_id, session_id, recorder=None):
-    """Optional Track 1 journal, written before private denial/erasure.
+    """The revocation must be durable before private denial or erasure."""
+    if recorder is None:
+        from ..agent_storage.revocation_log import record_revocation
 
-    Hooks are synchronous durable writes. Failure is fail-closed; only absence of
-    the pre-merge module is tolerated. An injectable hook uses the same keywords.
-    """
-    if recorder is None:
-        recorder = optional_attribute(
-            "research_workbench.agent_storage.revocation_log",
-            "record_revocation",
-            legacy_modules=("research_workbench.agent_storage",),
-        )
-    if recorder is None:
-        return
+        recorder = record_revocation
     revocation_dir = getattr(runtime.kb_store, "revocation_dir", None) or getattr(
         runtime, "revocation_dir", None
     )

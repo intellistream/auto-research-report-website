@@ -180,3 +180,62 @@ def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reade
     manager.reload_if_changed()
     assert manager.summary()["degraded"]
     assert client.get("/").content == new.content
+
+
+def test_research_entry_serves_a_private_shell_in_one_request(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from fastapi import APIRouter
+
+    from research_workbench import app as host
+    from research_workbench.auth import AuthConfig
+    from research_workbench.config import WorkbenchConfig
+    from research_workbench.reader_delivery import BOOTSTRAP, MOUNT, ROUTES
+
+    web = tmp_path / "web"
+    files = fixture()
+    files[REPORTS[0]] = encode(dict(schemaVersion=1, days={}))
+    files[REPORTS[1]] = encode(dict(schemaVersion=1, entries=[]))
+    config = dict(labels={}, related=[])
+    seed = ReaderIndex(files.__getitem__, **config).seed
+    files["reader/config.json"] = encode(config)
+    files["reader/render.cjs"] = b""
+    files["index.html"] = b"".join(
+        (
+            b"<html lang='zh'>",
+            BOOTSTRAP,
+            b"void 0",
+            END,
+            ROUTES,
+            encode({"/research": []}),
+            END,
+            START,
+            encode(seed),
+            END,
+            MOUNT,
+            b"</html>",
+        )
+    )
+    web_build(web, files)
+    data = tmp_path / "private"
+    data.mkdir(mode=0o700)
+    cfg = WorkbenchConfig(ORIGIN, data, web_dir=web, minimum_free_bytes=0)
+    with closing(sqlite3.connect(cfg.database)) as db:
+        db.execute("CREATE TABLE wb_runtime_meta(key TEXT, value TEXT)")
+    worker = SimpleNamespace(start=lambda: None, stop=lambda: None, ready=lambda: True)
+    service = SimpleNamespace(router=APIRouter(), site_budget=object())
+    monkeypatch.setattr(host, "_prepare_directory", lambda _: None)
+    monkeypatch.setattr(host, "_services", lambda *_: (service, service, worker, service))
+    monkeypatch.setattr(host, "_maintenance", lambda *_: None)
+    app = host.create_app(
+        config=cfg, auth_config=AuthConfig(ORIGIN, "test", "test", bootstrap_github_id=1)
+    )
+    with TestClient(app, base_url=ORIGIN, follow_redirects=False) as client:
+        for path in ("/research", "/research?session=private"):
+            result = client.get(path)
+            assert result.status_code == 200
+            assert result.headers["cache-control"] == "no-store"
+            assert result.headers["content-type"].startswith("text/html")
+            assert "session=private" not in result.text
+        assert client.get("/research/unknown").status_code == 404

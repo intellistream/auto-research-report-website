@@ -417,7 +417,7 @@ def test_generation_material_requires_a_report_view_and_text(tmp_path, route, el
 def test_composed_app_keeps_public_resolver_and_phase2d_services(worlds, sealed, monkeypatch):
     """Exercise the merge boundary through real app composition, auth and SQLite."""
     _, target, _, static = sealed
-    app_module = importlib.import_module("research_workbench.app")
+    app_module = importlib.import_module("research_workbench.public_content_source")
     # Supply a sealed public artifact without a full frontend build. Routing,
     # resolver, authentication, Notes transactions and workers remain real.
     monkeypatch.setattr(
