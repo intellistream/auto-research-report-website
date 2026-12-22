@@ -5,6 +5,7 @@ import { lstat, mkdir, readdir, readFile, rename, writeFile } from "node:fs/prom
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync, gunzipSync } from "node:zlib";
+import { retainAssets } from "./retain-web-assets.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -49,7 +50,7 @@ export function isAllowedWebsiteOrigin(origin) {
   return typeof origin === "string" && allowedWebsiteOrigins.has(origin);
 }
 
-export async function sealBuild(directory, sourceCommit) {
+export async function sealBuild(directory, sourceCommit, previous = []) {
   if (!/^[a-f0-9]{40}$/.test(sourceCommit)) throw new Error("A full reviewed Git SHA is required.");
   const files = new Map();
   async function visit(folder) {
@@ -71,6 +72,7 @@ export async function sealBuild(directory, sourceCommit) {
   }
   await visit(directory);
   if (!files.has("index.html")) throw new Error("The workbench entry is missing.");
+  const retainedAssets = await retainAssets(directory, files, previous);
   const encodings = new Map();
   // Finish validating every original path before creating any reserved output.
   for (const [relative, identitySha256] of [...files].sort(compareEntries)) {
@@ -94,12 +96,13 @@ export async function sealBuild(directory, sourceCommit) {
   const receipt = {
     format: "research-workbench-web-v1", mode: "workbench", api: "same-origin",
     base: "/", sourceCommit, files: Object.fromEntries([...files].sort(compareEntries)),
+    ...(Object.keys(retainedAssets).length ? { retainedAssets } : {}),
   };
   await writeFile(path.join(directory, "workbench-release.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
   return receipt;
 }
 
-export async function buildWorkbench(output) {
+export async function buildWorkbench(output, previous = []) {
   if (!path.isAbsolute(output) || path.parse(output).root === output) throw new Error("Use a dedicated absolute output directory.");
   try { await lstat(output); throw new Error("The output must not already exist; artifacts are immutable."); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
@@ -128,15 +131,23 @@ export async function buildWorkbench(output) {
   if (execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim()) {
     throw new Error("The build changed source files; review and commit them before packaging.");
   }
-  await sealBuild(staging, sourceCommit);
+  await sealBuild(staging, sourceCommit, previous);
   await rename(staging, output);
   return { directory: output, sourceCommit, mode: "workbench", api: "same-origin", deployed: false };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    if (process.argv.length !== 4 || process.argv[2] !== "--output") throw new Error("Usage: node scripts/build-workbench.mjs --output /absolute/new-artifact-directory");
-    console.log(JSON.stringify(await buildWorkbench(process.argv[3]), null, 2));
+    const [flag, output, ...inputs] = process.argv.slice(2);
+    const previous = [];
+    if (flag !== "--output" || !output || inputs.length % 3 || inputs.length > 6) {
+      throw new Error("Usage: node scripts/build-workbench.mjs --output /absolute/new-artifact-directory [--retain /previous/web receipt-sha256] ...");
+    }
+    for (let i = 0; i < inputs.length; i += 3) {
+      if (inputs[i] !== "--retain") throw new Error("Expected --retain before a previous release.");
+      previous.push({ directory: inputs[i + 1], sha256: inputs[i + 2] });
+    }
+    console.log(JSON.stringify(await buildWorkbench(output, previous), null, 2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Workbench build failed.");
     process.exitCode = 1;
