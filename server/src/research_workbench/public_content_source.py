@@ -188,12 +188,11 @@ def project_topic(report):
     return blocks
 
 
-def resolve_document(identity, anchor, document, expected_text=None):
+def project_document(identity, document, *, analysis=False):
+    """Project the exact text and pointer coordinates used to replay a citation."""
     kind, key, version = parse_source_identity(identity)
     if not isinstance(document, dict):
         raise SourceResolutionError("source_unavailable")
-    pointer, start, last, end = decode_public_anchor(anchor)
-    analysis = kind == "topic" and pointer.startswith("/analysis/")
     if kind == "page":
         if document.get("page") != key:
             raise SourceResolutionError("version_mismatch")
@@ -215,6 +214,10 @@ def resolve_document(identity, anchor, document, expected_text=None):
         raise SourceResolutionError("version_mismatch")
     else:
         blocks = project_daily(document) if kind == "daily" else project_topic(document)
+    return blocks
+
+
+def _excerpt(blocks, pointer, start, last, end, expected_text=None):
     if pointer not in blocks or (last or pointer) not in blocks:
         raise SourceResolutionError("position_mismatch")
     if start > len(blocks[pointer]) or end > len(blocks[last or pointer]):
@@ -241,6 +244,16 @@ def resolve_document(identity, anchor, document, expected_text=None):
         raise SourceResolutionError("quote_mismatch")
     if any(re.search(r"[\ud800-\udfff]", blocks[key]) for key in selected_keys):
         raise SourceResolutionError("invalid_unicode")
+    return excerpt
+
+
+def resolve_document(identity, anchor, document, expected_text=None):
+    kind, _, _ = parse_source_identity(identity)
+    pointer, start, last, end = decode_public_anchor(anchor)
+    blocks = project_document(
+        identity, document, analysis=kind == "topic" and pointer.startswith("/analysis/")
+    )
+    excerpt = _excerpt(blocks, pointer, start, last, end, expected_text)
     extra = {}
     if kind == "page":
         first_row = document["blocks"][int(pointer.split("/")[-1])]
@@ -268,7 +281,7 @@ class PublicSourceResolver:
         self.live_manager = live_manager
 
     @contextmanager
-    def snapshot(self, *, website_asset=False, feedback_page=False):
+    def snapshot(self, *, website_asset=False, feedback_page=False, with_reader=False):
         """One sealed publication lease for a bounded read operation."""
         snapshot, root = None, None
         try:
@@ -283,8 +296,18 @@ class PublicSourceResolver:
                 root, files = SafeDirectory(self.static.directory), self.static.files
             else:
                 raise SourceResolutionError("source_unavailable")
-            yield root, files
-        except SourceResolutionError:
+            if with_reader:
+                # Take the prepared model from this exact lease. Calling
+                # static.publication() here could acquire a newer generation.
+                reader = (
+                    getattr(snapshot, "reader", None)
+                    if snapshot
+                    else getattr(getattr(self.static, "reader", None), "fallback", None)
+                )
+                yield root, files, reader
+            else:
+                yield root, files
+        except (SourceResolutionError, TimeoutError):
             raise
         except (ValueError, KeyError, TypeError, OSError):
             raise SourceResolutionError("source_unavailable") from None
@@ -312,10 +335,15 @@ class PublicSourceResolver:
         """Return the validated excerpt and its document from one publication lease."""
         return self._resolve(target)
 
-    def _resolve(self, target, expected_text=None, *, for_generation=False):
+    def verified_text(self, target, expected_text=None):
+        """Verify bytes on every read. Reuse only the sealed, exact text projection."""
+        resolved, _ = self._resolve(target, expected_text, text_only=True)
+        return resolved["highlightText"]
+
+    def _resolve(self, target, expected_text=None, *, for_generation=False, text_only=False):
         identity, anchor = target.get("dailyReportId"), target.get("anchor")
         kind, key, version = parse_source_identity(identity)
-        pointer, _, _, _ = decode_public_anchor(anchor)
+        pointer, start, last, end = decode_public_anchor(anchor)
         analysis = kind == "topic" and pointer.startswith("/analysis/")
         folder = key if kind == "daily" else f"topic-reports/{key}"
         path = f"word-reports/{folder}/{version}/report.json"
@@ -325,9 +353,12 @@ class PublicSourceResolver:
         if kind == "page":
             path = f"feedback-pages/documents/{version}.json"
         website_asset = analysis or kind == "page"
-        with self.snapshot(website_asset=website_asset, feedback_page=kind == "page") as (
+        with self.snapshot(
+            website_asset=website_asset, feedback_page=kind == "page", with_reader=True
+        ) as (
             root,
             files,
+            reader,
         ):
             metadata = files.get(path)
             if metadata is None:
@@ -336,6 +367,11 @@ class PublicSourceResolver:
             digest = hashlib.sha256(raw).hexdigest()
             if digest != metadata["sha256"] or (website_asset and digest != version):
                 raise SourceResolutionError("artifact_mismatch")
+            if text_only and not analysis and getattr(reader, "search", None):
+                blocks = reader.search.projected.get(identity)
+                if blocks is not None:
+                    excerpt = _excerpt(blocks, pointer, start, last, end, expected_text)
+                    return {"highlightText": excerpt}, None
             document = strict_json_loads(raw)
             result = resolve_document(identity, anchor, document, expected_text)
             if for_generation and kind == "page":

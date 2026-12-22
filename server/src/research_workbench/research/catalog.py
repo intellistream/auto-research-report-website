@@ -468,41 +468,58 @@ class CatalogStoreMixin:
                 (delivery["job_id"],),
             )
 
-    def _login(self, conn, owner, *, username=False):
-        if conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_auth_members'"
-        ).fetchone():
-            columns = {row[1] for row in conn.execute("PRAGMA table_info(wb_auth_members)")}
-            field = "username" if username and "username" in columns else "github_login"
-            if not username and "auth_provider" in columns:
-                field = "CASE WHEN auth_provider='local' THEN NULL ELSE github_login END"
-            row = conn.execute(
-                f"SELECT {field} FROM wb_auth_members WHERE user_id=?", (owner,)
-            ).fetchone()
-            return (row[0] or None) if row else None
-        return None
+    @staticmethod
+    def _artifact_formats(conn, rows):
+        ids = [r["report_id"] for r in rows if r["content_state"] == "ready"]
+        result = {key: [] for key in ids}
+        if ids:
+            marks = ",".join("?" for _ in ids)
+            for report, fmt in conn.execute(
+                f"SELECT report_id,format FROM wb_research_artifacts WHERE report_id IN ({marks}) AND state='ready'",
+                ids,
+            ):
+                result[report].append(fmt)
+        return result
 
-    def _report_payload(self, conn, row):
+    @staticmethod
+    def _member_names(conn, rows):
+        owners = {r["owner_user_id"] for r in rows}
+        if not owners:
+            return {}
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(wb_auth_members)")}
+        if not columns:
+            return {}
+        # Some independent archive databases predate local logins.
+        login = (
+            "CASE WHEN auth_provider='local' THEN NULL ELSE github_login END"
+            if "auth_provider" in columns
+            else "github_login"
+        )
+        username = "username" if "username" in columns else "github_login"
+        marks = ",".join("?" for _ in owners)
+        return {
+            owner: (github or None, name or None)
+            for owner, github, name in conn.execute(
+                f"SELECT user_id,{login},{username} FROM wb_auth_members WHERE user_id IN ({marks})",
+                tuple(owners),
+            )
+        }
+
+    def _report_payload(self, row, names, available):
         archived = self.clock() >= row["user_readable_until"] or row["archive_state"] == "archived"
         quality = json.loads(row["quality_summary_json"])
-        formats = (
-            {
-                a[0]: f"{ADMIN_REPORTS}/{row['report_id']}/report.{a[0]}"
-                for a in conn.execute(
-                    "SELECT format FROM wb_research_artifacts WHERE report_id=? AND state='ready'",
-                    (row["report_id"],),
-                )
-            }
-            if row["content_state"] == "ready"
-            else {}
-        )
+        formats = {
+            fmt: f"{ADMIN_REPORTS}/{row['report_id']}/report.{fmt}"
+            for fmt in available.get(row["report_id"], ())
+        }
+        github, username = names.get(row["owner_user_id"], (None, None))
         return dict(
             id=row["report_id"],
             reportId=row["report_id"],
             jobId=row["job_id"],
             userId=row["owner_user_id"],
-            githubLogin=self._login(conn, row["owner_user_id"]),
-            username=self._login(conn, row["owner_user_id"], username=True),
+            githubLogin=github,
+            username=username,
             studyId=row["study_id"],
             studyName=row["study_name_snapshot"],
             number=row["job_number"],
@@ -534,14 +551,18 @@ class CatalogStoreMixin:
                 report_id,
                 target=row["owner_user_id"],
             )
-            return self._report_payload(conn, row)
+            return self._report_payload(
+                row, self._member_names(conn, [row]), self._artifact_formats(conn, [row])
+            )
 
-    def _record_payload(self, conn, row):
+    @staticmethod
+    def _record_payload(row, names):
+        github, username = names.get(row["owner_user_id"], (None, None))
         return dict(
             id=row["id"],
             userId=row["owner_user_id"],
-            githubLogin=self._login(conn, row["owner_user_id"]),
-            username=self._login(conn, row["owner_user_id"], username=True),
+            githubLogin=github,
+            username=username,
             studyId=row["study_id"],
             studyName=row["study_name"],
             number=row["number"],
@@ -582,7 +603,7 @@ class CatalogStoreMixin:
                 row["id"],
                 target=row["owner_user_id"],
             )
-            return self._record_payload(conn, row)
+            return self._record_payload(row, self._member_names(conn, [row]))
 
     def _filters(
         self,
@@ -715,8 +736,10 @@ class CatalogStoreMixin:
                     row["report_id"],
                     target=row["owner_user_id"],
                 )
+            names = self._member_names(conn, rows[:limit])
+            formats = self._artifact_formats(conn, rows[:limit])
             return dict(
-                reports=[self._report_payload(conn, r) for r in rows[:limit]],
+                reports=[self._report_payload(r, names, formats) for r in rows[:limit]],
                 next_cursor=next_cursor(rows, limit, filters, "finished_at", "report_id"),
             )
 
@@ -781,7 +804,8 @@ class CatalogStoreMixin:
                     row["id"],
                     target=row["owner_user_id"],
                 )
+            names = self._member_names(conn, rows[:limit])
             return dict(
-                jobs=[self._record_payload(conn, r) for r in rows[:limit]],
+                jobs=[self._record_payload(r, names) for r in rows[:limit]],
                 next_cursor=next_cursor(rows, limit, filters, "created_at", "id"),
             )

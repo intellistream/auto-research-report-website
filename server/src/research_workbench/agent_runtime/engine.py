@@ -224,6 +224,8 @@ class SkillContext:
         different worker. The tool itself runs outside this loop, exactly once.
         Release the lock before waiting so reconnect and cancellation can win.
         """
+        from .context_work import context_work
+
         state, service = self.state, self.runtime.service
         while True:
             async with state.lock:
@@ -231,7 +233,15 @@ class SkillContext:
                     raise asyncio.CancelledError
                 if state.allow_new_side_effects:
                     try:
-                        return await self.run_sync(operation, content=False)
+                        return await context_work(
+                            service,
+                            state,
+                            lambda worker, snapshot: operation(
+                                SkillContext(worker.skills, snapshot, self.call_id)
+                            ),
+                            content=False,
+                            reuse_store=True,
+                        )
                     except AgentRuntimeError as error:
                         if error.code != "stream_conflict":
                             raise
@@ -2302,25 +2312,26 @@ class SkillRuntime:
             )
             data["truncated"] |= page["truncated"]
             originals = {item["resourceId"]: item for item in page["results"]}
+            selected = [originals[item["resourceId"]] for item in data["results"]]
+
+            def register(context):
+                from .public_provenance import register as register_sources
+
+                service = context.runtime.service
+                service.check_side_effects(context.state)
+                return register_sources(
+                    service, context.state, ((item["target"], item["text"]) for item in selected)
+                )
+
+            keys = await context.journal_write(register)
             context.state.public_sources.update(
                 {
-                    item["resourceId"]: dict(
-                        originals[item["resourceId"]],
-                        sourceKey=self.service.register_public_source(
-                            context.state, item["target"], originals[item["resourceId"]]["text"]
-                        ),
-                    )
-                    for item in data["results"]
+                    item["resourceId"]: dict(item, sourceKey=key)
+                    for item, key in zip(selected, keys, strict=True)
                 }
             )
-            self.service.verify_sources(context.state, context.state.source_ids)
             return SkillOutput(
-                data,
-                tuple(
-                    context.state.public_sources[item["resourceId"]]["sourceKey"]
-                    for item in data["results"]
-                ),
-                tuple({"resourceId": item["resourceId"]} for item in data["results"]),
+                data, tuple(keys), tuple({"resourceId": item["resourceId"]} for item in selected)
             )
         results, provenance = [], []
         if provider is not None:
@@ -2737,38 +2748,14 @@ class AgentRuntimeService:
         state.retained_source_ids.difference_update(state.excerpt_source_ids)
 
     def verify_public_source(self, source):
-        """Revalidate durable public provenance for replay, history and derivatives."""
-        try:
-            if self.public_source_resolver is None:
-                return False
-            target = json.loads(source["source_id"])
-            resolved = self.public_source_resolver.resolve(target)
-            return (
-                hashlib.sha256(resolved["highlightText"].encode()).hexdigest()
-                == source["source_version"]
-            )
-        except (SourceResolutionError, ValueError, TypeError, KeyError):
-            return False
+        from .public_provenance import verify
+
+        return verify(self.public_source_resolver, source)
 
     def register_public_source(self, state, target, text):
-        # Reuse existing provenance rows, never store another copy of public text.
-        identity = json.dumps(target, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        version = hashlib.sha256(text.encode()).hexdigest()
-        key = "sealed-public:" + hashlib.sha256(identity.encode()).hexdigest()
-        with self.kb_store.connection(state.owner_user_id) as db:
-            exists = db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
-        if not exists:
-            self.kb_store.upsert_kb_source(
-                state.owner_user_id,
-                source_id=identity,
-                source_key=key,
-                source_type="public_daily",
-                source_version=version,
-                now=self.clock(),
-            )
-        self.track_sources(state, (key,))
-        self.verify_sources(state, (key,))
-        return key
+        from .public_provenance import register
+
+        return register(self, state, [(target, text)])[0]
 
     def verify_sources(
         self,
@@ -2816,7 +2803,9 @@ class AgentRuntimeService:
             try:
                 if self.public_source_resolver is None:
                     raise SourceResolutionError("source_unavailable")
-                self.public_source_resolver.resolve(item["target"], expected_text=item["text"])
+                self.public_source_resolver.verified_text(
+                    item["target"], expected_text=item["text"]
+                )
             except SourceResolutionError:
                 raise fail("not_found") from None
         for chip in state.references:
@@ -3847,8 +3836,15 @@ class AgentRuntimeService:
             if selected_public:
                 if not self.skills.settings(SkillContext(self.skills, state))["use_public_daily"]:
                     raise SkillNotAllowedError()
-                for item in selected_public:
-                    self.register_public_source(state, item["target"], item["highlightText"])
+                from .public_provenance import register
+
+                await SkillContext(self.skills, state).journal_write(
+                    lambda ctx: register(
+                        ctx.runtime.service,
+                        ctx.state,
+                        ((item["target"], item["highlightText"]) for item in selected_public),
+                    )
+                )
             if selected_public or selected_private:
                 evidence.data = dict(
                     evidence.data,

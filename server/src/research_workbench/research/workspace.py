@@ -6,6 +6,7 @@ from uuid import uuid4
 from ..interactive_writes import fenced
 from .catalog import next_cursor, page_cursor
 from .common import _field, _iso
+from .conversation_index import conversation_page, conversation_summary
 from .errors import ResearchError, missing
 from .schema import JOB_SELECT
 
@@ -69,20 +70,17 @@ class WorkspaceStoreMixin:
             (self.clock(), row["owner_user_id"], *args),
         ).fetchone()
         study = self._study(conn, row["owner_user_id"], row["storage_study_id"])
-        return dict(
-            id=row["id"],
-            projectId=row["project_id"],
-            storageStudyId=row["storage_study_id"],
-            name=row["name"],
-            description="",
-            createdAt=_iso(row["created_at"]),
-            updatedAt=_iso(max(row["updated_at"], jobs["updated_at"] if jobs else 0)),
-            expiresAt=self._study_payload(conn, study)["expiresAt"],
-            reportCount=counts[2],
-            activeJobCount=counts[1],
-            requestCount=counts[0],
-            latestJob=self._job_payload(jobs) if jobs else None,
-            legacy=bool(row.get("legacy")),
+        return conversation_summary(
+            dict(
+                row,
+                activity=max(row["updated_at"], jobs["updated_at"] if jobs else 0),
+                requests=counts[0],
+                active=counts[1],
+                reports=counts[2],
+                legacy=row.get("legacy", False),
+            ),
+            self._job_payload(jobs) if jobs else None,
+            self._study_payload(conn, study)["expiresAt"],
         )
 
     def create_conversation(self, user, name, projectId=None, *, idempotency_key):
@@ -145,53 +143,11 @@ class WorkspaceStoreMixin:
         self._page(limit, offset)
         if not isinstance(search, str) or len(search) > 120:
             raise ResearchError("invalid_input", "搜索条件过长。", 422)
-        with self._connection() as conn:
+        with self._connection() as conn, conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
             owner = _field(self._member(conn, user), "user_id")
-            rows = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT * FROM wb_research_conversations WHERE owner_user_id=?", (owner,)
-                )
-            ]
-            # Virtual compatibility conversations never rewrite old study/job/report identities.
-            for study in conn.execute(
-                "SELECT s.* FROM wb_research_studies s WHERE owner_user_id=? AND NOT EXISTS (SELECT 1 FROM wb_research_independent_roots r WHERE r.study_id=s.id) AND EXISTS (SELECT 1 FROM wb_research_jobs j WHERE j.study_id=s.id AND NOT EXISTS (SELECT 1 FROM wb_research_conversation_jobs x WHERE x.job_id=j.id))",
-                (owner,),
-            ):
-                rows.append(
-                    dict(
-                        id="legacy-" + study["id"],
-                        owner_user_id=owner,
-                        storage_study_id=study["id"],
-                        project_id=study["id"],
-                        name="历史报告",
-                        created_at=study["created_at"],
-                        updated_at=study["updated_at"],
-                        legacy=True,
-                    )
-                )
-            result = []
-            for row in rows:
-                try:
-                    study = self._study(conn, owner, row["storage_study_id"])
-                    if (
-                        search.casefold()
-                        not in (
-                            row["name"] + " " + (study["name"] if row["project_id"] else "")
-                        ).casefold()
-                    ):
-                        continue
-                    result.append(self._conversation_payload(conn, row))
-                except ResearchError as exc:
-                    if exc.status != 404:
-                        raise
-            result.sort(key=lambda row: (row["updatedAt"], row["id"]), reverse=True)
-            return dict(
-                conversations=result[offset : offset + limit],
-                total=len(result),
-                limit=limit,
-                offset=offset,
-            )
+            return conversation_page(self, conn, owner, limit, offset, search)
 
     def get_conversation(self, user, conversation_id):
         with self._connection() as conn:
@@ -303,7 +259,9 @@ class WorkspaceStoreMixin:
             self._journal_fact(conn, "job", job_id, owner, job["study_id"], "deleted")
 
     def list_owner_reports(self, user, *, cursor=None, limit=20, report_id=None):
-        with self._connection() as conn:
+        with self._connection() as conn, conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
             owner = _field(self._member(conn, user), "user_id")
             filters = dict(kind="workspace-owner-reports", owner=owner, report=report_id)
             position = page_cursor(cursor, filters, limit)
@@ -325,19 +283,12 @@ class WorkspaceStoreMixin:
                 + " ORDER BY r.finished_at DESC,r.report_id DESC LIMIT ?",
                 (*args, limit + 1),
             ).fetchall()
+            available = self._artifact_formats(conn, rows[:limit])
             result = []
             for row in rows[:limit]:
                 formats = {
-                    a["format"]: "/api/research/studies/"
-                    + row["study_id"]
-                    + "/jobs/"
-                    + row["report_id"]
-                    + "/report."
-                    + a["format"]
-                    for a in conn.execute(
-                        "SELECT format FROM wb_research_artifacts WHERE report_id=? AND state='ready'",
-                        (row["report_id"],),
-                    )
+                    fmt: f"/api/research/studies/{row['study_id']}/jobs/{row['report_id']}/report.{fmt}"
+                    for fmt in available.get(row["report_id"], ())
                 }
                 legacy = (
                     not row["conversation_id"] and row["project_name"] and not row["independent"]
