@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,10 +15,13 @@ test("each runtime research JSON invalidates an otherwise valid reader receipt",
   const base = await mkdtemp(join(tmpdir(), "research-reader-inputs-"));
   const runtime = ["research-atlas.v1.json", "research-audit.v3.json", "research-comparisons.v1.json"];
   try {
-    for (const path of ["src", "public/feedback-pages", "schemas", "topics", "scripts", "data/group-research"])
+    for (const path of ["src", "public/feedback-pages", "schemas", "topics", "data/group-research"])
       await mkdir(join(base, path), { recursive: true });
-    for (const path of ["index.html", "vite.config.ts", "package-lock.json", "scripts/freeze-public-pages.mjs",
-      "scripts/public-feedback-release.mjs", "data/group-research/inference-stage-mapping.v1.json",
+    // Only the public fixtures are mutated. Read the real compiler and its
+    // dependencies instead of maintaining a second release input manifest.
+    for (const path of ["scripts", "server", "workloads"])
+      await symlink(join(repository, path), join(base, path), "junction");
+    for (const path of ["index.html", "vite.config.ts", "package-lock.json", "data/group-research/inference-stage-mapping.v1.json",
       ...runtime.map(name => "data/group-research/" + name)])
       await cp(join(repository, path), join(base, path));
     const index = Buffer.from("{}\n");
