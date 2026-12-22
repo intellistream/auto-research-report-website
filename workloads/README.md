@@ -20,7 +20,9 @@
 - #report 先选要分析的业务指标。用单独的输出长度、完整的四个基础字段或混合会话与检索字段试用。切换接入业务代码和已有日志，检查下载的 workload_trace.py 中 SELECTED 与勾选项一致。
 - #runs 只列出已完成、已回传且当前账号可查看的记录。核对目标、达标状态、成功数、延迟、吞吐和质量。
 
-运行实验使用[负载研究仓 #123](https://github.com/intellistream/llm-workload-mod-evidence/pull/123)和 [benchmark #862](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/pull/862)。网页不会代用户发起推理实验或切换 MOD。
+网页查询、分析、编辑方案和查看已确认的记录都不要求安装 Studio。只在实际构造请求或运行实验时，按「实验与 MCP → 服务器实验」准备环境。组内维护者使用[负载研究仓 #126](https://github.com/intellistream/llm-workload-mod-evidence/pull/126) 和 [benchmark #865](https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/pull/865)。网页不会自动启动推理或切换 MOD。不能直连 GitHub 的服务器可在联网环境取得两仓源码，运行准备脚本时传入 `--benchmark /path/to/benchmark`。
+
+仅测首字时，预检及执行都要加 `--prefill-only`，且事先固定每条的输出上限为 1。精简回执 v3 记录首字观测数、达到上限的次数和有效输入量。用真实的结束状态保留截断记录，不能把一次诊断当成完整生成、质量评分或 MOD 收益验证。v1、v2 继续按原规则读取。
 
 ## 实验结果回传与查看
 
