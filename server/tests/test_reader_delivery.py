@@ -16,6 +16,7 @@ from test_static_cache_and_live_reports import (
 )
 
 from research_workbench.app import _BoundaryFastAPI
+from research_workbench.daily_report_contract import derived_paragraphs
 from research_workbench.reader_delivery import END, START, inline_style, reader_router
 from research_workbench.reader_index import PAGES, REPORTS, UPSTREAM, ReaderIndex, encode
 from research_workbench.report_release import LiveReportsManager, ReleaseValidationError
@@ -188,7 +189,36 @@ def test_bounded_reads_keep_aliases_and_select_current_observation(reader):
 def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reader):
     client, seed, manager, reports = reader
     old = client.get("/")
-    identity, _ = snapshot_build(reports)
+    expected = entry(DAY, "decode", 1, "实时缓存更新")
+
+    def with_entry(data, _manifest):
+        # The shared snapshot is a valid empty v2 report. This scenario needs
+        # one real entry, with matching prose, catalog counts and flow index.
+        block = dict(
+            kind="entry",
+            number=expected["number"],
+            title=expected["title"],
+            workId=expected["workId"],
+            structured=dict(
+                problem="重复读取缓存增加开销。",
+                method="复用已经加载的缓存。",
+                effect_and_boundary="合成样例仅验证发布切换。",
+            ),
+            supplements=[],
+            source_links=[dict(label="原文", url="https://github.com/vllm-project/vllm/pull/1")],
+        )
+        block["paragraphs"] = derived_paragraphs(block)
+        path = f"word-reports/{DAY}/{VERSION}/report.json"
+        report = json.loads(data[path])
+        report["counts"] = dict(upstream=1, ascend=0, papers=0)
+        report["sections"] = [dict(key="decode", title="解码", blocks=[block])]
+        data[path] = encode(report)
+        catalog = json.loads(data[REPORTS[0]])
+        catalog["days"][DAY]["versions"][0]["counts"] = report["counts"]
+        data[REPORTS[0]] = encode(catalog)
+        data[REPORTS[1]] = encode(dict(schemaVersion=1, entries=[expected]))
+
+    identity, _ = snapshot_build(reports, mutate=with_entry)
     activate(reports, identity)
     manager.reload_if_changed()
     assert manager.summary()["activeSnapshotId"] == identity
@@ -203,7 +233,7 @@ def test_catalog_and_lookup_switch_together_and_bad_updates_keep_last_good(reade
     rows = client.post("/api/reader/query", json=dict(kind="command", key=active["key"])).json()[
         "entries"
     ]
-    assert len(rows) == 1 and rows[0]["day"] == DAY
+    assert rows == [expected]
     activate(reports, "c" * 64)
     manager.reload_if_changed()
     assert manager.summary()["degraded"]

@@ -25,6 +25,7 @@
     "indexRequest": "topics.json",
     "staticJson": [
       "server/src/research_workbench/comment_emoji.json",
+      "server/src/research_workbench/daily_text_rules.json",
       "src/inference-stages.json",
       "data/group-research/inference-stage-mapping.v1.json",
       "data/group-research/research-atlas.v1.json",
@@ -47,6 +48,13 @@
       "adapter": "navigation_only",
       "include": [],
       "boundary": "The reader uses these Unicode emoji and labels only for the comment picker. They contribute no community PR observations."
+    },
+    {
+      "id": "daily-report-text-contract",
+      "path": "server/src/research_workbench/daily_text_rules.json",
+      "adapter": "navigation_only",
+      "include": [],
+      "boundary": "Shared Unicode validation data for the public daily reader. It is not a research source and contributes no PR observations."
     },
     {
       "id": "inference-stage-labels",

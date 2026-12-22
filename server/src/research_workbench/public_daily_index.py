@@ -4,6 +4,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from .daily_report_contract import validate_daily_structure
+
 
 def _text(value):
     if isinstance(value, list):
@@ -25,11 +27,14 @@ class DailyEntry:
 
 
 def daily_entries(report):
+    validate_daily_structure(report)
     for s, section in enumerate(report.get("sections", [])):
         for b, entry in enumerate(section.get("blocks", [])):
             if entry.get("kind") != "entry":
                 continue
             title = entry.get("title", "")
+            # The sealed projection is the sole search body, including for v2.
+            # Never walk all entry values: structured would duplicate the prose.
             text = _text(entry.get("paragraphs", []))
             work = entry.get("workId", "")
             links = (
