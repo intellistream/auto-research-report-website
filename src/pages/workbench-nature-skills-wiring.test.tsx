@@ -465,32 +465,58 @@ it("preserves a moved session draft when an older missing-session index arrives"
   expect(store.read(store.epoch())?.parkedDrafts.find(draft => draft.page === "session:s1")).toMatchObject({ projectId: "p2", composer: { text: "移动后的草稿" } });
 });
 
-it("keeps a new session and first turn when the older session index arrives", async () => {
+it.each([false, true])("merges a first turn with an older session list, recovering a lost response: %s", async lost => {
   const store = createComposerDraftStore();
   let release!: () => void;
   const ready = new Promise<void>(resolve => { release = resolve; });
+  const session = { ...sessions[0], sessionId: "s3", title: "新增会话" };
+  const turn = { sessionId: session.sessionId, turnId: "new-turn", state: "prepared" };
+  let attempts = 0;
   interceptor = (path, init) => {
-    if (path === "/api/agent/sessions" && init.method === "POST")
-      return json({ ...sessions[0], sessionId: "s3", title: "新增会话" }, 201);
     if (path === "/api/agent/workspace") return ready.then(() => json({ projects, sessions, nextCursor: null }));
-    if (path.endsWith("/sessions/s3/turns")) return Promise.reject(new TypeError("lost"));
+    if (path === "/api/agent/turns" && init.method === "POST") {
+      attempts++;
+      if (lost && attempts === 1) return Promise.reject(new TypeError("lost"));
+      if (lost && attempts === 2) return json({ detail: { code: "rate_limited" } }, 429);
+      return json({ session, turn }, 201);
+    }
   };
-  const view = render(<MemoryRouter initialEntries={["/research?project=p1&draft=new"]}>
+  const open = () => render(<MemoryRouter initialEntries={["/research?project=p1&draft=new"]}>
     <Harness overrides={{ composerDraftStore: store }} /></MemoryRouter>);
+  const view = open();
   await waitFor(() => expect(posts("/workspace").length).toBeGreaterThan(0));
-  fireEvent.change(input(), { target: { value: "新建对话第一条" } });
+  const question = "新建对话第一条";
+  fireEvent.change(input(), { target: { value: question } });
   fireEvent.click(await readyRecoveryButton("发送"));
-  await screen.findByRole("button", { name: "核实原请求" });
-  const key = new Headers(posts("/turns")[0][1]?.headers).get("Idempotency-Key");
+  await waitFor(() => expect(attempts).toBe(1));
+  if (lost) await readyRecoveryButton("核实原请求");
+  else await waitFor(() => expect(streams).toHaveLength(1));
+  const keyOf = (init?: RequestInit) => new Headers(init?.headers).get("Idempotency-Key");
+  const original = posts("/turns")[0][1]!;
+  expect(keyOf(original)).toBeTruthy();
   await act(async () => release());
-  // Resolving fetch precedes body decoding. Observe a row from the stale
-  // page before checking that the locally created session survived its merge.
   await screen.findByRole("button", { name: sessions[0].title }, { timeout: 5000 });
-  expect(screen.getByRole("button", { name: "新增会话" })).toBeTruthy();
-  view.unmount();
-  const saved = store.read(store.epoch())!;
-  expect(saved.pendingTurns.get("s3")?.idempotencyKey).toBe(key);
-  expect(saved.parkedDrafts.find(d => d.page === "session:s3")?.composer.text).toBe("新建对话第一条");
+  if (lost) {
+    view.unmount();
+    const draft = store.read(store.epoch())!.parkedDrafts.find(d => d.page === "new");
+    expect(draft?.composer.pendingStart?.idempotencyKey).toBe(keyOf(original));
+    expect(draft?.composer.text).toBe(question);
+    open();
+    fireEvent.click(await readyRecoveryButton("核实原请求"));
+    await waitFor(() => expect(attempts).toBe(2));
+    expect(input().disabled).toBe(true);
+    fireEvent.click(await readyRecoveryButton("核实原请求"));
+    await waitFor(() => expect(streams).toHaveLength(1));
+  }
+  expect(posts("/sessions")).toHaveLength(0);
+  expect(posts("/turns")).toHaveLength(lost ? 3 : 1);
+  for (const [, init] of posts("/turns")) {
+    expect(keyOf(init)).toBe(keyOf(original));
+    expect(init?.body).toBe(original.body);
+  }
+  await waitFor(() => expect(screen.getByTestId("nature-location").textContent).toContain("session=s3"));
+  expect(screen.getByRole("button", { name: session.title })).toBeTruthy();
+  expect(input().value).toBe("");
 });
 
 it.each([{ route: "draft=new", status: 404 }, { route: "session=s1", status: 503 }])(

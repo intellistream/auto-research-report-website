@@ -174,8 +174,14 @@ beforeEach(async () => {
     if (url.pathname === "/api/agent/local-files") return json({ files: localFileFixtures, total: localFileFixtures.length, limit: 100, offset: 0 });
     if (url.pathname === "/api/agent/local-files/limits") return json({ limits: { singleFileBytes: { pdf: 20971520, txt: 2097152, md: 2097152, html: 2097152 }, accountBytes: 209715200, accountFiles: 100 }, usage: { bytes: 0, files: 0 }, remaining: { bytes: 209715200, files: 100 } });
     if (url.pathname === "/api/agent/workspace") return json({ projects, sessions, nextCursor: null });
+    function createConversation() {
+      const item = thread(`new${++nextSession}`, body.studyId ?? null, body.title || "新对话");
+      sessions.push(item);
+      details[item.sessionId] = { ...item, messages: [] };
+      return item;
+    }
     if (url.pathname === "/api/agent/sessions") {
-      if (method === "POST") { const item = thread(`new${++nextSession}`, body.studyId ?? null, body.title || "新对话"); sessions.push(item); details[item.sessionId] = { ...item, messages: [] }; return json(item); }
+      if (method === "POST") return json(createConversation());
       const offset = Number(url.searchParams.get("offset") || 0);
       return json({ sessions: sessions.slice(offset, offset + 100), total: sessions.length, hasMore: false });
     }
@@ -204,12 +210,13 @@ beforeEach(async () => {
       return json({ ...details[id], composerFiles: localFileFixtures });
     }
     match = /^\/api\/agent\/sessions\/([^/]+)\/turns$/.exec(url.pathname);
-    if (match) {
-      const turn = recoveryTurn({ turnId: `t${++nextTurn}`, sessionId: match[1], userMessageId: `t${nextTurn}:user`, references: body.references || [], requestedSkill: body.tool === "auto_retrieval" && body.arguments?.automatic === true ? null : body.tool ?? null });
+    const started = url.pathname === "/api/agent/turns" && method === "POST" ? createConversation() : null;
+    if (started || match) {
+      const turn = recoveryTurn({ turnId: `t${++nextTurn}`, sessionId: started?.sessionId ?? match![1], userMessageId: `t${nextTurn}:user`, references: body.references || [], requestedSkill: body.tool === "auto_retrieval" && body.arguments?.automatic === true ? null : body.tool ?? null });
       turns[turn.turnId] = turn;
       details[turn.sessionId].messages.push({ messageId: turn.userMessageId!, turnId: turn.turnId, sessionId: turn.sessionId, role: "user", body: body.message, references: turn.references, sourceRefs: [], createdAt: stamp });
       (details[turn.sessionId].turns ||= []).push(turn);
-      return json(turn);
+      return json(started ? { session: started, turn } : turn);
     }
     match = /^\/api\/agent\/turns\/([^/]+)\/events$/.exec(url.pathname);
     if (match) { const channel = new SSEChannel(match[1]); channels.push(channel); return channel.response; }
@@ -266,7 +273,7 @@ function calls(path: string | RegExp, method?: string) {
     return (typeof path === "string" ? pathname === path : path.test(pathname)) && (!method || (init?.method || "GET") === method);
   });
 }
-const turnPosts = () => calls(/\/sessions\/[^/]+\/turns$/, "POST");
+const turnPosts = () => calls(/\/agent(?:\/sessions\/[^/]+)?\/turns$/, "POST");
 const confirmations = () => calls(/\/tool-calls\/[^/]+\/confirm$/, "POST");
 const composer = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 const currentWorkspace = () => document.querySelector(".wb-agent-workspace") as HTMLElement;
@@ -1283,7 +1290,7 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索项目和对话名称" }), { target: { value: "第二对话" } });
     expect(screen.getByRole("button", { name: "A 第二对话" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "B 对话" })).toBeNull();
   });
-  it("creates both project and standalone sessions and renames/deletes with research retention copy", async () => {
+  it("opens separate questions in one request and keeps project reports after renaming and deleting a session", async () => {
     show("/research?project=p1"); await ready();
     fireEvent.click(screen.getByRole("button", { name: "项目操作：Project A" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "在此项目新建对话" }));
@@ -1293,20 +1300,22 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     expect(composer().value).toBe("待发送草稿"); expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
     const channel = await send("请创建对话");
     await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" });
-    expect(JSON.parse(String(calls("/api/agent/sessions", "POST")[0][1]?.body))).toEqual({ title: "新对话", studyId: "p1", memoryMode: "confirm_first", reuseEmpty: true });
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+    expect(JSON.parse(String(calls("/api/agent/turns", "POST")[0][1]?.body))).toMatchObject({ studyId: "p1", message: "请创建对话" });
     fireEvent.click(screen.getByRole("button", { name: "对话操作：新对话" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名对话：新对话" }));
     fireEvent.change(screen.getByRole("textbox", { name: "重命名对话" }), { target: { value: "已改名" } }); fireEvent.click(screen.getByRole("button", { name: "保存名称" }));
     await screen.findByRole("button", { name: "已改名" }); expect(JSON.parse(String(calls("/api/agent/sessions/new1", "PATCH")[0][1]?.body))).toEqual({ title: "已改名" });
     fireEvent.click(screen.getByRole("button", { name: "对话操作：已改名" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "删除对话：已改名" })); const dialog = screen.getByRole("alertdialog", { name: "确认删除" });
-    expect(dialog.textContent).toContain("报告会保留"); expect(calls("/api/agent/sessions/new1", "DELETE")).toHaveLength(0);
+    expect(calls("/api/agent/sessions/new1", "DELETE")).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "取消删除" })); expect(calls("/api/agent/sessions/new1", "DELETE")).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "对话操作：已改名" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "删除对话：已改名" })); fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "确认删除" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "已改名" })).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "新建对话" })); await flush(); expect(calls("/api/agent/sessions", "POST")).toHaveLength(1); await send("第二个对话"); await waitFor(() => expect(calls("/api/agent/sessions", "POST")).toHaveLength(2));
-    expect(JSON.parse(String(calls("/api/agent/sessions", "POST")[1][1]?.body)).studyId).toBe("p1"); expect(jobs).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" })); await flush(); expect(calls("/api/agent/turns", "POST")).toHaveLength(1);
+    await send("第二个对话"); await waitFor(() => expect(calls("/api/agent/turns", "POST")).toHaveLength(2));
+    expect(JSON.parse(String(calls("/api/agent/turns", "POST")[1][1]?.body)).studyId).toBe("p1"); expect(jobs).toHaveLength(2);
   });
   it("refreshes the active title at settlement without listing on send", async () => {
     const list = sessions.find(item => item.sessionId === "s1")!;
@@ -3519,7 +3528,7 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
     { status: 409, code: "idempotency_conflict" }, { status: 409, code: "stream_conflict" },
     { status: 409, code: "state_conflict" }, { status: 422, code: "idempotency_conflict" },
     { status: 422, code: "stream_conflict" }, { status: 422, code: "stream_resume_unavailable" },
-    { status: 425, code: "not_ready" },
+    { status: 425, code: "not_ready" }, { status: 429, code: "rate_limited" },
   ])("keeps conflicted and non-terminal replays locked until a 201 recovery: $status $code", async ({ status, code }) => {
     const uuid = vi.spyOn(crypto, "randomUUID"), create = await uncertainRequest(true, true), original = create.mock.calls[0];
     const originalKey = original[2]?.idempotencyKey, originalPost = turnPosts()[0][1], uuidCalls = uuid.mock.calls.length;

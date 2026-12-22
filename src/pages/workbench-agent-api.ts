@@ -176,6 +176,16 @@ export class WorkbenchAgentApi extends WorkspaceClient {
   async deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {
     await this.deleteSessionRequest(sessionId, { signal });
   }
+  startConversation(studyId: string | null, input: CreateAgentTurnInput, options: AgentWriteOptions): Promise<{ session: AgentSession; turn: AgentTurn }> {
+    return this.request("/api/agent/turns", {
+      method: "POST", body: { ...input, studyId }, ...options, parse: value => {
+        if (!agentObject(value)) throw new Error("Invalid conversation receipt");
+        const session = parseSession(value.session);
+        if (session.studyId !== studyId || session.archivedAt != null) throw new Error("Conversation scope changed");
+        return { session, turn: normalizeAgentTurn(value.turn, session.sessionId) };
+      },
+    });
+  }
   createTurn(sessionId: string, input: CreateAgentTurnInput, options: AgentWriteOptions): Promise<AgentTurn> {
     // These tools resolve report IDs from the chips. Omitting arguments makes the
     // server default to { query: message }, which neither report tool accepts.

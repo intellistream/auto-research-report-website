@@ -24,7 +24,7 @@ from ..request_timing import measure, observe, record
 from ..service_router import ServiceRouter
 from . import http_contracts as wire
 from .engine import AgentRuntimeService
-from .ledger import member_field, validate_idempotency_key
+from .ledger import FirstTurn, member_field, validate_idempotency_key
 from .session_service import turns_query
 from .skill_contract import requested_skill
 from .source_graph import DEFAULT_SETTINGS
@@ -481,16 +481,36 @@ def build_agent_runtime_router(
 
         return await private_query(request, member, read, verify=verify, lane="history")
 
+    @router.post("/turns", status_code=201)
+    async def start_conversation(request: Request, member=Depends(member_dependency)):
+        return await submit_turn(None, request, member)
+
     @router.post("/sessions/{session_id}/turns", status_code=201)
     async def create_turn(session_id: str, request: Request, member=Depends(member_dependency)):
-        owner, epoch, _ = await authenticate_async(request, member, session_id=session_id)
+        return await submit_turn(session_id, request, member)
+
+    async def submit_turn(session_id, request, member):
+        owner, epoch, login = await authenticate_async(
+            request, member, session_id=session_id, write=session_id is None
+        )
         keys = request.headers.getlist("idempotency-key")
         if len(keys) != 1:
             raise fail("invalid_request")
         key = validate_idempotency_key(keys[0])
-        body = await strict_body(
-            request, {"message", "tool", "arguments", "references", "excludedFileIds"}, {"message"}
-        )
+        fields = {"message", "tool", "arguments", "references", "excludedFileIds"}
+        if session_id is None:
+            fields.add("studyId")
+        body = await strict_body(request, fields, {"message"})
+        first = None
+        if session_id is None:
+            study = body.pop("studyId", None)
+            if study is not None:
+                text_field(study, maximum=200)
+            # Attachments and selection chips require existing session grants.
+            if body.get("references", []) != [] or body.get("excludedFileIds", []) != []:
+                raise fail("invalid_request")
+            body.pop("excludedFileIds", None)
+            first = FirstTurn(study, login)
         text_field(body["message"])
         if len(body["message"]) > 32000:
             raise fail("invalid_request")
@@ -548,24 +568,40 @@ def build_agent_runtime_router(
                         worker.project_settings(owner, arguments[project_key])
             if not local and not hasattr(service, "interactive"):
                 authenticate(detached, member, write=True)
-            return worker.ledger.reserve_turn(
+            row = worker.ledger.reserve_turn(
                 owner,
                 session_id,
                 normalized,
                 idempotency_key=key,
                 authz_version=epoch,
                 report_argument_versions=versions,
+                first=first,
             )
+            # Quota states (reserved, settled, released) are not conversation
+            # states. A late retry can arrive even after the answer finished.
+            if row["created"]:
+                row = dict(row, state="prepared", settlementState="pending")
+            else:
+                status = worker.turn_payload(owner, row["turn_id"])
+                row = dict(row, state=status["state"], settlementState=status["settlementState"])
+            if first:
+                payload = worker.sessions.mutation_result(owner, row["session_id"], epoch, login)
+                if payload["studyId"] != first.study_id or payload["archivedAt"] is not None:
+                    raise fail("state_conflict")
+                return row, payload
+            return row, None
 
-        row = await context_work(service, pending, reserve_local)
-        return dict(
+        row, session = await context_work(service, pending, reserve_local)
+        turn = dict(
             turnId=row["turn_id"],
-            sessionId=session_id,
+            sessionId=row["session_id"],
             state=row["state"],
+            settlementState=row["settlementState"],
             eventsUrl=f"/api/agent/turns/{row['turn_id']}/events",
             reservationId=row["turn_id"],
             requestedSkill=requested_skill(body),
         )
+        return dict(session=session, turn=turn) if first else turn
 
     async def turn_response(request, member, turn_id, status=200):
         def read(worker, owner, detached):

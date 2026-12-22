@@ -14,6 +14,7 @@ import random
 import sqlite3
 import threading
 from contextlib import nullcontext
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from time import monotonic, sleep, time
 from uuid import uuid4
@@ -38,6 +39,29 @@ from .sse import (
 )
 
 _LEDGER_LOCK = threading.RLock()
+
+
+@dataclass(frozen=True)
+class FirstTurn:
+    study_id: str | None
+    login: str = field(repr=False)
+
+    def require_project(self, control, owner):
+        if (
+            self.study_id is not None
+            and not control.execute(
+                "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?",
+                (self.study_id, owner),
+            ).fetchone()
+        ):
+            raise fail("not_found")
+
+
+def _writable_session(store, db, session_id):
+    try:
+        return store._session(db, session_id)
+    except ValueError:
+        raise fail("not_found") from None
 
 
 def integer(value):
@@ -184,6 +208,7 @@ class AgentLedgerManager:
         currency="USD",
         body=None,
         report_argument_versions=None,
+        first: FirstTurn | None = None,
     ):
         if normalized_body is None:
             normalized_body = body
@@ -195,17 +220,26 @@ class AgentLedgerManager:
         integer(reserved_cost_nusd)
         if type(authz_version) is not int or authz_version <= 0:
             raise fail("authz_stale")
-        digests = request_digests(session_id, normalized_body, idempotency_key)
+        if (session_id is None) != (first is not None):
+            raise fail("invalid_request")
+        request = dict(studyId=first.study_id, input=normalized_body) if first else normalized_body
+        digests = request_digests(session_id, request, idempotency_key)
         candidate = str(uuid4())
         with lock_scope(_LEDGER_LOCK):
-            self.authorize(owner_user_id, authz_version, write=True)
-            with self.kb_store.connection(owner_user_id) as db:
-                session = db.execute(
-                    "SELECT 1 FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=agent_sessions.session_id AND k.permanently_blocked=1)",
-                    (session_id,),
-                ).fetchone()
-                if session is None:
-                    raise fail("not_found")
+            if first:
+                with self.control_store.connection() as control:
+                    self.authorize(
+                        owner_user_id,
+                        authz_version,
+                        write=True,
+                        auth_session_hash=first.login,
+                        db=control,
+                    )
+                    first.require_project(control, owner_user_id)
+            else:
+                self.authorize(owner_user_id, authz_version, write=True)
+                with self.kb_store.connection(owner_user_id) as db:
+                    _writable_session(self.kb_store, db, session_id)
 
             def reserve():
                 return self.control_call(
@@ -242,9 +276,12 @@ class AgentLedgerManager:
                         row,
                         normalized_body,
                         report_argument_versions if row["turn_id"] == candidate else None,
+                        first,
                     )
                 except AgentRuntimeError as exc:
-                    if exc.code == "not_found":
+                    if exc.code == "not_found" or (
+                        first and row["turn_id"] == candidate and exc.status_code in (401, 403)
+                    ):
                         # This caller has abandoned its own materialization;
                         # no grace is needed for this explicit cancellation.
                         self.release_if_unstarted(row["turn_id"], min_age_seconds=0)
@@ -255,17 +292,44 @@ class AgentLedgerManager:
                 )
             return row | {"created": row["turn_id"] == candidate, "reservationId": row["turn_id"]}
 
-    def _materialize(self, row, body, report_argument_versions=None):
+    def _materialize(self, row, body, report_argument_versions=None, first=None):
         owner, turn, session = row["owner_user_id"], row["turn_id"], row["session_id"]
         # Match deletion's lock order. Keep liveness and private materialization
         # atomic while holding the control writer lock, without nesting a control
         # checkout under the private checkout.
         with self.control_store.transaction() as control, self.kb_store.transaction(owner) as db:
-            if not db.execute(
-                "SELECT 1 FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=agent_sessions.session_id AND k.permanently_blocked=1)",
-                (session,),
-            ).fetchone():
-                raise fail("not_found")
+            if first:
+                self.authorize(
+                    owner,
+                    row["authz_version"],
+                    write=True,
+                    auth_session_hash=first.login,
+                    db=control,
+                )
+                first.require_project(control, owner)
+                if not db.execute(
+                    "SELECT 1 FROM agent_sessions WHERE session_id=?", (session,)
+                ).fetchone():
+                    # Only an unfinished control/private handoff can construct
+                    # the new session. Never recreate a deleted conversation.
+                    if (
+                        row["started"]
+                        or row["state"] != "reserved"
+                        or db.execute(
+                            "SELECT 1 FROM note_sync_cursors WHERE source_app=?",
+                            ("@session-v1:delete:" + session,),
+                        ).fetchone()
+                    ):
+                        raise fail("not_found")
+                    try:
+                        self.kb_store.create_session(
+                            owner, session, study_id=first.study_id, now=row["created_at"]
+                        )
+                    except ValueError:
+                        raise fail("not_found") from None
+            active = _writable_session(self.kb_store, db, session)
+            if first and active["study_id"] != first.study_id:
+                raise fail("state_conflict")
             if db.execute("SELECT 1 FROM agent_turns WHERE turn_id=?", (turn,)).fetchone():
                 return
             current = control.execute(
