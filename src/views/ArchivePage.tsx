@@ -34,7 +34,7 @@ function ArchiveSearch({ query, onSearch }: { query: string; onSearch: (value: s
       onSearch(next);
     });
   }
-  return <SearchField label="搜索日报" placeholder="搜日期、关键词或 PR 编号" value={value} onValue={search} />;
+  return <SearchField label="搜索日报" placeholder="搜日期、关键词或 PR 编号" value={value} onValue={search} maxLength={512} />;
 }
 
 export default function ArchivePage({ reader, catalog, days }: { reader?: Publication; catalog: Catalog; days: string[] }) {

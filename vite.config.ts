@@ -9,6 +9,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getTopicDirectoryStats } from "./src/pages/topic-directory-stats";
 import { topicModLinks } from "./src/features/group-mods/research-topics";
+import { researchAtlas } from "./src/features/group-mods/research-atlas";
+import { modDirectory, modDetail, modQuestions } from "./src/features/group-mods/research-projection";
 import { projectTopicDirectoryIndex } from "./src/pages/topic-directory-model";
 import type { TopicIndex } from "./src/pages/TopicPages";
 import react from "@vitejs/plugin-react";
@@ -72,8 +74,30 @@ const homeMods: Plugin = {
   },
 };
 
-// A static import in each lazy reader lets Rollup inline only that topic's
-// links. The full research atlas stays on the MOD route.
+const modModules: Plugin = {
+  name: "mod-publication",
+  resolveId(id) {
+    if (id.startsWith("virtual:mod-")) return "\0" + id;
+  },
+  load(id) {
+    if (id === "\0virtual:mod-catalog") return "export default " + JSON.stringify(modDirectory());
+    if (id === "\0virtual:mod-questions") return "export default " + JSON.stringify(modQuestions());
+    if (id === "\0virtual:mod-loaders") {
+      const rows = researchAtlas.mods.map(({ id }) => {
+        const path = JSON.stringify("virtual:mod-detail/" + id);
+        return "[" + JSON.stringify(id) + ", () => import(" + path + ")]";
+      });
+      return "export default new Map([" + rows.join(",") + "]);";
+    }
+    const prefix = "\0virtual:mod-detail/";
+    if (!id.startsWith(prefix)) return;
+    const mod = researchAtlas.mods.find(item => item.id === id.slice(prefix.length));
+    if (!mod) this.error("Unknown MOD detail " + id);
+    return "export default " + JSON.stringify(modDetail(mod));
+  },
+};
+
+// A static import in each lazy reader lets Rollup inline only that topic's links.
 const topicModsPrefix = "virtual:topic-related-mods/";
 const topicMods: Plugin = {
   name: "topic-related-mods",
@@ -185,8 +209,8 @@ export default defineConfig(({ mode, command, isPreview }) => {
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
     plugins: [react(), commandData, readerPublication(commands.terms, env.VITE_WORKBENCH_MODE === "enabled"
-      ? () => readerRenderer([react(), aclGraphSummary, homeMods, topicMods, topicDirectoryData(true), workloadModules(), groupValidator])
-      : undefined), workloadModules(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
+      ? () => readerRenderer([react(), commandData, modModules, aclGraphSummary, homeMods, topicMods, topicDirectoryData(true), workloadModules()])
+      : undefined), modModules, workloadModules(), sharedCssPreload, groupValidator, aclGraphSummary, homeMods, topicMods, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { modulePreload: { polyfill: false }, rollupOptions: {
       input: { workbench: "index.html", workloads: "workloads/index.html" },
       onwarn(warning, warn) {

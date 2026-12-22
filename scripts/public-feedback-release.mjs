@@ -113,6 +113,7 @@ export async function readerInputs(base = root) {
     "scripts/reader-routes.ts", "scripts/render-reader.tsx", "scripts/compile_reader.py", "server/src/research_workbench/reader_index.py",
     "index.html", "vite.config.ts", "package-lock.json", "scripts/freeze-public-pages.mjs",
     "scripts/public-feedback-release.mjs", "data/group-research/inference-stage-mapping.v1.json",
+    "data/group-research/inference-stage-mapping.20261126.json",
     "data/group-research/research-atlas.v1.json", "data/group-research/research-audit.v3.json",
     "data/group-research/research-comparisons.v1.json");
   const digest = createHash("sha256");

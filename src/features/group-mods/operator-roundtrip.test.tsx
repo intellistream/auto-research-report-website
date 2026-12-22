@@ -19,7 +19,7 @@ function mount(path: string) {
 }
 
 describe("operator topic and current OPset routing", () => {
-  it("round-trips through the specific fusion problem and its related MOD", ({ onTestFinished }) => {
+  it("round-trips through the specific fusion problem and its related MOD", async ({ onTestFinished }) => {
     const previous = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
     onTestFinished(() => {
       if (previous) Object.defineProperty(Element.prototype, "scrollIntoView", previous);
@@ -28,6 +28,7 @@ describe("operator topic and current OPset routing", () => {
     const scroll = vi.fn();
     Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
     mount("/group-mods?researchMod=vllm-hust-opset");
+    await screen.findByRole("article");
     const problem = "/topics/operator-optimization?view=analysis&problem=fusion-intermediate-traffic";
     fireEvent.click(screen.getAllByRole("link").find(link => link.getAttribute("href") === problem)!);
     expect(screen.getByTestId("route").textContent).toBe(problem);

@@ -31,8 +31,10 @@ export function readerPublication(terms: CommandTerms, renderer?: () => Promise<
         this.emitFile({ type: "asset", fileName: "reader/render.cjs", source: await renderer() });
         return;
       }
-      this.emitFile({ type: "asset", fileName: `reader/${data.seed.key}/terms.json`, source: JSON.stringify(terms) });
-      for (const part of ["observations", "chapters"]) {
+      for (const [group, table] of Object.entries(terms)) {
+        this.emitFile({ type: "asset", fileName: `reader/${data.seed.key}/${group}.json`, source: JSON.stringify(table) });
+      }
+      for (const part of ["recent", "observations", "chapters"]) {
         this.emitFile({ type: "asset", fileName: `reader/${data.seed.key}/${part}.json`, source: JSON.stringify(data[part]) });
       }
     },

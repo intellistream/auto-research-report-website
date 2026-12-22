@@ -204,10 +204,33 @@ async function checkCommandSearch(browser, base) {
     await modal.getByRole("option").first().waitFor();
     release.resolve();
     await page.waitForLoadState("networkidle");
-    assert(!transfers.some(url => /\/(?:flow-index|topics|terms|observations)\.json$|\/group-research\//.test(url)));
+    assert(!transfers.some(url => /\/(?:flow-index|topics)\.json$|\/(?:group-research|reader\/[0-9a-f]{64})\//.test(url)));
     await input.press("Enter");
     await page.waitForURL(url => url.pathname === "/group-mods" && url.searchParams.get("researchMod") === "bidkv");
     await page.locator(".gm-profile").waitFor();
+    await page.locator(".gm-back").first().click();
+    const directory = page.locator(".gm-directory");
+    await directory.locator("summary").first().waitFor();
+    let lookups = 0;
+    await page.route("**/api/reader/query", route => {
+      if (route.request().postDataJSON().category !== "directory") return route.fallback();
+      if (++lookups === 1) return route.fulfill({ status: 503 });
+      return route.continue();
+    });
+    const search = page.locator(".gm-filters input[type=search]");
+    await search.fill("ＢｉｄＫＶ 抢占");
+    await page.locator(".gm-page [role=alert] button").click();
+    const entry = directory.locator("#entry-bidkv");
+    await entry.waitFor();
+    assert.equal(await directory.locator("summary").count(), 1);
+    await entry.click();
+    await directory.locator("details[open] .gm-card-bottom a").first().click();
+    await page.locator(".gm-profile").waitFor();
+    await page.goBack();
+    await directory.locator("details[open] #entry-bidkv").waitFor();
+    assert.equal(await search.inputValue(), "ＢｉｄＫＶ 抢占");
+    assert.equal(lookups, 2);
+    assert(!transfers.some(path => /\/(?:group-research|reader\/[0-9a-f]{64})\//.test(path)));
     assert.deepEqual(errors, []);
   } finally {
     release.resolve();

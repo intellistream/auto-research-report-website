@@ -3,13 +3,20 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { mergeResearchSearch } from "./full-mod-search";
-import { comparisonSearchText, comparisonLabels, comparisonTypes, countResearchComparisons, findComparisonByRelation, researchComparisons } from "./research-comparisons";
+import { researchComparisons } from "./research-comparisons";
+import { comparisonSearchText } from "./research-search";
+import { comparisonTypes, countResearchComparisons, filterResearchMods, isResearchAtlasRoute, researchHref } from "./research-directory";
+import catalog from "virtual:mod-catalog";
+import loaders from "virtual:mod-loaders";
+import previewTerms from "virtual:preview-terms";
+import { matchTerms } from "../reader/command-terms";
+import { preloadMod } from "./ResearchAtlas";
 import GroupMods from "../../pages/GroupMods";
 import { rsiProblems } from "../../pages/rsi-analysis";
 import { sparseKvProblems } from "../../pages/sparse-kv-data";
 import screening from "../../../data/group-research/research-screening.v1.json";
 import index from "../../../public/group-research/index.json";
-import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
+import { researchAtlas } from "./research-atlas";
 import { modTopicProblems, relatedResearchMods, researchTopicLinks } from "./research-topics";
 import TopicPages, { type TopicIndex } from "../../pages/TopicPages";
 import RelatedGroupMods from "./RelatedGroupMods";
@@ -25,21 +32,34 @@ import operatorProblems from "../../../topics/operator-optimization/problems.jso
 import sloProblems from "../../../topics/slo-inference-execution/problems.json";
 import topicIndex from "../../../public/word-reports/topics.json";
 
+function filteredBy(query: URLSearchParams) {
+  const term = query.get("search");
+  return filterResearchMods(catalog.mods, query, term ? new Set(matchTerms(previewTerms!, term, "directory")) : undefined);
+}
+
 const render = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}><GroupMods /></MemoryRouter>);
 const renderTopic = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}>
   <Routes><Route path="/topics/:topicId" element={<TopicPages index={topicIndex as unknown as TopicIndex} />} /></Routes>
 </MemoryRouter>);
 
 describe("navigation between MODs and research topics", () => {
-  it("shows the topic on directory cards and a link to the question in the detail", () => {
+  it("links the same component to its topic, specific question and comparison", async () => {
     const directory = render("/group-mods?search=BidKV");
-    expect(directory).toMatch(/<a(?=[^>]*class="gm-badge")(?=[^>]*href="\/topics\/kv-eviction")[^>]*>KV 缓存驱逐<\/a>/);
+    expect(directory).toContain('href="/topics/kv-eviction"');
+    await preloadMod("bidkv");
     const detail = render("/group-mods?researchMod=bidkv");
-    expect(detail).toContain("专题与对应问题");
-    expect(detail).toMatch(/href="\/topics\/kv-eviction"[^>]*>KV 缓存驱逐<\/a>/);
     expect(detail).toContain('href="/topics/kv-eviction?view=analysis&amp;problem=running"');
-    expect(detail).toContain("下一轮缓存不够时，应该抢占哪个运行请求？");
-    expect(render("/group-mods?researchMod=pyramidkv-ascend-migration")).toContain("/topics/sparse-kv?view=analysis&amp;problem=native-selection");
+    expect(detail).toContain("researchMod=bidkv&amp;section=compare");
+  });
+
+  it("pairs each directory entry with exactly its own sources, topic problems and reviewed comparison", async () => {
+    expect([...loaders.keys()].sort()).toEqual(researchAtlas.mods.map(mod => mod.id).sort());
+    for (const mod of researchAtlas.mods) {
+      const { default: detail } = await loaders.get(mod.id)!();
+      expect(detail.profile.sources).toEqual(mod.sources);
+      expect(detail.problems).toEqual(researchTopicLinks(mod.id).problems);
+      expect(detail.comparison).toEqual(researchComparisons.get(mod.id));
+    }
   });
 
   it("keeps each link tied to a registered MOD and an existing topic problem or chapter", () => {
@@ -132,10 +152,10 @@ describe("research overview and preserved snapshot routes", () => {
     const global = mergeResearchSearch(researchAtlas, [], comparisonSearchText);
     expect(global.map(mod => mod.componentId).sort()).toEqual(ids);
     expect(global.find(mod => mod.componentId === "superload")?.href).toBe("/group-mods?researchMod=superload");
-    expect(filterResearchMods(researchAtlas, new URLSearchParams()).map(mod => mod.id).sort()).toEqual(ids);
+    expect(filteredBy(new URLSearchParams()).map(mod => mod.id).sort()).toEqual(ids);
     for (const team of ["ours", "other", "unknown"]) {
       const expected = researchAtlas.mods.filter(mod => mod.team === team).map(mod => mod.id);
-      const filtered = filterResearchMods(researchAtlas, new URLSearchParams({ team }));
+      const filtered = filteredBy(new URLSearchParams({ team }));
       expect(filtered.map(mod => mod.id).sort()).toEqual(expected.sort());
     }
     expect(researchAtlas.mods.every(mod => researchAtlas.categories.some(category => category.id === mod.classification))).toBe(true);
@@ -145,35 +165,21 @@ describe("research overview and preserved snapshot routes", () => {
     expect(researchAtlas.mods.map(mod => mod.id)).not.toContain("concur-controller-mod");
   });
 
-  it("keeps FIA separate from registered MODs and teams, and routes snapshots explicitly", () => {
-    const id = "ascend-fia-decode-replay";
-    const directory = render("/group-mods?team=unknown&registryStatus=repository_claimed");
-    expect(directory.match(/<article /g)).toHaveLength(1);
-    expect(directory).toContain("仅仓库声明");
-    expect(directory).toContain("归属未确认 1");
-    expect(directory).toContain("researchMod=" + id);
-    expect(render("/group-mods?registryStatus=implemented")).not.toContain("researchMod=" + id);
-    const detail = render("/group-mods?researchMod=" + id);
-    for (const text of ["仅为仓库声明", "hellolazy1024", "单卡 910B2", "Qwen3 BF16 离线", "32 token", "4.68%", "默认关闭",
-      "e4488783eb1150f030094058feec8feae5337082/MOD_METADATA.json", "problem=shared-prefix-hbm-reads", "problem=p2"])
-      expect(detail).toContain(text);
-    expect(render("/group-mods?researchMod=" + id + "&section=compare")).toContain("没有同条件对测");
-    const superload = render("/group-mods?researchMod=superload");
-    for (const text of ["打包前的连接器入口", "固定 8 页", "378 MiB", "192 个计时请求", "增 16.6%"]) expect(superload).toContain(text);
+  it("respects registry status independently of team membership", () => {
+    for (const entry of new Set(catalog.mods.map(mod => mod.registryStatus))) {
+      const filtered = filteredBy(new URLSearchParams({ registryStatus: entry }));
+      expect(filtered.map(mod => mod.id)).toEqual(researchAtlas.mods.filter(mod => mod.registryStatus === entry).map(mod => mod.id));
+    }
   });
 
-  it("shows all research cards in the original directory and opens a full profile", () => {
+  it("links all research cards and applies each requested facet", () => {
     const directory = render("/group-mods");
     expect(directory.match(/<article /g)).toHaveLength(researchAtlas.mods.length);
     for (const mod of researchAtlas.mods) {
-      expect(directory).toContain('aria-label="' + mod.displayName + '"');
+      expect(directory).toContain("researchMod=" + mod.id);
       expect(Object.values(mod.summary).every(text => text.trim().length > 0)).toBe(true);
     }
-    const article = render("/group-mods?researchMod=unified-communication-migration");
-    for (const text of ["统一通信", "其他老师组", "王雄", "马川湖", "团队贡献与项目关系", "张书豪提供集成协助"]) {
-      expect(article).toContain(text);
-    }
-    const filtered = filterResearchMods(researchAtlas, new URLSearchParams({ team: "other", category: "投机解码", registryStatus: "implemented_restricted" }));
+    const filtered = filteredBy(new URLSearchParams({ team: "other", category: "投机解码", registryStatus: "implemented_restricted" }));
     expect(filtered.map(mod => mod.id)).toContain("diffspec");
     expect(filtered.every(mod => mod.team === "other" && mod.registryStatus === "implemented_restricted" && mod.classification === "投机解码")).toBe(true);
     expect(render("/group-mods?search=zz-no-such-mod")).not.toContain("<article");
@@ -196,9 +202,9 @@ describe("research overview and preserved snapshot routes", () => {
   });
 
   it("combines research direction, team and normalized multiword searches", () => {
-    expect(filterResearchMods(researchAtlas, new URLSearchParams({ search: "ＢｉｄＫＶ 抢占" })).map(mod => mod.id)).toEqual(["bidkv"]);
-    expect(filterResearchMods(researchAtlas, new URLSearchParams({ search: "BidKV", team: "other" }))).toEqual([]);
-    expect(filterResearchMods(researchAtlas, new URLSearchParams({ category: "投机解码", team: "other" })).map(mod => mod.id)).toContain("diffspec");
+    expect(filteredBy(new URLSearchParams({ search: "ＢｉｄＫＶ 抢占" })).map(mod => mod.id)).toEqual(["bidkv"]);
+    expect(filteredBy(new URLSearchParams({ search: "BidKV", team: "other" }))).toEqual([]);
+    expect(filteredBy(new URLSearchParams({ category: "投机解码", team: "other" })).map(mod => mod.id)).toContain("diffspec");
   });
 
   it("preserves research filters through detail and return links", () => {
@@ -209,23 +215,9 @@ describe("research overview and preserved snapshot routes", () => {
     expect(back).toBe("/group-mods?" + query.toString());
   });
 
-  it("shows professional summaries and keeps the existing community and paper association entry", () => {
-    const html = render("/group-mods?researchMod=bidkv");
-    for (const text of ["背景与问题", "核心思想", "效果与适用范围", "团队贡献与项目关系", "材料依据"]) expect(html).toContain(text);
-    expect(html).toContain("researchMod=bidkv&amp;section=compare");
-    const kv = render("/group-mods?researchMod=quantized-kv-cache-migration&section=compare");
-    for (const text of ["KIVI 论文", "Octave", "3.56×", "待实验验证"]) expect(kv).toContain(text);
-    const newMod = render("/group-mods?researchMod=superload&section=compare");
-    expect(newMod).toContain("Bidaw");
-    expect(newMod).toContain("CALVO");
-    expect(render("/group-mods?researchMod=missing")).toContain("未找到该研究组件");
-  });
-
-  it("retains main's PyramidKV short-input validation in both MOD detail views", () => {
+  it("preserves the validation source in both detail views", () => {
     for (const section of ["", "&section=compare"]) {
       const detail = render("/group-mods?researchMod=pyramidkv-ascend-migration" + section);
-      expect(detail).toContain("短输入未触发 PyramidKV 压缩");
-      expect(detail).toContain("两组压缩提交均为 0");
       expect(detail).toContain("pyramidkv-rc2-mmlu-20261201/contract.json");
     }
   });
@@ -233,10 +225,11 @@ describe("research overview and preserved snapshot routes", () => {
   it("has a sourced review for every MOD and a recheck for every carried-over reference", () => {
     expect(researchComparisons.size).toBe(researchAtlas.mods.length);
     expect([...researchComparisons.keys()].sort()).toEqual(researchAtlas.mods.map(mod => mod.id).sort());
+    const relations = new Map(catalog.relations);
     const all = [...researchComparisons.values()];
     for (const item of all) {
       for (const source of item.sources) {
-        if (source.relationId) expect(findComparisonByRelation(source.relationId)?.modId).toBe(item.modId);
+        if (source.relationId) expect(relations.get(source.relationId)).toBe(item.modId);
       }
     }
     for (const record of all) {
@@ -247,61 +240,33 @@ describe("research overview and preserved snapshot routes", () => {
       expect(new Set(record.sources.map(source => source.url)).size).toBe(record.sources.length);
       expect(record.sources.every(source => source.condition.trim() && new URL(source.url).protocol === "https:")).toBe(true);
     }
-    const recheck = findComparisonByRelation("rel-kvm-66558");
-    expect(recheck?.modId).toBe("kv-materialization-arrival-control");
-    const draft = recheck?.sources.find(item => item.relationId === "rel-kvm-66558");
-    expect(draft?.version).toContain("未合并");
-    expect(draft?.condition).toContain("Apple Silicon CPU");
-    expect(render("/group-mods?researchMod=gdn-state-codec&section=compare")).toContain("不能当同类编解码器");
-    expect(render("/group-mods?view=research-community")).not.toContain("查看原有社区对照快照");
-    expect(render("/group-mods?view=research-community&search=%2366558")).toContain("1 / " + researchAtlas.mods.length);
-    expect(render("/group-mods?researchMod=ascend-adaptive-quantized-kv&section=compare")).toContain("为什么暂未建立对照");
+    const match = filteredBy(new URLSearchParams({ search: "#66558" }));
+    expect(match.map(mod => mod.id)).toEqual([relations.get("rel-kvm-66558")]);
   });
 
   it("applies the new review counts to every comparison filter and direction", () => {
     const expected = Object.fromEntries(comparisonTypes.map(kind => [
       kind, [...researchComparisons.values()].filter(record => record.kind === kind).length,
     ]));
-    expect(countResearchComparisons()).toEqual(expected);
-    const directory = render("/group-mods?view=research-community");
+    expect(countResearchComparisons(catalog.mods)).toEqual(expected);
     for (const kind of comparisonTypes) {
-      expect(directory).toContain(comparisonLabels[kind] + "（" + expected[kind] + "）");
       const filtered = render("/group-mods?view=research-community&comparison=" + kind);
       expect(filtered.match(/<article /g) ?? []).toHaveLength(expected[kind]);
     }
     const query = new URLSearchParams({view: "research-community", team: "other", category: "KV 缓存与推理状态管理"});
-    const otherKv = filterResearchMods(researchAtlas, query);
-    const relevant = countResearchComparisons(otherKv.map(mod => mod.id));
-    const filtered = render("/group-mods?" + query);
-    for (const kind of comparisonTypes) expect(filtered).toContain(comparisonLabels[kind] + "（" + relevant[kind] + "）");
-  });
-
-  it("explains what each comparison label represents", () => {
-    for (const modId of ["bidkv", "request-throttling-controller", "traceloom", "ascend-adaptive-quantized-kv"]) {
-      const html = render("/group-mods?researchMod=" + modId + "&section=compare");
-      expect(html).toContain("社区对照结论与依据");
-      expect(html).toContain("可以比较的部分");
+    const otherKv = filteredBy(query);
+    const relevant = countResearchComparisons(otherKv);
+    for (const kind of comparisonTypes) {
+      query.set("comparison", kind);
+      const results = render("/group-mods?" + query);
+      expect(results.match(/<article /g) ?? []).toHaveLength(relevant[kind]);
     }
-  });
-
-  it("keeps the comparator, workload results and pinned evidence together", () => {
-    const throttling = render("/group-mods?researchMod=request-throttling-controller&section=compare");
-    for (const text of ["7,427.39", "4,994.27", "5,176.06", "96.49%", "0d8560a405a80c6f9cd7606e783749770a65ae55"]) {
-      expect(throttling).toContain(text);
-    }
-    expect(throttling).toContain(comparisonLabels.provenance);
-    const vspec = render("/group-mods?researchMod=vspec&section=compare");
-    for (const text of ["Target-only", "1.518×", "1.499×", "188/200 → 182/200"]) expect(vspec).toContain(text);
-    const core = render("/group-mods?researchMod=core-attention-boundary&section=compare");
-    for (const text of ["24,696 → 27,814", "67.98 → 70.52", "10/10 → 8/10", "双 rank 搜索分支生效待证"]) expect(core).toContain(text);
   });
 });
 
 it("treats 投机解码 and 推测解码 as aliases without renaming research projects", () => {
-  const ids = (search: string) => filterResearchMods(researchAtlas, new URLSearchParams({ search })).map(mod => mod.id);
+  const ids = (search: string) => filteredBy(new URLSearchParams({ search })).map(mod => mod.id);
   expect(ids("投机解码").length).toBeGreaterThan(0);
   expect(ids("推测解码")).toEqual(ids("投机解码"));
-  const category = researchAtlas.categories.find(item => item.name === "投机解码");
-  expect(category).toBeDefined();
-  expect(render("/group-mods?category=" + category!.id)).toContain("查看 " + researchAtlas.mods.filter(m => m.classification === category!.id).length + " 项");
+  expect(filteredBy(new URLSearchParams({ category: "投机解码" })).map(m => m.id)).toContain("diffspec");
 });

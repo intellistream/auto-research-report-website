@@ -2,7 +2,7 @@ import { describe,it,expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import actualIndex from "../../../public/group-research/index.json";
-import { GroupModContent } from "../../pages/GroupMods";
+import { GroupModContent } from "../../pages/SnapshotGroupMods";
 import { decodeBundle,digest,validateIndex } from "./data";
 import { comparisonSelection,filterMods,groupHref,stageDistribution,resetModFilters,relationState } from "./selectors";
 import { QuestionCard } from "./components";

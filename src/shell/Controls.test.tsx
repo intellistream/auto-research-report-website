@@ -26,6 +26,23 @@ it("preserves composition and returns focus on keyboard and pointer clears", () 
   expect(document.activeElement).toBe(field);
 });
 
+it("keeps partial IME input out of search and commits the selected candidate once", () => {
+  const update = vi.fn();
+  const view = render(<SearchField value="" onValue={update} label="Search" />);
+  const input = screen.getByRole("searchbox");
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: "qiangzhan" } });
+  fireEvent.change(input, { target: { value: "抢占" } });
+  expect(update).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(input);
+  expect(update.mock.calls).toEqual([["抢占"]]);
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: "stale" } });
+  view.rerender(<SearchField value="another" onValue={update} label="Search" />);
+  fireEvent.compositionEnd(input);
+  expect(update).toHaveBeenCalledOnce();
+});
+
 it("leaves Escape to the enclosing dialog", () => {
   const close = vi.fn();
   render(<div role="dialog" onKeyDown={close}><Search /></div>);

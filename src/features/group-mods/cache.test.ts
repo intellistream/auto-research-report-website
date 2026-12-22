@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import actualIndex from "../../../public/group-research/index.json";
-import { useGroupData, useGroupIndex } from "./data";
-import { useModSearchIndex } from "./search";
+import { useGroupData } from "./data";
+import { useGroupIndex } from "./group-manifest";
 import type { GroupIndex } from "./types";
 import GroupMods from "../../pages/GroupMods";
 
@@ -16,13 +16,15 @@ const frozen = import.meta.glob<string>("../../../public/group-research/versions
 // Frozen assets use LF in Git, including when the checkout converts them to CRLF.
 const bundleText = Object.entries(frozen).find(([path]) => path.endsWith(snapshot.bundlePath!))![1].replace(/\r\n/g, "\n");
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+let now = Date.now();
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe.each(["/", "/auto-research-report-website/"])("group JSON fetch caching under %s", base => {
   let fetcher: ReturnType<typeof vi.fn>;
   const indexUrl = base + "group-research/index.json";
   const bundleUrl = base + "group-research/" + snapshot.bundlePath;
   beforeEach(() => {
+    vi.setSystemTime(now += 3_600_000);
     vi.stubEnv("BASE_URL", base);
     vi.stubGlobal("crypto", webcrypto);
     fetcher = vi.fn().mockImplementation(async (url: string) => {
@@ -33,13 +35,17 @@ describe.each(["/", "/auto-research-report-website/"])("group JSON fetch caching
     vi.stubGlobal("fetch", fetcher);
   });
 
-  it("revalidates the group index", async () => {
-    const view = renderHook(() => useGroupIndex());
-    await waitFor(() => expect(view.result.current.data).toEqual(index));
-    expect(fetcher).toHaveBeenCalledExactlyOnceWith(indexUrl, { signal: expect.any(AbortSignal), cache: "no-cache" });
-    const signal = fetcher.mock.calls[0][1].signal as AbortSignal;
-    view.unmount();
-    expect(signal.aborted).toBe(true);
+  it("shares concurrent revalidation and keeps another reader alive on unmount", async () => {
+    let resolve!: (response: Response) => void;
+    fetcher.mockImplementationOnce(() => new Promise<Response>(done => { resolve = done; }));
+    const first = renderHook(() => useGroupIndex());
+    const second = renderHook(() => useGroupIndex());
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    expect(fetcher).toHaveBeenCalledWith(indexUrl, expect.objectContaining({ credentials: "omit", cache: "no-cache" }));
+    first.unmount();
+    expect(fetcher.mock.calls[0][1].signal.aborted).toBe(false);
+    resolve(Response.json(index));
+    await waitFor(() => expect(second.result.current.data).toEqual(index));
   });
 
   it("publishes reader identity only after the requested bundle has passed verification", async () => {
@@ -50,6 +56,7 @@ describe.each(["/", "/auto-research-report-website/"])("group JSON fetch caching
     const requested = snapshot.aliases?.[0] || snapshot.snapshotId;
     const view = render(createElement(MemoryRouter, { initialEntries: ["/group-mods?snapshot=" + requested] }, createElement(GroupMods)));
     expect(view.container.querySelector("[data-public-reader-version]")).toBeNull();
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
     resolveIndex(new Response(JSON.stringify(index), { status: 200 }));
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
     expect(view.container.querySelector("[data-public-reader-version]")).toBeNull();
@@ -76,30 +83,44 @@ describe.each(["/", "/auto-research-report-website/"])("group JSON fetch caching
     expect(view.container.querySelector("[data-public-reader-kind]")).toBeNull();
   });
 
-  it.each([null, index.currentSnapshotId, ...(snapshot.aliases||[])])("revalidates the index and caches the verified immutable bundle (requested=%s)", async requested => {
-    const view = renderHook(() => useGroupData(requested));
-    await waitFor(() => expect(view.result.current.bundle?.payloadSha256).toBe(index.currentSnapshotId));
+  it("reuses only verified bytes and checks for withdrawal before reuse", async () => {
+    const first = renderHook(() => useGroupData(null));
+    await waitFor(() => expect(first.result.current.bundle?.payloadSha256).toBe(index.currentSnapshotId));
+    first.unmount();
+    const again = renderHook(() => useGroupData(snapshot.aliases?.[0] ?? snapshot.snapshotId));
+    await waitFor(() => expect(again.result.current.bundle?.payloadSha256).toBe(index.currentSnapshotId));
+    expect(fetcher.mock.calls.map(call => call[0])).toEqual([indexUrl, bundleUrl, indexUrl]);
+    again.unmount();
+
+    const next = index.snapshots.find(s => !s.withdrawn && s.snapshotId !== snapshot.snapshotId)!;
+    fetcher.mockResolvedValueOnce(Response.json({
+      ...index, currentSnapshotId: next.snapshotId,
+      snapshots: index.snapshots.map(s => s === snapshot ? { ...s, withdrawn: true, bundlePath: null } : s),
+    }));
+    const revoked = renderHook(() => useGroupData(snapshot.snapshotId));
+    await waitFor(() => expect(revoked.result.current.error).toBeTruthy());
+    expect(revoked.result.current.bundle).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it("ignores completion of cryptographic verification after changing snapshots", async () => {
+    const other = index.snapshots.find(s => !s.withdrawn && s.snapshotId !== snapshot.snapshotId)!;
+    const prior = Object.entries(frozen).find(([path]) => path.endsWith(other.bundlePath!))![1].replace(/\r\n/g, "\n");
+    fetcher.mockImplementation(async (url: string) => url === indexUrl ? Response.json(index)
+      : new Response(url === bundleUrl ? bundleText : prior));
+    let release!: () => void;
+    const digest = vi.fn(webcrypto.subtle.digest.bind(webcrypto.subtle));
+    digest.mockImplementationOnce(async (...params) => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return webcrypto.subtle.digest(...params);
+    });
+    vi.stubGlobal("crypto", { subtle: { digest } });
+    const view = renderHook(id => useGroupData(id), { initialProps: snapshot.snapshotId });
+    await waitFor(() => expect(digest).toHaveBeenCalledTimes(1));
+    view.rerender(other.snapshotId);
+    await waitFor(() => expect(view.result.current.bundle?.payloadSha256).toBe(other.snapshotId));
+    await act(async () => { release(); await vi.waitFor(() => expect(digest).toHaveBeenCalledTimes(4)); });
+    expect(view.result.current.bundle?.payloadSha256).toBe(other.snapshotId);
     expect(view.result.current.error).toBeUndefined();
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(fetcher).toHaveBeenNthCalledWith(1, indexUrl, { signal: expect.any(AbortSignal), cache: "no-cache" });
-    expect(fetcher).toHaveBeenNthCalledWith(2, bundleUrl, { signal: expect.any(AbortSignal), cache: "default" });
-    const signals = fetcher.mock.calls.map(([, options]) => options.signal as AbortSignal);
-    expect(signals.every(signal => !signal.aborted)).toBe(true);
-    view.unmount();
-    expect(signals.every(signal => signal.aborted)).toBe(true);
-  });
-
-  it("revalidates the enabled MOD search index", async () => {
-    const view = renderHook(() => useModSearchIndex(true));
-    await waitFor(() => expect(view.result.current.data).toEqual(index));
-    expect(fetcher).toHaveBeenCalledExactlyOnceWith(indexUrl, { signal: expect.any(AbortSignal), cache: "no-cache" });
-    const signal = fetcher.mock.calls[0][1].signal as AbortSignal;
-    view.unmount();
-    expect(signal.aborted).toBe(true);
-  });
-
-  it("does not fetch a disabled MOD search index", () => {
-    renderHook(() => useModSearchIndex(false));
-    expect(fetcher).not.toHaveBeenCalled();
   });
 });

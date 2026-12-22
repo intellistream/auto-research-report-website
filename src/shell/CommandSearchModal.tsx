@@ -1,4 +1,5 @@
 import { usePublication } from "../features/reader/snapshot";
+import { useSearchInput } from "./useSearchInput";
 import { useReaderQuery } from "../features/reader/query";
 import { matchTerms, type SearchCategory } from "../features/reader/command-terms";
 import { computeCommandSearchResults, type SearchResultItem } from "./command-results";
@@ -31,7 +32,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   const [category, setCategory] = useState<SearchCategory>("all");
   const [keyboard, setKeyboard] = useState(false);
   const [selectedId, select] = useState<string>();
-  const [composing, setComposing] = useState(false);
+  const { input, composing } = useSearchInput(query, setQuery, open);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -55,10 +56,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   const cardsReady = !needSearch || matches?.data;
 
   useEffect(() => {
-    if (!open) {
-      setComposing(false);
-      return;
-    }
+    if (!open) return;
     select(undefined);
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(frame);
@@ -156,14 +154,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
             ref={inputRef}
             type="search"
             maxLength={512}
-            value={query}
-            onCompositionStart={() => setComposing(true)}
-            onBlur={() => setComposing(false)}
-            onCompositionEnd={event => {
-              setQuery(event.currentTarget.value);
-              setComposing(false);
-            }}
-            onChange={(event) => setQuery(event.target.value)}
+            {...input}
             placeholder="搜索 PR、日期、专题、MOD 名称或维护者…"
             aria-label="全局搜索关键词"
             autoComplete="off"

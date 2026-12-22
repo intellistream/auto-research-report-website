@@ -6,23 +6,27 @@ export type CommandTerms = Record<"topic" | "pr" | "mod" | "directory", Record<s
 
 // Used only for a local preview or the static mirror. The main site queries
 // the sealed server index and receives matching IDs, never the term tables.
-export function matchTerms(terms: CommandTerms, raw: string, scope: CommandScope) {
+export function termGroups(scope: CommandScope): (keyof CommandTerms)[] {
+  if (scope === "all") return ["topic", "pr", "mod"];
+  if (scope === "topic") return ["topic", "pr"];
+  return [scope];
+}
+
+export function matchTerms(terms: Partial<CommandTerms>, raw: string, scope: CommandScope) {
   const full = normalizeTerms(raw.trim());
   if (!full) return [];
   const needle = full.replace(/^#\s*/, "");
   const keys: string[] = [];
   if (scope === "directory") {
     const words = full.split(/\s+/);
-    for (const [id, text] of Object.entries(terms.directory)) {
+    for (const [id, text] of Object.entries(terms.directory ?? {})) {
       if (words.every(word => text.includes(word))) keys.push(id);
     }
     return keys;
   }
-  for (const group of ["topic", "pr", "mod"] as const) {
-    // PR cards are also navigable from their parent topic.
-    if (scope !== "all" && scope !== group && !(scope === "topic" && group === "pr")) continue;
+  for (const group of termGroups(scope)) {
     const token = group === "mod" ? full : needle;
-    if (token) for (const [id, text] of Object.entries(terms[group])) {
+    if (token) for (const [id, text] of Object.entries(terms[group] ?? {})) {
       if (text.includes(token)) keys.push(id);
     }
   }

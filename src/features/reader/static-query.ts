@@ -8,7 +8,7 @@ import type { Publication } from "./snapshot";
 import type { ReaderQuery } from "./query";
 import { publicJson, publicResource } from "./public-resource";
 import { matchCommandPR } from "./search";
-import { matchTerms, type CommandTerms } from "./command-terms";
+import { matchTerms, termGroups } from "./command-terms";
 
 export async function offline(reader: Publication, query: ReaderQuery, signal: AbortSignal) {
   const base = import.meta.env.BASE_URL;
@@ -21,11 +21,18 @@ export async function offline(reader: Publication, query: ReaderQuery, signal: A
   if (query.kind === "topic") return read("word-reports/topic-index/" + reader.seed.topicBatch + "/" + query.id + ".json");
   const text = normalizeTerms(query.query.trim()).replace(/^#\s*/, "");
   if (query.kind === "command") {
+    const wantPR = query.category === "all" || query.category === "pr";
+    const limit = Math.min(40, query.limit);
+    if (!query.query.trim()) {
+      const recent = wantPR ? await read<IndexedPR[]>(folder + "recent.json") : [];
+      return { matches: [], entries: recent.slice(0, limit) };
+    }
     const [terms, rows] = await Promise.all([
-      query.query.trim() ? read<CommandTerms>(folder + "terms.json") : undefined,
-      query.category === "all" || query.category === "pr" ? read<IndexedPR[]>(folder + "observations.json") : undefined,
+      Promise.all(termGroups(query.category).map(async group =>
+        [group, await read<Record<string, string>>(folder + group + ".json")] as const)),
+      wantPR ? read<IndexedPR[]>(folder + "observations.json") : undefined,
     ]);
-    const matches = terms ? matchTerms(terms, query.query, query.category) : [];
+    const matches = matchTerms(Object.fromEntries(terms), query.query, query.category);
     if (!rows) return { matches, entries: [] };
     const aliases = new Map<string, IndexedPR[]>();
     for (const row of rows) {
@@ -33,7 +40,7 @@ export async function offline(reader: Publication, query: ReaderQuery, signal: A
       if (group) group.push(row);
       else aliases.set(row.workId, [row]);
     }
-    return { matches, entries: uniquePRs(rows).filter(e => matchCommandPR(e, text, aliases.get(e.workId))).slice(0, Math.min(40, query.limit)) };
+    return { matches, entries: uniquePRs(rows).filter(e => matchCommandPR(e, text, aliases.get(e.workId))).slice(0, limit) };
   }
   const rows = await read<IndexedPR[]>(folder + "observations.json");
   const { offset, limit } = query;
