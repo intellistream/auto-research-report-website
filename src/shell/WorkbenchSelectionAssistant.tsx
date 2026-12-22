@@ -3,6 +3,7 @@ import LoadingSkeleton from "./LoadingSkeleton";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AgentSelectionProvider, selectionQuestion, type AgentSelectionDraft } from "../pages/AgentSelectionContext";
+import { sessionActionsBlocked } from "../pages/workbench-session-access";
 import { useWorkbenchSession } from "../pages/WorkbenchSession";
 import { loginRouteFor, researchPath } from "../pages/workbench-navigation";
 import { WorkbenchApi } from "../pages/workbench-api";
@@ -29,7 +30,8 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const identity = state?.session ? `${state.session.member.user_id}:${state.session.member.authz_version}` : "anonymous";
   // Share authentication, but never the main reader's request cancellation scope.
-  const api = useMemo(() => new WorkbenchApi(), [identity]);
+  const pendingSessionCheck = state?.api?.pendingSessionCheck;
+  const api = useMemo(() => new WorkbenchApi(pendingSessionCheck), [identity, pendingSessionCheck]);
   useLayoutEffect(() => {
     if (state?.session) api.adoptSession(state.session);
     api.onSessionRejected = state?.notifyAuthRejected;
@@ -74,7 +76,7 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
     observer?.observe(element); window.addEventListener("resize", measure);
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
   }, [open]);
-  const available = !!state?.session?.authenticated && !state.checking && !state.validating && !state.checkError && Date.parse(state.session.expires_at) > Date.now();
+  const available = !sessionActionsBlocked(state);
   const close = () => { setReportOpen(false); setPanel(null); setSearch(""); trigger.current?.focus({ preventScroll: true }); };
   useEffect(() => {
     if (!open || state?.session) return;
@@ -123,7 +125,6 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
         {!state?.session ? <div className="wb-selection-assistant-notice"><p>仅搜索你的资料。</p><Link to={loginRouteFor(location.pathname, location.search)}>登录并返回此处</Link></div>
           : <Suspense fallback={<LoadingSkeleton layout="inline" label="正在加载助手…" />}><Workspace key={identity} api={api} session={state.session} available={available}
             routineRevalidating={state.routineRevalidating} sessionValidation={state.sessionValidation}
-            draftEditable={state.session.authenticated && !state.checking && !state.checkError}
             floating initialSelection={panel?.draft} selectionPreviewContainer={quoteContainer} researchSearch={search}
             onNavigate={path => { const next = new URL(path, "https://workbench.invalid"); if (next.searchParams.has("job")) { close(); navigate(path); } else setSearch(next.search); }}
             onArchives={() => { close(); navigate("/research/archives"); }} deletedReports={deleted} onReportDeleted={id => setDeleted(old => new Set([...old, id]))}

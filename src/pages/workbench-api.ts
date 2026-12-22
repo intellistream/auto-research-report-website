@@ -314,6 +314,7 @@ function researchFilterQuery(filters: ResearchFilters, cursor?: string) {
 
 /** Only same-origin, authenticated endpoints. No dynamic endpoint discovery or anonymous fallback. */
 export class WorkbenchApi {
+  constructor(readonly pendingSessionCheck?: () => Promise<boolean> | undefined) {}
   private csrf = "";
   private sessionOwner = "";
   private epoch = 0;
@@ -359,6 +360,10 @@ export class WorkbenchApi {
     if (write) { if (!localAuth) headers["X-CSRF-Token"] = this.csrf; headers["Content-Type"] = "application/json"; }
     if (key) headers["Idempotency-Key"] = key;
     try {
+      const pending = !localAuth && !path.startsWith("/api/session") && this.pendingSessionCheck?.();
+      if (pending && !await abortable(pending, controller.signal)) {
+        throw new WorkbenchError("登录状态已变化，请确认后重试。", "session_changed");
+      }
       let response: Response;
       try {
         checkCancelled();

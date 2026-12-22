@@ -318,70 +318,27 @@ async function showAssistant() {
 
 describe("floating assistant session revalidation and IME draft isolation", () => {
   const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
-  it.each([false, true])("permits only composing text during revalidation (menu already open=%s)", async menuOpen => {
-    await showAssistant();
-    const input = composer(), blur = vi.fn(), ended = vi.fn();
-    input.focus(); input.addEventListener("blur", blur); input.addEventListener("compositionend", ended);
-    fireEvent.change(input, { target: { value: menuOpen ? "请你 @" : "请你" } });
-    if (menuOpen) expect(screen.queryByRole("listbox")).not.toBeNull();
-    const chip = document.querySelector('.wb-agent-reference-chip[data-ref-id]')!;
-    const pending = deferred<Response>(); intercept = path => path === "/api/session" ? pending.promise : undefined;
-    fireEvent.compositionStart(input);
-    act(() => window.dispatchEvent(new Event("focus"))); await flush();
-    expect(sessionState?.validating).toBe(true);
-    expect(screen.queryByRole("listbox")).toBeNull();
-    fireEvent.change(input, { target: { value: "请你 @ge" } });
-    expect(screen.queryByRole("listbox")).toBeNull(); expect(input.getAttribute("aria-expanded")).toBe("false");
-    const count = fetcher.mock.calls.length;
-    for (const name of ["使用范围", "查看选文原文", "移除引用：日报选文"]) {
-      expect(button(name).disabled).toBe(true); fireEvent.click(button(name));
-    }
-    expect(screen.queryByRole("dialog", { name: "使用范围" })).toBeNull();
-    expect(button("查看选文原文").getAttribute("aria-expanded")).toBe("false");
-    expect(document.querySelector('.wb-agent-reference-chip[data-ref-id]')).toBe(chip);
-    expect(composer()).toBe(input); expect(input.disabled).toBe(false); expect(document.activeElement).toBe(input);
-    expect(blur).not.toHaveBeenCalled(); expect(ended).not.toHaveBeenCalled(); expect(fetcher.mock.calls).toHaveLength(count);
-    fireEvent.change(input, { target: { value: "请你 @gei" } });
-    fireEvent.compositionEnd(input, { data: "给" }); fireEvent.change(input, { target: { value: "请你 @给" } });
-    await act(async () => pending.resolve(json(serverSession))); await flush();
-    for (const name of ["使用范围", "查看选文原文", "移除引用：日报选文"]) expect(button(name).disabled).toBe(false);
-    fireEvent.change(input, { target: { value: "@" } }); expect(screen.queryByRole("listbox")).not.toBeNull();
-    fireEvent.keyDown(input, { key: "Escape" });
-    fireEvent.click(button("查看选文原文")); expect(button("查看选文原文").getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(button("移除引用：日报选文")); expect(document.body.contains(chip)).toBe(false);
-    fireEvent.click(button("使用范围")); expect(screen.getByRole("dialog", { name: "使用范围" })).toBeTruthy();
-  });
-  it.each(["interval", "focus", "pageshow", "visibilitychange"])("keeps the same composing textarea during %s while fencing every action", async trigger => {
-    const intervals = vi.spyOn(globalThis, "setInterval");
-    await showAssistant();
-    const input = composer(); await waitFor(() => expect(input.disabled).toBe(false));
-    input.focus(); const blur = vi.fn(), ended = vi.fn();
-    input.addEventListener("blur", blur); input.addEventListener("compositionend", ended);
-    fireEvent.change(input, { target: { value: "请你" } }); fireEvent.compositionStart(input);
-    for (const text of ["g", "ge"]) { fireEvent.compositionUpdate(input, { data: text }); fireEvent.change(input, { target: { value: "请你" + text } }); }
+  it.each(["assistant", "workspace"])("keeps focus and the mention menu, dispatching one send after confirmation in %s", async host => {
+    if (host === "assistant") await showAssistant();
+    else { showResearch("/research?project=p1&session=s1"); await ready(); }
+    const input = composer();
+    input.focus();
+    fireEvent.change(input, { target: { value: "请你 @" } });
+    const menu = screen.getByRole("listbox");
     const pending = deferred<Response>();
     intercept = path => path === "/api/session" ? pending.promise : undefined;
-    if (trigger === "interval") {
-      const refresh = intervals.mock.calls.find(([, delay]) => delay === 15_000)![0] as () => void;
-      act(() => refresh());
-    } else act(() => { (trigger === "visibilitychange" ? document : window).dispatchEvent(new Event(trigger)); });
-    await waitFor(() => expect(sessionState?.validating).toBe(true));
-    expect(composer()).toBe(input); expect(input.disabled).toBe(false); expect(document.activeElement).toBe(input);
-    const count = fetcher.mock.calls.length;
-    expect(button("发送").disabled).toBe(true); expect(button("上传文献").disabled).toBe(true);
-    fireEvent.click(button("发送")); fireEvent.click(button("上传文献"));
-    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true, isComposing: true });
-    fireEvent.compositionUpdate(input, { data: "gei" }); fireEvent.change(input, { target: { value: "请你gei" } });
-    expect(ended).not.toHaveBeenCalled(); expect(blur).not.toHaveBeenCalled();
-    fireEvent.compositionEnd(input, { data: "给" }); fireEvent.change(input, { target: { value: "请你给" } });
-    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true }); fireEvent.keyDown(input, { key: "Enter", metaKey: true });
-    expect(fetcher.mock.calls).toHaveLength(count); expect(turnPosts()).toHaveLength(0);
-    expect(input.value).toBe("请你给"); expect(document.activeElement).toBe(input);
-    await act(async () => { pending.resolve(json(serverSession)); }); await flush();
-    expect(input.disabled).toBe(false); expect(button("发送").disabled).toBe(false);
+    act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    expect(sessionState?.routineRevalidating).toBe(true);
+    expect(screen.getByRole("listbox")).toBe(menu);
+    expect(document.activeElement).toBe(input);
+    for (const name of ["使用范围", "发送", "上传文献"]) expect(button(name).disabled).toBe(false);
+    fireEvent.change(input, { target: { value: "请你分析" } });
     fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await flush();
+    expect(turnPosts()).toHaveLength(0);
+    await act(async () => pending.resolve(json(serverSession)));
     await waitFor(() => expect(turnPosts()).toHaveLength(1));
-  }, 20_000);
+  });
 
   it.each([[401, "session_expired"], [403, "member_disabled"]] as const)("clears draft, selection and API credentials on revalidation %s", async (status, code) => {
     await showAssistant(); fireEvent.change(composer(), { target: { value: "敏感未发送草稿" } });
@@ -411,7 +368,13 @@ describe("floating assistant session revalidation and IME draft isolation", () =
   it.each(["account", "authz"])("discards the draft and selection on %s change after a silent check", async kind => {
     await showAssistant(); fireEvent.change(composer(), { target: { value: "原账号敏感草稿" } });
     serverSession = kind === "account" ? login("other") : login("owner-a", 3);
+    const pending = deferred<Response>();
+    intercept = path => path === "/api/session" ? pending.promise : undefined;
     act(() => window.dispatchEvent(new Event("focus"))); await flush();
+    fireEvent.click(button("发送"));
+    await act(async () => pending.resolve(json(serverSession))); await flush();
+    expect(calls("/api/agent/sessions", "POST")).toHaveLength(0);
+    expect(turnPosts()).toHaveLength(0);
     expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
     fireEvent.click(button("打开小马 AI")); await flush();
     expect(composer().value).toBe(""); expect(document.body.textContent).not.toContain("日报片段");
@@ -452,7 +415,6 @@ describe("routine session revalidation stream queue", () => {
     const pending = deferred<Response>(); intercept = path => path === "/api/session" ? pending.promise : undefined;
     act(() => window.dispatchEvent(new Event("focus"))); await flush();
     expect(sessionState?.validating).toBe(true); expect(sessionState?.routineRevalidating).toBe(true);
-    expect((screen.getByRole("button", { name: "使用范围" }) as HTMLButtonElement).disabled).toBe(true);
     return pending;
   }
   const delta = (channel: SSEChannel, index: number, seq?: number) => emit(channel, "message.delta", {
@@ -484,31 +446,14 @@ describe("routine session revalidation stream queue", () => {
     } finally { observer.disconnect(); }
   });
 
-  it.each(["assistant", "workspace"])("locally stops cancellation during revalidation without a server write in %s", async host => {
-    const captured = callbacks(), snapshots = observe(), channel = await start(host), pending = await hold();
-    await delta(channel, 1); await delta(channel, 2);
-    expect(snapshots.at(-1)?.lastAppliedSeq).toBe(1);
+  it.each(["assistant", "workspace"])("stops locally and sends exactly one cancellation after confirmation in %s", async host => {
+    const captured = callbacks(), channel = await start(host), pending = await hold();
+    await delta(channel, 1);
     fireEvent.click(screen.getByRole("button", { name: "停止生成" })); await flush();
     expect(channel.cancel).toHaveBeenCalledTimes(1);
     expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(0);
-    expect(snapshots.at(-1)).toMatchObject({ lastAppliedSeq: 1, streamState: "failed", failure: { category: "status_unknown" } });
-    expect(screen.getByText(/本地停止.*取消.*未确认/)).toBeTruthy();
-    await act(async () => pending.resolve(json(serverSession))); await flush();
-    await act(async () => {
-      captured[0].onEvent?.({ id: `${channel.turnId}:4`, turnId: channel.turnId, seq: 4, v: 1, at: stamp,
-        event: "message.delta", payload: { messageId: "queued-answer", text: "\n\n" + parts[3], paragraphIndex: 3 } });
-      captured[0].onStateChange?.("connected");
-    }); await flush();
-    expect(snapshots.at(-1)?.lastAppliedSeq).toBe(1); expect(screen.getByText(first)).toBeTruthy();
-    for (const part of parts.slice(1)) expect(screen.queryByText(part)).toBeNull();
-    expect(screen.getByText(/本地停止.*取消.*未确认/)).toBeTruthy();
-    expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(0);
-    expect(channels).toHaveLength(1); expect(turnPosts()).toHaveLength(1);
-  });
-
-  it.each(["assistant", "workspace"])("keeps normal cancellation to exactly one server write in %s", async host => {
-    const captured = callbacks(), channel = await start(host);
-    fireEvent.click(screen.getByRole("button", { name: "停止生成" }));
+    await act(async () => pending.resolve(json(serverSession)));
+    expect(screen.queryByText(parts[1])).toBeNull();
     await waitFor(() => expect(calls(`/api/agent/turns/${channel.turnId}/cancel`, "POST")).toHaveLength(1)); await flush();
     expect(channel.cancel).toHaveBeenCalledTimes(1); expect(turns[channel.turnId].state).toBe("cancelled");
     expect(screen.getByRole("heading", { name: "已取消" })).toBeTruthy();

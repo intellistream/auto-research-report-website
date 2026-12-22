@@ -125,11 +125,10 @@ describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / real
       });
       expect(atCheck).toMatchObject({ ends: 0, blur: 0, disabledChanges: 0, disabled: false, focused: true, sameNode: true, composing: true, value: "请你ge" });
       const before = calls.length;
-      expect(await page.getByRole("button", { name: "发送", exact: true }).isDisabled()).toBe(true);
-      expect(await page.getByRole("button", { name: "上传文献", exact: true }).isDisabled()).toBe(true);
+      expect(await page.getByRole("button", { name: "发送", exact: true }).isEnabled()).toBe(true);
+      expect(await page.getByRole("button", { name: "上传文献", exact: true }).isEnabled()).toBe(true);
       await client.send("Input.imeSetComposition", { text: "gei", selectionStart: 3, selectionEnd: 3 });
       await client.send("Input.insertText", { text: "给" });
-      await page.keyboard.press("Control+Enter"); await page.keyboard.press("Meta+Enter");
       expect(calls).toHaveLength(before);
       const completed = await input.evaluate(element => {
         const w = window as typeof window & { item121IME: Observation; item121Input: Element };
@@ -138,13 +137,9 @@ describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / real
       });
       expect(completed).toMatchObject({ starts: 1, ends: 1, blur: 0, disabledChanges: 0, disabled: false, focused: true, sameNode: true, value: "请你给" });
       expect(completed.inputs).toEqual(["请你g", "请你ge", "请你gei", "请你给"]);
-      // Mouse clicks can intentionally move focus. Test the disabled action after committing IME.
-      await page.getByRole("button", { name: "发送", exact: true }).click({ force: true });
       const reference = page.locator('.wb-agent-reference-chip[data-kind="public_selection"]');
-      for (const name of ["资料", "查看选文原文", "移除引用：日报选文"]) {
-        // The quote toggle remains in the DOM but is hidden when its preview is docked.
-        const action = name === "查看选文原文" ? page.locator(".wb-selection-quote-toggle") : page.getByRole("button", { name, exact: true });
-        expect(await action.isDisabled()).toBe(true); await action.evaluate(element => (element as HTMLButtonElement).click());
+      for (const control of [page.locator(".wb-selection-quote-toggle"), page.getByRole("button", { name: "移除引用：日报选文" })]) {
+        expect(await control.isEnabled()).toBe(true);
       }
       expect(await reference.count()).toBe(1);
       expect(await page.getByRole("dialog", { name: "可用资料", exact: true }).count()).toBe(0);
