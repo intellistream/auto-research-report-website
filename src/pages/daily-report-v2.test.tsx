@@ -26,8 +26,14 @@ print(json.dumps([list(project_daily(r).items()) for r in json.load(sys.stdin)],
 }
 function mount(report: Report) {
   const version = { sha256: report.sha256, counts: report.counts, path: `${report.day}/${report.sha256}/report.json` };
-  return render(<MemoryRouter><DailyReportReader day={report.day} days={[report.day]} version={version}
+  const view = render(<MemoryRouter><DailyReportReader day={report.day} days={[report.day]} version={version}
     catalog={{ schemaVersion: 1, days: { [report.day]: { current: report.sha256, versions: [version] } } }} result={{ data: report }} /></MemoryRouter>);
+  const dom = [...view.container.querySelectorAll<HTMLElement>("[data-report-pointer]")].map(node => [node.dataset.reportPointer, node.textContent]);
+  expect(new Set(dom.map(([pointer]) => pointer)).size).toBe(dom.length);
+  let expected: [string, string][] | undefined;
+  try { expected = [...projectDaily(report)]; } catch { /* malformed reports render only the error state */ }
+  if (expected) expect(dom).toEqual(expected);
+  return view;
 }
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -184,10 +190,14 @@ describe("v2 complete sections and one shared introduction source", () => {
     ["intro text conflict", r => r.sections[2].blocks.unshift({ kind: "paragraph", chapterIntro: true, parts: [{ text: "乙段原文" }] })],
     ["duplicate intro", r => r.sections[2].blocks.unshift(...[0, 1].map(() => ({ kind: "paragraph" as const, chapterIntro: true, parts: [{ text: "甲段原文" }] })))],
     ["late intro", r => r.sections[2].blocks.push({ kind: "paragraph", chapterIntro: true, parts: [{ text: "甲段原文" }] })],
+    ["summary intro", r => { r.sections[0].intro = "甲段原文"; r.sections[0].blocks.unshift({ kind: "paragraph", chapterIntro: true, parts: [{ text: "甲段原文" }] }); }],
+    ["summary intro flag only", r => { r.sections[0].intro = ""; r.sections[0].blocks.unshift({ kind: "paragraph", chapterIntro: true, parts: [{ text: "" }] }); }],
+    ["flow intro", r => r.sections[1].intro = "甲段原文"],
+    ["flow intro flag", r => { r.sections[1].intro = ""; r.sections[1].blocks.unshift({ kind: "paragraph", chapterIntro: true, parts: [{ text: "" }] }); }],
   ];
   it.each(mutations)("rejects %s before rendering or projecting", (_, mutate) => {
     const report = structuredClone(sample);
-    if (_.includes("intro")) report.sections[2].intro = "甲段原文";
+    if (["intro text conflict", "duplicate intro", "late intro"].includes(_)) report.sections[2].intro = "甲段原文";
     mutate(report);
     expect(() => validateDailyStructure(report)).toThrow();
     expect(() => projectDaily(report)).toThrow();

@@ -233,6 +233,13 @@ def validate_v2_sections(sections):
     )
     for section in sections:
         key, blocks = section["key"], section["blocks"]
+        if "intro" in section:
+            require(type(section["intro"]) is str, key, "intro 须为字符串")
+        require(
+            key not in ("summary", "flow") or not section.get("intro"),
+            key,
+            "摘要/流程章节禁止章节导语",
+        )
         require(type(blocks) is list, "sections." + key, "blocks 须为数组")
         require("figure" not in section or key == "flow", key, "流程图只能属于 flow 章节")
         intros = []
@@ -261,6 +268,7 @@ def validate_v2_sections(sections):
                 if "chapterIntro" in block:
                     require(type(block["chapterIntro"]) is bool, key, "导语标记须为布尔值")
                 if block.get("chapterIntro"):
+                    require(key not in ("summary", "flow"), key, "摘要/流程章节禁止导语标记")
                     intros.append((index, "".join(p["text"] for p in block["parts"])))
             elif kind == "group":
                 exact(block, ("kind", "title"), key)

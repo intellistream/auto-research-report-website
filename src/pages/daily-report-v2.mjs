@@ -109,6 +109,8 @@ export function validateDailyStructure(report) {
       const index = keys.indexOf(section.key);
       require(index > previous, "sections", "章节 key 必须属于受控枚举、唯一且有序");
       previous = index;
+      if (Object.hasOwn(section, "intro")) require(typeof section.intro === "string", section.key, "intro 须为字符串");
+      require(!["summary", "flow"].includes(section.key) || !section.intro, section.key, "摘要/流程章节禁止章节导语");
       const allowed = section.key === "summary" ? ["paragraph"] : section.key === "flow" ? [] : section.key === "papers" ? ["paragraph", "entry"] : ["paragraph", "group", "entry"];
       require(Array.isArray(section.blocks) && (!Object.hasOwn(section, "figure") || section.key === "flow"), section.key, "无效章节 blocks 或 figure");
       const intros = [];
@@ -119,7 +121,10 @@ export function validateDailyStructure(report) {
           require(Array.isArray(block.parts) && block.parts.length, section.key, "段落不能为空");
           block.parts.forEach(part => { exact(part, ["text"], section.key, ["url"]); require(typeof part.text === "string", section.key, "段落文本无效"); });
           if (Object.hasOwn(block, "chapterIntro")) require(typeof block.chapterIntro === "boolean", section.key, "导语标记须为布尔值");
-          if (block.chapterIntro) intros.push([b, block.parts.map(p => p.text).join("")]);
+          if (block.chapterIntro) {
+            require(!["summary", "flow"].includes(section.key), section.key, "摘要/流程章节禁止导语标记");
+            intros.push([b, block.parts.map(p => p.text).join("")]);
+          }
         } else if (block.kind === "group") { exact(block, ["kind", "title"], section.key); single(block.title, section.key); }
       });
       if (intros.length || section.intro) require(intros.length === 1 && intros[0][0] === 0 && typeof section.intro === "string" && intros[0][1] === section.intro, section.key, "导语必须唯一、位于首段并与 intro 原文相等");

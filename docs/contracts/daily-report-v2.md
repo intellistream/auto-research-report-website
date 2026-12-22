@@ -66,3 +66,13 @@ PNG 先按白底真实 alpha 合成，不能直接去掉 alpha。`daily_flow_pix
 v2 章节 key 必须属于受控枚举、唯一且按原有顺序排列；可缺少 flow（离线无图报告），不能把内容卡片藏进 summary/flow。summary 仅含摘要段，flow 不含正文 block，内容章节仅含段落、工程分组及条目（论文不分组）。导语块必须唯一、处于原始索引 0，拼接原文与 section.intro 全等，界面与证据投影都使用该块的原文。v1 继续使用锁定旧快照，不套用新版结构限制。
 
 `daily_archive_projection.py` 是写入器与密封校验器共用的唯一 flow-index 投影，直接枚举全部原始条目；论文仍不进入工程 entries，论文导语可进入 chapters。每条工程的 searchText/originalTitle 和完整有序 chapters（含 intro/sources/workIds）都从原文与受控题表重算，完整数组逐项比较。wheel 内的 `daily_pr_search_titles.json` 与 `data/pr-search-titles.json` 有逐字一致性回归；更新已审题表时须同步该资源。导入器写任何文件之前，也先按磁盘原始字节复验目标 catalog 中所有保留的 v1 版本，不能通过预置坏旧档绕开只读白名单。
+
+流程图还必须有至少 95% 浅色背景、合理的深字密度，各标题区须同时有浅底和深字；八个固定框的四边分别验框线分布。编号使用随 wheel 提供的 `daily_flow_glyphs.json`，覆盖批准配置的 A/V/P、0–9 和连接号。按每行实测字迹列切分字符，检查字符总数、顺序、居中范围、物理宽高及归一化轮廓与全部候选的 Dice 相似度；期望字符得分至少 0.72，且比其他候选高至少 0.04，不能让 V1 代替 V2。切分不会累积取整字宽误差；正常期/空期都适用背景和对比度检查，SVG 原始文本独立按冻结母版核对，不改写输入。
+
+字形资源绑定已批准字体摘要、family、40px 和固定度量。运行时与所有普通测试只读取随包模板，不读取本机字体；`scripts/generate-daily-flow-glyphs.py` 仅供审核新资源时显式提供批准字体生成，并在写出前校验字体摘要/face/advance，不自动查找系统字体。CI 和正常导入不运行生成器。
+
+可选 `--proof-directory` 使用批准的 resvg-py 0.5.0 冻结真实渲染正例。随仓 `scripts/tests/fixtures/daily-flow-glyphs/` 保存覆盖全部数字的 48 个多节点编号及 200 个编号的压缩区间图，绑定 SVG、numbers、PNG 摘要与渲染配置；测试仅读取这些固定输入，不重绘或加载字体。
+
+Word 所有受控直接/默认/继承样式的 `w:sz`、`w:szCs` 均限制为半磅值 14–72，`w:w` 水平缩放限制为 80–150；属性顺序不影响检查。当前两份权威模板实际字号区间 16–52，没有水平缩放设置。发布前还要求目标 catalog 的每条 versions 非空且版本 ID 唯一，current 精确属于该列表，随后按原始字节复验全部保留版本。
+
+summary/flow 章节不得携带非空 intro，也不得有 chapterIntro=true；真实内容章节仍使用唯一首段导语及原指针。前端所有挂载回归都断言 DOM 指针无重复，并与 projectDaily 一对一全等，继续覆盖全部 61 期 86 版旧档。

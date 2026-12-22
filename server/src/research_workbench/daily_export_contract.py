@@ -142,10 +142,12 @@ def visible_word(document, styles):
             if child.tag == W + "highlight":
                 require(child.attrib == {W + "val": "none"}, "report.docx", "禁止背景高亮")
             if child.tag in {W + "sz", W + "szCs", W + "w"}:
+                value = child.get(W + "val", "")
+                lower, upper = (80, 150) if child.tag == W + "w" else (14, 72)
                 require(
-                    child.get(W + "val", "").isdigit() and int(child.get(W + "val")) > 0,
+                    value.isascii() and value.isdigit() and lower <= int(value) <= upper,
                     "report.docx",
-                    "字号/字宽不可隐藏正文",
+                    f"字号/字宽须在受控可读范围 {lower}..{upper}",
                 )
 
     style_map = {node.get(W + "styleId"): node for node in styles.findall(W + "style")}

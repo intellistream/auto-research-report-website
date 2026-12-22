@@ -333,7 +333,12 @@ def save_report(root, report, figure, *, promote=False, reviewed=False):
     # Revalidate all retained v1 snapshots before mutating catalog or any file.
     # Hash the actual bytes, never a JSON reserialization.
     for old_day, old_record in catalog["days"].items():
-        for old_version in old_record["versions"]:
+        versions = old_record["versions"]
+        require(type(versions) is list and bool(versions), "catalog_current：既有 versions 须为非空列表")
+        hashes = [version["sha256"] for version in versions]
+        require(all(type(value) is str and value for value in hashes) and len(set(hashes)) == len(hashes), "catalog_current：既有版本 ID 必须唯一")
+        require(type(old_record["current"]) is str and bool(old_record["current"]) and old_record["current"] in hashes, "catalog_current：current 必须精确命中 versions")
+        for old_version in versions:
             old_sha = old_version["sha256"]
             expected = f"{old_day}/{old_sha}/report.json"
             require(old_version["path"] == expected, "既有日报目录路径不一致")

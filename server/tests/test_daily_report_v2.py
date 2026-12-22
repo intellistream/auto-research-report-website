@@ -222,6 +222,10 @@ def test_supplement_order_and_source_text_are_literal():
         "flow_chapter_intro",
         "flow_chapter_sources",
         "flow_chapter_works",
+        "summary_intro",
+        "summary_flag",
+        "flow_intro",
+        "flow_flag",
     ],
 )
 def test_hot_sync_uses_the_same_strict_validator_on_a_real_sealed_snapshot(tmp_path, mode):
@@ -245,6 +249,20 @@ def test_hot_sync_uses_the_same_strict_validator_on_a_real_sealed_snapshot(tmp_p
         )
     rows, chapters = report_flow_projection(report, load_search_titles())
     flow = {"schemaVersion": 1, "entries": rows, "chapters": chapters}
+    if mode in ("summary_intro", "summary_flag", "flow_intro", "flow_flag"):
+        if mode.startswith("flow_"):
+            special = {"key": "flow", "title": "二 流程图", "blocks": []}
+            report["sections"].insert(1, special)
+        else:
+            special = report["sections"][0]
+        special["intro"] = "甲段原文" if mode.endswith("intro") else ""
+        if mode.startswith("summary") or mode.endswith("flag"):
+            special["blocks"].insert(
+                0,
+                {"kind": "paragraph", "parts": [{"text": special["intro"]}], "chapterIntro": True},
+            )
+        rows, chapters = report_flow_projection(report, load_search_titles())
+        flow = {"schemaVersion": 1, "entries": rows, "chapters": chapters}
     if mode == "renamed_summary":
         startup["key"] = "summary"
         flow["entries"].pop(0)
