@@ -4,6 +4,7 @@ import hashlib
 import json
 import socket
 import sqlite3
+from contextlib import closing, contextmanager
 from threading import Thread
 from time import monotonic, sleep
 
@@ -33,10 +34,11 @@ class EngineRig:
         self.app = FastAPI()
         self._routes()
 
+    @contextmanager
     def conn(self):
-        c = sqlite3.connect(self.path)
-        c.row_factory = sqlite3.Row
-        return c
+        with closing(sqlite3.connect(self.path)) as c, c:
+            c.row_factory = sqlite3.Row
+            yield c
 
     def row(self, execution):
         with self.conn() as c:

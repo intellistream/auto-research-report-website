@@ -8,6 +8,7 @@ import os
 import secrets
 import socketserver
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
 from threading import Thread
@@ -640,7 +641,7 @@ def test_missing_configuration_and_missing_dependency_never_create_admin_or_anon
 
 def test_module_initialization_preserves_old_database_version_and_content(tmp_path):
     path = tmp_path / "shared.sqlite3"
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("PRAGMA user_version=42")
         connection.execute("CREATE TABLE jobs(id TEXT,query TEXT)")
         connection.execute("INSERT INTO jobs VALUES ('legacy-anonymous','private-old-content')")
@@ -827,7 +828,7 @@ def test_invitation_confirmation_is_bound_to_resolving_admin(setup):
 
 def test_future_auth_schema_is_rejected_before_any_database_changes(tmp_path):
     path = tmp_path / "future.sqlite3"
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("CREATE TABLE wb_auth_schema(version INTEGER PRIMARY KEY)")
         connection.execute("INSERT INTO wb_auth_schema VALUES (4)")
     store = AuthStore(path)

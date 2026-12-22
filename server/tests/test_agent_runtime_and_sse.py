@@ -258,13 +258,13 @@ def service(env, **options):
     )
 
 
-def app_for(env, *, owner=OWNER, config=True, **options):
+def app_for(env, *, owner=OWNER, config=True, with_research=True, **options):
     app = FastAPI()
     router = build_agent_runtime_router(
         member_dependency=lambda: env.members[owner],
         control_store=env.control,
         kb_store=env.kb,
-        research_store=env.research,
+        research_store=env.research if with_research else None,
         clock=env.clock,
         auth_config=AuthConfig(ORIGIN) if config else None,
         heartbeat_seconds=0.03,
@@ -2654,17 +2654,7 @@ def test_control_revocation_is_checked_on_fresh_and_resumed_sse(env, with_resear
             db.execute("UPDATE wb_research_reports SET content_state='unavailable'")
         else:
             db.execute("UPDATE wb_research_reports SET archive_state='archived'")
-    app = FastAPI()
-    app.include_router(
-        build_agent_runtime_router(
-            member_dependency=lambda: env.members[OWNER],
-            control_store=env.control,
-            kb_store=env.kb,
-            research_store=env.research if with_research else None,
-            clock=env.clock,
-            auth_config=AuthConfig(ORIGIN),
-        )
-    )
+    app, _ = app_for(env, with_research=with_research)
     with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
         for cursor in ({}, {"Last-Event-ID": f"{row['turn_id']}:1"}):
             response = client.request(

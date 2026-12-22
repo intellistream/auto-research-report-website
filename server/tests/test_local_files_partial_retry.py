@@ -3,6 +3,7 @@
 import copy
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 import test_local_files as harness
@@ -113,7 +114,7 @@ def test_verified_replacement_reuses_native_and_neighboring_figure():
 def test_legacy_schema_installs_scope_without_changing_jobs():
     from research_workbench.local_files.schema import DDL, install_schema
 
-    with sqlite3.connect(":memory:") as db:
+    with closing(sqlite3.connect(":memory:")) as db, db:
         for statement in DDL:
             db.execute(statement)
         db.execute(
@@ -316,7 +317,7 @@ def test_pool_upgrades_existing_scope_less_database_on_reopen(files, env):
     fid = file["fileId"]
     env.kb.pool.close_all()
     path = env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("ALTER TABLE local_file_jobs DROP COLUMN retry_plan_json")
     reopened = UserKBStore(env.kb.data_dir, clock=env.clock)
     try:
@@ -347,7 +348,7 @@ def test_readonly_recovery_accepts_complete_schema_before_and_after_scope(files,
     env.kb.pool.close_all()
     path = env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3"
     # Recovery verifies a backup image without migrating that image.
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         _verify_private(db, OWNER)
         db.execute("ALTER TABLE local_file_jobs DROP COLUMN retry_plan_json")
         _verify_private(db, OWNER)

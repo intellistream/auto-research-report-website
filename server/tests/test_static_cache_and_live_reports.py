@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1552,7 +1552,7 @@ def test_app_lifespan_poll_health_and_shutdown(tmp_path, monkeypatch):
     data.mkdir()
     web_build(web, {"word-reports/live.json": b"fallback"})
     config = WorkbenchConfig(ORIGIN, data, web_dir=web, reports_dir=reports, minimum_free_bytes=0)
-    with sqlite3.connect(config.database) as connection:
+    with closing(sqlite3.connect(config.database)) as connection, connection:
         connection.execute("CREATE TABLE wb_runtime_meta(key TEXT, value TEXT)")
         connection.execute("INSERT INTO wb_runtime_meta VALUES('audience','private-workbench')")
     worker = SimpleNamespace(start=lambda: None, stop=lambda: None, ready=lambda: True)

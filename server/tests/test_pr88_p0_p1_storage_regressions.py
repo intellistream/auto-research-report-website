@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 import tracemalloc
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -118,7 +119,7 @@ def test_p0_restore_recovers_unavailable_formats_and_report(tmp_path):
         clock=lambda: info["now"],
     )
     database = target / "workbench.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         entries = conn.execute("SELECT storage_key FROM wb_research_artifacts").fetchall()
         conn.execute("UPDATE wb_research_artifacts SET state='unavailable'")
         conn.execute("UPDATE wb_research_reports SET content_state='unavailable'")
@@ -134,7 +135,7 @@ def test_p0_restore_recovers_unavailable_formats_and_report(tmp_path):
         clock=lambda: info["now"],
     )
     assert result["filesRecoveredFromBackup"] == len(entries)
-    with sqlite3.connect(restored / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(restored / "workbench.sqlite3")) as conn, conn:
         assert conn.execute("SELECT DISTINCT state FROM wb_research_artifacts").fetchall() == [
             ("ready",)
         ]
@@ -160,7 +161,7 @@ def test_p0_retirement_requires_exact_format_hash_coverage(tmp_path, change):
 
     old = backup()
     database = target / "workbench.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         report, key = conn.execute(
             "SELECT report_id,storage_key FROM wb_research_artifacts WHERE format='pdf'"
         ).fetchone()
@@ -322,7 +323,7 @@ def test_p1_journal_recovery_cli_and_no_instruction_drop(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("column", ["report_json", "html", "pdf"])
 def test_p1_migration_rejects_unexportable_legacy_blobs(tmp_path, column):
     database, root, journal, info = candidate(tmp_path)
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute(
             f"UPDATE wb_research_jobs SET {column}=? WHERE id=?",
             (b"unexported", info["ids"]["failed"]["job"]),
@@ -356,13 +357,13 @@ def test_p1_finalize_only_updates_verified_export_ids(tmp_path, monkeypatch):
 def test_p1_finalize_refuses_new_unexported_payload(tmp_path):
     database, root, journal, info = candidate(tmp_path)
     stage_legacy_catalog(database, root, deletion_journal=journal, now=info["now"])
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute(
             "UPDATE wb_research_jobs SET pdf=? WHERE id=?", (b"lost", info["ids"]["failed"]["job"])
         )
     with pytest.raises(ValueError):
         finalize_legacy_catalog(database, root, deletion_journal=journal, now=info["now"])
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         assert (
             conn.execute(
                 "SELECT count(*) FROM wb_research_jobs WHERE report_json IS NOT NULL"
