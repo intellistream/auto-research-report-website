@@ -50,6 +50,7 @@ export class AgentApiError extends Error {
   }
 }
 export interface AgentClientAuthProvider {
+  requestVersion?: WorkbenchApi["requestVersion"];
   pendingSessionCheck?: () => Promise<boolean> | undefined;
   getCsrfToken(): string;
   currentAuthEpoch?: () => number;
@@ -58,12 +59,13 @@ export interface AgentClientAuthProvider {
 export function createAgentAuthProvider(api: WorkbenchApi, onAuthLost?: (error: AgentApiError) => void): AgentClientAuthProvider {
   // WorkbenchApi.clear/adoptSession need not change its login-attempt epoch.
   // Include owner and credentials in our in-memory generation as well.
-  let epoch = 0, previous: [number, string, string] | undefined;
+  let epoch = 0, previous: [number, number, string, string] | undefined;
   return {
+    requestVersion: api.requestVersion,
     pendingSessionCheck: api.pendingSessionCheck,
     getCsrfToken: () => api.getCsrfToken(),
     currentAuthEpoch: () => {
-      const current: [number, string, string] = [api.currentAuthEpoch(), api.getSessionOwner(), api.getCsrfToken()];
+      const current: [number, number, string, string] = [api.currentAuthEpoch(), api.sessionRevision?.() ?? 0, api.getSessionOwner(), api.getCsrfToken()];
       if (previous && current.some((value, index) => value !== previous![index])) epoch++;
       previous = current;
       return epoch;

@@ -1,3 +1,5 @@
+import { sleepWithAbort } from "./workbench-requests";
+export { sleepWithAbort };
 import type { WorkbenchApi } from "./workbench-api";
 import { normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
@@ -179,15 +181,6 @@ export class AgentSSEFrameParser {
     this.decoded = "";
     this.decoder = new TextDecoder("utf-8", { fatal: true });
   }
-}
-export function sleepWithAbort(milliseconds: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const cleanup = () => signal?.removeEventListener("abort", abort);
-    const timer = setTimeout(() => { cleanup(); resolve(); }, milliseconds);
-    const abort = () => { clearTimeout(timer); cleanup(); reject(agentAbortError()); };
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-  });
 }
 function disconnected(): AgentApiError {
   return new AgentApiError("The stream ended before completion; check the existing turn status.", "stream_disconnected", 0, { failureCategory: "status_unknown", retryable: false });

@@ -228,6 +228,26 @@ describe("same-origin workbench client", () => {
 
 
 describe("session-check classification and account boundaries", () => {
+  it("discards old denials while accepting a pending write receipt after a same-owner refresh", async () => {
+    let denied!: (response: Response) => void, accepted!: (response: Response) => void;
+    const fetcher = vi.fn().mockResolvedValueOnce(json(session))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { denied = resolve; }))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { accepted = resolve; }))
+      .mockResolvedValueOnce(json({ ...session, csrf_token: "new-token" }));
+    vi.stubGlobal("fetch", fetcher);
+    const api = new WorkbenchApi();
+    api.onSessionRejected = vi.fn();
+    await api.session();
+    const old = expect(api.study("s1")).rejects.toMatchObject({ name: "AbortError" });
+    const receipt = api.createStudy("研究", "", "same-op");
+    await api.session();
+    denied(json({ detail: { code: "session_revoked" } }, 401));
+    accepted(json(study));
+    await old;
+    await expect(receipt).resolves.toMatchObject({ id: study.id });
+    expect(api.onSessionRejected).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
   it.each([[401, "authentication_required"], [403, "member_not_allowed"], [503, "github_unavailable"]])("leaves %s/%s session classification to the provider", async (status, code) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ detail: { code } }, Number(status))));
     const api = new WorkbenchApi(), rejected = vi.fn(); api.onSessionRejected = rejected;
