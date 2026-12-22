@@ -409,14 +409,25 @@ the v1 TTL before declaring successful pairing.
 
 The authority is now `scripts/sync_live_reports.py`, imported against the same
 reviewed installed backend wheel as the API. It never executes fetched repository
-code. A single fetch freezes one commit; both full Git trees and their historical
-archives are extracted from that commit. Only exact `public/word-reports/` and
-`public/feedback-pages/` prefixes count as static changes. Similar prefixes,
-application code, dependencies, scripts, docs and configuration require app
-release. Rename detection is disabled for this check so both the removed and
-added paths count, including moves into a hot content tree. Mixed commits return
-`waiting_app_release` **without changing ACTIVE or
-last_accepted_commit**, until an operator confirms the deployed application.
+code. Each fetch pins a commit. Only the exact `public/word-reports/` and
+`public/feedback-pages/` trees and their historical archives enter the snapshot.
+
+The publisher compares the entire candidate with the confirmed application
+baseline. It ignores known documentation, test, benchmark and CI paths listed in
+`non_runtime_path`. If only those paths changed, a healthy current snapshot stays
+in place and `last_accepted_commit` advances. Report changes in the same range
+still publish normally. Neither operation changes the application baseline.
+Application code, dependencies, build configuration and unknown paths still
+return `waiting_app_release` without changing ACTIVE or `last_accepted_commit`.
+Rename detection is disabled so a move into an ignored or published tree cannot
+hide removal of an application file.
+
+For a standalone publisher update, install the reviewed script and restart only
+the publisher. A change to `scripts/sync_live_reports.py` is accepted only when
+the candidate is a regular file matching the bytes loaded at publisher startup.
+With a confirmed application baseline, the next clean comparison clears a stale
+`pending_app_release` flag, including after a revert. No manual state edit or
+new baseline confirmation is needed.
 
 State v1 migrates idempotently to v2, preserving pause, failures, accepted commit,
 sticky pending_app_release and any publication journal. The new fields record
@@ -488,7 +499,7 @@ validates the sealed web artifact and source commit, and requires the **running*
 API's webSourceCommit **and backendSourceCommit** to match. Use the currently serving origin, not a staged
 candidate or a supplied JSON response. Requests inherit no proxy/credentials and
 follow no redirects. One fetch then verifies the deployed commit is an ancestor
-of head and no non-static Git differences remain. Otherwise confirmation fails
+of head and no changes requiring application deployment remain. Otherwise confirmation fails
 without clearing pending. Success records deployed commit, checked head, UTC time
 and receipt SHA-256, then clears sticky pending. It neither deploys application
 code nor publishes content. A newly built app not yet installed is insufficient.

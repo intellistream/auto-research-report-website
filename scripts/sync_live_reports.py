@@ -79,6 +79,34 @@ STAGES = {
     "confirm_app_baseline",
 }
 HOT_PREFIXES = (b"public/word-reports/", b"public/feedback-pages/")
+# These paths are never extracted into a report snapshot. Unknown paths still
+# require an application release, including files elsewhere under public/.
+NON_RUNTIME_DIRS = (
+    b".github/",
+    b"benchmarks/",
+    b"docs/",
+    b"tests/",
+    b"server/tests/",
+    b"engine/tests/",
+    b"scripts/tests/",
+)
+NON_RUNTIME_FILES = {
+    b".gitignore",
+    b"data/group-research/qualification-fixture.json",
+    b"server/scripts/ci_backend_shard.py",
+    b"server/scripts/local-files-dev.py",
+    b"server/scripts/local-files-samples.py",
+    b"server/scripts/verify-local-files-http.py",
+    b"scripts/pr_search_fixture.py",
+    b"scripts/verify-distributed-parallel-browser.mjs",
+    b"scripts/verify-memory-backdrop-browser.mjs",
+    b"src/pages/phase2c-live-server.mjs",
+    b"src/pages/phase2c-test-support.tsx",
+}
+PUBLISHER_PATH = "scripts/sync_live_reports.py"
+# Pin the installed source on startup. Replacing the file on disk must not
+# allow a still-running older worker to accept a new publisher from Git.
+PUBLISHER_SOURCE = Path(__file__).read_bytes()
 TOPIC_SHARDS = "word-reports/topic-index/"
 ACTIVATION_RETRY_SECONDS = 30.0
 HEALTHZ_MAX_BYTES = 65536
@@ -93,6 +121,37 @@ GIT_OPERATIONS = {
     "update-ref",
     "merge-base",
 }
+
+
+def non_runtime_path(path):
+    if path.startswith(NON_RUNTIME_DIRS) or path in NON_RUNTIME_FILES:
+        return True
+    if path.endswith(b".md"):
+        return (
+            b"/" not in path
+            or path.startswith((b"topics/", b"deploy/"))
+            or re.fullmatch(rb"(?:server|engine|workloads)/[^/]+\.md", path) is not None
+            or (
+                path.startswith((b"src/", b"server/src/"))
+                and path.endswith(b"/README.md")
+            )
+        )
+    if re.fullmatch(rb"topics/[^/]+/verification/[^/]+\.(?:png|jpe?g|webp)", path):
+        return True
+    if re.fullmatch(
+        rb"(?:scripts|server/scripts|engine/scripts|deploy/[^/]+)/test_[^/]+\.py", path
+    ):
+        return True
+    if path.startswith((b"src/", b"workloads/", b"scripts/")):
+        return (
+            b"/__tests__/" in path
+            or b"/__fixtures__/" in path
+            or re.search(rb"[.](?:test|spec|fixtures)[.][cm]?[jt]sx?\Z", path)
+            is not None
+            or re.fullmatch(rb"src/pages/workbench-[^/]+-fixtures\.ts", path)
+            is not None
+        )
+    return False
 
 
 class SyncError(ValueError):
@@ -920,6 +979,26 @@ class Git:
             else:
                 os.chmod(self.mirror, 0o700)
 
+    def publisher_installed(self, commit):
+        # Compare bytes only. Never import or execute the fetched script.
+        entry, _ = self.local("ls-tree", "-l", commit, "--", PUBLISHER_PATH, limit=512)
+        if not entry:
+            return False
+        mode, kind, _, size, _ = entry.split()
+        if (
+            mode not in (b"100644", b"100755")
+            or kind != b"blob"
+            or int(size) != len(PUBLISHER_SOURCE)
+        ):
+            return False
+        source, _ = self.local(
+            "cat-file",
+            "blob",
+            f"{commit}:{PUBLISHER_PATH}",
+            limit=len(PUBLISHER_SOURCE),
+        )
+        return source == PUBLISHER_SOURCE
+
     def extract(self, commit, destination):
         raw, _ = self.local(
             "ls-tree",
@@ -1668,9 +1747,14 @@ class Publisher:
             "--",
             limit=MAX_FILES * 4300,
         )
-        return sum(
-            not path.startswith(HOT_PREFIXES) for path in changed.split(b"\0") if path
-        )
+        count = 0
+        for path in changed.split(b"\0"):
+            if not path or path.startswith(HOT_PREFIXES) or non_runtime_path(path):
+                continue
+            if path == PUBLISHER_PATH.encode() and git.publisher_installed(commit):
+                continue
+            count += 1
+        return count
 
     def confirm_app_baseline(self, commit):
         """Explicit operator action: verify sealed deployed web AND running API.
@@ -1780,6 +1864,12 @@ class Publisher:
                 self.note_poll()
                 self.save_state()
                 return {"status": "waiting_app_release", "pending_app_release": True}
+            # A revert or a publisher-only upgrade can resolve an earlier
+            # wait. A legacy accepted snapshot alone is not deployment proof.
+            if self.state["app_baseline_commit"]:
+                self.state.update(
+                    pending_app_release=False, pending_app_changed_files_count=0
+                )
             trees = []
             for folder in ("word-reports", "feedback-pages"):
                 tree = git.oid(commit + ":public/" + folder)
