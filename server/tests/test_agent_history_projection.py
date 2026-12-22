@@ -186,6 +186,28 @@ def test_title_checks_see_concurrent_revocation_of_an_indirect_message(env, runt
     assert revoked and not linked["title"] and safe["title"]
 
 
+def test_shared_title_evidence_checks_each_project_and_observes_expiry(env, runtime):
+    study = env.studies[OWNER]
+    original = env.kb.create_session(OWNER, study_id=study)
+    report = harness.add_report(env, cutoff=env.clock() + 30)
+    turn = seed(env, original, refs=(report,))
+    matching = env.kb.create_session(OWNER, study_id=study, title="matching")
+    outside = env.kb.create_session(OWNER, title="outside")
+    with env.kb.transaction(OWNER) as db:
+        message = db.execute(
+            "SELECT * FROM agent_messages WHERE turn_id=? AND role='assistant'", (turn,)
+        ).fetchone()
+        ref = history_ref(db, message)
+        runtime.journal.materialize_history_sources(OWNER, db, {ref})
+        for sid in [matching, outside]:
+            env.kb._refs(db, [ref], "session", sid, env.clock())
+    for ids in ([matching, outside], [outside, matching]):
+        by_id = {r["sessionId"]: r["title"] for r in runtime.sessions.summaries(OWNER, ids)}
+        assert by_id == {matching: "matching", outside: ""}
+    env.clock.now += 31
+    assert not any(r["title"] for r in runtime.sessions.summaries(OWNER, [matching, outside]))
+
+
 def test_index_append_preserves_unchanged_rows_and_revocation_crosses_shared_edges(env, runtime):
     session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
     report = harness.add_report(env)

@@ -37,6 +37,7 @@ from ..agent_storage.session_provenance import (
 from ..agent_storage.user_kb_store import _regular_file
 from ..retrieval.tree_builder import build_search_text
 from .reference_contract import uuid_id
+from .source_graph import source_snapshot
 from .sse import AgentRuntimeError, fail, utc_iso
 
 _DELETE_INTENT = "@session-v1:delete:"
@@ -349,14 +350,20 @@ class SessionService:
                 runtime.control_store.connection() as control,
             ):
                 before = read_stamp(db)
-                for sid, keys in refs.items():
-                    if keys:
+                # The same evidence can feed several sessions. Resolve each
+                # history identity once within a single, bounded snapshot.
+                # Check study policy and control grants for every session.
+                with source_snapshot(db, runtime.journal) as graph:
+                    for sid, keys in refs.items():
+                        if not keys:
+                            continue
                         try:
                             runtime.journal.verify_sources(
-                                owner, keys, session_id=sid, db=db, control=control
+                                owner, keys, session_id=sid, db=db, control=control, graph=graph
                             )
                         except AgentRuntimeError:
                             hidden.add(sid)
+                        graph.trim()
                 # Denying an ancestor message needn't change a title or a
                 # direct link. A concurrent commit must recheck the lineage.
                 changed = read_stamp(db) != before

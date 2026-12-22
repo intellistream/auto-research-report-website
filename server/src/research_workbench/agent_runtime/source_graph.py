@@ -45,6 +45,13 @@ class SourceGraph:
         self.previous = {}
         self.messages = MessageGraph(db, journal.kb_store._session)
 
+    def trim(self):
+        """Do not accumulate a whole library while checking a page of titles."""
+        if len(self.messages.nodes) > 512 or self.messages.edges > 32768:
+            self.previous.clear()
+            self.messages.clear()
+            self.messages = MessageGraph(self.db, self.journal.kb_store._session)
+
     def closure(self, source_ids, *, excerpt=False):
         """Include identity-only provenance even before it has a kb_sources row."""
         db = self.db

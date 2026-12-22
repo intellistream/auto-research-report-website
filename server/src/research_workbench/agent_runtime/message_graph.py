@@ -25,6 +25,7 @@ class MessageGraph:
         self.nodes = {}
         self.identities = {}
         self.has_retained = False
+        self.edges = 0
 
     def clear(self):
         self.nodes.clear()
@@ -83,6 +84,7 @@ class MessageGraph:
             if source["source_type"] not in {None, "history"}:
                 raise ValueError("conflicting history source")
             parents = frozenset(refs | edges)
+            self.edges += len(parents)
             self.nodes[key] = _Message(
                 parents,
                 frozenset(refs.difference(kept) | edges) if kept else parents,
