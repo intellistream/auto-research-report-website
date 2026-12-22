@@ -23,6 +23,7 @@ from uuid import UUID, uuid4
 from ..research.engine_client import EngineError
 from .cold_retention import PrivateJournalError
 from .control_schema import ControlSchemaError
+from .queries import read_snapshot as _read_snapshot
 from .replay_scan import FIELD_KINDS, JSON_FIELDS, bounded_rows, references, replay_projection
 from .writer_metrics import writer_transaction
 
@@ -1248,18 +1249,6 @@ def _frames(spool):
 
 def _cursor(frame):
     return RevocationCursor(stream_id=frame["stream_id"], seq=frame["seq"], sha256=frame["sha256"])
-
-
-@contextmanager
-def _read_snapshot(db):
-    owned = not db.in_transaction
-    if owned:
-        db.execute("BEGIN DEFERRED")
-    try:
-        yield
-    finally:
-        if owned and db.in_transaction:
-            db.execute("ROLLBACK")
 
 
 def _meta_get(db, key, *, private=False):
