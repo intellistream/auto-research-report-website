@@ -217,6 +217,26 @@ class SkillContext:
             content=False,
         )
 
+    async def journal_write(self, operation):
+        """Retry only a local receipt rejected before commit by the lease gate.
+
+        Disconnection can race a successful admission read or happen on a
+        different worker. The tool itself runs outside this loop, exactly once.
+        Release the lock before waiting so reconnect and cancellation can win.
+        """
+        state, service = self.state, self.runtime.service
+        while True:
+            async with state.lock:
+                if state.terminal or state.cancelled or state.cancel_event.is_set():
+                    raise asyncio.CancelledError
+                if state.allow_new_side_effects:
+                    try:
+                        return await self.run_sync(operation, content=False)
+                    except AgentRuntimeError as error:
+                        if error.code != "stream_conflict":
+                            raise
+            await service.wait_connected(state)
+
     async def run_sync(self, function, *, content=True):
         if getattr(self.state, "local_context_turn", False):
             from .context_work import context_work
@@ -595,7 +615,7 @@ class SkillRuntime:
                 )
 
         with stage("tool_tx_ms"):
-            await context.run_sync(start, content=False)
+            await context.journal_write(start)
         if not draft:
             await self.service.emit(
                 state, "tool.called", dict(callId=context.call_id, tool=name, status="started")
@@ -654,7 +674,7 @@ class SkillRuntime:
             return refs, archived
 
         with stage("tool_tx_ms"):
-            refs, archived = await context.run_sync(finish, content=False)
+            refs, archived = await context.journal_write(finish)
         self.service.track_sources(state, refs, output.retained_source_ids)
         project_required = draft and output.data.get("status") == "project_required"
         if project_required:
