@@ -1,4 +1,4 @@
-import { AgentHttpClient, agentObject, agentPathId } from "./workbench-agent-api";
+import { AgentHttpClient, agentObject, agentPathId } from "./workbench-agent-http";
 import { selectionPageCount, AgentApiError, type StructuredReferenceChip } from "./workbench-agent-contracts";
 import type { ComposerFile } from "./workbench-local-files-types";
 import type { MaterialManifestView, ProjectEvidenceItem } from "./workbench-research-contracts";

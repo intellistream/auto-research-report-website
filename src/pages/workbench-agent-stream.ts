@@ -6,10 +6,11 @@ import {
   isAnswerKind, AGENT_SSE_EVENT_TYPES, AgentApiError, isAgentAbortError,
   type AgentClientAuthProvider, type AgentSSEEvent, type AgentTurn,
 } from "./workbench-agent-contracts";
+import { WorkbenchAgentApi } from "./workbench-agent-api";
 import {
-  WorkbenchAgentApi, agentAbortable, agentAbortError, agentObject, agentPathId,
+  agentAbortable, agentAbortError, agentObject, agentPathId,
   parseAgentApiError, readAgentAuthErrorBody, resolveAgentAuth, type AgentClientOptions,
-} from "./workbench-agent-api";
+} from "./workbench-agent-http";
 
 export const MAX_SSE_FRAME_BYTES = 65_536;
 // Together with the transport's frame byte limit, bounds retained unapproved data.

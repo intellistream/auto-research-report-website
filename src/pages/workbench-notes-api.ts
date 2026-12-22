@@ -1,4 +1,4 @@
-import { AgentHttpClient, agentPathId, agentQuery } from "./workbench-agent-api";
+import { AgentHttpClient, agentPathId, agentQuery } from "./workbench-agent-http";
 import {
   AgentApiError, type NotesClientLike, type NotesListParams, type AgentWriteOptions,
   type PrivateNoteUpsertEvent, type PrivateNoteListPage, type PrivateNoteItem, type PrivateNoteWriteReceipt,

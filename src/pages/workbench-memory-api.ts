@@ -1,4 +1,4 @@
-import { AgentHttpClient, agentPathId, agentQuery } from "./workbench-agent-api";
+import { AgentHttpClient, agentPathId, agentQuery } from "./workbench-agent-http";
 import {
   AgentApiError, type MemoryClientLike, type MemoryListParams, type AgentMemoryListPage,
   type AgentMemoryItem, type AgentMemoryPatchInput, type MemoryMode, type SessionMemoryModeResult,

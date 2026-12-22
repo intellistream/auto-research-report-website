@@ -179,3 +179,23 @@ def test_unavailable_titles_do_not_match_or_leak_in_search(env, monkeypatch):
 def test_invalid_queries_are_rejected_without_a_scan(env, body):
     with pytest.raises(AgentRuntimeError, match="invalid_request"):
         workspace_index(service(env), OWNER, body)
+
+
+def test_private_workspace_rejects_unreviewed_fields_before_delivery(env, monkeypatch):
+    import importlib
+
+    module = importlib.import_module("research_workbench.agent_runtime.workspace_index")
+    original = module.workspace_index
+
+    def overbroad_projection(*args):
+        page = original(*args)
+        page["sessions"][0]["internal"] = "not-a-client-field"
+        return page
+
+    seed(env, count=1)
+    monkeypatch.setattr(module, "workspace_index", overbroad_projection)
+    app, _ = app_for(env)
+    with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
+        for reply in (client.get(PATH), client.post(PATH, json={})):
+            assert reply.status_code == 500
+            assert "not-a-client-field" not in reply.text

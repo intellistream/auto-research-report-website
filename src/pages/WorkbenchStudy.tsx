@@ -148,7 +148,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
       <header className="wb-conversation-heading"><div><span className="wb-meta">{projects.find(p => p.id === project)?.name || "不加入项目"}</span><h2>{study.name}</h2></div><div className="wb-conversation-heading-actions">
         <button className="wb-refresh wb-icon-button" aria-label="刷新状态" title="刷新状态" onClick={() => setRefresh(v => v + 1)}><RefreshCw size={17} aria-hidden="true" /></button><button aria-expanded={panelOpen} onClick={toggleReport}><PanelRightOpen size={17} aria-hidden="true" />报告 {reports.length}</button></div></header>
       <div className="wb-message-history">
-        <div className="wb-conversation-info"><span>{total} 次报告请求</span><span>对话保留至 {dateText(study.expiresAt)}</span>{study.description && <details><summary>研究说明</summary><p>{study.description}</p></details>}</div>
+        <div className="wb-conversation-info"><span>{total} 次报告请求</span>{study.expiresAt && <span>对话保留至 {dateText(study.expiresAt)}</span>}{study.description && <details><summary>研究说明</summary><p>{study.description}</p></details>}</div>
         {copyMessage && <p role="status" className="wb-meta">{copyMessage}</p>}
         {deletionMessage && <Notice>{deletionMessage}</Notice>}
         {Object.values(deleteAttempts).map(attempt => <Notice key={attempt.job.id} error={attempt.state === "unknown"}>报告 #{attempt.job.number}：{attempt.state === "pending" ? purgePendingNotice : "删除结果尚未确认；检查将沿用原报告和同一删除操作。"}<button disabled={!available || busy} onClick={() => void deleteContent(attempt.job)}>{attempt.state === "pending" ? "检查清理状态" : "检查删除结果"}</button></Notice>)}

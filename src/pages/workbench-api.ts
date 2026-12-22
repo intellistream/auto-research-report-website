@@ -1,3 +1,4 @@
+import type { WorkspaceProject } from "./workbench-workspace-client";
 import { abortable, abortError, fetchRead, RequestGroup } from "./workbench-requests";
 import { isResearchStage, type ResearchStage } from "./workbench-job-stages";
 import { parseReportInfo, parseResearchQuality, researchTitle, type ReportInfo, type ResearchQuality } from "./workbench-quality";
@@ -14,10 +15,7 @@ export type Member = {
 };
 export type MemberPatch = { status?: string; daily_generation_limit?: number; active_job_limit?: number; local_file_bytes_limit?: number; local_file_count_limit?: number };
 export type Session = { authenticated: true; member: Member; csrf_token: string; expires_at: string };
-export type Study = {
-  id: string; name: string; description: string; createdAt: string; updatedAt: string;
-  expiresAt?: string; reportCount: number; activeJobCount: number; evidenceCount?: number;
-};
+export type Study = WorkspaceProject & { evidenceCount?: number };
 export type Conversation = Study & { projectId: string | null; storageStudyId: string; requestCount: number; legacy: boolean; latestJob?: Job };
 export type OwnerReport = Job & { projectId?: string; projectName?: string; conversationId?: string; conversationName?: string };
 export type Job = Partial<ResearchQuality> & {
@@ -164,7 +162,7 @@ export function parseStudy(value: unknown): Study {
     throw new WorkbenchError(unavailable, "invalid_response");
   }
   return { id: identifier(data.id), name: data.name, description: str(data.description), createdAt: data.createdAt,
-    updatedAt: data.updatedAt, expiresAt: str(data.expiresAt) || undefined,
+    updatedAt: data.updatedAt, expiresAt: data.expiresAt === null ? null : str(data.expiresAt) || undefined,
     reportCount: data.reportCount, activeJobCount: data.activeJobCount,
     ...(Number.isInteger(data.evidenceCount) && data.evidenceCount >= 0 ? { evidenceCount: data.evidenceCount as number } : {}) };
 }

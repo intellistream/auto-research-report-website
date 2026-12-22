@@ -1,5 +1,5 @@
 import { researchValidator } from "./workbench-research-validator";
-import { AgentHttpClient, agentObject, agentPathId, agentQuery } from "./workbench-agent-api";
+import { AgentHttpClient, agentObject, agentPathId, agentQuery } from "./workbench-agent-http";
 import { AgentApiError } from "./workbench-agent-contracts";
 import type { Conditions, FalsifiableJudgmentCard, JudgmentValidationError, MechanismMatrixEntry, WriteJudgment } from "./workbench-research-contracts";
 
