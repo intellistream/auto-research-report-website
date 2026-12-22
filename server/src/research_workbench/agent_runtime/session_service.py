@@ -342,11 +342,13 @@ class SessionService:
                     totals[sid] = sum(r["table"] == "agent_messages" for r in records)
         # Validate each distinct source graph under its live session policy.
         # A failure redacts only that session, never its neighbours.
+        changed = False
         if any(refs.values()):
             with (
                 runtime.kb_store.connection(owner) as db,
                 runtime.control_store.connection() as control,
             ):
+                before = read_stamp(db)
                 for sid, keys in refs.items():
                     if keys:
                         try:
@@ -355,6 +357,9 @@ class SessionService:
                             )
                         except AgentRuntimeError:
                             hidden.add(sid)
+                # Denying an ancestor message needn't change a title or a
+                # direct link. A concurrent commit must recheck the lineage.
+                changed = read_stamp(db) != before
         current, current_policies = self._checked_page(owner, ids, None, page, counts)
         final, current_refs = current.rows, current.sources
         if any(final[sid]["study_id"] != rows[sid]["study_id"] for sid in ids):
@@ -368,7 +373,7 @@ class SessionService:
             if refs[sid].keys() - current_refs[sid].keys():
                 # A removed link can no longer prove the original title safe.
                 hidden.add(sid)
-        if rows != final or refs != current_refs:
+        if changed or rows != final or refs != current_refs:
             if not retry:
                 raise fail("state_conflict")
             return self.summaries(owner, ids, retry=False, hidden=hidden, counts=counts)

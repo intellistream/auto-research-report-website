@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import gc
 import json
+import math
 import multiprocessing
 import random
 import shutil
@@ -271,6 +272,47 @@ LISTS = {
 }
 
 
+def histogram_summary(bins):
+    """Nearest ranks across requests, not averages of per-window percentiles."""
+    count = bins.total()
+    result = {"count": count}
+    cumulative = 0
+    for ms, size in sorted(bins.items()):
+        cumulative += size
+        for rank in (50, 75, 95, 99):
+            if cumulative * 100 >= rank * count:
+                result.setdefault(f"p{rank}", ms)
+    return result
+
+
+class Stage:
+    """Keep 1 ms buckets in the load generator, independent of soak duration."""
+
+    def __init__(self):
+        self.bins = defaultdict(Counter)
+        self.errors = Counter()
+        self.refused = Counter()
+
+    def add(self, window):
+        self.errors.update(window.errors)
+        self.refused.update(window.refused)
+        for label, values in window.latency.items():
+            self.bins[label].update(math.ceil(ms) for ms in values)
+        self.bins["first_event"].update(math.ceil(ms) for ms in window.first_event)
+
+    def report(self, users):
+        reads = Counter()
+        for name in LISTS:
+            reads.update(self.bins.get(name, {}))
+        return dict(
+            users=users,
+            errors=self.errors,
+            refused=self.refused,
+            read_ms=histogram_summary(reads),
+            routes_ms={k: histogram_summary(v) for k, v in self.bins.items()},
+        )
+
+
 @dataclass
 class User:
     client: httpx.AsyncClient
@@ -467,6 +509,7 @@ async def load(pipe, args):
         failed = False
         for level in args.users:
             remaining = args.seconds
+            stage = Stage()
             while remaining > 0:
                 span = min(remaining, args.report_seconds)
                 remaining -= span
@@ -485,7 +528,9 @@ async def load(pipe, args):
                     monotonic() - start, await asyncio.to_thread(pipe.recv)
                 )
                 print(json.dumps(dict(users=level, **report)), flush=True)
+                stage.add(window)
                 failed |= bool(window.errors)
+            print(json.dumps(dict(stage=stage.report(level))), flush=True)
     await asyncio.sleep(1)
     pipe.send("idle")
     print(json.dumps(dict(idle=await asyncio.to_thread(pipe.recv))), flush=True)
