@@ -3,11 +3,9 @@ import { ThumbsUp } from "lucide-react";
 import { EmojiGrid } from "./WorkbenchEmojiGrid";
 import { sessionActionsBlocked } from "./workbench-session-access";
 import { useWorkbenchSession } from "./WorkbenchSession";
+import { discussionScope, publishReaction, type Reaction, type ReactionUpdate } from "./workbench-topic-discussions";
 import "./workbench-comment-reactions.css";
 
-export type Reaction = { emoji: string; mine: boolean; others: string[] };
-export type ReactionUpdate = { id: string; reactions: Reaction[] };
-export const reactionChanged = "topic-comment-reactions";
 const opening = "topic-comment-picker-opening";
 
 function Picker({ choose, busy }: { choose: (emoji: string) => void; busy: boolean }) {
@@ -140,6 +138,7 @@ export function CommentReactions({ id, source, anchor, reactions = [], unavailab
   // Preserve the picker and its scroll position during routine session checks.
   const canReact = member && member.role !== "viewer" && !member.read_only && !unavailable &&
     !sessionActionsBlocked(state);
+  const [expanded, setExpanded] = useState<string>();
   const [pending, setPending] = useState<Reaction[]>();
   const [failed, setFailed] = useState(false);
   const busy = !!pending;
@@ -148,31 +147,70 @@ export function CommentReactions({ id, source, anchor, reactions = [], unavailab
     const current = reactions.find(r => r.emoji === emoji);
     const active = !current?.mine;
     const optimistic = current
-      ? reactions.map(r => r === current ? { ...r, mine: active } : r).filter(r => r.mine || r.others.length)
-      : [...reactions, { emoji, mine: true, others: [] }];
+      ? reactions.map(r => r === current ? { ...r, mine: active, count: r.count + (active ? 1 : -1) } : r).filter(r => r.count > 0)
+      : [...reactions, { emoji, mine: true, count: 1 }];
     setFailed(false);
     setPending(optimistic);
     try {
       const result = await state.api.feedback<ReactionUpdate>("topic-comments/" + id + "/reaction", "PUT",
         { source, anchor, emoji, active });
       if (result.id !== id || !Array.isArray(result.reactions)) throw Error();
-      window.dispatchEvent(new CustomEvent(reactionChanged, { detail: result }));
+      publishReaction(discussionScope(source, member), anchor, result);
     } catch { setFailed(true); }
     finally { setPending(undefined); }
   }
   const shown = pending ?? reactions;
+  const selected = shown.find(r => r.emoji === expanded);
   return <>
     {canReact && <Picker choose={choose} busy={busy} />}
     {!!shown.length && <div className="reaction-strip" aria-busy={!!pending}>
-      {shown.map(({ emoji, others, mine }) => {
-        const names = mine ? ["我", ...others] : others;
-        return <button type="button" key={emoji} title={names.join("、")}
-          aria-label={emoji + "，" + names.join("、")} aria-pressed={mine}
-          aria-disabled={!canReact || busy} onClick={() => void choose(emoji)}>
-          <span>{emoji}</span>{names.length}
-        </button>;
-      })}
+      {shown.map(({ emoji, count, mine }) => (
+        <span className="reaction-chip" key={emoji}>
+          <button type="button" aria-label={emoji} aria-pressed={mine}
+            aria-disabled={!canReact || busy} onClick={() => void choose(emoji)}>
+            <span>{emoji}</span>
+          </button>
+          <button type="button" aria-label={`查看 ${emoji} 的 ${count} 位成员`} aria-expanded={emoji === expanded}
+            onClick={() => setExpanded(old => old === emoji ? undefined : emoji)}>{count}</button>
+        </span>
+      ))}
+      {selected && <ReactionAuthors key={JSON.stringify([id,selected.emoji,selected.mine,selected.count])}
+        id={id} source={source} anchor={anchor} reaction={selected} />}
     </div>}
     {failed && <span className="reaction-error" role="alert">表情回复失败，请重试。</span>}
   </>;
+}
+
+function ReactionAuthors({ source, anchor, id, reaction }: Props & { reaction: Reaction }) {
+  const state = useWorkbenchSession();
+  const api = state?.api;
+  const [names, setNames] = useState<string[]>([]);
+  const [after, setAfter] = useState<string>();
+  const [next, setNext] = useState<string | null>();
+  const [failed, setFailed] = useState(false), [attempt, setAttempt] = useState(0);
+  const { mine, count, emoji } = reaction;
+  const solo = mine && count === 1;
+  useEffect(() => {
+    if (!api || solo) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ source, anchor, emoji });
+    if (after) query.set("after",after);
+    setFailed(false); setNext(undefined);
+    type Page = { id: string; emoji: string; items: string[]; next: string | null };
+    void api.feedback<Page>("topic-comments/" + id + "/reaction", "GET", undefined, undefined, query, controller.signal)
+      .then(page => {
+        if (controller.signal.aborted) return;
+        if (page.id !== id || page.emoji !== emoji || !Array.isArray(page.items) || !page.items.every(value => typeof value === "string")
+          || page.next !== null && (!/^\d+$/.test(page.next) || page.next === after)) throw Error();
+        setNames(old => after ? [...old, ...page.items] : page.items);
+        setNext(page.next);
+      }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [api,source,anchor,id,emoji,after,attempt,solo]);
+  return <span role="status" className="reaction-authors">
+    {(mine ? ["我",...names] : names).join("、")}
+    {failed ? <button type="button" onClick={() => setAttempt(n => n+1)}>重新读取成员</button>
+      : next ? <button type="button" onClick={() => setAfter(next)}>更多成员</button>
+      : !solo && next === undefined ? "…" : null}
+  </span>;
 }

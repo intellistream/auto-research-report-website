@@ -50,25 +50,31 @@
 }
 .reaction-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .wb-comments-list > li > .reaction-strip { margin: -3px 16px 10px; }
-.reaction-strip button[aria-pressed] {
-  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  color: var(--ink-secondary); background: var(--bg-subtle); border: 1px solid var(--border-default);
-  padding: 2px 9px; min-height: 27px; border-radius: 20px; font: 500 12px/1.2 var(--font-sans); font-variant-numeric: tabular-nums;
+.reaction-strip .reaction-chip {
+  display: inline-flex; align-items: center; border-radius: 20px; background: var(--bg-subtle);
+  border: 1px solid var(--border-default); color: var(--ink-secondary);
 }
-.reaction-strip button span { font-size: 15px; }
-.reaction-strip button[aria-disabled=true] { cursor: default; }
-.reaction-strip button[aria-disabled=false]:hover { border-color: var(--brand-primary); }
-.reaction-strip button[aria-pressed=true] {
+.reaction-chip:has([aria-pressed=true]) {
   background: var(--brand-soft); color: var(--brand-primary);
   border-color: color-mix(in srgb, var(--brand-primary) 50%, var(--border-default));
-  box-shadow: inset 0 0 0 .5px currentColor;
 }
+.reaction-strip .reaction-chip button {
+  display: inline-flex; align-items: center; justify-content: center; padding: 3px 6px;
+  border: none; border-radius: 16px; color: inherit; background: transparent; min-height: 28px;
+  font: 500 12px/1.2 var(--font-sans); font-variant-numeric: tabular-nums;
+}
+.reaction-strip .reaction-chip button[aria-pressed] { font-size: 15px; }
+.reaction-strip .reaction-chip button[aria-expanded] { min-width: 24px; }
+.reaction-strip .reaction-chip button[aria-disabled=true] { cursor: default; }
+.reaction-strip .reaction-chip button:is(:hover, [aria-expanded=true]):not([aria-disabled=true]) { background: var(--bg-hover); color: var(--brand-primary); }
+.reaction-authors { flex: 0 0 100%; overflow-wrap: anywhere; color: var(--ink-secondary); font-size: 13px; }
+.reaction-strip .reaction-authors button { margin-left: 6px; color: var(--brand-primary); }
 .reaction-error { display: block; color: var(--danger, #bc4841); font-size: 13px; }
 .wb-comments-list > li > .reaction-error { margin: 0 16px; }
 @media (pointer: coarse) {
   .reaction-action .reaction-picker { --cell: 44px; width: 312px; }
   .reaction-picker .reaction-categories button { height: 44px; }
-  .reaction-action button.reaction-trigger, .reaction-strip button[aria-pressed] { min-width: 44px; min-height: 44px; }
+  .reaction-action button.reaction-trigger, .reaction-strip .reaction-chip button:is([aria-pressed],[aria-expanded]) { min-width: 44px; min-height: 44px; }
   .wb-comments-list > li > .reaction-action { top: 2px; right: 4px; }
   .discussion-message:has(.reaction-action) > time { margin-right: 44px; }
   .discussion-message:has(.reaction-action) > strong { max-width: calc(100% - 44px); }
