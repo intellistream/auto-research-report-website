@@ -101,6 +101,30 @@ export function validateV2Entry(entry, at = "entry") {
 export function validateDailyStructure(report) {
   const version = Object.hasOwn(report, "schemaVersion") ? report.schemaVersion : 1;
   require(version === 1 || version === 2, "schemaVersion", "不支持的日报版本");
+  if (version === 2) {
+    const keys = ["summary", "flow", "startup", "scheduling", "prefill", "pd_transfer", "decode", "speculative", "output_return", "resource_reclaim", "papers"];
+    require(Array.isArray(report.sections), "sections", "须为数组");
+    let previous = -1;
+    report.sections.forEach(section => {
+      const index = keys.indexOf(section.key);
+      require(index > previous, "sections", "章节 key 必须属于受控枚举、唯一且有序");
+      previous = index;
+      const allowed = section.key === "summary" ? ["paragraph"] : section.key === "flow" ? [] : section.key === "papers" ? ["paragraph", "entry"] : ["paragraph", "group", "entry"];
+      require(Array.isArray(section.blocks) && (!Object.hasOwn(section, "figure") || section.key === "flow"), section.key, "无效章节 blocks 或 figure");
+      const intros = [];
+      section.blocks.forEach((block, b) => {
+        require(allowed.includes(block.kind), section.key, "章节包含不允许的 block 类型");
+        if (block.kind === "paragraph") {
+          exact(block, ["kind", "parts"], section.key, ["chapterIntro"]);
+          require(Array.isArray(block.parts) && block.parts.length, section.key, "段落不能为空");
+          block.parts.forEach(part => { exact(part, ["text"], section.key, ["url"]); require(typeof part.text === "string", section.key, "段落文本无效"); });
+          if (Object.hasOwn(block, "chapterIntro")) require(typeof block.chapterIntro === "boolean", section.key, "导语标记须为布尔值");
+          if (block.chapterIntro) intros.push([b, block.parts.map(p => p.text).join("")]);
+        } else if (block.kind === "group") { exact(block, ["kind", "title"], section.key); single(block.title, section.key); }
+      });
+      if (intros.length || section.intro) require(intros.length === 1 && intros[0][0] === 0 && typeof section.intro === "string" && intros[0][1] === section.intro, section.key, "导语必须唯一、位于首段并与 intro 原文相等");
+    });
+  }
   const numbers = new Set(), works = new Set(), counts = { ascend: 0, upstream: 0, papers: 0 };
   report.sections.forEach((section, s) => section.blocks.forEach((entry, b) => {
     if (entry.kind !== "entry") return;

@@ -330,6 +330,22 @@ def save_report(root, report, figure, *, promote=False, reviewed=False):
         else {"schemaVersion": 1, "days": {}}
     )
     require(catalog["schemaVersion"] == 1, "网站目录版本不受支持")
+    # Revalidate all retained v1 snapshots before mutating catalog or any file.
+    # Hash the actual bytes, never a JSON reserialization.
+    for old_day, old_record in catalog["days"].items():
+        for old_version in old_record["versions"]:
+            old_sha = old_version["sha256"]
+            expected = f"{old_day}/{old_sha}/report.json"
+            require(old_version["path"] == expected, "既有日报目录路径不一致")
+            path = root / expected
+            require(path.resolve().is_relative_to(root), "既有日报路径越界")
+            raw = path.read_bytes()
+            old_report = strict_json(raw)
+            require((old_report["day"], old_report["sha256"]) == (old_day, old_sha), "既有日报身份不一致")
+            if old_report["schemaVersion"] == 1:
+                validate_legacy_snapshot(old_report, raw)
+            else:
+                validate_daily_structure(old_report)
 
     day, digest = report["day"], report["sha256"]
     prefix = f"{day}/{digest}"

@@ -6,10 +6,11 @@ import io
 import re
 import xml.etree.ElementTree as ET
 import zipfile
-from datetime import date
 from pathlib import Path
 
-from .daily_report_contract import derived_paragraphs, exact, native_day, require, single_paragraph
+from .daily_export_contract import check_document, visible_word
+from .daily_flow_pixels import PROFILE, verify_pixels
+from .daily_report_contract import exact, native_day, require, single_paragraph
 
 ARTIFACTS = {"report.json", "report.md", "report.docx", "numbers.json", "flow.svg", "flow.png"}
 MANIFEST_FIELDS = {
@@ -167,6 +168,11 @@ def validate_manifest(manifest, report, artifacts):
         "manifest.diagram_fonts",
         "字体配置不一致",
     )
+    require(
+        rendering == PROFILE,
+        "manifest.diagram_rendering",
+        "字体指纹/family 不属于已批准受控渲染配置",
+    )
 
 
 def diagram_rows(labels, slot):
@@ -231,37 +237,7 @@ def verify_svg(raw, numbers):
         "flow.svg",
         "流程母版、编号或固定位置与审定稿不一致",
     )
-
-
-def controlled_cards(report):
-    for chapter in report["chapters"]:
-        for group in chapter["groups"]:
-            for entry in group["entries"]:
-                content = entry["card"]["content"]
-                lines = [entry["number"] + " " + content["title_zh"]]
-                lines += [
-                    "".join(part["text"] for part in row) for row in derived_paragraphs(content)
-                ]
-                yield entry["number"], lines, content["source_links"]
-
-
-def check_text(rows, report, location, headings):
-    day = date.fromisoformat(report["day"])
-    require(f"{day.year} 年 {day.month} 月 {day.day} 日" in rows, location, "缺少审定日期")
-    previous, positions = -1, {}
-    for number, lines, _ in controlled_cards(report):
-        matches = [index for index in headings if rows[index] == lines[0]]
-        require(len(matches) == 1, location + "." + number, "编号/标题缺失或重复")
-        start = matches[0]
-        positions[number] = start
-        require(
-            start > previous and rows[start : start + len(lines)] == lines,
-            location + "." + number,
-            "三角色、资料、来源或顺序与审定稿不同",
-        )
-        previous = start + len(lines) - 1
-    require(bool(rows) and "vLLM 与 vLLM Ascend 性能优化日报" in rows, location, "缺少报告主标题")
-    return positions
+    return actual
 
 
 def word_text(node):
@@ -327,6 +303,14 @@ def verify_docx(raw, flow, report):
                 "report.docx",
                 "无效 OOXML 正文",
             )
+            body = document.find(W + "body")
+            require(
+                all(child.tag in {W + "p", W + "sectPr"} for child in body)
+                and sum(child.tag == W + "sectPr" for child in body) == 1
+                and body[-1].tag == W + "sectPr",
+                "report.docx",
+                "正文只允许完整受控段落及末尾节设置",
+            )
             require(
                 not any(
                     node.tag
@@ -336,15 +320,8 @@ def verify_docx(raw, flow, report):
                 "report.docx",
                 "隐藏/删除正文不能作为终验内容",
             )
-            paragraphs = list(document.iter(W + "p"))
-            nonempty = [(word_text(node), node) for node in paragraphs if word_text(node)]
-            rows = [text for text, _ in nonempty]
-            headings = []
-            for index, (_, node) in enumerate(nonempty):
-                style = node.find(W + "pPr/" + W + "pStyle")
-                if style is not None and style.get(W + "val") in ("Heading2", "Heading3"):
-                    headings.append(index)
-            positions = check_text(rows, report, "report.docx", headings)
+            styles = xml(archive.read("word/styles.xml"), "docx styles")
+            visible_word(document, styles)
             rels = {
                 node.get("Id"): node
                 for node in xml(archive.read("word/_rels/document.xml.rels"), "docx relationships")
@@ -355,10 +332,9 @@ def verify_docx(raw, flow, report):
                 "report.docx",
                 "重复关系身份",
             )
-            for number, lines, links in controlled_cards(report):
-                start = positions[number]
-                paragraph = nonempty[start + len(lines) - 1][1]
-                actual = []
+            rows = []
+            for paragraph in document.iter(W + "p"):
+                links = []
                 for link in paragraph.iter(W + "hyperlink"):
                     rel = rels.get(link.get(R + "id"))
                     require(
@@ -368,13 +344,23 @@ def verify_docx(raw, flow, report):
                         "report.docx",
                         "来源不是外部链接",
                     )
-                    actual.append(
+                    links.append(
                         {
                             "label": word_text(link),
                             "url": rel.get("Target"),
                         }
                     )
-                require(actual == links, "report.docx." + number, "来源链接不同")
+                text = word_text(paragraph)
+                style = paragraph.find(W + "pPr/" + W + "pStyle")
+                style = style.get(W + "val") if style is not None else "Normal"
+                if any(
+                    n.tag == "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
+                    for n in paragraph.iter()
+                ):
+                    require(not text and not links, "report.docx", "图像段落不能混入正文")
+                    style = "Image"
+                rows.append((text, style, links))
+            check_document(rows, report, "report.docx")
             images = list(
                 document.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}blip")
             )
@@ -396,31 +382,25 @@ def verify_markdown(raw, report):
     parser.normalizeLink = lambda link: link
     tokens = parser.parse(raw.decode("utf-8"))
     require(
-        not any(
+        all(
             token.type
-            in {
-                "html_block",
-                "fence",
-                "code_block",
-                "blockquote_open",
-                "bullet_list_open",
-                "ordered_list_open",
-            }
+            in {"heading_open", "heading_close", "paragraph_open", "paragraph_close", "inline"}
             for token in tokens
         ),
         "report.md",
         "不是受控 Markdown 段落",
     )
-    rows, source_links, image_count, headings = [], [], 0, []
+    rows, image_count = [], 0
     for index, token in enumerate(tokens):
         if token.type != "inline":
             continue
-        text, active, links = "", None, []
+        text, active, links, images = "", None, [], 0
         for child in token.children or []:
             require(child.type != "html_inline", "report.md", "禁止原始 HTML")
             if child.type == "image":
                 require(child.attrGet("src") == "flow.png", "report.md", "流程图引用错误")
                 image_count += 1
+                images += 1
             elif child.type == "link_open":
                 active = {"label": "", "url": child.attrGet("href")}
             elif child.type == "link_close":
@@ -431,44 +411,30 @@ def verify_markdown(raw, report):
                 text += value
                 if active is not None:
                     active["label"] += value
-        if text:
-            if (
-                index > 0
-                and tokens[index - 1].type == "heading_open"
-                and tokens[index - 1].tag in ("h3", "h4")
-            ):
-                headings.append(len(rows))
-            rows.append(text)
-            if links:
-                source_links.append(links)
-    check_text(rows, report, "report.md", headings)
-    require(
-        image_count == 1 and source_links == [links for _, _, links in controlled_cards(report)],
-        "report.md",
-        "来源或流程图不一致",
-    )
+        opening = tokens[index - 1]
+        require(opening.type in ("heading_open", "paragraph_open"), "report.md", "段落边界无效")
+        require(
+            opening.type != "heading_open" or opening.tag in ("h1", "h2", "h3", "h4"),
+            "report.md",
+            "未知标题层级",
+        )
+        style = {"h1": "Title", "h2": "Heading1", "h3": "Heading2", "h4": "Heading3"}.get(
+            opening.tag, "Normal"
+        )
+        if images:
+            require(images == 1 and not text and not links, "report.md", "流程图段落混入正文")
+            style = "Image"
+        rows.append((text, style, links))
+    check_document(rows, report, "report.md", markdown=True)
+    require(image_count == 1, "report.md", "须包含唯一流程图")
 
 
 def verify_bundle(artifacts, report, loads):
-    from PIL import Image
-
     raw = artifacts["flow.png"]
-    try:
-        with Image.open(io.BytesIO(raw)) as image:
-            require(
-                image.format == "PNG" and image.size == (2200, 2100) and image.n_frames == 1,
-                "flow.png",
-                "须为 2200x2100 完整单帧 PNG",
-            )
-            image.verify()
-        with Image.open(io.BytesIO(raw)) as image:
-            image.load()
-            require(len(image.convert("RGB").getcolors(2) or []) != 1, "flow.png", "空白流程图")
-    except (OSError, SyntaxError, Image.DecompressionBombError) as error:
-        raise ValueError("flow.png: 无效或截断 PNG") from error
     numbers = loads(artifacts["numbers.json"])
     exact(numbers, SLOTS, "numbers.json")
     require(numbers == report["diagram_numbers"], "numbers.json", "与审定编号索引不同")
-    verify_svg(artifacts["flow.svg"], numbers)
+    svg = verify_svg(artifacts["flow.svg"], numbers)
+    verify_pixels(raw, svg, SLOTS)
     verify_docx(artifacts["report.docx"], raw, report)
     verify_markdown(artifacts["report.md"], report)

@@ -172,6 +172,47 @@ it("never parses supplemental labels as v2 roles and preserves before/after para
   expect([...projectDaily(report)]).toEqual(pythonProjection([report])[0]);
 });
 
+describe("v2 complete sections and one shared introduction source", () => {
+  const mutations: [string, (report: StructuredReport) => void][] = [
+    ["rename startup to summary", r => r.sections[2].key = "summary"],
+    ["duplicate section", r => r.sections.push(structuredClone(r.sections[2]))],
+    ["entry in summary", r => r.sections[0].blocks.push(entries(r)[0])],
+    ["entry in flow", r => r.sections[1].blocks.push(entries(r)[0])],
+    ["wrong order", r => [r.sections[2], r.sections[3]] = [r.sections[3], r.sections[2]]],
+    ["unknown section", r => r.sections[2].key = "changed"],
+    ["unknown block", r => (r.sections[2].blocks[0] as any).kind = "unknown"],
+    ["intro text conflict", r => r.sections[2].blocks.unshift({ kind: "paragraph", chapterIntro: true, parts: [{ text: "乙段原文" }] })],
+    ["duplicate intro", r => r.sections[2].blocks.unshift(...[0, 1].map(() => ({ kind: "paragraph" as const, chapterIntro: true, parts: [{ text: "甲段原文" }] })))],
+    ["late intro", r => r.sections[2].blocks.push({ kind: "paragraph", chapterIntro: true, parts: [{ text: "甲段原文" }] })],
+  ];
+  it.each(mutations)("rejects %s before rendering or projecting", (_, mutate) => {
+    const report = structuredClone(sample);
+    if (_.includes("intro")) report.sections[2].intro = "甲段原文";
+    mutate(report);
+    expect(() => validateDailyStructure(report)).toThrow();
+    expect(() => projectDaily(report)).toThrow();
+    const { container } = mount(report);
+    expect(container.textContent).toContain("日报结构错误");
+    expect(container.querySelectorAll(".reader-entry-card")).toHaveLength(0);
+  });
+  it("renders every counted engineering/paper card and three tags each with or without a flow section", () => {
+    for (const diagram of [true, false]) {
+      const report = structuredClone(sample);
+      if (!diagram) report.sections = report.sections.filter(s => s.key !== "flow");
+      const section = report.sections.find(s => s.key === "startup")!;
+      section.intro = "甲段原文";
+      section.blocks.unshift({ kind: "paragraph", chapterIntro: true, parts: [{ text: section.intro }] });
+      const { container, unmount } = mount(report);
+      const count = Object.values(report.counts).reduce((a, b) => a + b, 0);
+      expect(container.querySelectorAll(".reader-entry-card")).toHaveLength(count);
+      expect(container.querySelectorAll(".anatomy-tag")).toHaveLength(count * 3);
+      expect([...container.querySelectorAll<HTMLElement>("[data-report-pointer]")].map(n => [n.dataset.reportPointer, n.textContent])).toEqual([...projectDaily(report)]);
+      expect([...projectDaily(report)]).toEqual(pythonProjection([report])[0]);
+      unmount();
+    }
+  });
+});
+
 describe("v2 has no legacy text fallback", () => {
   const mutations: [string, (entry: Record<string, any>) => void][] = [
     ["missing structured", e => delete e.structured],

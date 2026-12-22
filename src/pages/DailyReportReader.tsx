@@ -430,6 +430,8 @@ export default function DailyReportReader({
         <article className="docx-article reader-article" ref={articleRef}>
           {sections.map(({ item, sectionIndex, matches }) => {
             const isSummary = item.key === "summary";
+            const introBlock = item.blocks.find(block => block.kind === "paragraph" && block.chapterIntro);
+            const introText = introBlock?.kind === "paragraph" ? introBlock.parts.map(part => part.text).join("") : item.intro;
 
             return (
               <section
@@ -453,7 +455,7 @@ export default function DailyReportReader({
                         version: version.sha256,
                         stage: item.key,
                         title: item.title,
-                        intro: item.intro,
+                        intro: introText ?? "",
                         sources: [
                           ...new Set(
                             item.blocks.flatMap((block) =>

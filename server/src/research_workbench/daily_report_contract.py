@@ -206,10 +206,82 @@ def validate_v2_entry(entry, location="entry"):
     )
 
 
+SECTION_KEYS = (
+    "summary",
+    "flow",
+    "startup",
+    "scheduling",
+    "prefill",
+    "pd_transfer",
+    "decode",
+    "speculative",
+    "output_return",
+    "resource_reclaim",
+    "papers",
+)
+
+
+def validate_v2_sections(sections):
+    require(type(sections) is list, "sections", "须为数组")
+    keys = [section.get("key") for section in sections]
+    require(
+        all(key in SECTION_KEYS for key in keys)
+        and len(keys) == len(set(keys))
+        and keys == sorted(keys, key=SECTION_KEYS.index),
+        "sections",
+        "章节 key 必须属于受控枚举、唯一且有序",
+    )
+    for section in sections:
+        key, blocks = section["key"], section["blocks"]
+        require(type(blocks) is list, "sections." + key, "blocks 须为数组")
+        require("figure" not in section or key == "flow", key, "流程图只能属于 flow 章节")
+        intros = []
+        for index, block in enumerate(blocks):
+            kind = block.get("kind")
+            require(
+                kind
+                in (
+                    {"paragraph"}
+                    if key == "summary"
+                    else set()
+                    if key == "flow"
+                    else {"paragraph", "entry"}
+                    if key == "papers"
+                    else {"paragraph", "group", "entry"}
+                ),
+                key,
+                "章节包含不允许的 block 类型",
+            )
+            if kind == "paragraph":
+                exact(block, ("kind", "parts"), key, ("chapterIntro",))
+                require(type(block["parts"]) is list and bool(block["parts"]), key, "段落不能为空")
+                for part in block["parts"]:
+                    exact(part, ("text",), key, ("url",))
+                    require(type(part["text"]) is str, key, "段落文本无效")
+                if "chapterIntro" in block:
+                    require(type(block["chapterIntro"]) is bool, key, "导语标记须为布尔值")
+                if block.get("chapterIntro"):
+                    intros.append((index, "".join(p["text"] for p in block["parts"])))
+            elif kind == "group":
+                exact(block, ("kind", "title"), key)
+                single_paragraph(block["title"], key)
+        if intros or section.get("intro"):
+            require(
+                len(intros) == 1
+                and intros[0][0] == 0
+                and type(section.get("intro")) is str
+                and intros[0][1] == section["intro"],
+                key,
+                "导语必须唯一、位于首段并与 intro 原文相等",
+            )
+
+
 def validate_daily_structure(report):
     """Semantic gate shared by publication, search and pinned evidence readers."""
     version = report.get("schemaVersion", 1)
     require(type(version) is int and version in (1, 2), "schemaVersion", "不支持的日报版本")
+    if version == 2:
+        validate_v2_sections(report["sections"])
     numbers, works = set(), set()
     counts = {"ascend": 0, "upstream": 0, "papers": 0}
     for s, section in enumerate(report.get("sections", [])):

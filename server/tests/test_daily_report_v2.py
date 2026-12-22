@@ -194,6 +194,7 @@ def test_supplement_order_and_source_text_are_literal():
     [
         "valid",
         "valid_empty",
+        "valid_intro",
         "no_structured",
         "stripped_v1",
         "duplicate_number",
@@ -208,6 +209,19 @@ def test_supplement_order_and_source_text_are_literal():
         "flow_duplicate",
         "counts_wrong",
         "counts_bool",
+        "renamed_summary",
+        "duplicate_section",
+        "entry_in_summary",
+        "section_order",
+        "unknown_block",
+        "intro_mismatch",
+        "intro_duplicate",
+        "intro_late",
+        "flow_search",
+        "flow_chapter",
+        "flow_chapter_intro",
+        "flow_chapter_sources",
+        "flow_chapter_works",
     ],
 )
 def test_hot_sync_uses_the_same_strict_validator_on_a_real_sealed_snapshot(tmp_path, mode):
@@ -218,21 +232,36 @@ def test_hot_sync_uses_the_same_strict_validator_on_a_real_sealed_snapshot(tmp_p
     report, _, _ = IMPORTER["load_run"](FIXTURES / ("empty" if mode == "valid_empty" else "sample"))
     report.update(day=DAY, sha256=VERSION)
     report["sections"] = [s for s in report["sections"] if "figure" not in s]
-    flow = {
-        "schemaVersion": 1,
-        "entries": [
-            {
-                "day": DAY,
-                "version": VERSION,
-                "stage": section["key"],
-                **{key: entry[key] for key in ("number", "workId", "title")},
-            }
-            for section in report["sections"]
-            if section["key"] != "papers"
-            for entry in section["blocks"]
-            if entry["kind"] == "entry"
-        ],
-    }
+    from research_workbench.daily_archive_projection import (
+        load_search_titles,
+        report_flow_projection,
+    )
+
+    startup = next(s for s in report["sections"] if s["key"] == "startup")
+    if mode.startswith(("intro_", "flow_chapter_")) or mode == "valid_intro":
+        startup["intro"] = "甲段原文"
+        startup["blocks"].insert(
+            0, {"kind": "paragraph", "parts": [{"text": "甲段原文"}], "chapterIntro": True}
+        )
+    rows, chapters = report_flow_projection(report, load_search_titles())
+    flow = {"schemaVersion": 1, "entries": rows, "chapters": chapters}
+    if mode == "renamed_summary":
+        startup["key"] = "summary"
+        flow["entries"].pop(0)
+    if mode == "duplicate_section":
+        report["sections"].append(copy.deepcopy(startup))
+    if mode == "entry_in_summary":
+        report["sections"][0]["blocks"].append(startup["blocks"].pop())
+    if mode == "section_order":
+        report["sections"][1:3] = reversed(report["sections"][1:3])
+    if mode == "unknown_block":
+        startup["blocks"].insert(0, {"kind": "unknown"})
+    if mode == "intro_mismatch":
+        startup["blocks"][0]["parts"][0]["text"] = "乙段原文"
+    if mode == "intro_duplicate":
+        startup["blocks"].insert(1, copy.deepcopy(startup["blocks"][0]))
+    if mode == "intro_late":
+        startup["blocks"][0], startup["blocks"][1] = startup["blocks"][1], startup["blocks"][0]
     if mode == "no_structured":
         first(report).pop("structured")
     if mode == "stripped_v1":
@@ -256,6 +285,7 @@ def test_hot_sync_uses_the_same_strict_validator_on_a_real_sealed_snapshot(tmp_p
             "flow_title": "title",
             "flow_number": "number",
             "flow_work": "workId",
+            "flow_search": "searchText",
         }.get(mode)
         if key:
             flow["entries"][0][key] = "changed"
@@ -263,6 +293,25 @@ def test_hot_sync_uses_the_same_strict_validator_on_a_real_sealed_snapshot(tmp_p
             flow["entries"].append({**flow["entries"][0], "number": "P1", "stage": "papers"})
         if mode == "flow_duplicate":
             flow["entries"].append(copy.deepcopy(flow["entries"][0]))
+        if mode == "flow_chapter":
+            flow["chapters"].append(
+                {
+                    "day": DAY,
+                    "version": VERSION,
+                    "stage": "startup",
+                    "title": "不存在",
+                    "intro": "伪造",
+                    "sources": ["bad"],
+                    "workIds": ["unknown"],
+                }
+            )
+        if mode.startswith("flow_chapter_"):
+            key = {
+                "flow_chapter_intro": "intro",
+                "flow_chapter_sources": "sources",
+                "flow_chapter_works": "workIds",
+            }[mode]
+            flow["chapters"][0][key] = "changed" if key == "intro" else ["changed"]
     if mode == "counts_wrong":
         report["counts"]["upstream"] = 99
     if mode == "counts_bool":
@@ -278,10 +327,13 @@ def test_hot_sync_uses_the_same_strict_validator_on_a_real_sealed_snapshot(tmp_p
     snapshot_id, directory = snapshot_build(tmp_path, mutate=mutate)
     sync = runpy.run_path(str(ROOT / "scripts/sync_live_reports.py"))
     assert sync["validate_snapshot"] is validate_snapshot
-    if mode not in ("valid", "valid_empty"):
+    if mode not in ("valid", "valid_empty", "valid_intro"):
+        with pytest.raises(ReleaseValidationError):
+            check(directory)
         with pytest.raises(ReleaseValidationError):
             sync["validate_snapshot"](directory, snapshot_id)
     else:
+        check(directory)
         snapshot = sync["validate_snapshot"](directory, snapshot_id)
         snapshot.release()
 
