@@ -23,6 +23,12 @@ const routes: Record<string, string[]> = {
   "/feedback": ["ContentFeedback"],
 };
 
+// Only small, first-viewport figures. The container (not the viewport)
+// selects a variant once the route styles are available.
+const figures: Record<string, string[]> = {
+  "/topics/pipeline-reordering": ["flow-landscape.svg", "flow-portrait.svg"],
+};
+
 // Follow only static imports. Including a route's dynamic imports here would
 // download every optional dialog and every topic on the first visit.
 export function readerRoutes(bundle: OutputBundle) {
@@ -48,6 +54,11 @@ export function readerRoutes(bundle: OutputBundle) {
       throw new Error("Missing guide module for " + route);
     }
     const files = assets(names.flatMap(name => byName.get(name) ?? []));
-    return [route, [...files].filter(file => !common.has(file))];
+    const images = (figures[route] ?? []).map(name => {
+      const image = Object.values(bundle).find(item => item.type === "asset" && item.names.includes(name));
+      if (!image) throw Error("Missing first viewport image: " + name);
+      return image.fileName;
+    });
+    return [route, [...images, ...[...files].filter(file => !common.has(file))]];
   }));
 }

@@ -41,11 +41,14 @@ function startReader(routes) {
     const link = document.createElement("link");
     // A rendered page carries its exact styles. A shell or a hash upgrade
     // needs the new route's styles alongside its code.
-    const style = asset.endsWith(".css");
+    const style = asset.endsWith(".css"), image = asset.endsWith(".svg");
     if (style && root.dataset.renderedPath === path) continue;
-    link.rel = style ? "preload" : "modulepreload";
+    link.rel = style || image ? "preload" : "modulepreload";
     if (style) link.as = "style";
-    link.crossOrigin = "anonymous";
+    if (image) {
+      link.as = "image";
+      link.fetchPriority = "high";
+    } else link.crossOrigin = "anonymous";
     link.href = "/" + asset;
     document.head.appendChild(link);
   }
