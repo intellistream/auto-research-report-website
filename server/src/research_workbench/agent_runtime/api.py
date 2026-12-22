@@ -22,10 +22,12 @@ from fastapi.routing import APIRoute
 
 from ..auth.security import check_csrf, cookie, csrf_token, fingerprint
 from ..request_timing import measure, observe, record
-from .engine import DEFAULT_SETTINGS, AgentRuntimeService, requested_skill
+from .engine import AgentRuntimeService
 from .ledger import member_field, validate_idempotency_key
 from .session_service import turns_query
+from .skill_contract import requested_skill
 from .sse import (
+    DEFAULT_SETTINGS,
     ERROR_STATUS,
     SSE_HEADERS,
     AgentRuntimeError,
@@ -599,7 +601,7 @@ def build_agent_runtime_router(
         if local and check_budget is not None:
             check_budget(body["message"])
         from .context_work import context_work
-        from .engine import SkillContext
+        from .skill_contract import SkillContext
         from .sse import TurnRuntimeState
 
         detached = detached_request(request)

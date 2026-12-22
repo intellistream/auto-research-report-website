@@ -24,16 +24,16 @@ from test_agent_public_search import configure, publication, write_publication  
 from test_agent_runtime_and_sse import FakeSystemOne
 from test_phase2b_fault_matrix_e2e import worlds  # noqa: F401
 
+from research_workbench.agent_runtime import (
+    SkillOutput,
+    SkillRegistry,
+    SkillSpec,
+)
 from research_workbench.agent_runtime.answer_llm import (
     AnswerLLMConfig,
     AnswerLLMError,
     OpenAICompatibleAnswerLLMClient,
     build_answer_generator,
-)
-from research_workbench.agent_runtime.engine import (
-    SkillOutput,
-    SkillRegistry,
-    SkillSpec,
 )
 from research_workbench.agent_runtime.sse import AgentRuntimeError
 from research_workbench.agent_runtime.turn_loop import (
@@ -803,8 +803,7 @@ async def _settled_main_answer(*, context, **kwargs):
 
 
 def _memory_deadline_world(worlds, monkeypatch, *, remaining):
-    from research_workbench.agent_runtime import turn_loop
-    from research_workbench.agent_runtime.engine import AgentRuntimeService
+    from research_workbench.agent_runtime import AgentRuntimeService, turn_loop
 
     # Exercise real preparation, model admission, WAL commits and settlement.
     # Only inject the remaining turn budget when the main answer is durable.

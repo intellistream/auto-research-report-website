@@ -153,7 +153,7 @@ class HistoryPage:
         return cls(data, messages, count, links)
 
     def project(self, runtime, owner, session, turns, next_cursor):
-        from .engine import requested_skill
+        from .skill_contract import requested_skill
 
         session_id = session["session_id"]
         ledger = ledger_rows(runtime, owner, session_id, list(self.data))

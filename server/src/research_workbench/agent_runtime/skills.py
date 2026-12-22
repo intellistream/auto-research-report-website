@@ -1,0 +1,2128 @@
+"""Registered skill implementations and bounded retrieval for the two turn executors."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import inspect
+import json
+import math
+import secrets
+import sys
+import threading
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from dataclasses import asdict
+from time import monotonic
+from uuid import uuid4
+
+from ..agent_storage.user_kb_store import _summary_chars, build_safe_fts_query
+from ..feedback_lookup import (
+    feedback_snapshot,
+    normalize_arguments,
+)
+from ..feedback_store import FeedbackError
+from ..public_content_search import search_publications
+from ..public_content_source import SourceResolutionError
+from ..request_timing import stage, stage_sample
+from ..retrieval.decision_rag import (
+    ConversationalNotepad,
+    DecisionRAGEngine,
+    NotepadPage,
+    SourceAccessPolicy,
+)
+from ..retrieval.tree_builder import (
+    KBTree,
+    KBTreeNode,
+    build_search_text,
+    estimate_tokens,
+)
+from ..retrieval.tree_cache import TreeCacheCapacityError, estimate_tree_entry_bytes
+from .auto_retrieval import LABELS as AUTO_LABELS
+from .auto_retrieval import (
+    merge_search_results,
+    model_queries,
+    plan_retrieval,
+    search_variants,
+)
+from .metered_client import MeteredSystemOneClient
+from .reference_contract import clean_string, public_url_or_none
+from .skill_contract import (
+    SkillContext,
+    SkillNotAllowedError,
+    SkillOutput,
+    SkillRegistry,
+    SkillSpec,
+)
+from .sse import (
+    DEFAULT_SETTINGS,
+    AgentRuntimeError,
+    fail,
+    json_line,
+)
+
+
+class SnapshotChanged(TreeCacheCapacityError):
+    """A pinned snapshot no longer matches its admission key."""
+
+
+RETRIEVAL_SECONDS = 30
+SOURCE_SECONDS = 10
+_public_expansions = ContextVar("public_expansions", default=())
+_source_timeout = ContextVar("source_timeout", default=None)
+
+
+async def _joined_read(function, *args, **kwargs):
+    """Never release a snapshot lease to an unobserved thread on cancellation."""
+    from contextlib import suppress
+
+    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        # wait() leaves the child alive on caller cancellation without creating
+        # a shield future that can log an unobserved late exception on 3.14.
+        await asyncio.wait((task,))
+        return task.result()
+    except asyncio.CancelledError:
+        if (stop := kwargs.get("cancelled")) is not None:
+            stop.set()
+        while not task.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait((task,))
+        # Only our source deadline may yield to a late integrity failure.
+        # External cancellation (including one during join) always wins.
+        error = None if task.cancelled() else task.exception()
+        timeout = _source_timeout.get()
+        if (
+            timeout is not None
+            and timeout.expired()
+            and asyncio.current_task().cancelling() == 1
+            and isinstance(error, (SourceResolutionError, AgentRuntimeError))
+        ):
+            raise error
+        raise
+
+
+class SkillRuntime:
+    def __init__(self, service, registry=None):
+        self.service = service
+        self.registry = registry or SkillRegistry(
+            [
+                SkillSpec("kb_decision_search", self.kb_decision_search, frozenset({"query"})),
+                SkillSpec("auto_retrieval", self.auto_retrieval, frozenset({"query", "automatic"})),
+                SkillSpec(
+                    "report_section_reader",
+                    self.report_section_reader,
+                    frozenset({"resourceId", "sectionId", "jsonPointer", "offset", "limit"}),
+                ),
+                SkillSpec(
+                    "decompose_report",
+                    self.decompose_report,
+                    frozenset(
+                        {
+                            "reportId",
+                            "resourceId",
+                            "reportVersion",
+                            "jsonPointer",
+                            "offset",
+                            "limit",
+                        }
+                    ),
+                ),
+                SkillSpec(
+                    "compare_reports",
+                    self.compare_reports,
+                    frozenset({"reportIds", "resourceIds", "focus", "offset", "limit"}),
+                ),
+                SkillSpec(
+                    "note_lookup",
+                    self.note_lookup,
+                    frozenset({"query", "noteId", "offset", "limit"}),
+                ),
+                SkillSpec("public_daily_search", self.public_daily_search, frozenset({"query"})),
+                SkillSpec(
+                    "feedback_lookup",
+                    self.feedback_lookup,
+                    frozenset(
+                        {"query", "offset", "limit", "state", "rating", "status", "feedbackId"}
+                    ),
+                ),
+                SkillSpec(
+                    "research_query",
+                    self.research_query_draft,
+                    frozenset({"studyId", "projectId", "query", "days"}),
+                ),
+            ]
+        )
+
+    def metered_client(self, context):
+        if getattr(context.state, "retrieval_model_blocked", False):
+            return None
+        client = self.service.systemone_client
+        return MeteredSystemOneClient(context, client) if client is not None else None
+
+    async def call(self, state, name, arguments):
+        spec = self.registry.resolve(name, arguments)
+        name = spec.name
+        await self.service.wait_connected(state)
+        context = SkillContext(self, state, str(uuid4()))
+        owner = state.owner_user_id
+        draft = name == "research_query"
+
+        def start(context):
+            service, state = context.runtime.service, context.state
+            service.check_side_effects(state)
+            if draft:
+                return
+            with service.kb_store.transaction(owner) as db:
+                service.check_side_effects(state)
+                db.execute(
+                    "INSERT INTO agent_tool_calls(call_id,turn_id,tool_name,input_json,created_at) VALUES(?,?,?,?,?)",
+                    (
+                        context.call_id,
+                        state.turn_id,
+                        name,
+                        json_line(arguments),
+                        service.clock(),
+                    ),
+                )
+
+        with stage("tool_tx_ms"):
+            await context.journal_write(start)
+        if not draft:
+            await self.service.emit(
+                state, "tool.called", dict(callId=context.call_id, tool=name, status="started")
+            )
+        try:
+            output = spec.handler(context, **arguments)
+            if inspect.isawaitable(output):
+                output = await output
+            if not isinstance(output, SkillOutput):
+                raise fail("tool_failed")
+        except (AgentRuntimeError, asyncio.CancelledError):
+            raise
+        except Exception:
+            raise fail("tool_failed") from None
+        from ..local_files.retrieval import enrich_output
+
+        output = await context.run_sync(
+            lambda context: enrich_output(context.runtime, context, output)
+        )
+        await context.checkpoint()
+        if len(json_line(output.data).encode()) > 32_000:
+            raise fail("tool_failed")
+
+        def finish(context):
+            service, state = context.runtime.service, context.state
+            with service.kb_store.transaction(owner) as db:
+                service.check_side_effects(state)
+                refs, archived = service.journal.persist_refs(
+                    owner,
+                    db,
+                    output.source_refs,
+                    "tool",
+                    context.call_id,
+                    session_id=state.session_id,
+                    retained_source_ids=output.retained_source_ids,
+                )
+                if not draft:
+                    db.execute(
+                        "UPDATE agent_tool_calls SET output_json=?,source_refs_json=? WHERE call_id=?",
+                        (json_line(output.data), json_line(sorted(refs)), context.call_id),
+                    )
+                    # Persist the original roots and their retention class atomically
+                    # with the tool receipt. SSE replay metadata alone can expire.
+                    provenance = service.journal.metadata(db, state.turn_id).get(
+                        "toolProvenance", {}
+                    )
+                    roots = set(output.source_refs)
+                    retained = roots & set(output.retained_source_ids)
+                    provenance[context.call_id] = dict(
+                        version=1,
+                        sources=sorted(roots),
+                        retained=sorted(retained),
+                        excerpts=sorted(roots - retained),
+                    )
+                    service.journal.update_metadata(owner, state.turn_id, toolProvenance=provenance)
+            return refs, archived
+
+        with stage("tool_tx_ms"):
+            refs, archived = await context.journal_write(finish)
+        self.service.track_sources(state, refs, output.retained_source_ids)
+        project_required = draft and output.data.get("status") == "project_required"
+        if project_required:
+            await self.service.emit(
+                state, "tool.called", dict(callId=context.call_id, tool=name, status="started")
+            )
+        elif draft:
+            await self.service.emit(
+                state,
+                "tool.called",
+                dict(
+                    callId=context.call_id,
+                    tool=name,
+                    status="pending_confirmation",
+                    **{
+                        key: output.data[key]
+                        for key in (
+                            "confirmationHash",
+                            "argumentsDigest",
+                            "projectId",
+                            "query",
+                            "days",
+                            "confirmationExpiresAt",
+                        )
+                    },
+                ),
+            )
+        await self.service.emit(
+            state,
+            "tool.result",
+            dict(
+                callId=context.call_id,
+                status="pending_confirmation" if draft and not project_required else "completed",
+                result=output.data,
+                sourceArchived=archived or output.source_archived,
+            ),
+            source_ids=refs,
+            retained_source_ids=output.retained_source_ids,
+        )
+        return output
+
+    def settings(self, context):
+        session = self.service.live_session(context.owner_user_id, context.session_id)
+        study = session["study_id"]
+        if study:
+            return self.service.project_settings(context.owner_user_id, study)
+        return DEFAULT_SETTINGS.copy()
+
+    def authorize_node(self, context, db, row, *, control=None, source_checks=None):
+        """One policy for every reader and citation, including linked identities."""
+        if db.execute(
+            "SELECT 1 FROM kb_tombstones WHERE source_id IN (?,?) AND permanently_blocked=1",
+            (row["node_id"], "node:" + row["node_id"]),
+        ).fetchone():
+            raise fail("stream_resume_unavailable")
+        refs = {row["source_id"]} | {
+            r[0]
+            for r in db.execute(
+                "SELECT source_id FROM agent_source_refs WHERE target_type='node' AND target_id=?",
+                (row["node_id"],),
+            )
+        }
+        for kind, kinds in (
+            ("memory", {"memory"}),
+            ("note", {"note", "highlight", "highlight_note"}),
+        ):
+            identity = row[f"{kind}_id"]
+            if not identity and row["node_id"].startswith(kind + ":"):
+                identity = row["node_id"].split(":")[1]
+            if row["kind"] in kinds and not identity:
+                raise fail("stream_resume_unavailable")
+            if identity:
+                refs.add(f"{kind}:{identity}")
+        retention = row["retention_class"]
+        if retention not in {"source_excerpt", "user_summary", "user_note", "metadata"}:
+            raise fail("stream_resume_unavailable")
+        if retention == "user_summary" and len(row["body"]) + len(row["title"]) > 1200:
+            raise fail("stream_resume_unavailable")
+        if retention == "metadata" and row["body"]:
+            raise fail("stream_resume_unavailable")
+        if source_checks is None:
+            refs, archived = self.service.journal.verify_sources(
+                context.owner_user_id,
+                refs,
+                excerpt=retention == "source_excerpt",
+                session_id=context.session_id,
+                db=db,
+                control=control,
+            )
+        else:
+            source_checks.append((set(refs), retention == "source_excerpt"))
+            archived = False
+        from ..local_files.retrieval import filter_refs
+
+        location = db.execute(
+            "SELECT l.file_id,l.parse_version,f.parse_version AS current_version FROM local_file_locations l JOIN local_files f ON f.file_id=l.file_id WHERE l.node_id=?",
+            (row["node_id"],),
+        ).fetchone()
+        if location:
+            chosen = next(
+                (
+                    c.get("parseVersion")
+                    for c in context.state.references
+                    if c.get("kind") == "local_file" and c["fileId"] == location["file_id"]
+                ),
+                location["current_version"],
+            )
+            if location["parse_version"] != chosen:
+                raise fail("stream_resume_unavailable")
+        filter_refs(context, db, refs)
+        if set(refs) & getattr(context.state, "memory_replacements", set()):
+            raise fail("stream_resume_unavailable")
+        if retention == "user_summary":
+            for ref in refs:
+                source = db.execute(
+                    "SELECT source_type FROM kb_sources WHERE source_key=?", (ref,)
+                ).fetchone()
+                if source and source[0] == "report" and _summary_chars(db, ref) > 1200:
+                    raise fail("stream_resume_unavailable")
+        return tuple(sorted(refs)), archived
+
+    @staticmethod
+    def bounded_items(key, items, *, offset=0, limit=50, **extra):
+        """Bound the encoded JSON envelope, including escaping and pagination."""
+        total, accepted = len(items), []
+
+        def result():
+            end = offset + len(accepted)
+            return dict(
+                **extra,
+                **{key: accepted},
+                truncated=end < total,
+                returnedSections=len(accepted),
+                totalSections=total,
+                nextOffset=end if end < total else None,
+                omittedSections=max(0, total - end),
+            )
+
+        for item in items[offset : offset + limit]:
+            accepted.append(dict(item))
+            if len(json_line(result()).encode()) > 31_000:
+                accepted.pop()
+                # A single enormous valid section must still make progress.
+                if not accepted:
+                    clipped = dict(item)
+                    text_keys = [
+                        k
+                        for k in ("text", "excerpt", "note_markdown", "highlight_text")
+                        if k in clipped
+                    ]
+                    originals = {k: clipped[k] for k in text_keys}
+                    low, high = 0, max((len(v) for v in originals.values()), default=0)
+                    accepted.append(clipped)
+                    clipped["textTruncated"] = True
+                    while low < high:
+                        mid = (low + high + 1) // 2
+                        clipped.update({k: v[:mid] for k, v in originals.items()})
+                        if len(json_line(result()).encode()) <= 31_000:
+                            low = mid
+                        else:
+                            high = mid - 1
+                    clipped.update({k: v[:low] for k, v in originals.items()})
+                    if len(json_line(result()).encode()) > 31_000:
+                        accepted.clear()
+                break
+        value = result()
+        value["truncated"] |= any(item.get("textTruncated", False) for item in accepted)
+        return value
+
+    @staticmethod
+    def _tree_bytes(db):
+        # SQL returns only scalar sizes. No node bodies cross into Python before
+        # this exact snapshot's construction budget has been reserved.
+        total = 256 * 1024
+        for table in (
+            "kb_sources",
+            "kb_nodes",
+            "kb_tombstones",
+            "agent_source_refs",
+            "agent_memories",
+            "highlight_notes",
+        ):
+            columns = [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+            sizes = "+".join(f'COALESCE(length(CAST("{column}" AS BLOB)),0)' for column in columns)
+            count, size = db.execute(
+                f"SELECT COUNT(*),COALESCE(SUM({sizes}),0) FROM {table}"
+            ).fetchone()
+            total += count * 16384 + 64 * size
+        count, titles = db.execute(
+            "SELECT COUNT(*),COALESCE(SUM(length(CAST(title AS BLOB))),0) FROM kb_nodes"
+        ).fetchone()
+        return total + 8 * count * titles
+
+    def _tree(self, context, *, db=None, reserved_bytes=None):
+        if db is None:
+            # Keep direct internal callers on the same bounded snapshot path.
+            with self.service.kb_store.connection(context.owner_user_id) as connection:
+                connection.execute("BEGIN DEFERRED")
+                try:
+                    bound = self._tree_bytes(connection)
+                    with self.service.tree_cache.reserve(bound):
+                        return self._tree(context, db=connection, reserved_bytes=bound)
+                finally:
+                    connection.rollback()
+        if not db.in_transaction or not 0 < reserved_bytes <= self.service.tree_cache.max_bytes:
+            raise TreeCacheCapacityError()
+        used = 1024
+        nodes, eligible, authorized_rows, paths = [], [], {}, {}
+
+        def charge(amount):
+            nonlocal used
+            used += amount
+            if used > reserved_bytes:
+                # Drop retained partial work before the cache releases its charge.
+                nodes.clear()
+                eligible.clear()
+                authorized_rows.clear()
+                paths.clear()
+                raise TreeCacheCapacityError()
+
+        def rows(query, parameters=()):
+            cursor = db.execute(query, parameters)
+            try:
+                for row in cursor:
+                    # Charge row scratch plus conversion/tokenization overhead
+                    # before retaining it or constructing any nodes from it.
+                    charge(4096 + 8 * sum(sys.getsizeof(value) for value in row))
+                    yield row
+            finally:
+                cursor.close()
+
+        owner = context.owner_user_id
+        root = KBTreeNode(
+            "root",
+            None,
+            0,
+            "space",
+            owner,
+            "1",
+            "root",
+            "",
+            None,
+            "space",
+            "metadata",
+            "",
+            "",
+            "",
+            "",
+            (),
+            "",
+            0,
+        )
+        nodes, authorized = [root], set()
+        for source in rows("SELECT * FROM kb_sources ORDER BY source_key"):
+            key = source["source_key"]
+            eligible = []
+            for row in rows("SELECT * FROM kb_nodes WHERE source_id=? ORDER BY id", (key,)):
+                try:
+                    refs, archived = self.authorize_node(context, db, row)
+                except AgentRuntimeError:
+                    continue
+                if row["body"]:
+                    eligible.append((row, refs, archived))
+            if not eligible:
+                continue
+            authorized.add(key)
+
+            paths = {}
+            authorized_rows = {row["id"]: row for row, _, _ in eligible}
+            for row in rows("SELECT * FROM kb_nodes WHERE source_id=? ORDER BY level,id", (key,)):
+                try:
+                    self.authorize_node(context, db, row)
+                except AgentRuntimeError:
+                    continue
+                authorized_rows[row["id"]] = row
+            for row, _, _ in eligible:
+                titles, ancestor, seen = [], row, set()
+                while ancestor is not None and ancestor["id"] not in seen:
+                    seen.add(ancestor["id"])
+                    if ancestor["level"] > 0 and ancestor["title"]:
+                        titles.append(ancestor["title"])
+                    ancestor = authorized_rows.get(ancestor["parent_id"])
+                path = " > ".join(reversed(titles)) or key
+                charge(sys.getsizeof(path))
+                paths[row["node_id"]] = path
+
+            def node(
+                identity,
+                parent,
+                level,
+                body,
+                title="",
+                refs=(),
+                retention="metadata",
+                archived=False,
+            ):
+                result = KBTreeNode(
+                    identity,
+                    parent,
+                    level,
+                    source["source_type"],
+                    source["source_id"],
+                    source["source_version"],
+                    key,
+                    "",
+                    source["study_id"],
+                    "chunk",
+                    retention,
+                    title,
+                    title,
+                    body,
+                    build_search_text(title + " " + body),
+                    tuple(refs),
+                    "",
+                    estimate_tokens(body),
+                    metadata={
+                        "sourceArchived": archived,
+                        "sourcePath": paths.get(identity, key),
+                        **(
+                            {"reportId": source["source_id"]}
+                            if source["source_type"] == "report"
+                            else {}
+                        ),
+                    },
+                )
+
+                charge(estimate_tree_entry_bytes(result, include_fts_estimate=False))
+                return result
+
+            route, page = f"route:{key}", f"page:{key}"
+            # Routing labels contain no report text; evidence lives only on authorized leaves.
+            nodes.extend([node(route, "root", 1, ""), node(page, route, 2, "")])
+            nodes.extend(
+                node(
+                    row["node_id"],
+                    page,
+                    3,
+                    row["body"],
+                    row["title"],
+                    refs,
+                    row["retention_class"],
+                    archived,
+                )
+                for row, refs, archived in eligible
+            )
+        return KBTree("root", tuple(nodes)), SourceAccessPolicy(
+            authorized_source_keys=frozenset(authorized), clock=self.service.clock
+        )
+
+    @contextmanager
+    def _tree_snapshot(self, context, *, reserved=None):
+        from contextlib import nullcontext
+
+        cache = self.service.tree_cache
+        with self.service.kb_store.connection(context.owner_user_id) as db:
+            started = monotonic()
+            version = db.execute("PRAGMA data_version").fetchone()[0]
+            db.execute("BEGIN DEFERRED")
+            try:
+                builder_bytes = self._tree_bytes(db)
+                # Fingerprinting is also a streamed, budgeted read. Its
+                # scratch is dropped before cache lookup/build admission.
+                if reserved is not None and builder_bytes > reserved:
+                    raise TreeCacheCapacityError()
+                with cache.reserve(builder_bytes) if reserved is None else nullcontext():
+                    generation = db.execute("SELECT kb_generation FROM agent_kb_meta").fetchone()[0]
+                    digest = hashlib.sha256()
+                    for table in (
+                        "kb_sources",
+                        "kb_nodes",
+                        "kb_tombstones",
+                        "agent_source_refs",
+                        "agent_memories",
+                        "highlight_notes",
+                    ):
+                        where = (
+                            " WHERE target_type IN ('source','node','memory','note')"
+                            if table == "agent_source_refs"
+                            else ""
+                        )
+                        for row in db.execute(f"SELECT * FROM {table}{where} ORDER BY rowid"):
+                            digest.update(repr(tuple(row)).encode())
+                    session = self.service.live_session(context.owner_user_id, context.session_id)
+                    digest.update(
+                        json_line(
+                            (
+                                context.session_id,
+                                sorted(getattr(context.state, "excluded_file_ids", ())),
+                                [
+                                    (c.get("fileId"), c.get("parseVersion"))
+                                    for c in context.state.references
+                                    if c.get("kind") == "local_file"
+                                ],
+                                session["study_id"],
+                                self.settings(context),
+                                sorted(getattr(context.state, "memory_replacements", set())),
+                            )
+                        ).encode()
+                    )
+                    for row in db.execute(
+                        "SELECT readable_until FROM kb_sources WHERE readable_until IS NOT NULL"
+                    ):
+                        digest.update(
+                            str(
+                                type(row[0]) not in (int, float) or self.service.clock() >= row[0]
+                            ).encode()
+                        )
+                    with self.service.control_store.connection() as control_db:
+                        for table in ("wb_research_reports", "wb_research_tombstones"):
+                            for row in control_db.execute(
+                                f"SELECT * FROM {table} WHERE owner_user_id=? ORDER BY rowid",
+                                (context.owner_user_id,),
+                            ):
+                                digest.update(repr(tuple(row)).encode())
+                                if "user_readable_until" in row.keys():
+                                    cutoff = row["user_readable_until"]
+                                    digest.update(
+                                        str(
+                                            type(cutoff) not in (int, float)
+                                            or self.service.clock() >= cutoff
+                                        ).encode()
+                                    )
+                    row = session = None
+                stage_sample("tree_snapshot_ms", started)
+                started = None
+                yield db, generation, digest.hexdigest(), builder_bytes
+            finally:
+                if started is not None:
+                    stage_sample("tree_snapshot_ms", started)
+                db.rollback()
+            # A concurrent commit cannot expand the pinned snapshot. Use
+            # fresh bounded owner FTS if it changed while we built the tree.
+            if db.execute("PRAGMA data_version").fetchone()[0] != version:
+                raise SnapshotChanged()
+
+    @contextmanager
+    def _tree_lease(self, context):
+        with ExitStack() as lease:
+            with self._tree_snapshot(context) as (db, generation, fingerprint, builder_bytes):
+                entry = lease.enter_context(
+                    self.service.tree_cache.acquire(
+                        context.owner_user_id,
+                        generation,
+                        fingerprint,
+                        lambda: self._tree(context, db=db, reserved_bytes=builder_bytes)[0],
+                        builder_bytes=builder_bytes,
+                        wait=False,
+                    )
+                )
+            yield entry
+
+    async def _interactive_search(self, context, query):
+        from ..retrieval.interactive_cache import InteractiveTreeKey, StaleTreeError
+
+        def identify():
+            with self._tree_snapshot(context) as (_, generation, digest, size):
+                return InteractiveTreeKey(
+                    context.owner_user_id, context.session_id, None, generation, digest, digest
+                ), size
+
+        key, size = await _joined_read(identify)
+
+        def build():
+            with self._tree_snapshot(context, reserved=size) as (db, generation, digest, _):
+                if (generation, digest) != (key.generation, key.source_version):
+                    raise SnapshotChanged()
+                return self._tree(context, db=db, reserved_bytes=size)[0]
+
+        try:
+            async with self.service.interactive.cache.acquire(
+                key, build, builder_bytes=size
+            ) as entry:
+                policy = await _joined_read(self._authorize_tree, context, entry)
+                return await self._search_tree(context, query, entry.tree, policy, entry.index)
+        except StaleTreeError:
+            raise fail("not_found") from None
+
+    async def kb_decision_search(self, context, query):
+        if not isinstance(query, str) or not query.strip():
+            raise fail("invalid_request")
+        settings = await context.run_sync(
+            lambda context: context.runtime.settings(context), content=False
+        )
+        if (
+            not settings["use_public_daily"]
+            or self.service.public_daily_provider is None
+            or context.state.references
+        ):
+            return await self._private_decision_search(context, query)
+        public = await self.public_daily_search(context, query, catalog_only=True)
+        exclusive = not any(
+            settings[key] for key in ("use_reports", "use_notes", "use_global_memory")
+        ) or (
+            "日报" in query
+            and not any(
+                word in query for word in ("项目", "归档", "摘要", "笔记", "记忆", "混合", "同时")
+            )
+        )
+        if exclusive:
+            from ..local_files.policy import allowed
+
+            with (
+                self.service.kb_store.connection(context.owner_user_id) as db,
+                self.service.control_store.connection() as control,
+            ):
+                local_candidate = any(
+                    row[0] not in getattr(context.state, "excluded_file_ids", ())
+                    and allowed(
+                        db, row[0], context.session_id, control=control, owner=context.owner_user_id
+                    )
+                    for row in db.execute(
+                        "SELECT file_id FROM local_files WHERE parse_version IS NOT NULL AND deleted_at IS NULL"
+                    )
+                )
+            if not local_candidate:
+                return public
+        private = await self._private_decision_search(context, query)
+        facts = [
+            hit
+            for hit in private.data.get("hits", [])
+            if hit.get("sourceType") not in {"session", "history", "public_daily"}
+        ]
+        candidates = public.data["hits"][:5] + facts[:5] if public.data.get("hits") else facts
+        data = self.bounded_items(
+            "hits",
+            candidates,
+            mode="published_and_private",
+            coverage=public.data.get("coverage"),
+        )
+        return self._selected_search_output(
+            SkillOutput(
+                data,
+                citations=public.citations + private.citations,
+                hit_sources={**public.hit_sources, **private.hit_sources},
+            ),
+            data,
+        )
+
+    @staticmethod
+    def _selected_search_output(output, data):
+        refs, excerpts, selected = set(), set(), {}
+        for hit in data["hits"]:
+            # Generated from authorized nodes, never from client input.
+            own, retained = output.hit_sources[hit["resourceId"]]
+            refs.update(own)
+            excerpts.update(set(own) - set(retained))
+            selected[hit["resourceId"]] = (own, retained)
+        urls = {hit.get("url") for hit in data["hits"]} - {None}
+        citations = tuple(
+            c for c in output.citations if c.get("resourceId") in selected or c.get("url") in urls
+        )
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            citations,
+            any(hit.get("sourceArchived") for hit in data["hits"]),
+            tuple(sorted(refs - excerpts)),
+            selected,
+        )
+
+    def _selected_decision_evidence(self, context, query):
+        reports = [
+            chip for chip in context.state.references if chip["kind"] in {"report", "section"}
+        ]
+        local_files = [chip for chip in context.state.references if chip["kind"] == "local_file"]
+        if reports or local_files:
+            from ..local_files.retrieval import selected_hits
+
+            hits, refs, lineage = selected_hits(self, context, query)
+            seen = {item["resourceId"] for item in hits}
+            for chip in reports:
+                resolved = self._reference_report(context, chip)
+                sections, own_refs = self._report_sections(context, resolved, selected=True)
+                refs.update(own_refs)
+                for item in sections:
+                    if not item["excerpt"] or item["nodeId"] in seen:
+                        continue
+                    seen.add(item["nodeId"])
+                    lineage[item["nodeId"]] = (tuple(sorted(own_refs)), ())
+                    hits.append(
+                        dict(
+                            resourceId=item["nodeId"],
+                            text=item["excerpt"],
+                            sourceId=resolved["source"]["source_key"],
+                            sourceArchived=False,
+                            score=None,
+                            scoreKind="retrieval_relevance",
+                            modelId=None,
+                            sourcePath=item["jsonPointer"],
+                            title=item["title"],
+                            level=item["level"],
+                            reportId=item["reportId"],
+                            jsonPointer=item["jsonPointer"],
+                        )
+                    )
+            if local_files and any(
+                chip["kind"] != "local_file" for chip in context.state.references
+            ):
+                # Give each explicitly selected source a first evidence slot before
+                # filling the remaining budget with neighboring chunks.
+                groups = {}
+                for hit in hits:
+                    if len(hit.get("text", "")) > 2500:
+                        hit = dict(hit, text=hit["text"][:2500], textTruncated=True)
+                    groups.setdefault(hit.get("sourceId", hit["resourceId"]), []).append(hit)
+                hits = []
+                while any(groups.values()):
+                    for group in groups.values():
+                        if group:
+                            hits.append(group.pop(0))
+            data = self.bounded_items("hits", hits, mode="reference")
+            return SkillOutput(
+                data,
+                tuple(sorted(refs)),
+                tuple(dict(resourceId=item["resourceId"]) for item in data["hits"]),
+                hit_sources=lineage,
+            )
+
+    async def _private_decision_search(self, context, query):
+        if not isinstance(query, str) or not query.strip():
+            raise fail("invalid_request")
+        await context.checkpoint()
+        if any(
+            chip["kind"] in {"report", "section", "local_file"} for chip in context.state.references
+        ):
+            if getattr(context.state, "local_context_turn", False):
+                from .context_work import context_work
+
+                return await context_work(
+                    self.service,
+                    context.state,
+                    lambda worker, snapshot: worker.skills._selected_decision_evidence(
+                        SkillContext(worker.skills, snapshot), query
+                    ),
+                )
+            return self._selected_decision_evidence(context, query)
+        try:
+            if hasattr(self.service, "interactive"):
+                return await self._interactive_search(context, query)
+            lease = self._tree_lease(context)
+            acquired = []
+
+            def acquire():
+                acquired.append(lease.__enter__())
+
+            try:
+                # Keep proof of acquisition even if cancellation arrives while
+                # the worker is building; _joined_read drains it before finally.
+                await _joined_read(acquire)
+                entry = acquired[0]
+                policy = await context.run_sync(lambda ctx: ctx.runtime._authorize_tree(ctx, entry))
+                return await self._search_tree(context, query, entry.tree, policy, entry.index)
+            finally:
+                if acquired:
+                    await _joined_read(lease.__exit__, *sys.exc_info())
+        except TreeCacheCapacityError as exc:
+            reason = "snapshot_changed" if isinstance(exc, SnapshotChanged) else "capacity_or_stale"
+        return await self._search_owner_fts(context, query, fallback_reason=reason)
+
+    def _authorize_tree(self, context, entry):
+        # Reauthorize actual rows on every query; cache keys are never an ACL.
+        authorized = set()
+        with self.service.kb_store.connection(context.owner_user_id) as db:
+            for node in entry.tree.at_level(3):
+                row = db.execute(
+                    "SELECT n.*,s.source_version FROM kb_nodes n JOIN kb_sources s ON s.source_key=n.source_id WHERE n.node_id=? AND n.body=? AND n.title=? AND s.source_version=?",
+                    (node.node_id, node.body, node.title, node.source_version),
+                ).fetchone()
+                if row is None:
+                    raise TreeCacheCapacityError()
+                self.authorize_node(context, db, row)
+                authorized.add(node.source_key)
+        return SourceAccessPolicy(
+            authorized_source_keys=frozenset(authorized), clock=self.service.clock
+        )
+
+    async def _search_owner_fts(self, context, query, *, fallback_reason=None):
+        """Bounded lexical fallback using the owner's already maintained index.
+
+        No tree, transient in-memory index, or new SQLite connection is created.
+        Stream candidates and reauthorize before the result limit, exactly as on
+        the tree path. Existing owner-store connection memory belongs to that
+        store's budget, not an uncharged allocation owned by KBTreeCache.
+        """
+        with stage("fts_ms", fallback_reason=fallback_reason):
+            result = await context.run_sync(lambda ctx: ctx.runtime._owner_fts(ctx, query))
+        await context.checkpoint()
+        await context.run_sync(
+            lambda ctx: ctx.runtime.service.verify_sources(ctx.state, result.source_refs)
+        )
+        return result
+
+    def _owner_fts(self, context, query):
+        hits, lineage = [], {}
+        expression = build_safe_fts_query(query)
+        self.service.tree_cache.record_owner_disk_fallback()
+        with self.service.kb_store.connection(context.owner_user_id) as db:
+            settings = {
+                name: db.execute(f"PRAGMA {name}").fetchone()[0]
+                for name in ("cache_size", "temp_store", "mmap_size")
+            }
+            cursor = None
+            try:
+                db.execute("PRAGMA cache_size=-128")
+                db.execute("PRAGMA temp_store=FILE")
+                db.execute("PRAGMA mmap_size=0")
+                cursor = (
+                    db.execute(
+                        "SELECT n.*,s.source_type,s.source_id AS original_source_id "
+                        "FROM kb_nodes_fts JOIN kb_nodes n ON n.id=kb_nodes_fts.rowid "
+                        "JOIN kb_sources s ON s.source_key=n.source_id "
+                        "WHERE kb_nodes_fts MATCH ? ORDER BY rank,n.node_id",
+                        (expression,),
+                    )
+                    if expression
+                    else None
+                )
+                try:
+                    for row in cursor or ():
+                        try:
+                            refs, archived = self.authorize_node(context, db, row)
+                        except AgentRuntimeError:
+                            continue
+                        if not row["body"]:
+                            continue
+                        retained = refs if row["retention_class"] != "source_excerpt" else ()
+                        lineage[row["node_id"]] = (refs, retained)
+                        hits.append(
+                            dict(
+                                resourceId=row["node_id"],
+                                text=row["body"][:31000],
+                                textTruncated=len(row["body"]) > 31000,
+                                sourceId=row["source_id"],
+                                sourceType=row["source_type"],
+                                sourceArchived=archived,
+                                score=None,
+                                scoreKind="retrieval_relevance",
+                                modelId="fts5_local",
+                                sourcePath=row["title"] or row["source_id"],
+                                title=row["title"],
+                                level=3,
+                                **(
+                                    {"reportId": row["original_source_id"]}
+                                    if row["source_type"] == "report"
+                                    else {}
+                                ),
+                            )
+                        )
+                        if len(hits) == 20:
+                            break
+                finally:
+                    if cursor is not None:
+                        cursor.close()
+            finally:
+                for name, value in settings.items():
+                    db.execute(f"PRAGMA {name}={int(value)}")
+        data = self.bounded_items("hits", hits, mode="fts5_fallback", capacityFallback=True)
+        refs, retained = set(), set()
+        for hit in data["hits"]:
+            own, keep = lineage[hit["resourceId"]]
+            refs.update(own)
+            retained.update(keep)
+        self.service.track_sources(context.state, refs, retained)
+        data["sourceArchived"] = any(hit["sourceArchived"] for hit in data["hits"])
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            tuple(dict(resourceId=hit["resourceId"]) for hit in data["hits"]),
+            data["sourceArchived"],
+            tuple(sorted(retained)),
+            {hit["resourceId"]: lineage[hit["resourceId"]] for hit in data["hits"]},
+        )
+
+    async def _search_tree(self, context, query, tree, policy, index):
+        state = context.state
+        notepad = ConversationalNotepad(clock=self.service.clock)
+        session = await context.run_sync(
+            lambda ctx: ctx.runtime.service.live_session(ctx.owner_user_id, ctx.session_id)
+        )
+        try:
+            pages = json.loads(session["notepad_json"]).get("pages", [])
+            notepad._pages = [NotepadPage(**page) for page in pages[: notepad.max_size]]
+        except (ValueError, TypeError, KeyError):
+            notepad._pages = []
+        notepad.reauthorize(tree, policy)
+        # Any content sent to the decision provider carries full source lineage.
+        refs = {ref for node in tree.nodes if node.level for ref in node.source_ids}
+        excerpts = {
+            ref
+            for node in tree.nodes
+            if node.retention_class == "source_excerpt"
+            for ref in node.source_ids
+        }
+        retained = refs - excerpts
+        self.service.track_sources(state, refs, retained)
+        await context.run_sync(lambda ctx: ctx.runtime.service.verify_sources(ctx.state, refs))
+        engine = DecisionRAGEngine(
+            tree,
+            self.metered_client(context),
+            index=index,
+            policy=policy,
+            notepad=notepad,
+            circuit_breaker=self.service.circuit_breaker,
+        )
+        async with engine:
+            result = await engine.retrieve(query, cancel_event=context.cancel_event)
+        await context.checkpoint()
+        await context.run_sync(lambda ctx: ctx.runtime.service.verify_sources(ctx.state, refs))
+        notepad.reauthorize(tree, policy)
+        safe_pages = [page for page in notepad.pages if page.source_key not in retained]
+        await context.run_sync(
+            lambda ctx: ctx.runtime.service.kb_store.update_session_notepad(
+                context.owner_user_id,
+                context.session_id,
+                {"pages": [asdict(page) for page in safe_pages]},
+                source_ids=tuple(page.source_key for page in safe_pages),
+                now=self.service.clock(),
+            )
+        )
+        hits = [self._retrieval_hit(hit, tree, result.mode) for hit in result.hits]
+        data = self.bounded_items("hits", hits, mode=result.mode)
+        selected = {hit["resourceId"] for hit in data["hits"]}
+        hit_nodes = [hit.node for hit in result.hits if hit.node_id in selected]
+        hit_refs = {ref for node in hit_nodes for ref in node.source_ids}
+        hit_excerpts = {
+            ref
+            for node in hit_nodes
+            if node.retention_class == "source_excerpt"
+            for ref in node.source_ids
+        }
+        archived = any(node.metadata.get("sourceArchived") for node in hit_nodes)
+        data["sourceArchived"] = archived
+        return SkillOutput(
+            data,
+            tuple(sorted(hit_refs)),
+            tuple(dict(resourceId=node.node_id) for node in hit_nodes),
+            archived,
+            tuple(sorted(hit_refs - hit_excerpts)),
+            {
+                node.node_id: (
+                    tuple(node.source_ids),
+                    tuple(node.source_ids) if node.retention_class != "source_excerpt" else (),
+                )
+                for node in hit_nodes
+            },
+        )
+
+    @staticmethod
+    def reference_arguments(tool, arguments, references):
+        arguments = dict(arguments)
+        reports = [chip for chip in references if chip["kind"] in {"report", "section"}]
+        if (
+            tool in {"decompose_report", "report_section_reader"}
+            and reports
+            and not any(key in arguments for key in ("reportId", "resourceId"))
+        ):
+            chip = reports[0]
+            if tool == "report_section_reader":
+                arguments.update(resourceId=chip["reportId"])
+                arguments.update(
+                    {"jsonPointer": chip["jsonPointer"]}
+                    if "jsonPointer" in chip
+                    else {"sectionId": chip["nodeId"]}
+                )
+            else:
+                arguments.update(
+                    resourceId=chip["reportId"] if "jsonPointer" in chip else chip["nodeId"],
+                    reportVersion=chip["reportVersion"],
+                )
+                if "jsonPointer" in chip:
+                    arguments["jsonPointer"] = chip["jsonPointer"]
+        elif tool == "compare_reports" and not any(
+            key in arguments for key in ("reportIds", "resourceIds")
+        ):
+            arguments["reportIds"] = list(dict.fromkeys(chip["reportId"] for chip in reports))
+        elif tool == "note_lookup" and "noteId" not in arguments:
+            notes = [chip for chip in references if chip["kind"] == "note"]
+            if notes:
+                arguments["noteId"] = notes[0]["noteId"]
+        return arguments
+
+    def _reference_report(self, context, chip):
+        return self.service.references.report(
+            context.owner_user_id,
+            report_id=chip["reportId"],
+            version=chip["reportVersion"],
+            json_pointer=chip.get("jsonPointer"),
+            node_id=chip["nodeId"] if "jsonPointer" not in chip else None,
+            context=context,
+        )
+
+    @staticmethod
+    def _page_arguments(offset, limit):
+        if (
+            type(offset) is not int
+            or not 0 <= offset <= 1_000_000
+            or type(limit) is not int
+            or not 1 <= limit <= 50
+        ):
+            raise fail("invalid_request")
+
+    def _report_sections(self, context, resolved, *, selected=False):
+        rows = resolved["nodes"]
+        if selected:
+            wanted = {row["id"] for row in resolved["selected"]}
+            for row in rows:
+                if row["parent_id"] in wanted:
+                    wanted.add(row["id"])
+            rows = [row for row in rows if row["id"] in wanted]
+        sections, refs = [], set()
+        with self.service.kb_store.connection(context.owner_user_id) as db:
+            for row in rows:
+                row = db.execute(
+                    "SELECT * FROM kb_nodes WHERE node_id=? AND source_id=?",
+                    (row["node_id"], resolved["source"]["source_key"]),
+                ).fetchone()
+                if row is None:
+                    continue
+                try:
+                    own_refs, _ = self.authorize_node(context, db, row)
+                except AgentRuntimeError:
+                    continue
+                refs.update(own_refs)
+                node = resolved["metadata"].get(row["node_id"])
+                sections.append(
+                    dict(
+                        nodeId=row["node_id"],
+                        level=row["level"],
+                        kind=row["kind"],
+                        title=row["title"][:500],
+                        jsonPointer=node.source_path if node else None,
+                        excerpt=row["body"],
+                        reportId=resolved["report"]["report_id"],
+                    )
+                )
+        self.service.track_sources(context.state, refs)
+        self.service.verify_sources(context.state, refs)
+        return sections, refs
+
+    async def decompose_report(
+        self,
+        context,
+        reportId=None,
+        resourceId=None,
+        reportVersion=None,
+        jsonPointer=None,
+        offset=0,
+        limit=50,
+    ):
+        if not self.settings(context)["use_reports"]:
+            raise SkillNotAllowedError()
+        self._page_arguments(offset, limit)
+        await context.checkpoint()
+        resolved = self.service.references.report(
+            context.owner_user_id,
+            report_id=reportId,
+            resource_id=resourceId,
+            version=reportVersion,
+            json_pointer=jsonPointer,
+            context=context,
+        )
+        sections, refs = self._report_sections(context, resolved, selected=True)
+        data = self.bounded_items(
+            "sections",
+            sections,
+            offset=offset,
+            limit=limit,
+            reportId=resolved["report"]["report_id"],
+            title=resolved["nodes"][0]["title"][:500],
+        )
+        data["hasMore"] = data["nextOffset"] is not None
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            tuple(dict(resourceId=item["nodeId"]) for item in data["sections"]),
+        )
+
+    async def compare_reports(
+        self, context, reportIds=None, resourceIds=None, focus="", offset=0, limit=50
+    ):
+        if not self.settings(context)["use_reports"]:
+            raise SkillNotAllowedError()
+        self._page_arguments(offset, limit)
+        clean_string(focus, 2000, empty=True)
+        if reportIds is not None and resourceIds is not None:
+            raise fail("invalid_request")
+        identities = reportIds if reportIds is not None else resourceIds
+        if (
+            type(identities) is not list
+            or not 2 <= len(identities) <= 5
+            or any(not isinstance(x, str) for x in identities)
+            or len(set(identities)) != len(identities)
+        ):
+            raise fail("invalid_request")
+        await context.checkpoint()
+        reports, comparisons, refs, themes = [], [], set(), []
+        for identity in identities:
+            resolved = self.service.references.report(
+                context.owner_user_id,
+                context=context,
+                **({"report_id": identity} if reportIds is not None else {"resource_id": identity}),
+            )
+            report_id = resolved["report"]["report_id"]
+            if any(item["reportId"] == report_id for item in reports):
+                raise fail("invalid_request")
+            chips = [chip for chip in context.state.references if chip.get("reportId") == report_id]
+            if chips:
+                sections, own_refs, seen = [], set(), set()
+                for chip in chips:
+                    selected, selected_refs = self._report_sections(
+                        context, self._reference_report(context, chip), selected=True
+                    )
+                    own_refs.update(selected_refs)
+                    for item in selected:
+                        if item["nodeId"] not in seen:
+                            sections.append(item)
+                            seen.add(item["nodeId"])
+            else:
+                sections, own_refs = self._report_sections(context, resolved)
+            refs.update(own_refs)
+            reports.append(
+                dict(
+                    reportId=report_id,
+                    title=resolved["nodes"][0]["title"][:500],
+                    reportVersion=resolved["report"]["report_version"],
+                )
+            )
+            comparisons.extend(sections)
+            themes.append(
+                {item["title"][:80] for item in sections if item["level"] == 2 and item["title"]}
+            )
+        shared = set.intersection(*themes)
+        data = self.bounded_items(
+            "comparisons",
+            comparisons,
+            offset=offset,
+            limit=limit,
+            reports=reports,
+            focus=focus,
+            sharedThemes=sorted(shared)[:5],
+            uniqueThemes=[
+                dict(
+                    reportId=report["reportId"],
+                    themes=sorted(
+                        own
+                        - set.union(*(other for index, other in enumerate(themes) if index != i))
+                    )[:5],
+                )
+                for i, (report, own) in enumerate(zip(reports, themes, strict=True))
+            ],
+        )
+        data["hasMore"] = data["nextOffset"] is not None
+        self.service.verify_sources(context.state, refs)
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            tuple(dict(resourceId=item["nodeId"]) for item in data["comparisons"]),
+        )
+
+    def _retrieval_hit(self, hit, tree, mode):
+        score = next(
+            (
+                value
+                for value in (hit.choice_probability, hit.binary_score, hit.bm25_score)
+                if value is not None
+            ),
+            None,
+        )
+        try:
+            score = float(score) if score is not None and math.isfinite(float(score)) else None
+            if score is not None and hit.choice_probability is None and hit.binary_score is None:
+                score = round(score, 6)
+        except (ValueError, TypeError, OverflowError):
+            score = None
+        model = "fts5_local" if mode == "fts5_fallback" else None
+        if mode == "decision_rag":
+            client = self.service.systemone_client
+            for obj in (client, getattr(client, "config", None)):
+                for key in ("model", "noul_model", "choice_model"):
+                    candidate = getattr(obj, key, None)
+                    if isinstance(candidate, str) and 0 < len(candidate) <= 200:
+                        model = candidate
+                        break
+                if model:
+                    break
+        titles, node, seen = [], hit.node, set()
+        while node is not None and node.level > 0 and node.node_id not in seen:
+            seen.add(node.node_id)
+            if node.title:
+                titles.append(node.title)
+            node = tree.by_id.get(node.parent_id)
+        return dict(
+            resourceId=hit.node_id,
+            text=hit.node.body,
+            sourceId=hit.source_key,
+            sourceType=hit.node.source_type,
+            sourceArchived=bool(hit.node.metadata.get("sourceArchived")),
+            score=score,
+            scoreKind="retrieval_relevance",
+            modelId=model,
+            sourcePath=hit.node.metadata.get("sourcePath")
+            or " > ".join(reversed(titles))
+            or hit.source_key,
+            title=hit.node.title,
+            level=hit.node.level,
+            **{
+                key: hit.node.metadata[key]
+                for key in ("reportId", "sectionId", "jsonPointer")
+                if key in hit.node.metadata
+            },
+        )
+
+    async def report_section_reader(
+        self, context, resourceId, sectionId=None, jsonPointer=None, offset=0, limit=50
+    ):
+        if not self.settings(context)["use_reports"]:
+            raise SkillNotAllowedError()
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 50:
+            raise fail("invalid_request")
+        kb, owner = self.service.kb_store, context.owner_user_id
+        sections, provenance = [], {}
+        selected = None
+        if jsonPointer is not None:
+            resolved = self.service.references.report(
+                owner,
+                resource_id=resourceId,
+                json_pointer=jsonPointer,
+                node_id=sectionId,
+                context=context,
+            )
+            selected = {row["id"] for row in resolved["selected"]}
+            for row in resolved["nodes"]:
+                if row["parent_id"] in selected:
+                    selected.add(row["id"])
+        with kb.connection(owner) as db:
+            source = db.execute(
+                "SELECT * FROM kb_sources WHERE source_type='report' AND (source_key=? OR source_id=?)",
+                (resourceId, resourceId),
+            ).fetchone()
+            if source is None:
+                raise fail("not_found")
+            _, source_archived = self.service.journal.verify_sources(
+                owner, (source["source_key"],), excerpt=False, session_id=context.session_id, db=db
+            )
+            # Section chips resolve to routing nodes; their paragraphs live below
+            # them. Restrict recursion to this report and authorize every row.
+            for row in db.execute(
+                "WITH RECURSIVE section_nodes(id) AS ("
+                "SELECT id FROM kb_nodes WHERE source_id=? AND (? IS NULL OR node_id=?) "
+                "UNION SELECT n.id FROM kb_nodes n JOIN section_nodes p ON n.parent_id=p.id WHERE n.source_id=?"
+                ") SELECT n.* FROM kb_nodes n JOIN section_nodes s ON n.id=s.id ORDER BY n.id",
+                (source["source_key"], sectionId, sectionId, source["source_key"]),
+            ):
+                if selected is not None and row["id"] not in selected:
+                    continue
+                if not row["body"]:
+                    continue
+                try:
+                    refs, archived = self.authorize_node(context, db, row)
+                except AgentRuntimeError:
+                    continue
+                sections.append(
+                    dict(
+                        resourceId=row["node_id"],
+                        text=row["body"],
+                        retentionClass=row["retention_class"],
+                        sourceArchived=archived,
+                    )
+                )
+                provenance[row["node_id"]] = refs
+        data = self.bounded_items(
+            "sections", sections, offset=offset, limit=limit, sourceArchived=source_archived
+        )
+        refs, excerpts = set(), set()
+        for section in data["sections"]:
+            own = provenance[section["resourceId"]]
+            refs.update(own)
+            if section["retentionClass"] == "source_excerpt":
+                excerpts.update(own)
+        archived = source_archived or any(section["sourceArchived"] for section in data["sections"])
+        data["sourceArchived"] = archived
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            source_archived=archived,
+            retained_source_ids=tuple(sorted(refs - excerpts)),
+        )
+
+    async def note_lookup(self, context, query="", noteId=None, offset=0, limit=20):
+        return await context.run_sync(
+            lambda ctx: ctx.runtime._read_notes(ctx, query, noteId, offset, limit), content=False
+        )
+
+    def _read_notes(self, context, query, noteId, offset, limit):
+        from .context_work import check_cancelled
+
+        if not self.settings(context)["use_notes"] or not isinstance(query, str):
+            raise SkillNotAllowedError()
+        self._page_arguments(offset, limit)
+        if len(query) > 4000 or (noteId is not None and not isinstance(noteId, str)):
+            raise fail("invalid_request")
+        # A page scans at most 100 candidate notes, including inaccessible/non-matching
+        # rows. Never fetch the entire personal library or call a partial count a total.
+        notes, provenance, positions = [], {}, {}
+        scanned = 0
+        with stage("notes_auth_ms"), self.service.kb_store.connection(context.owner_user_id) as db:
+            candidates = db.execute(
+                "SELECT note_id FROM highlight_notes WHERE deleted_at IS NULL AND (? IS NULL OR note_id=?) ORDER BY updated_at DESC,note_id LIMIT 101 OFFSET ?",
+                (noteId, noteId, offset),
+            ).fetchall()
+            for note in candidates[:100]:
+                check_cancelled(context.state)
+                scanned += 1
+                text, highlight, refs, excerpts, archived = "", "", set(), set(), False
+                for row in db.execute(
+                    "SELECT * FROM kb_nodes WHERE (note_id=? OR node_id IN (?,?)) AND kind!='notes_wire_metadata'",
+                    (
+                        note["note_id"],
+                        f"note:{note['note_id']}:note",
+                        f"note:{note['note_id']}:highlight",
+                    ),
+                ):
+                    try:
+                        own, old = self.authorize_node(context, db, row)
+                    except AgentRuntimeError:
+                        continue
+                    if row["retention_class"] == "user_note":
+                        text = row["body"]
+                    elif row["retention_class"] == "source_excerpt":
+                        highlight = row["body"]
+                        excerpts.update(own)
+                    refs.update(own)
+                    archived |= old
+                if not refs or query.casefold() not in (text + highlight).casefold():
+                    continue
+                notes.append(
+                    dict(
+                        noteId=note["note_id"],
+                        note_markdown=text,
+                        highlight_text=highlight,
+                        sourceArchived=archived,
+                    )
+                )
+                provenance[note["note_id"]] = refs, excerpts
+                positions[note["note_id"]] = offset + scanned
+                if len(notes) == limit:
+                    break
+        lookup = dict(query=query, limit=limit, **({"noteId": noteId} if noteId else {}))
+        data = self.bounded_items("notes", notes, limit=limit, lookup=lookup)
+        # The byte budget may cut this page earlier than the requested row limit.
+        # Resume after the last returned note, so trimmed matches are not lost.
+        consumed = positions[data["notes"][-1]["noteId"]] - offset if data["notes"] else scanned
+        next_offset = offset + consumed if consumed < len(candidates) else None
+        data = dict(
+            notes=data["notes"],
+            returnedNotes=len(data["notes"]),
+            scannedNotes=consumed,
+            hasMore=next_offset is not None,
+            nextOffset=next_offset,
+            truncated=data["truncated"] or next_offset is not None,
+            countScope="page",
+            lookup=lookup,
+        )
+        refs, excerpts = set(), set()
+        for note in data["notes"]:
+            own, raw = provenance[note["noteId"]]
+            refs.update(own)
+            excerpts.update(raw)
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            source_archived=any(note["sourceArchived"] for note in data["notes"]),
+            retained_source_ids=tuple(sorted(refs - excerpts)),
+        )
+
+    async def auto_retrieval(self, context, query, automatic=False):
+        if type(automatic) is not bool:
+            raise fail("invalid_request")
+
+        def routing_inputs(ctx):
+            runtime = ctx.runtime
+            settings = runtime.settings(ctx)
+            selected = []
+            for chip in ctx.state.references:
+                if chip["kind"] == "public_selection":
+                    if not settings["use_public_daily"]:
+                        raise SkillNotAllowedError()
+                    selected.append(
+                        runtime.service.references.public_selection(chip)["highlightText"]
+                    )
+                elif chip["kind"] == "section" and "anchor" in chip:
+                    if not settings["use_reports"]:
+                        raise SkillNotAllowedError()
+                    selected.append(
+                        runtime.service.references.private_selection(
+                            ctx.owner_user_id, chip, context=ctx
+                        )["highlightText"]
+                    )
+            return settings, selected
+
+        settings, selected = await context.run_sync(routing_inputs, content=False)
+        try:
+            plan = plan_retrieval(query, " ".join(selected))
+        except ValueError:
+            raise fail("invalid_request") from None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + RETRIEVAL_SECONDS
+        expansion = []
+        planning_failed = False
+        planner = getattr(self.service.answer_generator, "plan_query", None)
+        # Quoted phrases are exact-match intent. Selection-only/list/status requests
+        # retain the existing deterministic path; no private excerpt is sent to the planner.
+        from .auto_retrieval import keywords
+
+        if (
+            planner is not None
+            and not plan["clarification"]
+            and keywords(query)
+            and not getattr(context.state, "full_file_context", None)
+            and not any(c in query for c in ('"', "“", "「"))
+        ):
+            try:
+                async with asyncio.timeout_at(min(deadline, loop.time() + SOURCE_SECONDS)):
+                    expansion = model_queries(await planner(context=context, query=query))
+                plan["mode"] = "model_keywords_v1"
+                plan["warnings"].append("使用模型扩展关键词；来源、状态与权限仍由后端限定。")
+            except TimeoutError:
+                planning_failed = True
+            except ValueError:
+                planning_failed = True
+                plan["warnings"].append("模型查询计划无效，已使用原关键词检索。")
+            except AgentRuntimeError as exc:
+                if exc.code not in {
+                    "provider_unavailable",
+                    "answer_timeout",
+                    "answer_stream_interrupted",
+                    "answer_invalid_response",
+                    "answer_empty",
+                }:
+                    raise
+                planning_failed = True
+        answer_blocked = False
+        if planning_failed:
+
+            def unresolved(ctx):
+                with ctx.runtime.service.control_store.connection() as db:
+                    return bool(
+                        db.execute(
+                            "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
+                            (ctx.turn_id,),
+                        ).fetchone()
+                    )
+
+            answer_blocked = await context.run_sync(unresolved, content=False)
+            # Rule/FTS retrieval is still useful; never add a paid retrieval call
+            # after an expansion failure whose usage is unknown.
+            context.state.retrieval_model_blocked = True
+            plan["warnings"].append(
+                "扩词未完成，已按原词检索；调用费用仍待核对，本轮仅保留检索结果，不追加模型请求。"
+                if answer_blocked
+                else "扩词未完成，已按原词检索，将基于可用证据继续综合回答。"
+            )
+        sources, refs, excerpts, citations = [], set(), set(), []
+        groups = {}
+
+        steps = []
+        for source in plan["sources"]:
+            variants = search_variants(source, expansion)
+            if (
+                source["tool"] == "public_daily_search"
+                and self.service.public_source_resolver is not None
+            ):
+                variants[0]["expansions"] = tuple(v["arguments"]["query"] for v in variants[1:])
+                variants = variants[:1]
+            steps.extend(variants)
+        deadlines = {}
+        finished = set()
+        retrieval_slots = asyncio.Semaphore(2)
+
+        async def retrieve_source(source_steps):
+            async with retrieval_slots:
+                for step in source_steps:
+                    tool = step["tool"]
+                    if tool in finished or tool in plan["excluded"]:
+                        continue
+                    enabled = (
+                        settings["use_notes"]
+                        if tool == "note_lookup"
+                        else settings["use_public_daily"]
+                        if tool == "public_daily_search"
+                        else any(
+                            settings[k]
+                            for k in (
+                                "use_reports",
+                                "use_notes",
+                                "use_public_daily",
+                                "use_global_memory",
+                            )
+                        )
+                        if tool == "kb_decision_search"
+                        else True
+                    )
+                    if not enabled:
+                        groups.setdefault(
+                            tool,
+                            dict(tool=tool, label=AUTO_LABELS[tool], status="disabled", pages=[]),
+                        )
+                        continue
+                    arguments = self.reference_arguments(
+                        tool, step["arguments"], context.state.references
+                    )
+                    until = deadlines.setdefault(tool, min(deadline, loop.time() + SOURCE_SECONDS))
+                    try:
+                        if loop.time() >= until:
+                            raise TimeoutError
+                        token = _public_expansions.set(step.get("expansions", ()))
+                        deadline_scope = asyncio.timeout_at(until)
+                        scope_token = _source_timeout.set(deadline_scope)
+                        try:
+                            async with deadline_scope:
+                                await context.checkpoint()
+                                output = await self.call(context.state, tool, arguments)
+                        finally:
+                            _source_timeout.reset(scope_token)
+                            _public_expansions.reset(token)
+                        if any(
+                            len(output.data.get(k) or []) >= 3
+                            for k in ("hits", "results", "notes", "items")
+                        ):
+                            finished.add(tool)
+                    except TimeoutError:
+                        finished.add(tool)
+                        group = groups.setdefault(
+                            tool,
+                            dict(
+                                tool=tool, label=AUTO_LABELS[tool], status="unavailable", pages=[]
+                            ),
+                        )
+                        group["partialFailure"] = True
+                        await context.checkpoint()
+                        plan["warnings"].append(
+                            AUTO_LABELS[tool] + "检索超时，仅包含截止前完成的结果。"
+                        )
+                        continue
+                    except AgentRuntimeError as exc:
+                        # Authorization, cancellation, source revocation and budget failures are fatal.
+                        if exc.code not in {"provider_unavailable", "tool_failed"}:
+                            raise
+                        group = groups.setdefault(
+                            tool,
+                            dict(
+                                tool=tool, label=AUTO_LABELS[tool], status="unavailable", pages=[]
+                            ),
+                        )
+                        group["partialFailure"] = True
+                        continue
+                    group = groups.setdefault(
+                        tool, dict(tool=tool, label=AUTO_LABELS[tool], pages=[])
+                    )
+                    group["status"] = "completed"
+                    group["pages"].append(output.data)
+                    refs.update(output.source_refs)
+                    excerpts.update(output.excerpt_source_ids)
+                    citations.extend(output.citations)
+
+        by_tool = {}
+        for step in steps:
+            by_tool.setdefault(step["tool"], []).append(step)
+        implicit_notes = (
+            by_tool.pop("note_lookup", None) if not plan.get("explicit_notes") else None
+        )
+        tasks = [asyncio.create_task(retrieve_source(variants)) for variants in by_tool.values()]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            # A fatal authorization/budget error must stop all sibling sources.
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        if implicit_notes:
+            if any(
+                page.get("hits") or page.get("results")
+                for group in groups.values()
+                for page in group["pages"]
+            ):
+                plan["warnings"].append("已有相关来源，未另查笔记。")
+            else:
+                await retrieve_source(implicit_notes)
+        # Completion order must not reorder the evidence shown to the user.
+        groups = {
+            source["tool"]: groups[source["tool"]]
+            for source in plan["sources"]
+            if source["tool"] in groups
+        }
+        for group in groups.values():
+            pages = group.pop("pages")
+            if pages:
+                group["data"] = merge_search_results(pages)
+            if group.get("partialFailure"):
+                plan["warnings"].append(group["label"] + "部分关键词查询失败，结果不完整。")
+            sources.append(group)
+        identities = {
+            row.get("resourceId")
+            for source in sources
+            for key in ("hits", "results")
+            for row in source.get("data", {}).get(key, [])
+        }
+        urls = {
+            row.get("url")
+            for source in sources
+            for key in ("hits", "results")
+            for row in source.get("data", {}).get(key, [])
+        }
+        citations = list(
+            {
+                json.dumps(c, sort_keys=True): c
+                for c in citations
+                if (c.get("resourceId") is not None and c.get("resourceId") in identities)
+                or (c.get("url") is not None and c.get("url") in urls)
+            }.values()
+        )
+        summary = "；".join(
+            item["label"]
+            + {
+                "completed": "已检索",
+                "disabled": "已关闭，未检索",
+                "unavailable": "暂不可用，未取得结果",
+            }[item["status"]]
+            for item in sources
+        )
+        if not summary:
+            summary = plan["clarification"] or "没有可用的检索范围，请补充主题或通过 @ 选择功能。"
+        data = dict(
+            mode="auto_retrieval",
+            routingMode=plan["mode"],
+            modelPlanningFailed=planning_failed,
+            modelAnswerBlocked=answer_blocked,
+            expandedQueries=expansion,
+            sources=sources,
+            warnings=plan["warnings"],
+            clarification=plan["clarification"],
+            summary="自动选择（仅本人权限）：" + summary,
+            truncated=any(
+                item.get("partialFailure") or item.get("data", {}).get("truncated")
+                for item in sources
+            ),
+        )
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            tuple(citations),
+            any(item.get("data", {}).get("sourceArchived") for item in sources),
+            tuple(sorted(refs - excerpts)),
+        )
+
+    async def feedback_lookup(self, context, **arguments):
+        return await context.run_sync(
+            lambda ctx: ctx.runtime._feedback_lookup(ctx, **arguments), content=False
+        )
+
+    def _feedback_lookup(self, context, **arguments):
+        try:
+            args = normalize_arguments(**arguments)
+        except (ValueError, TypeError):
+            raise fail("invalid_request") from None
+        try:
+            data, version = feedback_snapshot(
+                self.service.feedback_store, context.owner_user_id, args
+            )
+        except FeedbackError as exc:
+            raise fail("not_found" if exc.status == 404 else "tool_failed") from None
+        except ValueError:
+            raise fail("tool_failed") from None
+        identity = json.dumps(
+            dict(arguments=args, digest=version),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        key = "feedback-query:" + hashlib.sha256(identity.encode()).hexdigest()
+        with self.service.kb_store.connection(context.owner_user_id) as db:
+            exists = db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
+        if not exists:
+            self.service.kb_store.upsert_kb_source(
+                context.owner_user_id,
+                source_id=identity,
+                source_key=key,
+                source_type="feedback",
+                source_version=version,
+                now=self.service.clock(),
+            )
+        self.service.track_sources(context.state, (key,))
+        self.service.verify_sources(context.state, (key,))
+        return SkillOutput(data, (key,))
+
+    async def public_daily_search(self, context, query, *, catalog_only=False):
+        settings = await context.run_sync(lambda ctx: ctx.runtime.settings(ctx), content=False)
+        if not settings["use_public_daily"] or not isinstance(query, str):
+            raise SkillNotAllowedError()
+        if not query.strip() or len(query) > 4000:
+            raise fail("invalid_request")
+        provider = self.service.public_daily_provider
+        if not catalog_only and self.service.public_source_resolver is not None:
+            try:
+                with stage("public_scan_ms"):
+                    page = await _joined_read(
+                        search_publications,
+                        self.service.public_source_resolver,
+                        query,
+                        expansions=_public_expansions.get(),
+                        cancelled=threading.Event(),
+                    )
+            except SourceResolutionError as exc:
+                if exc.code in ("version_mismatch", "artifact_mismatch"):
+                    raise fail("not_found") from None
+                raise fail("provider_unavailable") from None
+            await context.checkpoint()
+            data = self.bounded_items(
+                "results",
+                page["results"],
+                mode=page["mode"],
+                scannedDocuments=page["scannedDocuments"],
+                totalDocuments=page["totalDocuments"],
+            )
+            data["truncated"] |= page["truncated"]
+            originals = {item["resourceId"]: item for item in page["results"]}
+            selected = [originals[item["resourceId"]] for item in data["results"]]
+
+            def register(context):
+                from .public_provenance import register as register_sources
+
+                service = context.runtime.service
+                service.check_side_effects(context.state)
+                return register_sources(
+                    service, context.state, ((item["target"], item["text"]) for item in selected)
+                )
+
+            keys = await context.journal_write(register)
+            context.state.public_sources.update(
+                {
+                    item["resourceId"]: dict(item, sourceKey=key)
+                    for item, key in zip(selected, keys, strict=True)
+                }
+            )
+            return SkillOutput(
+                data, tuple(keys), tuple({"resourceId": item["resourceId"]} for item in selected)
+            )
+        results, provenance = [], []
+        if provider is not None:
+            rows = provider(query)
+            if inspect.isawaitable(rows):
+                rows = await rows
+            if isinstance(rows, dict):
+                hits, refs, citations = [], set(), []
+                with self.service.kb_store.transaction(context.owner_user_id):
+                    self.service.check_side_effects(context.state)
+                    for row in rows.get("results", [])[:10]:
+                        url = public_url_or_none(row.get("url"))
+                        if row.get("url") is not None and url is None:
+                            continue
+                        source_id = (
+                            "public-daily:" + hashlib.sha256(row["resourceId"].encode()).hexdigest()
+                        )
+                        self.service.kb_store.upsert_kb_source(
+                            context.owner_user_id,
+                            source_id,
+                            source_key=source_id,
+                            source_type="public_daily",
+                            source_version=row["version"],
+                            title=f"{row['day']} · {row['title']}",
+                        )
+                        refs.add(source_id)
+                        hits.append(
+                            dict(
+                                resourceId=row["resourceId"],
+                                sourceId=source_id,
+                                sourceType="public_daily",
+                                title=row["title"],
+                                day=row["day"],
+                                text=f"{row['day']} · {row['title']}\n{row['text']}",
+                                url=url,
+                                reportUrl=row["reportUrl"],
+                                sourcePath=f"公开日报 > {row['day']} > {row['title']}",
+                                sourceArchived=False,
+                                score=row["score"],
+                                scoreKind="retrieval_relevance",
+                                modelId="published_catalog",
+                                level=3,
+                            )
+                        )
+                        if url:
+                            citations.append(dict(url=url))
+                data = self.bounded_items(
+                    "hits", hits, mode="published_catalog", coverage=rows.get("coverage")
+                )
+                output = SkillOutput(
+                    data,
+                    tuple(sorted(refs)),
+                    tuple(citations),
+                    hit_sources={hit["resourceId"]: ((hit["sourceId"],), ()) for hit in hits},
+                )
+                return self._selected_search_output(output, data)
+            for row in rows[:20]:
+                url = public_url_or_none(row.get("url"))
+                if url is None:
+                    continue
+                refs, archived = self.service.journal.verify_sources(
+                    context.owner_user_id, row.get("source_ids", ()), session_id=context.session_id
+                )
+                results.append(dict(text=str(row.get("text", "")), url=url))
+                provenance.append((refs, set(refs), archived))
+        else:
+            with self.service.kb_store.connection(context.owner_user_id) as db:
+                rows = db.execute(
+                    "SELECT n.* FROM kb_nodes n JOIN kb_sources s ON n.source_id=s.source_key WHERE s.source_type='public_daily' AND n.body LIKE ? LIMIT 20",
+                    ("%" + query + "%",),
+                ).fetchall()
+                for row in rows:
+                    try:
+                        refs, archived = self.authorize_node(context, db, row)
+                    except AgentRuntimeError:
+                        continue
+                    source = db.execute(
+                        "SELECT title FROM kb_sources WHERE source_key=?", (row["source_id"],)
+                    ).fetchone()
+                    url = public_url_or_none(source[0])
+                    if url is None:
+                        continue
+                    results.append(dict(text=row["body"], url=url))
+                    provenance.append(
+                        (
+                            set(refs),
+                            set(refs) if row["retention_class"] == "source_excerpt" else set(),
+                            archived,
+                        )
+                    )
+        data = self.bounded_items("results", results)
+        refs, excerpts = set(), set()
+        archived = False
+        for own, raw, old in provenance[: len(data["results"])]:
+            refs.update(own)
+            excerpts.update(raw)
+            archived |= old
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            tuple(dict(url=row["url"]) for row in data["results"]),
+            archived,
+            tuple(sorted(refs - excerpts)),
+        )
+
+    async def research_query_draft(self, context, query, days, studyId=None, projectId=None):
+        if studyId is not None and projectId is not None and studyId != projectId:
+            raise fail("invalid_request")
+        project = projectId if projectId is not None else studyId
+        if project is None:
+            project = self.service.live_session(context.owner_user_id, context.session_id)[
+                "study_id"
+            ]
+        if project is None:
+            return SkillOutput(
+                dict(
+                    status="project_required",
+                    code="project_required",
+                    requiresProjectSelection=True,
+                    message="独立会话发起 @研究查询 时必须显式选择目标项目，不会静默归属到任意项目。",
+                    query=query.strip() if isinstance(query, str) else "",
+                    days=days if type(days) is int and days in {7, 30, 90, 180, 365} else 30,
+                )
+            )
+        if not isinstance(project, str):
+            raise fail("invalid_request")
+        self.service.project_settings(context.owner_user_id, project)
+        if (
+            not isinstance(query, str)
+            or not 2 <= len(query.strip()) <= 120
+            or type(days) is not int
+            or days not in {7, 30, 90, 180, 365}
+        ):
+            raise fail("invalid_request")
+        arguments = dict(projectId=project, query=query.strip(), days=days)
+        creator = self.service.research_draft_creator
+        if creator is not None:
+            kwargs = dict(
+                user={
+                    "user_id": context.owner_user_id,
+                    "authz_version": context.state.authz_version,
+                },
+                session_id=context.session_id,
+                project_id=project,
+                query=query.strip(),
+                days=days,
+                turn_id=context.turn_id,
+            )
+            parameters = inspect.signature(creator).parameters
+            if "call_id" in parameters or any(p.kind == p.VAR_KEYWORD for p in parameters.values()):
+                kwargs["call_id"] = context.call_id
+            card = creator(**kwargs)
+            if inspect.isawaitable(card):
+                card = await card
+            context.call_id = card["callId"]
+        else:
+            # Track 2 canonical JSON intentionally does not escape U+2028/U+2029.
+            def canonical(value):
+                return json.dumps(
+                    value,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+
+            result = dict(
+                status="pending_confirmation",
+                draftVersion=1,
+                authzVersion=context.state.authz_version,
+                argumentsDigest=hashlib.sha256(canonical(arguments).encode()).hexdigest(),
+                confirmationNonce=secrets.token_hex(16),
+                confirmationExpiresAt=self.service.clock() + 900,
+                researchIdempotencyKey=f"agent-research:{context.call_id}:v1",
+            )
+            signed = dict(
+                callId=context.call_id,
+                ownerUserId=context.owner_user_id,
+                sessionId=context.session_id,
+                **arguments,
+                **{
+                    key: result[key]
+                    for key in (
+                        "argumentsDigest",
+                        "draftVersion",
+                        "authzVersion",
+                        "confirmationNonce",
+                        "confirmationExpiresAt",
+                    )
+                },
+            )
+            result["confirmationHash"] = hashlib.sha256(canonical(signed).encode()).hexdigest()
+            with self.service.kb_store.transaction(context.owner_user_id) as db:
+                self.service.check_side_effects(context.state)
+                db.execute(
+                    "INSERT INTO agent_tool_calls(call_id,turn_id,tool_name,input_json,output_json,created_at) VALUES(?,?,'research_query',?,?,?)",
+                    (
+                        context.call_id,
+                        context.turn_id,
+                        canonical(arguments),
+                        canonical(result),
+                        self.service.clock(),
+                    ),
+                )
+                db.execute(
+                    "UPDATE agent_sessions SET last_active_at=? WHERE session_id=?",
+                    (self.service.clock(), context.session_id),
+                )
+                self.service.kb_store._bump(db)
+            card = dict(callId=context.call_id, **arguments, **result)
+        with self.service.kb_store.connection(context.owner_user_id) as db:
+            if not db.execute(
+                "SELECT 1 FROM agent_tool_calls WHERE call_id=? AND turn_id=? AND tool_name='research_query'",
+                (context.call_id, context.turn_id),
+            ).fetchone():
+                raise fail("tool_failed")
+        return SkillOutput(
+            {
+                key: card[key]
+                for key in (
+                    "callId",
+                    "projectId",
+                    "query",
+                    "days",
+                    "argumentsDigest",
+                    "confirmationHash",
+                    "confirmationExpiresAt",
+                    "researchIdempotencyKey",
+                    "status",
+                )
+            }
+        )

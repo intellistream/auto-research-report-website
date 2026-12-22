@@ -1437,7 +1437,7 @@ def build_answer_generator(client, *, allow_fallback=True):
     async def assemble_context(context, query, evidence, *, preflight=False):
         from .answer_context import request_messages
         from .context_work import context_work
-        from .engine import SkillContext
+        from .skill_contract import SkillContext
 
         if not getattr(context.state, "local_context_turn", False):
             return request_messages(client, context, query, evidence, preflight=preflight)

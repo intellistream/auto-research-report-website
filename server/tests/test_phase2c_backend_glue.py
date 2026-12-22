@@ -20,8 +20,7 @@ from test_agent_runtime_and_sse import FakeSystemOne, frames
 from test_phase2b_fault_matrix_e2e import ADMIN, OTHER, OWNER, Browser
 from test_research_skill_and_outbox import EXCERPT, raw_rows, report_data
 
-from research_workbench.agent_runtime import AgentRuntimeError, session_service
-from research_workbench.agent_runtime.engine import AgentRuntimeService
+from research_workbench.agent_runtime import AgentRuntimeError, AgentRuntimeService, session_service
 from research_workbench.agent_storage.cold_retention import (
     archive_inactive_sessions,
     load_cold_session,
@@ -1511,8 +1510,15 @@ def test_delete_retires_native_rewrite_journal_after_hash_commit(env, monkeypatc
             saved = dict(intent)
             # The service has committed the new hash and removed its SQL intent;
             # only the native journal cleanup remains at this exact crash point.
-            assert env.runtime.session(OWNER, session_b)["cold_sha256"] == intent["new_sha256"]
-            with env.kb.connection(OWNER) as db:
+            # Inspect the writer's existing lease. Checking out an unrelated
+            # reader would itself trigger recovery and retire the crash journal.
+            with kb.connection(owner) as db:
+                assert (
+                    db.execute(
+                        "SELECT cold_sha256 FROM agent_sessions WHERE session_id=?", (session_b,)
+                    ).fetchone()[0]
+                    == intent["new_sha256"]
+                )
                 assert not db.execute(
                     "SELECT 1 FROM note_sync_cursors WHERE source_app=?",
                     ("@session-v1:rewrite:" + session_b,),

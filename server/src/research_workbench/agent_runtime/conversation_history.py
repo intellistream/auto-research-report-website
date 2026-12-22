@@ -98,7 +98,7 @@ def conversation_history(service, state, *, max_turns, max_tokens, max_bytes=128
     if not max_turns or not max_tokens or max_bytes <= 0:
         return []
     owner, session_id = state.owner_user_id, state.session_id
-    from .engine import SkillContext
+    from .skill_contract import SkillContext
 
     settings = service.skills.settings(SkillContext(service.skills, state))
     session = service.live_session(owner, session_id)
@@ -200,7 +200,7 @@ def planned_conversation_turns(service, state, *, max_turns):
     from ..local_files.retrieval import filter_refs
     from .context_plan import HistoryTurn
     from .context_work import check_cancelled
-    from .engine import SkillContext
+    from .skill_contract import SkillContext
 
     owner, session_id = state.owner_user_id, state.session_id
     settings = service.skills.settings(SkillContext(service.skills, state))

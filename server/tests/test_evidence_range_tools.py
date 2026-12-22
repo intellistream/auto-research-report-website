@@ -17,8 +17,8 @@ from uuid import uuid4
 import pytest
 import test_agent_runtime_and_sse as h
 
+from research_workbench.agent_runtime import SkillContext
 from research_workbench.agent_runtime import evidence_tools as tools
-from research_workbench.agent_runtime.engine import SkillContext
 from research_workbench.auth.security import fingerprint
 from research_workbench.local_files import context_selection as selection
 

@@ -31,17 +31,15 @@ from research_workbench.agent_runtime import (
     AgentLedgerManager,
     AgentRuntimeError,
     AgentRuntimeService,
-    build_agent_runtime_router,
-)
-from research_workbench.agent_runtime.engine import (
     SkillContext,
     SkillNotAllowedError,
     SkillOutput,
     SkillRegistry,
     SkillSpec,
-    public_url,
+    build_agent_runtime_router,
 )
 from research_workbench.agent_runtime.ledger import request_digests
+from research_workbench.agent_runtime.reference_contract import public_url
 from research_workbench.agent_runtime.sse import (
     MAX_FRAME_BYTES,
     SAFE_ERROR_MESSAGES,
@@ -2853,7 +2851,7 @@ def test_public_daily_lineage_is_rechecked_before_output_and_replay(env):
 
 
 def test_fts_index_closes_on_retrieval_exception(env, monkeypatch):
-    from research_workbench.agent_runtime import engine as module
+    from research_workbench.retrieval import decision_rag as module
 
     async def scenario():
         closed = []

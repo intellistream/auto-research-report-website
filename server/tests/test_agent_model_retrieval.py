@@ -196,7 +196,7 @@ def test_safely_unsent_planner_timeout_still_synthesizes(feedback_world):
 def test_independent_sources_overlap_and_fatal_error_cancels_siblings(
     feedback_world, monkeypatch, fatal
 ):
-    from research_workbench.agent_runtime.engine import SkillContext, SkillOutput, SkillRuntime
+    from research_workbench.agent_runtime import SkillContext, SkillOutput, SkillRuntime
     from research_workbench.agent_runtime.sse import AgentRuntimeError, fail
 
     world, _ = feedback_world

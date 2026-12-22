@@ -180,7 +180,7 @@ def selected_hits(runtime, context, query):
 
 
 def enrich_output(runtime, context, output):
-    from ..agent_runtime.engine import SkillOutput
+    from ..agent_runtime.skill_contract import SkillOutput
 
     data = dict(output.data)
     hits = data.get("hits")

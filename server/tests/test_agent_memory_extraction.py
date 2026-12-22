@@ -208,7 +208,7 @@ env = runtime_tests.env
 
 
 def test_supported_research_commits_only_after_assistant_history_is_materializable(env):
-    from research_workbench.agent_runtime.engine import SkillContext
+    from research_workbench.agent_runtime import SkillContext
     from research_workbench.agent_storage.memory_records import meta_readable
     from research_workbench.retrieval.tree_builder import build_search_text
 

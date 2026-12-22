@@ -97,7 +97,7 @@ def test_cross_project_full_source_gate(env):
 
     from test_agent_memory_extraction import main_answer
 
-    from research_workbench.agent_runtime.engine import SkillContext
+    from research_workbench.agent_runtime import SkillContext
     from research_workbench.agent_runtime.sse import AgentRuntimeError
     from research_workbench.retrieval.tree_builder import build_search_text
 

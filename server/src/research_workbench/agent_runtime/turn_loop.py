@@ -22,8 +22,9 @@ from dataclasses import dataclass
 from time import monotonic
 
 from .auto_retrieval import LABELS, keywords, merge_search_results, model_queries, plan_retrieval
-from .engine import SkillContext, SkillOutput, SkillRegistry, SkillRuntime, SkillSpec
 from .ledger import AgentLedgerManager
+from .skill_contract import SkillContext, SkillOutput, SkillRegistry, SkillSpec
+from .skills import SkillRuntime
 from .sse import AgentRuntimeError, fail, split_message_delta_chunks
 
 _active = ContextVar("unified_turn_loop", default=None)
