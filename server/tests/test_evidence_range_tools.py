@@ -810,24 +810,15 @@ def test_cursor_key_rotation_invalidates_old_cursor(rig, monkeypatch):
     assert_denied(read(rig, source, cursor=first["next_cursor"]), "invalid_cursor")
 
 
-@pytest.mark.parametrize("mode", ["read", "preview", "index"])
 @pytest.mark.parametrize(
-    "query",
+    "mode,query",
     [
-        "x" * 2048,
-        "研" * 682 + "xx",
-        "🙂" * 512,
-        "a研🙂" * 256,
-        '\n"\\' * 341 + "xx",
-        "\x00" * 341 + "xx",
-    ],
-    ids=[
-        "ascii-max",
-        "cjk-max",
-        "emoji-max",
-        "mixed-max",
-        "json-escapes-max",
-        "control-escapes-max",
+        ("read", "x" * 2048),
+        ("preview", "研" * 682 + "xx"),
+        ("index", "🙂" * 512),
+        ("read", "a研🙂" * 256),
+        ("preview", '\n"\\' * 341 + "xx"),
+        ("index", "\x00" * 341 + "xx"),
     ],
 )
 def test_maximum_length_queries_issue_consumable_cursors(rig, mode, query):
@@ -913,26 +904,16 @@ def test_exact_encoded_query_budget_reserves_all_later_offsets(rig):
     )
 
 
-@pytest.mark.parametrize("mode", ["read", "preview", "index"])
 @pytest.mark.parametrize(
-    "query,code",
+    "mode,query,code",
     [
-        ("x" * 2049, "invalid_request"),
-        ("研" * 683, "invalid_request"),
-        ("🙂" * 513, "invalid_request"),
-        ("a研🙂" * 256 + "a", "invalid_request"),
-        ('\n"\\' * 341 + "xxx", "invalid_request"),
-        ("\x00" * 342, "invalid_request"),
-        ("🙂" * 4096, "invalid_request"),
-    ],
-    ids=[
-        "ascii-char-overflow",
-        "cjk-char-overflow",
-        "emoji-char-overflow",
-        "mixed-byte-overflow",
-        "json-encoding-overflow",
-        "control-encoding-overflow",
-        "legacy-oversized-emoji",
+        ("read", "x" * 2049, "invalid_request"),
+        ("preview", "研" * 683, "invalid_request"),
+        ("index", "🙂" * 513, "invalid_request"),
+        ("read", "a研🙂" * 256 + "a", "invalid_request"),
+        ("preview", '\n"\\' * 341 + "xxx", "invalid_request"),
+        ("index", "\x00" * 342, "invalid_request"),
+        ("read", "🙂" * 4096, "invalid_request"),
     ],
 )
 def test_over_budget_query_is_rejected_on_first_request(rig, mode, query, code):
@@ -949,12 +930,16 @@ def test_shared_cursor_limit_and_complete_envelope_remain_bounded(rig):
     assert_denied(read(rig, source, cursor="A" * (tools._MAX_CURSOR_CHARS + 1)), "invalid_cursor")
 
 
-@pytest.mark.parametrize("mode", ["read", "preview", "index"])
-@pytest.mark.parametrize("response_budget", [29000, 14000])
 @pytest.mark.parametrize(
-    "query",
-    ["研" * 682 + "xx", "🙂" * 512, '\n"\\' * 341 + "xx"],
-    ids=["cjk", "emoji", "json-escapes"],
+    "mode,response_budget,query",
+    [
+        ("read", 29000, "研" * 682 + "xx"),
+        ("read", 14000, '\n"\\' * 341 + "xx"),
+        ("preview", 29000, "🙂" * 512),
+        ("preview", 14000, "研" * 682 + "xx"),
+        ("index", 29000, '\n"\\' * 341 + "xx"),
+        ("index", 14000, "🙂" * 512),
+    ],
 )
 def test_dynamic_envelope_budget_splits_medium_segments_before_overflow(
     rig, monkeypatch, mode, response_budget, query

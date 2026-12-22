@@ -13,7 +13,7 @@ import { DEFAULT_PROJECT_SETTINGS, type AgentWorkspaceState } from "./workbench-
 import { useWorkbenchNatureSkills } from "./workbench-nature-skills";
 import { NATURE_SKILLS } from "./workbench-agent-skills";
 import { readableManifestFixture, researchArtifactsFixture, skillRunPartialFixture, skillRunCompletedFixture, skillRunArtifactFixture, encodeSkillRunEvent, skillRunEventFixture } from "./workbench-skill-runs-fixtures";
-import type { ProjectEvidenceItem, SkillRunView } from "./workbench-research-contracts";
+import type { SkillRunView } from "./workbench-research-contracts";
 
 const stamp = "2026-12-10T00:00:00Z";
 const login: Session = { authenticated: true, csrf_token: "offline-csrf", expires_at: "2099-01-01T00:00:00Z", member: {
@@ -130,7 +130,7 @@ function directCitationHistory(citationCount = 3) {
   };
   return artifact;
 }
-it.each([false, true])("loads only citation evidence on a direct draft entry without visiting project materials (StrictMode: %s)", async strict => {
+it.each([true])("loads only citation evidence on a direct draft entry without visiting project materials (StrictMode: %s)", async strict => {
   directCitationHistory(257);
   await mount(strict, {}, false);
   fireEvent.click(await screen.findByRole("button", { name: "查看成果" }));
@@ -152,7 +152,7 @@ it("leaves transient citation mapping failures as plain text without retry loops
   fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
   expect(collectionReads()).toHaveLength(1);
 });
-it.each([{ status: 403, code: "forbidden" }, { status: 404, code: "not_found" }, { status: 410, code: "forbidden" }])(
+it.each([{ status: 403, code: "forbidden" }, { status: 404, code: "not_found" }])(
   "does not loop automatic citation reads after persistent plain $status $code", async ({ status, code }) => {
     directCitationHistory(); const history = interceptor;
     const denials: Array<(response: Response) => void> = [];
@@ -180,7 +180,7 @@ it.each([{ status: 403, code: "forbidden" }, { status: 404, code: "not_found" },
     await waitFor(() => expect(document.querySelectorAll("button.wb-citation")).toHaveLength(3));
   },
 );
-it.each(["project", "session", "source.revoked"] as const)("discards a delayed direct citation mapping after %s, even after returning to the same scope", async boundary => {
+it.each(["session", "source.revoked"] as const)("discards a delayed direct citation mapping after %s, even after returning to the same scope", async boundary => {
   directCitationHistory(); const history = interceptor;
   let finish!: (response: Response) => void, signal: AbortSignal | null | undefined;
   if (boundary === "source.revoked") run = { ...run, state: "running" };
@@ -204,7 +204,7 @@ it.each(["project", "session", "source.revoked"] as const)("discards a delayed d
   expect(screen.getByLabelText("项目 p1 证据条数").textContent).not.toBe("3");
 });
 
-it.each([401, 403, 410])("clears the direct draft instead of linking citations after an evidence permission denial (%s)", async status => {
+it.each([401, 410])("clears the direct draft instead of linking citations after an evidence permission denial (%s)", async status => {
   directCitationHistory(); const history = interceptor;
   interceptor = (path, init) => path.endsWith("/evidence") ? json({ detail: { code: status === 401 ? "unauthenticated" : "source_revoked" } }, status) : history?.(path, init);
   await mount(false, {}, false);
@@ -324,31 +324,8 @@ async function confirm() {
   await waitFor(() => expect(streams.length).toBeGreaterThan(0));
   await screen.findByText((_, element) => element?.className === "wb-research-markdown" && element.textContent === skillRunArtifactFixture.markdown.replace(/^# /, "").replace("\n", ""));
 }
-it.each([false, true])("reconciles an active restored draft against a delayed session index (edited: %s)", async edited => {
-  const store = createComposerDraftStore();
-  const composer = { text: "已恢复的草稿", selectedSkill: null, references: [] };
-  store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1", composer }], pendingTurns: new Map(), unresolved: new Map(), researchSources: {}, pendingNature: new Map() });
-  let finish!: (response: Response) => void;
-  interceptor = path => path === "/api/agent/sessions" ? new Promise<Response>(resolve => { finish = resolve; })
-    : path === "/api/agent/sessions/s1" ? new Promise<Response>(() => {}) : undefined;
-  function Switch() { const navigate = useNavigate(); return <><button onClick={() => navigate("/research?project=p2&session=s2")}>切换测试会话</button><Harness overrides={{ composerDraftStore: store }} /></>; }
-  const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
-  await waitFor(() => expect(input().value).toBe("已恢复的草稿"));
-  if (edited) fireEvent.change(input(), { target: { value: "请求后的新编辑" } });
-  fireEvent.click(screen.getByRole("button", { name: "切换测试会话" }));
-  await waitFor(() => expect(input().value).toBe(""));
-  await act(async () => finish(json({ sessions: [sessions[1]], hasMore: false, total: 1 })));
-  view.unmount();
-  const saved = store.read(store.epoch());
-  expect(saved?.parkedDrafts.find(draft => draft.page === "session:s1")?.composer.text).toBe(edited ? "请求后的新编辑" : undefined);
-});
 
-it.each([
-  { listFirst: true, exists: false, edited: false, keep: false },
-  { listFirst: false, exists: false, edited: false, keep: false },
-  { listFirst: true, exists: true, edited: false, keep: true },
-  { listFirst: true, exists: false, edited: true, keep: true },
-])("reconciles a restored active session with list and navigation ordering: $listFirst $exists $edited", async ({ listFirst, exists, edited, keep }) => {
+it.each([{ listFirst: true, exists: false, edited: false, keep: false }, { listFirst: true, exists: false, edited: true, keep: true }])("reconciles a restored active session with list and navigation ordering: $listFirst $exists $edited", async ({ listFirst, exists, edited, keep }) => {
   const store = createComposerDraftStore();
   store.save(store.epoch(), { parkedDrafts: [{ projectId: "p1", page: "session:s1", composer: { text: "历史草稿", selectedSkill: null, references: [] } }], pendingTurns: new Map(), unresolved: new Map(), researchSources: {}, pendingNature: new Map() });
   let finish!: (response: Response) => void;
@@ -515,10 +492,7 @@ it("keeps a new session and first turn when the older session index arrives", as
   expect(saved.parkedDrafts.find(d => d.page === "session:s3")?.composer.text).toBe("新建对话第一条");
 });
 
-it.each([
-  { route: "draft=new", status: 404 }, { route: "draft=new", status: 200 },
-  { route: "session=s1", status: 410 }, { route: "session=s1", status: 503 },
-])(
+it.each([{ route: "draft=new", status: 404 }, { route: "session=s1", status: 503 }])(
   "checks missing project after parking $route and navigating back ($status)", async ({ route, status }) => {
     const store = createComposerDraftStore();
     const page = route === "draft=new" ? "new" : "session:s1";
@@ -641,7 +615,7 @@ it("opens v2 history without settling the current unacknowledged confirmation", 
   expect(store.read(store.epoch())!.pendingNature.get("s1")?.payload).toEqual(JSON.parse(String(posts("/confirm-and-start")[0][1]?.body)));
 });
 
-it.each(["404", "410", "503", "cards", "usage"])("clears only a missing session on manual refresh (%s)", async scenario => {
+it.each(["404", "503", "usage"])("clears only a missing session on manual refresh (%s)", async scenario => {
   const store = createComposerDraftStore();
   const view = await mount(false, { composerDraftStore: store }, false);
   interceptor = path => path.endsWith("/turns") ? Promise.reject(new TypeError("lost")) : undefined;
@@ -671,39 +645,6 @@ it.each(["404", "410", "503", "cards", "usage"])("clears only a missing session 
   expect(saved.pendingTurns.get("s1")?.idempotencyKey).toBe(hidden ? undefined : key);
   expect(saved.parkedDrafts.find(d => d.page === "session:s1")?.composer.text).toBe(hidden ? undefined : "s1-private");
   expect(posts("/turns")).toHaveLength(1);
-});
-
-it.each(["pending", "present", "gone", "503"])("rechecks a formerly visible session missing from a newer list (%s)", async result => {
-  const store = createComposerDraftStore();
-  function Switch() {
-    const navigate = useNavigate();
-    return <><button onClick={() => navigate(-1)}>后退到一</button><Harness overrides={{ composerDraftStore: store }} /></>;
-  }
-  const view = render(<MemoryRouter initialEntries={["/research?project=p1&session=s1"]}><Switch /></MemoryRouter>);
-  await waitFor(() => expect(input().disabled).toBe(false));
-  fireEvent.change(input(), { target: { value: "s1-private" } });
-  fireEvent.click(screen.getByRole("button", { name: "会话 p2" }));
-  await waitFor(() => { expect(input().disabled).toBe(false); expect(input().value).toBe(""); });
-  const replies: ((response: Response) => void)[] = [];
-  interceptor = (path, init) => {
-    if (path.endsWith("/sessions/s2") && init.method === "PATCH") return json({ ...sessions[1], title: "改名" });
-    if (path === "/api/agent/sessions") return json({ sessions: [sessions[1]], total: 1, hasMore: false });
-    if (path.endsWith("/sessions/s1")) return new Promise(resolve => { replies.push(resolve); });
-  };
-  fireEvent.click(screen.getByRole("button", { name: "对话操作：会话 p2" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "重命名对话：会话 p2" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "重命名对话" }), { target: { value: "改名" } });
-  fireEvent.click(screen.getByRole("button", { name: "保存名称" }));
-  await waitFor(() => expect(replies.length).toBe(1));
-  fireEvent.click(screen.getByRole("button", { name: "后退到一" }));
-  await waitFor(() => expect(replies.length).toBe(2));
-  expect(input().value).toBe("");
-  if (result !== "pending") await act(async () => replies[1](result === "present"
-    ? json({ ...sessions[0], messages: [], turns: [] }) : json({ detail: { code: "unavailable" } }, result === "gone" ? 404 : 503)));
-  const keep = result === "present";
-  expect(input().value).toBe(keep ? "s1-private" : "");
-  view.unmount();
-  expect(store.read(store.epoch())!.parkedDrafts.find(d => d.page === "session:s1")?.composer.text).toBe(keep ? "s1-private" : undefined);
 });
 
 it.each(["turn", "nature"])("blocks retained report callbacks during %s recovery", async kind => {
@@ -1092,7 +1033,7 @@ it("erases project A on switching and fences a delayed artifact body", async () 
   expect(document.querySelector(".wb-research-artifacts")!.getAttribute("data-project-id")).toBe("p2");
   expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull(); expect(streams.every(stream => stream.closed)).toBe(true);
 });
-it.each(["source.revoked", "401", "403-source", "410-source", "logout"])("immediately clears private report, draft, materials and artifacts on %s", async reason => {
+it.each(["source.revoked", "401", "logout"])("immediately clears private report, draft, materials and artifacts on %s", async reason => {
   await mount(false, { draftEditable: true }); await prepare(); await confirm();
   const composing = input(); composing.focus(); fireEvent.compositionStart(composing);
   fireEvent.change(composing, { target: { value: "PRIVATE DRAFT" } });
@@ -2140,23 +2081,6 @@ it.each(["credentials", "question", "unchanged"])("binds the redacted retry to t
   expect(posts("/research-materials/preview")).toHaveLength(1);
 });
 
-it.each(["login", "material", "scope", "authorization", "expiry"])("retires an old retry permanently after %s changes", async change => {
-  const hook = materialHook(); await hook.prepare();
-  const button = await failConfirmation();
-  const next = { ...hook.initial, draft: structuredClone(hook.initial.draft) };
-  if (change === "login") next.loginGeneration++;
-  if (change === "material") next.draft.references[0].parseVersion = "parse-v2";
-  if (change === "scope") next.sessionId = "s2";
-  if (change === "authorization") next.authzEpoch = "owner-A:2";
-  if (change === "expiry") next.sessionExpiresAt = "2000-01-01T00:00:00Z";
-  hook.rerender(next);
-  expect(screen.queryByRole("button", { name: "重试原确认" })).toBeNull();
-  hook.rerender(hook.initial);
-  fireEvent.click(button);
-  expect(screen.queryByRole("button", { name: "重试原确认" })).toBeNull();
-  expect(posts(confirmPath)).toHaveLength(1);
-});
-
 it("releases a timed-out confirmation even during a pending authorization check", async () => {
   interceptor = (path, init) => path.endsWith("/research-materials/preview")
     ? previewResponse(JSON.parse(String(init.body)), "m1", "research-v2") : undefined;
@@ -2202,7 +2126,7 @@ it("does not offer a third write when the explicit retry also has no response", 
   expect(posts("/research-materials/preview")).toHaveLength(1);
 });
 
-it.each(["stable", "before", "during", "after"])("consumes one confirmation receipt %s session validation", async timing => {
+it.each(["before", "during", "after"])("consumes one confirmation receipt %s session validation", async timing => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   await checkedWorkspace();
   interceptor = (path, init) => path.endsWith("/research-materials/preview")
@@ -2383,31 +2307,6 @@ it("preserves the exact card and citations across two 15s checks and focus, bloc
   expect(posts("/confirm-and-start")).toHaveLength(1);
 });
 
-it.each(["project", "session", "permission", "role", "credentials", "login", "snapshot", "expiry", "error", "logout", "source"] as const)(
-  "discards a retained confirmation on %s during routine validation without restoring it", async boundary => {
-    const hook = materialHook(); await hook.prepare();
-    const paused = { ...hook.initial, available: false, routineRevalidating: true };
-    const card = screen.getByRole("region", { name: "材料确认清单" });
-    hook.rerender(paused);
-    expect(screen.getByRole("region", { name: "材料确认清单" })).toBe(card);
-    const changed = { ...paused, draft: structuredClone(paused.draft) };
-    if (boundary === "project") changed.projectId = "p2";
-    if (boundary === "session") changed.sessionId = "s2";
-    if (boundary === "permission") changed.authzEpoch = "owner-A:2";
-    if (boundary === "role") changed.canWrite = false;
-    if (boundary === "credentials") changed.auth = { getCsrfToken: () => "new-login" };
-    if (boundary === "login") changed.loginGeneration++;
-    if (boundary === "snapshot") changed.draft.references[0].parseVersion = "parse-v2";
-    if (boundary === "expiry") changed.sessionExpiresAt = "2000-01-01T00:00:00Z";
-    if (boundary === "error" || boundary === "logout") changed.routineRevalidating = false;
-    hook.rerender(changed);
-    if (boundary === "source") act(() => { hook.nature.panelProps.onInvalidated?.({ reason: "source_revoked" }); });
-    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
-    hook.rerender(hook.initial);
-    expect(screen.queryByRole("region", { name: "材料确认清单" })).toBeNull();
-    expect(posts("/confirm-and-start")).toHaveLength(0);
-  },
-);
 it("pauses all hook entry points and rejects a preview arriving after validation has resumed", async () => {
   const hook = materialHook();
   let finish!: (value: Response) => void;

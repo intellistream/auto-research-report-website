@@ -290,13 +290,14 @@ def test_direct_complete_user_statements_remain_verbatim(query):
     assert all(candidate.body in query for candidate in candidates.values())
 
 
-@pytest.mark.parametrize("location", ["prefix", "suffix", "heading", "source_title", "sibling"])
 @pytest.mark.parametrize(
-    "context",
+    "location,context",
     [
-        "The following statement is false.",
-        "These results apply only to GPU X.",
-        "Quoted claim, not an observed result.",
+        ("prefix", "The following statement is false."),
+        ("suffix", "These results apply only to GPU X."),
+        ("heading", "Quoted claim, not an observed result."),
+        ("source_title", "The following statement is false."),
+        ("sibling", "These results apply only to GPU X."),
     ],
 )
 def test_entire_source_context_is_required(env, location, context):

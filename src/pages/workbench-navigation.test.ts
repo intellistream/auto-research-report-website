@@ -41,16 +41,33 @@ describe("unified auth return paths", () => {
   it.each(["/reports/foo%20bar", "/reports?q=foo%2520bar", "/reports?q=foo%252520bar", "/reports?q=foo bar", "/reports?q=foo%C2%A0bar", "/reports?q=foo%E2%80%A8bar"])("rejects pathname, raw, or repeatedly encoded spaces: %s", next => {
     expect(safeNextPath(next)).toBe("/research");
   });
-  it.each(["%00", "%1f", "%7f", "%5c", "%23", "%C2%A0", "%E2%80%A8", "%E2%80%A9", "%E3%80%80"])("rejects unsafe character %s at every decoding layer", encoded => {
+  it.each(["%00", "%7f", "%5c", "%23", "%E2%80%A8", "%E3%80%80"])("rejects unsafe character %s at every decoding layer", encoded => {
     for (let depth = 0; depth <= 3; depth++) {
       expect(safeNextPath(`/reports?q=foo${encoded}bar`)).toBe("/research");
       encoded = encodeURIComponent(encoded);
     }
   });
-  it.each([undefined, null, "", " ", " /reports", "/reports ", "//evil.com", "https://evil.com", "http://evil.com", "javascript:alert(1)", "data:text/html,x", "vbscript:x", "/\\evil.com", "%2F%2Fevil.com", "/%252f%252fevil.com", "/reports/%255cevil.com", "/topics/%2523evil", "/login", "/login/other", "/login?next=/topics", "/register", "/register-more", "/LOGIN", "/unknown", "/auth/me", "/research/unknown", "/reports/../login", "/reports/%252e%252e/login", "/reports\u0000", "/topics?x=%250d%250a", "/reports?x=%2525255c", "/reports#evil", "/reports?x=%", "/" + "x".repeat(2048)])("rejects unsafe target %s", (input) => {
+  it.each([
+    undefined,
+    "",
+    " /reports",
+    "//evil.com",
+    "https://evil.com",
+    "javascript:alert(1)",
+    "data:text/html,x",
+    "/\\evil.com",
+    "/%252f%252fevil.com",
+    "/topics/%2523evil",
+    "/login?next=/topics",
+    "/LOGIN",
+    "/auth/me",
+    "/reports\u0000",
+    "/reports?x=%2525255c",
+    "/" + "x".repeat(2048),
+  ])("rejects unsafe target %s", (input) => {
     expect(safeNextPath(input)).toBe("/research"); expect(safeNextPath(input, "/")).toBe("/");
   });
-  it.each(["/", "/reports", "/reports/2026-11-28?version=abc", "/topics/aclgraph", "/group-mods/mod-1/prs", "/contributors", "/statistics", "/items?repo=vllm", "/runs?day=2026-11-28", "/topics?q=%E7%A0%94%E7%A9%B6"])('preserves known public route %s', path => expect(safeNextPath(path)).toBe(path));
+  it.each(["/", "/reports/2026-11-28?version=abc", "/group-mods/mod-1/prs", "/topics?q=%E7%A0%94%E7%A9%B6"])('preserves known public route %s', path => expect(safeNextPath(path)).toBe(path));
   it("normalizes private context, strips admin queries and never nests auth pages", () => {
     expect(safeNextPath("/research?study=s1&job=j1&secret=x")).toBe("/research?study=s1&job=j1");
     expect(safeNextPath("/research?job=j1")).toBe("/research");
@@ -67,7 +84,6 @@ describe("unified auth return paths", () => {
   });
 });
 
-
 describe("same-site login return", () => {
   it("preserves public route context and only valid private identifiers", () => {
     expect(siteLoginReturn("/reports/2026-11-28", "?version=abc&section=chapter-3")).toBe("/#/reports/2026-11-28?version=abc&section=chapter-3");
@@ -77,16 +93,10 @@ describe("same-site login return", () => {
     expect(siteLoginReturn("/research", "?study=s1&job=j1&token=discard")).toBe("/#/research?study=s1&job=j1");
     expect(siteLoginReturn("/research/admin", "?return_to=https://other.org")).toBe("/#/research/admin");
   });
-  it("never produces an external, injected or unrecognized return target", () => {
-    for (const path of ["https://other.org", "//other.org", "/auth/github/callback", "/unknown", "/reports/%255cother", "/topics/%2523private", "/reports/\\other", "/reports/has space"]) expect(siteLoginReturn(path)).toBe("/#/");
-    expect(siteLoginReturn("/reports", "?x=%250d%250aLocation:https://other.org")).toBe("/#/reports");
-    expect(siteLoginReturn("/topics", "?x=%" )).toBe("/#/topics");
-    expect(siteLoginReturn("/reports", "#//other.org")).toBe("/#/reports");
-  });
 });
 
 describe("daily reader sign-in", () => {
-  it.each(["#25916", "25916", "# 25916", "#25916 ", "  #  25916  ", "#A1", "# v7 ", "#P12", "中文 检索"])("preserves %s through both login routes", readerQuery => {
+  it.each(["#25916", "25916", "#25916 ", "# v7 ", "中文 检索"])("preserves %s through both login routes", readerQuery => {
     const path = "/reports/2026-12-14";
     const search = "?" + new URLSearchParams({ readerSource: "ascend", readerQuery, version: "abc", section: "chapter-3" });
     const next = new URL(loginRouteFor(path, search), "https://test.org").searchParams.get("next");

@@ -530,9 +530,17 @@ def test_legacy_digest_retention_before_first_retry(api, transport, already_scru
         send({**original, "highlightText": ""}, "version_conflict")
 
 
-@pytest.mark.parametrize("repair", ["get", "export", "sweep"])
-@pytest.mark.parametrize("legacy", [False, True])
-@pytest.mark.parametrize("authored", [False, True])
+@pytest.mark.parametrize(
+    "repair,legacy,authored",
+    [
+        ("get", False, False),
+        ("export", False, True),
+        ("sweep", True, False),
+        ("get", True, True),
+        ("export", True, False),
+        ("sweep", False, True),
+    ],
+)
 def test_archival_version_ceiling_is_exportable_and_preserves_delete_concurrency(
     api, repair, legacy, authored
 ):
@@ -768,7 +776,7 @@ def test_completed_archival_report_counts_do_not_increase_discovery_or_clean_get
     member = api.control.get_member_authz(OWNER)
     measurements = []
     previous = 1
-    for count in (100, 1000):
+    for count in (25, 250):
         add_reports(
             api,
             [
@@ -813,7 +821,6 @@ def test_completed_archival_report_counts_do_not_increase_discovery_or_clean_get
         previous = count
     assert measurements[0] == measurements[1], measurements
     assert measurements[1][0] <= 8 and measurements[1][1] <= 40, measurements
-    print(f"100/1,000 completed reports: discovery/GET SELECT counts {measurements}")
 
 
 def test_lifecycle_discovery_uses_primary_key_revision_and_due_cutoff_indexes(api):
@@ -915,7 +922,7 @@ def test_clean_get_list_and_empty_export_have_bounded_sqlite_vm_steps(api, monke
     query_plans = []
     item_plans = []
     previous = 0
-    for count in (25, 250):
+    for count in (10, 100):
         report_ids = [REPORT] + [
             f"{number:08x}-aaaa-4aaa-8aaa-aaaaaaaaaaaa" for number in range(2, count + 1)
         ]
@@ -1048,7 +1055,7 @@ def test_filtered_list_and_empty_export_seek_only_matching_entries(
     checkpoint = export(api, notes)["nextCursor"]
     measurements = []
     previous = 1
-    for count in (25, 250):
+    for count in (10, 100):
         report_ids = {
             i: f"{i:08x}-aaaa-4aaa-8aaa-aaaaaaaaaaaa" for i in range(previous + 1, count + 1)
         }

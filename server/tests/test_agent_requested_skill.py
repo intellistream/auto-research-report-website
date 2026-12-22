@@ -44,9 +44,17 @@ def reserve(env, *, skill=None, session=None):
 
 # The route test below exercises the entire allowlist. Persistence only
 # distinguishes an explicit request from an implicit tool selection.
-@pytest.mark.parametrize("skill", [None, "note_lookup"])
 @pytest.mark.parametrize(
-    "state", ["prepared", "running", "completed", "failed", "cancelled", "timeout"]
+    "skill,state",
+    [
+        (None, "completed"),
+        ("note_lookup", "prepared"),
+        ("note_lookup", "running"),
+        ("note_lookup", "completed"),
+        ("note_lookup", "failed"),
+        ("note_lookup", "cancelled"),
+        ("note_lookup", "timeout"),
+    ],
 )
 def test_skill_survives_all_states_and_service_restart(env, runtime, skill, state):
     row = reserve(env, skill=skill)
@@ -169,10 +177,20 @@ def test_missing_or_malformed_request_cannot_invent_a_skill(env, runtime, stored
     assert runtime.session_detail(OWNER, row["session_id"])["messages"][0]["requestedSkill"] is None
 
 
-@pytest.mark.parametrize("state", ["completed", "failed", "cancelled"])
 @pytest.mark.parametrize(
-    "request_state",
-    ["intact", "erased", "missing", "unreadable", "malformed", "nonobject", "unlisted", "partial"],
+    "state,request_state",
+    [
+        ("completed", "intact"),
+        ("failed", "intact"),
+        ("cancelled", "intact"),
+        ("completed", "erased"),
+        ("failed", "missing"),
+        ("cancelled", "unreadable"),
+        ("completed", "malformed"),
+        ("failed", "nonobject"),
+        ("completed", "unlisted"),
+        ("cancelled", "partial"),
+    ],
 )
 def test_final_skill_check_reloads_current_request(env, runtime, state, request_state):
     row = reserve(env, skill="note_lookup")

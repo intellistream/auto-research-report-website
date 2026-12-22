@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import actualIndex from "../../public/word-reports/topics.json";
-import TopicPages, { type Topic, type TopicIndex } from "./TopicPages";
+import TopicPages, { type TopicIndex } from "./TopicPages";
 import AclGraphTopic, { AclGraphTopicCard, resolveAclGraphSearch } from "./AclGraphTopic";
 import AclGraphAnalysis, { filterAclGraphProblems } from "./AclGraphAnalysis";
 import { resolveModalKeyAction } from "./AclGraphCardModal";
@@ -16,7 +16,6 @@ import {
 import { makeAclGraphProblems } from "./aclgraph-analysis.fixtures";
 
 const fixtureProblems = makeAclGraphProblems();
-const topic = actualIndex.topics.find(row => row.id === "aclgraph") as unknown as Topic;
 const index = actualIndex as unknown as TopicIndex;
 const ssr = (element: React.ReactNode, path = "/topics/aclgraph") => renderToStaticMarkup(<MemoryRouter initialEntries={[path]}>{element}</MemoryRouter>);
 const escaped = (text: string) => renderToStaticMarkup(<>{text}</>);

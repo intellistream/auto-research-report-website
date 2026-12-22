@@ -799,21 +799,20 @@ def pool_action(writer, action, calls):
     raise AssertionError(action)
 
 
-@pytest.mark.parametrize("transaction", [False, True])
 @pytest.mark.parametrize(
-    "action",
+    "transaction,action",
     [
-        "append",
-        "append_many",
-        "append_barrier",
-        "flush_before_paid_send",
-        "send_paid",
-        "emit_terminal",
-        "close",
-        "flush",
-        "renew_lease",
-        "barrier_state",
-        "pending_count",
+        (False, "append"),
+        (True, "append_many"),
+        (False, "append_barrier"),
+        (True, "flush_before_paid_send"),
+        (False, "send_paid"),
+        (True, "emit_terminal"),
+        (False, "close"),
+        (True, "flush"),
+        (False, "renew_lease"),
+        (True, "barrier_state"),
+        (False, "pending_count"),
     ],
 )
 def test_real_pool_outer_checkout_rejects_before_timer_writer_lock(

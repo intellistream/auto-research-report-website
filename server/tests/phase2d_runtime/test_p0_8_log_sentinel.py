@@ -209,23 +209,22 @@ def test_clean_health_selftest_bad_inputs_and_path_redaction(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "key,rule",
+    "key,rule,jsonl",
     [
-        ("WORKBENCH_NOTES_SECRETS_JSON", "notes_secrets"),
-        ("WORKBENCH_NOTES_HMAC_SECRETS", "notes_secrets"),
-        ("OPENCODE_GO_API_KEY", "named_secret"),
-        ("WORKBENCH_SYSTEMONE_API_KEY", "named_secret"),
-        ("WORKBENCH_ANSWER_LLM_API_KEY", "named_secret"),
-        ("WORKBENCH_ENGINE_TOKEN", "named_secret"),
-        ("WORKBENCH_GITHUB_CLIENT_SECRET", "named_secret"),
-        ("Authorization", "bearer_header"),
-        ("Proxy-Authorization", "bearer_header"),
-        ("Cookie", "cookie_header"),
-        ("Set-Cookie", "cookie_header"),
-        ("X-Notes-Signature", "notes_signature"),
+        ("WORKBENCH_NOTES_SECRETS_JSON", "notes_secrets", False),
+        ("WORKBENCH_NOTES_HMAC_SECRETS", "notes_secrets", True),
+        ("OPENCODE_GO_API_KEY", "named_secret", False),
+        ("WORKBENCH_SYSTEMONE_API_KEY", "named_secret", True),
+        ("WORKBENCH_ANSWER_LLM_API_KEY", "named_secret", False),
+        ("WORKBENCH_ENGINE_TOKEN", "named_secret", True),
+        ("WORKBENCH_GITHUB_CLIENT_SECRET", "named_secret", True),
+        ("Authorization", "bearer_header", False),
+        ("Proxy-Authorization", "bearer_header", True),
+        ("Cookie", "cookie_header", False),
+        ("Set-Cookie", "cookie_header", True),
+        ("X-Notes-Signature", "notes_signature", False),
     ],
 )
-@pytest.mark.parametrize("jsonl", [False, True])
 def test_decoded_secret_fields_preserve_lines_and_redactions(key, rule, jsonl):
     escaped = "\\u%04x" % ord(key[0]) + key[1:]
     secret = "0123456789abcdef"

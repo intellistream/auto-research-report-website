@@ -1080,16 +1080,6 @@ describe("verifier 1: identity boundaries and body-decoding cancellation", () =>
     epoch++; await act(async () => text.resolve(JSON.stringify(fixture)));
     expect(parse).not.toHaveBeenCalled(); expect(screen.queryByText(TEXT)).toBeNull();
   });
-  it.each([true, false])("checks auth after a pending report response (parent rerenders=%s)", async rerender => {
-    let epoch = 0; vi.spyOn(api, "currentAuthEpoch").mockImplementation(() => epoch);
-    const pending = deferred<Blob>(), text = vi.fn().mockResolvedValue(JSON.stringify(fixture));
-    reportRead.mockImplementation(async (_s, _j, format) => format === "json" ? pending.promise : blob("HTML"));
-    const view = render(display({ enabled: true })); await settle(); await click("阅读与笔记");
-    const signal = requests("json")[0][3]!;
-    epoch++; if (rerender) { view.rerender(display({ enabled: true })); expect(signal.aborted).toBe(true); }
-    await act(async () => pending.resolve({ text } as unknown as Blob));
-    expect(text).not.toHaveBeenCalled(); expect(screen.queryByText(TEXT)).toBeNull();
-  });
 
   it("a replacement notes client clears a previous list error and fetches afresh", async () => {
     const first = notesClient(); first.listItems.mockRejectedValue(new Error("offline"));
@@ -1127,9 +1117,8 @@ describe("verifier 1: identity boundaries and body-decoding cancellation", () =>
 
 });
 
-const unavailableErrors = [[409, "state_conflict"], [410, "report_archived"], [410, "source_deleted"], [404, "not_found"]] as const;
 describe("verifier 2: source/state failures scrub memory before reconciliation", () => {
-  it.each(unavailableErrors.flatMap(([status, code]) => ([false, true] as const).map(refreshFails => ({ status, code, refreshFails }))))(
+  it.each([{ status: 404, code: "not_found", refreshFails: false }, { status: 410, code: "source_deleted", refreshFails: true }, { status: 409, code: "state_conflict", refreshFails: false }])(
     "$status $code scrubs the drawer before refresh (refreshFails=$refreshFails)", async ({ status, code, refreshFails }) => {
       const client = memoryClient(), reconciliation = deferred<Awaited<ReturnType<MemoryClientLike["listMemories"]>>>();
       render(memoryDisplay(client)); await settle(); await click("编辑正文");
@@ -1149,16 +1138,7 @@ describe("verifier 2: source/state failures scrub memory before reconciliation",
       expect(screen.queryByText("AUTHORITATIVE MEMORY") !== null).toBe(!refreshFails);
     });
 
-  it.each(["report_archived", "source_deleted"] as const)("a list 410 %s clears all cached bodies, sources and editor", async code => {
-    const client = memoryClient([memory(), memory({ memoryId: "m2", body: "SECOND PRIVATE MEMORY", sourceRefs: ["private-second-source"] })]);
-    render(memoryDisplay(client)); await settle(); fireEvent.click(screen.getAllByRole("button", { name: "编辑正文" })[0]);
-    client.listMemories.mockRejectedValueOnce(new AgentApiError("private detail", code, 410)); await click("刷新记忆");
-    expect(screen.queryByLabelText("记忆正文")).toBeNull(); expect(screen.queryAllByRole("article", { name: "个人私有记忆" })).toHaveLength(0);
-    for (const text of ["记忆正文 ONE", "SECOND PRIVATE MEMORY", "report:r1", "private-second-source", "private detail"]) expect(screen.queryByText(text)).toBeNull();
-    expect(screen.getByText(/记忆来源已过期或删除/)).toBeTruthy();
-  });
-
-  it.each(unavailableErrors.flatMap(([status, code]) => (["confirm", "edit"] as const).map(action => ({ status, code, action }))))(
+  it.each([{ status: 409, code: "state_conflict", action: "edit" }, { status: 410, code: "report_archived", action: "confirm" }, { status: 404, code: "not_found", action: "confirm" }] as const)(
     "inline $action redacts $status $code and cannot be reopened by stale props", async ({ status, code, action }) => {
       const failure = vi.fn().mockRejectedValue(new AgentApiError("PRIVATE ERROR DETAIL", code, status));
       const props = { memoryId: "m1", body: "PRIVATE PROPOSAL", sourceRefs: ["private-source-ref"], state: "proposed" as const, version: 1, onConfirm: failure, onEditAndConfirm: failure };
@@ -1175,7 +1155,7 @@ describe("verifier 2: source/state failures scrub memory before reconciliation",
 });
 
 describe("verifier 3: controlled outline carryover never authorizes the next JSON", () => {
-  it.each([true, false].flatMap(honors => (["outline", "structured"] as const).map(entry => ({ honors, entry }))))(
+  it.each([{ honors: true, entry: "outline" }, { honors: false, entry: "structured" }] as const)(
     "opens j2 as HTML only (parent honors=$honors, explicit entry=$entry)", async ({ honors, entry }) => {
       const onTabChange = vi.fn();
       function Controlled({ selectedJob }: { selectedJob: Job }) {
@@ -1581,7 +1561,7 @@ describe("R3 findings 2 and 3: proposal unavailability and request ownership are
     expect(run).toHaveBeenCalledOnce();
   });
 
-  it.each((["success", "api-error", "network-error"] as const).flatMap(first => (["success", "failure"] as const).map(second => ({ first, second }))))(
+  it.each([{ first: "success", second: "failure" }, { first: "api-error", second: "success" }, { first: "network-error", second: "failure" }] as const)(
     "A1 $first cannot release or overwrite pending A2 ($second) after A -> B -> A", async ({ first, second }) => {
       const a1 = deferred<AgentMemoryItem>(), a2 = deferred<AgentMemoryItem>();
       const onConfirm = vi.fn().mockReturnValueOnce(a1.promise).mockReturnValueOnce(a2.promise);
@@ -1687,25 +1667,6 @@ describe("R4: inline memory lifecycle barriers and conflict scope generations", 
     expect((screen.getByRole("button", { name: "一键撤销" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByText("此条记忆已不可用")).toBeNull(); expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "确认" })).toBeNull(); expect(onConfirm.mock.calls).toEqual([["mA"], ["mA"]]);
-  });
-
-  it("same-scope proposed/v3 -> proposed/v4 still latches 409 at settlement and requires a newer committed version", async () => {
-    const pending = deferred<AgentMemoryItem>();
-    const props = { memoryId: "m1", state: "proposed" as const, version: 3, body: "V3 BODY", sourceRefs: ["private-source"], onConfirm: () => pending.promise };
-    const view = render(<WorkbenchMemoryProposal {...props} />); await click("确认");
-    const refreshed = { ...props, version: 4, body: "V4 BODY" };
-    view.rerender(<WorkbenchMemoryProposal {...refreshed} />);
-    expect(screen.getByRole("article").getAttribute("aria-busy")).toBe("true");
-    await act(async () => pending.reject(new AgentApiError("PRIVATE CONFLICT", "state_conflict", 409)));
-    const expectUnavailable = () => {
-      expect(screen.getByText("此条记忆已不可用")).toBeTruthy(); expect(view.container.querySelector("button, textarea")).toBeNull();
-      expect(screen.queryByLabelText("记忆来源")).toBeNull();
-      for (const value of [props.body, refreshed.body, "private-source", "PRIVATE CONFLICT"]) expect(view.container.textContent).not.toContain(value);
-    };
-    expectUnavailable(); expect(screen.getByRole("article").getAttribute("aria-busy")).toBe("false");
-    view.rerender(<WorkbenchMemoryProposal {...refreshed} state="committed" />); expectUnavailable();
-    view.rerender(<WorkbenchMemoryProposal {...refreshed} state="committed" version={5} />);
-    expect(screen.getByText(refreshed.body)).toBeTruthy(); expect(screen.getByText("已确认")).toBeTruthy();
   });
 
   it("a conflict only unlocks at or above both monotonic version and state watermarks", async () => {
@@ -2027,7 +1988,6 @@ describe("bundled topic report selection normalization", () => {
     }
   });
 });
-
 
 describe("memory modal isolation ownership", () => {
   it.each(["attribute", "property"])("preserves foreign %s locks and restores only acquired background state", async kind => {

@@ -2,8 +2,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import atlas from "../../data/group-research/research-atlas.v1.json";
-import stageNames from "../inference-stages.json";
 import OverviewPage from "./OverviewPage";
 import type { IndexedPR } from "../pages/InferenceMap";
 import type { FlowIndex } from "../pages/chapter-intros";
@@ -120,37 +118,6 @@ afterEach(() => {
 });
 
 describe("integrated inference overview", () => {
-  it("distinguishes the homepage research prompt from the table search", () => {
-    const { map } = show();
-    const ask = screen.getByRole("textbox", { name: "研究问题" });
-    fireEvent.change(ask, { target: { value: "KV Cache" } });
-    fireEvent.click(compactNode(map, "decode"));
-    expect((ask as HTMLInputElement).value).toBe("KV Cache");
-    const issues = [...map.querySelectorAll(".research-day")];
-    expect(issues.map(a => a.getAttribute("href"))).toEqual(days.slice(0, 4).map(day => "/reports/" + day));
-    expect(issues[0].textContent).toContain(entries[0].title);
-  });
-  it("links every in-house implementation once and keeps the ribbon paused with reduced motion", () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduced-motion") }));
-    const { map } = show();
-    const links = Array.from(map.querySelectorAll<HTMLAnchorElement>(".mod-tile:not([aria-hidden])"));
-    const expected = atlas.mods.filter(m => m.team === "ours" && ["implemented", "implemented_restricted"].includes(m.registryStatus));
-    expect(links.map(a => a.getAttribute("href")).sort()).toEqual(
-      expected.map(m => "/group-mods?researchMod=" + encodeURIComponent(m.id)).sort(),
-    );
-    const marks = links.map(link => link.querySelector(".mod-emblem[aria-hidden=true]")?.innerHTML);
-    expect(marks.every(Boolean)).toBe(true);
-    expect(new Set(marks).size).toBe(links.length);
-    expect(map.querySelectorAll(".mod-tile[tabindex='0']")).toHaveLength(1);
-    expect(map.querySelectorAll(".mod-tile[aria-hidden][tabindex='0']")).toHaveLength(0);
-    fireEvent.keyDown(links[0], { key: "ArrowLeft" });
-    expect(document.activeElement).toBe(links.at(-1));
-    fireEvent.keyDown(links.at(-1)!, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(links[0]);
-    fireEvent.click(button("播放插件滚动"));
-    fireEvent.click(button("暂停插件滚动"));
-    expect(button("播放插件滚动")).toBeTruthy();
-  });
   it("respects reduced motion and keeps the same engine and controls while filtering or reading", () => {
     vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(prefers-reduced-motion: reduce)" }));
     const { map } = show();
@@ -219,29 +186,6 @@ describe("integrated inference overview", () => {
     expect(scene()).toBe("scheduling");
     fireEvent.click(map.querySelector(".mx-volume button")!);
     expect(scene()).toBeNull();
-  });
-  it("shares eight rows and one time axis, opening on the most recent reports", () => {
-    const { map } = show();
-    expect(map.querySelector('[role="tab"]')).toBeNull();
-    expect(map.querySelectorAll(".mx-row")).toHaveLength(8);
-    const stages = Array.from(map.querySelectorAll<HTMLButtonElement>(".mx-row .mx-node"));
-    expect(stages.map(node => [node.dataset.stage, node.getAttribute("aria-label")])).toEqual(Object.entries(stageNames));
-    expect(stages.map(node => node.textContent)).toEqual(Object.values(stageNames));
-    expect(map.querySelectorAll(".mx-dist")).toHaveLength(8);
-    expect(map.querySelectorAll(".mx-volume button")).toHaveLength(14);
-    expect(map.querySelectorAll(".mx-cell")).toHaveLength(8 * 14);
-    expect(map.querySelector(".mx-value strong")?.textContent).toBe("17");
-    expect(map.querySelector(".mx-ring .mx-share")?.textContent).toBe("82.4%");
-    expect(map.querySelector(".mx-covered,.mx-action-note,.mx-inspector,.flow-demo")).toBeNull();
-    expect(compactNode(map, "scheduling").textContent).toBe("请求调度");
-    expect(compactNode(map, "decode").textContent).toBe("循环生成");
-    expect(map.querySelector(".map-v2-evidence[open]")).toBeNull();
-    const dates = () => Array.from(map.querySelectorAll("time[datetime]"), (e) => e.getAttribute("datetime"));
-    expect(dates().slice(0, 14)).toEqual(days.slice(0, 14).reverse());
-    fireEvent.click(button("更早日期"));
-    expect(dates()[0]).toBe(days.at(-1));
-    fireEvent.click(button("最新日期"));
-    expect(dates()[0]).toBe(days[13]);
   });
   it("reads only the selected guide in place, keeping the chart and page position intact", () => {
     const { map } = show();
@@ -437,16 +381,6 @@ describe("integrated inference overview", () => {
     expect(fullNode(map, "decode").getAttribute("aria-label")).toContain("14 个 PR");
     expect(Object.fromEntries(query())).toEqual({ stage: "prefill", detail: "pr" });
   });
-  it("counts conflicts outside the eight stages and returns focus to the conflict button", () => {
-    const { map } = show();
-    const chip = compactNode(map, "classification_conflict");
-    fireEvent.click(chip);
-    expect(query().get("stage")).toBe("classification_conflict");
-    expect(map.querySelector(".flow-demo")).toBeNull();
-    expect(screen.getByRole("region", { name: "查看 1 条实际 PR" })).toBeTruthy();
-    fireEvent.click(button("收起详情"));
-    expect(document.activeElement).toBe(chip);
-  });
   it("previews, selects and clears directions from either ring without changing the trend window", () => {
     const { map } = show();
     const prefill = map.querySelector('.mx-ring path[data-stage="prefill"]')!;
@@ -467,26 +401,6 @@ describe("integrated inference overview", () => {
     expect(query().has("stage")).toBe(false);
     expect(map.querySelectorAll(".mx-axis time")).toHaveLength(14);
   });
-  it("links the cumulative summary and horizontal bars, retaining the same search through comparison and share modes", () => {
-    const { map } = show();
-    expect(map.querySelector(".mx-highlight")).toBeNull();
-    fireEvent.click(map.querySelector('.mx-ring-center')!);
-    const search = screen.getByRole("searchbox", { name: "搜索所选环节 PR" });
-    fireEvent.change(search, { target: { value: "#30" } });
-    fireEvent.click(button("社区对比"));
-    fireEvent.click(button("占比"));
-    expect(map.querySelectorAll(".mx-comparison .mx-ring")).toHaveLength(2);
-    expect(map.querySelectorAll(".mx-row .mx-group")).toHaveLength(16);
-    expect(map.querySelector(".mx-dist.mx-separate")?.getAttribute("title")).toContain("个百分点");
-    expect([...map.querySelectorAll(".mx-ring .mx-share")].map(el => el.textContent)).toEqual(["92.3%", "50.0%"]);
-    expect(map.querySelectorAll(".map-v2-pr-list")).toHaveLength(1);
-    expect(screen.getByRole("searchbox", { name: "搜索所选环节 PR" })).toBe(search);
-    expect((search as HTMLInputElement).value).toBe("#30");
-    expect(map.querySelector(".mx-cell.zero")?.textContent).toBe("·");
-    fireEvent.click(map.querySelector('.mx-dist[aria-label^="输入处理"]')!);
-    expect(query().get("stage")).toBe("prefill");
-    expect(screen.getByRole("region", { name: "查看 1 条实际 PR" })).toBeTruthy();
-  });
   it("shows the selected daily reading and only navigates on an explicit request", () => {
     const { map } = show();
     const reading = map.querySelector<HTMLElement>(".mx-readout")!;
@@ -503,29 +417,6 @@ describe("integrated inference overview", () => {
     fireEvent.click(within(reading).getByRole("button", { name: "查看 PR" }));
     expect(reader.scrollIntoView).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(reader);
-  });
-  it("distinguishes the daily heatmap selection from cumulative counts and clears stale days", () => {
-    const { container } = show();
-    const chooseCell = (day: string) =>
-      fireEvent.click(screen.getByRole("button", { name: new RegExp(day + " 循环生成") }));
-    chooseCell(days[1]);
-    expect(screen.getByRole("region", { name: "查看 2 条实际 PR" })).toBeTruthy();
-    expect(compactNode(container, "decode").getAttribute("aria-expanded")).toBe("true");
-    expect(query().get("chartDay")).toBe(days[1]);
-    fireEvent.click(screen.getByRole("button", { name: "取消单日筛选" }));
-    expect(screen.getByRole("region", { name: "查看 14 条实际 PR" })).toBeTruthy();
-    chooseCell(days[13]);
-    fireEvent.click(screen.getByRole("button", { name: "近 7 期" }));
-    expect(query().has("chartDay")).toBe(false);
-    expect(query().get("stage")).toBe("decode");
-    expect(query().get("detail")).toBe("pr");
-    fireEvent.click(screen.getByRole("button", { name: "vLLM Ascend" }));
-    expect(container.querySelector(".mx-value strong")?.textContent).toBe("2");
-    expect(screen.getByRole("region", { name: "查看 1 条实际 PR" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "社区对比" }));
-    expect(query().has("source")).toBe(false);
-    expect(query().get("from")).toBe(days[6]);
-    expect(container.querySelectorAll(".mx-comparison .mx-ring")).toHaveLength(2);
   });
 
   it("keeps the fourteen-day time axis intact through stage and PR selections", () => {

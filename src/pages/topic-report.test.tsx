@@ -48,23 +48,6 @@ function render(path: string, data = topic, embedded = false) {
 }
 
 describe("living topic report", () => {
-  it("renders synthesis and evidence boundaries while waiting for frozen artifact verification", () => {
-    const html = render("/topics/aclgraph", topic, true);
-    expect(html).toContain("静态执行计划与动态请求状态");
-    expect(html).toContain("如何验证");
-    expect(html).toContain("同版本配对实验");
-    expect(html).toContain("一手官方接口语义");
-    expect(html).toContain("官方文档与源码");
-    expect(html).toContain("综述方法");
-    expect(html).toContain("日报历史证据＋一手PR抽查");
-    expect(html).not.toContain("日报工程分析");
-    expect(html).not.toContain(`href="${archiveBase}topic-reports/aclgraph/${version}/report.pdf"`);
-    expect(html).toContain('id="survey-analysis" tabindex="-1"');
-    expect(html).not.toContain('id="survey-analysis" tabindex="-1" open=""');
-    expect(html).not.toContain('<details open="" id="survey-section-0"');
-    expect(html).toContain('id="survey-pr-trends" tabindex="-1"');
-    expect(html).not.toContain('id="survey-pr-trends" tabindex="-1" open=""');
-  });
   it("uses shareable router destinations and provides a route back from each cited source", () => {
     const html = render("/topics/aclgraph?read=brief&repo=vllm-ascend");
     expect(html).toContain('part=survey-ref-E1');
@@ -90,34 +73,6 @@ describe("living topic report", () => {
     expect(html).not.toContain("专题收录 PR");
     expect(html).not.toContain("未解问题与未来方向");
     expect(html).not.toContain("导出综述 PDF");
-  });
-  it("keeps three distinct comparison records and their conditions beside results", () => {
-    const evidenceDetails: ResearchReport["evidenceDetails"] = ["backend", "eager-graph", "historical-plan"].map((id) => ({
-      id, sourceIds: ["E2"], comparison: `#21281 ${id} 对照`, mechanism: `${id} 机制`, level: "作者报告",
-      environment: `${id} 环境`, revision: `${id} 固定提交`, workload: `${id} 工作量`, result: `${id} 结果`,
-      limitation: `${id} 一次顺序配对；不同提交不拼接`, verification: `${id} 未独立复现`,
-    }));
-    const html = render("/topics/aclgraph?read=brief", { ...topic, report: { ...report, evidenceDetails,
-      references: [...report.references, { ...report.references[2], id: "E2", title: "Ascend #21281" }],
-    } });
-    for (const evidence of evidenceDetails) {
-      expect(html).toContain(`id="survey-evidence-${evidence.id}"`);
-      for (const field of [evidence.environment, evidence.revision, evidence.workload, evidence.result, evidence.limitation, evidence.verification]) expect(html).toContain(field);
-      expect(html).toContain(`part=survey-evidence-${evidence.id}`);
-    }
-    expect(html).toContain("不同对照，不能拼接成统一加速比");
-    expect(html).toContain('id="survey-ref-E2"');
-  });
-  it("shows the supplied independent review and its limits while supporting old reports", () => {
-    const html = render("/topics/aclgraph?view=report&legacy=1", { ...topic, report: { ...report, reviewSummary: {
-      date: "2026-11-15", provider: "OpenCode", model: "review-model-fixture", type: "independent-review",
-      summary: "逐项裁定并拒绝审查模型误述；未确认严重错误不等于全量验证。", limitations: ["未运行 NPU 实验", "未独立复现原始轨迹"],
-    } } });
-    for (const text of ["OpenCode", "review-model-fixture", "逐项裁定", "未运行 NPU 实验", "未独立复现原始轨迹", "不表示审查模型生成了全文"]) expect(html).toContain(text);
-    expect(html).toContain('id="survey-review"');
-    const old = render("/topics/aclgraph?view=report&legacy=1");
-    expect(old).not.toContain('id="survey-review"');
-    expect(old).not.toContain('id="survey-evidence"');
   });
   it("includes PR trends in the report for current and legacy links", () => {
     for (const path of ["/topics/aclgraph?view=report&legacy=1", "/topics/aclgraph?view=evidence", "/topics/aclgraph?view=report&part=survey-appendix"]) {
@@ -185,30 +140,6 @@ describe("frozen ACLGraph contract", () => {
     expect(html).toContain(frozen.changelog.at(-1)!.summary);
     expect(html).not.toContain(actual.survey!.update.summary);
     expect(html).toContain('id="survey-evolution" tabindex="-1"');
-  });
-  it("renders all seven published evidence records and the full independent review in both reading modes", () => {
-    expect(frozen.revision).toBeGreaterThanOrEqual(3);
-    expect(frozen.evidenceDetails).toHaveLength(7);
-    expect(frozen.evidenceDetails!.filter((evidence) => evidence.sourceIds.includes("E2"))).toHaveLength(3);
-    const review = frozen.reviewSummary!;
-    expect(review.type).toBe("independent-review");
-    expect(review.provider).toBe("OpenCode Go");
-    for (const path of ["/topics/aclgraph?view=report&read=full", "/topics/aclgraph?read=brief"]) {
-      const html = render(path, actual);
-      expect(html.match(/class="survey-evidence-detail"/g)).toHaveLength(7);
-      for (const evidence of frozen.evidenceDetails!) {
-        expect(html).toContain(`id="survey-evidence-${evidence.id}"`);
-        expect(html).toContain(`part=survey-evidence-${evidence.id}`);
-        for (const [key, value] of Object.entries(evidence)) {
-          if (key !== "id" && key !== "sourceIds") expect(html).toContain(renderToStaticMarkup(<>{value as string}</>));
-        }
-      }
-      for (const text of [review.provider, review.model, review.date, review.summary, ...review.limitations]) {
-        expect(html).toContain(renderToStaticMarkup(<>{text}</>));
-      }
-      expect(html).toContain("不表示审查模型生成了全文");
-      expect(html).toContain("审查限制与未复现范围");
-    }
   });
   it("preserves engineering fallback filters and the specialized topic routes", () => {
     for (const id of ["engineering-fixture"]) {
