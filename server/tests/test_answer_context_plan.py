@@ -261,6 +261,7 @@ def runtime(tmp_path):
             db.executescript(
                 "CREATE TABLE agent_kb_meta(owner_user_id TEXT);"
                 "CREATE TABLE agent_turns(turn_id TEXT,session_id TEXT,state TEXT,created_at REAL);"
+                "CREATE TABLE agent_tool_calls(call_id TEXT PRIMARY KEY,output_json TEXT);"
                 "CREATE TABLE agent_messages(message_id TEXT,session_id TEXT,turn_id TEXT,"
                 "role TEXT,body TEXT,source_refs_json TEXT,created_at REAL);"
                 "CREATE TABLE kb_sources(source_key TEXT,source_type TEXT,source_id TEXT);"
@@ -285,7 +286,6 @@ def runtime(tmp_path):
 
     settings = dict(use_reports=True, use_notes=True, use_public_daily=True, use_global_memory=True)
     journal = SimpleNamespace(
-        metadata=lambda db, turn: {},
         verify_sources=Mock(side_effect=verify),
         checked_sources=checked,
         history_ref=history_ref,

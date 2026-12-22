@@ -154,6 +154,84 @@ def test_recheck_sees_revocation_committed_during_a_pinned_read(env, runtime, mo
     assert not by_id[turns[-1] + ":assistant"]["body"]
 
 
+@pytest.mark.parametrize("summary", [False, True])
+@pytest.mark.parametrize("revoke", [False, True])
+def test_stream_writes_do_not_starve_history_or_hide_revocation(
+    env, runtime, monkeypatch, summary, revoke
+):
+    session, turns, refs = dense_history(env, runtime, 3)
+    with env.kb.transaction(OWNER) as db:
+        runtime.journal.materialize_history_sources(OWNER, db, {refs[-1]})
+        env.kb._refs(db, [refs[-1]], "session", session, env.clock())
+    page, _ = runtime.history_candidate(OWNER, session)
+    original = runtime.journal.verify_sources
+    commits = 0
+
+    def stream_write(*args, **kwargs):
+        nonlocal commits
+        result = original(*args, **kwargs)
+        if refs[-1] not in args[1]:
+            return result
+        path = kwargs["db"].execute("PRAGMA database_list").fetchone()[2]
+        writer = sqlite3.connect(path, timeout=0)
+        try:
+            try:
+                writer.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                return result
+            with writer:
+                writer.execute(
+                    "UPDATE agent_sessions SET last_active_at=last_active_at+1 WHERE session_id=?",
+                    (session,),
+                )
+                if commits == 1 and revoke:
+                    writer.execute(
+                        "INSERT INTO kb_tombstones VALUES('message',?,1,1,?)",
+                        (turns[1] + ":user", env.clock()),
+                    )
+            commits += 1
+        finally:
+            writer.close()
+        return result
+
+    monkeypatch.setattr(runtime.journal, "verify_sources", stream_write)
+    if summary:
+        assert bool(runtime.sessions.summaries(OWNER, [session])[0]["title"]) != revoke
+    else:
+        runtime.revalidate_session_detail(OWNER, page)
+        by_id = {m["messageId"]: m for m in page["messages"]}
+        assert by_id[turns[0] + ":user"]["body"]
+        assert bool(by_id[turns[-1] + ":assistant"]["body"]) != revoke
+    assert commits >= 2
+    with env.kb.transaction(OWNER) as db:
+        assert not db.execute("PRAGMA query_only").fetchone()[0]
+        db.execute("UPDATE agent_sessions SET last_active_at=1 WHERE session_id=?", (session,))
+
+
+def test_contention_gate_cannot_write_or_leak_the_reservation(env, runtime):
+    session, _ = recovery.many_turns(env, runtime, 1)
+    with env.kb.connection(OWNER) as db:
+        timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
+        with pytest.raises(sqlite3.OperationalError) as read_only:
+            with runtime.sessions.stable_validation(OWNER) as view:
+                view.execute("DELETE FROM agent_sessions WHERE session_id=?", (session,))
+        assert read_only.value.sqlite_errorcode == sqlite3.SQLITE_READONLY
+        assert not db.in_transaction and not db.execute("PRAGMA query_only").fetchone()[0]
+        path = db.execute("PRAGMA database_list").fetchone()[2]
+        writer = sqlite3.connect(path, timeout=0)
+        try:
+            with writer, pytest.raises(AgentRuntimeError) as busy:
+                writer.execute("BEGIN IMMEDIATE")
+                with runtime.sessions.stable_validation(OWNER):
+                    pytest.fail("returned data without a stable recheck")
+            assert busy.value.status_code == 429
+        finally:
+            writer.close()
+        assert timeout == db.execute("PRAGMA busy_timeout").fetchone()[0]
+        assert not db.in_transaction
+
+
 def test_title_checks_see_concurrent_revocation_of_an_indirect_message(env, runtime, monkeypatch):
     session, turns, refs = dense_history(env, runtime, 3)
     other = env.kb.create_session(OWNER, title="unrelated")

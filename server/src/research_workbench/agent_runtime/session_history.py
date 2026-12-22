@@ -88,6 +88,7 @@ class HistoryPage:
     messages: list
     count: int
     links: tuple | None = None
+    archive: tuple | None = None
 
     @classmethod
     def hot(cls, runtime, owner, session_id, turns, *, first, recheck=None):
@@ -136,7 +137,7 @@ class HistoryPage:
         return cls(data, messages, count)
 
     @classmethod
-    def cold(cls, runtime, records, turns, *, first):
+    def cold(cls, runtime, records, turns, *, first, session):
         ids = {turn["turn_id"] for turn in turns}
         messages = []
         count = 0
@@ -152,7 +153,9 @@ class HistoryPage:
         links = index_cold_history_links(
             record for record in records if record["row"].get("turn_id") in ids
         )
-        return cls(data, messages, count, links)
+        return cls(
+            data, messages, count, links, (session["cold_storage_key"], session["cold_sha256"])
+        )
 
     def project(self, runtime, owner, session, turns, next_cursor, db):
         session_id = session["session_id"]

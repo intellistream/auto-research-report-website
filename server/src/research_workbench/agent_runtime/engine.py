@@ -1783,7 +1783,7 @@ class AgentRuntimeService:
                         turns_limit=turns_limit,
                         records=records,
                     )
-                    page = HistoryPage.cold(self, records, turns, first=first)
+                    page = HistoryPage.cold(self, records, turns, first=first, session=session)
             else:
                 turns, cursor = self.sessions.turn_page(
                     db, session_id, turns_cursor=turns_cursor, turns_limit=turns_limit
@@ -1803,11 +1803,12 @@ class AgentRuntimeService:
         for _ in range(2):
             with self.kb_store.connection(owner) as db:
                 stamp = read_stamp(db)
-                self._validate_detail(owner, result, initial_page, db)
+                page = self._validate_detail(owner, result, initial_page, db)
                 if stamp == read_stamp(db):
                     return
                 initial_page = None
-        raise fail("state_conflict")
+        with self.sessions.stable_validation(owner) as db:
+            self._validate_detail(owner, result, page, db)
 
     def _validate_detail(self, owner, result, initial_page, db):
         session_id = result["sessionId"]
@@ -1820,12 +1821,17 @@ class AgentRuntimeService:
         turns = [{"turn_id": key} for key in ids]
         if session["archived_at"] is not None:
             if initial_page is not None and initial_page.links is not None:
+                # No decompression while reserving a private writer. Verify
+                # the archive identity on every path that reuses a cold page.
+                archive = (session["cold_storage_key"], session["cold_sha256"])
+                if not archive[1] or initial_page.archive != archive:
+                    raise fail("state_conflict")
                 page = initial_page
             else:
                 with closing_cold_records(
                     load_cold_session(self.kb_store, owner, session_id, now=self.clock())
                 ) as records:
-                    page = HistoryPage.cold(self, records, turns, first=True)
+                    page = HistoryPage.cold(self, records, turns, first=True, session=session)
         else:
             page = HistoryPage.hot(
                 self, owner, session_id, turns, first=False, recheck=result["turns"]
@@ -1842,3 +1848,4 @@ class AgentRuntimeService:
         check_messages(self, owner, session, result, page, private=db)
         if self._recovery_session(owner, session_id, private=db)["study_id"] != session["study_id"]:
             raise fail("state_conflict")
+        return page
