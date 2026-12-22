@@ -325,6 +325,53 @@ def test_ready_callback_preserves_cancellation(request, monkeypatch, kind):
     assert not entered
 
 
+@pytest.mark.parametrize("after_release", [True, False])
+def test_disconnect_cancelled_during_lease_release_is_drained(env, monkeypatch, after_release):
+    """A watcher can cancel the response while its iterator is closing."""
+
+    async def scenario():
+        service = harness.service(env)
+        row = reserve(env)
+        harness.terminal(env, row)
+        state = service.state(OWNER, row["turn_id"])
+        handle = await service.streams.connect(
+            state, auth_session_hash=harness.fingerprint(env.tokens[OWNER])
+        )
+        entered, leave = asyncio.Event(), asyncio.Event()
+        original = sse_module.stream_work
+
+        async def stop_during_release(*args, **kwargs):
+            value = await original(*args, **kwargs)
+            if not entered.is_set() and (state.connection_id is None) == after_release:
+                entered.set()
+                await leave.wait()
+            return value
+
+        monkeypatch.setattr(sse_module, "stream_work", stop_during_release)
+        disconnect = asyncio.create_task(
+            service.streams.disconnect(state, handle.connection_id, handle.fence)
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            disconnect.cancel()
+            await asyncio.sleep(0)
+            disconnect.cancel()
+            leave.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(disconnect, 2)
+            assert not state.connected.is_set() and state.connection_id is None
+            assert not state.allow_new_side_effects and not state.lock.locked()
+            assert not service.streams._lease_current(state, handle.connection_id, handle.fence)
+            await service.streams.disconnect(state, handle.connection_id, handle.fence)
+            assert not state.connected.is_set()
+        finally:
+            leave.set()
+            await handle.aclose()
+            await service.aclose()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("kind", ["python", "sage"])
 @pytest.mark.parametrize("failed_event", [None, "stream_handshake_accepted"])
 def test_asgi_logging_failure_cannot_strand_connection(
