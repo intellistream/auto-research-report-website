@@ -19,13 +19,6 @@ _SEQUENCES = {
     for size in range(len(EXPORT_FILTER_FIELDS) + 1)
     for filters in combinations(EXPORT_FILTER_FIELDS, size)
 }
-EXPORT_READ_INDEXES = (
-    *_SEQUENCES.values(),
-    "notes_tombstone_source",
-    "notes_wire_target",
-    "notes_active_identity",
-)
-
 # The wire is already updated/redacted in the note transaction. Index only its
 # locator, so a move or source deletion cannot leave a stale second mapping.
 _TARGET = (
@@ -89,34 +82,33 @@ def migrate_before_redaction(db, note, wire, record):
             record.update(digest=digest, semanticDigestVersion=SEMANTIC_DIGEST_VERSION)
 
 
-def install_export_sequence(db):
+def _export_indexes():
     """Filter and operation equalities precede the monotonically increasing sequence."""
+    current = {
+        "notes_tombstone_source": "kb_tombstones(source_id,source_type,permanently_blocked)",
+        "notes_wire_target": f"kb_nodes(({_TARGET}),note_id) WHERE {_WIRE}",
+        "notes_active_identity": f"note_sync_cursors({_HEAD_ID},updated_at) WHERE {_ACTIVE}",
+    }
+    predicate = "WHERE source_app GLOB '@notes-v1:item:*'"
+    retired = {
+        "notes_record_report": f"note_sync_cursors(json_extract(cursor,'$.reportId')) {predicate}",
+    }
     for filters, index in _SEQUENCES.items():
-        columns = [f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[field]}')" for field in filters]
-        # Rows already contain the 80-byte identity. The sequence is the
-        # export cursor, so duplicating the identity in every tree is wasteful.
-        columns.extend(("json_extract(cursor,'$.operation')", "updated_at"))
-        db.execute(
-            f"CREATE INDEX IF NOT EXISTS {index} ON note_sync_cursors({','.join(columns)}) "
-            "WHERE source_app GLOB '@notes-v1:item:*'"
+        prefix = "".join(
+            f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[field]}')," for field in filters
         )
-        for old in ("active", "export"):
-            db.execute(f"DROP INDEX IF EXISTS {index.replace('notes_head', 'notes_' + old)}")
-    # The report tree also serves as the repair queue's report lookup.
-    db.execute("DROP INDEX IF EXISTS notes_record_report")
-    # Rendering an active note checks source IDs across tombstone types. Keep
-    # that guard bounded too when unrelated deleted notes accumulate.
-    db.execute(
-        "CREATE INDEX IF NOT EXISTS notes_tombstone_source "
-        "ON kb_tombstones(source_id,source_type,permanently_blocked)"
-    )
-    db.execute(
-        f"CREATE INDEX IF NOT EXISTS notes_wire_target ON kb_nodes(({_TARGET}),note_id) WHERE {_WIRE}"
-    )
-    db.execute(
-        "CREATE INDEX IF NOT EXISTS notes_active_identity "
-        f"ON note_sync_cursors({_HEAD_ID},updated_at) WHERE {_ACTIVE}"
-    )
+        current[index] = (
+            f"note_sync_cursors({prefix}json_extract(cursor,'$.operation'),updated_at) {predicate}"
+        )
+        old = f"note_sync_cursors({prefix}updated_at,source_app) {predicate}"
+        retired[index.replace("notes_head", "notes_export")] = old
+        retired[index.replace("notes_head", "notes_active")] = (
+            old + " AND json_extract(cursor,'$.operation')!='delete'"
+        )
+    return current, retired
+
+
+EXPORT_READ_INDEXES, RETIRED_EXPORT_INDEXES = _export_indexes()
 
 
 def seek_target(db, after, *, source, bounds):

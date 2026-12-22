@@ -62,8 +62,8 @@ instructions are historical migration provenance.
 
 ## Navigation acceptance for a release candidate
 
-The private entry is `/#/research`; administration is a separate
-`/#/research/admin` route reached through the administrator's account menu
+The private entry is `/research`. Administration has a separate
+`/research/admin` route reached through the administrator's account menu
 in the global header. The enabled build shares one same-origin session
 provider across these pages. The public build must not request that session.
 
@@ -71,7 +71,7 @@ Before approving an artifact, run the standalone website backend and a separate
 authenticated controlled engine, with new isolated state directories and the
 exact receipt-bearing artifact. Never use a controlled provider for a real entry.
 Keep any existing preview and its state until review is complete. Record the
-the shared website source commit, all three build receipts, fixed daily-program revision,
+shared website source commit, all three build receipts, fixed daily-program revision,
 artifact paths, origin, process
 IDs and controlled-identity limitation separately from production configuration.
 
@@ -189,6 +189,36 @@ Keep original login, four compact management tables, current-member/CSRF checks,
 multi-study/multi-report behavior and actual quality labels. Build fresh complete
 frontend/backend artifacts after module integration. Never send an intermediate
 schema candidate to the real entry under the earlier login-only update approval.
+
+## Preparing v4 read indexes
+
+On an existing v4 deployment, prepare the indexes in the maintenance window
+before publishing the reader and opening traffic. Rehearse on a private
+restored copy first. Use the candidate interpreter as the service user, with
+the same absolute data path inside the service filesystem. Stop the site and
+any other writers, then verify the backup and the rollback release.
+
+```sh
+"$PYTHON" -I -B -m research_workbench.prepare_indexes --data-dir "$DATA"
+"$PYTHON" -I -B -m research_workbench.prepare_indexes --data-dir "$DATA" --apply
+"$PYTHON" -I -B -m research_workbench.prepare_indexes --data-dir "$DATA"
+```
+
+The first call reports counts only. Inspect the plan and disk headroom for
+index construction and SQLite journals. The final call must show zero pending
+databases. Keep all three receipts. The command holds the normal offline
+locks, checks ownership, requires the feedback journal mode and verifies
+integrity and foreign keys. It creates only release-defined indexes and
+removes only exact retired definitions. It does not run schema upgrades,
+replay deletions or copy application records. Keep the v4 restore and
+deletion checks in the [recovery runbook](../deploy/phase2d/RUNBOOK.md).
+
+Each database commits independently. If interrupted, keep traffic stopped,
+correct the cause, inspect the plan again and resume. Rollback keeps the
+latest data and revocation history. The preceding release works with the
+same rows and can repopulate older indexes. New owners and restored
+databases use the same definitions on first open. A conflicting definition
+with the same name needs review before activation.
 
 ## Reader publication and rollback
 

@@ -50,3 +50,23 @@ def registered_sources(db, identities):
             f"SELECT source_key FROM kb_sources WHERE source_key IN ({slots})", group
         )
     }
+
+
+def admin_agent_metrics(db, now):
+    """One scan. Probe completion markers only for unsettled executions."""
+    cursor = db.execute(
+        """SELECT COUNT(*) turn_count,
+                  COALESCE(SUM(actual_tokens),0) actual_tokens,
+                  COALESCE(SUM(actual_cost_nusd),0) actual_cost_nusd,
+                  COUNT(*) FILTER (
+                      WHERE state IN ('reserved','running') AND NOT EXISTS (
+                          SELECT 1 FROM wb_runtime_meta x
+                          WHERE x.key='agent_execution_finished:'||ledger.turn_id
+                      )
+                  ) active_executions,
+                  COUNT(error_code) error_count,
+                  (SELECT COUNT(*) FROM wb_agent_stream_leases WHERE lease_until>?) active_streams
+           FROM wb_agent_usage_ledger ledger""",
+        (now,),
+    )
+    return dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True))

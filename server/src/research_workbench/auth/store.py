@@ -825,6 +825,27 @@ class AuthStore:
             self._audit(connection, actor, "member.admit", user_id)
             return self.require_active_member(user_id, connection=connection)
 
+    def agent_metrics(self, actor, authz_version):
+        """Recheck the admin on the same snapshot as the aggregate."""
+        from ..agent_storage.queries import admin_agent_metrics, read_snapshot
+
+        with self.connection() as db, read_snapshot(db):
+            self._admin(db, actor, authz_version)
+            exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_runtime_meta'"
+            ).fetchone()
+            version = (
+                exists
+                and db.execute(
+                    "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
+                ).fetchone()
+            )
+            if not version:
+                return {"unconfigured": True}
+            if version[0] != "4":
+                raise AuthError(503, "auth_unavailable", "服务尚未配置完成，请联系管理员。")
+            return admin_agent_metrics(db, self.clock())
+
     def list_members(self, actor, *, limit=100, offset=0):
         with self.connection() as connection:
             self._admin(connection, actor)
