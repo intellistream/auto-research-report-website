@@ -13,7 +13,7 @@ import logging
 import math
 import re
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from time import monotonic, time
@@ -24,9 +24,11 @@ from fastapi import HTTPException
 from starlette.responses import Response
 
 from ..agent_storage.history_refs import history_message, history_ref
+from ..agent_storage.queries import bind_groups
 from ..agent_storage.writer_metrics import writer_transaction
-from ..blocking import drain_thread
+from ..blocking import drain_future, drain_thread
 from .context_work import WorkerStores, stream_work
+from .source_graph import source_snapshot
 
 SAFE_ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
@@ -122,9 +124,7 @@ MAX_PAYLOAD_BYTES = 60_000
 MAX_FRAME_BYTES = 65_536
 REPLAY_SECONDS = 600.0
 REPLAY_EVENTS = 1000
-DEFAULT_SETTINGS = dict(
-    use_reports=True, use_notes=True, use_global_memory=True, use_public_daily=True
-)
+
 
 LIFECYCLE_LOG = logging.getLogger(__name__ + ".lifecycle")
 LIFECYCLE_EVENTS = frozenset(
@@ -456,12 +456,15 @@ class EventJournal:
         # Storage consumers (including memory confirmation/listing) use FK source
         # provenance. The entire verified closure is attached to each derivative;
         # these rows represent identities, not ungraded copies of retained excerpts.
-        for key in refs:
-            if (
-                not key.startswith("history:")
-                or db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
-            ):
-                continue
+        missing = {key for key in refs if key.startswith("history:")}
+        for slots, group in bind_groups(tuple(missing)):
+            missing.difference_update(
+                row[0]
+                for row in db.execute(
+                    f"SELECT source_key FROM kb_sources WHERE source_key IN ({slots})", group
+                )
+            )
+        for key in missing:
             self.history_message(db, key)
             # Identity revocation must not add a study restriction to global
             # memories. Their evidence parents retain the existing source scopes.
@@ -474,93 +477,17 @@ class EventJournal:
             )
 
     def source_closure(self, db, source_ids, *, excerpt=False):
-        """Include identity-only provenance even before it has a kb_sources row."""
-        pending, found = list(source_ids), set()
-        while pending:
-            key = pending.pop()
-            if not isinstance(key, str) or not key:
-                raise fail("stream_resume_unavailable")
-            if key in found:
-                continue
-            found.add(key)
-            source = db.execute(
-                "SELECT source_type,source_id FROM kb_sources WHERE source_key=?", (key,)
-            ).fetchone()
-            if source is not None and source[0] in {"memory", "note"}:
-                pending.append(f"{source[0]}:{source[1]}")
-            pending.extend(
-                r[0]
-                for r in db.execute(
-                    "SELECT source_id FROM agent_source_refs WHERE target_type='source' AND target_id=?",
-                    (key,),
-                )
-            )
-            kind, _, identity = key.partition(":")
-            if kind == "history":
-                message = self.history_message(db, key)
-                parents = set(json.loads(message["source_refs_json"]))
-                if excerpt:
-                    parents.difference_update(
-                        self.metadata(db, message["turn_id"])
-                        .get("retainedMessages", {})
-                        .get(message["message_id"], [])
-                    )
-                pending.extend(parents)
-            elif source is not None and source["source_type"] == "session":
-                version = db.execute(
-                    "SELECT source_version FROM kb_sources WHERE source_key=?", (key,)
-                ).fetchone()[0]
-                if version.startswith("history-"):
-                    manifest = db.execute(
-                        "SELECT output_json FROM agent_tool_calls WHERE call_id=?",
-                        (f"{source['source_id']}:history-index",),
-                    ).fetchone()
-                    if manifest is None:
-                        raise fail("stream_resume_unavailable")
-                    manifest = json.loads(manifest[0])
-                    if (
-                        not isinstance(manifest, dict)
-                        or manifest.get("version") != version
-                        or not isinstance(manifest.get("sources"), list)
-                    ):
-                        raise fail("stream_resume_unavailable")
-                    pending.extend(manifest["sources"])
-            elif kind == "memory":
-                row = db.execute(
-                    "SELECT * FROM agent_memories WHERE memory_id=?", (identity,)
-                ).fetchone()
-                if row is None or row["state"] != "committed" or row["deleted_at"] is not None:
-                    raise fail("stream_resume_unavailable")
-                refs = json.loads(row["source_refs_json"])
-                if type(refs) is not list:
-                    raise fail("stream_resume_unavailable")
-                pending.extend(refs)
-            elif kind == "note":
-                row = db.execute(
-                    "SELECT * FROM highlight_notes WHERE note_id=?", (identity,)
-                ).fetchone()
-                if row is None or row["deleted_at"] is not None:
-                    raise fail("stream_resume_unavailable")
-                pending.append(row["source_id"])
-                if row["report_id"]:
-                    parent = db.execute(
-                        "SELECT source_key FROM kb_sources WHERE source_type='report' AND source_id=?",
-                        (row["report_id"],),
-                    ).fetchone()
-                    if parent is None:
-                        raise fail("stream_resume_unavailable")
-                    pending.append(parent[0])
-            if kind in {"memory", "note"}:
-                pending.extend(
-                    r[0]
-                    for r in db.execute(
-                        "SELECT source_id FROM agent_source_refs WHERE target_type=? AND target_id=?",
-                        (kind, identity),
-                    )
-                )
-        return found
+        try:
+            with source_snapshot(db, self) as graph:
+                return graph.closure(source_ids, excerpt=excerpt)
+        except (ValueError, TypeError, KeyError):
+            raise fail("stream_resume_unavailable") from None
 
-    def verify_sources(
+    def verify_sources(self, owner, source_ids, **options):
+        checked = self.checked_sources(owner, source_ids, **options)
+        return checked.refs, checked.archived
+
+    def checked_sources(
         self,
         owner,
         source_ids,
@@ -570,156 +497,51 @@ class EventJournal:
         session_id=None,
         db=None,
         control=None,
+        graph=None,
     ):
         source_ids = tuple(source_ids)
-        if db is None:
-            with self.kb_store.connection(owner) as connection:
-                return self.verify_sources(
+        try:
+            with ExitStack() as stack:
+                if db is None:
+                    db = stack.enter_context(self.kb_store.connection(owner))
+                if control is None and self.control_store is not None:
+                    control = stack.enter_context(self.control_store.connection())
+                if graph is not None and graph.db is not db:
+                    raise ValueError("history snapshot mismatch")
+                if graph is None:
+                    graph = stack.enter_context(source_snapshot(db, self))
+                if graph.journal is not self:
+                    raise ValueError("history owner mismatch")
+                return graph.check(
                     owner,
                     source_ids,
                     excerpt=excerpt,
                     retained_source_ids=retained_source_ids,
                     session_id=session_id,
-                    db=connection,
                     control=control,
                 )
-        try:
-            if control is None and self.control_store is not None:
-                # One fresh replay gate per synchronous validation, not per reference.
-                # Keep SQL checks live on this connection; never cache ACL decisions.
-                with self.control_store.connection() as connection:
-                    return self.verify_sources(
-                        owner,
-                        source_ids,
-                        excerpt=excerpt,
-                        retained_source_ids=retained_source_ids,
-                        session_id=session_id,
-                        db=db,
-                        control=connection,
-                    )
-            refs = self.source_closure(db, source_ids)
-            excerpts = (
-                self.source_closure(db, set(source_ids) - set(retained_source_ids), excerpt=True)
-                if excerpt
-                else set()
-            )
-            session = None
-            settings = DEFAULT_SETTINGS.copy()
-            if session_id is not None:
-                session = self.kb_store._session(db, session_id, writable=False)
-                if control is not None and session["study_id"]:
-                    saved = control.execute(
-                        "SELECT * FROM wb_project_settings WHERE owner_user_id=? AND study_id=?",
-                        (owner, session["study_id"]),
-                    ).fetchone()
-                    if saved:
-                        settings.update({k: bool(saved[k]) for k in settings})
-            archived_any = False
-            for key in refs:
-                source = self.kb_store._live_source(db, key)
-                kind, _, identity = key.partition(":")
-                if kind not in {"memory", "note", "history"}:
-                    if source is None:
-                        raise ValueError("missing source")
-                    kind, identity = source["source_type"], source["source_id"]
-                if kind == "feedback" or key.startswith("feedback-query:"):
-                    if (
-                        kind != "feedback"
-                        or source is None
-                        or self.feedback_source_validator is None
-                        or not self.feedback_source_validator(owner, source)
-                    ):
-                        raise ValueError("unavailable feedback")
-                if key.startswith("sealed-public:"):
-                    if (
-                        kind != "public_daily"
-                        or self.public_source_validator is None
-                        or not self.public_source_validator(source)
-                    ):
-                        raise ValueError("unavailable sealed publication")
-                if db.execute(
-                    "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 AND (source_id=? OR (source_type=? AND source_id=?))",
-                    (key, kind, identity),
-                ).fetchone():
-                    raise ValueError("revoked identity")
-                if kind in {"memory", "note"}:
-                    # A noncanonical source key still has to prove the live identity.
-                    self.source_closure(db, (f"{kind}:{identity}",))
-                if session is not None:
-                    switch = {
-                        "report": "use_reports",
-                        "note": "use_notes",
-                        "notes": "use_notes",
-                        "public_daily": "use_public_daily",
-                    }.get(kind)
-                    if switch and not settings[switch]:
-                        raise ValueError("disabled source")
-                    if kind == "memory" and not settings["use_global_memory"]:
-                        raise ValueError("disabled memory")
-                    if kind == "memory":
-                        from ..agent_storage.memory_records import meta_readable
-
-                        if not meta_readable(db, identity, session["study_id"]):
-                            raise ValueError("unavailable memory scope")
-                    if (
-                        source is not None
-                        and kind != "memory"
-                        and source["study_id"] not in {None, session["study_id"]}
-                    ):
-                        raise ValueError("foreign study")
-                if kind == "local_file":
-                    from ..local_files.policy import allowed
-
-                    if session_id is None or not allowed(
-                        db, identity, session_id, control=control, owner=owner
-                    ):
-                        raise ValueError("local file outside current scope")
-                archived = False
-                if source is not None:
-                    cutoff = source["readable_until"]
-                    archived = source["state"] == "summary_only" or (
-                        (kind == "report" or cutoff is not None)
-                        and (
-                            type(cutoff) not in (int, float)
-                            or not math.isfinite(cutoff)
-                            or cutoff <= max(0, self.clock())
-                        )
-                    )
-                if kind == "report" and control is not None:
-                    if control.execute(
-                        "SELECT 1 FROM wb_research_tombstones WHERE (object_id=? AND kind IN ('report','job')) OR (object_id=? AND kind='study')",
-                        (identity, source["study_id"]),
-                    ).fetchone():
-                        raise ValueError("revoked report")
-                    report = control.execute(
-                        "SELECT * FROM wb_research_reports WHERE report_id=?", (identity,)
-                    ).fetchone()
-                    if report is not None:
-                        if (
-                            report["owner_user_id"] != owner
-                            or report["delete_requested_at"] is not None
-                            or report["content_state"] != "ready"
-                        ):
-                            raise ValueError("deleted report")
-                        cutoff = report["user_readable_until"]
-                        archived |= (
-                            report["archive_state"] != "online"
-                            or type(cutoff) not in (int, float)
-                            or not math.isfinite(cutoff)
-                            or cutoff <= max(0, self.clock())
-                        )
-                if archived and key in excerpts:
-                    raise ValueError("expired excerpt")
-                archived_any |= archived
-            return refs, archived_any
         except (ValueError, TypeError, KeyError):
             raise fail("stream_resume_unavailable") from None
 
     def persist_refs(
-        self, owner, db, source_ids, target_type, target_id, *, session_id, retained_source_ids=()
+        self,
+        owner,
+        db,
+        source_ids,
+        target_type,
+        target_id,
+        *,
+        session_id,
+        retained_source_ids=(),
+        control=None,
     ):
         refs, archived = self.verify_sources(
-            owner, source_ids, db=db, session_id=session_id, retained_source_ids=retained_source_ids
+            owner,
+            source_ids,
+            db=db,
+            session_id=session_id,
+            retained_source_ids=retained_source_ids,
+            control=control,
         )
         real = {
             key
@@ -1340,12 +1162,23 @@ class CancellableSSEResponse(Response):
                 upstream = state.task
                 if not upstream.cancelling():
                     upstream.cancel()
-            await asyncio.gather(
-                *(task for task in [*watchers, aborted, producer, upstream] if task is not None),
-                return_exceptions=True,
-            )
-            await handle.aclose()
-            await coordinator.disconnect(state, handle.connection_id, handle.fence)
+
+            async def close():
+                await asyncio.gather(
+                    *(
+                        task
+                        for task in [*watchers, aborted, producer, upstream]
+                        if task is not None
+                    ),
+                    return_exceptions=True,
+                )
+                try:
+                    await handle.aclose()
+                finally:
+                    # A cancelled start or prefetch may never enter the iterator.
+                    await coordinator.disconnect(state, handle.connection_id, handle.fence)
+
+            await drain_future(asyncio.create_task(close()))
             if response_started and not disconnected.is_set():
                 # Empty termination is safe even after revocation; it must never stall cleanup.
                 try:
@@ -1900,6 +1733,12 @@ class StreamCoordinator:
                     await drain_thread(self.readers.close, stores)
 
     async def disconnect(self, state, connection_id, fence):
+        # The authority watcher can observe the released lease and cancel
+        # this response before the loop has cleared its local connection or
+        # persisted disconnect grace. Join both halves even on cancellation.
+        await drain_future(asyncio.create_task(self._disconnect(state, connection_id, fence)))
+
+    async def _disconnect(self, state, connection_id, fence):
         service = self.service
 
         async def work(function):
@@ -1927,10 +1766,12 @@ class StreamCoordinator:
                 return dict(row) if row else None
 
         async with state.lock:
-            removed = await work(release)
             if state.connection_id != connection_id or state.fence != fence:
                 return
+            removed = await work(release)
             state.connection_id = None
+            state.allow_new_side_effects = False
+            state.connected.clear()
             if not removed:
                 # Stream ownership moved. Execution continues under the live lease.
                 self._apply_execution_connection(state, await work(lease))
@@ -1939,8 +1780,6 @@ class StreamCoordinator:
             observe_lifecycle("disconnect", at=service.clock(), turn_id=state.turn_id)
             private = await work(private_status)
             state.terminal |= private is None or private in TERMINAL_STATES
-            state.allow_new_side_effects = False
-            state.connected.clear()
             if state.terminal:
                 service.prune_states()
             if not state.terminal and removed:

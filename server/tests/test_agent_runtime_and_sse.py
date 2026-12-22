@@ -2295,27 +2295,6 @@ def test_durable_cancel_intent_recovered_by_status_lock(env):
     asyncio.run(scenario())
 
 
-def test_public_runtime_exports():
-    import research_workbench.agent_runtime as runtime
-
-    for name in (
-        "SkillRegistry",
-        "SkillSpec",
-        "SkillContext",
-        "SkillRuntime",
-        "SkillOutput",
-        "SkillNotAllowedError",
-        "AgentOrchestrator",
-        "SSEStreamManager",
-        "AgentRuntimeASGI",
-        "AgentRuntimeService",
-        "AgentLedgerManager",
-        "AgentRuntimeError",
-        "build_agent_runtime_router",
-    ):
-        assert name in runtime.__all__ and getattr(runtime, name) is not None
-
-
 @pytest.mark.parametrize("session_epoch", [0, 1])
 def test_new_member_epoch_cannot_launder_old_session(env, session_epoch):
     env.control.bump_authz_version(OWNER)
@@ -3017,7 +2996,6 @@ def test_duplicate_and_non_ascii_resume_cursors_fail_before_headers(env, method)
 
 
 def test_real_create_app_auth_boundaries_settings_and_sse_headers(env):
-    from research_workbench.agent_runtime import AgentRuntimeASGI
     from research_workbench.app import create_app
     from research_workbench.auth import require_member
     from research_workbench.config import WorkbenchConfig
@@ -3058,7 +3036,7 @@ def test_real_create_app_auth_boundaries_settings_and_sse_headers(env):
         )
         app.include_router(router)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=AgentRuntimeASGI(app)),
+            transport=httpx.ASGITransport(app=app),
             base_url=ORIGIN,
             headers=headers(env),
         ) as client:

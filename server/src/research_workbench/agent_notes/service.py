@@ -33,11 +33,12 @@ from ..agent_storage.note_lifecycle import changes_since, install_catalog_tracki
 from ..agent_storage.note_quota import active_note_count
 from ..agent_storage.note_sync import (
     EXPIRY_MIGRATION,
-    EXPORT_FILTER_FIELDS,
-    EXPORT_SEQUENCE_INDEXES,
+    PREFIX,
     SEMANTIC_DIGEST_VERSION,
     install_expiry_tracking,
     install_repair_tracking,
+    item_key,
+    seek_notes,
     semantic_digest,
 )
 from ..agent_storage.note_targets import ARCHIVAL_REDACTION_REVISION, sanitize_report_target
@@ -53,7 +54,9 @@ from ..agent_storage.user_kb_store import (
 from ..auth.security import check_csrf, check_local_origin, cookie
 from ..interactive_writes import fenced
 from ..public_content_source import SourceResolutionError, is_public_selection
+from .catalog import report_states
 from .hmac_auth import normalize_clock
+from .projection import apply_deletion, project, visible_page
 from .rate_limit import BoundedRateLimiter, NotesSecurityLimits
 from .validation import (
     MAX_SAFE_INTEGER,
@@ -69,7 +72,6 @@ from .validation import (
     validate_note_event,
 )
 
-PREFIX = "@notes-v1:"
 WRITING_ROLES = frozenset({"researcher", "maintainer", "admin"})
 
 
@@ -121,7 +123,7 @@ def _key(db):
 
 
 def _item_key(source, external):
-    return "item:" + _hash(json_bytes([source, external]))
+    return item_key(source, external).removeprefix(PREFIX)
 
 
 def _table(db, name):
@@ -449,88 +451,7 @@ class NotesService:
                 raise NotesError(404, "not_found")
 
     def report_state(self, owner, report_id, private_db, *, now=None):
-        """Select only authoritative lifecycle/owner metadata, never report bodies."""
-        private_tomb = private_db.execute(
-            "SELECT 1 FROM kb_tombstones WHERE source_type='report' AND source_id=? AND permanently_blocked=1",
-            (report_id,),
-        ).fetchone()
-        with self._research_connection() as db:
-            row = None
-            if _table(db, "wb_research_reports"):
-                row = db.execute(
-                    "SELECT report_id,owner_user_id,study_id,report_version,user_readable_until,archive_state,content_state,delete_requested_at FROM wb_research_reports WHERE report_id=?",
-                    (report_id,),
-                ).fetchone()
-            facts, tomb = [], None
-            if _table(db, "wb_research_tombstones"):
-                facts = db.execute(
-                    "SELECT owner_user_id,study_id,deleted_at,reason FROM wb_research_tombstones WHERE kind IN ('job','report') AND object_id=?",
-                    (report_id,),
-                ).fetchall()
-                study = row["study_id"] if row else facts[0]["study_id"] if facts else None
-                tomb = db.execute(
-                    "SELECT owner_user_id FROM wb_research_tombstones WHERE kind='study' AND object_id=? AND reason!='expired'",
-                    (study,),
-                ).fetchone()
-            if (
-                (row is not None and row["owner_user_id"] != owner)
-                or (tomb is not None and tomb[0] != owner)
-                or any(fact["owner_user_id"] != owner for fact in facts)
-            ):
-                raise NotesError(404, "not_found")
-            expired = [fact for fact in facts if fact["reason"] == "expired"]
-            if (
-                tomb
-                or private_tomb
-                or any(fact["reason"] != "expired" for fact in facts)
-                or (
-                    row is not None
-                    and not expired
-                    and (
-                        row["delete_requested_at"] is not None or row["content_state"] == "deleting"
-                    )
-                )
-            ):
-                return {"deleted": True, "archived": False, "report_id": report_id}
-            if expired:
-                # Match the outbox worker: expiry-only artifact purges archive
-                # report content while retained user notes stay readable/writable,
-                # even after the authoritative catalog row has been purged.
-                cutoff = min(fact["deleted_at"] for fact in expired)
-                if row and type(row["user_readable_until"]) in (int, float):
-                    if math.isfinite(row["user_readable_until"]) and row["user_readable_until"] > 0:
-                        cutoff = min(cutoff, row["user_readable_until"])
-                source = private_db.execute(
-                    "SELECT source_version FROM kb_sources WHERE source_type='report' AND source_id=?",
-                    (report_id,),
-                ).fetchone()
-                return {
-                    **(dict(row) if row else {}),
-                    "report_id": report_id,
-                    "study_id": row["study_id"] if row else expired[0]["study_id"],
-                    "report_version": row["report_version"]
-                    if row
-                    else source[0]
-                    if source
-                    else "1",
-                    "user_readable_until": cutoff,
-                    "deleted": False,
-                    "archived": True,
-                }
-            if row is None:
-                # An owner-isolated indexed source cannot override a missing
-                # authoritative catalog row. A known deleted report stays denied.
-                raise NotesError(404, "not_found")
-            row = dict(row)
-        cutoff = row["user_readable_until"]
-        valid = type(cutoff) in (float, int) and math.isfinite(cutoff) and cutoff > 0
-        row.update(
-            deleted=False,
-            archived=row["archive_state"] == "archived"
-            or not valid
-            or cutoff <= (self.clock() if now is None else now),
-        )
-        return row
+        return report_states(self, private_db, owner, (report_id,), now=now)[report_id]
 
     def _record(self, db, source, external, *, repair=True):
         record = _get(db, _item_key(source, external))
@@ -561,21 +482,7 @@ class NotesService:
                 or record["operation"] != "delete"
                 or record["version"] < row["version"]
             )
-            record.update(
-                operation="delete",
-                version=max(record["version"], row["version"]),
-                indexState="deleted",
-            )
-            record.setdefault(
-                "deletedAt",
-                max(
-                    (iso_time(row["deleted_at"]), record["createdAt"], record["updatedAt"]),
-                    key=datetime_parts,
-                ),
-            )
-            record["updatedAt"] = max(
-                (record["updatedAt"], record["deletedAt"]), key=datetime_parts
-            )
+            apply_deletion(record, row)
             if changed and repair:
                 # Report cleanup can delete through UserKBStore independently
                 # of HTTP. Give the new minimal HEAD its own digest even when
@@ -1700,80 +1607,9 @@ class NotesService:
         _put(db, "lifecycle-checkpoint", {"catalogRevision": revision}, 0)
 
     def _view(self, db, owner, record, *, session_id=None, external=False):
-        if external and any(
-            db.execute(
-                "SELECT 1 FROM kb_sources WHERE source_key=? AND source_type='local_file'", (key,)
-            ).fetchone()
-            for key in _source_ancestors(db, [record.get("sourceKey", "")])
-        ):
-            return None
-        if record["operation"] == "delete":
-            return {
-                k: record[k]
-                for k in (
-                    "externalNoteId",
-                    "sourceApp",
-                    "version",
-                    "operation",
-                    "visibility",
-                    "createdAt",
-                    "updatedAt",
-                    "deletedAt",
-                    "noteId",
-                    "indexState",
-                )
-            }
-        row = db.execute(
-            "SELECT * FROM highlight_notes WHERE note_id=? AND deleted_at IS NULL",
-            (record["noteId"],),
-        ).fetchone()
-        if row is None:
-            return None
-        metadata = db.execute(
-            "SELECT body FROM kb_nodes WHERE node_id=? AND note_id=?",
-            ("note:" + record["noteId"] + ":wire", record["noteId"]),
-        ).fetchone()
-        if metadata:
-            event = json.loads(metadata[0])
-            if event.get("target", {}).get("fileId"):
-                from ..local_files.notes import view as file_note_view
-
-                return file_note_view(
-                    self, db, owner, record, row, event, session_id=session_id, external=external
-                )
-        archived = False
-        for rid in self._reports(db, {}, record):
-            state = self.report_state(owner, rid, db)
-            if state["deleted"]:
-                return None
-            archived |= state["archived"]
-        try:
-            _, source_archived = self.kb._source(db, row["source_id"], self.clock())
-            archived |= source_archived
-        except SourceDeletedError:
-            return None
-        metadata = db.execute(
-            "SELECT body FROM kb_nodes WHERE node_id=? AND note_id=?",
-            ("note:" + record["noteId"] + ":wire", record["noteId"]),
-        ).fetchone()
-        if metadata is None:
-            # Older storage-only notes have no selectors/tags wire projection.
-            # Do not invent a target or expose a partial, invalid contract object.
-            return None
-        event = json.loads(metadata[0])
-        if archived:
-            event["target"] = sanitize_report_target(
-                event["target"], report_id=record.get("reportId")
-            )
-        event.update(
-            version=record["version"],
-            updatedAt=record["updatedAt"],
-            highlightText="" if archived else row["highlight_text"],
-            noteMarkdown=row["note_markdown"],
-            noteId=record["noteId"],
-            indexState=record["indexState"],
+        return project(self, db, owner, [record], session_id=session_id, external=external).get(
+            record["noteId"]
         )
-        return event
 
     def get_item(self, member, source, external, *, session_id=None, external_access=False):
         self.current_member(member)
@@ -1865,40 +1701,19 @@ class NotesService:
             if session_id is not None or external_access:
                 context.extend([session_id, external_access])
             after = self._read_cursor(db, cursor, context, maximum, pull=integration is not None)
-            values = {"source": source, "project": project, "report": report}
-            filters = tuple(field for field in EXPORT_FILTER_FIELDS if values[field] is not None)
-            index = EXPORT_SEQUENCE_INDEXES[filters, tombstones]
-            predicates = ["source_app GLOB '@notes-v1:item:*'", "updated_at>?"]
-            parameters = [after]
-            for field in filters:
-                predicates.append(f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[field]}')=?")
-                parameters.append(values[field])
-            if not tombstones:
-                predicates.append("json_extract(cursor,'$.operation')!='delete'")
-            records = db.execute(
-                f"SELECT cursor FROM note_sync_cursors INDEXED BY {index} "
-                f"WHERE {' AND '.join(predicates)} ORDER BY updated_at,source_app",
-                parameters,
+            entries = seek_notes(
+                db, after, source=source, project=project, report=report, tombstones=tombstones
             )
-            page = []
-            for entry in records:
-                record = json.loads(entry[0])
-                record = self._record(
-                    db, record["sourceApp"], record["externalNoteId"], repair=False
-                )
-                if not tombstones and record["operation"] == "delete":
-                    continue
-                item = self._view(
-                    db,
-                    owner,
-                    record,
-                    session_id=session_id,
-                    external=integration is not None or external_access,
-                )
-                if item is not None:
-                    page.append((record["sequence"], item))
-                if len(page) > limit:
-                    break
+            page = visible_page(
+                self,
+                db,
+                owner,
+                entries,
+                limit=limit,
+                tombstones=tombstones,
+                session_id=session_id,
+                external=integration is not None or external_access,
+            )
             has_more = len(page) > limit
             page = page[:limit]
             offset = page[-1][0] if has_more else maximum

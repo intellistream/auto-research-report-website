@@ -11,23 +11,22 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import math
 from time import monotonic, time
-from types import SimpleNamespace
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
-from ..auth.security import check_csrf, cookie, csrf_token, fingerprint
+from ..auth.security import cookie, csrf_token, fingerprint
 from ..request_timing import measure, observe, record
+from ..service_router import ServiceRouter
 from .engine import AgentRuntimeService
 from .ledger import member_field, validate_idempotency_key
 from .session_service import turns_query
 from .skill_contract import requested_skill
+from .source_graph import DEFAULT_SETTINGS
 from .sse import (
-    DEFAULT_SETTINGS,
     ERROR_STATUS,
     SSE_HEADERS,
     AgentRuntimeError,
@@ -45,50 +44,6 @@ _HTTP_HEADERS = {
     for key, value in SSE_HEADERS.items()
     if key not in {"Content-Type", "X-Accel-Buffering"}
 }
-
-
-class AgentRuntimeASGI:
-    """Serve this adapter outside create_app()'s final HTTP boundary.
-
-    The host's generic security middleware replaces Cache-Control with no-store.
-    This opt-in composition adapter preserves every host check and restores the
-    stricter SSE header contract only on successful agent event responses.
-    Mount the router after the host lifespan installs its feature routes.
-    """
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        async def sse_send(message):
-            if (
-                scope["type"] == "http"
-                and scope.get("path", "").startswith("/api/agent/turns/")
-                and scope.get("path", "").endswith("/events")
-                and message["type"] == "http.response.start"
-                and message["status"] == 200
-                and any(
-                    key.lower() == b"content-type" and value.startswith(b"text/event-stream")
-                    for key, value in message.get("headers", [])
-                )
-            ):
-                required = {k.lower().encode(): v.encode() for k, v in SSE_HEADERS.items()}
-                # Preserve any additional Vary tokens installed by the host.
-                vary = {"Cookie"}
-                for key, value in message["headers"]:
-                    if key.lower() == b"vary":
-                        vary.update(
-                            v.strip() for v in value.decode("latin1").split(",") if v.strip()
-                        )
-                required[b"vary"] = ", ".join(sorted(vary)).encode("latin1")
-                message = dict(
-                    message,
-                    headers=[(k, v) for k, v in message["headers"] if k.lower() not in required]
-                    + list(required.items()),
-                )
-            await send(message)
-
-        await self.app(scope, receive, sse_send)
 
 
 class AgentRoute(APIRoute):
@@ -229,120 +184,12 @@ def text_field(value, *, maximum=32000, minimum=1):
 
 
 def build_agent_runtime_router(
-    *,
-    member_dependency,
-    control_store,
-    kb_store,
-    research_store=None,
-    systemone_client=None,
-    answer_generator=None,
-    memory_config=None,
-    memory_client=None,
-    legacy_memory_proposals=False,
-    skill_registry=None,
-    auth_config=None,
-    clock=time,
-    heartbeat_seconds=15.0,
-    disconnect_grace_seconds=15.0,
-    research_draft_creator=None,
-    tree_cache=None,
-    public_daily_provider=None,
-    revocation_recorder=None,
-) -> APIRouter:
-    service = AgentRuntimeService(
-        control_store=control_store,
-        kb_store=kb_store,
-        research_store=research_store,
-        systemone_client=systemone_client,
-        answer_generator=answer_generator,
-        memory_config=memory_config,
-        memory_client=memory_client,
-        legacy_memory_proposals=legacy_memory_proposals,
-        skill_registry=skill_registry,
-        auth_config=auth_config,
-        clock=clock,
-        heartbeat_seconds=heartbeat_seconds,
-        disconnect_grace_seconds=disconnect_grace_seconds,
-        research_draft_creator=research_draft_creator,
-        tree_cache=tree_cache,
-        public_daily_provider=public_daily_provider,
-        revocation_recorder=revocation_recorder,
-    )
-    router = APIRouter(prefix="/api/agent", route_class=AgentRoute)
-    router.service = service
-
-    @measure("auth_db_ms")
-    def authenticate(request, member, *, write=False, stream=False):
-        owner = member_field(member, "user_id")
-        if not isinstance(owner, str):
-            raise fail("unauthenticated")
-        config = auth_config or getattr(
-            getattr(request.app.state, "workbench_auth", None), "config", None
-        )
-        if config is not None:
-            token = cookie(request, config.cookie_prefix + "session")
-            if token is None:
-                raise fail("unauthenticated")
-        else:
-            tokens = [
-                token
-                for name in ("__Host-workbench_session", "workbench_session")
-                if (token := cookie(request, name)) is not None
-            ]
-            if len(tokens) > 1:
-                raise fail("unauthenticated")
-            token = tokens[0] if tokens else None
-        session_hash = (
-            fingerprint(token) if token else getattr(request.state, "auth_session_hash", None)
-        )
-        if session_hash is None:
-            raise fail("unauthenticated")
-        if write or stream or request.method in {"POST", "PATCH", "DELETE"}:
-            if token is None:
-                raise fail("unauthenticated")
-            try:
-                check_csrf(
-                    request,
-                    config or SimpleNamespace(workbench_origin=str(request.base_url).rstrip("/")),
-                    token,
-                    allow_same_origin_fetch_get=stream,
-                )
-            except HTTPException:
-                if stream:
-                    expected = (
-                        config.workbench_origin if config else str(request.base_url).rstrip("/")
-                    )
-                    request.state.agent_handshake_reason = (
-                        "origin_mismatch"
-                        if request.headers.getlist("origin") != [expected]
-                        else "csrf_rejected"
-                    )
-                raise fail("forbidden") from None
-        with control_store.connection() as db:
-            session = db.execute(
-                "SELECT * FROM wb_auth_sessions WHERE token_hash=?", (session_hash,)
-            ).fetchone()
-            if (
-                session is None
-                or session["user_id"] != owner
-                or session["revoked_at"] is not None
-                or type(session["expires_at"]) not in (int, float)
-                or not math.isfinite(session["expires_at"])
-                or session["expires_at"] <= clock()
-            ):
-                raise fail("unauthenticated")
-            epoch = member_field(member, "authz_version", None)
-            if epoch is None:
-                epoch = session["authz_version"]
-            authoritative = service.ledger.authorize(
-                owner, epoch, write=write, auth_session_hash=session_hash, db=db
-            )
-        # CurrentMember.role is intentionally not an authorization authority.
-        request.state.agent_authz_version = authoritative["authz_version"]
-        request.state.agent_auth_session_hash = session_hash
-        return owner, authoritative["authz_version"], session_hash
-
-    router.authenticate = authenticate
+    *, member_dependency, **service_options
+) -> ServiceRouter[AgentRuntimeService]:
+    service = AgentRuntimeService(**service_options)
+    router = ServiceRouter(service, prefix="/api/agent", route_class=AgentRoute)
+    authenticate = service.access.authenticate
+    control_store, clock = service.control_store, service.clock
 
     def detached_request(request):
         # Authentication publishes only opaque status fields back on the loop.
@@ -449,6 +296,7 @@ def build_agent_runtime_router(
             ):
                 raise fail("not_found")
             with kb_store.transaction(owner) as private:
+                reused = False
                 if reuse_empty and title in {"", "新对话"}:
                     candidates = private.execute(
                         "SELECT session_id FROM agent_sessions s WHERE study_id IS ? AND title_origin='pending' AND deleted_at IS NULL AND archived_at IS NULL AND memory_mode=? AND consent_version IS ? AND title IN ('','新对话') AND summary='' AND notepad_json='{}' AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=s.session_id AND k.permanently_blocked=1) AND NOT EXISTS (SELECT 1 FROM note_sync_cursors c WHERE c.source_app='@session-v1:delete:'||s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_turns t WHERE t.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_memories m WHERE m.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_source_refs r WHERE r.target_type='session' AND r.target_id=s.session_id) ORDER BY last_active_at DESC,session_id LIMIT 100",
@@ -465,15 +313,19 @@ def build_agent_runtime_router(
                             service.live_session(owner, sid)
                         except HTTPException:
                             continue
-                        return JSONResponse(service.sessions.summary(owner, sid), status_code=200)
-                session_id = kb_store.create_session(
-                    owner, study_id=study, title=title, now=clock()
-                )
-                if mode != "confirm_first":
-                    kb_store.set_session_memory_mode(
-                        owner, session_id, mode, consent_version=consent, now=clock()
+                        reused = True
+                        session_id = sid
+                        break
+                if not reused:
+                    session_id = kb_store.create_session(
+                        owner, study_id=study, title=title, now=clock()
                     )
-        return service.sessions.summary(owner, session_id)
+                    if mode != "confirm_first":
+                        kb_store.set_session_memory_mode(
+                            owner, session_id, mode, consent_version=consent, now=clock()
+                        )
+        payload = service.sessions.mutation_result(owner, session_id, epoch, session_hash)
+        return JSONResponse(payload, status_code=200) if reused else payload
 
     @router.get("/workspace")
     @router.post("/workspace")
@@ -564,10 +416,21 @@ def build_agent_runtime_router(
         first_page = "turns_cursor" not in request.query_params
 
         def read(worker, owner, detached):
-            return worker.session_detail(owner, session_id, **turns_query(detached.query_params))
+            # private_query authenticates again before verify, which performs
+            # the one complete live-source recheck for the projected page.
+            result, _ = worker.history_candidate(
+                owner, session_id, **turns_query(detached.query_params)
+            )
+            return result
 
         def verify(worker, owner, result):
             worker.revalidate_session_detail(owner, result)
+            # Historical identities carry owner, turn, message and content
+            # digests. Keep their transitive closure inside the authority.
+            for message in result["messages"]:
+                message["sourceRefs"] = [
+                    key for key in message["sourceRefs"] if not key.startswith("history:")
+                ]
             if first_page:
                 # Resolve the initial page's grants on live handles, not an archive.
                 with worker.kb_store.read_snapshot(owner) as db, control_store.connection() as ctl:
@@ -747,7 +610,7 @@ def build_agent_runtime_router(
             request,
             member,
             lambda worker, *_: worker.ledger.get_dual_track_usage(
-                member, research_store=research_store
+                member, research_store=worker.research_store
             ),
         )
 

@@ -7,12 +7,13 @@ function server(){
   return '<h2>在自己的服务器运行负载</h2>'+
     '<p>只想查询公开负载、数据集和 MOD，可以直接选择「安装 MCP」。下列步骤供需要实际构造、运行实验的人使用。</p>'+
     '<h3>1　准备运行环境</h3>'+
-    '<p>请从项目管理员取得与你的操作系统、Python 版本匹配的离线安装目录和单独提供的 requirements.lock 摘要。目录内需要 wheels、工作台、benchmark、固定读取器和任务依赖。受限原件、分词器与模型另行授权。只有浏览权限时，无需下载私有仓库。</p>'+
-    '<p>在服务器的专用 Python 环境中使用 Bash。先设置 KIT 为安装目录绝对路径，LOCK_SHA256 为独立核对的摘要。安装命令只读取该目录。</p>'+
-    command('(\n  set -eu\n  cd "$'+'{KIT:?}/wheels"\n  printf "%s  requirements.lock\\n" "$'+'{LOCK_SHA256:?}" | sha256sum -c -\n  python -I -m pip install --no-index --require-hashes -r requirements.lock\n  python -I -m pip check\n)')+
-    '<details><summary>已拿到源码和对应资源</summary><p>从工作台源码根目录执行。先核对同版本公开资源与依赖，再安装资源。配套 benchmark 和读取器要在同一环境准备好。</p>'+
-    command('python -B workload-preparation/studio.py --help\npython workload-preparation/tools/restore_studio_assets.py "$'+'{STUDIO_EXTRACTED:?}" &&\npython workload-preparation/tools/restore_studio_assets.py "$STUDIO_EXTRACTED" --install')+'</details>'+
-    '<h3>2　确认安装成功</h3>'+command("python -I -m llm_serving_workloads.studio --help &&\npython -I -m vllm_hust_benchmark.studio_experiment --help")+
+    '<p>网页选材与配置无需安装。实验服务器只需准备一次。组员先用有负载仓读取权限的 GitHub 账号登录 gh，使用新的 Python 3.12 环境。</p>'+
+    '<p>Linux ARM64 可离线安装。已联网的电脑先下载，内网服务器只需复制压缩包并从校验步骤开始。原始数据和模型按各自许可单独准备。</p>'+
+    command('gh release download studio-20261223.1 -R intellistream/llm-workload-mod-evidence -p studio-cp312-linux-aarch64.zip')+
+    command('set -e\necho "7bf6b50fde4f1c19d6fbb1b448e559dac8df5c19d2bcabd2186b8231ad68e81b  studio-cp312-linux-aarch64.zip" | sha256sum -c -\npython3.12 -m venv .studio-env\nsource .studio-env/bin/activate\nmkdir studio-kit\npython -m zipfile -e studio-cp312-linux-aarch64.zip studio-kit\n(cd studio-kit/wheels && echo "d4f8a42c5546f6fd34f0dbb4158b5a370416d5b6ee80883c1f5d905c1cb42efe  requirements.lock" | sha256sum -c - && python -I -m pip install --no-index --require-hashes -r requirements.lock)\npython -I -m pip check')+
+    '<details><summary>其他平台或需要修改源码</summary><p>在有权限的负载仓根目录执行，联网安装当前平台依赖。没有读取权限时请向项目维护者申请。网页查询与公开 MCP 不需要仓库权限。</p>'+
+    command('python3.12 -m venv .studio-env && source .studio-env/bin/activate && python workload-preparation/tools/get_studio.py --install')+'</details>'+
+        '<h3>2　确认安装成功</h3>'+command("python -I -m llm_serving_workloads.studio --help &&\npython -I -m vllm_hust_benchmark.studio_experiment --help")+
     '<h3>3　选择负载并检查材料</h3>'+
     '<p>已有负载在详情选择实验组、MOD 和对照类型。自定义负载先确认条件。复制当前页面生成的命令，以所选配置为准。下面是只检查 LoCoMo 淘汰对照的例子，不发请求。</p>'+
     command('id=3b1ae1e2e43e43a982957de6f7c67071ebd6c04e4c181b003d6f383a2bc6b453\npython -I -m llm_serving_workloads.studio.registered_plan check "$id"')+
@@ -28,6 +29,7 @@ function results(){
     '<h3>1　选负载，运行实验</h3><p>推荐负载和自定义负载都可以直接运行。默认不启用 MOD，做优化对照时再选。生成、复制命令及预检都不会创建记录。同一方案的多组命令共用一个实验编号。用下面的命令检查执行器是否支持 --record-id 和 --offer-return。</p>'+
     command("python -I -m vllm_hust_benchmark.studio_experiment --help")+
     '<p>运行结束后，输出目录中有详细报告 studio-report.json 和精简摘要 studio-record.json。全部请求均发出并结束后，交互终端才会询问是否回传。回车、选否或无人值守，只在服务器保存文件。</p>'+
+    '<p><strong>只测首字</strong>　每条输出上限均为 1 时，预检和执行都加 <code>--prefill-only</code>。收到一个 token 后达到上限也算有效观测。只看首字延迟和有效输入量，不判断生成质量或逐 token 延迟。普通实验仍保留截断。</p>'+
     '<p>默认目标为全部请求成功。也可以在生成命令前指定延迟、吞吐或已支持评分的任务正确率。达标只说明这次运行满足该目标，判断优化效果还要比较开关两次的报告。</p>'+
     '<h3>2　回传由你选择</h3><p>输入 y 后，在已登录研报主站的浏览器打开终端打印的短时链接，点击「确认回传」。留在该页直到看到确认。只有本人和指定审核人可以查看。没有登录、超时或网络中断时，先刷新记录，切勿重跑推理。</p>'+
     '<p>回传内容包括配置、运行和环境摘要标识，实验目标、组别、MOD、成功与计划请求数、延迟、输出量和已评分的正确题数。不会发送请求原文、模型回答、逐条时间或密钥。回传的摘要不自动进入实测排名。</p>'+

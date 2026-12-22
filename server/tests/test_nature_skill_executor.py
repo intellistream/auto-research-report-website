@@ -613,7 +613,7 @@ def test_app_auto_assembly_uses_shared_config_and_offline_or_disabled_stays_503(
         answer_llm=AnswerLLMConfig(api_key=SECRET if configured else ""),
     )
     auth_config = AuthConfig(config.origin, "mock-client", "mock-secret", bootstrap_github_id=9001)
-    auth = SimpleNamespace(router=APIRouter(), config=auth_config)
+    auth = SimpleNamespace(router=APIRouter(), config=auth_config, store=SimpleNamespace())
     worker = SimpleNamespace(start=lambda: None, stop=lambda: None, ready=lambda: True)
     monkeypatch.setattr(host, "_prepare_directory", lambda c: None)
     monkeypatch.setattr(

@@ -2,15 +2,17 @@
 
 import re
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import Depends, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from ..agent_runtime.access import AgentAccess
 from ..agent_runtime.api import strict_body
 from ..project_evidence.api import EvidenceRoute, parameters
 from ..project_evidence.resolver import EvidenceResolver, fail
 from ..research_contracts import CONDITION_FIELDS, WriteJudgment
+from ..service_router import ServiceRouter
 from .store import ProjectJudgmentsStore
 
 
@@ -51,17 +53,13 @@ async def write_body(request):
 
 
 def build_project_judgments_router(
-    *, runtime_router, member_dependency, research_store, public_resolver=None, clock
-):
-    resolver = EvidenceResolver(
-        runtime_router.service.kb_store,
-        research_store,
-        public_resolver=public_resolver,
-        clock=clock,
-    )
-    service = ProjectJudgmentsStore(runtime_router, research_store, resolver, clock=clock)
-    router = APIRouter(prefix="/api/agent/projects", route_class=EvidenceRoute)
-    router.service = service
+    *,
+    access: AgentAccess,
+    resolver: EvidenceResolver,
+    member_dependency,
+) -> ServiceRouter[ProjectJudgmentsStore]:
+    service = ProjectJudgmentsStore(access, resolver)
+    router = ServiceRouter(service, prefix="/api/agent/projects", route_class=EvidenceRoute)
 
     @router.get("/{projectId}/judgments")
     def list_judgments(projectId: str, request: Request, member=Depends(member_dependency)):

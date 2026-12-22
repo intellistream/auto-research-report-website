@@ -15,7 +15,7 @@ sealed, templates, worlds = public.sealed, matrix.templates, matrix.worlds
 
 def configured(worlds, sealed, monkeypatch):
     _, target, _, static = sealed
-    module = importlib.import_module("research_workbench.app")
+    module = importlib.import_module("research_workbench.public_content_source")
     monkeypatch.setattr(
         module,
         "PublicSourceResolver",

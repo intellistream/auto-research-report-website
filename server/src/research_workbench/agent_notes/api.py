@@ -2,13 +2,14 @@
 
 from time import time
 
-from fastapi import APIRouter, Request
+from fastapi import Request
 from fastapi.routing import APIRoute
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
 from ..agent_storage.control_schema import ControlStoreError
+from ..service_router import ServiceRouter
 from .hmac_auth import (
     HMACAuthenticator,
     canonical_path_and_query,
@@ -84,8 +85,7 @@ def build_agent_notes_router(
     auth_config=None,
     integration_secret_resolver=None,
     clock=time,
-) -> APIRouter:
-    router = APIRouter(route_class=NotesRoute)
+) -> ServiceRouter[NotesService]:
     limits = getattr(auth_config, "notes_security_limits", None)
     if limits is None:
         limits = NotesSecurityLimits.from_env()
@@ -98,6 +98,7 @@ def build_agent_notes_router(
         limits=limits,
         clock=clock,
     )
+    router = ServiceRouter(service, route_class=NotesRoute)
     hmac_auth = HMACAuthenticator(
         control_store, integration_secret_resolver, clock=clock, limits=limits
     )
@@ -110,12 +111,9 @@ def build_agent_notes_router(
         params = query_parameters(request, allowed)
         return raw, params
 
-    @router.post("/api/integrations/notes/v1/events:batch")
-    async def batch(request: Request):
-        raw, _ = await prepare(request, maximum=MAX_BATCH_BYTES)
-        integration = await hmac_auth.authenticate(request, raw)
+    def ingest(integration, raw):
         payload = validate_batch(parse_strict_json_bytes(raw))
-        response = await run_in_threadpool(service.ingest_batch, integration, payload, raw)
+        response = service.ingest_batch(integration, payload, raw)
         # Persisted objects have canonical key order; use it on the first
         # response too so retries remain byte-identical across restarts.
         return Response(
@@ -129,6 +127,17 @@ def build_agent_notes_router(
         require(not raw and set(params) == {"dailyReportId", "anchor"})
         result = await run_in_threadpool(service.resolve_public_source, params)
         return JSONResponse(result, headers=RESPONSE_HEADERS)
+
+    @router.post("/api/integrations/notes/v1/events:batch")
+    async def batch(request: Request):
+        raw, _ = await prepare(request, maximum=MAX_BATCH_BYTES)
+        integration = await hmac_auth.authenticate(request, raw)
+        return await run_in_threadpool(ingest, integration, raw)
+
+    def page(member, **filters):
+        # A page can contain up to 100 annotations. Encode on the same worker
+        # as the private read, after the snapshot and all its handles close.
+        return JSONResponse(service.list_items(member, **filters), headers=RESPONSE_HEADERS)
 
     @router.get("/api/notes/v1/items")
     async def list_items(request: Request):
@@ -152,8 +161,8 @@ def build_agent_notes_router(
         report = uuid_value(params["reportId"]) if "reportId" in params else None
         tombstones = params.get("includeTombstones", "false")
         require(tombstones in {"true", "false"})
-        response = await run_in_threadpool(
-            service.list_items,
+        return await run_in_threadpool(
+            page,
             member,
             source=source,
             project=project,
@@ -164,7 +173,6 @@ def build_agent_notes_router(
             session_id=uuid_value(params["sessionId"]) if "sessionId" in params else None,
             external_access=bool(request.headers.get("authorization")),
         )
-        return JSONResponse(response, headers=RESPONSE_HEADERS)
 
     @router.api_route(
         "/api/notes/v1/items/{external_note_id:path}", methods=["GET", "PUT", "DELETE"]
@@ -255,8 +263,8 @@ def build_agent_notes_router(
             raise NotesError(400, "invalid_request")
         identity = {"kind": "workbench_user_id", "value": uuid_value(params["owner_user_id"])}
         member = await run_in_threadpool(service.resolve_identity, integration, identity)
-        response = await run_in_threadpool(
-            service.list_items,
+        return await run_in_threadpool(
+            page,
             member,
             source=integration.source_app,
             tombstones=True,
@@ -264,7 +272,6 @@ def build_agent_notes_router(
             cursor=params.get("since_cursor"),
             integration=integration.integration_id,
         )
-        return JSONResponse(response, headers=RESPONSE_HEADERS)
 
     add_memories_routes(router, service)
 
@@ -287,6 +294,4 @@ def build_agent_notes_router(
             methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             include_in_schema=False,
         )
-    router.service = service
-    router.hmac_auth = hmac_auth
     return router

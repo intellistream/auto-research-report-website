@@ -451,8 +451,16 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
       tool: example === "summary" ? "decompose_report" : "compare_reports", arguments: {},
       references: selected.map(reportId => ({ reportId, reportVersion: v4.reportVersions[reportId], studyId: v4.studyId })),
     });
-    await screen.findByText("离线集成回答：嵌套证据已核对。", {}, { timeout: 15000 });
-    expect((await agent.getSession(session.sessionId)).turns?.[0]?.state).toBe("completed");
+    // A delta can render before the terminal event and its durable settlement.
+    const saved = await waitFor(async () => {
+      const detail = await agent.getSession(session.sessionId);
+      expect(detail.turns?.[0]?.state).toBe("completed");
+      const answer = detail.messages.find(item => item.role === "assistant");
+      expect(answer?.body).toBeTruthy();
+      return answer!;
+    }, { timeout: 15000 });
+    await screen.findByText(saved.body, {}, { timeout: LIVE_UI_TIMEOUT });
+    expect(jar.requests(/\/turns$/, "POST")).toHaveLength(1);
   }, 30000);
   it.each(["decompose_report", "compare_reports"] as const)("executes the real read-only %s skill over live SSE without Track 1 charges", async skill => {
     const { agent, stream } = clients(); const before = await agent.getUsage();

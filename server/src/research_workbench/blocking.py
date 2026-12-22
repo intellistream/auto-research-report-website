@@ -14,6 +14,11 @@ async def drain_thread(function, *args, on_cancel=None, executor=None):
     thread. Closing its file descriptor early can redirect I/O to a reused fd.
     """
     task = asyncio.get_running_loop().run_in_executor(executor, copy_context().run, function, *args)
+    return await drain_future(task, on_cancel=on_cancel)
+
+
+async def drain_future(task, *, on_cancel=None):
+    """Do not pass cancellation into a resource owner's unfinished cleanup."""
     try:
         # Waiting on the set only cancels this wait. In Python 3.14 a
         # cancelled shield wrapper can report the worker's late exception

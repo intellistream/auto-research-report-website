@@ -21,7 +21,6 @@ from research_workbench.agent_skills.material_manifest import (
 from research_workbench.agent_skills.material_manifest_api import build_material_manifest_router
 from research_workbench.agent_storage import apply_report_cold_archive, purge_deleted_report
 from research_workbench.auth.security import cookie, fingerprint
-from research_workbench.public_content_source import PublicSourceResolver
 from research_workbench.research_contracts import compute_manifest_digest
 
 env, evidence, no_network = pins.env, pins.evidence, pins.no_network
@@ -39,20 +38,10 @@ def manifests(evidence, env):
             ).fetchone()
         return env.members[row[0]] if row else None
 
-    runtime = SimpleNamespace(
-        authenticate=evidence.store.authenticate,
-        service=SimpleNamespace(
-            kb_store=env.kb,
-            ledger=evidence.store.ledger,
-            control_store=env.control,
-        ),
-    )
     router = build_material_manifest_router(
-        runtime_router=runtime,
+        access=evidence.store.session_access,
+        resolver=evidence.store.resolver,
         member_dependency=member,
-        research_store=env.research,
-        public_resolver=PublicSourceResolver(evidence.static),
-        clock=env.clock,
     )
     evidence.client.app.include_router(router)
     evidence.manifests = router.service
@@ -593,11 +582,7 @@ def test_closed_cross_owner_and_cross_service_contexts_rejected(manifests, env, 
     service = manifests.manifests
     if consume:
         gate(manifests, view)
-    runtime = SimpleNamespace(
-        authenticate=service.authenticate,
-        service=SimpleNamespace(kb_store=env.kb, control_store=env.control, ledger=service.ledger),
-    )
-    another = MaterialManifestStore(runtime, env.research, service.resolver, clock=env.clock)
+    another = MaterialManifestStore(service.session_access, service.resolver)
     with service.writer_transaction(
         owner=OWNER, authz_version=1, auth_session_hash=fingerprint(env.tokens[OWNER])
     ) as writer:

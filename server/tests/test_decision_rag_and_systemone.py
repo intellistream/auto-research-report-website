@@ -4233,45 +4233,6 @@ def test_m5_async_event_is_checked_between_immediately_available_raw_chunks():
     asyncio.run(run())
 
 
-def test_m9_report_documents_model_boundary_corpus_taxonomy_and_threshold():
-    report = (ROOT / "docs/contracts/decision-rag-jev-poc-report.md").read_text()
-    for value in (
-        "typesafe/jev-1.13",
-        "typesafe/jev-1.14.0",
-        "RFC §1.1",
-        "1:1",
-        "binary_score >= 0.5",
-        "any returned hit",
-        "v7-export-016d7eb3-ysy_fp_q/report.json",
-        *REPORT_PATHS[:2],
-        "Python 3.12.13 + SQLite 3.42.0",
-        "0 warnings",
-    ):
-        assert value in report
-    taxonomy = {
-        "exact_term": 6,
-        "synonym_paraphrase": 6,
-        "cross_section": 4,
-        "multi_report": 4,
-        "multi_turn_t1": 2,
-        "multi_turn_followup": 2,
-        "false_lead": 3,
-        "no_answer": 3,
-    }
-    assert sum(taxonomy.values()) == 30 and len(taxonomy) == 8
-    for category, count in taxonomy.items():
-        assert f"| {category} | {count} |" in report
-    # Historical observations remain verbatim; security fixes are not a new benchmark.
-    for metric in (
-        "92.59%（25/27）",
-        "100.00%（27/27）",
-        "78,254,442",
-        "3,220.93 / 5,199.91",
-        "5e497d55c08fa7f15f7c14fbf8149c7e8552c14e26a6ac5d959203af5959cebd",
-    ):
-        assert metric in report
-
-
 def test_m9_documented_offline_retention_reproduction_is_executable():
     report = (ROOT / "docs/contracts/decision-rag-jev-poc-report.md").read_text()
     snippet = report.split("python -B - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]

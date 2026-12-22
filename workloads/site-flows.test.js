@@ -191,3 +191,14 @@ it("keeps the collector restricted to the selected business fields",()=>{
   expect(()=>collector(["queue_ms"],"all")).toThrow();
   expect(()=>collector([],"all")).toThrow();
 });
+
+it("keeps first-token observations distinct from completed generations",()=>{
+  const h="a".repeat(64),id="2".repeat(32);
+  const r={version:3,diagnostic:"prefill-1",at_limit:1,input_tokens:65,submitted:3,finished:3,study:id,run:id,
+    config:h,plan:h,inputs:h,environment:h,conditions:h,result:h,arm:"off",mod:"baseline",group:null,planned:3,
+    success:2,correct:null,ttft_ms:3,tpot_ms:null,tail_ms:4,output_tokens:2,elapsed_ns:5000000,goal:"ttft:30"};
+  expect(checkRecord(r)).toEqual(r);
+  for(const patch of [{version:2},{at_limit:3},{diagnostic:null},{correct:0},{goal:"correct:100"},{input_tokens:1},{tpot_ms:0},{output_tokens:3}]){
+    expect(()=>checkRecord({...r,...patch})).toThrow();
+  }
+});

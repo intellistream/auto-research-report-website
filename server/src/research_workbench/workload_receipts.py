@@ -26,7 +26,10 @@ class Receipt(BaseModel):
     """No raw events, text, hostnames, arbitrary notes, credentials or user-supplied owner."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    version: Literal[1, 2]
+    version: Literal[1, 2, 3]
+    diagnostic: Literal["prefill-1"] | None = None
+    at_limit: Annotated[int, Field(ge=0, le=5000)] | None = None
+    input_tokens: Annotated[int, Field(ge=0, le=10**12)] | None = None
     submitted: Annotated[int, Field(ge=1, le=5000)] | None = None
     finished: Annotated[int, Field(ge=1, le=5000)] | None = None
     goal: (
@@ -58,9 +61,25 @@ class Receipt(BaseModel):
 
     @model_validator(mode="after")
     def counts(self):
+        if self.version == 3:
+            if (
+                self.diagnostic != "prefill-1"
+                or self.at_limit is None
+                or self.at_limit > self.success
+                or self.input_tokens is None
+                or not self.success <= self.input_tokens <= self.success * 1048576
+                or self.output_tokens != self.success
+                or self.tpot_ms is not None
+                or self.correct is not None
+                or self.goal
+                and not self.goal.startswith(("ttft:", "success:", "tail:"))
+            ):
+                raise ValueError("Invalid first-token diagnostic")
+        elif self.model_fields_set & {"diagnostic", "at_limit", "input_tokens"}:
+            raise ValueError("Unexpected diagnostic fields")
         if self.goal:
             metric, limit = self.goal.split(":")
-            if self.version != 2 or (metric in {"success", "correct"} and int(limit) > 100):
+            if self.version == 1 or (metric in {"success", "correct"} and int(limit) > 100):
                 raise ValueError("Invalid expected result")
         if self.version == 1:
             # A legacy summary cannot distinguish an error from a request never sent.
@@ -176,8 +195,11 @@ def connect(path, *, create=False):
 
 def normalized(receipt):
     return {
-        **receipt.model_dump(exclude={"goal"} if receipt.goal is None else set()),
-        "version": 2,
+        **receipt.model_dump(
+            exclude=({"goal"} if receipt.goal is None else set())
+            | ({"diagnostic", "at_limit", "input_tokens"} if receipt.version != 3 else set())
+        ),
+        "version": max(receipt.version, 2),
         "submitted": receipt.planned,
         "finished": receipt.planned,
     }
@@ -205,14 +227,19 @@ def save(path, owner, receipt):
                 # A member can replace an ambiguous v1 summary only with a complete
                 # report for the identical run, result and measurements.
                 raw = json.loads(prior[0])
-                if raw.get("version") != 1 or raw != {
-                    **receipt.model_dump(
-                        exclude={"submitted", "finished", "goal"}
-                        if receipt.goal is None
-                        else {"submitted", "finished"}
-                    ),
-                    "version": 1,
-                }:
+                if (
+                    receipt.version == 3
+                    or raw.get("version") != 1
+                    or raw
+                    != {
+                        **{
+                            k: v
+                            for k, v in normalized(receipt).items()
+                            if k not in {"submitted", "finished"}
+                        },
+                        "version": 1,
+                    }
+                ):
                     raise HTTPException(409) from None
                 db.execute(
                     "UPDATE wb_workload_receipts SET payload=? WHERE owner=? AND run=?",

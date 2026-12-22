@@ -21,3 +21,34 @@ def test_goal_roundtrip_and_conflicts(tmp_path):
     for bad in ("success:101", "correct:0", "x:20", "tail:-1", "ttft:1.5"):
         with pytest.raises(ValueError):
             Receipt(**d, goal=bad)
+
+
+def test_diagnostic_requires_single_token_evidence(tmp_path):
+    d = receipt()
+    d.update(
+        version=3,
+        diagnostic="prefill-1",
+        at_limit=1,
+        input_tokens=78,
+        output_tokens=2,
+        success=2,
+        tpot_ms=None,
+        correct=None,
+        goal="ttft:300",
+    )
+    r = Receipt(**d)
+    assert normalized(r) == d
+    assert not save(tmp_path / "records.sqlite", "r", r)["duplicate"]
+    assert save(tmp_path / "records.sqlite", "r", r)["duplicate"]
+    for change in (
+        {"at_limit": 3},
+        {"diagnostic": None},
+        {"version": 2},
+        {"input_tokens": 1},
+        {"correct": 1},
+        {"goal": "throughput:10"},
+        {"output_tokens": 3},
+        {"tpot_ms": 0},
+    ):
+        with pytest.raises(ValueError):
+            Receipt(**{**d, **change})

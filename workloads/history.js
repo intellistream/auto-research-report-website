@@ -15,30 +15,38 @@ const channel=()=>workspace?.Studio?.research?.db?.()||workspace?.studioSnapshot
 export function checkRecord(r){
   ensure(r&&Object.getPrototypeOf(r)===Object.prototype);
   const fields="version study run config plan inputs environment conditions result arm mod group planned success correct ttft_ms tpot_ms tail_ms output_tokens elapsed_ns".split(" ");
-  if(r.version===2)fields.push("submitted","finished");
+  if(r.version===3)fields.push("diagnostic","at_limit","input_tokens");
+  if(r.version>=2)fields.push("submitted","finished");
   if(Object.hasOwn(r,"goal")){
-    ensure(r.version===2&&typeof r.goal==="string"&&/^(success|correct|ttft|throughput|tail):[1-9][0-9]{0,8}$/.test(r.goal),"实验目标格式无效。");
+    ensure(r.version>=2&&typeof r.goal==="string"&&/^(success|correct|ttft|throughput|tail):[1-9][0-9]{0,8}$/.test(r.goal),"实验目标格式无效。");
     if(/^(success|correct):/.test(r.goal))ensure(+r.goal.split(":")[1]<=100,"百分比不能超过 100。");
     fields.push("goal");
   }
-  ensure(Object.keys(r).length===fields.length&&fields.every(k=>Object.hasOwn(r,k))&&[1,2].includes(r.version));
+  ensure(Object.keys(r).length===fields.length&&fields.every(k=>Object.hasOwn(r,k))&&[1,2,3].includes(r.version));
   ensure(eligible(r.study)&&eligible(r.run)&&["config","plan","inputs","environment","conditions","result"].every(k=>hex(r[k])));
   ensure(typeof r.mod==="string"&&/^[a-z0-9-]{1,128}$/.test(r.mod)&&["off","on"].includes(r.arm)&&!(r.mod==="baseline"&&r.arm==="on"));
   ensure(r.group===null||typeof r.group==="string"&&/^[a-zA-Z0-9_.-]{1,128}$/.test(r.group));
   const count=(v,max)=>Number.isSafeInteger(v)&&v>=0&&v<=max;
   ensure(count(r.planned,5000)&&r.planned&&count(r.success,r.planned)&&(r.correct===null||count(r.correct,r.success)));
   ensure(count(r.output_tokens,1e12)&&count(r.elapsed_ns,Number.MAX_SAFE_INTEGER)&&r.elapsed_ns>0);
-  ensure(r.version===2?r.submitted===r.planned&&r.finished===r.planned:r.success===r.planned,
+  if(r.version===3){
+    ensure(r.diagnostic==="prefill-1"&&count(r.at_limit,r.success)&&count(r.input_tokens,1048576*r.success)&&r.input_tokens>=r.success);
+    ensure(r.correct===null&&r.tpot_ms===null&&r.output_tokens===r.success&&(!r.goal||/^(ttft|tail|success):/.test(r.goal)));
+  }
+  ensure(r.version>=2?r.submitted===r.planned&&r.finished===r.planned:r.success===r.planned,
     r.version===1?"旧摘要无法区分未发送和请求失败，请改用完整报告。":"有请求尚未发送或结束，请在本机核对详细报告。");
   ensure(r.output_tokens>=r.success);
   const times=[r.ttft_ms,r.tail_ms,r.tpot_ms];
   ensure(times.every(v=>v===null||Number.isFinite(v)&&v>=0&&v<=1e12));
   ensure(r.success?r.ttft_ms!==null&&r.tail_ms!==null:!r.output_tokens&&times.every(n=>n===null));
-  return {...r,version:2,submitted:r.planned,finished:r.planned};
+  return {...r,version:Math.max(2,r.version),submitted:r.planned,finished:r.planned};
 }
 
 function compact(report){
-  const ok=report.rows.filter(r=>r[8]==="ok"), sent=report.rows.filter(r=>r[2]!=null);
+  const diagnostic=Object.hasOwn(report,"diagnostic");
+  if(diagnostic)ensure(report.diagnostic==="prefill-1"&&report.score===null);
+  const ok=report.rows.filter(r=>r[8]==="ok"||(diagnostic&&r[8]==="truncated")), sent=report.rows.filter(r=>r[2]!=null);
+  if(diagnostic)ensure(ok.every(r=>r[6]===1&&r[3]===r[4]));
   const pct=(numbers,p)=>{
     if(!numbers.length)return null;
     const v=numbers.sort((x,y)=>x-y)[Math.ceil(p*numbers.length)-1];
@@ -46,7 +54,8 @@ function compact(report){
   };
   return checkRecord({
     ...(Object.hasOwn(report,"goal")?{goal:report.goal}:{}),
-    version:2,submitted:sent.length,finished:sent.filter(r=>r[5]!=null).length,study:report.study||report.run,run:report.run,config:report.config,plan:report.plan,
+    ...(diagnostic?{version:3,diagnostic:"prefill-1",at_limit:ok.filter(r=>r[8]==="truncated").length,input_tokens:ok.reduce((n,r)=>n+r[0],0)}:{version:2}),
+    submitted:sent.length,finished:sent.filter(r=>r[5]!=null).length,study:report.study||report.run,run:report.run,config:report.config,plan:report.plan,
     inputs:report.inputs,environment:report.environment,conditions:report.conditions,result:report.result_sha256,
     arm:report.arm,mod:report.mod,group:report.group,planned:report.rows.length,success:ok.length,
     correct:report.score?(report.score.outcomes.correct??0):null,
@@ -107,7 +116,7 @@ export function assessment(r){
   if(!r.goal)return ["未设预期","这次实验没有记录目标。"];
   const [key,value]=r.goal.split(":"), limit=Number(value);
   const [name,actual,unit,lower]={
-    success:["请求成功率",100*r.success/r.planned,"%"],
+    success:[r.version===3?"首字观测率":"请求成功率",100*r.success/r.planned,"%"],
     correct:["任务正确率",r.correct===null?null:100*r.correct/r.planned,"%"],
     ttft:["首字延迟 P50",r.ttft_ms," ms",true],
     tail:["端到端 P95",r.tail_ms," ms",true],
@@ -127,11 +136,11 @@ function groupName(value){
   return ({baseline:"基线组",contrast:"对照组",concentrated:"集中访问组",interleaved:"交替访问组",candidate:"候选组",constructed:"构造组",evaluation:"共用输入组"})[name]||value;
 }
 function rowContent(r){
-  return '<div class="record-stats">'+[
-    ["成功 / 计划", r.success+" / "+r.planned],
+  return (r.version===3?'<p><strong>单 token 首字诊断</strong> · 仅统计收到首个 token 的请求，含达到上限的请求。未评估回答质量。</p>':'')+'<div class="record-stats">'+[
+    [r.version===3?"首字观测 / 计划":"成功 / 计划", r.success+" / "+r.planned],
     ["首字 P50",r.ttft_ms==null?"未知":metric(r.ttft_ms)+" ms"],
-    ["输出吞吐",r.elapsed_ns?metric(r.output_tokens*1e9/r.elapsed_ns)+" token/s":"未知"],
-    ["正确率",r.correct==null?"未评分":metric(100*r.correct/r.planned)+"%"]
+    r.version===3?["有效输入",metric(r.input_tokens)+" token"]:["输出吞吐",r.elapsed_ns?metric(r.output_tokens*1e9/r.elapsed_ns)+" token/s":"未知"],
+    r.version===3?["达到输出上限",r.at_limit+" 条"]:["正确率",r.correct==null?"未评分":metric(100*r.correct/r.planned)+"%"]
   ].map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join("")+'</div>'+
     (r.success<r.planned?'<p>未成功 '+(r.planned-r.success)+' 条。'+(r.success?'延迟仅统计成功请求。':'')+'</p>':'');
 }

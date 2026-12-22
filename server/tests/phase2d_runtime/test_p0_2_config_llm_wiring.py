@@ -188,43 +188,19 @@ def test_notes_primary_keys_override_aliases_and_allow_provider_json(tmp_path):
     assert SECRET not in repr(config)
 
 
-@pytest.mark.parametrize("location", ["package", "submodule"])
-def test_track3_secret_resolver_uses_from_env(tmp_path, monkeypatch, location):
-    from types import ModuleType
-
-    import research_workbench.agent_notes as notes
-
+def test_notes_secret_resolver_combines_inline_and_rotated_file_keys(tmp_path):
     path = tmp_path / "keys.json"
     path.write_text(json.dumps({"provider": {"v1": SECRET}}))
     path.chmod(0o600)
     config = NotesConfig(secret_file=path, hmac_secrets=json.dumps({"provider": {"v2": SECRET}}))
-    resolved = object()
-
-    class Resolver:
-        @classmethod
-        def from_env(cls, env, *, secrets_file):
-            assert secrets_file == path
-            assert env["WORKBENCH_NOTES_SECRETS_FILE"] == str(path)
-            assert json.loads(env["WORKBENCH_NOTES_SECRETS_JSON"])["provider"]["v2"] == SECRET
-            return resolved
-
-    module = notes
-    if location == "package":
-        from research_workbench.agent_runtime import workers
-
-        original = workers.optional_module
-        monkeypatch.setattr(
-            workers,
-            "optional_module",
-            lambda name: None
-            if name == "research_workbench.agent_notes.secret_resolver"
-            else original(name),
-        )
-    if location == "submodule":
-        module = ModuleType("research_workbench.agent_notes.secret_resolver")
-        monkeypatch.setitem(sys.modules, module.__name__, module)
-    monkeypatch.setattr(module, "EnvOrFileIntegrationSecretResolver", Resolver, raising=False)
-    assert build_notes_secret_resolver(config) is resolved
+    resolve = build_notes_secret_resolver(config)
+    assert resolve("provider", "v1") == resolve("provider", "v2") == SECRET.encode()
+    replacement = tmp_path / "new.json"
+    replacement.write_text(json.dumps({"provider": {"v1": "k" * 40}}))
+    replacement.chmod(0o600)
+    replacement.replace(path)
+    assert resolve("provider", "v1") == b"k" * 40
+    assert resolve("provider", "v2") == SECRET.encode()
 
 
 @pytest.mark.parametrize(

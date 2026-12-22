@@ -88,8 +88,9 @@ def context_fixture(env, turn, monkeypatch):
     from research_workbench.agent_runtime import context_work
 
     @contextmanager
-    def portable_worker(worker, stores, states):
+    def portable_worker(worker, stores, states, owner):
         # Each portable SQL transaction already opens its own thread-local connection.
+        assert owner == OWNER
         yield worker
 
     monkeypatch.setattr(context_work, "worker_view", portable_worker)
@@ -566,14 +567,10 @@ def test_feedback_revocation_before_fallback_prevents_second_consumption(sql_env
 
 
 @pytest.mark.parametrize("mode", ["off", "primary"])
-def test_app_assembly_preserves_legacy_signatures_until_primary(monkeypatch, mode):
-    """Execute actual assembly statements without Linux-only store/watch startup."""
-    import ast
-    import inspect
-
-    from research_workbench import app as host
-    from research_workbench import feedback_ai
+def test_all_clients_use_the_selected_provider_and_close_once(monkeypatch, mode):
+    from research_workbench.agent_backend import AgentOptions, open_clients, skill_executor
     from research_workbench.agent_runtime.model_provider_policy import Gennova9470Settings
+    from research_workbench.lifespan import WorkbenchLifetime
 
     settings = active_settings() if mode == "primary" else Gennova9470Settings()
     config = SimpleNamespace(
@@ -581,87 +578,45 @@ def test_app_assembly_preserves_legacy_signatures_until_primary(monkeypatch, mod
         memory_extraction=object(),
         gennova_9470=settings,
     )
-    calls = []
+    expected = settings if mode == "primary" else None
+    options = AgentOptions(
+        heartbeat_seconds=1,
+        disconnect_grace_seconds=1,
+        outbox_interval=30,
+        systemone_client=object(),
+    )
+    created = []
 
-    def answer(config):
-        calls.append(("answer", config))
-        return SimpleNamespace(config=config)
+    class Client:
+        def __init__(self, config, *, gennova_9470=None):
+            assert gennova_9470 is expected
+            self.config, self.closed = config, 0
+            created.append(self)
 
-    def memory(config, extraction):
-        calls.append(("memory", config, extraction))
-        return object()
+        async def aclose(self):
+            self.closed += 1
 
-    def skill(service, config):
-        calls.append(("skill", service, config))
-        return object()
+    def memory(answer, extraction, **kwargs):
+        assert extraction is config.memory_extraction
+        return Client(answer, **kwargs)
 
-    if mode == "primary":
-        legacy_answer, legacy_memory, legacy_skill = answer, memory, skill
+    def skill(service, answer, *, gennova_9470=None):
+        assert answer == config.answer_llm and gennova_9470 is expected
+        return service
 
-        def answer(config, *, gennova_9470):
-            assert gennova_9470 is settings
-            return legacy_answer(config)
-
-        def memory(config, extraction, *, gennova_9470):
-            assert gennova_9470 is settings
-            return legacy_memory(config, extraction)
-
-        def skill(service, config, *, gennova_9470):
-            assert gennova_9470 is settings
-            return legacy_skill(service, config)
-
-    def feedback(store, resolver, client, wallet):
-        calls.append(("feedback", store, resolver, client, wallet))
-        return object()
-
-    monkeypatch.setattr(answer_llm, "build_configured_answer_client", answer)
+    monkeypatch.setattr(answer_llm, "build_configured_answer_client", Client)
     monkeypatch.setattr(memory_extraction, "create_client", memory)
     monkeypatch.setattr(nature, "NatureSkillExecutor", skill)
-    monkeypatch.setattr(feedback_ai, "FeedbackAI", feedback)
-    tree = ast.parse(inspect.getsource(host.create_app))
-    options = next(
-        node
-        for node in tree.body[0].body
-        if isinstance(node, ast.Assign)
-        and any(
-            isinstance(target, ast.Name) and target.id == "gennova_options"
-            for target in node.targets
-        )
-    )
-    constructors = {
-        "build_configured_answer_client": answer_llm.build_configured_answer_client,
-        "create_client": memory_extraction.create_client,
-        "NatureSkillExecutor": nature.NatureSkillExecutor,
-        "FeedbackAI": feedback_ai.FeedbackAI,
-    }
-    assembly = sorted(
-        (
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Name)
-            and node.value.func.id in constructors
-        ),
-        key=lambda node: node.lineno,
-    )
-    assert len(assembly) == 5  # Answer, memory, feedback client/AI, skills.
-    service, store, resolver, wallet = object(), object(), object(), object()
-    namespace = dict(
-        constructors,
-        config=config,
-        replace=replace,
-        skill_runs_router=SimpleNamespace(service=service, runner=SimpleNamespace()),
-        runtime_router=SimpleNamespace(service=SimpleNamespace(feedback_store=store)),
-        notes_router=SimpleNamespace(service=SimpleNamespace(public_source_resolver=resolver)),
-        application=SimpleNamespace(state=SimpleNamespace(site_budget=wallet)),
-    )
-    program = ast.Module(body=[options, *assembly], type_ignores=[])
-    exec(compile(program, host.__file__, "exec"), namespace)
-    assert namespace["gennova_options"] == ({"gennova_9470": settings} if mode == "primary" else {})
-    assert [call[0] for call in calls] == ["answer", "memory", "answer", "feedback", "skill"]
-    assert calls[0][1] is config.answer_llm
-    assert calls[1][1:] == (config.answer_llm, config.memory_extraction)
-    assert calls[2][1] == replace(config.answer_llm, max_tokens=4096)
-    assert calls[3][1:] == (store, resolver, namespace["feedback_client"], wallet)
-    assert calls[4][1:] == (service, config.answer_llm)
+
+    async def exercise():
+        async with WorkbenchLifetime(SimpleNamespace(state=SimpleNamespace())) as life:
+            clients = open_clients(life, config, options)
+            assert clients.answer is not None and clients.decision is options.systemone_client
+            assert clients.feedback.config == replace(config.answer_llm, max_tokens=4096)
+            assert clients.memory.config == config.answer_llm
+            assert not any(client.closed for client in created)
+            service = object()
+            assert skill_executor(service, config) is service
+
+    asyncio.run(exercise())
+    assert created and all(client.closed == 1 for client in created)

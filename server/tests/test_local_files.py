@@ -26,22 +26,9 @@ SAMPLE = (
 @pytest.fixture
 def files(env):
     app, runtime = harness.app_for(env)
-    # Keep the actual runtime authentication closure rather than an upload bypass.
-    from research_workbench.agent_runtime.api import build_agent_runtime_router
-
-    runtime_router = build_agent_runtime_router(
-        member_dependency=lambda: env.members[OWNER],
-        control_store=env.control,
-        kb_store=env.kb,
-        clock=env.clock,
-        auth_config=AuthConfig(harness.ORIGIN),
-    )
     router = build_local_files_router(
-        runtime_router=runtime_router,
+        access=runtime.access,
         member_dependency=lambda: env.members[OWNER],
-        control_store=env.control,
-        kb_store=env.kb,
-        clock=env.clock,
         tree_cache=runtime.tree_cache,
     )
     app.include_router(router)
@@ -51,7 +38,6 @@ def files(env):
     with TestClient(app, base_url=harness.ORIGIN, headers=harness.headers(env)) as client:
         yield client, router.service, LocalFileWorker(router.service), runtime, session
         client.portal.call(runtime.aclose)
-        client.portal.call(runtime_router.service.aclose)
 
 
 def upload(files, text=SAMPLE, filename="sample.txt", **options):
@@ -496,32 +482,21 @@ def test_admin_limits_authorization_and_new_limits_visible(files, env):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from research_workbench.agent_runtime.api import build_agent_runtime_router
-
     settings = json.loads(json.dumps(DEFAULT_LIMITS))
     settings["singleFileBytes"]["txt"] = 42
     denied = files[0].request("PUT", "/api/admin/local-files/limits", json=settings)
     assert denied.status_code == 403
     app = FastAPI()
-    runtime = build_agent_runtime_router(
-        member_dependency=lambda: env.members[ADMIN],
-        control_store=env.control,
-        kb_store=env.kb,
-        clock=env.clock,
-        auth_config=AuthConfig(harness.ORIGIN),
-    )
+    from research_workbench.agent_runtime.access import AgentAccess
+
     local = build_local_files_router(
-        runtime_router=runtime,
+        access=AgentAccess(env.ledger, AuthConfig(harness.ORIGIN)),
         member_dependency=lambda: env.members[ADMIN],
-        control_store=env.control,
-        kb_store=env.kb,
-        clock=env.clock,
     )
     app.include_router(local)
     with TestClient(app, base_url=harness.ORIGIN, headers=harness.headers(env, ADMIN)) as client:
         saved = client.put("/api/admin/local-files/limits", json=settings)
         assert saved.status_code == 200, saved.text
-        client.portal.call(runtime.service.aclose)
     assert (
         files[0].get("/api/agent/local-files/limits").json()["limits"]["singleFileBytes"]["txt"]
         == 42
