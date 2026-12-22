@@ -15,6 +15,7 @@ import gc
 import json
 import multiprocessing
 import random
+import shutil
 import sys
 import tempfile
 import threading
@@ -38,11 +39,12 @@ from research_workbench.agent_storage.writer_metrics import (
 )
 from research_workbench.auth.passwords import hash_password
 from research_workbench.auth.security import csrf_token
+from research_workbench.scheduling import MODES
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "server/tests"))
-from benchmarks.phase2d.run import latency_summary, process_sample  # noqa: E402
+from benchmarks.phase2d.run import latency_summary, percentile, process_sample  # noqa: E402
 from phase2c_http_fixture import offline_workbench  # noqa: E402
 
 
@@ -80,11 +82,17 @@ def seed(app, config, users, size):
 
 
 def resources():
-    return {**process_sample(), "threads": threading.active_count()}
+    return {
+        **process_sample(),
+        "threads": threading.active_count(),
+        "disk_free_bytes": shutil.disk_usage(tempfile.gettempdir()).free,
+    }
 
 
-async def server(pipe, root, users, size):
-    async with offline_workbench(root, 4, accelerated=False) as (
+async def server(pipe, root, users, size, scheduling):
+    async with offline_workbench(
+        root, 4, accelerated=False, http_scheduling=scheduling
+    ) as (
         app,
         listener,
         origin,
@@ -152,26 +160,32 @@ async def server(pipe, root, users, size):
             await asyncio.gather(poller, return_exceptions=True)
             uv.should_exit = True
             await task
+
+
+def run_server(pipe, root, users, size, scheduling):
+    with pipe:
+        asyncio.run(server(pipe, root, users, size, scheduling))
+        # Include loop-owned executors and transports in the drain measurement.
         gc.collect()
         pipe.send(resources())
-
-
-def run_server(pipe, root, users, size):
-    with pipe:
-        asyncio.run(server(pipe, root, users, size))
 
 
 class Window:
     def __init__(self):
         self.latency = defaultdict(list)
+        self.first_event = []
         self.errors = Counter()
         self.refused = Counter()
 
     async def request(self, client, label, url, *, method="GET", **kwargs):
         start = monotonic()
         try:
-            response = await client.request(method, url, **kwargs)
-        except httpx.HTTPError as error:
+            if label == "stream":
+                async with asyncio.timeout(60):
+                    response = await self.read_stream(client, url, start)
+            else:
+                response = await client.request(method, url, **kwargs)
+        except (httpx.HTTPError, TimeoutError) as error:
             self.errors[f"{label}/{type(error).__name__}"] += 1
             return None
         finally:
@@ -197,6 +211,30 @@ class Window:
             self.errors[name] += 1
         return None
 
+    async def read_stream(self, client, url, start):
+        async with client.stream("GET", url) as response:
+            if not response.is_success:
+                await response.aread()
+                return response
+            frames = bytearray()
+            seen = False
+            async for chunk in response.aiter_bytes():
+                frames.extend(chunk)
+                if len(frames) > 8 * 1024 * 1024:
+                    raise ValueError("unexpectedly large fixture stream")
+                if not seen:
+                    prefix = frames.replace(b"\r\n", b"\n")
+                    if b"event: " in prefix.rpartition(b"\n\n")[0]:
+                        self.first_event.append((monotonic() - start) * 1000)
+                        seen = True
+            # aiter_bytes has already decoded the body. Keep only the type
+            # for the independent ordering and settlement check.
+            return httpx.Response(
+                response.status_code,
+                headers={"Content-Type": response.headers.get("content-type", "")},
+                content=bytes(frames),
+            )
+
     def report(self, elapsed, sample):
         count = sum(map(len, self.latency.values()))
         latencies = {k: latency_summary(v) for k, v in sorted(self.latency.items())}
@@ -209,7 +247,10 @@ class Window:
             ),
             errors=self.errors,
             refused=self.refused,
-            read_ms=latency_summary(read),
+            read_ms=dict(latency_summary(read), p75=percentile(read, 0.75)),
+            first_event_ms=dict(
+                latency_summary(self.first_event), count=len(self.first_event)
+            ),
             routes={
                 k: [len(self.latency[k]), round(v["p95"], 2), round(v["p99"], 2)]
                 for k, v in latencies.items()
@@ -455,6 +496,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--users", nargs="+", type=int, default=[1, 4, 8, 16, 32])
     parser.add_argument("--size", type=int, default=21)
+    parser.add_argument("--scheduling", choices=MODES, default="default")
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--report-seconds", type=int, default=60)
     parser.add_argument("--pause-ms", type=int, default=100)
@@ -484,7 +526,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="workbench-mixed-") as folder:
         pipe, child = ctx.Pipe()
         process = ctx.Process(
-            target=run_server, args=(child, Path(folder), max(args.users), args.size)
+            target=run_server,
+            args=(child, Path(folder), max(args.users), args.size, args.scheduling),
         )
         process.start()
         child.close()

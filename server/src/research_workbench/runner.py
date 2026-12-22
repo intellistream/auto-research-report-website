@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 CONFIG_KEYS = {
+    "WORKBENCH_HTTP_SCHEDULING",
     "WORKBENCH_GENNOVA_9470_MODE",
     "WORKBENCH_GENNOVA_9470_API_KEY_FILE",
     "WORKBENCH_LOCAL_ONLY",
@@ -198,6 +199,10 @@ def load_configuration(path):
         )
     ):
         raise ValueError("unsupported configuration")
+    from research_workbench.scheduling import MODES
+
+    if config.get("WORKBENCH_HTTP_SCHEDULING", "default") not in MODES:
+        raise ValueError("unsupported HTTP scheduling mode")
     mode = config.get("WORKBENCH_GENNOVA_9470_MODE", "off")
     if mode not in {"off", "primary"}:
         raise ValueError("invalid_gennova_mode")
@@ -260,6 +265,7 @@ def main(argv=None):
             settings["WORKBENCH_CHAT_SOCKET"] = (
                 read_private_file(chat_socket_file, max_bytes=256).decode("utf-8").strip()
             )
+        scheduling = settings.pop("WORKBENCH_HTTP_SCHEDULING", "default")
         environment = runtime_environment(settings)
         os.environ.clear()
         os.environ.update(environment)
@@ -310,7 +316,7 @@ def main(argv=None):
         from research_workbench.app import create_app
 
         uvicorn.run(
-            create_app(config=config, auth_config=auth),
+            create_app(config=config, auth_config=auth, http_scheduling=scheduling),
             host="127.0.0.1",
             port=args.port,
             workers=1,

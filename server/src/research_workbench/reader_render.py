@@ -9,6 +9,7 @@ from tempfile import TemporaryFile
 
 from .reader_index import encode
 from .report_release import ReleaseValidationError, strict_json_loads, valid_day
+from .scheduling import native_capacity
 
 # Old versions and unusually large reports remain available on demand.
 MAX_DAYS = 90
@@ -27,6 +28,7 @@ def _input():
             yield data
 
 
+@native_capacity()
 def render(node, program, seed, read):
     pages = [{"path": "/"}, {"path": "/reports"}, {"path": "/topics"}]
     total = 0

@@ -228,3 +228,36 @@ checks in `scripts/tests/reader-delivery.node.mjs`. Compare the current report
 date and version to the active reports release after sync. A changed snapshot
 invalidates old lookup keys with HTTP 409. Restore the entire previous release
 if activation fails, retaining report data and recovery material.
+
+## Optional HTTP worker scheduling
+
+Leave `WORKBENCH_HTTP_SCHEDULING` unset for system scheduling. On a dedicated,
+single-process Linux runner with multiple allowed CPUs, compare the default
+and `compact` settings using a disposable loopback fixture first.
+
+```sh
+for mode in default compact
+do
+    PYTHONPATH=server/src python benchmarks/phase2d/http_load.py \
+        --scheduling "$mode" --users 1 4 8 16 32 --seconds 60 \
+        --size 21 --pause-ms 80 --activity --turns-per-session 8
+done
+```
+
+The client has its own process. The fixture contains synthetic users and a
+local answer generator. Check completed requests, refusals, failures, list
+p95/p99, stream first event vs completion, event loop lag, writer waits, idle
+handles and threads after loop shutdown. Use longer windows and the expected
+workload on the target hardware before enabling the option.
+
+`compact` groups the two pools used for short Python and SQLite operations on
+one CPU chosen from the current grant. It leaves the ASGI loop unrestricted
+and restores worker capacity for page rendering, parsing, PDF and slide
+subprocesses. Policies that deny per-thread placement fall back to system
+scheduling. Re-evaluate after moving hosts, changing the CPU grant or changing
+interpreters. This option is for a runner that owns its event loop.
+
+If it helps, set `"WORKBENCH_HTTP_SCHEDULING": "compact"` in the reviewed
+private runner configuration, run the normal preflight and restart. Keep a
+copy of the previous configuration with the rollback receipt. To revert,
+remove this key before launching an older binary and run preflight again.
