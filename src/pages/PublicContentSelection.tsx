@@ -161,6 +161,19 @@ export default function PublicContentSelection({ source, blocks, children, onSel
         ? hint : "");
     } catch (error) { setSelected(null); callbacks.current.onSelectionChange?.(null); setMessage((error as Error).message); }
   }
+  // The server-rendered article is already selectable before JavaScript arrives.
+  // Claim only a live native range on this initial mount. Reusing a prior
+  // selection after a version or authorization reset could cross a boundary.
+  useLayoutEffect(() => {
+    const container = root.current;
+    if (external || !enabled || anchor || !container ||
+      container.closest<HTMLElement>("#root[data-route]")?.dataset.route !== location.pathname + location.search) return;
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (container.contains(range.commonAncestorContainer) && usesReportSelection(range, container)) capture();
+  }, []);
+
   // Touch selection handles may settle after pointerup, particularly when extending a quote.
   useEffect(() => {
     if (external || !enabled || !window.matchMedia?.("(pointer: coarse)").matches) return;
