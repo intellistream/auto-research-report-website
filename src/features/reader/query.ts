@@ -25,6 +25,10 @@ const resourceKey = (key: string, query: ReaderQuery) => "reader:" + key + JSON.
 export async function queryReader<Q extends ReaderQuery>(query: Q, signal: AbortSignal, key = publication()?.seed.key): Promise<Result<Q>> {
   const reader = publication();
   if (!reader || key !== reader.seed.key) throw Error("日报已更新，请重新加载。");
+  if (query.kind === "page" && reader.seed.page?.[0] === query.route) {
+    signal.throwIfAborted();
+    return { version: reader.seed.page[1] } as Result<Q>;
+  }
   return publicResource(resourceKey(key, query), signal, async signal => {
     if (!reader.seed.server) {
       const { offline } = await import("./static-query");

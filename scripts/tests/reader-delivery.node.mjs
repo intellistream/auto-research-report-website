@@ -120,6 +120,17 @@ test("a sealed publication is readable before scripts, hydrates in place and pre
       assert(!requests.some(path => /\/(flow-index|catalog)\.json$/.test(path) && path.startsWith("/word-reports/")));
       if (path === "/reports") await checkArchiveIntent(page, requests);
       if (path === "/reports/latest") assert(!requests.some(url => url.endsWith("/report.json")));
+      // A guest can open a sign-in link without a second copy of the
+      // source text, a private list read, or an annotation lookup.
+      if (path === "/topics/aclgraph" || path === "/reports/latest") {
+        assert(!requests.some(url => url.startsWith("/feedback-pages/documents/") ||
+          url.startsWith("/api/notes/") || url === "/api/reader/query"), path);
+        await page.locator('[aria-controls="public-notes-drawer"]').click();
+        const link = page.locator("#public-notes-drawer a[href]");
+        await link.waitFor();
+        assert.equal(new URL(await link.getAttribute("href"), base).searchParams.get("next"), path);
+        await page.keyboard.press("Escape");
+      }
       if (path.startsWith("/topics/")) {
         assert(!requests.some(url => /\/word-reports\/(topics\.json|topic-index\/)/.test(url)), path);
       }

@@ -162,7 +162,13 @@ class ReaderTemplate:
             documents = {}
 
             def styled(path, route, body):
-                marked = head.replace(
+                # A direct visit knows its own annotation revision. Keep it
+                # in this document only; navigations use the bounded query.
+                page_head = head
+                if path in index.pages and path not in PRIVATE:
+                    page_seed = dict(seed, page=[path, index.pages[path]])
+                    page_head = self.before + START + encode(page_seed) + END
+                marked = page_head.replace(
                     b"<html ", b'<html data-rendered-path="' + path.encode("ascii") + b'" ', 1
                 )
                 return Document.of(marked + self.styles.get(route, b"") + body)

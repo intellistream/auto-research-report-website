@@ -66,6 +66,36 @@ export async function checkAgentStartup(browser, base) {
   await page.locator(".wb-agent-sidebar-footer button").click();
   await page.locator(".wb-agent-memory-drawer .page-recovery").waitFor();
   assert.equal(await draft.inputValue(), "留在输入框的草稿");
+  await checkReaderNotes(page, base);
   assert.deepEqual(errors, []);
   await page.close();
+}
+
+async function checkReaderNotes(page, base) {
+  const pages = [];
+  await page.route("**/api/feedback/v1/topic-comments?*", route =>
+    route.fulfill({ json: { items: [], total: 0, next: null } }));
+  await page.route(url => url.pathname === "/api/notes/v1/items", route => {
+    pages.push(new URL(route.request().url()).searchParams);
+    return route.fulfill({ json: { items: [], hasMore: false, nextCursor: null } });
+  });
+  for (const path of ["/reports/latest", "/topics/aclgraph"]) {
+    pages.length = 0;
+    await page.goto(base + path, {waitUntil: "networkidle"});
+    assert.equal(pages.length, 1, path);
+    const identity = pages[0].get("dailyReportId");
+    assert.match(identity, /^(?:daily|page):[a-z0-9-]+@[0-9a-f]{64}$/);
+    assert(!pages[0].has("includeOtherVersions"));
+    const tab = page.locator('[aria-controls="public-notes-drawer"]');
+    const drawer = page.locator("#public-notes-drawer");
+    await tab.click();
+    await drawer.locator(".public-notes-empty").first().waitFor();
+    await page.waitForLoadState("networkidle");
+    assert.equal(pages.length, 2);
+    assert.equal(pages[1].get("dailyReportId"), identity);
+    assert.equal(pages[1].get("includeOtherVersions"), "true");
+    await page.keyboard.press("Escape");
+    await drawer.waitFor({ state: "hidden" });
+    assert(await tab.evaluate(element => document.activeElement === element));
+  }
 }

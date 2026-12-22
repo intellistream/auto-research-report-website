@@ -4,12 +4,11 @@ import { ArrowLeft, Download } from "lucide-react";
 import { AgentApiError, type NotesClientLike } from "./workbench-agent-contracts";
 import type { LocalFileAnchor, LocalFileContext, LocalFileLocation, LocalFileReaderMetadata, LocalFileSegment } from "./workbench-local-files-types";
 import { localFileError, type WorkbenchLocalFilesApi } from "./workbench-local-files-api";
-import PublicContentSelection from "./PublicContentSelection";
+import LocalFileContentSelection, { type OriginalTextSelection } from "./LocalFileContentSelection";
 import WorkbenchLocalPdfDetails from "./WorkbenchLocalPdfDetails";
-import PublicNotesDrawer from "./PublicNotesDrawer";
+import WorkbenchLocalFileNotes from "./WorkbenchLocalFileNotes";
 import { highlightOffsets, originalText, textSegmentRange } from "./workbench-local-file-text";
 import type { LocalFileNotesProps } from "./WorkbenchLocalFileNotes";
-import type { OriginalTextSelection } from "./LocalFileContentSelection";
 const PdfPage = lazy(() => import("./WorkbenchLocalPdfPage"));
 
 type ReaderProps = {
@@ -184,9 +183,9 @@ function ReaderSession({ api, notesApi, fileId, context, anchor, canWrite, onSel
   }
   const renderParsed = (segment: LocalFileSegment) => <div className="wb-local-parsed" key={segment.locationId}>
     {segment.representation !== "native" && <small>{segment.representation === "visual_description" ? "AI 图像说明（非逐字原文）" : `OCR 转写${segment.aiReviewed ? " · 经 AI 复核" : " · 待复核"}`}</small>}
-    <PublicContentSelection local={{ enabled: canWrite && !!context.sessionId && segment.representation !== "visual_description", identity: `${fileId}:${segment.locationId}`, onAddNote: selected => {
+    <LocalFileContentSelection local={{ enabled: canWrite && !!context.sessionId && segment.representation !== "visual_description", identity: `${fileId}:${segment.locationId}`, onAddNote: selected => {
       setPending({ segment, text: selected.text, start: selected.start, end: selected.end, nonce: Date.now() }); setNotesOpen(true);
-    } }}><p className="wb-file-source-text">{parsedText(segment)}</p></PublicContentSelection>
+    } }}><p className="wb-file-source-text">{parsedText(segment)}</p></LocalFileContentSelection>
     {canWrite && onSelectSegment && file && segment.locationId && segment.representation !== "visual_description" &&
       <button type="button" onClick={() => onSelectSegment(segment, file.filename)}>选此段精读</button>}
     {segment.representation === "visual_description" && canWrite && context.sessionId && <button type="button" onClick={() => { setPending({ segment, text: "", start: 0, end: 0, nonce: Date.now() }); setNotesOpen(true); }}>为此图写批注</button>}
@@ -199,18 +198,19 @@ function ReaderSession({ api, notesApi, fileId, context, anchor, canWrite, onSel
     {error && <p role="alert">{error}<button type="button" onClick={() => setRevision(value => value + 1)}>重试读取原文</button></p>}
     {file && <div className="wb-local-reader-body" hidden={loading}>
       <article ref={sheet} className="wb-local-reader-sheet" onScroll={event => { if (visible && !loading) readingScroll.current = event.currentTarget.scrollTop; }}><h2>{file.filename}</h2>
-        {file.format === "txt" ? <PublicContentSelection local={{ enabled: canWrite && !!context.sessionId, identity: `${fileId}:${contextKey}`, onAddNote: addTextNote }}>
+        {file.format === "txt" ? <LocalFileContentSelection local={{ enabled: canWrite && !!context.sessionId, identity: `${fileId}:${contextKey}`, onAddNote: addTextNote }}>
           <div ref={rawNode} className="wb-file-original-text" role="document" aria-label="完整 TXT 原文" data-original-file={fileId}>{selectedText ? <>{raw.slice(0, selectedText.start)}<mark data-file-highlight>{raw.slice(selectedText.start, selectedText.end)}</mark>{raw.slice(selectedText.end)}</> : raw}</div>
-        </PublicContentSelection> : file.format === "pdf" ? <>
+        </LocalFileContentSelection> : file.format === "pdf" ? <>
           {pdfLocation && <Suspense fallback={<LoadingSkeleton layout="section" label="正在加载 PDF 阅读器…" />}><PdfPage api={api} file={file} context={JSON.parse(contextKey)} location={pdfLocation} parseVersion={pdfPosition?.version} active={visible && !loading} onUnavailable={unavailable} /></Suspense>}
           <div className="wb-file-actions"><button type="button" disabled={!pdfLocation || pdfLocation.page <= 1} onClick={() => { setActive(undefined); setPdfPosition(value => value && { ...value, location: { kind: "pdf", page: value.location.page - 1 } }); }}>上一页</button>
             <button type="button" disabled={!pdfLocation || pdfLocation.page >= file.totalPages} onClick={() => { setActive(undefined); setPdfPosition(value => value && { ...value, location: { kind: "pdf", page: value.location.page + 1 } }); }}>下一页</button></div>
           {pdfLocation && pdfPosition && <WorkbenchLocalPdfDetails key={JSON.stringify([fileId, pdfPosition.version, contextKey, pdfLocation.page, revision])} api={api} fileId={fileId} context={JSON.parse(contextKey)} parseVersion={pdfPosition.version} page={pdfLocation.page} active={visible && !loading} renderSegment={renderParsed} onUnavailable={unavailable} /> }
         </> : <>{startOffset > 0 && <button type="button" disabled={moreBusy} onClick={() => void previous()}>读取前文</button>}{segments.map(renderParsed)}{loaded < total && <button type="button" disabled={moreBusy} onClick={() => void more()}>继续阅读</button>}</>}
       </article>
-      <PublicNotesDrawer local={{ notesApi, fileId, context: JSON.parse(contextKey), canWrite, title: file.filename, open: notesOpen && visible && !loading, disabled: loading || !visible, onOpenChange: setNotesOpen, toolbar,
-        selection: pending, onSelectionHandled: () => setPending(undefined), onSaved: onChanged, onUnavailable: unavailable,
-        onJump: (next, originalSession) => { landed.current = undefined; setJump(next); setJumpSession(originalSession); setNotesOpen(false); setPending(undefined); setRevision(value => value + 1); } }} />
+      <WorkbenchLocalFileNotes notesApi={notesApi} fileId={fileId} context={context} canWrite={canWrite} title={file.filename}
+        open={notesOpen && visible && !loading} disabled={loading || !visible} onOpenChange={setNotesOpen} toolbar={toolbar}
+        selection={pending} onSelectionHandled={() => setPending(undefined)} onSaved={onChanged} onUnavailable={unavailable}
+        onJump={(next, originalSession) => { landed.current = undefined; setJump(next); setJumpSession(originalSession); setNotesOpen(false); setPending(undefined); setRevision(value => value + 1); }} />
     </div>}
   </section>;
 }
