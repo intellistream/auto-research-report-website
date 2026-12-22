@@ -19,7 +19,7 @@ export function useDirectoryHistory(main: RefObject<HTMLElement | null>) {
   const positions = useRef(new Map<string, Origin>());
   const last = useRef<Origin | undefined>(undefined);
   const path = location.pathname.replace(/\/$/, "");
-  const directory = path === "/reports" || path === "/topics";
+  const directory = path === "/reports" || path === "/topics" || /^\/workloads\/(instances|library|catalog|factors)$/.test(path);
   const origin = last.current && path.startsWith(last.current.path + "/") ? last.current : undefined;
 
   function capture(event: MouseEvent<HTMLElement>) {
