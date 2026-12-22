@@ -20,6 +20,7 @@ import tempfile
 import threading
 from collections import Counter, defaultdict
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, process_time
 from uuid import uuid4
@@ -229,8 +230,57 @@ LISTS = {
 }
 
 
-async def exercise(window, user, stop, pause, rng, activity):
-    client, uid, marker, sid = user
+@dataclass
+class User:
+    client: httpx.AsyncClient
+    uid: str
+    marker: str
+    sid: str
+    turns: int = 0
+    iteration: int = 0
+
+
+def stream_error(response, turn):
+    """Check the complete journal, never emit model text, credentials or IDs."""
+    previous = 0
+    terminal = answer = False
+    if not response.headers.get("content-type", "").startswith("text/event-stream"):
+        return "format"
+    try:
+        for block in response.content.replace(b"\r\n", b"\n").split(b"\n\n"):
+            if not block or block.startswith(b":"):
+                continue
+            frame = dict(line.split(b": ", 1) for line in block.split(b"\n"))
+            event = frame[b"event"]
+            data = json.loads(frame[b"data"])
+            seq = data["seq"]
+            if (
+                terminal
+                or data["turnId"] != turn
+                or type(seq) is not int
+                or seq != previous + 1
+                or frame[b"id"] != f"{turn}:{seq}".encode()
+            ):
+                return "order"
+            previous = seq
+            if event == b"message.delta":
+                answer = True
+            if event == b"turn.completed":
+                terminal = True
+                if data["payload"]["status"] != "completed":
+                    return "outcome"
+                if data["payload"]["settlementState"] != "settled":
+                    return "settlement"
+    except (ValueError, TypeError, KeyError):
+        return "format"
+    if not terminal:
+        return "terminal"
+    if not answer:
+        return "answer"
+    return None
+
+
+def endpoints(sid):
     history = "/api/agent/sessions/" + sid
     files = "/api/agent/local-files"
     read = [
@@ -250,11 +300,34 @@ async def exercise(window, user, stop, pause, rng, activity):
         ("workspace", "/api/agent/workspace"),
         ("projects", "/api/research/studies?offset=0&limit=20"),
     ]
-    n = 0
+    return history, files, read
+
+
+async def exercise(window, user, stop, rng, args):
+    client, uid, marker = user.client, user.uid, user.marker
+    history, files, read = endpoints(user.sid)
     while monotonic() < stop:
-        n += 1
-        draw = rng.randrange(1000)
-        if activity and draw < 4:
+        user.iteration += 1
+        draw = rng.randrange(10000)
+        if args.activity and draw < args.turns_per_10k:
+            if args.turns_per_session and user.turns >= args.turns_per_session:
+                title = f"{marker} active {user.iteration}"
+                result = await window.request(
+                    client,
+                    "create",
+                    "/api/agent/sessions",
+                    method="POST",
+                    json={"title": title},
+                )
+                if result is None:
+                    await asyncio.sleep(args.pause_ms / 1000)
+                    continue
+                session = result.json()
+                if session["title"] != title or session["sessionId"] == user.sid:
+                    raise ValueError("wrong new session")
+                user.sid = session["sessionId"]
+                user.turns = 0
+                history, files, read = endpoints(user.sid)
             result = await window.request(
                 client,
                 "reserve",
@@ -265,21 +338,19 @@ async def exercise(window, user, stop, pause, rng, activity):
             )
             if result is not None:
                 turn = result.json()["turnId"]
+                user.turns += 1
                 result = await window.request(
                     client, "stream", "/api/agent/turns/" + turn + "/events"
                 )
-                if (
-                    result is not None
-                    and result.content.count(b"event: turn.completed\n") != 1
-                ):
-                    window.errors["stream/terminal"] += 1
-        elif activity and draw < 6:
+                if result is not None and (error := stream_error(result, turn)):
+                    window.errors["stream/" + error] += 1
+        elif args.activity and draw < args.turns_per_10k + args.uploads_per_10k:
             result = await window.request(
                 client,
                 "upload",
                 files,
                 method="POST",
-                params={"sessionId": sid, "filename": "example.txt"},
+                params={"sessionId": user.sid, "filename": "example.txt"},
                 headers={"Idempotency-Key": str(uuid4()), "Content-Type": "text/plain"},
                 content=(
                     marker
@@ -296,14 +367,14 @@ async def exercise(window, user, stop, pause, rng, activity):
                     files + "/" + result.json()["file"]["fileId"],
                     method="DELETE",
                 )
-        elif draw < 55:
-            title = f"{marker} edit {n}"
+        elif draw < 550:
+            title = f"{marker} edit {user.iteration}"
             result = await window.request(
                 client, "rename", history, method="PATCH", json={"title": title}
             )
             if result is not None and result.json()["title"] != title:
                 raise ValueError("lost update")
-        elif draw < 125:
+        elif draw < 1250:
             result = await window.request(
                 client,
                 "search",
@@ -321,6 +392,8 @@ async def exercise(window, user, stop, pause, rng, activity):
             if result is not None:
                 if label == "auth" and result.json()["member"]["user_id"] != uid:
                     raise ValueError("cross-account session")
+                if label == "history" and result.json()["sessionId"] != user.sid:
+                    raise ValueError("cross-session history")
                 if label in {"workspace", "sessions"} and any(
                     marker not in row["title"] for row in result.json()["sessions"]
                 ):
@@ -329,8 +402,8 @@ async def exercise(window, user, stop, pause, rng, activity):
                     marker not in row["name"] for row in result.json()["studies"]
                 ):
                     raise ValueError("cross-account project")
-        if pause:
-            await asyncio.sleep(rng.uniform(0.5, 1.5) * pause / 1000)
+        if args.pause_ms:
+            await asyncio.sleep(rng.uniform(0.5, 1.5) * args.pause_ms / 1000)
 
 
 async def load(pipe, args):
@@ -348,7 +421,7 @@ async def load(pipe, args):
                     headers={"Origin": origin, "X-CSRF-Token": csrf_token(token)},
                 )
             )
-            users.append((client, uid, marker, sid))
+            users.append(User(client, uid, marker, sid))
         rngs = [random.Random(2026 + i) for i in range(len(users))]
         failed = False
         for level in args.users:
@@ -362,14 +435,7 @@ async def load(pipe, args):
                 start = monotonic()
                 await asyncio.gather(
                     *(
-                        exercise(
-                            window,
-                            users[i],
-                            start + span,
-                            args.pause_ms,
-                            rngs[i],
-                            args.activity,
-                        )
+                        exercise(window, users[i], start + span, rngs[i], args)
                         for i in range(level)
                     )
                 )
@@ -392,10 +458,23 @@ def main():
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--report-seconds", type=int, default=60)
     parser.add_argument("--pause-ms", type=int, default=100)
+    parser.add_argument("--turns-per-10k", type=int, default=40)
+    parser.add_argument("--uploads-per-10k", type=int, default=20)
+    parser.add_argument(
+        "--turns-per-session",
+        type=int,
+        default=0,
+        help="rotate the session at this turn count, 0 to keep one",
+    )
     parser.add_argument(
         "--activity", action="store_true", help="include turns and file uploads"
     )
     args = parser.parse_args()
+    if (
+        min(args.turns_per_10k, args.uploads_per_10k, args.turns_per_session) < 0
+        or args.turns_per_10k + args.uploads_per_10k > 10000
+    ):
+        parser.error("invalid activity mix")
     if (
         min(*args.users, args.size, args.seconds, args.report_seconds) < 1
         or args.pause_ms < 0
