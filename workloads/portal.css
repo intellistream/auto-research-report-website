@@ -299,3 +299,11 @@ html[data-theme=dark] {
 #fr-focus .trend-finding p{margin:0;color:var(--ink-secondary);line-height:1.65}
 #fr-focus .trend-finding ~ h2{font-size:18px}
 #fr-focus .trend-finding a{white-space:nowrap;color:var(--brand-primary)}
+
+.web-run {margin-top:1rem; padding-top:.75rem; border-top:1px solid var(--line,#dce5f2)}
+.web-run .launch-result:not(:empty) {margin-top:.8rem; overflow-wrap:anywhere}
+.web-run .launch-result pre {max-width:100%; white-space:pre-wrap; word-break:break-all}
+.web-run input:not([type=checkbox]) {width:100%;min-width:0;box-sizing:border-box}
+.web-run .ex-fields>label {min-width:0}
+.web-run button {white-space:normal}
+@media(max-width:600px){.web-run .ex-fields{display:grid;grid-template-columns:minmax(0,1fr)}}

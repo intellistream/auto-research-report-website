@@ -6,6 +6,7 @@ import {inspect} from "./analysis.js";
 import {forecast} from "./growth.js";
 import {mountTrends} from "./workload-trends.js";
 import {board} from "./exchange.js";
+import {prepare,explain,launch} from "./launch.js";
 import {guide} from "./guide.js";
 import {activate} from "./workspace-context.js";
 
@@ -23,13 +24,24 @@ export function workspaceTools(body, scope) {
     return true;
   }
   return {
-    site: {show, dataset, useSpec, board, forecast},
+    site: {show, dataset, useSpec, board, forecast,launch},
     quickResult(tools, spec){
       const output=document.createElement("div");
       tools.append(output);
-      configId(spec).then(id=>{
-        if(output.parentNode===tools&&body.isConnected) mountResult(output,spec,id);
-      }).catch(()=>{output.textContent="生成配置编号失败，请重新生成方案。";});
+      const make=document.createElement("button");
+      make.type="button";make.textContent="在网站构造并查看实际分布";
+      const note=document.createElement("p");
+      output.append(make,note);
+      make.onclick=async()=>{
+        make.disabled=true;
+        note.textContent="正在核验请求…";
+        try{
+          const id=await configId(spec);
+          const row=await prepare({config:id,recipe:spec,preview:true},output);
+          if(!row||!output.isConnected)return;
+          output.replaceChildren();mountResult(output,spec,id,null,row.profile);
+        }catch(err){note.textContent=explain(err);make.disabled=false;}
+      };
     },
     attach(studio, initial) {
       quick=initial;

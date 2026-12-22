@@ -1,6 +1,7 @@
 """Paid research model receipts settle through the unchanged SQLite site wallet."""
 
 import json
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -23,13 +24,13 @@ def test_reviewed_routes_reserve_and_settle_exact_usage(tmp_path, model, monkeyp
 
     # Use the real site wallet; no provider HTTP leaves MockTransport.
     path = tmp_path / "site.db"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE wb_runtime_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 
     class Store:
         @contextmanager
         def connection(self):
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 yield db
 
         @contextmanager

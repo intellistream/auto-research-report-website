@@ -111,10 +111,6 @@ export async function buildWorkbench(output, previous = []) {
   if (!isAllowedWebsiteOrigin(origin)) throw new Error("Unexpected website repository origin.");
   const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim();
   if (dirty) throw new Error("Commit or isolate source changes before building a versioned workbench.");
-  const source = await readFile(path.join(root, "src/pages/ResearchQuery.tsx"), "utf8");
-  if (!source.includes("import.meta.env.VITE_WORKBENCH_MODE") || !source.includes("ResearchWorkbench")) {
-    throw new Error("The T03 workbench build capability is missing; integrate website PR #87 first.");
-  }
   const sourceCommit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   await mkdir(path.dirname(output), { recursive: true });
   const staging = output + ".building-" + process.pid;
@@ -123,9 +119,8 @@ export async function buildWorkbench(output, previous = []) {
   execFileSync("npm", ["run", "build", "--", "--mode", "workbench", "--outDir", staging], {
     cwd: root, stdio: "inherit",
     env: {
-      ...process.env, VITE_BASE_PATH: "/", VITE_RESEARCH_MODE: "private",
-      VITE_WORKBENCH_MODE: "enabled", VITE_WORKBENCH_ORIGIN: "", VITE_RESEARCH_API_BASE: "",
-      VITE_RESEARCH_API_CONFIG_URL: "", RESEARCH_API_PROXY: "",
+      ...process.env, VITE_BASE_PATH: "/", VITE_WORKBENCH_MODE: "enabled",
+      VITE_WORKBENCH_ORIGIN: "", RESEARCH_API_PROXY: "",
     },
   });
   if (execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim()) {

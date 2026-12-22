@@ -260,7 +260,7 @@ def test_migrated_admin_rotates_through_both_real_cli_interfaces(tmp_path, monke
 def test_v2_migration_rollback_and_parallel_initializers(tmp_path):
     database = tmp_path / "workbench.sqlite3"
     production_database(database, 2)
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute(
             "UPDATE wb_auth_sessions SET user_id='missing' WHERE user_id='pr103-admin'"
         )
@@ -268,7 +268,7 @@ def test_v2_migration_rollback_and_parallel_initializers(tmp_path):
     with pytest.raises(ValueError, match="foreign key"):
         AuthStore(database).initialize()
     assert snapshot(database) == before
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute(
             "UPDATE wb_auth_sessions SET user_id='pr103-admin' WHERE user_id='missing'"
         )
@@ -285,7 +285,7 @@ def test_unified_login_accepts_entire_pr103_password_range(tmp_path, length):
     database = tmp_path / "workbench.sqlite3"
     production_database(database, 2)
     password = "p" * length
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute(
             "UPDATE wb_auth_local_credentials SET password_hash=? WHERE user_id='pr103-admin'",
             (pr103_hash(password),),
@@ -437,7 +437,7 @@ def test_restore_accepts_both_legacy_paths_without_resurrecting_credentials(
 def test_v2_local_member_without_credential_preserves_fallback_name(tmp_path):
     database = tmp_path / "workbench.sqlite3"
     production_database(database, 2)
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute(
             "INSERT INTO wb_auth_members VALUES('no-credential',NULL,'FallbackName',0,'active',5,1,1,NULL,'local')"
         )

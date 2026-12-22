@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import stat
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -14,15 +15,16 @@ from research_workbench.operations import consistent_backup, inventory
 SHA = "0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936"
 
 
+@contextmanager
 def legacy_database(path):
-    connection = sqlite3.connect(path)
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("CREATE TABLE service_metadata (key TEXT, value TEXT)")
-    connection.execute("INSERT INTO service_metadata VALUES ('audience', 'public')")
-    connection.execute("CREATE TABLE jobs (id TEXT, report TEXT)")
-    connection.execute("INSERT INTO jobs VALUES ('unassigned', 'LEGACY_PRIVATE_BODY')")
-    connection.commit()
-    return connection
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("CREATE TABLE service_metadata (key TEXT, value TEXT)")
+        connection.execute("INSERT INTO service_metadata VALUES ('audience', 'public')")
+        connection.execute("CREATE TABLE jobs (id TEXT, report TEXT)")
+        connection.execute("INSERT INTO jobs VALUES ('unassigned', 'LEGACY_PRIVATE_BODY')")
+        connection.commit()
+        yield connection
 
 
 @pytest.mark.skipif(
@@ -46,7 +48,7 @@ def test_archive_dry_run_and_consistent_wal_backup(tmp_path):
         assert receipt["sha256"] == hashlib.sha256(backup.read_bytes()).hexdigest()
         assert stat.S_IMODE(backup.stat().st_mode) == 0o600
         assert stat.S_IMODE(output.stat().st_mode) == 0o700
-        with sqlite3.connect(backup) as restored:
+        with closing(sqlite3.connect(backup)) as restored, restored:
             assert restored.execute("SELECT count(*) FROM jobs").fetchone()[0] == 2
             assert restored.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert not result["sourceChanged"] and not result["oldEntrypointsClosed"]

@@ -214,6 +214,7 @@ async def start_workspace(
     clock,
     executor,
     static,
+    worker_initializer=None,
 ):
     from .agent_notes import build_agent_notes_router
     from .agent_runtime import build_agent_runtime_router
@@ -256,6 +257,7 @@ async def start_workspace(
         **shared,
         systemone_client=clients.decision,
         answer_generator=clients.answer,
+        worker_initializer=worker_initializer,
         memory_config=config.memory_extraction,
         memory_client=clients.memory,
         tree_cache=cache,

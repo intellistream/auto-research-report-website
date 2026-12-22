@@ -11,4 +11,5 @@ export function catalogFilters(draft: ResearchFilterDraft, kind: "records" | "re
     ...(kind === "records" ? { status: draft.status as ResearchFilters["status"] || undefined } : { archive: draft.archive as ResearchFilters["archive"] }) };
 }
 const failureLabels: Record<string, string> = { generation_failed: "报告生成未完成", configuration_changed: "生成配置已变更", interrupted: "服务重启中断了生成", member_inactive: "成员资格停用，生成已停止", execution_expired: "生成请求已超过受理期限", cancelled: "生成已停止", artifact_unavailable: "执行结果已清理" };
-export const generationFailureLabel = (code?: string) => code ? failureLabels[code] || "失败类别未识别" : "失败原因未提供";
+export const generationFailureLabel = (code?: string) =>
+  !code ? "失败原因未提供" : Object.hasOwn(failureLabels, code) ? failureLabels[code] : "失败类别未识别";

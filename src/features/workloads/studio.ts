@@ -126,20 +126,7 @@ export async function createWorkspace(route: string, signal: AbortSignal) {
         const hash = "#" + route;
         location.hash = hash;
         if (recipe && !mix) {
-          const command = studio.recipe.serverCommand(recipe);
-          const details = document.createElement("details");
-          details.className = "wk-command";
-          const summary = document.createElement("summary"), pre = document.createElement("pre");
-          summary.textContent = "查看构造命令";
-          pre.textContent = command;
-          details.append(summary, pre);
-          const button = document.createElement("button");
-          button.textContent = "复制构造命令";
-          button.onclick = async () => {
-            try { await navigator.clipboard.writeText(command); button.textContent = "已复制"; }
-            catch { details.open = true; button.textContent = "请手动复制下方命令"; }
-          };
-          tools.replaceChildren(button, details);
+          tools.replaceChildren();
           extensions.quickResult(tools, recipe);
         } else if (holder.hidden) {
           extensions.help(tools, route.split("/")[1]);

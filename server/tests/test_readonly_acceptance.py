@@ -1,6 +1,7 @@
 """Actual sessions enforce acceptance policy across admin and feature routes."""
 
 import json
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
@@ -178,7 +179,7 @@ def test_provision_real_empty_environment_and_restart(tmp_path):
         response = client.get("/api/feedback/v1/review/batches")
         assert response.status_code == 200
         assert client.post("/api/feedback/v1/items", json={}).status_code == 403
-    with sqlite3.connect(config.database) as connection:
+    with closing(sqlite3.connect(config.database)) as connection, connection:
         assert connection.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0] == 1
         assert connection.execute("SELECT count(*) FROM wb_research_jobs").fetchone()[0] == 0
     with pytest.raises(FileExistsError):

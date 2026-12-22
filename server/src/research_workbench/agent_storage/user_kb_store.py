@@ -659,6 +659,7 @@ class _Entry:
     in_use: int = 0
     thread_id: int | None = None
     path_guard: Any = None
+    canonical_path: str | None = None
 
     def close(self):
         try:
@@ -689,10 +690,12 @@ def private_checkout_conflict(pool, db_path):
 
 
 @contextmanager
-def _track_checkout(pool, owner):
+def _track_checkout(pool, owner, canonical_path):
     # Observe only the caller's active checkout. Do not change pool scheduling,
     # connection guards, writer transactions, backup behavior, or read fences.
-    path = private_db_path(pool.data_dir, owner)
+    # Native pool entries already have an absolute, component-verified path.
+    # Alternate pool implementations may accept path aliases.
+    path = canonical_path or private_db_path(pool.data_dir, owner)
     pool_id = id(pool)  # The active context retains pool, so its identity cannot be reused.
     if not hasattr(_checkout_state, "pools"):
         _checkout_state.pools, _checkout_state.paths = {}, {}
@@ -913,7 +916,13 @@ class UserKBConnectionPool:
                     )
                     self._replay(owner, db)
                     _check_kb_inode(directory, identity, connection=db, guard=guard)
-                    return _Entry(db, os.dup(directory), identity, path_guard=guard)
+                    return _Entry(
+                        db,
+                        os.dup(directory),
+                        identity,
+                        path_guard=guard,
+                        canonical_path=str(path / "agent_kb.sqlite3"),
+                    )
                 except BaseException:
                     db.close()
                     raise
@@ -1002,7 +1011,7 @@ class UserKBConnectionPool:
                     raise
             from .optional_work import bounded_sql
 
-            with bounded_sql(entry.connection), _track_checkout(self, owner):
+            with bounded_sql(entry.connection), _track_checkout(self, owner, entry.canonical_path):
                 yield entry.connection
         finally:
             with self._condition:

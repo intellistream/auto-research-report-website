@@ -273,6 +273,9 @@ def build_workload_router(config):
         return member
 
     attach(router, config, writer)
+    from .workload_launch import attach_launch
+
+    attach_launch(router, config, writer)
 
     @router.get("/records")
     def records(

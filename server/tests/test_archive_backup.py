@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,7 @@ def state(tmp_path, monkeypatch):
     journal.write_text("")
     journal.chmod(0o600)
     database = root / "workbench.sqlite3"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.executescript("""
         CREATE TABLE wb_runtime_meta(key TEXT PRIMARY KEY,value TEXT);
         INSERT INTO wb_runtime_meta VALUES('origin','https://controlled-backup.example');
@@ -64,7 +65,7 @@ def state(tmp_path, monkeypatch):
 def add_report(state, number=1):
     root, artifacts, database, journal = state
     report_id = f"00000000-0000-0000-0000-{number:012d}"
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute("INSERT INTO wb_research_reports VALUES(?,NULL,'ready')", (report_id,))
         for fmt, raw in [
             ("html", b"<h1>controlled immutable HTML</h1>"),
@@ -171,7 +172,7 @@ def test_restore_keeps_newer_jobs_keys_ledger_and_files_and_revokes_old_sessions
     original_id = add_report(state)
     result = saved(state, tmp_path)
     add_report(state, 2)
-    with sqlite3.connect(state[2]) as conn:
+    with closing(sqlite3.connect(state[2])) as conn, conn:
         conn.execute("INSERT INTO wb_research_jobs VALUES('new-job','controlled-new-question')")
         conn.execute("INSERT INTO wb_research_usage VALUES('new-job',1,0)")
         conn.execute("INSERT INTO wb_research_keys VALUES('new-key','new-job')")
@@ -183,7 +184,7 @@ def test_restore_keeps_newer_jobs_keys_ledger_and_files_and_revokes_old_sessions
     assert restored["filesRecoveredFromBackup"] == 1 and restored["newerFilesKept"] == 5
     assert restored["generationStillBlocked"]
     assert (target / backup.RECOVERY_GENERATION_BLOCK).exists()
-    with sqlite3.connect(target / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(target / "workbench.sqlite3")) as conn, conn:
         assert conn.execute("SELECT COUNT(*) FROM wb_research_jobs").fetchone()[0] == 2
         assert conn.execute("SELECT COUNT(*) FROM wb_research_usage").fetchone()[0] == 2
         assert conn.execute("SELECT COUNT(*) FROM wb_research_keys").fetchone()[0] == 2
@@ -194,14 +195,14 @@ def test_restore_keeps_newer_jobs_keys_ledger_and_files_and_revokes_old_sessions
             == 3
         )
         assert conn.execute("SELECT COUNT(*) FROM wb_auth_sessions").fetchone()[0] == 0
-    with sqlite3.connect(state[2]) as conn:
+    with closing(sqlite3.connect(state[2])) as conn, conn:
         assert conn.execute("SELECT COUNT(*) FROM wb_auth_sessions").fetchone()[0] == 1
 
 
 def test_old_backup_never_reintroduces_deleted_report(state, tmp_path):
     identifier = add_report(state)
     result = saved(state, tmp_path)
-    with sqlite3.connect(state[2]) as conn:
+    with closing(sqlite3.connect(state[2])) as conn, conn:
         conn.execute("DELETE FROM wb_research_artifacts WHERE report_id=?", (identifier,))
         conn.execute("DELETE FROM wb_research_reports WHERE report_id=?", (identifier,))
         conn.execute(
@@ -223,7 +224,7 @@ def test_old_backup_never_reintroduces_deleted_report(state, tmp_path):
     )
     target = tmp_path / "deleted-restore"
     backup.restore_archive(result["receipt"], state[2], state[3], target, execute=True)
-    with sqlite3.connect(target / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(target / "workbench.sqlite3")) as conn, conn:
         assert conn.execute("SELECT COUNT(*) FROM wb_research_reports").fetchone()[0] == 0
     assert not list((target / ARTIFACT_DIRECTORY).rglob("report.*"))
 
@@ -262,7 +263,7 @@ def prepare_recovery(state):
     backup._private_json(
         root / backup.RECOVERY_GENERATION_BLOCK, {"requiresEngineReconciliation": True}
     )
-    with sqlite3.connect(state[2]) as conn:
+    with closing(sqlite3.connect(state[2])) as conn, conn:
         for name, kind, default in [
             ("request_digest", "TEXT", "'" + "d" * 64 + "'"),
             ("generation_config", "TEXT", "'default'"),

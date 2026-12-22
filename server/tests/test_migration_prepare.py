@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -10,7 +11,7 @@ from research_workbench.runtime import InstanceLock
 def old_fixture(tmp_path):
     data = tmp_path / "source"
     data.mkdir(mode=0o700)
-    with sqlite3.connect(data / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(data / "workbench.sqlite3")) as conn, conn:
         conn.executescript("""
           CREATE TABLE wb_auth_members(user_id TEXT,secret_hash TEXT);
           INSERT INTO wb_auth_members VALUES('controlled-id','controlled-hash');
@@ -44,7 +45,7 @@ def test_transition_refuses_live_lock_and_active_work(tmp_path):
     with InstanceLock(data):
         with pytest.raises(RuntimeError):
             stage(data, tmp_path / "locked", journal, source_commit="a" * 40, execute=True)
-    with sqlite3.connect(data / "workbench.sqlite3") as conn:
+    with closing(sqlite3.connect(data / "workbench.sqlite3")) as conn, conn:
         conn.execute("UPDATE wb_research_jobs SET status='running'")
     with pytest.raises(ValueError):
         stage(data, tmp_path / "active", journal, source_commit="a" * 40)

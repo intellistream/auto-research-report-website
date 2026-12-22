@@ -1394,6 +1394,86 @@ describe("AgentApiError classification and shared in-memory HTTP transport", () 
     await expect(api.getUsage(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
     expect(fetcher).not.toHaveBeenCalled();
   });
+  it("cancels one reader independently and aborts when the last reader leaves", async () => {
+    const response = deferred<Response>(), pending = deferred<Response>();
+    const fetcher = fetchMock().mockReturnValueOnce(response.promise).mockReturnValueOnce(pending.promise);
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const a = new AbortController(), b = new AbortController();
+    const left = expect(api.getUsage(a.signal)).rejects.toMatchObject({ name: "AbortError" });
+    const kept = api.getUsage(b.signal);
+    a.abort();
+    await left;
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(requestAt(fetcher).signal?.aborted).toBe(false);
+    response.resolve(json(usage));
+    await expect(kept).resolves.toEqual(usage);
+    const last = expect(api.getUsage(b.signal)).rejects.toMatchObject({ name: "AbortError" });
+    b.abort();
+    await last;
+    expect(requestAt(fetcher, 1).signal?.aborted).toBe(true);
+  });
+  it("isolates mutable results and does not retain data after a shared read", async () => {
+    const fetcher = fetchMock().mockResolvedValueOnce(json(usage)).mockResolvedValueOnce(json(usage));
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const [a, b] = await Promise.all([api.getUsage(), api.getUsage()]);
+    a.track2.used.tokens++;
+    expect(b).toEqual(usage);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await api.getUsage();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("never joins an old request after switching away and back to the same credentials", async () => {
+    const root = new WorkbenchApi(), response = deferred<Response>();
+    const adopt = (user_id: string) => root.adoptSession({
+      authenticated: true, csrf_token: CSRF, expires_at: "2099-01-01T00:00:00Z",
+      member: parseMember({ ...githubMember, user_id }),
+    });
+    adopt("first");
+    const fetcher = fetchMock().mockReturnValueOnce(response.promise).mockResolvedValueOnce(json(usage));
+    const api = new WorkbenchAgentApi(root, { fetchImpl: fetcher });
+    const old = expect(api.getUsage()).rejects.toMatchObject({ name: "AbortError" });
+    adopt("second");
+    adopt("first");
+    await expect(api.getUsage()).resolves.toEqual(usage);
+    response.resolve(json(usage));
+    await old;
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("refreshes across another client's mutation even if an earlier list is still pending", async () => {
+    const root = new WorkbenchApi(), old = deferred<Response>();
+    root.adoptSession({ authenticated: true, member: parseMember(githubMember), csrf_token: CSRF, expires_at: "2099-01-01T00:00:00Z" });
+    const fetcher = fetchMock().mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(json(session, 201)).mockResolvedValueOnce(json({ sessions: [session] }));
+    const reader = new WorkbenchAgentApi(root, { fetchImpl: fetcher });
+    const writer = new WorkbenchAgentApi(root, { fetchImpl: fetcher });
+    const earlier = reader.listSessions();
+    await writer.createSession({});
+    await expect(reader.listSessions()).resolves.toEqual({ sessions: [session] });
+    old.resolve(json({ sessions: [] }));
+    await earlier;
+  });
+  it("bounds explicit GET backoff and never replays a write", async () => {
+    const refused = () => errorResponse(503, "not_ready", {}, { "Retry-After": "1" });
+    const fetcher = fetchMock().mockResolvedValueOnce(refused()).mockResolvedValueOnce(refused()).mockResolvedValueOnce(refused());
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const done = expect(api.listSessions()).rejects.toMatchObject({ status: 503 });
+    await vi.advanceTimersByTimeAsync(1500);
+    await done;
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await expect(api.createSession({})).rejects.toMatchObject({ status: 503 });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+  it("times out a stalled write as unconfirmed without sending a second request", async () => {
+    const fetcher = fetchMock().mockReturnValueOnce(deferred<Response>().promise);
+    const api = new WorkbenchAgentApi(authFixture().auth, { fetchImpl: fetcher });
+    const done = expect(api.createSession({})).rejects.toMatchObject({
+      code: "network_error", failureCategory: "status_unknown",
+    });
+    await vi.advanceTimersByTimeAsync(30_001);
+    await done;
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(requestAt(fetcher).signal?.aborted).toBe(true);
+  });
   it("ignores a late HTTP response from a previous auth epoch", async () => {
     const response = deferred<Response>(), { auth, state, onAuthLost } = authFixture();
     const fetcher = fetchMock().mockImplementationOnce(() => response.promise), api = new WorkbenchAgentApi(auth, { fetchImpl: fetcher });

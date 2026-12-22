@@ -219,6 +219,7 @@ def create_app(
     notes_pull_sync_runner: NotesPullSyncProtocol | None = None,
     agent_cold_retention_interval_seconds=None,
     agent_tree_cache=None,
+    http_scheduling="default",
 ):
     """Constructor injection is for controlled tests; no fake-identity environment mode exists."""
     from .auth import AuthSecurityMiddleware, require_admin
@@ -271,6 +272,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application):
         from .agent_runtime.interactive_adapter import ExecutorConfig
+        from .scheduling import configure_http_workers
 
         executor = ExecutorConfig.from_env()
         if executor.executor == "sage" and not (
@@ -282,6 +284,7 @@ def create_app(
             raise ValueError("invalid WB_SAGE_EXECUTION_PYTHON")
         async with WorkbenchLifetime(application) as life:
             life.enter_context(InstanceLock(config.data_dir))
+            worker_initializer = configure_http_workers(http_scheduling)
             _prepare_directory(config)
             auth, store, worker, research = _services(
                 config,
@@ -349,6 +352,7 @@ def create_app(
                     clock=clock,
                     executor=executor,
                     static=static,
+                    worker_initializer=worker_initializer,
                 )
             elif config.feedback_cycle.enabled:
                 raise ValueError("Feedback automation requires an initialized v4 agent backend")

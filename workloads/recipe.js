@@ -1,6 +1,7 @@
 import {checkSchedule} from "./arrival.js";
 import {workspace} from "./workspace-context.js";
-import {localProfile} from "./local-profile.js";
+import {prepare,explain} from "./launch.js";
+import {localProfile,validateProfile} from "./local-profile.js";
 import {siteClient} from "./client.js";
 import {esc, copyButton, configId} from "./shared.js";
 const base = ["GSM8K","LOCOMO","LONGALPACA","LONGBENCH","NATURALQUESTIONS","XLSUM","HUMANEVAL","MBPP","BIGCODEBENCH","DS1000","REPOBENCH","XSUM","MULTINEWS","LONGWRITER","QASPER"];
@@ -167,9 +168,9 @@ export function dataset(body,id){
   (body.querySelector(".at-head")||body.firstElementChild)?.after(bar);
 }
 
-export function mountResult(out,spec,config,trace=null){
-  workspace.Studio.experiment.mount(out,{custom:true,config,recipe:trace?null:spec});
-  localProfile(out,config,allocate(spec),trace?.example);
+export function mountResult(out,spec,config,trace=null,profile=null){
+  workspace.Studio.experiment.mount(out,{custom:true,config,recipe:trace&&!profile?null:spec,manifest:profile?.manifest_sha256});
+  localProfile(out,config,allocate(spec),trace?.example&&!profile,profile);
   const info=out.querySelector(".private-profile");
   if(trace?.example&&info.querySelector("table"))out.prepend(info);
   else out.querySelector(".experiment-steps").before(info);
@@ -196,7 +197,7 @@ export function build(root,selected,quick){
     '<details class="share"><summary>控制共享前缀</summary><p>例如填 4 对，要求恰有 4 对请求的前 32 个 token 相同。留空不设此约束。是否满足要由服务器核验。</p>'+
     '<div class="site-grid"><label>共享长度（token）<select name="width">'+[16,32,64,128,3840].map(n=>'<option>'+n+'</option>').join("")+'</select></label>'+
     grid("pairs","共享对数","",0,12497500)+grid("extra","每源额外候选数",32,0,5000,"required")+'</div></details>'+
-    '<div class="summary" aria-live="polite"></div><button type="submit">确认条件，生成服务器命令</button></form>'+
+    '<div class="summary" aria-live="polite"></div><button type="submit">确认条件，交给网站构造</button></form>'+
     '<div class="portal-output" aria-live="polite"></div>'+
     '</section>';
   const $=s=>root.querySelector(s), form=$("form"), out=$(".portal-output"), parts=$("#parts"), unit=$("[name=unit]");
@@ -306,7 +307,7 @@ export function build(root,selected,quick){
           '<progress max="'+spec.count+'" value="'+n+'"></progress></div>';
       });
       summary.innerHTML='<strong>预计分配 '+spec.count+' 条请求</strong>'+lines.join("")+
-        '<small>这里显示计划。服务器复核原件、分词器、去重和材料是否足够，缺少材料时停止。'+
+        '<small>这里显示计划。网站构造时会核对原件、分词器和去重后的可用数量，缺少材料时停止。'+
         (counts.some(([k])=>visual.includes(k))?"图文使用固定视觉处理器，执行端需另行确认多模态支持。":"")+'</small>';
       lastPreview=summary.innerHTML;lastValid=structuredClone(spec);draft=spec;send.disabled=false;
     }catch(e){
@@ -376,6 +377,10 @@ export function build(root,selected,quick){
     if(key){add(key);update();}
   };
   form.oninput=()=>{if(!blocked)$("#intent").textContent="";update();};
+  form.insertAdjacentHTML("beforeend",'<p>提交后，网站只按所选参数读取已开放的材料，不会启动模型或加入负载库。</p>');
+  if(trace&&!trace.example){
+    form.insertAdjacentHTML("beforeend",'<label><input class="share-slots" type="checkbox"> 允许本次构造使用脱敏后的到达时间、来源编号和输入长度。不包含原始日志。</label>');
+  }
   form.onsubmit=async e=>{
     e.preventDefault();update();if(!draft)return;
     const spec=structuredClone(draft), revision=version;
@@ -386,15 +391,28 @@ export function build(root,selected,quick){
     }
     try {
       const config=await configId(spec);
-      const cmd=workspace.Studio.recipe.serverCommand(spec,false,trace&&!trace.example?config:null);
       if(version!==revision||!root.contains(out))return;
-      out.innerHTML='<h2>在服务器构造与核验</h2><p><button type="button" class="text-action" data-guide="server">首次使用实验服务器</button> · 在有权读取原件的 Bash 环境中执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
-        '<button type="button">复制构造命令</button><details><summary>查看命令</summary><pre></pre></details>';
-      out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button:not(.text-action)"),out.querySelector("pre"));
-      if(trace&&!trace.example)out.querySelector("p").insertAdjacentHTML("afterbegin",'<b>先在服务器将 STUDIO_TRACE 设置为从分析结果保存的 trace.json 文件路径。</b> 命令仅携带配比和校验摘要，逐行数据由实验服务器读取。');
-      mountResult(out,spec,config,trace);
+      const send=form.querySelector('[type="submit"]');
+      if(trace&&!trace.example&&!form.querySelector(".share-slots").checked){
+        out.textContent="未发送时序。请先确认使用脱敏字段，或改为手动搭配公开数据。";return;
+      }
+      if(trace?.example&&location.origin!=="https://workbench.sage.org.ai"){
+        // The built-in demonstration remains usable on static previews.
+        mountResult(out,spec,config,trace);return;
+      }
+      const pending=document.createElement("p");
+      pending.textContent="网站正在构造请求并核对分布…";
+      out.replaceChildren(pending);
+      send.disabled=true;
+      try{
+        const row=await prepare({config,recipe:spec,preview:true},pending);
+        if(!row||version!==revision||!pending.isConnected)return;
+        validateProfile(row.profile,config,allocate(spec));
+        out.replaceChildren();
+        mountResult(out,spec,config,trace,row.profile);
+      }finally{if(version===revision)send.disabled=false;}
       out.scrollIntoView({block:"start"});
-    }catch{if(version===revision)out.textContent="生成命令失败，请确认网站使用 HTTPS，刷新后重新检查条件。";}
+    }catch(err){if(version===revision)out.textContent=explain(err);}
   };
   $("#intent").textContent=start.note||"";
   set(start.spec);

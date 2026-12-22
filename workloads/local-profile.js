@@ -43,7 +43,7 @@ export function validateProfile(profile,id,counts){
   return {rows,peak};
 }
 
-export function localProfile(out,id,counts,demo=false){
+export function localProfile(out,id,counts,demo=false,hosted=null){
   const panel=document.createElement("section");
   panel.className="private-profile";
   panel.innerHTML='<h3>查看构造后的负载</h3><p>选取服务器生成的 profile.json。仅读取本地摘要，不上传、不加入负载库。</p>'+
@@ -52,6 +52,13 @@ export function localProfile(out,id,counts,demo=false){
   const box=panel.querySelector("div"),input=panel.querySelector("input");
   let version=0;
   input.onchange=()=>render(input.files[0]);
+  if(hosted){
+    panel.querySelector("h3").textContent="网站已构造并独立核验";
+    panel.querySelector("p").textContent="下面是实际选出的请求。尚未运行模型，没有写入负载库。";
+    input.remove();
+    render(null,hosted);
+    return;
+  }
   if(demo&&id===sampleProfile.config_id){
     panel.querySelector("h3").textContent="三组流量的构造结果";
     panel.querySelector("p").textContent="下面是用公开数据实际选出的请求。先看时间和长度像不像，再决定是否运行模型。本例没有调用模型。";

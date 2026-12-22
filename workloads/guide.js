@@ -4,30 +4,19 @@ import {copyButton,esc} from "./shared.js";
 const paths={server:"服务器实验",results:"结果回传",mcp:"安装 MCP"};
 const command=s=>'<div class="instruction"><pre>'+esc(s)+'</pre><button type="button" class="minor">复制命令</button></div>';
 function server(){
-  return '<h2>在自己的服务器运行负载</h2>'+
-    '<p>选负载、查 MOD、编辑构造方案和查看已回传记录，都在网页完成。只有取用原始数据、构造实际请求或跑模型时才需要实验服务器。</p>'+
-    '<h3>1　首次在服务器执行</h3>'+
-    '<p>在有负载仓读取权限的服务器上打开 Bash，确认 Git 和 Python 3.12 可用。下方命令会取得源码，核验研究资料，自动准备独立的实验环境。不会启动模型、上传请求或修改推理服务环境。</p>'+
-    command('git clone --depth 1 https://github.com/intellistream/llm-workload-mod-evidence.git &&\ncd llm-workload-mod-evidence &&\npython3.12 workload-preparation/tools/prepare_server.py &&\nsource .studio-runtime/env/bin/activate')+
-    '<p>已有最新仓库可跳过前两行。以后在仓库目录只需激活环境。原始数据和模型仍按许可单独准备。</p>'+
-    command('source .studio-runtime/env/bin/activate')+
-    '<h3>2　确认命令可用</h3>'+command("python -I -m llm_serving_workloads.studio --help &&\npython -I -m vllm_hust_benchmark.studio_experiment --help")+
-    '<h3>3　选择负载并检查材料</h3>'+
-    '<p>已有负载在详情选择实验组、MOD 和对照类型。自定义负载先确认条件。复制当前页面生成的命令，以所选配置为准。下面是只检查 LoCoMo 淘汰对照的例子，不发请求。</p>'+
-    command('id=3b1ae1e2e43e43a982957de6f7c67071ebd6c04e4c181b003d6f383a2bc6b453\npython -I -m llm_serving_workloads.studio.registered_plan check "$id"')+
-    '<details><summary>获准读取材料后，怎样实际构造并独立核对？</summary>'+command('work=$(mktemp -d) &&\npython -I -m llm_serving_workloads.studio.registered_plan build "$'+'{id:?}" --output "$work/plan" --allow-materials &&\npython -I -m vllm_hust_benchmark.studio_registered_plan "$id" "$work/plan"')+
-    '<p>保留生成目录、回执和配置编号。失败时先核对来源权限、版本、材料和分词器。自定义构造请使用构造页命令，并把首行输出目录设为 STUDIO_DIR。</p></details>'+
-    '<h3>4　运行前先预检</h3>'+
-    '<p>展开「选择实验方案与获取服务器命令」，在同一终端设置服务端口、模型别名、分词器摘要、上下文、请求量、输出总上限、并发、超时、失败上限和独立输出目录。每个实验组先执行预检，预检不发送请求。</p>'+
-    '<p>确认已获批准且预算一致，手动设置实际 MOD 开关，核实生效计数。只把本组预检返回的确认值设为 STUDIO_CONFIRM，再执行本组带 --send 的命令。状态未知时先查日志。模拟计划、专用格式与原生评分各用对应执行器。</p>'+
-    '<button data-guide="results">下一步　取回报告</button>';
+  return '<h2>从网页到实验服务器</h2>'+
+    '<h3>1　选择请求</h3><p>在负载详情选实验组，或在「构造负载」选来源和比例。确认后网站选取获准的材料、核对时序并展示分布。自定义方案不自动入库。</p>'+
+    '<h3>2　核对运行条件</h3><p>在「选择实验方案并运行」填写本机服务模型别名、端口和并发。服务器需有 Python 3.11 或 3.12、可访问研报站，并已启动能返回 token ID 的 vLLM 兼容服务。核对分词器、上下文及授权预算。不要把密钥填进网页。</p>'+
+    '<h3>3　复制一条命令</h3><p>点击「核对负载并生成一条运行命令」。确认实际条数和总输出上限，再复制到服务器终端执行。无需下载仓库或安装 Studio。命令会领取本次请求，核验摘要和各组服务，再按计划运行。对照组须事先启动各自的服务，实际启用情况需检查运行计数器。</p>'+
+    '<p>每条命令只能领取一次，最多保留 15 分钟，请勿转发。中断时先看终端打印的运行目录和日志。不要在状态未知时重新提交。</p>'+
+    '<p>原始材料受限、需原生评分或多模型映射时，请使用对应的受控实验环境。若站点尚未开放构造服务，静态预览只用于选材与编辑参数。</p>'+
+    '<button data-guide="results">下一步　查看与回传结果</button>';
 }
 function results(){
   return '<h2>实验完成后，选择是否回传</h2>'+
-    '<h3>1　选负载，运行实验</h3><p>推荐负载和自定义负载都可以直接运行。默认不启用 MOD，做优化对照时再选。生成、复制命令及预检都不会创建记录。同一方案的多组命令共用一个实验编号。用下面的命令检查执行器是否支持 --record-id 和 --offer-return。</p>'+
-    command("python -I -m vllm_hust_benchmark.studio_experiment --help")+
+    '<h3>1　选负载，运行实验</h3><p>推荐负载和自定义负载都可以直接运行。默认不启用 MOD，做优化对照时再选。生成、复制命令及预检都不会创建记录。同一方案下的多组实验共用一个实验编号，一条命令按顺序运行。</p>'+
     '<p>运行结束后，输出目录中有详细报告 studio-report.json 和精简摘要 studio-record.json。全部请求均发出并结束后，交互终端才会询问是否回传。回车、选否或无人值守，只在服务器保存文件。</p>'+
-    '<p><strong>只测首字</strong>　每条输出上限均为 1 时，预检和执行都加 <code>--prefill-only</code>。收到一个 token 后达到上限也算有效观测。只看首字延迟和有效输入量，不判断生成质量或逐 token 延迟。普通实验仍保留截断。</p>'+
+    '<p><strong>只测首字</strong>　每条输出上限均为 1 时，在实验条件中勾选「只测首字」。收到一个 token 后达到上限也算有效观测。只看首字延迟和有效输入量，不判断生成质量或逐 token 延迟。普通实验仍保留截断。</p>'+
     '<p>默认目标为全部请求成功。也可以在生成命令前指定延迟、吞吐或已支持评分的任务正确率。达标只说明这次运行满足该目标，判断优化效果还要比较开关两次的报告。</p>'+
     '<h3>2　回传由你选择</h3><p>输入 y 后，在已登录研报主站的浏览器打开终端打印的短时链接，点击「确认回传」。留在该页直到看到确认。只有本人和指定审核人可以查看。没有登录、超时或网络中断时，先刷新记录，切勿重跑推理。</p>'+
     '<p>回传内容包括配置、运行和环境摘要标识，实验目标、组别、MOD、成功与计划请求数、延迟、输出量和已评分的正确题数。不会发送请求原文、模型回答、逐条时间或密钥。回传的摘要不自动进入实测排名。</p>'+
@@ -37,11 +26,7 @@ function results(){
     '</details><h3>3　需要详细比较时</h3><p>在<a href="#runs/compare">比较详细报告</a>中导入各组 studio-report.json。保留不同目录中的同名文件，按负载或 MOD 做对照。</p>'+
     '<div class="ex-table"><table><tr><th>目标</th><th>需要的报告</th></tr><tr><td>单次记录</td><td>一份，用来检查完成情况</td></tr><tr><td>负载对照</td><td>两份，保持系统配置与 MOD 状态，改变输入组</td></tr><tr><td>优化对照</td><td>两份，固定同一输入，关闭与开启同一 MOD 或比较两个不同实现</td></tr><tr><td>交互实验</td><td>四份，两组负载分别关闭和开启</td></tr></table></div>'+
     '<p>核对模型、环境、模板、分词器、预算、冷启动状态和评分方式。记录失败、未发送与截断。延迟按成功请求看，质量按全部计划请求核对。缺少评分就标为未知。</p>'+
-    '<p>比较报告不会发布结果。实验列表只显示本人确认回传、主站已保存的结果。可撤回自己的记录。</p>'+
-    '<details><summary>取回服务器历史清单和已审核的排名</summary>'+
-    '<p>在原工作台环境、原批次目录下执行。文件已存在时换一个名字。清单只有摘要，不含请求原文。</p>'+
-    command("python -I -m llm_serving_workloads.studio.site_exchange --output studio-history.json history")+
-    '<p>排名在负载详情另行核对。配置已审核的 WORKLOAD_STUDIO_REVIEWED_RESULTS 与独立的 WORKLOAD_STUDIO_REVIEWED_SHA256。选择目标，复制对应命令。导入 ranking.json 和命令打印的文件摘要。没有同条件证据时不出榜。</p></details>';
+    '<p>比较报告不会发布结果。实验列表只显示本人确认回传、主站已保存的结果。可撤回自己的记录。</p>';
 }
 export function guide(host){
   const dialog=document.createElement("dialog");

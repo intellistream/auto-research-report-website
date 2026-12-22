@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { AdminUsage, AuditItem, QueueItem } from "./workbench-api";
 import { auditAction, auditActor, auditResult, auditTarget, durationText, identityText, queueOrder, shortId } from "./workbench-admin-model";
-import { dateText, listDateText, workbenchStageLabels } from "./workbench-ui";
+import { dateText, listDateText, stageLabel } from "./workbench-ui";
 export function AdminTable({ name, headers, children, className = "" }: { name: string; headers: string[]; children: ReactNode; className?: string }) {
   return <div className="wb-admin-scroll" role="region" aria-label={`${name}，可横向滚动`} tabIndex={0}><table className={`wb-admin-table ${className}`} aria-label={name}>
     <thead><tr>{headers.map((header) => <th key={header} scope="col">{header}</th>)}</tr></thead><tbody>{children}</tbody>
@@ -12,7 +12,7 @@ export function QueueTable({ items }: { items: QueueItem[] }) {
   return <AdminTable name="生成队列" className="wb-queue-table" headers={["用户名", "生成编号", "状态", "当前阶段", "提交时间", "等待时长", "运行时长"]}>
     {queueOrder(items).map((item) => <tr key={item.id}><th scope="row">{identityText(item.ownerUserId, item.githubLogin, item.username)}</th><td>
       <details className="wb-admin-details"><summary aria-label={`生成 ${item.id} 的完整元信息`}>{shortId(item.id)}</summary><dl><dt>生成编号</dt><dd>{item.id}</dd><dt>研究编号</dt><dd>{item.studyId}</dd><ExactTime value={item.createdAt} /><dt>更新时间</dt><dd>{dateText(item.updatedAt)}</dd></dl></details>
-    </td><td>{item.status === "queued" ? "排队中" : "运行中"}</td><td>{item.status === "queued" ? "等待开始" : item.stage ? workbenchStageLabels[item.stage] ?? "处理中" : "阶段未提供"}</td>
+    </td><td>{item.status === "queued" ? "排队中" : "运行中"}</td><td>{item.status === "queued" ? "等待开始" : item.stage ? stageLabel(item.stage) ?? "处理中" : "阶段未提供"}</td>
       <td className="wb-admin-time">{listDateText(item.createdAt)}</td><td className="wb-admin-number">{durationText(item.waitSeconds)}</td><td className="wb-admin-number">{item.status === "queued" ? "—" : durationText(item.runningSeconds)}</td></tr>)}
   </AdminTable>;
 }

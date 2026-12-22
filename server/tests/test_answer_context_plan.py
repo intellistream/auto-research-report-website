@@ -10,7 +10,7 @@ import json
 import socket
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import FrozenInstanceError, asdict, replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -252,7 +252,7 @@ def runtime(tmp_path):
 
     @contextmanager
     def connection(selected_owner):
-        with sqlite3.connect(tmp_path / f"{selected_owner}.sqlite3") as db:
+        with closing(sqlite3.connect(tmp_path / f"{selected_owner}.sqlite3")) as db, db:
             db.row_factory = sqlite3.Row
             yield db
 

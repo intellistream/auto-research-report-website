@@ -26280,6 +26280,13 @@ Studio.pyramidCounts={"036e964d58e7407e56b10df8b5cedca9c57a14d4735d07c035b0dfff1
       ["baseline","candidate","contrast"].forEach((name,i)=>groupLabels[name+".plan.jsonl"]=labels[i]);
     }
     const select=Studio.experiment.mount(section,{config:key,selectFile,eligible,groups,groupLabels,mode:record.local.mode});
+    if(section.querySelector(".hosted-experiment")){
+      quick.remove();inspect.remove();
+    }else if(window.studioSite?.launch){
+      quick.remove();
+      inspect.open=false;
+      inspect.querySelector("summary").textContent="专用协议 · 仅限已配置的研究环境";
+    }
     // Specialized groups still have evidence, even without a generic command picker.
     if(!select){
       if(plot)selectFile();
@@ -29814,7 +29821,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
    return Studio.experimentIndex[config]??[];
  }
  let pending=null;
- function mount(parent,{config,selectFile,eligible,groups=[],groupLabels={},prefix=false,custom=false,recipe=null,mode=""}){
+ function mount(parent,{config,selectFile,eligible,groups=[],groupLabels={},prefix=false,custom=false,recipe=null,mode="",manifest=null}){
    if(window.studioSnapshot&&!window.studioSite)return;
    pending=null;
    const files=prefix?[["concentrated.requests.jsonl",18,576],["interleaved.requests.jsonl",18,576]]:
@@ -29853,7 +29860,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      }[mode]||"该输入没有登记通用回放协议。请先核对材料格式和专用执行方式。";
      d.open=true;
      d.innerHTML="<summary>核对专用输入 · 暂无通用推理命令</summary><p>"+h(reason)+"</p>";
-     if(hex(config)){
+     if(hex(config)&&!window.studioSite?.launch){
        const line='python -I -m vllm_hust_benchmark.studio_registered_plan '+config+' "${work:?}/plan" --inspect-groups';
        const desc=document.createElement("p");
        desc.textContent="执行上方构造命令后，在同一终端核对各组文件和结构。不会发起模型请求。";
@@ -29864,6 +29871,8 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      }
      return;
    }
+   const hosted=window.studioSite?.launch&&!prefix&&(!custom||recipe)&&!files.some(f=>f[5]?.length)&&!dbScore();
+   function dbScore(){return Studio.research.db().project_five?.datasets?.["mmlu-pro"]?.defaults?.configs.some(x=>x.config_id===config&&x.offer_roster);}
    const manual=prefix||custom;
    const db=Studio.research.db();
    const catalog=db.mod_routes.rows.filter(m=>m.role==="optimization"&&m.evidence.visibility!=="unverified"&&m.match_rule);
@@ -29895,6 +29904,17 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      '<dt>STUDIO_REQUESTS、STUDIO_OUTPUT_CAP</dt><dd>每次实验获准的请求总数、输出 token 总上限。</dd><dt>STUDIO_SECONDS、STUDIO_TIMEOUT</dt><dd>每次实验总时限、单请求时限，单位为秒。</dd>'+
      '<dt>STUDIO_PARALLEL、STUDIO_FAILURES</dt><dd>并发数和最多允许的失败次数。实际并发不会超过失败上限。</dd><dt>STUDIO_OUT</dt><dd>已有的私有目录，每个方案请用新目录，各组将写到独立子目录。</dd></dl></details>'+
      '<div class="ex-commands"></div><p>实验完成后选择是否回传摘要。实验记录按此处设置的目标判断结果。</p><a href="#runs">查看实验记录 →</a>　<a href="#runs/compare">比较详细报告 →</a>';
+   if(hosted){
+     d.classList.add("hosted-experiment");
+     d.querySelector(".ex-settings").remove();
+     d.querySelector("summary").textContent="选择实验方案并运行";
+     d.querySelector(".ex-fields").parentElement.querySelectorAll("p").forEach(p=>{
+       if(p.textContent.startsWith("单跑保留"))p.textContent="只跑一次可保留“不启用 MOD”。做对照时请事先启动各组服务。";
+     });
+   }
+   if(!hosted&&window.studioSite?.launch){
+     d.querySelector("summary").textContent="专用实验 · 需要独立的执行或评分环境";
+   }
    const get=name=>d.querySelector(".ex-"+name);
    const picker=get("file"),mod=get("mod"),commands=get("commands"),kind=get("type"),other=get("other"),second=get("second");
    const override=get("manual").querySelector("input");
@@ -29958,7 +29978,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
      if(schema==="studio-session-pause/1")stats.push("按记录的轮次时间发送，下一轮不等待上一轮生成。");
      if(schema==="studio-trace-material/1")stats.push("需要本地固定版本的 Qwen2.5 分词器。");
      get("limit").textContent=stats.join("　");
-     if(routes.length){
+     if(routes.length&&!hosted){
        const text=document.createElement("p"),example=document.createElement("code");
        text.textContent=(routes.includes("A")?"先绑定三个同底座、不同权重的 LoRA 适配器。":"先绑定各目标模型。")+"请将 STUDIO_ROUTES 设为同一服务上已加载的真实别名映射。格式示例";
        example.textContent=JSON.stringify(Object.fromEntries(routes.map(k=>[k,"alias-"+k])));
@@ -29987,6 +30007,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        const file=group[0],component=m?.id||"baseline";
        const label=describe(group)+" · "+(m?m.name+" "+(arm==="on"?"开启":"关闭"):"无 MOD");
        intent.steps.push({label,group:custom?null:file,arm,mod:component});
+       if(hosted)continue;
        const where=custom?'"$'+'{STUDIO_DIR:?}/plan" --receipt "$STUDIO_DIR/receipt.json"':
          (prefix?'"$'+'{STUDIO_PLAN:?}" --prefix-manifest "$'+'{STUDIO_MANIFEST:?}"':'"$'+'{work:?}/plan" --config '+config)+' --file '+file;
        const params=[["port","PORT"],["model","MODEL"],["environment","ENV"],["tokenizer-sha256","TOKENIZER_SHA256"],
@@ -29999,6 +30020,7 @@ Studio.experimentIndex={"00c5cd9ff920fa557d699c401ccd5d393d41e57d60ab532754285c8
        const b=block.querySelector("button");
        b.onclick=async()=>{try{await navigator.clipboard.writeText(line);b.textContent="已复制预检命令";}catch{block.querySelector("details").open=true;}};
      }
+     if(hosted)window.studioSite.launch(commands,intent,goal,manifest);
    }
    const link=d.querySelector('a[href="#runs"]');
    link.onclick=()=>{pending=intent;};

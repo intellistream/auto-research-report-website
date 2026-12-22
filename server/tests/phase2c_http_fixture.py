@@ -100,7 +100,7 @@ async def answer(*, evidence, **_):
 
 
 @asynccontextmanager
-async def offline_workbench(root, version, *, accelerated=True):
+async def offline_workbench(root, version, *, accelerated=True, http_scheduling="default"):
     assert sqlite3.sqlite_version_info >= (3, 42, 0)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     database = root / "workbench.sqlite3"
@@ -132,6 +132,7 @@ async def offline_workbench(root, version, *, accelerated=True):
         remote = FakeSystemOne() if version == 4 else None
         app = create_app(
             config=config,
+            http_scheduling=http_scheduling,
             auth_config=auth_config,
             github=OfflineGitHub(),
             engine_client=object(),

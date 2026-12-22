@@ -58,9 +58,11 @@ class Admission:
 class AgentRequests:
     """A single service owns the workers. No synthetic execution or turn snapshot."""
 
-    def __init__(self):
+    def __init__(self, *, initializer=None):
         self.local = local()
-        self.pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix="agent-http")
+        self.pool = ThreadPoolExecutor(
+            max_workers=10, thread_name_prefix="agent-http", initializer=initializer
+        )
         self.stores = WorkerStores(limit=32)
         self.stores.enter()
         self.closed = False
