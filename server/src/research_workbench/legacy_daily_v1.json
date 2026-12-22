@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "policy": "immutable-existing-v1-only",
   "days": 61,
-  "versions": 86,
+  "versions": 88,
   "reports": [
     {
       "day": "2026-10-22",
@@ -416,6 +416,11 @@
     },
     {
       "day": "2026-12-18",
+      "version": "5c2e0b3228c712e63d995fcbb577b00ef88017c6f2423be8ad5519840897991e",
+      "reportSha256": "ab5a91320865c5bd350b5e98f38e0c84e5846e4d1b705379af52c71fa281e9d9"
+    },
+    {
+      "day": "2026-12-18",
       "version": "d51556f5a2ae96c04b2dbd5bf9098f4c37f2917a6fe1189dd0fb921413869096",
       "reportSha256": "6c189712dedde9ba3aa04e472a9be67f30079aa5a1b26127e753e82527848560"
     },
@@ -433,6 +438,11 @@
       "day": "2026-12-21",
       "version": "54ceb791ef92477d1eb1fecdfda333dbb74f69cfaf9817ffafe72ba48ce0c3f4",
       "reportSha256": "e74c4708365ff57db8102b1f2dee17ee2a6fe2afd142c60b4c0c0fa54fdaa1ee"
+    },
+    {
+      "day": "2026-12-21",
+      "version": "c838bdbe8214ce182286533f2aac5568dd2c051e70a06d37b692cfab086a959a",
+      "reportSha256": "5139d43c159252a0eca84b6c9ab702517ebc0391301cd852f15baf251f2d40ff"
     }
   ]
 }

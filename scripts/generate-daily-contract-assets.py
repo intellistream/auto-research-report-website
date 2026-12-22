@@ -1,7 +1,7 @@
 """Explicit, deterministic contract maintenance; never runs during publication.
 
 The legacy registry may only be regenerated from a reviewed checkout. Pass the
-expected archive counts when incorporating the two PR #426 revisions later.
+expected archive counts when incorporating any reviewed historical revisions.
 """
 
 import argparse
@@ -30,7 +30,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=("text", "legacy"))
     parser.add_argument("--expected-days", type=int, default=61)
-    parser.add_argument("--expected-versions", type=int, default=86)
+    parser.add_argument("--expected-versions", type=int, default=88)
     args = parser.parse_args()
     if args.kind == "text":
         if unicodedata.unidata_version != "15.0.0":

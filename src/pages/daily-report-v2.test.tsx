@@ -71,12 +71,12 @@ it("keeps every legacy archive's original version, literal projection, pointer a
       reports.push(JSON.parse(readFileSync(resolve(archive, day, version, "report.json"), "utf8")));
     }
   }
-  expect(reports.length).toBeGreaterThanOrEqual(61);
+  expect(reports).toHaveLength(88);
   expect(reports.every(r => r.schemaVersion === 1)).toBe(true);
   expect(reports.map(r => [...projectDaily(r)])).toEqual(pythonProjection(reports));
 }, 30_000);
 
-it("has a DOM pointer for every original paragraph, including all 589 legacy chapter introductions", () => {
+it("has a DOM pointer for every original paragraph, including all 605 legacy chapter introductions", () => {
   const archive = resolve(root, "public/word-reports");
   let versions = 0, pointers = 0, introductions = 0;
   for (const day of readdirSync(archive).filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n))) {
@@ -90,7 +90,7 @@ it("has a DOM pointer for every original paragraph, including all 589 legacy cha
       unmount();
     }
   }
-  expect([versions, pointers, introductions]).toEqual([86, 10807, 589]);
+  expect([versions, pointers, introductions]).toEqual([88, 11285, 605]);
 }, 60_000);
 
 it("binds a v2 chapter introduction to its original paragraph pointer without including UI labels", () => {

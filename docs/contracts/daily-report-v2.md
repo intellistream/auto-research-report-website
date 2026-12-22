@@ -34,7 +34,7 @@ source_links: Array<{ label: string; url: string }>;
 - `scripts/import-pipeline-report.py` 校验 report/manifest、`report_json_sha256`、各产物哈希与原生整数大小、编号与图索引、审校绑定及派生行；终验清单键必须完整且闭合，三个日期一致，状态仅 `completed_program_checks`，审批保持 `publication_ready=false/human_signoff_required=true`，检查项与固定渲染信息完整且无类型强转。发复核指纹前真实解码 PNG（尺寸/非空白），核对 numbers，按受控母版和编号位置重建 SVG，解包/解析 OOXML 并逐条核对受控正文、来源及内嵌流程图，解析 Markdown 并核对日期、编号、三段、资料和来源。重算摘要不能替代这些内容核验。Pillow 和 markdown-it-py 是显式的 wheel 依赖，CI 脚本测试使用已装依赖的 backend venv。`--inspect` 不写盘，`--output` 仅写公开目录外，`--publish` 须提供匹配的 `--reviewed-sha256`。合成金样可离线检查/预览，不能发布。
 - `research_workbench.report_release.validate_daily_report/validate_report_indexes` 验证新旧 schema，扫描包括未选中历史版本在内的每份报告。热同步器通过其既有 `validate_snapshot` 调用链自动使用此门禁；应随应用发布新版后端 wheel，不能只更新静态文件或同步器脚本。
 - `scripts/check-public-pages.mjs` 在既有快照指纹校验之外调用 `checkDailyReportStructure`，同样扫描全部日期/版本目录。
-- 旧版原始字节通过 wheel 内 `legacy_daily_v1.json` 锁定日期、版本和 report.json SHA-256，目前是 61 期 86 版。导入写入、索引、密封同步和 Node 文件门禁均核验该清单。剥掉所有新版字段、重复使用已批准的旧身份或只改空白也不能绕过。生成脚本不会在发布时自动运行：`python3 scripts/generate-daily-contract-assets.py legacy --expected-days 61 --expected-versions 86`。后续在审过的最新 main 纳入 PR #426 两份历史修订时，显式使用 `--expected-versions 88` 重新生成并审阅清单；不能直接部署仍只有 86 版的清单到已有 88 版的站点。新发布须为 0.5/v2，应用和引擎格式切换应放在同一受控窗口。
+- 旧版原始字节通过 wheel 内 `legacy_daily_v1.json` 锁定日期、版本和 report.json SHA-256，目前是 61 期 88 版，包含 PR #426 的 2026-12-18 与 2026-12-21 两份历史修订。导入写入、索引、密封同步和 Node 文件门禁均核验该清单。剥掉所有新版字段、重复使用已批准的旧身份或只改空白也不能绕过。生成脚本不会在发布时自动运行：`python3 scripts/generate-daily-contract-assets.py legacy --expected-days 61 --expected-versions 88`。只能从审过的归档树确定性生成并审阅清单，不能把未审新稿登记成历史 v1。新发布须为 0.5/v2，应用和引擎格式切换应放在同一受控窗口。
 - 前端 `publicEntryRows` 对 v2 只调用按键行生成器，对 v1 保留 `parsePublicEntryParagraph` 原实现。v2 结构失败时读者页显示错误态，不显示自由正文。
 - 前后端划词均保留 `/sections/s/blocks/b/paragraphs/p` 的实际索引。角色标题作为界面标签不进入选文，来源仅去掉「来源：」，保留括号、链接文字和顺序。v2 正文不 trim、不重排、不合并；旧版本坐标不迁移到新版本。
 - 搜索和流程图索引只读取经过校验的一份 `paragraphs` 正文，绝不递归遍历 `structured` 再索引一次；编号、workId、来源与论文资料保持原样。
@@ -75,4 +75,4 @@ v2 章节 key 必须属于受控枚举、唯一且按原有顺序排列；可缺
 
 Word 所有受控直接/默认/继承样式的 `w:sz`、`w:szCs` 均限制为半磅值 14–72，`w:w` 水平缩放限制为 80–150；属性顺序不影响检查。当前两份权威模板实际字号区间 16–52，没有水平缩放设置。发布前还要求目标 catalog 的每条 versions 非空且版本 ID 唯一，current 精确属于该列表，随后按原始字节复验全部保留版本。
 
-summary/flow 章节不得携带非空 intro，也不得有 chapterIntro=true；真实内容章节仍使用唯一首段导语及原指针。前端所有挂载回归都断言 DOM 指针无重复，并与 projectDaily 一对一全等，继续覆盖全部 61 期 86 版旧档。
+summary/flow 章节不得携带非空 intro，也不得有 chapterIntro=true；真实内容章节仍使用唯一首段导语及原指针。前端所有挂载回归都断言 DOM 指针无重复，并与 projectDaily 一对一全等，继续覆盖全部 61 期 88 版旧档的 11,285 个指针与 605 个章节导语。
