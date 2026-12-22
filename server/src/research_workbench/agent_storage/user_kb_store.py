@@ -693,6 +693,8 @@ class UserKBConnectionPool:
                         )
                         db = guarded_connection(db)
                         db.execute("PRAGMA schema_version").fetchone()
+                        if proc_fd and os.readlink(f"/proc/self/fd/{directory}") != str(path):
+                            raise OwnerMismatchError("private database directory replaced")
                         _check_kb_inode(directory, identity, connection=db, guard=opening)
                 except BaseException as exc:
                     if db is not None:
