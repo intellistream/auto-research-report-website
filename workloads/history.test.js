@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {JSDOM} from "jsdom";
 import {it} from "vitest";
+import {activate} from "./workspace-context.js";
 import {timeline} from "./history.js";
 
 it("never mixes drafts, local files or withdrawn receipts into server history", async () => {
@@ -13,7 +14,7 @@ it("never mixes drafts, local files or withdrawn receipts into server history", 
   const store=window.localStorage, key="workload.experiment.timeline.2:";
   store.setItem(key+"p-"+id,JSON.stringify({plan:{study:id,steps:[{mod:"baseline"}]}}));
   store.setItem(key+"r-"+id,JSON.stringify({record:receipt}));
-  window.Studio={instanceFinder:{entries:[]}};
+  const release=activate({Studio:{instanceFinder:{entries:[]}}});
   const root=window.document.querySelector("main");
   let items=[], writes=0;
   const fetch=async (url,init)=>{
@@ -44,7 +45,7 @@ it("never mixes drafts, local files or withdrawn receipts into server history", 
       if(old)Object.defineProperty(globalThis,name,old);
       else delete globalThis[name];
     }
-    window.close();
+    release(); window.close();
   }
 });
 

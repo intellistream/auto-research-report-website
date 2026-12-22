@@ -5,7 +5,6 @@ import json
 import logging
 import sqlite3
 import threading
-import time
 from uuid import uuid4
 
 import httpx
@@ -197,11 +196,11 @@ def test_selection_disconnect_during_slow_index(worlds, sealed, monkeypatch, req
         )
     original = SessionService.list
 
-    started = threading.Event()
+    started, release = threading.Event(), threading.Event()
 
     def slow(self, *args):
         started.set()
-        time.sleep(0.3)
+        assert release.wait(15), "a blocked session list stalled the other routes"
         return original(self, *args)
 
     monkeypatch.setattr(SessionService, "list", slow)
@@ -213,38 +212,26 @@ def test_selection_disconnect_during_slow_index(worlds, sealed, monkeypatch, req
             headers=world.headers(),
         ) as client:
 
-            async def timed(path):
-                start = time.monotonic()
+            async def get(path):
                 result = await client.get(path)
                 assert result.status_code == 200
-                return (time.monotonic() - start) * 1000
 
-            lists = [asyncio.create_task(timed("/api/agent/sessions?limit=100")) for _ in range(3)]
-            async with asyncio.timeout(10):
-                while not started.is_set():
-                    await asyncio.sleep(0.005)
+            async with asyncio.TaskGroup() as group:
+                lists = [group.create_task(get("/api/agent/sessions?limit=100")) for _ in range(3)]
+                try:
+                    assert await asyncio.to_thread(started.wait, 10)
+                    await asyncio.gather(get("/healthz"), get("/api/session"))
+                    async with matrix.Browser(world, turn) as browser:
+                        # The stream must be accepted while the index is still blocked.
+                        assert not any(task.done() for task in lists)
+                        release.set()
+                        await asyncio.wait_for(entered.wait(), 15)
+                        await browser.disconnect()
+                finally:
+                    release.set()
 
-            async def probe(path):
-                return [await timed(path) for _ in range(20)]
-
-            health = asyncio.create_task(probe("/healthz"))
-            auth = asyncio.create_task(probe("/api/session"))
-            start = time.monotonic()
-            async with matrix.Browser(world, turn) as browser:
-                header = (time.monotonic() - start) * 1000
-                await asyncio.wait_for(entered.wait(), 5)
-                await browser.disconnect()
-            delays = await asyncio.gather(*lists)
-            print(
-                kind,
-                "health/auth p95, header, lists",
-                sorted(await health)[18],
-                sorted(await auth)[18],
-                header,
-                delays,
-            )
             world.clock.value += 16
-            await timed("/api/agent/turns/" + turn["turnId"])
+            await get("/api/agent/turns/" + turn["turnId"])
             async with asyncio.timeout(5):
                 while sum(r.msg == "agent_timing" for r in caplog.records) < 4:
                     await asyncio.sleep(0.01)
@@ -272,9 +259,7 @@ def test_selection_disconnect_during_slow_index(worlds, sealed, monkeypatch, req
     assert any(r.touch_last_seen_ms > 0 for r in records)
     assert max(r.slot_wait_ms for r in records) > 0
     assert all(r.first_header_ms > 0 and r.auth_db_ms > 0 for r in records)
-    assert all(
-        r.list_ms >= 300 and r.session_count == size for r in records if r.kind == "sessions"
-    )
+    assert all(r.list_ms > 0 and r.session_count == size for r in records if r.kind == "sessions")
     for secret in (
         matrix.OWNER,
         "private prompt sentinel",

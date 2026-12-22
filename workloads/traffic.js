@@ -1,3 +1,4 @@
+import {workspace} from "./workspace-context.js";
 import {suggestMix,alignment} from "./local-profile.js";
 import {collect} from "./collection.js";
 import {decodeSelection,analyzeSelected,median} from "./observations.js";
@@ -151,7 +152,7 @@ export function traffic(root){
         (failed||ended.length&&ended.length<data.length?'<p>'+failed+' 条未成功，'+(data.length-ended.length)+' 条未记录终态或尚未结束。</p>':'');
       $("#clear-trace").onclick=clear;
       const dependent=data.some(x=>x.session!=null||x.parent!=null||x.branch!=null||x.task!=null||x.tool_count>0||x.attempt>0||x.frames>0||x.audio_ms>0||x.video_ms>0||x.media_tokens>0||x.media_group!=null);
-      const mix=!dependent&&!events&&layer!==2&&layer!==1&&complete&&suggestMix(data,window.studioSnapshot.length_pair.sources);
+      const mix=!dependent&&!events&&layer!==2&&layer!==1&&complete&&suggestMix(data,workspace.studioSnapshot.length_pair.sources);
       if(mix){
         const card=document.createElement("section");card.className="private-profile";
         const timeline=timed===data.length?alignment(data,mix.selected):null;

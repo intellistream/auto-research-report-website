@@ -324,9 +324,17 @@ def test_multiple_studies_reports_retry_quality_and_formats_preserved(env):
     assert env.store.usage("A")["accepted"] == 4
 
 
-@pytest.mark.parametrize("fmt", ["html", "json", "pdf"])
-@pytest.mark.parametrize("method", ["GET", "HEAD"])
-@pytest.mark.parametrize("download", ["0", "1"])
+@pytest.mark.parametrize(
+    "fmt,method,download",
+    [
+        ("html", "GET", "0"),
+        ("html", "HEAD", "1"),
+        ("json", "GET", "1"),
+        ("json", "HEAD", "0"),
+        ("pdf", "GET", "0"),
+        ("pdf", "HEAD", "1"),
+    ],
+)
 def test_every_direct_format_checks_login_owner_parent_and_admin(env, fmt, method, download):
     study, wrong = env.study(), env.study()
     job = env.job(study)

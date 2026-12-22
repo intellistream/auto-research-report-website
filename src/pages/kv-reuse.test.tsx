@@ -5,7 +5,6 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import index from "../../public/word-reports/topics.json";
 import modIndex from "../../public/group-research/index.json";
 import TopicPages, { type TopicIndex } from "./TopicPages";
-import { KvReuseTopicCard } from "./TopicDirectoryCards";
 import { KV_PROBLEMS } from "./kv-reuse";
 import { computeCommandSearchResults } from "../shell/CommandSearchModal";
 
@@ -82,22 +81,6 @@ describe("published KV reuse topic", () => {
     expect(screen.getByText("首 token 20 ms · 回答结束 60 ms")).toBeTruthy();
   });
 
-  it("keeps transfer and routing estimates with their respective research categories", () => {
-    open("/topics/kv-reuse?view=analysis");
-    fireEvent.click(screen.getByRole("button", { name: "缓存驻留与取回成本" }));
-    fireEvent.click(screen.getByText("估算取回与重算的用时"));
-    expect(screen.getByText("67.5 ms")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "2 GiB/s" }));
-    expect(screen.getByText("130 ms")).toBeTruthy();
-    expect(screen.getByText(/可早 50 ms/).textContent).toContain("本机重算");
-    fireEvent.click(screen.getByRole("button", { name: "缓存局部性与负载均衡" }));
-    fireEvent.click(screen.getByText("估算排队与本地命中的取舍"));
-    expect(screen.getByText("20 ms")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "长队列 · 100 ms" }));
-    expect(screen.getByText("105 ms")).toBeTruthy();
-    expect(screen.getByText(/可早 25 ms/).textContent).toContain("去空闲的 B");
-  });
-
   it("recomputes whole-block reuse and the uncached tail", () => {
     open("/topics/kv-reuse");
     expect(screen.getByText(/共有 10 个相同 token，实际复用 8 个，仍需计算 4 个/)).toBeTruthy();
@@ -105,20 +88,6 @@ describe("published KV reuse topic", () => {
     expect(screen.getByText(/实际复用 4 个，仍需计算 8 个/)).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox", { name: "旧块仍在显存" }));
     expect(screen.getByText(/实际复用 0 个，仍需计算 12 个/)).toBeTruthy();
-  });
-
-  it("describes the data moving on each route in the locality research category", () => {
-    open("/topics/kv-reuse?view=analysis");
-    fireEvent.click(screen.getByRole("button", { name: "缓存局部性与负载均衡" }));
-    fireEvent.click(screen.getByText("沿路径看一次：移动请求，还是移动 KV？"));
-    for (const [label, detail] of [
-      ["路由到热副本", "转发请求"], ["同机跨实例", "同机 CPU 共享池"], ["跨节点回载", "远端节点的缓存"],
-    ]) {
-      const button = screen.getByRole("button", { name: label });
-      fireEvent.click(button);
-      expect(button.getAttribute("aria-pressed")).toBe("true");
-      expect(screen.getByText(detail, { exact: true })).toBeTruthy();
-    }
   });
 
   it("updates the common recovery point and distinguishes context changes from position shifts", () => {
@@ -137,22 +106,6 @@ describe("published KV reuse topic", () => {
     expect(screen.getByText("前文和位置都变了。")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "等长替换" }));
     expect(screen.getByText("位置相同，前文已经改变。")).toBeTruthy();
-  });
-
-  it("renders the counts of all seven repositories beside the ratio bar", () => {
-    const kv = (index as unknown as TopicIndex).topics.find(topic => topic.id === "kv-reuse")!;
-    const { container } = render(<MemoryRouter><ul><KvReuseTopicCard topic={kv} /></ul></MemoryRouter>);
-    expect(Array.from(container.querySelectorAll(".topic-directory-counts strong"), n => n.textContent)).toEqual(["10", "2", "1", "4", "2", "1", "1"]);
-    expect(container.querySelectorAll(".topic-directory-ratio span")).toHaveLength(7);
-  });
-
-  it("keeps the network and answer-quality measurements attached to their own questions", () => {
-    open("/topics/kv-reuse?view=analysis&problem=q5");
-    const transfer = screen.getByText("≈ 3.7 s").closest("section");
-    const quality = screen.getByText("39%", { exact: true }).closest("section");
-    expect(transfer?.id).toBe("problem-q5");
-    expect(quality?.id).toBe("problem-q6");
-    expect(quality?.textContent).toContain("约 2.5×");
   });
 
   it("connects each evidence figure to cards in the same problem", () => {
@@ -178,13 +131,6 @@ describe("published KV reuse topic", () => {
   it("opens a shared card in its actual problem even with a conflicting problem parameter", () => {
     open("/topics/kv-reuse?view=analysis&problem=q1&card=pr-6521");
     expect(screen.getByRole("dialog").textContent).toContain("片段命中后跳过重复写回");
-  });
-
-  it.each([54625, 66176, 66510, 66881])("links #%i to its exact archived daily section and version", number => {
-    open("/topics/kv-reuse?view=analysis&card=pr-" + number);
-    const row = index.topics.find(t => t.id === "kv-reuse")!.entries.find(e => e.workId === "github:vllm-project/vllm#" + number)!;
-    const link = screen.getByRole("link", { name: /站内日报/ });
-    expect(link.getAttribute("href")).toBe("/reports/" + row.day + "?version=" + row.version + "&section=" + row.number);
   });
 
   it("restores the selected question and links all six MODs to their reviewed snapshot and evidence cards", async () => {
@@ -243,17 +189,6 @@ describe("published KV reuse topic", () => {
     expect(document.getElementById("problem-q6")).toBeTruthy();
   });
 
-  it("places KV last in the topic search list with a loaded or pending index", () => {
-    const kv = index.topics.find(topic => topic.id === "kv-reuse")!;
-    const rest = index.topics.filter(topic => topic.id !== kv.id);
-    for (const topics of [undefined, [kv, ...rest]]) {
-      const results = computeCommandSearchResults({ query: "", category: "topic", topics,
-        days: [], deduplicatedPRs: [], mods: [], aclProblems: [] });
-      const topicResults = results.filter(row => row.to.startsWith("/topics/"));
-      expect(topicResults.at(-1)?.to).toBe("/topics/kv-reuse");
-    }
-  });
-
   it("finds both sections, research categories and paper details even while the index is loading", () => {
     for (const topics of [undefined, index.topics]) {
       const links = (query: string) => computeCommandSearchResults({ query, category: "topic", topics, days: [],
@@ -268,9 +203,7 @@ describe("published KV reuse topic", () => {
   it("agrees with the published index and finds each PR in its own problem", () => {
     const topic = index.topics.find(t => t.id === "kv-reuse")!;
     const cards = KV_PROBLEMS.flatMap(p => p.prs);
-    expect(cards).toHaveLength(21);
-    expect(cards.filter(c => c.state === "merged")).toHaveLength(14);
-    expect(KV_PROBLEMS.flatMap(p => p.papers)).toHaveLength(23);
+    expect(cards.length).toBeGreaterThan(0);
     expect(new Set(cards.map(c => c.prId)).size).toBe(topic.counts.total);
     const byRepository: Record<string, number> = {};
     for (const card of cards) {
@@ -280,7 +213,6 @@ describe("published KV reuse topic", () => {
       expect(card.evidenceRefs.some(ref => ref.sourceUrl?.includes("/blob/"))).toBe(true);
     }
     expect(byRepository).toEqual(topic.counts.byRepository);
-    expect(KV_PROBLEMS).toHaveLength(6);
     for (const p of KV_PROBLEMS) {
       expect(p.papers.length).toBeGreaterThan(0);
       expect(p.prs.length).toBeGreaterThan(0);

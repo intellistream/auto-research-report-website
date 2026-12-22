@@ -56,7 +56,7 @@ const sections = [
   { to: "/", title: "优化总览", icon: Compass },
   { to: "/reports", title: "日报档案", icon: CalendarDays },
   { to: "/topics", title: "技术专题", icon: BookOpen },
-  { to: "workloads/index.html", title: "负载分析", icon: ChartColumn, overflow: true },
+  { to: "/workloads", title: "负载分析", icon: ChartColumn },
   { to: "/group-mods", title: "组内 MOD", icon: Boxes },
   { to: "/research", title: "研究助手", icon: MessageSquare },
 ];
@@ -67,11 +67,10 @@ const pageTitles: Record<string, string> = {
   "/feedback": "内容反馈", "/research/admin": "管理后台", "/research/archives": "已归档报告",
 };
 
-function NavigationLinks() {
+function NavigationLinks({ workload }: { workload: string }) {
   return <>
-    {sections.map(({ to, title, icon: Icon, overflow }) => overflow
-      ? <a key={to} className="nav-overflow" href={import.meta.env.BASE_URL + to}><Icon size={15} aria-hidden />{title}</a>
-      : <NavLink key={to} to={to} end={to === "/"} className={to === "/research" ? "primary-research" : undefined}
+    {sections.map(({ to, title, icon: Icon }) =>
+       <NavLink key={to} to={to === "/workloads" ? workload : to} end={to === "/"} className={to === "/research" ? "primary-research" : undefined}
           onPointerEnter={to === "/topics" ? TopicDirectoryRoute.preload : undefined}
           onFocus={to === "/topics" ? TopicDirectoryRoute.preload : undefined}>
           <Icon size={15} aria-hidden />{title}
@@ -93,12 +92,19 @@ export default function SiteLayout({
 }) {
   const mainRef = useRef<HTMLElement>(null);
   const { pathname, search } = useLocation();
+  const inWorkloads = /^\/workloads(?:\/|$)/.test(pathname);
+  const lastWorkspace = useRef("/workloads");
+  useLayoutEffect(() => {
+    if (inWorkloads) lastWorkspace.current = pathname + search;
+  }, [inWorkloads, pathname, search]);
+  const workload = inWorkloads ? "/workloads" : lastWorkspace.current;
   useEffect(() => {
     const params = new URLSearchParams(search);
     const day = pathname.match(/^\/reports\/\d{4}-(\d{2})-(\d{2})$/);
     const views: Record<string,string> = { analysis: "专题剖析", evidence: "PR 与趋势", report: "研究报告" };
     const update = () => {
       let title = pageTitles[pathname];
+      if (inWorkloads) title = pageTitles["/workloads"];
       if (pathname.startsWith("/feedback-source/")) title = "固定版本原文";
       if (pathname.startsWith("/research/") && !title) title = pageTitles["/research"];
       if (day) title = Number(day[1]) + " 月 " + Number(day[2]) + " 日日报";
@@ -259,7 +265,7 @@ export default function SiteLayout({
           </Link>
 
           <nav className="site-nav-desktop" aria-label="主导航">
-            <NavigationLinks />
+            <NavigationLinks workload={workload} />
           </nav>
 
           <div className="site-header-actions">
@@ -306,7 +312,7 @@ export default function SiteLayout({
 
         {mobileMenuOpen && (
           <nav id="site-nav-menu" onClick={() => setMobileMenuOpen(false)} className="site-nav-mobile" aria-label="移动端主导航">
-            <NavigationLinks />
+            <NavigationLinks workload={workload} />
           </nav>
         )}
       </header>

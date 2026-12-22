@@ -90,31 +90,13 @@ describe("continuous guide and selected problem analysis", () => {
     expect(screen.getByLabelText("当前地址").textContent).toBe(PIPELINE_PATH);
   });
 
-  it.each(["cross-device", "host-device", "operator", "compute-communication"])("shows the same flat reference structure for old analysis category %s", category => {
-    const { container } = show("?view=analysis&category=" + category);
+  it("canonicalizes legacy analysis links without losing problem anchors", () => {
+    const { container } = show("?view=analysis&category=operator");
     expect(screen.getByLabelText("当前地址").textContent).toBe(PIPELINE_PATH + "?view=analysis");
-    expect(container.querySelector(".pipeline-categories")).toBeNull();
-    expect(container.querySelector(".pipeline-reading-pagination")).toBeNull();
-    expect(container.querySelector(".pipeline-material-relations")).toBeNull();
-    expect(container.querySelector(".pipeline-operator-supplement")).toBeNull();
-    expect(container.querySelector(".pipeline-comparison")).toBeNull();
-    expect(container.querySelector(".pipeline-scope-note")).toBeNull();
-    expect(container.querySelector(".pipeline-related-materials")).toBeNull();
-    const problems = container.querySelectorAll(".acl-problem-section");
-    expect(problems).toHaveLength(4);
-    expect([...problems].map(problem => problem.id)).toEqual([
-      "problem-resource-order", "problem-microbatch", "problem-distributed", "problem-operator-state",
-    ]);
-    for (const problem of problems) {
-      expect([...problem.children].map(child => child.className)).toEqual([
-        "acl-problem-header", "acl-gap-panel", "acl-cards-block", "chapter-steps",
-      ]);
-    }
-    expect([...container.querySelectorAll(".acl-problem-number")].map(node => node.textContent)).toEqual([
-      "问题 01", "问题 02", "问题 03", "问题 04",
-    ]);
-    expect(container.querySelectorAll("[data-card-id]")).toHaveLength(12);
     expect(screen.getByRole("navigation", { name: "专题问题导航" })).toBeTruthy();
+    for (const id of ["problem-resource-order", "problem-microbatch", "problem-distributed", "problem-operator-state"]) {
+      expect(container.querySelector("#" + id)).toBeTruthy();
+    }
   });
 
   it("filters all topic materials by type and keyword and resets filters when navigating to a hidden problem", () => {

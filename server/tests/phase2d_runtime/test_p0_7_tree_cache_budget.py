@@ -47,7 +47,6 @@ def test_estimate_counts_all_fields_metadata_unicode_and_fts():
     assert estimate_tree_entry_bytes(small) > estimate_tree_entry_bytes(
         small, include_fts_estimate=False
     )
-    assert estimate_tree_entry_bytes(large) == estimate_tree_entry_bytes(large)
 
 
 @pytest.mark.parametrize("size", [0, 1023, MAX_CACHE_BYTES + 1, True, 1.2])

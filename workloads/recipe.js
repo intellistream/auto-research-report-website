@@ -1,3 +1,4 @@
+import {workspace} from "./workspace-context.js";
 import {localProfile} from "./local-profile.js";
 import {siteClient} from "./client.js";
 import {esc, copyButton, configId} from "./shared.js";
@@ -11,7 +12,7 @@ const presets = [
   "DocVQA 和 ChartQA 各 4 条，匀速，每秒1条，输出最多64 token",
   "LoCoMo 8条，共享前缀32 token，共享4对，每秒2条"
 ];
-const options = () => [...new Set([...base,...visual,...Object.keys(window.studioSnapshot.length_pair.sources),...Object.keys(window.studioSnapshot.length_pair.views)])];
+const options = () => [...new Set([...base,...visual,...Object.keys(workspace.studioSnapshot.length_pair.sources),...Object.keys(workspace.studioSnapshot.length_pair.views)])];
 const initial = pool => ({mode:"pool_recipe",pool,filters:{},count:4,max_new_tokens:128,seed:42,timing:"uniform",rate_rps:1});
 const grid = (name,title,value="",min=0,max=32768,attrs="") =>
   '<label>'+title+'<input type="number" name="'+name+'" min="'+min+'" max="'+max+'" value="'+esc(value)+'" '+attrs+'></label>';
@@ -101,7 +102,7 @@ export function forgetTrace(){
 }
 export function useSpec(spec,note="已带入所选要求。请核对并调整。",trace=null){
   spec=structuredClone(spec);delete spec.authorized;
-  traceDraft=null;next={spec,note,trace};window.Studio.router.go("recipe");
+  traceDraft=null;next={spec,note,trace};workspace.Studio.router.go("recipe");
 }
 export function dataset(body,id){
   const keys=options().filter(k=>k.split("~")[0]===id);
@@ -241,7 +242,7 @@ export function build(root,selected){
     try{
       if(blocked)throw Error("请点击上方「推荐负载」，或选择「自己选数据集」。");
       if(!form.checkValidity())throw Error("请按字段范围补齐数字。");
-      const spec=read(), {sources,views}=window.studioSnapshot.length_pair;
+      const spec=read(), {sources,views}=workspace.studioSnapshot.length_pair;
       $(".refs").hidden=!Object.keys(values($(".refs"))).length&&(spec.mix||!withReference.includes(spec.pool));
       const counts=allocate(spec);
       const lines=counts.map(([key,n])=>{
@@ -338,13 +339,13 @@ export function build(root,selected){
     }
     try {
       const config=await configId(spec);
-      const cmd=window.Studio.recipe.serverCommand(spec,false,trace&&!trace.example?config:null);
+      const cmd=workspace.Studio.recipe.serverCommand(spec,false,trace&&!trace.example?config:null);
       if(version!==revision||!root.contains(out))return;
       out.innerHTML='<h2>在服务器构造与核验</h2><p>在有权使用原件且<button type="button" class="text-action" data-guide="server">已安装实验工具</button> 的 Bash 环境执行。命令检查配置、选取材料并独立回读。将第一行输出的目录设为 STUDIO_DIR。</p>'+
         '<button type="button">复制构造命令</button><details><summary>查看命令</summary><pre></pre></details>';
       out.querySelector("pre").textContent=cmd;copyButton(out.querySelector("button:not(.text-action)"),out.querySelector("pre"));
       if(trace&&!trace.example)out.querySelector("p").insertAdjacentHTML("afterbegin",'<b>先在服务器将 STUDIO_TRACE 设置为从分析结果保存的 trace.json 文件路径。</b> 命令仅携带配比和校验摘要，逐行数据由实验服务器读取。');
-      window.Studio.experiment.mount(out,{custom:true,config,recipe:trace?null:spec});
+      workspace.Studio.experiment.mount(out,{custom:true,config,recipe:trace?null:spec});
       localProfile(out,config,allocate(spec),trace?.example);
       const info=out.querySelector(".private-profile");
       if(trace?.example&&info.querySelector("table"))out.prepend(info);

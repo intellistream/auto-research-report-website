@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import actualIndex from "../../public/word-reports/topics.json";
-import TopicPages, { type Topic, type TopicIndex } from "./TopicPages";
+import TopicPages, { type TopicIndex } from "./TopicPages";
 import AclGraphTopic, { AclGraphTopicCard, resolveAclGraphSearch } from "./AclGraphTopic";
 import AclGraphAnalysis, { filterAclGraphProblems } from "./AclGraphAnalysis";
 import { resolveModalKeyAction } from "./AclGraphCardModal";
@@ -16,7 +16,6 @@ import {
 import { makeAclGraphProblems } from "./aclgraph-analysis.fixtures";
 
 const fixtureProblems = makeAclGraphProblems();
-const topic = actualIndex.topics.find(row => row.id === "aclgraph") as unknown as Topic;
 const index = actualIndex as unknown as TopicIndex;
 const ssr = (element: React.ReactNode, path = "/topics/aclgraph") => renderToStaticMarkup(<MemoryRouter initialEntries={[path]}>{element}</MemoryRouter>);
 const escaped = (text: string) => renderToStaticMarkup(<>{text}</>);
@@ -189,11 +188,11 @@ describe("card ordering, adjacency, statistics and filtering", () => {
     const original = structuredClone(problems);
     const entries = getAclGraphCardEntries(problems);
     expect(problems).toEqual(original);
-    expect(entries).toHaveLength(48);
-    expect(entries.map(entry => entry.globalIndex)).toEqual(Array.from({ length: 48 }, (_, i) => i));
-    expect(entries.slice(0, 8).map(entry => entry.card.id)).toEqual([...fixtureProblems[0].papers, ...fixtureProblems[0].prs].map(card => card.id));
-    expect(entries.slice(0, 8).map(entry => entry.problemCardIndex)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
-    expect(entries.at(-1)?.problem.index).toBe(6);
+    const orderedCards = fixtureProblems.flatMap(problem => [...problem.papers, ...problem.prs]
+      .map((card, problemCardIndex) => ({ id: card.id, problemCardIndex, problem: problem.id })));
+    expect(entries.map(({ card, problem, problemCardIndex }) =>
+      ({ id: card.id, problemCardIndex, problem: problem.id }))).toEqual(orderedCards);
+    expect(entries.map(entry => entry.globalIndex)).toEqual(orderedCards.map((_, index) => index));
     expect(findAclGraphCardById("p2-pr-1", problems)?.problem.id).toBe("p2");
     expect(findAclGraphCardById("missing", problems)).toBeUndefined();
   });
@@ -205,18 +204,19 @@ describe("card ordering, adjacency, statistics and filtering", () => {
     expect(first.previous).toBeUndefined();
     expect(first.withinProblem.previous).toBeUndefined();
     expect(first.next).toEqual(entries[1]);
-    const endProblem = getAdjacentAclGraphCards(entries[7].card.id, fixtureProblems);
-    expect(endProblem.next).toEqual(entries[8]);
+    const boundary = entries.findIndex(entry => entry.problem.id !== entries[0].problem.id);
+    const endProblem = getAdjacentAclGraphCards(entries[boundary - 1].card.id, fixtureProblems);
+    expect(endProblem.next).toEqual(entries[boundary]);
     expect(endProblem.withinProblem.next).toBeUndefined();
-    expect(endProblem.withinProblem.previous).toEqual(entries[6]);
-    const startProblem = getAdjacentAclGraphCards(entries[8].card.id, fixtureProblems);
-    expect(startProblem.previous).toEqual(entries[7]);
+    expect(endProblem.withinProblem.previous).toEqual(entries[boundary - 2]);
+    const startProblem = getAdjacentAclGraphCards(entries[boundary].card.id, fixtureProblems);
+    expect(startProblem.previous).toEqual(entries[boundary - 1]);
     expect(startProblem.withinProblem.previous).toBeUndefined();
-    expect(startProblem.withinProblem.next).toEqual(entries[9]);
+    expect(startProblem.withinProblem.next).toEqual(entries[boundary + 1]);
     const last = getAdjacentAclGraphCards(entries.at(-1)!.card.id, fixtureProblems);
     expect(last.next).toBeUndefined();
     expect(last.withinProblem.next).toBeUndefined();
-    expect(getAdjacentAclGraphCards(entries[7].card.id, [fixtureProblems[0]]).next).toBeUndefined();
+    expect(getAdjacentAclGraphCards(entries[boundary - 1].card.id, [fixtureProblems[0]]).next).toBeUndefined();
     expect(getAdjacentAclGraphCards("missing", fixtureProblems)).toEqual({ current: undefined, previous: undefined, next: undefined, withinProblem: { previous: undefined, next: undefined } });
     expect(getAdjacentAclGraphCards("missing", [])).toEqual({ current: undefined, previous: undefined, next: undefined, withinProblem: { previous: undefined, next: undefined } });
   });

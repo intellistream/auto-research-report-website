@@ -1,0 +1,125 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import SiteLayout from "../src/shell/SiteLayout";
+import WorkloadAnalysis from "../src/pages/WorkloadAnalysis";
+import { analyzeTraffic } from "../src/features/workloads/Tools";
+
+const start = vi.hoisted(() => vi.fn());
+vi.mock("../src/features/workloads/studio", () => ({ createWorkspace: start }));
+vi.mock("../src/shell/WorkbenchAccount", () => ({ default: () => null }));
+
+function site(route = "/workloads") {
+  return render(<MemoryRouter initialEntries={[route]}>
+    <SiteLayout wide days={[]}>
+      <Routes>
+        <Route path="/workloads/*" element={<WorkloadAnalysis />} />
+        <Route path="/topics" element={<h1>专题目录</h1>} />
+      </Routes>
+    </SiteLayout>
+  </MemoryRouter>);
+}
+
+beforeEach(() => {
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+  start.mockReset();
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+it("keeps the main navigation and restores the filtered directory when switching tabs", () => {
+  site();
+  const nav = within(screen.getByRole("navigation", { name: "主导航" }));
+  const workspace = () => nav.getByRole("link", { name: "负载分析" });
+  expect(workspace().getAttribute("aria-current")).toBe("page");
+  fireEvent.click(screen.getByRole("link", { name: "负载库" }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "GSM8K" } });
+  fireEvent.click(nav.getByRole("link", { name: "技术专题" }));
+  expect(screen.queryByRole("navigation", { name: "负载分析目录" })).toBeNull();
+  fireEvent.click(workspace());
+  expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("GSM8K");
+  expect(screen.getByRole("link", { name: "负载库" }).getAttribute("aria-current")).toBe("page");
+  expect(start).not.toHaveBeenCalled();
+});
+
+it("routes the full builder, selective collection, returned records and guide through the site", async () => {
+  const attach = vi.fn();
+  start.mockResolvedValue({ attach });
+  site();
+  const nav = within(screen.getByRole("navigation", { name: "负载分析目录" }));
+  for (const route of ["recipe", "report", "runs", "guide"]) {
+    const link = nav.getAllByRole("link").find(item => item.getAttribute("href") === "/workloads/" + route)!;
+    fireEvent.click(link);
+    await vi.waitFor(() => expect(attach).toHaveBeenLastCalledWith(
+      expect.anything(), route, expect.any(Function), undefined,
+    ));
+    expect(link.getAttribute("aria-current")).toBe("page");
+  }
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+it("counts the LongBench sampling entry without claiming a fixed configuration", () => {
+  site("/workloads/instances?source=LONGBENCH");
+  const main = within(screen.getByRole("main"));
+  expect(main.getByRole("status").textContent).toMatch(/^1 项$/);
+  expect(screen.getByRole("link", { name: /LongBench · Qasper/ }).getAttribute("href")).toBe("/workloads/profiles/LONGBENCH/lengths");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no-match" } });
+  expect(main.getByRole("status").textContent).toMatch(/^0 /);
+  expect(screen.queryByRole("link", { name: /LongBench · Qasper/ })).toBeNull();
+});
+
+it("keeps the growth heading in the site as the topic loads and switches", async () => {
+  const attach = vi.fn();
+  start.mockResolvedValue({ attach });
+  site("/workloads/growth/topic/agent");
+  const main = within(screen.getByRole("main"));
+  const title = screen.getByRole("heading", { level: 1, name: "负载演进" });
+  expect(screen.queryByRole("link", { name: "返回负载演进" })).toBeNull();
+  expect(main.getByRole("status")).toBeTruthy();
+  await vi.waitFor(() => expect(attach).toHaveBeenCalledWith(expect.anything(), "growth/topic/agent", expect.any(Function), undefined));
+  expect(main.queryByRole("status")).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "负载演进" }));
+  await vi.waitFor(() => expect(attach).toHaveBeenCalledWith(expect.anything(), "growth", expect.any(Function), undefined));
+  expect(screen.getByRole("heading", { level: 1 })).toBe(title);
+});
+
+it("uses the selected source, validates parameters and preserves input after an engine failure", async () => {
+  const attach = vi.fn();
+  start.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ attach });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  site();
+  fireEvent.click(screen.getByRole("link", { name: /长文档问答/ }));
+  fireEvent.click(within(document.querySelector(".wk-title")!).getByRole("link"));
+  expect((screen.getByRole("combobox", { name: "数据来源" }) as HTMLSelectElement).value).toBe("LONGBENCH");
+  const count = screen.getByRole("spinbutton", { name: "请求数" });
+  fireEvent.change(count, { target: { value: "0" } });
+  const submit = screen.getByRole("button", { name: "生成实验方案" });
+  fireEvent.click(submit);
+  expect(start).not.toHaveBeenCalled();
+  fireEvent.change(count, { target: { value: "17" } });
+  fireEvent.click(submit);
+  fireEvent.click(await screen.findByRole("button", { name: "重新加载" }));
+  await vi.waitFor(() => expect(attach).toHaveBeenCalledWith(expect.anything(), "recipe", expect.any(Function),
+    expect.objectContaining({ pool: "LONGBENCH", count: 17 })));
+  fireEvent.click(screen.getByRole("button", { name: "修改参数" }));
+  expect((screen.getByRole("spinbutton", { name: "请求数" }) as HTMLInputElement).value).toBe("17");
+});
+
+it("uses earliest tied peaks and rejects sensitive or unsafe input fields", () => {
+  const result = analyzeTraffic([3000, 20, 25, 3020].map((arrival_ms, i) =>
+    JSON.stringify({ arrival_ms, input_tokens: i === 3 ? 150 : 1 })).join("\n"));
+  expect(result.requests.start).toBe(0);
+  expect(result.tokens.start).toBe(3);
+  expect(result.overlap).toBe(true);
+  expect(result.shared?.start).toBe(3);
+  expect(result.tied).toBe(true);
+  const split = analyzeTraffic([10, 10, 50].map((input_tokens, i) =>
+    JSON.stringify({ arrival_ms: i * 500, input_tokens })).join("\n"));
+  expect(split.shared).toBeUndefined();
+  expect(split.tied).toBe(false);
+  for (const input of [
+    { arrival_ms: 0, input_tokens: 12, prompt: "private" },
+    { arrival_ms: -1, input_tokens: 1 }, { arrival_ms: 0, input_tokens: 2 ** 54 },
+  ]) expect(() => analyzeTraffic(JSON.stringify(input))).toThrow();
+});

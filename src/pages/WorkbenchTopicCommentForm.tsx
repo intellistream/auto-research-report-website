@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Quote } from "lucide-react";
 import { CommentReactions, reactionChanged, type Reaction, type ReactionUpdate } from "./WorkbenchCommentReactions";
+import { sessionActionsBlocked } from "./workbench-session-access";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import type { PublicSelection } from "./public-content-source";
 
@@ -107,7 +108,7 @@ export function TopicCommentForm({ selection, visible, drafts, inPanel = false, 
 
   // Keep the same textarea (including its caret and IME composition) during background checks.
   const canCompose = member && member.role !== "viewer" && !member.read_only;
-  const canSend = canCompose && !state.checking && !state.validating && !state.checkError && !saving && !!text.trim();
+  const canSend = canCompose && !sessionActionsBlocked(state) && !saving && !!text.trim();
   async function submit() {
     if (!canSend || inFlight.current) return;
     inFlight.current = true;

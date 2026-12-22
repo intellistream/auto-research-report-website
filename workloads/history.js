@@ -1,3 +1,4 @@
+import {workspace} from "./workspace-context.js";
 import {esc} from "./shared.js";
 
 const OFFICE="https://workbench.sage.org.ai";
@@ -9,7 +10,7 @@ const metric=n=>Number.isFinite(n)?n.toLocaleString("zh-CN",{maximumFractionDigi
 const epoch=n=>new Date(n).toLocaleString("zh-CN",{hour12:false});
 const code=x=>String(x||"").slice(0,8);
 const MAX=8388608;
-const channel=()=>window.Studio?.research?.db?.()||window.studioSnapshot;
+const channel=()=>workspace?.Studio?.research?.db?.()||workspace?.studioSnapshot;
 
 export function checkRecord(r){
   ensure(r&&Object.getPrototypeOf(r)===Object.prototype);
@@ -59,7 +60,7 @@ export async function readReceived(file){
   ensure(file.size>0&&file.size<=MAX,"请选用 8 MiB 以内的原始记录。");
   const doc=JSON.parse(await file.text());
   if(typeof doc?.payload==="string"){
-    const r=await window.Studio.experiment.readReport(file);
+    const r=await workspace.Studio.experiment.readReport(file);
     ensure(r.inputs&&r.environment,"早期报告仅支持详细比较，缺少环境信息，无法回传。");
     return compact(r);
   }
@@ -86,8 +87,8 @@ let lookup;
 function index(){
   if(!lookup){
     lookup=new Map();
-    for(const r of window.Studio.instanceFinder.entries){
-      const id=window.Studio.workloads.configId(r);
+    for(const r of workspace.Studio.instanceFinder.entries){
+      const id=workspace.Studio.workloads.configId(r);
       if(!lookup.has(id))lookup.set(id,r);
     }
   }
@@ -99,8 +100,8 @@ function nameOf(mod){
 function info(r){
   const item=index().get(r.config);
   const label=item?.sources?.join(" + ")||(!r.group?"自定义负载":"负载配置");
-  const method=item?window.Studio.workloadMethod(item):code(r.config);
-  return {name:[label,method].filter(Boolean).join(" · "),href:item?window.Studio.workloads.anchor(item):""};
+  const method=item?workspace.Studio.workloadMethod(item):code(r.config);
+  return {name:[label,method].filter(Boolean).join(" · "),href:item?workspace.Studio.workloads.anchor(item):""};
 }
 export function assessment(r){
   if(!r.goal)return ["未设预期","这次实验没有记录目标。"];
@@ -260,7 +261,7 @@ export function timeline(parent,challenge=null,submit=false){
 
   if(hex(challenge)&&live()){
     const pane=$(".transfer");pane.hidden=false;
-    history.replaceState(null,"","#runs");
+    history.replaceState(history.state,"","#/workloads/runs");
     pane.innerHTML='<b>接收服务器刚刚生成的实验摘要？</b><p>只接受你自己刚运行的命令。保存后仅本人和指定审核人可见，不进入实测榜。关闭页面或拒绝不会重新运行实验。</p>'+
       '<div class="site-line"><button class="take">确认回传</button><button class="minor decline">不回传</button></div><p role="status"></p>';
     const status=pane.querySelector("[role=status]");

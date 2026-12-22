@@ -1,5 +1,19 @@
 /// <reference types="vite/client" />
 
+declare module "virtual:workload-directory" {
+  const data: ReturnType<typeof import("../scripts/workload-modules").projectDirectory>;
+  export default data;
+}
+
+declare module "virtual:workload-engine" {
+  const create: (scope: object, root: object) => Promise<{
+    router: { render(): void };
+    experiment: { mount(host: HTMLElement, options: { custom: true; recipe: object }): void; intake(anchor: HTMLElement): void };
+    recipe: { serverCommand(spec: object): string };
+  }>;
+  export default create;
+}
+
 
 declare module "virtual:group-research-validator" {
   const validate: (data: unknown) => boolean;

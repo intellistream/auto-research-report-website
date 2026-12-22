@@ -43,30 +43,32 @@ function results(){
     command("python -I -m llm_serving_workloads.studio.site_exchange --output studio-history.json history")+
     '<p>排名在负载详情另行核对。配置已审核的 WORKLOAD_STUDIO_REVIEWED_RESULTS 与独立的 WORKLOAD_STUDIO_REVIEWED_SHA256。选择目标，复制对应命令。导入 ranking.json 和命令打印的文件摘要。没有同条件证据时不出榜。</p></details>';
 }
-export function guide(){
+export function guide(host){
   const dialog=document.createElement("dialog");
   dialog.className="portal-form help-sheet";
   dialog.innerHTML='<header><h1>使用指南</h1><form method="dialog"><button class="minor">关闭</button></form></header>'+
     '<div class="guide-nav">'+Object.entries(paths).map(([k,v])=>'<button data-guide="'+k+'" class="minor">'+v+'</button>').join("")+'</div><section class="instructions"></section>';
-  document.body.append(dialog);
-  function show(tab){
-    const body=dialog.querySelector(".instructions");
-    dialog.querySelectorAll(".guide-nav button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.guide===tab)));
+  host.append(dialog);
+  function show(tab, panel=dialog){
+    const body=panel.querySelector(".instructions");
+    panel.querySelectorAll(".guide-nav button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.guide===tab)));
     body.replaceChildren();
     if(tab==="mcp")setup(body);
     else body.innerHTML=tab==="results"?results():server();
     for(const block of body.querySelectorAll(".instruction"))copyButton(block.querySelector("button"),block.querySelector("pre"));
-    if(!dialog.open)dialog.showModal();
-    dialog.scrollTop=0;
+    if(panel===dialog&&!dialog.open)dialog.showModal();
+    panel.scrollTop=0;
   }
   dialog.addEventListener("click",e=>{if(e.target.closest('a[href^="#"]'))dialog.close();});
-  document.addEventListener("click",e=>{
+  host.addEventListener("click",e=>{
     const b=e.target.closest("[data-guide]");
     if(!b||!Object.hasOwn(paths,b.dataset.guide))return;
-    e.preventDefault();e.stopPropagation();show(b.dataset.guide);
+    e.preventDefault();e.stopPropagation();show(b.dataset.guide,b.closest(".guide-page")||dialog);
   },true);
-  const nav=document.querySelector(".main-nav");
-  nav.insertAdjacentHTML("beforeend",'<button type="button" data-guide="mcp">安装与 MCP</button>');
-  const tab=location.hash.match(/^#guide\/(mcp|server|results)$/)?.[1];
-  if(tab)show(tab);
+  return (target,tab)=>{
+    target.innerHTML='<section class="portal-form guide-page"><h1>安装与 MCP</h1><section class="instructions"></section></section>';
+    const page=target.firstElementChild;
+    page.querySelector("h1").after(dialog.querySelector(".guide-nav").cloneNode(true));
+    show(Object.hasOwn(paths,tab)?tab:"mcp",page);
+  };
 }

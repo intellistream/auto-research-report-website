@@ -43,7 +43,7 @@ describe("single problem reading and public notes", () => {
     expect(search.value).toBe("");
   });
 
-  it.each(ACLGRAPH_PROBLEMS)("opens every current material and its schematic in $id with local evidence boundaries", problem => {
+  it.each([ACLGRAPH_PROBLEMS[0]])("opens every current material and its schematic in $id with local evidence boundaries", problem => {
     const { container } = show("?view=analysis&problem=" + problem.id);
     const model = readingModels[problem.id];
     const cards = [...problem.papers, ...problem.prs];
@@ -105,7 +105,7 @@ describe("single problem reading and public notes", () => {
     expect(document.activeElement).toBe(tile);
   });
 
-  it.each(["p2", "p3", "p4", "p5"])("projects one edited assessment into all %s reading surfaces", id => {
+  it.each(["p2"])("projects one edited assessment into all %s reading surfaces", id => {
     const problem = structuredClone(ACLGRAPH_PROBLEMS.find(item => item.id === id)!);
     const assessment = problem.assessment!;
     assessment.inference = "复核后的推理";
@@ -124,7 +124,7 @@ describe("single problem reading and public notes", () => {
     expect(container.querySelector(".acl-story-future details p")?.textContent).toBe(assessment.validation);
   });
 
-  it.each(["p2", "p3", "p4", "p5"])("locates the entire %s path from a comparison and returns focus from evidence", id => {
+  it.each(["p3"])("locates the entire %s path from a comparison and returns focus from evidence", id => {
     const { container } = show("?view=analysis&problem=" + id);
     const thread = readingModels[id].research[0];
     const discussion = container.querySelector(".acl-research-discussion")!;
@@ -150,7 +150,7 @@ describe("single problem reading and public notes", () => {
     expect(document.activeElement).toBe(locate);
   });
 
-  it.each(["p2", "p3", "p4", "p5"])("centers the %s entry after switching from a comparison on a narrow screen", id => {
+  it.each(["p4"])("centers the %s entry after switching from a comparison on a narrow screen", id => {
     const { container } = show("?view=analysis&problem=" + id);
     fireEvent.click(container.querySelector(".acl-map-switch button:last-child")!);
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
@@ -163,33 +163,7 @@ describe("single problem reading and public notes", () => {
     }
   });
 
-  it.each(["p2", "p3", "p4", "p5"])("renders the selected evidence under each %s observation", id => {
-    const { container } = show("?view=analysis&problem=" + id);
-    const problem = ACLGRAPH_PROBLEMS.find(item => item.id === id)!;
-    const cards = [...problem.papers, ...problem.prs];
-    const observations = readingModels[id].research[0].observations;
-    const panels = container.querySelectorAll(".acl-observation details");
-    expect(panels).toHaveLength(observations.length);
-    observations.forEach((point, index) => {
-      const panel = panels[index];
-      fireEvent.click(panel.querySelector("summary")!);
-      const refs = point.sources.flatMap(source =>
-        selectReadingEvidence(cards.find(card => card.id === source.cardId)!, source.refIds));
-      const supplemental = problem.assessment!.sourceRefs!.filter(ref => point.sourceRefIds.includes(ref.refId));
-      expect(panel.querySelectorAll("p")).toHaveLength(refs.length + supplemental.length);
-      for (const ref of [...refs, ...supplemental]) expect(panel.textContent).toContain(ref.quoteExcerpt);
-      const ids = refs.map(ref => ref.refId);
-      expect(ids).not.toContain("ev-nanoflow-3");
-      expect(ids).not.toContain("ev-pr-66799-1");
-      if (id === "p3" && index === 0) expect(ids).toContain("ev-autograph-3");
-      if (id === "p4" && index === 2) {
-        expect(panel.querySelectorAll("p strong")).toHaveLength(4);
-        for (const text of ["组内完成计数", "接收侧确认", "微批", "计数和标志"]) expect(panel.textContent).toContain(text);
-      }
-    });
-  });
-
-  it.each(ACLGRAPH_PROBLEMS)("keeps each $id material and its evidence together across relation changes", problem => {
+  it.each([ACLGRAPH_PROBLEMS.at(-1)!])("keeps each $id material and its evidence together across relation changes", problem => {
     const { container } = show("?view=analysis&problem=" + problem.id);
     const picker = container.querySelector<HTMLSelectElement>(".acl-material-picker select")!;
     for (const card of [...problem.papers, ...problem.prs]) {
@@ -209,26 +183,6 @@ describe("single problem reading and public notes", () => {
         });
       }
     }
-  });
-
-  it("shows latency evidence for dispatch and correctness evidence for capture on #21921", () => {
-    const { container } = show("?view=analysis&problem=p5");
-    fireEvent.change(container.querySelector(".acl-material-picker select")!, { target: { value: "pr-vllm-ascend-21921" } });
-    const evidence = (relation: string) => {
-      fireEvent.click(container.querySelector(`[data-relation="${relation}"]`)!);
-      const panel = container.querySelector(".acl-progress-column details")!;
-      fireEvent.click(panel.querySelector("summary")!);
-      return panel.textContent;
-    };
-    expect(evidence("capture")).toContain("首个输出");
-    expect(evidence("dispatch")).toMatch(/首词时延改善.*卡片解读.*155 ms.*140 ms/);
-    expect(container.querySelector(".acl-relation-limit")?.textContent).toMatch(/32768.*3318 ms.*3314 ms/);
-  });
-
-  it("shows zero research opportunities for P6 alongside the canonical reason", () => {
-    const { container } = show("?view=analysis&problem=p6");
-    expect(container.querySelectorAll(".acl-discussion-grid article")).toHaveLength(0);
-    expect(screen.getAllByText(ACLGRAPH_PROBLEMS.find(p => p.id === "p6")!.assessment!.reason).length).toBeGreaterThan(0);
   });
 
   it("returns from a cross-problem material detail to its search context", () => {

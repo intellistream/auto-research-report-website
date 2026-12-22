@@ -76,19 +76,13 @@ export function summarizeTrend(id,r,metric,start,end,sample){
   return {heading,detail};
 }
 
-export function mountTrends(host){
-  const intro=host.querySelector(".x-title");
-  if(!intro)return;
-  intro.querySelector("p").textContent="选择一种负载，查看它在不同时间段怎么变化，再调整实验条件验证可能的原因。";
-  const link=document.createElement("a");
-  link.href="#growth/self";link.className="trend-own";link.textContent="用自己的业务数据回测 →";
-  intro.append(link);
+export function mountTrends(host,studio,snapshot){
   const focus=host.querySelector("#fr-focus");
   if(!focus)return;
   function refresh(){
     const id=host.querySelector('#fr-nav a[aria-current="page"]')?.hash.split("/").at(-1);
     const root=focus.querySelector(".evo-head");
-    const period=window.studioSnapshot.evolution.frontier?.periods?.[id];
+    const period=snapshot.evolution.frontier?.periods?.[id];
     const from=focus.querySelector("#tp-from"),to=focus.querySelector("#tp-to"),measure=focus.querySelector("#tp-metric");
     if(!root||!from||!to||!measure||!period)return;
     let summary=root.querySelector(".trend-finding");
@@ -97,7 +91,7 @@ export function mountTrends(host){
       summary.setAttribute("aria-live","polite");
       root.prepend(summary);
     }
-    const result=summarizeTrend(id,period,measure.value,Number(from.value),Number(to.value),window.Studio.topicHistory.sample);
+    const result=summarizeTrend(id,period,measure.value,Number(from.value),Number(to.value),studio.topicHistory.sample);
     summary.replaceChildren();
     if(!result){
       summary.textContent="没有可比较的两个时段，请在历史数据中重新选择起点和终点。";

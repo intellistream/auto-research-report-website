@@ -126,16 +126,18 @@ describe("research overview and preserved snapshot routes", () => {
     expect(isResearchAtlasRoute("/group-mods/questions", new URLSearchParams())).toBe(false);
   });
 
-  it("retains all components once and the original two team counts", () => {
-    expect(researchAtlas.mods).toHaveLength(84);
+  it("indexes every component once and partitions the directory by team", () => {
+    const ids = researchAtlas.mods.map(mod => mod.id).sort();
+    expect(new Set(ids).size).toBe(ids.length);
     const global = mergeResearchSearch(researchAtlas, [], comparisonSearchText);
-    expect(global).toHaveLength(84);
+    expect(global.map(mod => mod.componentId).sort()).toEqual(ids);
     expect(global.find(mod => mod.componentId === "superload")?.href).toBe("/group-mods?researchMod=superload");
-    expect(new Set(researchAtlas.mods.map(mod => mod.id)).size).toBe(84);
-    expect(filterResearchMods(researchAtlas, new URLSearchParams())).toHaveLength(84);
-    expect(filterResearchMods(researchAtlas, new URLSearchParams("team=ours"))).toHaveLength(68);
-    expect(filterResearchMods(researchAtlas, new URLSearchParams("team=other"))).toHaveLength(15);
-    expect(researchAtlas.categories).toHaveLength(10);
+    expect(filterResearchMods(researchAtlas, new URLSearchParams()).map(mod => mod.id).sort()).toEqual(ids);
+    for (const team of ["ours", "other", "unknown"]) {
+      const expected = researchAtlas.mods.filter(mod => mod.team === team).map(mod => mod.id);
+      const filtered = filterResearchMods(researchAtlas, new URLSearchParams({ team }));
+      expect(filtered.map(mod => mod.id).sort()).toEqual(expected.sort());
+    }
     expect(researchAtlas.mods.every(mod => researchAtlas.categories.some(category => category.id === mod.classification))).toBe(true);
     expect(researchAtlas.mods.filter(mod => mod.legacyAvailable).map(mod => mod.id).sort())
       .toEqual(index.modSearchIndex.map(mod => mod.componentId).sort());
@@ -160,9 +162,9 @@ describe("research overview and preserved snapshot routes", () => {
     for (const text of ["打包前的连接器入口", "固定 8 页", "378 MiB", "192 个计时请求", "增 16.6%"]) expect(superload).toContain(text);
   });
 
-  it("shows all 84 research cards in the original directory and opens a full profile", () => {
+  it("shows all research cards in the original directory and opens a full profile", () => {
     const directory = render("/group-mods");
-    expect(directory.match(/<article /g)).toHaveLength(84);
+    expect(directory.match(/<article /g)).toHaveLength(researchAtlas.mods.length);
     for (const mod of researchAtlas.mods) {
       expect(directory).toContain('aria-label="' + mod.displayName + '"');
       expect(Object.values(mod.summary).every(text => text.trim().length > 0)).toBe(true);
@@ -232,7 +234,11 @@ describe("research overview and preserved snapshot routes", () => {
     expect(researchComparisons.size).toBe(researchAtlas.mods.length);
     expect([...researchComparisons.keys()].sort()).toEqual(researchAtlas.mods.map(mod => mod.id).sort());
     const all = [...researchComparisons.values()];
-    expect(all.flatMap(item => item.sources.filter(source => source.relationId))).toHaveLength(14);
+    for (const item of all) {
+      for (const source of item.sources) {
+        if (source.relationId) expect(findComparisonByRelation(source.relationId)?.modId).toBe(item.modId);
+      }
+    }
     for (const record of all) {
       expect(record.localSources.length).toBeGreaterThan(0);
       expect(record.axis).toBeTruthy();
@@ -248,19 +254,20 @@ describe("research overview and preserved snapshot routes", () => {
     expect(draft?.condition).toContain("Apple Silicon CPU");
     expect(render("/group-mods?researchMod=gdn-state-codec&section=compare")).toContain("不能当同类编解码器");
     expect(render("/group-mods?view=research-community")).not.toContain("查看原有社区对照快照");
-    expect(render("/group-mods?view=research-community&search=%2366558")).toContain("1 / 84");
+    expect(render("/group-mods?view=research-community&search=%2366558")).toContain("1 / " + researchAtlas.mods.length);
     expect(render("/group-mods?researchMod=ascend-adaptive-quantized-kv&section=compare")).toContain("为什么暂未建立对照");
   });
 
   it("applies the new review counts to every comparison filter and direction", () => {
-    const expected = { direct: 27, provenance: 12, context: 43, no: 2 };
+    const expected = Object.fromEntries(comparisonTypes.map(kind => [
+      kind, [...researchComparisons.values()].filter(record => record.kind === kind).length,
+    ]));
     expect(countResearchComparisons()).toEqual(expected);
     const directory = render("/group-mods?view=research-community");
-    expect(directory).not.toContain("有据对照");
     for (const kind of comparisonTypes) {
       expect(directory).toContain(comparisonLabels[kind] + "（" + expected[kind] + "）");
       const filtered = render("/group-mods?view=research-community&comparison=" + kind);
-      expect(filtered.match(/<article /g)).toHaveLength(expected[kind]);
+      expect(filtered.match(/<article /g) ?? []).toHaveLength(expected[kind]);
     }
     const query = new URLSearchParams({view: "research-community", team: "other", category: "KV 缓存与推理状态管理"});
     const otherKv = filterResearchMods(researchAtlas, query);

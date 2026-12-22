@@ -1,3 +1,4 @@
+import {workspace} from "./workspace-context.js";
 import {esc,download} from "./shared.js";
 import {numberField} from "./materials.js";
 import {links} from "./bridge.js";
@@ -44,7 +45,7 @@ export function rolling(values,season,horizon,domain="nonnegative"){
 }
 let carry=null;
 export function transferHistory(values,width){
-  carry={values,width};window.Studio.router.go("growth/self");
+  carry={values,width};workspace.Studio.router.go("growth/self");
 }
 const history=()=>JSON.parse(localStorage.getItem(key)||"[]");
 export function previous(root){
@@ -77,7 +78,7 @@ export function previous(root){
   render();
 }
 export function forecast(root){
-  const factors=window.studioSnapshot.factor_index.factors.filter(r=>r.kind!=="boolean");
+  const factors=workspace.studioSnapshot.factor_index.factors.filter(r=>r.kind!=="boolean");
   root.innerHTML='<section class="portal-form"><h1>用业务历史检验预测</h1>'+
     links([["growth","查看六个演进主题"],["report","从流量生成时间序列"]])+
     '<p>用相同业务人群、时间间隔和测量口径的观测值比较三种方法。留出最后四期，检查趋势能否延续。</p>'+

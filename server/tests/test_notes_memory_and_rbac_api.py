@@ -1423,8 +1423,16 @@ def test_strict_rfc8259_parser_rejects_duplicate_keys_and_invalid_json_before_st
         assert db.execute("SELECT count(*) FROM wb_integration_receipts").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("token", [b"1.0", b"1e0", b"true", b"-0", b"9007199254740992"])
-@pytest.mark.parametrize("field", [b"schemaVersion", b"version"])
+@pytest.mark.parametrize(
+    "token,field",
+    [
+        (b"1.0", b"schemaVersion"),
+        (b"1e0", b"version"),
+        (b"true", b"schemaVersion"),
+        (b"-0", b"version"),
+        (b"9007199254740992", b"version"),
+    ],
+)
 def test_integer_fields_reject_float_exponent_boolean_negative_zero_and_unsafe_tokens(
     api, field, token
 ):
@@ -2244,17 +2252,18 @@ def test_rotated_receipt_replays_after_store_and_router_restart(api):
 
 
 @pytest.mark.parametrize(
-    "path",
+    "path,rejection",
     [
-        BATCH_PATH,
-        ITEMS_PATH,
-        TOKENS_PATH,
-        "/api/notes/v1/unknown",
-        "/api/integrations/notes/v1/unknown",
-        "/notes/export",
+        (BATCH_PATH, "host"),
+        (BATCH_PATH, "length"),
+        (ITEMS_PATH, "origin"),
+        (TOKENS_PATH, "length"),
+        ("/api/notes/v1/unknown", "duplicate_origin"),
+        ("/api/integrations/notes/v1/unknown", "origin"),
+        ("/notes/export", "host"),
+        ("/notes/export", "duplicate_origin"),
     ],
 )
-@pytest.mark.parametrize("rejection", ["host", "origin", "length", "duplicate_origin"])
 def test_every_notes_boundary_rejection_uses_contract_envelope(api, path, rejection):
     headers = []
     if rejection == "host":

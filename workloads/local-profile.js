@@ -1,3 +1,4 @@
+import {workspace} from "./workspace-context.js";
 import sampleProfile from "./abc-example.json";
 import {esc} from "./shared.js";
 
@@ -87,7 +88,7 @@ export function localProfile(out,id,counts,demo=false){
           return '<label>'+(i===2?"超过 4096":lo+"–"+hi)+' token <progress max="'+n+'" value="'+k+'"></progress> '+k+' 条</label>';
         }).join("")+'<h3>值得对照的 MOD · 待实测</h3>';
       const refs=referencesForLengths(rows);
-      const mods=window.studioSnapshot.mod_routes.rows;
+      const mods=workspace.studioSnapshot.mod_routes.rows;
       const {passed,skipped}=inherit(rows,refs,mods,data.factors);
       const f=data.factors;
       const details=document.createElement("div");
@@ -209,7 +210,7 @@ export function alignment(rows,selected){
 
 // Show a concrete, registered reference per source. A nearby length histogram
 // does not transfer cache hits, runtime evidence or the result of the ranking.
-export function referencesForLengths(rows,studio=window.Studio){
+export function referencesForLengths(rows,studio=workspace.Studio){
   const available=new Map();
   for(const r of rows){
     if(!available.has(r.key))available.set(r.key,[]);

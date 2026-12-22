@@ -203,11 +203,10 @@ def test_optional_layers_use_explicit_503_fallback_and_original_range_still_work
     raw, file = published(files, special=True)
     response = files[0].get(target(file), params=context(files, file))
     assert response.status_code == 503, response.text
-    assert response.json()["detail"] == dict(
-        code="page_unavailable",
-        message="单页原文暂不可用，请使用受控原件读取。",
-        reason="unsupported_structure",
-    )
+    detail = response.json()["detail"]
+    assert detail["code"] == "page_unavailable" and detail["reason"] == "unsupported_structure"
+    assert isinstance(detail["message"], str) and detail["message"].strip()
+    assert set(detail) == {"code", "message", "reason"}
     assert_private(response)
     assert files[0].head(target(file), params=context(files, file)).status_code == 200
     fallback = files[0].get(

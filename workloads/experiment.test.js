@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { JSDOM } from "jsdom";
 import { afterAll, beforeAll, it } from "vitest";
+import directory from "virtual:workload-directory";
 
 let win, studio;
 beforeAll(async () => {
@@ -23,6 +24,14 @@ beforeAll(async () => {
   studio = win.Studio;
 }, 30000);
 afterAll(() => win?.close());
+
+it("the lightweight site directory targets exactly the canonical offline configurations", () => {
+  const links = directory.configurations.map(r => "#instances/detail/" + encodeURIComponent(r.key));
+  assert.equal(new Set(links).size, links.length);
+  assert.deepEqual(links, Array.from(studio.instanceFinder.entries, r => studio.workloads.anchor(r)));
+  assert.equal(directory.sources.length, win.studioSnapshot.sources.length);
+  assert.equal(directory.directions.length, win.studioSnapshot.direction_index.directions.length);
+});
 
 function open(record) {
   studio.router.go(studio.workloads.anchor(record).slice(1));

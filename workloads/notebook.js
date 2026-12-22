@@ -1,9 +1,10 @@
+import {workspace} from "./workspace-context.js";
 import {timeline} from "./history.js";
 
 export function records(root,id,step){
   if(id==="compare"){
     root.innerHTML='<section class="portal-form notebook"><h1>比较详细报告</h1><div class="intake"></div></section>';
-    window.Studio.experiment.intake(root.querySelector(".intake"));
+    workspace.Studio.experiment.intake(root.querySelector(".intake"));
     return;
   }
   const submit=id==="submit";

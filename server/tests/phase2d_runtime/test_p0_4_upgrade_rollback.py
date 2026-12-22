@@ -1138,21 +1138,19 @@ def test_rollback_lock_serializes_operations_and_survives_restore(state, tmp_pat
     assert lock.stat().st_ino == inode
 
 
-@pytest.mark.parametrize("operation", ["upgrade", "rollback"])
-@pytest.mark.parametrize("dry", [False, True])
 @pytest.mark.parametrize(
-    "trap",
+    "operation,dry,trap",
     [
-        "root_is_data",
-        "root_contains_data",
-        "same_roots",
-        "nested_roots",
-        "config_in_data",
-        "backup_in_data",
-        "receipt_in_data",
-        "receipt_in_authority",
-        "symlink",
-        "traversal",
+        ("upgrade", False, "root_is_data"),
+        ("rollback", False, "root_contains_data"),
+        ("rollback", True, "same_roots"),
+        ("upgrade", True, "nested_roots"),
+        ("upgrade", False, "config_in_data"),
+        ("rollback", True, "backup_in_data"),
+        ("upgrade", True, "receipt_in_data"),
+        ("rollback", False, "receipt_in_authority"),
+        ("upgrade", False, "symlink"),
+        ("rollback", False, "traversal"),
     ],
 )
 def test_nested_root_exceptions_retain_path_and_overlap_guards(

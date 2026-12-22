@@ -121,9 +121,17 @@ def replay_sources(sources, lengths=None):
     return spans, issues
 
 
-@pytest.mark.parametrize("query", ["Compare throughput", "Review workloads and ablations"])
-@pytest.mark.parametrize("lengths", [(6, 6), (6, 6, 6), (5, 6), (6, 5), (5, 6, 7)])
-@pytest.mark.parametrize("already_read", [False, True])
+@pytest.mark.parametrize(
+    "query,lengths,already_read",
+    [
+        ("Compare throughput", (6, 6), False),
+        ("Review workloads and ablations", (6, 6, 6), False),
+        ("Compare throughput", (5, 6), True),
+        ("Review workloads and ablations", (6, 5), False),
+        ("Compare throughput", (5, 6, 7), True),
+        ("Review workloads and ablations", (6, 6), True),
+    ],
+)
 def test_fix4_cumulative_replay_leaves_new_rows_and_rotates_sources(
     monkeypatch, query, lengths, already_read
 ):

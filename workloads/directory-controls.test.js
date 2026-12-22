@@ -2,6 +2,29 @@
 import { expect, it } from "vitest";
 import { connectDirectoryControls } from "./directory-controls.js";
 
+it("retains sample counts, evidence labels and raw records on repeated topic updates", async () => {
+  const root = document.createElement("main");
+  connectDirectoryControls(root);
+  const line = count => `3 组各 ${count} 条，没有所有组共同的峰值时刻`;
+  root.innerHTML = '<p id="fr-condition"></p><p class="rs-proof"><strong>输入高峰错开</strong></p><pre></pre>';
+  const condition = root.querySelector("#fr-condition");
+  const proof = root.querySelector(".rs-proof");
+  const heading = proof.firstChild;
+  const record = root.querySelector("pre");
+  proof.append(line("1,024"));
+  record.textContent = line(8);
+  for (const count of [8, 16]) {
+    condition.textContent = line(count);
+    await Promise.resolve();
+    expect(condition.textContent.match(/\d+/g)).toEqual(["3", String(count)]);
+    expect(condition.textContent.length).toBeLessThan(line(count).length);
+  }
+  expect(proof.firstChild).toBe(heading);
+  expect(proof.lastChild.data).toContain("1,024");
+  expect(proof.lastChild.data.length).toBeLessThan(line("1,024").length);
+  expect(record.textContent).toBe(line(8));
+});
+
 it("keeps the active category and native input handling across studio view changes", async () => {
   const root = document.createElement("main");
   document.body.append(root);

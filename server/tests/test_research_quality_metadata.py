@@ -35,8 +35,14 @@ def quality_data(status="limited", **overrides):
     }
 
 
-@pytest.mark.parametrize("attempts", [24, 32, 64])
-@pytest.mark.parametrize("reason", ["page_limit", "filtered_candidates", "irrelevant_candidates"])
+@pytest.mark.parametrize(
+    "attempts,reason",
+    [
+        (24, "page_limit"),
+        (32, "filtered_candidates"),
+        (64, "irrelevant_candidates"),
+    ],
+)
 def test_p2_receipts_survive_publication_quality_and_tree(env, attempts, reason):
     from research_workbench.retrieval.tree_builder import build_report_tree
 

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { CircleCheck, Flag, Link2, MessageSquareText, NotebookPen, Quote, Sparkles, X } from "lucide-react";
+import { sessionActionsBlocked } from "./workbench-session-access";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { loginRouteFor } from "./workbench-navigation";
 import { readerKind, publicSelectionPath, type PublicSelection } from "./public-content-source";
@@ -149,7 +150,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
   }, [editor]);
   const state = useWorkbenchSession();
   const member = state?.session?.member;
-  const aiDisabled = !state || state.checking || state.validating || !!state.checkError;
+  const aiDisabled = sessionActionsBlocked(state);
   function prepareSelection(prompt?: string) {
     if (!assistant || !selection || aiDisabled) return;
     const accepted = assistant.openSelection({
