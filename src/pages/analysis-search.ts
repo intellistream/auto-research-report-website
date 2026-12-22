@@ -1,11 +1,8 @@
 import { findAclGraphCardById, type AclGraphProblem } from "./aclgraph-analysis";
+import { analysisSection } from "./analysis-section";
 
 export function resolveAclGraphSearch(query: URLSearchParams, problems: readonly AclGraphProblem[]) {
-  const view = query.get("view");
-  const part = query.get("part");
-  const section = view === "analysis" || view === "report" || view === "evidence"
-    || (view === null && (query.has("read") || Boolean(part?.startsWith("survey-"))))
-    ? "analysis" : "guide";
+  const section = analysisSection(query);
   const normalizedParams = new URLSearchParams();
   for (const [key, value] of query) {
     if (/^utm_/i.test(key)) normalizedParams.append(key, value);
