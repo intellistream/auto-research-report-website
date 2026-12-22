@@ -9,6 +9,7 @@ from pathlib import Path
 from starlette.exceptions import HTTPException
 from starlette.responses import Response, StreamingResponse
 
+from .blocking import drain_thread
 from .reader_delivery import PRIVATE, ROUTE, ReaderTemplate
 from .report_release import (
     CHUNK_SIZE,
@@ -391,10 +392,11 @@ class WorkbenchStaticFiles:
                 await send(message)
 
             async def chunks():
-                os.lseek(fd, start, os.SEEK_SET)
                 remaining = length
                 while remaining:
-                    chunk = os.read(fd, min(CHUNK_SIZE, remaining))
+                    chunk = await drain_thread(
+                        os.pread, fd, min(CHUNK_SIZE, remaining), start + length - remaining
+                    )
                     if not chunk:
                         raise OSError("sealed representation truncated")
                     remaining -= len(chunk)

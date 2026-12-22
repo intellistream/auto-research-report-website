@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -18,6 +19,16 @@ from uuid import uuid4
 from .errors import issue
 from .schema import pack_location, write_pages
 from .service import json_text
+
+LOG = logging.getLogger(__name__)
+
+_NEXT_JOB = """
+    SELECT j.*,f.format,f.sha256,f.byte_length FROM local_file_jobs j
+    JOIN local_files f ON f.file_id=j.file_id
+    WHERE f.deleted_at IS NULL AND f.state='processing'
+      AND (j.state='queued' OR (j.state='running' AND j.lease_until<?))
+    ORDER BY j.created_at,j.job_id LIMIT 1
+"""
 
 
 class LocalFileWorker:
@@ -36,7 +47,24 @@ class LocalFileWorker:
         self.processes = {}
         self.lock = threading.Lock()
         self.cursor = 0
+        self._loop = None
+        self._wake = None
         self.counters = dict(files=0, ocrCalls=0, visionCalls=0)
+
+    def notify(self):
+        """Post-commit hint from a request thread. Jobs survive missed signals."""
+        loop = self._loop
+        if loop is not None:
+            try:
+                loop.call_soon_threadsafe(self._notify_slots)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
+
+    def _notify_slots(self):
+        if self._wake is not None:
+            self._wake.set()
+            self._wake = asyncio.Event()
 
     def owners(self):
         with self.service.control.connection() as db:
@@ -51,24 +79,25 @@ class LocalFileWorker:
         owners = self.owners()
         if not owners:
             return None
-        start = self.cursor % len(owners)
-        self.cursor += 1
+        with self.lock:
+            start = self.cursor % len(owners)
+            self.cursor += 1
         for owner in owners[start:] + owners[:start]:
             # Do not create every member's KB just to inspect a queue.
             path = self.service.root / "private-agents" / owner / "agent_kb.sqlite3"
             if not path.is_file():
                 continue
-            now = self.service.clock()
+            # Idle discovery never competes with an active conversation for
+            # the private writer. Re-select under the writer for concurrent slots.
+            with self.service.kb.connection(owner) as db:
+                if db.execute(_NEXT_JOB, (self.service.clock(),)).fetchone() is None:
+                    continue
             with self.service.kb.transaction(owner) as db:
                 # A draining slot can requeue a job while this one waits for the writer.
                 if self.stopping.is_set():
                     return None
-                row = db.execute(
-                    """SELECT j.*,f.format,f.sha256,f.byte_length FROM local_file_jobs j JOIN local_files f ON f.file_id=j.file_id
-                   WHERE f.deleted_at IS NULL AND f.state='processing' AND (j.state='queued' OR (j.state='running' AND j.lease_until<?))
-                   ORDER BY j.created_at,j.job_id LIMIT 1""",
-                    (now,),
-                ).fetchone()
+                now = self.service.clock()
+                row = db.execute(_NEXT_JOB, (now,)).fetchone()
                 if row is None:
                     continue
                 token = str(uuid4())
@@ -435,15 +464,29 @@ class LocalFileWorker:
             self.service.prune_bindings(owner)
 
     async def loop(self):
+        self._wake = asyncio.Event()
+        self._loop = asyncio.get_running_loop()
+
         async def slot():
+            delay = 1
             while not self.stopping.is_set():
+                # Capture before scanning: a concurrent submit cannot be lost
+                # between the last SELECT and the start of the idle wait.
+                wake = self._wake
                 try:
                     worked = await asyncio.to_thread(self.run_once)
                 except Exception:
-                    # A transient claim/store failure backs off only this slot.
+                    LOG.error("local_file_worker_iteration_failed")
                     worked = False
-                if not worked and not self.stopping.is_set():
-                    await asyncio.sleep(1)
+                if worked or self.stopping.is_set():
+                    delay = 1
+                    continue
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=delay)
+                    delay = 1
+                except TimeoutError:
+                    # Also recover expired leases and work from before restart.
+                    delay = min(30, delay * 2)
 
         # Keep exactly the configured number of slots. Each successful job frees
         # its own slot immediately, even while another parser is still running.
@@ -456,9 +499,13 @@ class LocalFileWorker:
             self.stop()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+        finally:
+            self._loop = None
+            self._wake = None
 
     def stop(self):
         self.stopping.set()
+        self.notify()
         with self.lock:
             for process, _, _ in self.processes.values():
                 try:

@@ -898,6 +898,14 @@ class _ControlPathGuard:
                 os.close(descriptor)
 
 
+@contextmanager
+def borrowed_path_guard(directory):
+    """Guard one SQLite open, without allocating a watch queue per connection."""
+    with _CONTROL_DESCRIPTOR_LOCK, _control_path_watch(os.getpid()) as watch:
+        with closing(_ControlPathGuard(directory, watch=watch)) as guard:
+            yield guard
+
+
 def _check_sqlite_inode(path, directory, identity, *, connection, verified_dir=None, chain=None):
     current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
     _safe_file(current)

@@ -43,7 +43,8 @@ class SQLiteLivenessBudget:
     limits = {
         "/healthz": (0, 0),
         "/readyz": (1, 1),
-        "AgentRuntimeService._monitor.<locals>.<lambda>": (1, 32),  # 24+3 + margin 5
+        # A connected check now reads both stores without two writer locks.
+        "AgentRuntimeService._monitor.<locals>.<lambda>": (2, 84),  # 28+34+4+2+9 + margin 7
         "StreamCoordinator._reconcile_locked.<locals>.reconcile": (2, 128),  # 67+18+9 + margin 34
         "StreamCoordinator.stream.<locals>.page_read": (
             3,

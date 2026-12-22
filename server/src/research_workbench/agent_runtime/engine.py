@@ -2546,6 +2546,7 @@ class AgentRuntimeService:
             self._slots.loop = loop
             self._slots.context = asyncio.Semaphore(2)
             self._slots.index = asyncio.Semaphore(2)
+            self._slots.stream = asyncio.Semaphore(4)
         return self._slots.context
 
     def __init__(
@@ -2652,12 +2653,18 @@ class AgentRuntimeService:
         )
 
     def check_side_effects(self, state):
-        self.authorize_state(state, write=True)
-        with self.kb_store.connection(state.owner_user_id) as db:
-            private = db.execute(
-                "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
-            ).fetchone()
-            meta = self.journal.metadata(db, state.turn_id)
+        with (
+            self.control_store.connection() as control,
+            self.kb_store.connection(state.owner_user_id) as db,
+        ):
+            return self._check_side_effects(state, control, db)
+
+    def _check_side_effects(self, state, control, db):
+        self.authorize_state(state, write=True, db=control)
+        private = db.execute(
+            "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
+        ).fetchone()
+        meta = self.journal.metadata(db, state.turn_id)
         state.cancelled |= bool(meta.get("cancelRequested"))
         if private is None or private[0] in TERMINAL_STATES:
             state.terminal = True
@@ -2665,63 +2672,42 @@ class AgentRuntimeService:
             state.allow_new_side_effects = False
         if state.terminal or state.cancelled or state.cancel_event.is_set():
             raise asyncio.CancelledError
-        self.streams.refresh_execution_connection(state)
+        lease = self.streams._apply_execution_connection(
+            state, self.streams.execution_lease(control, state)
+        )
         if not state.allow_new_side_effects:
             raise fail("stream_conflict")
+        return lease
 
     async def wait_connected(self, state):
-        # Storage/replay checks below are synchronous, as are many local skills.
-        # Let the SSE task renew its fenced lease before the next checked step.
-        # Yield before authorization, never across a private/control transaction.
-        await asyncio.sleep(0)
-        local = getattr(state, "local_context_turn", False)
+        from .context_work import stream_work
 
-        async def refresh():
-            if local:
-                from .context_work import context_work
-
-                lease = await context_work(
-                    self,
-                    state,
-                    lambda worker, snapshot: worker.streams.refresh_execution_connection(snapshot),
-                    content=False,
-                )
-                self.streams._apply_execution_connection(state, lease)
-            else:
-                self.streams.refresh_execution_connection(state)
-
-        await refresh()
-        while not state.allow_new_side_effects:
+        while True:
             if state.terminal or state.cancelled or state.cancel_event.is_set():
                 raise asyncio.CancelledError
-            if local:
-                from .context_work import context_work
-
-                await context_work(
-                    self,
-                    state,
-                    lambda worker, snapshot: worker.authorize_state(snapshot, write=True),
-                    content=False,
+            owner = (state.connection_id, state.fence)
+            try:
+                # This is a read-only admission check. A disconnect can land
+                # during any of its reads. Pause on a lost lease without treating
+                # the turn as failed or retrying an operation with side effects.
+                lease = await stream_work(
+                    self, state, lambda worker, snapshot: worker.check_side_effects(snapshot)
                 )
+            except AgentRuntimeError as exc:
+                if exc.code != "stream_conflict":
+                    raise
             else:
-                self.authorize_state(state, write=True)
+                if state.cancel_event.is_set() or state.cancelled or state.terminal:
+                    raise asyncio.CancelledError
+                if owner == (state.connection_id, state.fence):
+                    self.streams._apply_execution_connection(state, lease)
+                    if state.allow_new_side_effects:
+                        return
             await self.reconcile_disconnect_deadline(state.turn_id)
-            await refresh()
             try:
                 await asyncio.wait_for(state.connected.wait(), timeout=self.streams.tick)
             except TimeoutError:
                 pass
-        if local:
-            from .context_work import context_work
-
-            await context_work(
-                self,
-                state,
-                lambda worker, snapshot: worker.check_side_effects(snapshot),
-                content=False,
-            )
-        else:
-            self.check_side_effects(state)
 
     @staticmethod
     def track_sources(state, source_ids, retained_source_ids=()):
@@ -3410,81 +3396,36 @@ class AgentRuntimeService:
     def start_turn(self, state):
         if self._closed:
             raise fail("internal_error")
-        if getattr(state, "local_context_turn", False):
-            # The worker's atomic claim is the execution authority. Avoid a
-            # duplicate synchronous pre-read on the streaming event loop.
-            if state.task is None and not state.terminal:
-                state.task = asyncio.create_task(self._execute(state))
-            return
-        with self.kb_store.connection(state.owner_user_id) as db:
-            private = db.execute(
-                "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
-            ).fetchone()
-        ledger = self.ledger.turn(state.turn_id)
-        if private[0] != "prepared" or ledger["state"] != "reserved" or ledger["started"]:
-            return  # Another worker owns execution. This connection only tails SQLite.
-        if state.task is None and not state.terminal:
+        if state.prepared and state.task is None and not state.terminal:
             state.task = asyncio.create_task(self._execute(state))
 
     async def _monitor(self, state):
-        while not state.terminal:
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
+        from .context_work import stream_work
 
-                try:
-                    await context_work(
-                        self,
-                        state,
-                        lambda worker, snapshot: worker.authorize_state(snapshot, write=True),
-                        content=False,
-                        cancellable=False,
-                    )
-                    await self.reconcile_disconnect_deadline(state.turn_id)
-                except AgentRuntimeError:
-                    state.revoked_event.set()
-                    await self.cancel_turn(state.turn_id)
-                    return
-                await asyncio.sleep(self.streams.tick)
-                continue
+        while not state.terminal:
             try:
-                self.authorize_state(state, write=True)
+                if await stream_work(
+                    self,
+                    state,
+                    lambda worker, snapshot: worker.streams.monitor_needs_reconciliation(snapshot),
+                ):
+                    await self.reconcile_disconnect_deadline(state.turn_id)
             except AgentRuntimeError:
                 state.revoked_event.set()
                 await self.cancel_turn(state.turn_id)
                 return
-            with self.kb_store.connection(state.owner_user_id) as db:
-                private = db.execute(
-                    "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
-                ).fetchone()
-                meta = self.journal.metadata(db, state.turn_id)
-            if (
-                meta.get("cancelRequested")
-                and private is not None
-                and private[0] not in TERMINAL_STATES
-            ):
-                await self.cancel_turn(state.turn_id)
-                return
-            if private is None or private[0] in TERMINAL_STATES:
-                state.terminal = True
-                state.cancelled = (
-                    private is None
-                    or private[0] == "cancelled"
-                    or bool(meta.get("cancelRequested"))
-                )
-                state.allow_new_side_effects = False
-                state.cancel_event.set()
-                state.thread_cancel_event.set()
-                if state.task is not None and not state.task.done():
-                    state.task.cancel()
-                return
-            self.streams.refresh_execution_connection(state)
-            await self.reconcile_disconnect_deadline(state.turn_id)
-            await asyncio.sleep(self.streams.tick)
+            if not state.terminal:
+                await asyncio.sleep(self.streams.tick)
 
     async def emit(self, state, event_type, payload, *, source_ids=(), retained_source_ids=None):
         first_token_ms = None
+        reconnect = False
         while True:
-            await self.wait_connected(state)
+            # _emit_checked performs admission under the lock. Wait separately
+            # only when a disconnected turn actually needs to resume.
+            if reconnect or not state.allow_new_side_effects:
+                await self.wait_connected(state)
+                reconnect = False
             window = getattr(state, "delivery_window", None)
             if window is not None:
                 with stage("backpressure_wait_ms"):
@@ -3506,12 +3447,14 @@ class AgentRuntimeService:
                             snapshot, event_type, payload, source_ids, retained_source_ids
                         ),
                         content=False,
+                        reuse_store=True,
                     )
                 except AgentRuntimeError as exc:
                     if exc.code != "stream_conflict":
                         raise
                     # _emit_checked's lease gate rejects before append. A remote
                     # disconnect pauses this local event; no paid call is retried.
+                    reconnect = True
                     continue
                 stage_sample("event_write_ms", started)
                 if window is not None:
@@ -3537,31 +3480,30 @@ class AgentRuntimeService:
             )
 
     def _emit_checked(self, state, event_type, payload, source_ids, retained_source_ids):
-        self.check_side_effects(state)
         retained = state.retained_source_ids if retained_source_ids is None else retained_source_ids
         # Reuse fresh handles within this event; do not replay the revocation
         # journal and reopen both databases for each of the two source checks.
         with (
-            self.kb_store.connection(state.owner_user_id) as db,
             self.control_store.connection() as control,
+            self.kb_store.connection(state.owner_user_id) as db,
         ):
+            self._check_side_effects(state, control, db)
             self.verify_sources(state, state.source_ids, db=db, control=control)
             refs, archived = self.verify_sources(
                 state, source_ids, retained_source_ids=retained, db=db, control=control
             )
-        if event_type in CONTENT_EVENTS and refs:
-            payload = dict(payload, sourceArchived=archived)
-        return self.journal.append(
-            state.owner_user_id,
-            state.turn_id,
-            event_type,
-            payload,
-            source_ids=refs,
-            retained_source_ids=set(retained) & refs,
-        )
+            if event_type in CONTENT_EVENTS and refs:
+                payload = dict(payload, sourceArchived=archived)
+            return self.journal.append(
+                state.owner_user_id,
+                state.turn_id,
+                event_type,
+                payload,
+                source_ids=refs,
+                retained_source_ids=set(retained) & refs,
+            )
 
     def _claim_execution(self, state):
-        self.check_side_effects(state)
         # The control writer lock serializes claim/cancel across service instances.
         with self.control_store.transaction() as control:
             ledger = control.execute(
@@ -3574,7 +3516,7 @@ class AgentRuntimeService:
                 "SELECT 1 FROM wb_agent_stream_leases WHERE turn_id=? AND lease_until>?",
                 (state.turn_id, self.clock()),
             ).fetchone():
-                return None
+                raise fail("stream_conflict")
             self.ledger.authorize(
                 state.owner_user_id,
                 state.authz_version,
@@ -3602,6 +3544,29 @@ class AgentRuntimeService:
                     (state.turn_id,),
                 )
         return meta
+
+    async def _admit_execution(self, state):
+        from .context_work import stream_work
+
+        while True:
+            if not state.allow_new_side_effects:
+                await self.wait_connected(state)
+            async with state.lock:
+                if state.cancel_event.is_set() or state.cancelled or state.terminal:
+                    raise asyncio.CancelledError
+                if not state.allow_new_side_effects:
+                    continue
+                try:
+                    return await stream_work(
+                        self, state, lambda worker, snapshot: worker._claim_execution(snapshot)
+                    )
+                except AgentRuntimeError as exc:
+                    if exc.code != "stream_conflict":
+                        raise
+                    # Another process released the lease before the first write.
+                    # Keep the prepared execution alive through disconnect grace.
+                    state.allow_new_side_effects = False
+                    state.connected.clear()
 
     async def _execute(self, state):
         pieces, paragraphs, saved_citations = [], [], []
@@ -3631,32 +3596,18 @@ class AgentRuntimeService:
                 )
             if self.memory_config.enabled and not self.legacy_memory_proposals:
                 from ..agent_storage.memory_records import migrate_proposals
-
-                if getattr(state, "local_context_turn", False):
-                    from .context_work import context_work
-
-                    await context_work(
-                        self,
-                        state,
-                        lambda worker, snapshot: migrate_proposals(
-                            worker.kb_store, snapshot.owner_user_id, now=worker.clock()
-                        ),
-                        content=False,
-                    )
-                else:
-                    migrate_proposals(self.kb_store, state.owner_user_id, now=self.clock())
-            await self.wait_connected(state)
-            if getattr(state, "local_context_turn", False):
                 from .context_work import context_work
 
-                meta = await context_work(
+                await context_work(
                     self,
                     state,
-                    lambda worker, snapshot: worker._claim_execution(snapshot),
+                    lambda worker, snapshot: migrate_proposals(
+                        worker.kb_store, snapshot.owner_user_id, now=worker.clock()
+                    ),
                     content=False,
+                    reuse_store=True,
                 )
-            else:
-                meta = self._claim_execution(state)
+            meta = await self._admit_execution(state)
             if meta is None:
                 return
             observe_lifecycle(
@@ -4112,6 +4063,11 @@ class AgentRuntimeService:
             check_unified_completion(state)
             async with state.lock:
                 if not state.terminal:
+                    if candidates:
+                        try:
+                            await state.before_optional_io()
+                        except TimeoutError:
+                            candidates = ()
                     if getattr(state, "local_context_turn", False):
                         from .context_work import context_work
 
@@ -4126,9 +4082,11 @@ class AgentRuntimeService:
                     else:
                         self._complete_answer(state, candidates)
         except asyncio.CancelledError:
+            state.settling = True
             if not state.terminal:
                 await self.cancel_turn(state.turn_id)
         except Exception as exc:
+            state.settling = True
             code = exc.code if isinstance(exc, AgentRuntimeError) else "internal_error"
             if not state.terminal:
                 if code in {"unauthenticated", "authz_stale", "forbidden"}:
@@ -4687,12 +4645,7 @@ class AgentRuntimeService:
         state.cancel_event.set()
         state.thread_cancel_event.set()
         state.connected.set()
-        if (
-            state.task is not None
-            and state.task is not asyncio.current_task()
-            and not state.task.done()
-        ):
-            state.task.cancel()
+        state.interrupt_execution()
         await self._finish_locked(state, "cancelled", "cancelled")
 
     def _begin_cancel(self, state):

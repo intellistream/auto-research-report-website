@@ -67,22 +67,11 @@ class Journal:
 
 
 def context_fixture(env, turn, monkeypatch):
-    state = SimpleNamespace(
-        owner_user_id=OWNER,
-        turn_id=turn,
-        session_id="session",
-        lock=asyncio.Lock(),
-        call_index=0,
-        inflight_calls=set(),
-        source_ids=(),
-        retained_source_ids=(),
-        terminal=False,
-        cancelled=False,
-        cancel_event=asyncio.Event(),
-        allow_new_side_effects=True,
-        local_context_turn=False,
-        main_answer_reconciled=False,
-    )
+    from research_workbench.agent_runtime.sse import TurnRuntimeState
+
+    state = TurnRuntimeState(turn, OWNER, "session", authz_version=1, allow_new_side_effects=True)
+    state.local_context_turn = False
+    state.main_answer_reconciled = False
     service = SimpleNamespace(
         ledger=env.ledger,
         control_store=env.control,
