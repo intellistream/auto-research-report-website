@@ -1,3 +1,4 @@
+import { readerUrl } from "../features/reader/links";
 import LocalFileContentSelection, { type LocalContentSelectionProps } from "./LocalFileContentSelection";
 import { ChevronUp } from "lucide-react";
 import PublicNotesMarks from "./PublicNotesMarks";
@@ -198,8 +199,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   async function copy(target: PublicTarget) {
     const token = generation.current, attempt = ++copyAttempt.current;
     try {
-      const url = new URL(window.location.href);
-      url.hash = publicSelectionPath(target); url.search = "";
+      const url = readerUrl(publicSelectionPath(target));
       await navigator.clipboard.writeText(url.href);
       if (token === generation.current && attempt === copyAttempt.current) setMessage("选文链接已复制");
     } catch {

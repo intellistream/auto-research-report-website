@@ -112,3 +112,6 @@ pre,
 kbd {
   font-family: var(--font-mono);
 }
+
+/* Do not expose the home document while upgrading a legacy hash deep link. */
+html[data-route-changed] #root { visibility: hidden; }

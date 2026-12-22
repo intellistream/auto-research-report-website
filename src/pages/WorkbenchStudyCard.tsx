@@ -1,3 +1,4 @@
+import { readerUrl } from "../features/reader/links";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { errorMessage, privateLocation, type Study, type Job, type WorkbenchApi } from "./workbench-api";
@@ -35,7 +36,7 @@ export default function WorkbenchStudyCard({ api, study, selected, pinned, avail
   useEffect(() => { if (rename) nameInput.current?.focus(); }, [rename]);
   async function copy() {
     setOpen(false); setError(""); setMessage("");
-    const url = new URL(window.location.href); url.search = ""; url.hash = conversation ? "/research?conversation=" + study.id : privateLocation(study.id);
+    const url = readerUrl(conversation ? "/research?conversation=" + encodeURIComponent(study.id) : privateLocation(study.id));
     try { await navigator.clipboard.writeText(url.href); if (mounted.current) setMessage("研究链接已复制，仅本人登录后可访问。"); }
     catch { if (mounted.current) setError("复制不可用，请打开这项研究后复制浏览器地址。"); }
   }

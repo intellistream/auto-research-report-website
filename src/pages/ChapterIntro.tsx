@@ -3,7 +3,7 @@ import type { IndexedChapter } from "./chapter-intros";
 import "./chapter-intro.css";
 
 export default function ChapterIntro({ chapter, omitIntroPrefix = false }: {
-  chapter?: IndexedChapter; omitIntroPrefix?: boolean;
+  chapter?: Omit<IndexedChapter, "workIds">; omitIntroPrefix?: boolean;
 }) {
   if (!chapter) return <p className="chapter-intro-missing">当前日期与来源范围内未提供适用的问题总结。</p>;
   const search = new URLSearchParams({ version: chapter.version, section: chapter.stage });

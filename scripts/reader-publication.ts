@@ -1,0 +1,58 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { dedicatedCards } from "../src/pages/topic-directory-model";
+import type { Plugin } from "vite";
+import { readerRoutes } from "./reader-routes";
+import labels from "../src/inference-stages.json";
+import problems from "../src/pages/distributed-parallel-data/problems.json";
+
+const config = { labels, related: problems.flatMap(problem => problem.prs.map(pr => pr.prId)) };
+
+// Public Pages has no API. Publish search data separately so opening a reader
+// never transfers the offline dataset. The workbench serves a query API instead.
+export function readerPublication(renderer?: () => Promise<string>): Plugin {
+  let seed: string;
+  return {
+    name: "reader-publication",
+    apply: "build",
+    async buildStart() {
+      const input = JSON.stringify({
+        ...config, dedicated: [...dedicatedCards],
+        built_topics: createHash("sha256").update(readFileSync("public/word-reports/topics.json")).digest("hex"),
+      });
+      const data = JSON.parse(execFileSync("python3", ["-I", "scripts/compile_reader.py"], {
+        input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
+      }));
+      seed = JSON.stringify(data.seed).replaceAll("<", "\\u003c");
+      this.emitFile({ type: "asset", fileName: "reader/config.json", source: input });
+      if (renderer) {
+        this.emitFile({ type: "asset", fileName: "reader/render.cjs", source: await renderer() });
+        return;
+      }
+      for (const part of ["topics", "observations", "chapters"]) {
+        this.emitFile({ type: "asset", fileName: `reader/${data.seed.key}/${part}.json`, source: JSON.stringify(data[part]) });
+      }
+    },
+    transformIndexHtml: {
+      order: "post",
+      handler(html, ctx) {
+        if (ctx.path !== "/index.html") return html;
+        html = html.replaceAll('<link rel="stylesheet" crossorigin ', '<link rel="stylesheet" data-site-style crossorigin ');
+        if (renderer && ctx.bundle) {
+          const routes = JSON.stringify(readerRoutes(ctx.bundle)).replaceAll("<", "\\u003c");
+          const bootstrap = [
+            readFileSync("public/theme-init.js", "utf8"),
+            readFileSync("scripts/reader-bootstrap.js", "utf8"),
+            'startReader(JSON.parse(document.getElementById("reader-routes").textContent));',
+          ].join("\n");
+          if (/<\/script/i.test(bootstrap)) throw Error("Unsafe bootstrap content");
+          html = html.replace(/<script src="\/theme-init\.js"\s*><\/script>/,
+            () => '<script type="application/json" id="reader-routes">' + routes + '</script>\n' +
+              '<script id="reader-start">' + bootstrap + '</script>');
+        }
+        return html.replace("</head>", '<script type="application/json" id="reader-seed">' + seed + '</script>\n</head>');
+      },
+    },
+  };
+}

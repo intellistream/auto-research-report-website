@@ -93,3 +93,7 @@
   .archive-month ul.archive-hits { margin-left: 49px; }
   .archive-sheet { width: 100%; max-width: none; border-radius: 20px 20px 0 0; margin: auto 0 0; padding-bottom: env(safe-area-inset-bottom); }
 }
+
+.archive-pages { display: flex; gap: 1rem; align-items: center; justify-content: center; margin-block: 1.5rem; font-size: .875rem; }
+.archive-pages button { color: inherit; border: 1px solid currentColor; border-radius: .5rem; background: transparent; padding: .5em .9em; cursor: pointer; }
+.archive-pages button:disabled { opacity: .5; cursor: default; }

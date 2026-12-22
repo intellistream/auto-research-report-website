@@ -1,3 +1,4 @@
+import type { Summary } from "../features/reader/snapshot";
 import { type CSSProperties, useId } from "react";
 import {
   ArrowUpRight,
@@ -108,11 +109,13 @@ type FlowStage = (typeof stages)[number]["key"];
 
 export default function CompleteInferenceFlow({
   entries,
+  summary,
   selection,
   onSelect,
   embedded = false,
 }: {
   entries: IndexedPR[];
+  summary?: Summary;
   selection: string | null;
   onSelect: (stage: FlowStage) => void;
   embedded?: boolean;
@@ -125,7 +128,7 @@ export default function CompleteInferenceFlow({
     if (entry.workId.split("#")[0].endsWith("-ascend"))
       ascend.set(entry.stage, (ascend.get(entry.stage) ?? 0) + 1);
   }
-  const count = (stage: string) => counts.get(stage) ?? 0;
+  const count = (stage: FlowStage) => summary?.total.n(stage) ?? counts.get(stage) ?? 0;
   const busiest = stages.reduce((best, stage) =>
     count(stage.key) > count(best.key) ? stage : best,
   );
@@ -135,7 +138,7 @@ export default function CompleteInferenceFlow({
       ? busiest.key
       : undefined;
   const located = stages.reduce((sum, stage) => sum + count(stage.key), 0);
-  const unplaced = entries.length - located;
+  const unplaced = (summary?.total.total ?? entries.length) - located;
 
   return (
     <section
@@ -252,7 +255,7 @@ export default function CompleteInferenceFlow({
             供后续请求使用
           </span>
           {stages.map((stage) => {
-            const nAscend = ascend.get(stage.key) ?? 0;
+            const nAscend = summary?.down.n(stage.key) ?? ascend.get(stage.key) ?? 0;
             const nUpstream = count(stage.key) - nAscend;
             const breakdown = "vLLM " + nUpstream + " · vLLM Ascend " + nAscend;
             const Icon = "icon" in stage ? stage.icon : undefined;
