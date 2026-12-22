@@ -1,0 +1,92 @@
+{
+  "schema_version": "daily-report/0.5",
+  "day": "2026-12-21",
+  "synthetic": true,
+  "coverage_notice": "合成示例，仅用于契约联测。",
+  "reader_notes": [],
+  "summary": "",
+  "chapters": [
+    {
+      "key": "startup",
+      "title": "三 服务启动与模型准备",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "scheduling",
+      "title": "四 请求接入与调度",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "prefill",
+      "title": "五 Prefill 输入上下文处理",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "pd_transfer",
+      "title": "六 P/D 分离部署的缓存交接",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "decode",
+      "title": "七 Decode 常规生成",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "speculative",
+      "title": "八 推测解码",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "output_return",
+      "title": "九 输出返回与状态更新",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "resource_reclaim",
+      "title": "十 资源回收与缓存保留",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "papers",
+      "title": "十一 论文",
+      "groups": [],
+      "intro": ""
+    }
+  ],
+  "numbers": {},
+  "diagram_numbers": {
+    "startup": [],
+    "scheduling": [],
+    "prefill": [],
+    "pd_transfer": [],
+    "decode": [],
+    "speculative": [],
+    "output_return": [],
+    "resource_reclaim": []
+  },
+  "editorial": {
+    "original_sha256": "ac6ead9d6d9673f0122848ac11e39d2f667267eeefa840fca11e2cc12c8a5644",
+    "source_version": "synthetic-main-v1",
+    "shard_manifest": [
+      {
+        "shard_id": "empty",
+        "cards": []
+      }
+    ],
+    "review_records": [
+      {
+        "reviewer": "合成审校者",
+        "note": "仅用于结构与格式联测，不是真实研究结论。"
+      }
+    ],
+    "decisions": []
+  }
+}

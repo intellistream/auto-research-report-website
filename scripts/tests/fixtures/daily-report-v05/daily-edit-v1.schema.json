@@ -1,0 +1,455 @@
+{
+  "$defs": {
+    "CardBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "card_id": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Card Id",
+          "type": "string"
+        },
+        "chapter": {
+          "enum": [
+            "startup",
+            "scheduling",
+            "prefill",
+            "pd_transfer",
+            "decode",
+            "speculative",
+            "output_return",
+            "resource_reclaim",
+            "papers"
+          ],
+          "title": "Chapter",
+          "type": "string"
+        },
+        "source_links": {
+          "items": {
+            "$ref": "#/$defs/SourceLink"
+          },
+          "minItems": 1,
+          "title": "Source Links",
+          "type": "array"
+        },
+        "source_type": {
+          "enum": [
+            "ascend",
+            "upstream",
+            "paper"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "work_id": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Work Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "card_id",
+        "work_id",
+        "source_type",
+        "chapter",
+        "source_links"
+      ],
+      "title": "CardBinding",
+      "type": "object"
+    },
+    "DroppedEdit": {
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Basis",
+          "type": "string"
+        },
+        "card_id": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Card Id",
+          "type": "string"
+        },
+        "decision": {
+          "const": "drop",
+          "title": "Decision",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Reason",
+          "type": "string"
+        },
+        "work_id": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Work Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision",
+        "card_id",
+        "work_id",
+        "basis",
+        "reason"
+      ],
+      "title": "DroppedEdit",
+      "type": "object"
+    },
+    "RetainedEdit": {
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Basis",
+          "type": "string"
+        },
+        "card_id": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Card Id",
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "keep",
+            "rescue"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "presentation": {
+          "enum": [
+            "main",
+            "brief"
+          ],
+          "title": "Presentation",
+          "type": "string"
+        },
+        "source_links": {
+          "items": {
+            "$ref": "#/$defs/SourceLink"
+          },
+          "minItems": 1,
+          "title": "Source Links",
+          "type": "array"
+        },
+        "structured": {
+          "$ref": "#/$defs/StructuredProse"
+        },
+        "supplements": {
+          "items": {
+            "$ref": "#/$defs/Supplement"
+          },
+          "title": "Supplements",
+          "type": "array"
+        },
+        "title_zh": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Title Zh",
+          "type": "string"
+        },
+        "work_id": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Work Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision",
+        "card_id",
+        "work_id",
+        "title_zh",
+        "presentation",
+        "source_links",
+        "structured",
+        "basis"
+      ],
+      "title": "RetainedEdit",
+      "type": "object"
+    },
+    "ReviewRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Note",
+          "type": "string"
+        },
+        "reviewer": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Reviewer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reviewer",
+        "note"
+      ],
+      "title": "ReviewRecord",
+      "type": "object"
+    },
+    "ShardBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "cards": {
+          "items": {
+            "$ref": "#/$defs/CardBinding"
+          },
+          "title": "Cards",
+          "type": "array"
+        },
+        "shard_id": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Shard Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "shard_id",
+        "cards"
+      ],
+      "title": "ShardBinding",
+      "type": "object"
+    },
+    "SourceLink": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        },
+        "url": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "url"
+      ],
+      "title": "SourceLink",
+      "type": "object"
+    },
+    "StructuredProse": {
+      "additionalProperties": false,
+      "properties": {
+        "effect_and_boundary": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Effect And Boundary",
+          "type": "string"
+        },
+        "method": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Method",
+          "type": "string"
+        },
+        "problem": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Problem",
+          "type": "string"
+        }
+      },
+      "required": [
+        "problem",
+        "method",
+        "effect_and_boundary"
+      ],
+      "title": "StructuredProse",
+      "type": "object"
+    },
+    "Supplement": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "paper_title",
+            "authors",
+            "affiliations",
+            "attribution_note",
+            "beginner_guide",
+            "experiment_setup"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "position": {
+          "enum": [
+            "before",
+            "after"
+          ],
+          "title": "Position",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+          },
+          "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "position"
+      ],
+      "title": "Supplement",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "day": {
+      "format": "date",
+      "title": "Day",
+      "type": "string"
+    },
+    "entries": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "drop": "#/$defs/DroppedEdit",
+            "keep": "#/$defs/RetainedEdit",
+            "rescue": "#/$defs/RetainedEdit"
+          },
+          "propertyName": "decision"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/RetainedEdit"
+          },
+          {
+            "$ref": "#/$defs/DroppedEdit"
+          }
+        ]
+      },
+      "title": "Entries",
+      "type": "array"
+    },
+    "original_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Original Sha256",
+      "type": "string"
+    },
+    "review_records": {
+      "items": {
+        "$ref": "#/$defs/ReviewRecord"
+      },
+      "minItems": 1,
+      "title": "Review Records",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "daily-edit/1",
+      "default": "daily-edit/1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "shard_id": {
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+      },
+      "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+      "title": "Shard Id",
+      "type": "string"
+    },
+    "shard_manifest": {
+      "items": {
+        "$ref": "#/$defs/ShardBinding"
+      },
+      "minItems": 1,
+      "title": "Shard Manifest",
+      "type": "array"
+    },
+    "source_version": {
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]"
+      },
+      "pattern": "^[^\\u000a\\u000d\\u000b\\u000c\\u001c\\u001d\\u001e\\u0085\\u2028\\u2029]+$",
+      "title": "Source Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "day",
+    "original_sha256",
+    "source_version",
+    "shard_manifest",
+    "shard_id",
+    "review_records",
+    "entries"
+  ],
+  "title": "DailyEdit",
+  "type": "object"
+}

@@ -1,4 +1,5 @@
-import type { Report } from "./report-preview-data";
+import type { Entry, Report } from "./report-preview-data";
+import { validateDailyStructure, v2EntryRows } from "./daily-report-v2.mjs";
 import type { ResearchReport } from "./topic-report";
 import { codePointLength, encodeReportSelectionAnchor, sliceByCodePoints } from "./workbench-text-anchors";
 
@@ -45,20 +46,25 @@ export function parsePublicEntryParagraph(parts: Part[]): ParsedPublicRow {
   return { kind: "plain", parts };
 }
 export function projectDaily(report: Report): PublicProjection {
+  validateDailyStructure(report);
   const blocks = new Map<string, string>();
   publicDailyIntro(report).forEach(({ parts, index }) => blocks.set(`/intro/${index}`, parts.map(p => p.text).join("")));
   report.sections.forEach((section, s) => section.blocks.forEach((block, b) => {
     const ptr = `/sections/${s}/blocks/${b}`;
     if (block.kind === "paragraph") blocks.set(`${ptr}/parts`, block.parts.map(p => p.text).join(""));
     if (block.kind === "entry") {
-      const rows = block.paragraphs.map((parts, index) => ({ index, row: parsePublicEntryParagraph(parts) }));
+      const rows = publicEntryRows(block, report.schemaVersion);
       // Match the reader's body followed by its original-source footer.
-      for (const { index, row } of [...rows.filter(r => r.row.kind !== "source"), ...rows.filter(r => r.row.kind === "source")]) {
-        blocks.set(`${ptr}/paragraphs/${index}`, row.parts.map(v => v.text).join(""));
+      for (const row of [...rows.filter(r => r.kind !== "source"), ...rows.filter(r => r.kind === "source")]) {
+        blocks.set(`${ptr}/paragraphs/${row.paragraphIndex}`, row.parts.map(v => v.text).join(""));
       }
     }
   }));
   return blocks;
+}
+export function publicEntryRows(entry: Entry, version: Report["schemaVersion"]): (ParsedPublicRow & { paragraphIndex: number })[] {
+  if (version === 2) return v2EntryRows(entry);
+  return entry.paragraphs.map((parts, paragraphIndex) => ({ ...parsePublicEntryParagraph(parts), paragraphIndex }));
 }
 export function projectTopic(report: ResearchReport): PublicProjection {
   const blocks = new Map<string, string>([["/abstract", report.abstract]]);

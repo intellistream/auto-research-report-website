@@ -16,6 +16,7 @@ import stat
 import threading
 import time
 import zlib
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -23,6 +24,8 @@ from types import MappingProxyType
 from urllib.parse import urlsplit
 
 from PIL import Image
+
+from .daily_report_contract import validate_daily_structure, validate_legacy_snapshot
 
 MAX_FILES = 20_000
 MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -248,7 +251,7 @@ _BLOCK = {
         ),
     ]
 }
-DAILY_REPORT_SCHEMA = _object(
+_DAILY_REPORT_V1_SCHEMA = _object(
     {
         "schemaVersion": {"type": "integer", "const": 1},
         "day": _DAY,
@@ -293,6 +296,50 @@ DAILY_REPORT_SCHEMA = _object(
     },
     ["schemaVersion", "day", "sha256", "title", "intro", "counts", "warnings", "sections"],
 )
+# Keep v1 byte/shape compatibility; only the new version closes the entry shape.
+_DAILY_REPORT_V2_SCHEMA = deepcopy(_DAILY_REPORT_V1_SCHEMA)
+_DAILY_REPORT_V2_SCHEMA["properties"]["schemaVersion"]["const"] = 2
+_V2_BLOCK = deepcopy(_BLOCK)
+_V2_ENTRY = _V2_BLOCK["anyOf"][2]
+_V2_ENTRY["additionalProperties"] = False
+_V2_ENTRY["properties"].update(
+    {
+        "structured": _object(
+            {
+                key: {"type": "string", "minLength": 1}
+                for key in ("problem", "method", "effect_and_boundary")
+            },
+            additionalProperties=False,
+        ),
+        "supplements": _array(
+            _object(
+                {
+                    "kind": {
+                        "enum": [
+                            "paper_title",
+                            "authors",
+                            "affiliations",
+                            "attribution_note",
+                            "beginner_guide",
+                            "experiment_setup",
+                        ]
+                    },
+                    "text": {"type": "string", "minLength": 1},
+                    "position": {"enum": ["before", "after"]},
+                },
+                additionalProperties=False,
+            )
+        ),
+        "source_links": _array(
+            _object({"label": _STRING, "url": _STRING}, additionalProperties=False), minItems=1
+        ),
+    }
+)
+_V2_ENTRY["required"] += ["workId", "structured", "supplements", "source_links"]
+_DAILY_REPORT_V2_SCHEMA["properties"]["sections"]["items"]["properties"]["blocks"]["items"] = (
+    _V2_BLOCK
+)
+DAILY_REPORT_SCHEMA = {"anyOf": [_DAILY_REPORT_V1_SCHEMA, _DAILY_REPORT_V2_SCHEMA]}
 TOPICS_SCHEMA = _object(
     {
         "schemaVersion": {"type": "integer", "enum": [1, 2]},
@@ -446,6 +493,14 @@ def validate_schema(value, schema):
             _require(re.fullmatch(schema["pattern"], value) is not None, "schema")
     elif type(value) is int:
         _require(schema.get("minimum", value) <= value <= schema.get("maximum", value), "schema")
+
+
+def validate_daily_report(report):
+    validate_schema(report, DAILY_REPORT_SCHEMA)
+    try:
+        validate_daily_structure(report)
+    except (ValueError, KeyError, TypeError) as err:
+        raise ReleaseValidationError("daily_structure") from err
 
 
 def strict_json_loads(raw):
@@ -798,14 +853,22 @@ def validate_report_indexes(root, files):
             versions.add((day, sha))
             _require(version["path"] == f"{day}/{sha}/report.json", "reference")
             _local_reference(version["path"], files, f"{day}/{sha}/")
+    daily_reports = {}
     # Validate historical daily reports too, even if no longer selected by an index.
     for name, metadata in files.items():
         parts = name.split("/")
         if len(parts) != 4 or parts[-1] != "report.json":
             continue
         _require(valid_day(parts[1]) and re.fullmatch(HEX64, parts[2]), "report_identity")
-        report = strict_json_loads(root.read(name, size=metadata["size"], limit=MAX_JSON_BYTES))
-        validate_schema(report, DAILY_REPORT_SCHEMA)
+        raw = root.read(name, size=metadata["size"], limit=MAX_JSON_BYTES)
+        report = strict_json_loads(raw)
+        validate_daily_report(report)
+        if report["schemaVersion"] == 1:
+            try:
+                validate_legacy_snapshot(report, raw)
+            except ValueError as error:
+                raise ReleaseValidationError("legacy_v1") from error
+        daily_reports[report["day"], report["sha256"]] = report
         _require(report["day"] == parts[1] and report["sha256"] == parts[2], "report_identity")
         prefix = f"{parts[1]}/{parts[2]}/"
         for section in report["sections"]:
@@ -823,6 +886,19 @@ def validate_report_indexes(root, files):
     flow = documents["flow-index.json"]
     for entry in flow["entries"] + flow.get("chapters", []):
         _require((entry["day"], entry["version"]) in versions, "reference")
+    from .daily_archive_projection import load_search_titles, report_flow_projection
+
+    expected, expected_chapters = [], []
+    search_titles = load_search_titles()
+    for day, record in sorted(catalog["days"].items(), reverse=True):
+        report = daily_reports[day, record["current"]]
+        rows, chapters = report_flow_projection(report, search_titles)
+        expected.extend(rows)
+        expected_chapters.extend(chapters)
+    _require(
+        flow["entries"] == expected and flow.get("chapters", []) == expected_chapters,
+        "flow_report_drift",
+    )
     topics = documents["topics.json"]["topics"]
     _require(len({t["id"] for t in topics}) == len(topics), "topic_id")
     for topic in topics:

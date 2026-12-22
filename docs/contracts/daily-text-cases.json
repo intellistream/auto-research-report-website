@@ -1,0 +1,143 @@
+{
+  "invisible": [
+    "",
+    " ",
+    "​",
+    "‍",
+    "️",
+    "󠄀",
+    "́",
+    "ा",
+    "⃝",
+    "ᅟ",
+    "ᅠ",
+    "⠀",
+    "ㅤ",
+    "ﾠ",
+    "\u0000",
+    "‮"
+  ],
+  "headings": [
+    "问题：测试",
+    "【问题】：测试",
+    "**问题**：测试",
+    "优 化 方 法：测试",
+    "效　果与边界：测试",
+    "​问题：测试",
+    "问️题：测试",
+    "〔问题〕：测试",
+    "【问题】测试",
+    "- 问题：测试",
+    "__方法__：测试",
+    "•（方法）测试",
+    "『边界』测试"
+  ],
+  "lineSeparators": [
+    "\n",
+    "\r",
+    "\u000b",
+    "\f",
+    "\u001c",
+    "\u001d",
+    "\u001e",
+    "",
+    " ",
+    " "
+  ],
+  "valid": [
+    "缓存存在一个问题：方法无法复用。",
+    "对比方法：先分组，再调度。",
+    "字́保留原文😀",
+    "﻿保留原文字段"
+  ],
+  "urls": [
+    [
+      "https://example.invalid:bad/",
+      false
+    ],
+    [
+      "https://example.invalid:65536/",
+      false
+    ],
+    [
+      "https://example.invalid:1.0/",
+      false
+    ],
+    [
+      "https://example.invalid:-1/",
+      false
+    ],
+    [
+      "https://user:pass@example.invalid/",
+      false
+    ],
+    [
+      "javascript:alert(1)",
+      false
+    ],
+    [
+      "https://[invalid]/",
+      false
+    ],
+    [
+      "https://example.invalid/%E4%B8%AD?a=1&b=2",
+      true
+    ],
+    [
+      "http://localhost:8000/",
+      true
+    ],
+    [
+      "https://[::1]:443/",
+      true
+    ],
+    [
+      "https://example.invalid:0/",
+      true
+    ],
+    [
+      "https://example.invalid/",
+      true
+    ],
+    [
+      "https://example.invalid?text=%E4%B8%AD",
+      true
+    ],
+    [
+      "https://@example.invalid/",
+      false
+    ],
+    [
+      "https:///example.invalid/",
+      false
+    ],
+    [
+      "https://127.1/",
+      false
+    ],
+    [
+      "http://127.0.0.1:8000/",
+      true
+    ],
+    [
+      "https://999.999.999.999/",
+      false
+    ],
+    [
+      "https://example.1/",
+      false
+    ],
+    [
+      "https://example.invalid/﻿",
+      false
+    ],
+    [
+      "https://foo^bar/",
+      false
+    ],
+    [
+      "https://2130706433/",
+      false
+    ]
+  ]
+}

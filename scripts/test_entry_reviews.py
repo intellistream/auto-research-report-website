@@ -78,6 +78,8 @@ class EntryReviewTest(unittest.TestCase):
             self.revise()
 
     def test_publish_preserves_old_files_and_moves_current_flow_index(self):
+        from test_pipeline_report import archive_fixture
+        self.report = archive_fixture(self.report)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             MODULE["IMPORTER"]["save_report"](root, self.report, PNG, reviewed=True)
