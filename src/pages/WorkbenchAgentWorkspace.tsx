@@ -927,16 +927,27 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       return selected.activeSessionId;
     }
     const projectId = selected.activeProjectId;
-    const reuseEmpty = !selected.parkedDrafts.some(draft => draft.projectId === projectId && draft.page.startsWith("session:"));
-    const item = await request(next => agentApi.createSession({ studyId: projectId, title: "新对话", memoryMode: "confirm_first", reuseEmpty }, next), signal);
-    return adoptCreatedSession(item, projectId, signal, onCreated);
+    // File and skill grants need a session before the first question. Recover
+    // this draft after a lost response without claiming a different tab's files.
+    const draftId = selected.draftId ?? crypto.randomUUID();
+    if (!selected.draftId) dispatch({ type: "PATCH", patch: { draftId } });
+    try {
+      const item = await request(next => agentApi.createSession({ studyId: projectId, draftId }, next), signal);
+      if (current.current.draftId !== draftId) throw abortError();
+      return adoptCreatedSession(item, projectId, signal, onCreated);
+    } catch (error) {
+      if (!signal.aborted && current.current.draftId === draftId && error instanceof AgentApiError
+        && (error.status === 404 || error.code === "state_conflict"))
+        dispatch({ type: "PATCH", patch: { draftId: undefined } });
+      throw error;
+    }
   }
   function adoptCreatedSession(item: AgentSession, projectId: string | null, signal: AbortSignal, onCreated?: (id: string) => void) {
     if (signal.aborted || !canWrite() || current.current.activeProjectId !== projectId || current.current.activeSessionId
       || item.studyId !== projectId) throw abortError();
     // Only the request that created this session may adopt it before publication.
     onCreated?.(item.sessionId);
-    dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, sessionLoading: false, sessionError: "", sessionFailure: undefined, researchCardsLoading: false, sessions: [...current.current.sessions.filter(old => old.sessionId !== item.sessionId), item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
+    dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, draftId: undefined, sessionLoading: false, sessionError: "", sessionFailure: undefined, researchCardsLoading: false, sessions: [...current.current.sessions.filter(old => old.sessionId !== item.sessionId), item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
     indexFlight.current?.additions.set(item.sessionId, item);
     const query = new URLSearchParams(); if (item.studyId) query.set("project", item.studyId); query.set("session", item.sessionId);
     const reader = current.current.reader;
@@ -1566,7 +1577,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       setComposerNotice("段落引用仅用于科研技能，请选择科研技能或移除段落引用。"); return;
     }
     const input: CreateAgentTurnInput = retryInput ? structuredClone(retryInput) : composerInput(selected.composer, draft);
-    if (!selected.activeSessionId && !retryInput && !input.references?.length && !input.excludedFileIds?.length) {
+    if (!selected.activeSessionId && !selected.draftId && !retryInput && !input.references?.length && !input.excludedFileIds?.length) {
       const idempotencyKey = crypto.randomUUID(), projectId = selected.activeProjectId;
       return submitFirstTurn({ idempotencyKey, projectId, input, requestFingerprint: JSON.stringify(input), failure: {
         ...agentFailure(new AgentApiError("发送结果尚未确认。", "network_error", 0, { write: true })),

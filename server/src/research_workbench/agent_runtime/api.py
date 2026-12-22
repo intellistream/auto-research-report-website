@@ -24,7 +24,8 @@ from ..request_timing import measure, observe, record
 from ..service_router import ServiceRouter
 from . import http_contracts as wire
 from .engine import AgentRuntimeService
-from .ledger import FirstTurn, member_field, validate_idempotency_key
+from .ledger import member_field, validate_idempotency_key
+from .session_creation import SessionScope
 from .session_service import turns_query
 from .skill_contract import requested_skill
 from .source_graph import DEFAULT_SETTINGS
@@ -296,60 +297,23 @@ def build_agent_runtime_router(
         )
 
     def insert_session(service, owner, epoch, session_hash, body, request):
-        kb_store = service.kb_store
         title = text_field(body.get("title", ""), maximum=200, minimum=0)
-        reuse_empty = body.get("reuseEmpty", False)
-        study = body.get("studyId")
-        if study is not None:
-            service.project_settings(owner, study)
+        scope = SessionScope(body.get("studyId"), session_hash)
         mode, consent = body.get("memoryMode", "confirm_first"), body.get("consentVersion")
         if mode == "auto_commit_with_undo":
             if consent is None or not consent.strip():
                 raise fail("invalid_request")
         elif consent is not None:
             raise fail("invalid_request")
-        with control_store.transaction() as control:
-            service.ledger.authorize(
-                owner, epoch, write=True, auth_session_hash=session_hash, db=control
-            )
-            if (
-                study is not None
-                and not control.execute(
-                    "SELECT 1 FROM wb_research_studies WHERE id=? AND owner_user_id=?",
-                    (study, owner),
-                ).fetchone()
-            ):
-                raise fail("not_found")
-            with kb_store.transaction(owner) as private:
-                reused = False
-                if reuse_empty and title in {"", "新对话"}:
-                    candidates = private.execute(
-                        "SELECT session_id FROM agent_sessions s WHERE study_id IS ? AND title_origin='pending' AND deleted_at IS NULL AND archived_at IS NULL AND memory_mode=? AND consent_version IS ? AND title IN ('','新对话') AND summary='' AND notepad_json='{}' AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=s.session_id AND k.permanently_blocked=1) AND NOT EXISTS (SELECT 1 FROM note_sync_cursors c WHERE c.source_app='@session-v1:delete:'||s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_messages m WHERE m.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_turns t WHERE t.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_memories m WHERE m.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM agent_source_refs r WHERE r.target_type='session' AND r.target_id=s.session_id) ORDER BY last_active_at DESC,session_id LIMIT 100",
-                        (study, mode, consent),
-                    ).fetchall()
-                    for candidate in candidates:
-                        sid = candidate[0]
-                        if control.execute(
-                            "SELECT 1 FROM wb_agent_usage_ledger WHERE session_id=? LIMIT 1", (sid,)
-                        ).fetchone():
-                            continue
-                        # Includes deletion intents/tombstones and live authorization checks.
-                        try:
-                            service.live_session(owner, sid)
-                        except HTTPException:
-                            continue
-                        reused = True
-                        session_id = sid
-                        break
-                if not reused:
-                    session_id = kb_store.create_session(
-                        owner, study_id=study, title=title, now=clock()
-                    )
-                    if mode != "confirm_first":
-                        kb_store.set_session_memory_mode(
-                            owner, session_id, mode, consent_version=consent, now=clock()
-                        )
+        draft = body.get("draftId")
+        session_id, reused = scope.create(service, owner, epoch, title, mode, consent, draft)
         payload = service.sessions.mutation_result(owner, session_id, epoch, session_hash)
+        if draft and (
+            payload["studyId"] != scope.study_id
+            or payload["archivedAt"] is not None
+            or payload.get("messageCount", 0)
+        ):
+            raise fail("state_conflict")
         return _response(request, payload, 200 if reused else 201)
 
     @router.get("/workspace", operation_id="getWorkspace", response_model=wire.WorkspacePage)
@@ -510,7 +474,7 @@ def build_agent_runtime_router(
             if body.get("references", []) != [] or body.get("excludedFileIds", []) != []:
                 raise fail("invalid_request")
             body.pop("excludedFileIds", None)
-            first = FirstTurn(study, login)
+            first = SessionScope(study, login)
         text_field(body["message"])
         if len(body["message"]) > 32000:
             raise fail("invalid_request")

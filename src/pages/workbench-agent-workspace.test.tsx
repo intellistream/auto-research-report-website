@@ -4714,6 +4714,31 @@ describe("local file composer integration", () => {
     await send("对照报告与本地文件");
     const body = JSON.parse(String(turnPosts()[0][1]?.body)); expect(body.references.map((ref: StructuredReferenceChip) => ref.kind).sort()).toEqual(["local_file", "report"]);
   });
+  it("reuses a lost file-session receipt after a route exit and isolates a different editor", async () => {
+    const composerDraftStore = createComposerDraftStore();
+    const keys: string[] = [];
+    intercept = (path, init) => {
+      if (path !== "/api/agent/sessions" || init.method !== "POST") return;
+      keys.push(JSON.parse(String(init.body)).draftId);
+      if (keys.length === 1) return Promise.reject(new TypeError("lost"));
+    };
+    const upload = () => fireEvent.click(screen.getByRole("button", { name: "上传文献" }));
+    const view = show("/research", { composerDraftStore });
+    await ready(); upload();
+    await waitFor(() => expect(keys.length).toBe(1));
+    expect(keys[0]).toBeTruthy();
+    view.unmount();
+    const retry = show("/research", { composerDraftStore });
+    await ready(); upload();
+    await screen.findByRole("dialog", { name: "上传文献" });
+    expect(keys[1]).toBe(keys[0]);
+    retry.unmount();
+    show("/research", { composerDraftStore: createComposerDraftStore() });
+    await ready(); upload();
+    await screen.findByRole("dialog", { name: "上传文献" });
+    expect(keys[2]).toBeTruthy();
+    expect(keys[2]).not.toBe(keys[0]);
+  });
   it("creates a real session before presenting the upload target for a new conversation", async () => {
     show("/research"); await ready(); fireEvent.click(screen.getByRole("button", { name: "上传文献" }));
     await screen.findByRole("dialog", { name: "上传文献" }); expect(calls("/api/agent/sessions", "POST")).toHaveLength(1);

@@ -23,7 +23,11 @@ class CreateSession(Wire, total=False):
     studyId: str | None
     memoryMode: MemoryMode
     consentVersion: str | None
-    reuseEmpty: bool
+    draftId: Annotated[
+        str, Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$")
+    ]
+    # Old tabs send this hint on every create. They receive independent sessions.
+    reuseEmpty: Annotated[bool, Field(deprecated=True)]
 
 
 class RenameSession(Wire):
