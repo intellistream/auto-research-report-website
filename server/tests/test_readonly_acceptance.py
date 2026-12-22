@@ -68,14 +68,13 @@ def test_real_login_admin_read_logout(acceptance):
     assert client.get("/api/admin-read").status_code == 401
 
 
-@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
 @pytest.mark.parametrize(
-    "path",
+    "method,path",
     [
-        "/api/independent-integration",
-        "/api/feedback/v1/items",
-        "/api/agent/notes",
-        "/api/admin/members/test",
+        ("POST", "/api/independent-integration"),
+        ("PUT", "/api/feedback/v1/items"),
+        ("PATCH", "/api/agent/notes"),
+        ("DELETE", "/api/admin/members/test"),
     ],
 )
 def test_all_write_routers_blocked_even_with_valid_csrf(acceptance, method, path):

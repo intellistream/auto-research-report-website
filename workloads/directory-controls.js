@@ -1,3 +1,5 @@
+import { formatStudioCopy } from "./studio-copy.js";
+
 // The exported studio replaces a view's markup on navigation. Leave its data,
 // selectors and handlers in place and enhance only the mounted field rows.
 export function connectDirectoryControls(root) {
@@ -51,6 +53,7 @@ export function connectDirectoryControls(root) {
   for (const type of ["input", "change", "click"]) root.addEventListener(type, update);
   const observer = new MutationObserver(records => {
     for (const record of records) for (const added of record.addedNodes) {
+      formatStudioCopy(added);
       if (!(added instanceof HTMLElement)) continue;
       const fields = ".at-tools :is(select,input[type=search]), .portal-form :is(select,input), .experiment-review :is(select,input)";
       if (added.matches(fields)) added.classList.add("site-field");

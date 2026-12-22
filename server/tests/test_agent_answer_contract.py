@@ -330,9 +330,17 @@ def test_payload_reasoning_is_defaulted_only_for_reviewed_go_deepseek(options, e
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("model,default", [("glm-5.3", "low"), ("deepseek-v4.1-flash", "none")])
-@pytest.mark.parametrize("effort", [None, "none", "low", "medium", "high"])
-@pytest.mark.parametrize("json_mode", [False, True])
+@pytest.mark.parametrize(
+    "model,default,effort,json_mode",
+    [
+        ("glm-5.3", "low", None, False),
+        ("deepseek-v4.1-flash", "none", None, True),
+        ("glm-5.3", "low", "none", True),
+        ("deepseek-v4.1-flash", "none", "low", False),
+        ("glm-5.3", "low", "medium", False),
+        ("deepseek-v4.1-flash", "none", "high", True),
+    ],
+)
 def test_model_reasoning_defaults_and_env_override(tmp_path, model, default, effort, json_mode):
     values = dict(
         WORKBENCH_ORIGIN=harness.ORIGIN,

@@ -43,7 +43,7 @@
 .wb-agent-workspace .wb-agent-menu-anchor { position: absolute; right: 0; top: 0; }
 .wb-agent-workspace .wb-agent-more { width: 30px; opacity: 0; }
 .wb-agent-workspace :is(.wb-agent-project-heading, .wb-agent-session):is(:hover, :focus-within) .wb-agent-more { opacity: 1; }
-.wb-agent-workspace .wb-agent-menu { position: absolute; top: 100%; right: 0; z-index: 35; width: 218px; padding: 4px; border: 1px solid var(--border-default); border-radius: 9px; background: var(--bg-surface); box-shadow: 0 8px 28px #0002; }
+.wb-agent-workspace .wb-agent-menu { position: fixed; inset: auto; margin: 0; z-index: 35; width: 218px; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; padding: 4px; border: 1px solid var(--border-default); border-radius: 9px; background: var(--bg-surface); box-shadow: 0 8px 28px #0002; }
 .wb-agent-workspace .wb-agent-menu button { display: flex; justify-content: flex-start; width: 100%; border: 0; background: transparent; color: var(--ink-primary); text-align: left; font-size: 13px; }
 .wb-agent-workspace .wb-agent-menu .wb-agent-danger { color: var(--status-warn-ink, #a33d32); border-top: 1px solid var(--border-default); border-radius: 0 0 5px 5px; }
 .wb-agent-workspace .wb-agent-sidebar-footer > button { width: 100%; justify-content: flex-start; padding: 8px; border: 0; background: transparent; color: var(--ink-secondary); font-size: 13px; }

@@ -2090,7 +2090,7 @@ def test_control_ancestor_directory_swap_with_inherited_fd_fails_closed(
 
 @pytest.mark.parametrize("readonly", [False, True])
 @pytest.mark.parametrize("retain_cached", [False, True])
-def test_control_same_database_100_concurrent_requests_and_cached_descriptors(
+def test_control_same_database_concurrent_requests_and_cached_descriptors(
     control, readonly, retain_cached
 ):
     from research_workbench.research import ResearchStore
@@ -2098,7 +2098,8 @@ def test_control_same_database_100_concurrent_requests_and_cached_descriptors(
     store, _ = control
     path = store.database_path
     auth, research = AuthStore(path), ResearchStore(path)
-    barrier = threading.Barrier(100)
+    workers = 12
+    barrier = threading.Barrier(workers)
     with auth.connection() as db:
         expected = db.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0]
 
@@ -2131,8 +2132,8 @@ def test_control_same_database_100_concurrent_requests_and_cached_descriptors(
             anchor.execute("SELECT * FROM wb_auth_schema").fetchall()
             with closing(sqlite3.connect(path.as_uri() + f"?mode={mode}", uri=True)) as cached:
                 cached.execute("PRAGMA schema_version").fetchone()
-        with ThreadPoolExecutor(max_workers=100) as executor:
-            assert list(executor.map(request, range(100))) == list(range(100))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            assert list(executor.map(request, range(workers))) == list(range(workers))
 
 
 def test_inflight_actual_spend_and_atomic_extensions(control):

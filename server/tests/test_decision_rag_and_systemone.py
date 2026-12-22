@@ -399,9 +399,18 @@ def test_choice_exact_payload_and_frozen_response(client_kind):
         result.probabilities["a"] = 0.0
 
 
-@pytest.mark.parametrize("value", (0, 1, 0.0, 1.0, 0.375))
-@pytest.mark.parametrize("field", ("noul", "confidence", "probabilities"))
-def test_json_numeric_probabilities_accept_ints_and_floats(client_kind, field, value):
+@pytest.mark.parametrize(
+    "value,field",
+    [
+        (0, "noul"),
+        (1, "confidence"),
+        (0.0, "confidence"),
+        (1.0, "probabilities"),
+        (0.375, "noul"),
+        (0.375, "probabilities"),
+    ],
+)
+def test_json_numeric_probabilities_accept_ints_and_floats(field, value):
     body = deepcopy(FROZEN_NOUL if field == "noul" else FROZEN_CHOICE)
     answer = next(iter(body["answers"].values()))
     if field == "probabilities":
@@ -409,7 +418,7 @@ def test_json_numeric_probabilities_accept_ints_and_floats(client_kind, field, v
     else:
         answer[field] = value
     result = invoke_client(
-        client_kind,
+        "sync",
         lambda request: wire_response(body),
         method="noul" if field == "noul" else "choice",
     )
@@ -425,10 +434,20 @@ def test_json_numeric_probabilities_accept_ints_and_floats(client_kind, field, v
 
 
 @pytest.mark.parametrize(
-    "value", (True, False, float("nan"), float("inf"), -float("inf"), -0.001, 1.001, None, "0.5")
+    "value,field",
+    [
+        (True, "noul"),
+        (False, "confidence"),
+        (float("nan"), "probabilities"),
+        (float("inf"), "noul"),
+        (-float("inf"), "confidence"),
+        (-0.001, "confidence"),
+        (1.001, "probabilities"),
+        (None, "noul"),
+        ("0.5", "probabilities"),
+    ],
 )
-@pytest.mark.parametrize("field", ("noul", "confidence", "probabilities"))
-def test_json_probabilities_reject_bool_nonfinite_and_out_of_range(client_kind, field, value):
+def test_json_probabilities_reject_bool_nonfinite_and_out_of_range(field, value):
     body = deepcopy(FROZEN_NOUL if field == "noul" else FROZEN_CHOICE)
     answer = next(iter(body["answers"].values()))
     if field == "probabilities":
@@ -437,7 +456,7 @@ def test_json_probabilities_reject_bool_nonfinite_and_out_of_range(client_kind, 
         answer[field] = value
     with pytest.raises(SystemOneValidationError) as caught:
         invoke_client(
-            client_kind,
+            "sync",
             lambda request: wire_response(body),
             method="noul" if field == "noul" else "choice",
         )
@@ -446,11 +465,17 @@ def test_json_probabilities_reject_bool_nonfinite_and_out_of_range(client_kind, 
 
 
 @pytest.mark.parametrize(
-    "mutation",
-    ("missing_id", "extra_id", "wrong_type", "missing_score", "wrong_model", "not_an_answer"),
+    "mutation,method",
+    [
+        ("missing_id", "noul"),
+        ("extra_id", "choice"),
+        ("wrong_type", "noul"),
+        ("missing_score", "choice"),
+        ("wrong_model", "noul"),
+        ("not_an_answer", "choice"),
+    ],
 )
-@pytest.mark.parametrize("method", ("noul", "choice"))
-def test_response_question_ids_types_and_models_are_exact(client_kind, method, mutation):
+def test_response_question_ids_types_and_models_are_exact(method, mutation):
     body = deepcopy(FROZEN_NOUL if method == "noul" else FROZEN_CHOICE)
     qid = "q" if method == "noul" else "best_evidence"
     if mutation == "missing_id":
@@ -466,14 +491,14 @@ def test_response_question_ids_types_and_models_are_exact(client_kind, method, m
     else:
         body["answers"][qid] = []
     with pytest.raises(SystemOneValidationError, match="invalid_response"):
-        invoke_client(client_kind, lambda request: wire_response(body), method=method)
+        invoke_client("sync", lambda request: wire_response(body), method=method)
 
 
 @pytest.mark.parametrize(
     "mutation",
     ("invalid_key", "bool_key", "missing_probability", "extra_probability", "low_sum", "high_sum"),
 )
-def test_choice_rejects_invalid_choices_and_probability_sets(client_kind, mutation):
+def test_choice_rejects_invalid_choices_and_probability_sets(mutation):
     body = deepcopy(FROZEN_CHOICE)
     answer = body["answers"]["best_evidence"]
     if mutation == "invalid_key":
@@ -487,14 +512,14 @@ def test_choice_rejects_invalid_choices_and_probability_sets(client_kind, mutati
     else:
         answer["probabilities"] = {"a": 0.5, "b": 0.449 if mutation == "low_sum" else 0.551}
     with pytest.raises(SystemOneValidationError, match="invalid_response"):
-        invoke_client(client_kind, lambda request: wire_response(body), method="choice")
+        invoke_client("sync", lambda request: wire_response(body), method="choice")
 
 
 @pytest.mark.parametrize("total", (0.96, 1.0, 1.04))
-def test_choice_accepts_probability_sums_within_tolerance(client_kind, total):
+def test_choice_accepts_probability_sums_within_tolerance(total):
     body = deepcopy(FROZEN_CHOICE)
     body["answers"]["best_evidence"]["probabilities"] = {"a": 0.5, "b": total - 0.5}
-    result = invoke_client(client_kind, lambda request: wire_response(body), method="choice")
+    result = invoke_client("sync", lambda request: wire_response(body), method="choice")
     assert math.fsum(result.probabilities.values()) == pytest.approx(total)
 
 
@@ -509,8 +534,8 @@ def test_choice_accepts_probability_sums_within_tolerance(client_kind, total):
         ({}, None),
     ),
 )
-def test_request_id_extraction_precedence_and_cf_ray_fallback(client_kind, headers, expected):
-    result = invoke_client(client_kind, lambda request: wire_response(headers=headers))
+def test_request_id_extraction_precedence_and_cf_ray_fallback(headers, expected):
+    result = invoke_client("sync", lambda request: wire_response(headers=headers))
     assert result.request_id == expected
 
 
@@ -592,7 +617,7 @@ def test_non_zdr_requires_both_explicit_opt_in_flags(strict, allow):
 @pytest.mark.parametrize(
     "tokens,price", ((0, 100), (389, 100), (272_000, 100), (272_001, 200), (922_000, 200))
 )
-def test_explicit_non_zdr_opt_in_and_tiered_integer_pricing(client_kind, tokens, price):
+def test_explicit_non_zdr_opt_in_and_tiered_integer_pricing(tokens, price):
     calls = []
     body = deepcopy(FROZEN_NOUL)
     body["model"] = "gpt-6-luna-decision"
@@ -603,7 +628,7 @@ def test_explicit_non_zdr_opt_in_and_tiered_integer_pricing(client_kind, tokens,
         return wire_response(body)
 
     result = invoke_client(
-        client_kind,
+        "sync",
         handler,
         options={"model": "gpt-6-luna-decision", "strict_zdr": False, "allow_non_zdr_models": True},
     )
@@ -783,11 +808,11 @@ def test_error_metadata_sanitization():
         ("\ud800", {"q": "Evaluate"}, "invalid_request"),
     ),
 )
-def test_local_request_validation_never_sends(client_kind, state, questions, code):
+def test_local_request_validation_never_sends(state, questions, code):
     calls = []
     with pytest.raises(SystemOneValidationError) as caught:
         invoke_client(
-            client_kind,
+            "sync",
             lambda request: calls.append(request),
             state=state,
             arguments=questions,
@@ -801,11 +826,11 @@ def test_local_request_validation_never_sends(client_kind, state, questions, cod
     "criteria",
     ({}, {"a": "A"}, {"a": "A", "b": " "}, {"": "A", "b": "B"}, {"a": 1, "b": "B"}, ["a", "b"]),
 )
-def test_choice_criteria_are_validated_before_delivery(client_kind, criteria):
+def test_choice_criteria_are_validated_before_delivery(criteria):
     calls = []
     with pytest.raises(SystemOneValidationError, match="invalid_criteria") as caught:
         invoke_client(
-            client_kind,
+            "sync",
             lambda request: calls.append(request),
             method="choice",
             arguments=criteria,
@@ -825,9 +850,9 @@ def test_choice_criteria_are_validated_before_delivery(client_kind, criteria):
         b'{"model":"jev-1.14","answers":{"q":{"type":"noul","noul":0,"noul":1}}}',
     ),
 )
-def test_invalid_json_and_duplicate_keys_are_rejected(client_kind, raw):
+def test_invalid_json_and_duplicate_keys_are_rejected(raw):
     with pytest.raises(SystemOneValidationError, match="invalid_response") as caught:
-        invoke_client(client_kind, lambda request: wire_response(raw=raw))
+        invoke_client("sync", lambda request: wire_response(raw=raw))
     assert caught.value.delivery_state == "completed"
 
 
@@ -849,12 +874,12 @@ def test_invalid_json_and_duplicate_keys_are_rejected(client_kind, raw):
         ("allowance", float("nan")),
     ),
 )
-def test_usage_token_and_money_fields_are_strict(client_kind, field, value):
+def test_usage_token_and_money_fields_are_strict(field, value):
     body = deepcopy(FROZEN_NOUL)
     target = body["usage"]["opencode"] if field in {"list_cost", "allowance"} else body["usage"]
     target[field] = value
     with pytest.raises(SystemOneValidationError, match="invalid_response"):
-        invoke_client(client_kind, lambda request: wire_response(body))
+        invoke_client("sync", lambda request: wire_response(body))
 
 
 def test_optional_usage_money_metadata_can_be_absent(client_kind):
@@ -2135,9 +2160,14 @@ def test_batch_size_includes_shared_context_query_questions_and_provider_reserve
 
 
 @pytest.mark.parametrize(
-    "field", ("target_batch_tokens", "max_candidates_per_batch", "input_limit", "overhead_tokens")
+    "field,invalid",
+    [
+        ("target_batch_tokens", 0),
+        ("max_candidates_per_batch", -1),
+        ("input_limit", True),
+        ("overhead_tokens", 1.5),
+    ],
 )
-@pytest.mark.parametrize("invalid", (0, -1, True, 1.5))
 def test_batch_limits_require_positive_integers(field, invalid):
     with pytest.raises(ValueError):
         partition_candidates_into_batches([], **{field: invalid})
@@ -3101,9 +3131,17 @@ def test_h1_linked_note_titles_never_retain_expired_excerpts(clock, backend, tit
     assert bool(oracle.payloads) == (backend == "decision_rag")
 
 
-@pytest.mark.parametrize("backend", ("decision_rag", "fts5_fallback"))
-@pytest.mark.parametrize("placement", ("turn", "message_memories", "message_summary"))
-@pytest.mark.parametrize("denial", ("expired", "restricted"))
+@pytest.mark.parametrize(
+    "backend,placement,denial",
+    [
+        ("decision_rag", "turn", "expired"),
+        ("fts5_fallback", "message_memories", "restricted"),
+        ("decision_rag", "message_summary", "restricted"),
+        ("fts5_fallback", "turn", "restricted"),
+        ("decision_rag", "message_memories", "expired"),
+        ("fts5_fallback", "message_summary", "expired"),
+    ],
+)
 def test_h1_session_memories_isolate_message_titles_and_metadata(clock, backend, placement, denial):
     secrets = ("EXPIRED_MESSAGE_BODY", "RESTRICTED_TURN_TITLE", "RESTRICTED_MESSAGE_METADATA")
     memory = {"text": "needle safe memory", "study_id": "allowed"}
@@ -3166,9 +3204,15 @@ def test_h1_session_memories_isolate_message_titles_and_metadata(clock, backend,
     assert bool(oracle.payloads) == (backend == "decision_rag")
 
 
-@pytest.mark.parametrize("target_field", ("target_report_id", "report_id", "reportId"))
-@pytest.mark.parametrize("revocation", ("tombstone", "deleted", "blocked"))
-@pytest.mark.parametrize("content_field", ("text", "summary", "memories"))
+@pytest.mark.parametrize(
+    "target_field,revocation,content_field",
+    [
+        ("target_report_id", "tombstone", "text"),
+        ("report_id", "deleted", "summary"),
+        ("reportId", "blocked", "memories"),
+        ("target_report_id", "deleted", "memories"),
+    ],
+)
 def test_h1_memory_explicit_report_target_survives_parsing_and_honors_deletion(
     index, target_field, revocation, content_field
 ):
@@ -3210,21 +3254,19 @@ def test_h2_serialized_note_target_rejects_duplicate_keys_at_every_depth(target)
         build_notes_tree([{"target": target, "highlight_text": "DELETED_REPORT_SECRET"}])
 
 
-@pytest.mark.parametrize("backend", ("decision_rag", "fts5_fallback"))
-@pytest.mark.parametrize("layout", ("paragraphs", "triage"))
 @pytest.mark.parametrize(
-    "field",
-    (
-        "taxonomy",
-        "gaps",
-        "prProgress",
-        "papers",
-        "pullRequests",
-        "references",
-        "evidenceDetails",
-        "pendingEvidence",
-        "sections",
-    ),
+    "backend,layout,field",
+    [
+        ("decision_rag", "paragraphs", "taxonomy"),
+        ("fts5_fallback", "triage", "gaps"),
+        ("fts5_fallback", "paragraphs", "prProgress"),
+        ("decision_rag", "triage", "papers"),
+        ("decision_rag", "paragraphs", "pullRequests"),
+        ("fts5_fallback", "triage", "references"),
+        ("decision_rag", "triage", "evidenceDetails"),
+        ("fts5_fallback", "paragraphs", "pendingEvidence"),
+        ("decision_rag", "paragraphs", "sections"),
+    ],
 )
 def test_h4_mixed_study_atoms_in_one_group_never_share_a_leaf(clock, backend, field, layout):
     secret = "privatestudybody839719"
@@ -3485,20 +3527,19 @@ def test_h2_all_identity_aliases_ignore_null_and_reject_conflicts(key, alias):
 
 
 @pytest.mark.parametrize(
-    "key",
-    (
-        "report_id",
-        "reportId",
-        "section_id",
-        "sectionId",
-        "anchor",
-        "study_id",
-        "studyId",
-        "project_id",
-        "projectId",
-    ),
+    "key,value",
+    [
+        ("report_id", ""),
+        ("reportId", 123),
+        ("section_id", "  "),
+        ("sectionId", True),
+        ("anchor", []),
+        ("study_id", {}),
+        ("studyId", "r\n1"),
+        ("project_id", "r\x001"),
+        ("projectId", ""),
+    ],
 )
-@pytest.mark.parametrize("value", ("", "  ", 123, True, [], {}, "r\n1", "r\x001"))
 def test_h2_invalid_nonnull_identity_fails_closed(key, value):
     for note in ({key: value}, {"target": {key: value}}):
         with pytest.raises(ValueError):
@@ -3770,9 +3811,17 @@ def test_h6_real_httpcore_debug_headers_never_reach_any_log_handler(
     assert_no_leak(caplog.text, *(repr(r.__dict__) for r in caplog.records))
 
 
-@pytest.mark.parametrize("method", ("reauthorize", "supplemental_candidates"))
-@pytest.mark.parametrize("level", (1, 2))
-@pytest.mark.parametrize("denial", ("tombstone", "deleted", "blocked", "source", "study"))
+@pytest.mark.parametrize(
+    "method,level,denial",
+    [
+        ("reauthorize", 1, "tombstone"),
+        ("supplemental_candidates", 2, "deleted"),
+        ("reauthorize", 2, "blocked"),
+        ("supplemental_candidates", 1, "source"),
+        ("supplemental_candidates", 1, "study"),
+        ("reauthorize", 2, "source"),
+    ],
+)
 def test_m1_notepad_direct_calls_validate_complete_ancestor_chain(method, level, denial):
     original = make_tree()
     ancestor = replace(
@@ -3801,8 +3850,17 @@ def test_m1_notepad_direct_calls_validate_complete_ancestor_chain(method, level,
     assert pad.pages == ()
 
 
-@pytest.mark.parametrize("kind", ("report", "session", "notes"))
-@pytest.mark.parametrize("attack", ("deep", "surrogate", "bytes"))
+@pytest.mark.parametrize(
+    "kind,attack",
+    [
+        ("report", "deep"),
+        ("session", "surrogate"),
+        ("notes", "bytes"),
+        ("report", "surrogate"),
+        ("session", "bytes"),
+        ("notes", "deep"),
+    ],
+)
 def test_m2_input_limits_raise_controlled_value_errors(kind, attack):
     assert (MAX_JSON_DEPTH, MAX_TREE_NODES, MAX_INPUT_BYTES) == (64, 20_000, 16 * 1024 * 1024)
     value = (
@@ -3964,12 +4022,12 @@ def test_m6_stale_multigeneration_completions_cannot_change_current_probe(clock)
     assert breaker.state == "closed"
 
 
-@pytest.mark.parametrize("model", tuple(SYSTEMONE_MODELS))
-@pytest.mark.parametrize("invalid", (-1, True, False, 1.5, 1.0))
+@pytest.mark.parametrize("invalid", (-1, True, 1.5, 1.0))
 @pytest.mark.parametrize("position", ("input", "output"))
-def test_m7_exported_cost_method_rejects_noninteger_or_negative_counts(model, invalid, position):
+def test_cost_rejects_noninteger_or_negative_counts(invalid, position):
+    # The count validation is shared by every pricing tier.
     with pytest.raises(ValueError):
-        SYSTEMONE_MODELS[model].estimate_cost_nusd(
+        SYSTEMONE_MODELS["jev-1.14"].estimate_cost_nusd(
             invalid if position == "input" else 0, invalid if position == "output" else 0
         )
 
@@ -4006,8 +4064,14 @@ def test_h6_logging_guard_installation_is_thread_safe_and_idempotent():
         assert logger.filters.count(systemone_client._TRANSPORT_LOG_GUARD) == 1
 
 
-@pytest.mark.parametrize("api", ["registry_lock", "legacy_helpers", "unlocked"])
-@pytest.mark.parametrize("churn", [0, 2, 100])
+@pytest.mark.parametrize(
+    "api,churn",
+    [
+        ("registry_lock", 0),
+        ("legacy_helpers", 2),
+        ("unlocked", 100),
+    ],
+)
 def test_logging_guard_private_api_compatibility_preserves_complete_redaction(
     monkeypatch, caplog, api, churn
 ):

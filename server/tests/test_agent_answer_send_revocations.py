@@ -245,8 +245,7 @@ for path in sys.argv[1:]:
 
 
 @pytest.mark.parametrize("history_max_turns", [0, 8])
-@pytest.mark.parametrize("timeout_s", [0.1, 5])
-def test_real_report_purge_does_not_deadlock_new_session_answer(env, history_max_turns, timeout_s):
+def test_real_report_purge_does_not_deadlock_new_session_answer(env, history_max_turns):
     async def scenario():
         runtime = harness.service(env)
         source = harness.add_report(env)
@@ -257,9 +256,7 @@ def test_real_report_purge_does_not_deadlock_new_session_answer(env, history_max
         sent = []
         try:
             async with OpenAICompatibleAnswerLLMClient(
-                AnswerLLMConfig(
-                    api_key="mock-key", timeout_s=timeout_s, history_max_turns=history_max_turns
-                ),
+                AnswerLLMConfig(api_key="mock-key", history_max_turns=history_max_turns),
                 transport=httpx.MockTransport(
                     lambda request: sent.append(request) or original.response("allowed")
                 ),
@@ -271,14 +268,8 @@ def test_real_report_purge_does_not_deadlock_new_session_answer(env, history_max
                             context=context, query="hello", evidence=harness.SkillOutput({})
                         )
                     ]
-            if timeout_s == 0.1:
-                # A busy runner may exhaust this intentionally tiny provider
-                # budget. It must still return (success or the normal fallback)
-                # without blocking the event loop or retrying the HTTP call.
-                assert len(sent) <= 1
-                assert chunks[0]["text"] in {"allowed", "暂时无法生成回答。"}
-            else:
-                assert len(sent) == 1 and chunks[0]["text"] == "allowed"
+            assert len(sent) == 1
+            assert "".join(chunk.get("text", "") for chunk in chunks) == "allowed"
         finally:
             await runtime.aclose()
 

@@ -5,7 +5,6 @@ import os
 import sqlite3
 import sys
 import threading
-import time
 from collections import Counter
 from contextlib import closing
 from dataclasses import replace
@@ -242,11 +241,15 @@ def test_four_wal_owners_and_idle_sql(tmp_path, monkeypatch):
         assert not calls
         frames = {owner: [] for owner in "abcd"}
 
+        # Keep every owner active across the revocation. Only peers may resume.
+        resume = asyncio.Event()
+
         async def stream(owner):
             async def produce(send):
-                for n in range(60):
+                await send(b"\x00")
+                await resume.wait()
+                for n in range(1, 60):
                     await send(bytes([n]))
-                    await asyncio.sleep(0.004)
 
             async def send(data):
                 frames[owner].append(data)
@@ -257,13 +260,11 @@ def test_four_wal_owners_and_idle_sql(tmp_path, monkeypatch):
         async with asyncio.timeout(3):
             while not all(frames.values()):
                 await asyncio.sleep(0.001)
-            start = time.perf_counter()
             await asyncio.to_thread(delete_source, resolve("a"))
-            with pytest.raises(asyncio.CancelledError):
-                await tasks[0]
-            elapsed = time.perf_counter() - start
-            print(f"WAL {elapsed * 1000:.3f} ms")
-            assert elapsed < 0.15 and len(frames["a"]) < 60
+            done, _ = await asyncio.wait(tasks, timeout=2, return_when=asyncio.FIRST_COMPLETED)
+            assert done == {tasks[0]} and tasks[0].cancelled()
+            assert frames["a"] == [b"\x00"]
+            resume.set()
             await asyncio.gather(*tasks[1:])
             assert all(b"".join(frames[o]) == bytes(range(60)) for o in "bcd")
             while gate.snapshot_metrics()["background"]:
@@ -580,11 +581,9 @@ def test_slow_consumer_then_disconnect(bridge, tmp_path):
 
         task = asyncio.create_task(bridge.run(unexpected, held, request=str(marker)))
         await asyncio.wait_for(active.wait(), 3)
-        start = time.perf_counter()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await task
-        assert time.perf_counter() - start < 0.5
+            await asyncio.wait_for(task, 3)
         assert int(marker.read_text()) > 0
         assert asyncio.all_tasks() == before
 

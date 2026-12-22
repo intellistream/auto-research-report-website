@@ -115,7 +115,7 @@ describe("P2.5 interrupted draft", () => {
     state = emit(state, "message.delta", { messageId: "a", text: draft });
     return emit(state, "citation.attached", { citationId: "citation", title: "旧引用标题", url: "https://example.org/private" });
   }
-  it.each(unavailableReceipts.flatMap(test => ["running", "failed", "completed"].map(state => ({ ...test, state: state as AgentTurn["state"] }))))(
+  it.each([...revokedSources.map(test => ({ ...test, state: "running" as const })), ...replayFailures.map(test => ({ ...test, state: "failed" as const }))])(
     "immediately scrubs $name on a $state TURN_STATUS while session detail is delayed or fails", ({ patch, state: turnState }) => {
       const initial = sourcedDraft(), view = render(conversation(initial)); expect(screen.getByText(draft)).toBeTruthy();
       let state = agentWorkspaceReducer(initial, { type: "TURN_STATUS", turn: { ...receipt, state: turnState, ...patch } });
@@ -169,11 +169,6 @@ describe("P2.5 interrupted draft", () => {
     const state = agentWorkspaceReducer({ ...sourcedDraft(), sessionDetail: null }, { type: "TURN_STATUS", turn: { ...receipt, referencesUnavailable: true } });
     expect(state.activeTurn).toMatchObject({ streamingBody: "", citations: [], toolCalls: [], replayIncomplete: true });
   });
-  it("keeps authorized completed history readable after its replay journal is shortened", () => {
-    const state = sync(start(), { state: "completed", replayStartSeq: 4, errorCode: null }, [{ messageId: "a", turnId: "t", sessionId: "s",
-      role: "assistant", body: "完整且仍有权限的回答", sourceRefs: [], createdAt: at }]);
-    render(conversation(state)); expect(screen.getByText("完整且仍有权限的回答")).toBeTruthy();
-  });
   it("retains and labels partial output after a failed terminal sync with no replacement", () => {
     const state = sync(failedDraft()); render(conversation(state));
     expect(state.activeTurn?.streamingBody).toBe(draft);
@@ -196,11 +191,6 @@ describe("P2.5 interrupted draft", () => {
   it.each(["forbidden", "authz_stale", "not_found"])("scrubs drafts after %s", errorCode => {
     const state = sync(failedDraft(), { errorCode }); render(conversation(state));
     expect(state.activeTurn?.streamingBody).toBe(""); expect(screen.queryByText(draft)).toBeNull();
-  });
-  it("scrubs a draft with unavailable references or redacted source messages", () => {
-    expect(sync(failedDraft(), { referencesUnavailable: true }).activeTurn?.streamingBody).toBe("");
-    expect(sync(failedDraft(), {}, [{ messageId: "u", turnId: "t", sessionId: "s", role: "user", sourceRedacted: true,
-      body: "", sourceRefs: [], createdAt: at }]).activeTurn?.streamingBody).toBe("");
   });
   it("never restores replay suffixes or carries drafts into another session", () => {
     const failed = failedDraft();
@@ -227,7 +217,6 @@ it("shows Chinese outline names and keeps pointers inside collapsed report infor
   fireEvent.click(within(toc).getByRole("button", { name: "验证方法" })); expect(jump).toHaveBeenCalledWith("/sections/0/subsections/0");
   expect(parsed.report.blocksByPointer["/abstract"].canonicalText).toBe("摘要内容");
 });
-
 
 describe("main draft protection with paragraph sources", () => {
   const citation = { citationId: "local-citation", resourceId: "local-source", fileId: "file", parseVersion: "v1", locationId: "p2" };

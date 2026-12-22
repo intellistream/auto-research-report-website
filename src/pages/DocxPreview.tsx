@@ -73,7 +73,7 @@ export default function DocxPreview() {
     // document on an in-app login click, then a manual recovery action.
     else if (navigation === "PUSH") window.location.reload();
   }
-  const workloadRoute = !!useMatch("/workloads/:slug?");
+  const workloadRoute = !!useMatch("/workloads/*");
   const groupRoute = /^\/group-mods(?:\/|$)/.test(pathname);
   const topicRoute = /^\/topics(?:\/|$)/.test(pathname);
   const topicDirectoryRoute = /^\/topics\/?$/.test(pathname);
@@ -114,7 +114,7 @@ export default function DocxPreview() {
     if (authRoute && failedPage) return fallback;
     if (authRoute) return pathname === "/login" ? <AuthLoginPage /> : <AuthRegisterPage />;
     if (feedbackRoute) return <ContentFeedback />;
-    if (workloadRoute) return <Routes><Route path="/workloads/:slug?" element={<WorkloadAnalysis />} /></Routes>;
+    if (workloadRoute) return <Routes><Route path="/workloads/*" element={<WorkloadAnalysis />} /></Routes>;
     if (groupRoute) return <Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes>;
     if (pathname === "/contributors") return <Contributors />;
     if (workbenchRoute) return <ResearchQuery />;
@@ -141,7 +141,7 @@ export default function DocxPreview() {
     return <ReaderRoute catalog={catalog} days={days} day={day ?? days[0]} />;
   }
 
-  const routeKey = topicRoute ? topicReaderKey(pathname, search) : workbenchRoute ? "research" : pathname;
+  const routeKey = topicRoute ? topicReaderKey(pathname, search) : workbenchRoute ? "research" : workloadRoute ? "workloads" : pathname;
   const selectable = (topicRoute || groupRoute || pathname === "/contributors" || (days.length > 0 && (daily || (overview && flow?.data))))
     && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN);
   return (

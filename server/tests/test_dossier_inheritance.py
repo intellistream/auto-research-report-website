@@ -778,7 +778,7 @@ def test_pre_link_index_digest_still_rechecks_live_sentence(
 def test_review3_only_grounded_facts_survive(
     case, skill, runs, env, paper, go, enabled, monkeypatch
 ):
-    from test_research_claims import RELATIONS, conditions, swaps
+    from test_research_claims import conditions, swaps
 
     from research_workbench.agent_skills import paper_index
 
@@ -807,7 +807,8 @@ def test_review3_only_grounded_facts_survive(
         propose([5], lines[5], valid=True)
         propose([7], lines[7], valid=True)
     elif case == "relations":
-        lines = [target + op + gap + "12.6×." for op in RELATIONS for gap in ("", " ")]
+        operators = "≠ ∼ ≃ ≲ ≳ ≡ ≢ ∝ ≪ ≫ ≅ != ≤ ± ≈ ~ = ! ≥ ∓ < > <= >= +/-".split()
+        lines = [target + op + gap + "12.6×." for op in operators for gap in ("", " ")]
         for n in range(len(lines)):
             propose([n], "12.6×", conditions)
         propose([len(lines)], "12.6×", conditions, valid=True)

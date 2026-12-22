@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { StrictMode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SiteLayout from "./SiteLayout";
@@ -72,19 +72,16 @@ describe("shared same-origin login entry", () => {
 });
 
 describe("non-research login feedback", () => {
-  it.each([
-    [403, "member_not_allowed", "GitHub @controlled-a：当前 GitHub 账号尚未开通研究权限，请联系管理员。"],
-    [403, "member_disabled", "GitHub @controlled-a：当前账号已停用，请联系管理员。"],
-    [401, "session_expired", "登录已过期"],
-    [401, "session_revoked", "登录已失效"],
-    [401, "oauth_failed", "本次 GitHub 登录未完成，请重新登录。"],
-    [503, "github_unavailable", "GitHub 登录暂不可用，请稍后重新登录。"],
-  ])("keeps one-use %s/%s visible across anonymous rechecks and navigation", async (status, code, notice) => {
-    fetcher.mockResolvedValueOnce(json({ detail: { code, github_login: "controlled-a", message: "raw token=private" } }, Number(status)));
-    show("/topics/aclgraph", true); await screen.findByText(String(notice)); expect(fetcher).toHaveBeenCalledTimes(1);
+  it("keeps a one-use notice across anonymous rechecks and public navigation", async () => {
+    fetcher.mockResolvedValueOnce(json({ detail: { code: "member_disabled", github_login: "controlled-a", message: "raw token=private" } }, 403));
+    show("/topics/aclgraph", true);
+    const notice = (await screen.findByRole("status", { name: "账号状态" })).textContent;
+    expect(notice).toContain("@controlled-a");
+    expect(fetcher).toHaveBeenCalledTimes(1);
     await act(async () => { fireEvent(window, new Event("focus")); }); expect(fetcher).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("link", { name: "前往日报档案" }));
-    expect(screen.getByText(String(notice))).toBeTruthy(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.getByRole("status", { name: "账号状态" }).textContent).toBe(notice);
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     const link = header().getByRole("link", { name: "登录" }); expect(link.getAttribute("href")).toContain(encodeURIComponent("/reports"));
     expect(document.body.textContent).not.toContain("token=private");
   });

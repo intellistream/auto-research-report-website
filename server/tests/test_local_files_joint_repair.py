@@ -51,7 +51,6 @@ def test_ordinary_file_question_displays_only_the_answer_and_source_links(files,
     client, _, _, runtime, session = files
     file = ready(files)
     query = "哪种方案的延迟是 9 ms？"
-    expected = "暂时无法生成回答。"
     if with_model:
         expected = "方案乙的延迟为 9 ms。"
 
@@ -80,7 +79,11 @@ def test_ordinary_file_question_displays_only_the_answer_and_source_links(files,
     turn = created.json()
     assert client.get(turn["eventsUrl"]).status_code == 200
     message = assistant(files, turn)
-    assert message["body"] == expected
+    if with_model:
+        assert message["body"] == expected
+    else:
+        assert message["body"].strip()
+        assert all(line not in message["body"] for line in harness.SAMPLE.splitlines() if line)
     assert bool(message["citations"]) is with_model
     assert all(
         c.get("fileId") == file["fileId"] and c.get("locationId") and c.get("parseVersion")

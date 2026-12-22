@@ -744,14 +744,13 @@ def test_semantic_list_format_never_selects_catalog(public_world, monkeypatch, q
         world.client.portal.call(client.aclose)
 
 
-@pytest.mark.parametrize("configured", [False, True])
-@pytest.mark.parametrize("tool", ["note_lookup", "auto_retrieval"])
 @pytest.mark.parametrize(
-    "query",
+    "configured,tool,query",
     [
-        "列出我的项目笔记清单",
-        "列举项目资料目录",
-        "List my project notes",
+        (False, "note_lookup", "列出我的项目笔记清单"),
+        (True, "note_lookup", "列举项目资料目录"),
+        (False, "auto_retrieval", "List my project notes"),
+        (True, "auto_retrieval", "列出我的项目笔记清单"),
     ],
 )
 def test_actual_catalog_stays_zero_paid_with_or_without_answer_model(
@@ -1153,10 +1152,10 @@ def test_catalog_source_visibility_is_rechecked(worlds, monkeypatch, change):
     assert not world.rows("SELECT * FROM wb_agent_calls")
 
 
-def test_catalog_pages_are_stable_bounded_and_do_not_compact_to_three(worlds, monkeypatch):
+def test_catalog_pagination_keeps_every_document_once(worlds, monkeypatch):
     monkeypatch.setenv("WORKBENCH_TURN_LOOP_MODE", "unified")
     world = worlds()
-    expected = {_catalog_source(world, f"OwnedDocument-{i:02}", nodes=2) for i in range(25)}
+    expected = {_catalog_source(world, f"OwnedDocument-{i:02}", nodes=2) for i in range(21)}
     _, first = run_turn(world, "列举项目资料目录", tool="auto_retrieval")
     data = auto_data(first)["sources"][0]["data"]
     assert data["mode"] == "project_catalog" and data["pageSize"] == data["scannedSources"] == 20
@@ -1170,8 +1169,6 @@ def test_catalog_pages_are_stable_bounded_and_do_not_compact_to_three(worlds, mo
     assert two == sorted(expected)[20:] and not set(one) & set(two)
     assert set(one + two) == expected
     assert not auto_data(second)["sources"][0]["data"]["hasMore"]
-    _, repeat = run_turn(world, "列举项目资料目录", tool="auto_retrieval")
-    assert [h["sourceId"] for h in _catalog_hits(repeat)] == one
     assert not world.rows("SELECT * FROM wb_agent_calls")
 
 

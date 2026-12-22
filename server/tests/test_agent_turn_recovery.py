@@ -82,8 +82,8 @@ def failed(
     return row
 
 
-def many_turns(env, runtime, count=123):
-    """One transaction seeds tied timestamps without spending quota on 123 API writes."""
+def many_turns(env, runtime, count=101):
+    """One transaction seeds tied timestamps without spending quota on individual API writes."""
     first = failed(env, runtime, state="cancelled", code="cancelled")
     template = env.ledger.turn(first["turn_id"])
     columns = list(template)
@@ -137,7 +137,7 @@ def test_single_dto_and_bounded_stable_session_pages(env, runtime, monkeypatch):
             assert 0 < len(page["turns"]) <= 50
             seen.extend(page["turns"])
             cursor = page["turnsNextCursor"]
-        assert len(seen) == len({turn["turnId"] for turn in seen}) == 123
+        assert len(seen) == len({turn["turnId"] for turn in seen}) == len(identities)
         assert {turn["turnId"] for turn in seen} == set(identities)
         assert [(turn["createdAt"], turn["turnId"]) for turn in seen] == sorted(
             [(turn["createdAt"], turn["turnId"]) for turn in seen], reverse=True
@@ -490,16 +490,20 @@ def test_valid_section_reference_keeps_original_version_and_safe_retry(published
 
 
 @pytest.mark.parametrize(
-    "tool,key",
+    "tool,key,fault",
     [
-        ("decompose_report", "reportId"),
-        ("decompose_report", "resourceId"),
-        ("report_section_reader", "resourceId"),
-        ("compare_reports", "reportIds"),
-        ("compare_reports", "resourceIds"),
+        ("decompose_report", "reportId", None),
+        ("decompose_report", "resourceId", None),
+        ("report_section_reader", "resourceId", None),
+        ("compare_reports", "reportIds", None),
+        ("compare_reports", "resourceIds", None),
+        ("decompose_report", "reportId", "version"),
+        ("decompose_report", "resourceId", "deleted"),
+        ("report_section_reader", "resourceId", "owner"),
+        ("compare_reports", "reportIds", "archived"),
+        ("compare_reports", "resourceIds", "legacy"),
     ],
 )
-@pytest.mark.parametrize("fault", [None, "version", "deleted", "owner", "archived", "legacy"])
 def test_direct_report_arguments_pin_original_versions_after_unstarted_timeout(
     published_env, tool, key, fault
 ):

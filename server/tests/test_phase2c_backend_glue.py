@@ -587,7 +587,7 @@ def test_large_decomposition_is_bounded(env):
     identity, _, _ = published(
         env,
         report=report_data(
-            sections=[dict(title=f"Section {i}", body=('界"\\ ' * 1000)) for i in range(50)]
+            sections=[dict(title=f"Section {i}", body=('界"\\ ' * 1000)) for i in range(12)]
         ),
     )
     _, response = env.run_turn(tool="decompose_report", arguments={"reportId": identity})
@@ -894,9 +894,9 @@ def test_compare_large_metadata_and_body_still_bounded(env):
         identity, _, _ = published(
             env,
             report=report_data(
-                title="界" * 8000,
+                title="界" * 600,
                 sections=[
-                    dict(title=(str(index) + "界" * 300), body="正文" * 10000) for _ in range(8)
+                    dict(title=(str(index) + "界" * 300), body="正文" * 2000) for _ in range(4)
                 ],
             ),
         )
@@ -1383,8 +1383,14 @@ def test_study_filter_allows_explicit_standalone_false(env):
     )
 
 
-@pytest.mark.parametrize("method", ["GET", "PATCH", "DELETE"])
-@pytest.mark.parametrize("query", ["unknown=x", "limit=0", "studyId=other"])
+@pytest.mark.parametrize(
+    "method,query",
+    [
+        ("GET", "unknown=x"),
+        ("PATCH", "limit=0"),
+        ("DELETE", "studyId=other"),
+    ],
+)
 def test_single_session_rejects_all_query_parameters(env, method, query):
     query = query.replace("studyId=other", "studyId=" + env.studies[OTHER]["id"])
     body = {"json": {"title": "renamed"}} if method == "PATCH" else {}

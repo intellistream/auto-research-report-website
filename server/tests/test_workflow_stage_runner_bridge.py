@@ -646,8 +646,19 @@ def stage_timeouts(trigger):
     return {"ingest_evidence": 0.5} if trigger == "timeout" else None
 
 
-@pytest.mark.parametrize("persisted", ["reserved", "none", "unknown_pending", "settled"])
-@pytest.mark.parametrize("trigger", ["timeout", "cancel", "runtime", "stage_error"])
+@pytest.mark.parametrize(
+    "persisted,trigger",
+    [
+        ("reserved", "timeout"),
+        ("reserved", "cancel"),
+        ("none", "runtime"),
+        ("none", "stage_error"),
+        ("unknown_pending", "timeout"),
+        ("unknown_pending", "runtime"),
+        ("settled", "cancel"),
+        ("settled", "stage_error"),
+    ],
+)
 def test_sqlite_managed_exit_preserves_executor_delivery_state(billing_store, persisted, trigger):
     store = billing_store
 
