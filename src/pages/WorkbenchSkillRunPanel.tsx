@@ -1,7 +1,7 @@
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { coverageReason, historyReuseNotice } from "./workbench-library-preview";
-import { agentAbortable } from "./workbench-agent-api";
+import { agentAbortable } from "./workbench-agent-http";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
 import {
   verificationMessages, type StageVerification,

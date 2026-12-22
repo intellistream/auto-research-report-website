@@ -1,5 +1,5 @@
 import { researchValidator } from "./workbench-research-validator";
-import { AgentHttpClient, agentPathId } from "./workbench-agent-api";
+import { AgentHttpClient, agentPathId } from "./workbench-agent-http";
 import { AgentApiError } from "./workbench-agent-contracts";
 import type { CreateMaterialManifest, MaterialManifestView } from "./workbench-research-contracts";
 
