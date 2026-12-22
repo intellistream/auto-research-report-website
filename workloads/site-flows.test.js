@@ -202,3 +202,14 @@ it("keeps first-token observations distinct from completed generations",()=>{
     expect(()=>checkRecord({...r,...patch})).toThrow();
   }
 });
+
+it("binds explicit ratio shorthand to source order before considering AI",()=>{
+  const text="GSM8K 和 LongBench 按 60:40 混合，共20条请求，每秒4条，突发，输出上限256";
+  expect(allocate(parseIntent(text,ids))).toEqual([["GSM8K",12],["LONGBENCH",8]]);
+  expect(allocate(parseIntent("GSM8K、LongBench 和 LoCoMo 按 1：2：1 混合，共8条",ids)))
+    .toEqual([["GSM8K",2],["LONGBENCH",4],["LOCOMO",2]]);
+  expect(()=>validateSuggestion(text,text.replace("60:40","40:60"),ids)).toThrow();
+  for(const ratio of ["1:2:3","0:1","-1:2","1:2","1:1 按 2:3"]){
+    expect(()=>parseIntent(text.replace("60:40",ratio),ids)).toThrow();
+  }
+});

@@ -54,6 +54,11 @@ function requestedConstraints(text,keys){
   take(/共享前缀\s*(\d+)/g,(_,n)=>{put(specific,"width",+n);});
   take(/共享\s*(\d+)\s*对/g,(_,n)=>{put(specific,"pairs",+n);});
   take(/各\s*(\d+)\s*(?:条|个|次)/g,(_,n)=>{put(specific,"each",+n);});
+  let ratio;
+  take(/(?:按(?:照)?|比例(?:为)?|配比(?:为)?)\s*(\d+(?:\s*:\s*\d+)+)(?![\d.:])/g,(_,raw)=>{
+    if(ratio)throw Error("只填写一组配比。");
+    ratio=raw.split(":").map(Number);
+  });
   const ids=[...keys].sort((a,b)=>b.length-a.length);
   const names=new Map(ids.map(k=>[k.toUpperCase(),k]));
   const pattern=ids.map(k=>k.toUpperCase().replace(/[^\w~]/g,"\\$&")).join("|");
@@ -64,6 +69,14 @@ function requestedConstraints(text,keys){
     if(n){if(unit&&unit!==(u==="%"?"percent":"count"))throw Error("比例和条数请选择一种。");unit=u==="%"?"percent":"count";values[name]=+n;}
   });
   take(/(?:一共|总共|共|总计|总数|数量|改成)?\s*(\d+)\s*(?:条|个|次)/g,(_,n)=>put(fields,"count",+n));
+  if(ratio){
+    const sum=ratio.reduce((a,b)=>a+b,0);
+    if(unit||specific.each!=null||seen.length!==ratio.length||ratio.some(n=>!Number.isSafeInteger(n)||n<=0||n>1000000))
+      throw Error("请按来源顺序填写一组正整数配比，勿同时指定各组条数。");
+    if(ratio.some(n=>n*100%sum!==0))throw Error("配比不能换算为整数百分比，请直接写每个来源的条数。");
+    unit="percent";
+    seen.forEach((name,i)=>{values[name]=ratio[i]*100/sum;});
+  }
   return {text,fields,filters,put,outputCeiling,values,seen,unit,...specific};
 }
 
