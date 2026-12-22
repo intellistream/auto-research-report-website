@@ -34,6 +34,10 @@ def acceptance(tmp_path):
     def read(member=Depends(require_admin)):
         return {"userId": member.user_id}
 
+    @app.post("/api/agent/workspace")
+    def search(member=Depends(require_admin)):
+        return {"userId": member.user_id}
+
     @app.api_route("/api/independent-integration", methods=["POST", "PUT", "PATCH", "DELETE"])
     def write():
         calls.append("write")
@@ -66,6 +70,17 @@ def test_real_login_admin_read_logout(acceptance):
         == 204
     )
     assert client.get("/api/admin-read").status_code == 401
+
+
+def test_sidebar_query_is_read_only_and_still_checks_csrf(acceptance):
+    client, session, calls, _ = acceptance
+    url = "/api/agent/workspace"
+    assert client.post(url, headers={"Origin": ORIGIN}, json={"search": "x"}).status_code == 403
+    headers = {"Origin": ORIGIN, "X-CSRF-Token": session["csrf_token"]}
+    assert client.post(url, headers=headers, json={"search": "x"}).status_code == 200
+    assert client.patch(url, headers=headers, json={}).status_code == 403
+    assert client.post(url + "/write", headers=headers, json={}).status_code == 403
+    assert not calls
 
 
 @pytest.mark.parametrize(

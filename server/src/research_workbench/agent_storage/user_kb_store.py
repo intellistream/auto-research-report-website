@@ -303,6 +303,7 @@ CREATE TABLE note_write_receipts (
 _SESSION_INDEXES = {
     "session_activity": "agent_sessions(last_active_at DESC,session_id) WHERE deleted_at IS NULL",
     "session_messages": "agent_messages(session_id,created_at,message_id)",
+    "turn_messages": "agent_messages(session_id,turn_id,created_at,message_id)",
     "session_turns": "agent_turns(session_id,created_at,turn_id)",
 }
 _READ_INDEXES = (*EXPORT_READ_INDEXES, *_SESSION_INDEXES)

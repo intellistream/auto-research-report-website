@@ -54,7 +54,7 @@ def session_payload(session, message_count):
         createdAt=utc_iso(session["created_at"]),
         lastActiveAt=utc_iso(session["last_active_at"]),
         archivedAt=utc_iso(session["archived_at"]) if session["archived_at"] is not None else None,
-        messageCount=message_count,
+        **({"messageCount": message_count} if message_count is not None else {}),
     )
 
 
@@ -190,7 +190,7 @@ class SessionService:
                 f"SELECT session_id FROM agent_sessions WHERE {where} ORDER BY last_active_at DESC,session_id LIMIT ? OFFSET ?",
                 (*args, query["limit"], query["offset"]),
             ).fetchall()
-        sessions = self._summaries(owner, [row[0] for row in rows])
+        sessions = self.summaries(owner, [row[0] for row in rows])
         # The original no-filter empty response is a frozen v2B client contract.
         if not params and total == 0:
             return dict(sessions=[])
@@ -250,7 +250,7 @@ class SessionService:
                 policies = {row[0]: tuple(row)[1:] for row in found}
         return rows, policies, sources
 
-    def _summaries(self, owner, ids, *, retry=True, hidden=frozenset()):
+    def summaries(self, owner, ids, *, retry=True, hidden=frozenset(), counts=True):
         from ..agent_storage.session_titles import summarize_title
 
         if not ids:
@@ -262,12 +262,16 @@ class SessionService:
         hidden = set(hidden)
         runtime = self.runtime
         with runtime.kb_store.connection(owner) as db:
-            counts = dict(
-                db.execute(
-                    f"""SELECT session_id,count(*) FROM agent_messages
+            totals = (
+                dict(
+                    db.execute(
+                        f"""SELECT session_id,count(*) FROM agent_messages
                 WHERE session_id IN ({marks}) GROUP BY session_id""",
-                    ids,
+                        ids,
+                    )
                 )
+                if counts
+                else {}
             )
             pending = [
                 sid
@@ -286,11 +290,11 @@ class SessionService:
                     if body:
                         titles[sid] = summarize_title(body)
         for sid, row in rows.items():
-            if row["archived_at"] is not None:
+            if counts and row["archived_at"] is not None:
                 with iter_cold_session(
                     runtime.kb_store, owner, sid, now=runtime.clock()
                 ) as records:
-                    counts[sid] = sum(r["table"] == "agent_messages" for r in records)
+                    totals[sid] = sum(r["table"] == "agent_messages" for r in records)
         # Validate each distinct source graph under its live session policy.
         # A failure redacts only that session, never its neighbours.
         if any(refs.values()):
@@ -321,10 +325,11 @@ class SessionService:
         if rows != final or refs != current_refs:
             if not retry:
                 raise fail("state_conflict")
-            return self._summaries(owner, ids, retry=False, hidden=hidden)
+            return self.summaries(owner, ids, retry=False, hidden=hidden, counts=counts)
         return [
             session_payload(
-                dict(rows[sid], title="" if sid in hidden else titles[sid]), counts.get(sid, 0)
+                dict(rows[sid], title="" if sid in hidden else titles[sid]),
+                totals.get(sid, 0) if counts else None,
             )
             for sid in ids
         ]

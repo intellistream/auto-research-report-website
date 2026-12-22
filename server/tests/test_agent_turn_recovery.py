@@ -129,15 +129,21 @@ def test_single_dto_and_bounded_stable_session_pages(env, runtime, monkeypatch):
         assert set(single.json()) == TURN_FIELDS and "turns" not in single.json()
         detail = client.get(f"/api/agent/sessions/{session}").json()
         assert len(detail["turns"]) == 50 and detail["turnsNextCursor"]
+        assert len(detail["messages"]) == len(detail["turns"])
+        assert detail["messageCount"] == len(identities)
+        messages = list(detail["messages"])
         seen, cursor = list(detail["turns"]), detail["turnsNextCursor"]
         while cursor:
             page = client.get(
                 f"/api/agent/sessions/{session}", params={"turns_cursor": cursor}
             ).json()
             assert 0 < len(page["turns"]) <= 50
+            assert {m["turnId"] for m in page["messages"]} == {t["turnId"] for t in page["turns"]}
+            messages.extend(page["messages"])
             seen.extend(page["turns"])
             cursor = page["turnsNextCursor"]
         assert len(seen) == len({turn["turnId"] for turn in seen}) == len(identities)
+        assert len(messages) == len({m["messageId"] for m in messages}) == len(identities)
         assert {turn["turnId"] for turn in seen} == set(identities)
         assert [(turn["createdAt"], turn["turnId"]) for turn in seen] == sorted(
             [(turn["createdAt"], turn["turnId"]) for turn in seen], reverse=True
@@ -819,6 +825,34 @@ def test_pending_completion_is_not_settled_by_a_read(env, runtime, monkeypatch):
         assert runtime.journal.metadata(db, row["turn_id"])["completionPending"] is True
 
 
+def test_detail_rechecks_session_membership_and_message_erasure(env, runtime):
+    session, _ = many_turns(env, runtime, count=5)
+    page = runtime.session_detail(OWNER, session, turns_limit=2)
+    first, second = page["messages"]
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "INSERT INTO kb_tombstones VALUES('message',?,1,1,?)",
+            ("message:" + first["messageId"], env.clock()),
+        )
+    runtime.revalidate_session_detail(OWNER, page)
+    assert first["sourceRedacted"] and not first["body"]
+    assert not second["sourceRedacted"] and second["body"]
+    with env.kb.transaction(OWNER) as db:
+        db.execute("DELETE FROM agent_turns WHERE turn_id=?", (second["turnId"],))
+    with pytest.raises(AgentRuntimeError, match="not_found"):
+        runtime.revalidate_session_detail(OWNER, page)
+
+
+def test_detail_cannot_cross_project_or_archive_transitions(env, runtime):
+    session, _ = many_turns(env, runtime, count=2)
+    detail = runtime.session_detail(OWNER, session)
+    with pytest.raises(AgentRuntimeError, match="state_conflict"):
+        runtime.revalidate_session_detail(OWNER, dict(detail, studyId=str(uuid4())))
+    assert archive_inactive_sessions(env.kb, OWNER, now=env.clock() + 500, inactive_seconds=0) == 1
+    with pytest.raises(AgentRuntimeError, match="state_conflict"):
+        runtime.revalidate_session_detail(OWNER, detail)
+
+
 def test_missing_revoked_user_message_cannot_fall_back_to_metadata(env, runtime):
     row = failed(env, runtime)
     with env.kb.transaction(OWNER) as db:
@@ -934,6 +968,9 @@ def test_cold_turn_pagination_remains_bounded_and_stable(env, runtime):
         OWNER, session, turns_limit=1000, turns_cursor=first["turnsNextCursor"]
     )
     assert len(second["turns"]) == 3 and second["turnsNextCursor"] is None
+    assert first["messageCount"] == second["messageCount"] == len(identities)
+    for page in (first, second):
+        assert {m["turnId"] for m in page["messages"]} == {t["turnId"] for t in page["turns"]}
     assert {turn["turnId"] for turn in first["turns"] + second["turns"]} == set(identities)
     assert all(
         not turn["retryable"] and turn["retryInput"] is None

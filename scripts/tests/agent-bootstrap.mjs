@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+
+/** Exercise the sealed document's preloads and the private SDK together.
+ * The real server, source checks and login cookie are covered by the ASGI suites. */
+export async function checkAgentStartup(browser, base) {
+  const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  page.setDefaultTimeout(10_000);
+  const csrf = "isolated-browser-fixture";
+  const binding = createHash("sha256").update("workspace-v1:" + csrf).digest("hex");
+  const session = {
+    authenticated: true, csrf_token: csrf, expires_at: "2099-01-01T00:00:00Z",
+    member: { user_id: "fixture", auth_provider: "local", username: "fixture", display_name: "fixture",
+      github_id: null, github_login: null, status: "active", is_admin: false, role: "researcher",
+      authz_version: 2, daily_generation_limit: 10, active_job_limit: 2 },
+  };
+  let reads = 0;
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/session", async route => {
+    await gate;
+    await route.fulfill({ json: session });
+  });
+  await page.route("**/api/agent/workspace", async route => {
+    reads++;
+    await route.fulfill({ headers: { "X-Workspace-Binding": binding, "Cache-Control": "no-store" },
+      json: { projects: [], nextCursor: null, sessions: [
+        { sessionId: "fixture-session", studyId: null, title: "PRIVATE_HISTORY", memoryMode: "confirm_first" },
+      ] } });
+  });
+  await page.route("**/api/agent/local-files?*", route => route.fulfill({ json: { files: [], total: 0, offset: 0, limit: 100 } }));
+  const index = page.waitForResponse(base + "/api/agent/workspace");
+  await page.goto(base + "/#/research", { waitUntil: "domcontentloaded" });
+  await index;
+  assert.equal(await page.locator('[title="PRIVATE_HISTORY"]').count(), 0);
+  release();
+  await page.locator('.wb-agent-sidebar-scroll [title="PRIVATE_HISTORY"]').waitFor();
+  const draft = page.locator(".wb-agent-composer-scroll textarea:enabled").first();
+  await draft.fill("留在输入框的草稿");
+  assert.equal(reads, 1);
+  // A missing optional asset must not unmount the workspace or erase input.
+  await page.route("**/assets/WorkbenchMemoryPanel-*.js", route => route.abort());
+  await page.locator(".wb-agent-sidebar-footer button").click();
+  await page.locator(".wb-agent-memory-drawer .page-recovery").waitFor();
+  assert.equal(await draft.inputValue(), "留在输入框的草稿");
+  assert.deepEqual(errors, []);
+  await page.close();
+}

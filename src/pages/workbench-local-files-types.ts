@@ -1,3 +1,5 @@
+import { selectionPageCount, type StructuredReferenceChip } from "./workbench-agent-contracts";
+
 export type LocalFileUploadTarget = { sessionId: string; studyId?: never } | { studyId: string; sessionId?: never };
 export type LocalFileFormat = "pdf" | "txt" | "md" | "html";
 export type LocalFileContext = { sessionId: string; studyId?: never; manage?: never } | { studyId: string; sessionId?: never; manage?: never } | { manage: true; sessionId?: never; studyId?: never };
@@ -36,3 +38,5 @@ export function fileBytes(bytes: number): string {
 }
 
 export function fileHasPublishedContent(file: LocalFileRecord): boolean { return !!file.parseVersion && (file.state === "ready" || file.state === "processing"); }
+
+export function fileReference(file: LocalFileRecord): StructuredReferenceChip { return { id: `local:${file.fileId}`, kind: "local_file", label: file.filename, fileId: file.fileId, [selectionPageCount]: file.coverage?.totalPages, ...(file.parseVersion ? { parseVersion: file.parseVersion } : {}) }; }

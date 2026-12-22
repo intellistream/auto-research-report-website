@@ -1,5 +1,5 @@
 import { normalizeAgentParagraphs } from "./workbench-agent-paragraphs";
-import { WorkbenchApi } from "./workbench-api";
+import { parseStudy, WorkbenchApi, type Study } from "./workbench-api";
 import { AGENT_SKILL_LABELS, normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
   isAnswerKind, AgentApiError, createAgentAuthProvider, isAgentAbortError,
@@ -98,10 +98,27 @@ export async function readAgentAuthErrorBody(response: Response, signal: AbortSi
 }
 
 interface RequestOptions<T> {
+  readOnly?: boolean; timeoutMs?: number;
   method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown; signal?: AbortSignal;
   idempotencyKey?: string; headers?: Record<string, string>; parse?: (value: unknown) => T;
   rawBody?: Blob; responseType?: "blob" | "none" | "nullable-json"; priority?: "auto" | "low"; onUploadProgress?: (loaded: number, total: number) => void;
 }
+
+// A document can start loading under a different cookie from the one used
+// by the session provider. Never decode a speculative response until paired.
+async function workspaceResponse(take: NonNullable<Window["readerWorkspace"]>, csrf: string, signal: AbortSignal, fresh: () => Promise<Response>) {
+  try {
+    const response = await take(signal);
+    if (response.ok && csrf && globalThis.crypto?.subtle) {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("workspace-v1:" + csrf));
+      const binding = Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, "0")).join("");
+      if (binding === response.headers.get("X-Workspace-Binding")) return response;
+    }
+    void response.body?.cancel().catch(() => undefined);
+  } catch { /* Speculation is optional. Retry through the guarded read path. */ }
+  return fresh();
+}
+
 /** Shared in-memory transport for the three private SDKs. It never retries writes. */
 export class AgentHttpClient {
   protected readonly auth: AgentClientAuthProvider;
@@ -145,11 +162,13 @@ export class AgentHttpClient {
     if (!/^\/api\/(?:agent\/|notes\/|admin\/local-files\/)/.test(path) || /[\u0000-\u001f\u007f\\#]/.test(path)) {
       throw new AgentApiError("Invalid request path.", "invalid_request", 400, { dispatched: false });
     }
-    const method = options.method ?? "GET", write = method !== "GET" && method !== "HEAD";
+    const method = options.method ?? "GET", csrfRequired = method !== "GET" && method !== "HEAD", write = csrfRequired && !options.readOnly;
     const generation = this.generation, epoch = this.auth.currentAuthEpoch?.(), csrf = this.auth.getCsrfToken();
     const controller = new AbortController();
     const abort = () => controller.abort();
     this.controllers.add(controller);
+    let timedOut = false;
+    const timer = options.timeoutMs && setTimeout(() => { timedOut = true; abort(); }, options.timeoutMs);
     if (options.signal?.aborted) abort(); else options.signal?.addEventListener("abort", abort, { once: true });
     const check = () => {
       if (controller.signal.aborted || generation !== this.generation || epoch !== this.auth.currentAuthEpoch?.()
@@ -158,9 +177,9 @@ export class AgentHttpClient {
     let dispatched = false;
     try {
       check();
-      if (write && !csrf) throw new AgentApiError("Authentication is required.", "unauthenticated", 401, { dispatched: false, write });
+      if (csrfRequired && !csrf) throw new AgentApiError("Authentication is required.", "unauthenticated", 401, { dispatched: false, write });
       const headers: Record<string, string> = { Accept: "application/json", ...options.headers };
-      if (write) headers["X-CSRF-Token"] = csrf;
+      if (csrfRequired) headers["X-CSRF-Token"] = csrf;
       if (options.idempotencyKey !== undefined) headers["Idempotency-Key"] = agentIdempotencyKey(options.idempotencyKey);
       let body: string | Blob | undefined = options.rawBody;
       if (options.body !== undefined) {
@@ -177,8 +196,15 @@ export class AgentHttpClient {
       }
       dispatched = true;
       const init = { method, headers, body, signal: controller.signal, credentials: "include" as const, cache: "no-store" as const, redirect: "error" as const, ...(options.priority ? { priority: options.priority } : {}) };
-      const response = await agentAbortable(options.onUploadProgress && options.rawBody
-        ? this.uploadRequest(path, init, options.onUploadProgress) : this.fetchImpl(path, init), controller.signal);
+      const send = () => {
+        check();
+        return options.onUploadProgress && options.rawBody
+          ? this.uploadRequest(path, init, options.onUploadProgress) : this.fetchImpl(path, init);
+      };
+      const preload = method === "GET" && path === "/api/agent/workspace" && !this.options.fetchImpl
+        && typeof window !== "undefined" && window.readerWorkspace;
+      const response = await agentAbortable(preload
+        ? workspaceResponse(preload, csrf, controller.signal, send) : send(), controller.signal);
       check();
       if (response.status === 204) return undefined as T;
       if (response.status === 401 || response.status === 403) {
@@ -210,6 +236,8 @@ export class AgentHttpClient {
         throw new AgentApiError("Invalid server response.", "invalid_response", response.status, { dispatched, write });
       }
     } catch (failure) {
+      if (timedOut && !options.signal?.aborted && generation === this.generation && epoch === this.auth.currentAuthEpoch?.()
+        && csrf === this.auth.getCsrfToken()) throw new AgentApiError("Request timed out.", "network_error", 0, { dispatched, write });
       check();
       if (isAgentAbortError(failure)) throw failure;
       const error = failure instanceof AgentApiError ? failure
@@ -221,6 +249,7 @@ export class AgentHttpClient {
       }
       throw error;
     } finally {
+      if (timer) clearTimeout(timer);
       options.signal?.removeEventListener("abort", abort);
       this.controllers.delete(controller);
     }
@@ -285,12 +314,28 @@ export function normalizeAgentTurn(value: unknown, expectedSessionId?: string, e
     })() } : {}), references, ...(value.excludedFileIds !== undefined ? { excludedFileIds: stringIds(value.excludedFileIds) } : {}), referencesUnavailable, replayStartSeq: Number(replayStartSeq), retryInput: retryable ? retryInput : null };
 }
 /** Current runtime rows contain UNIX seconds and source_refs_json; Pass 2 DTOs use camelCase. */
-export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: string): AgentSessionDetail {
-  if (!agentObject(value) || !Array.isArray(value.messages)) throw new Error("Invalid session");
+function parseSession(value: unknown, expectedSessionId?: string): AgentSession {
+  if (!agentObject(value)) throw new Error("Invalid session");
   const sessionId = requiredString(value.sessionId);
   if ((expectedSessionId !== undefined && sessionId !== expectedSessionId) || typeof value.title !== "string"
     || (value.studyId !== null && typeof value.studyId !== "string")
     || !["confirm_first", "auto_commit_with_undo"].includes(String(value.memoryMode))) throw new Error("Invalid session");
+  return value as unknown as AgentSession;
+}
+export interface WorkspacePage { projects: Study[]; sessions: AgentSession[]; nextCursor: string | null }
+export interface WorkspaceQuery { search?: string; cursor?: string; sessionId?: string; projectId?: string }
+function parseWorkspace(value: unknown): WorkspacePage {
+  if (!agentObject(value) || !Array.isArray(value.projects) || !Array.isArray(value.sessions)
+    || !(value.nextCursor === null || (typeof value.nextCursor === "string" && value.nextCursor.length > 0)))
+    throw new Error("Invalid workspace page");
+  const projects = value.projects.map(parseStudy), sessions = value.sessions.map(row => parseSession(row));
+  if (new Set(projects.map(p => p.id)).size !== projects.length
+    || new Set(sessions.map(s => s.sessionId)).size !== sessions.length) throw new Error("Duplicate workspace identity");
+  return { projects, sessions, nextCursor: value.nextCursor };
+}
+export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: string): AgentSessionDetail {
+  if (!agentObject(value) || !Array.isArray(value.messages)) throw new Error("Invalid session");
+  const { sessionId } = parseSession(value, expectedSessionId);
   const messages = value.messages.map((row): AgentMessage => {
     if (!agentObject(row)) throw new Error("Invalid message");
     const messageId = requiredString(row.messageId ?? row.message_id);
@@ -332,6 +377,10 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
 
 export interface ResearchReportOrigin { sessionId: string; projectId: string | null; callId: string; }
 export class WorkbenchAgentApi extends AgentHttpClient {
+  workspace(query: WorkspaceQuery = {}, signal?: AbortSignal): Promise<WorkspacePage> {
+    const params = Object.keys(query).length ? { method: "POST" as const, body: query } : {};
+    return this.request("/api/agent/workspace", { ...params, readOnly: true, signal, timeoutMs: 15_000, parse: parseWorkspace });
+  }
   getReportOrigin(projectId: string, jobId: string, signal?: AbortSignal): Promise<ResearchReportOrigin | null> {
     return this.request(`/api/agent/projects/${agentPathId(projectId)}/jobs/${agentPathId(jobId)}/origin`, { signal, parse: value => {
       if (!agentObject(value)) throw new Error("Invalid report origin");

@@ -2,6 +2,7 @@
 
 import json
 from collections import defaultdict
+from contextlib import nullcontext
 
 from .sse import AgentRuntimeError, TurnRuntimeState
 
@@ -20,7 +21,7 @@ def index_cold_history_links(records):
     return citations, runtime_metadata
 
 
-def restore_links(service, owner, session, message, *, cold_index=None):
+def restore_links(service, owner, session, message, *, cold_index=None, connection=None):
     from .engine import SkillContext, public_url
 
     result = {"citations": [], "references": []}
@@ -29,7 +30,9 @@ def restore_links(service, owner, session, message, *, cold_index=None):
     turn_id, session_id = message["turn_id"], session["session_id"]
     state = TurnRuntimeState(turn_id, owner, session_id, 0)
     context = SkillContext(service.skills, state)
-    with service.kb_store.connection(owner) as db:
+    with (
+        service.kb_store.connection(owner) if connection is None else nullcontext(connection) as db
+    ):
         try:
             if cold_index is None:
                 events = db.execute(

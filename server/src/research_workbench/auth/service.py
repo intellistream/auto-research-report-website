@@ -301,6 +301,9 @@ class AuthService:
             member.user_id in self.config.read_only_user_ids
             and request.method not in {"GET", "HEAD", "OPTIONS"}
             and request.url.path not in {"/api/session/logout", "/api/session/logout-all"}
+            # Sidebar searches carry private terms in a JSON body. This exact
+            # read still goes through require_member and the usual CSRF check.
+            and (request.method, request.url.path) != ("POST", "/api/agent/workspace")
         ):
             raise AuthError(
                 403, "read_only_account", "当前账号仅供浏览验收，不能修改数据或启动任务。"

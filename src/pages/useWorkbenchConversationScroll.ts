@@ -11,18 +11,31 @@ export function useWorkbenchConversationScroll(state: AgentWorkspaceState, hidde
   const followedElement = useRef<HTMLElement | null>(null);
   const followUpdates = useRef(true);
   const followedTurnId = useRef<string | null>(null);
+  const firstVisiblePage = useRef<{ element: HTMLElement; top: number } | null>(null);
   useLayoutEffect(() => {
     const previous = previousState.current;
     previousState.current = state;
     const history = historyRef.current;
     if (!history || hidden) return;
     if (state.activeSessionId !== previous.activeSessionId) {
+      firstVisiblePage.current = null;
       followedElement.current = null;
       followedTurnId.current = null;
       followUpdates.current = true;
       return;
     }
 
+    // Keep the first previously loaded message in the same position when
+    // prepending history. Browser scroll anchoring may have done this already.
+    if (state.turnsPageLoading) {
+      const element = history.querySelector<HTMLElement>("[data-history-message]");
+      firstVisiblePage.current = element ? { element, top: element.getBoundingClientRect().top } : null;
+    } else if (previous.turnsPageLoading && firstVisiblePage.current) {
+      const { element, top } = firstVisiblePage.current;
+      firstVisiblePage.current = null;
+      if (history.contains(element) && state.sessionDetail?.messages[0] !== previous.sessionDetail?.messages[0])
+        history.scrollTop += element.getBoundingClientRect().top - top;
+    }
     let target: HTMLElement | null = null;
     const turn = state.activeTurn;
     const draftOpened = state.localDraftResearchCard && state.localDraftResearchCard !== previous.localDraftResearchCard;
@@ -67,6 +80,8 @@ export function useWorkbenchConversationScroll(state: AgentWorkspaceState, hidde
 
   function onHistoryScroll(event: UIEvent<HTMLDivElement>) {
     const history = event.currentTarget, target = followedElement.current;
+    const anchor = firstVisiblePage.current;
+    if (anchor && history.contains(anchor.element)) anchor.top = anchor.element.getBoundingClientRect().top;
     if (!target || !history.contains(target)) return;
     const viewport = history.getBoundingClientRect(), bottom = target.getBoundingClientRect().bottom;
     followUpdates.current = bottom >= viewport.top && bottom <= viewport.bottom + 32;
