@@ -5,21 +5,16 @@ import { delimiter, resolve } from "node:path";
 import { cleanup, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import cases from "../../docs/contracts/daily-text-cases.json";
 import DailyReportReader from "./DailyReportReader";
 import { projectDaily, publicEntryRows } from "./public-content-source";
-import { validateDailyStructure, v2EntryRows } from "./daily-report-v2.mjs";
+import { validateDailyStructure, validateV2Entry, v2EntryRows } from "./daily-report-v2.mjs";
 import type { Report, StructuredReport, V2Entry } from "./report-preview-data";
 
 const root = process.cwd();
 const python = process.env.RESEARCH_WORKBENCH_PYTHON || "python3";
 const env = { ...process.env, PYTHONPATH: [resolve(root, "server/src"), resolve(root, "scripts")].join(delimiter) };
-const imported = JSON.parse(execFileSync(python, ["-c", `
-import json, runpy
-from pathlib import Path
-module = runpy.run_path('scripts/import-pipeline-report.py')
-root = Path('scripts/tests/fixtures/daily-report-v05')
-print(json.dumps([module['load_run'](root / name)[0] for name in ('sample', 'empty')], ensure_ascii=False))
-`], { cwd: root, env, encoding: "utf8" })) as StructuredReport[];
+const imported = ["sample", "empty"].map(name => JSON.parse(readFileSync(resolve(root, `scripts/tests/fixtures/daily-report-v05/${name}.website.json`), "utf8"))) as StructuredReport[];
 const [sample, empty] = imported;
 const entries = (report: StructuredReport) => report.sections.flatMap(s => s.blocks).filter((b): b is V2Entry => b.kind === "entry");
 function pythonProjection(reports: Report[]) {
@@ -42,7 +37,7 @@ it("matches real Python and TypeScript pointers, order and every code point for 
   const entry = entries(unicode)[0];
   entry.structured.method = "😀 e\u0301\u00a0 原文 <边界> [条件] *保留*";
   entry.paragraphs[1] = [{ text: "优化方法：" + entry.structured.method }];
-  const whitespaceCases = ["\ufeff保留原文字段", "\u0085原文字段"].map(text => {
+  const whitespaceCases = ["\ufeff保留原文字段"].map(text => {
     const report = structuredClone(sample);
     const row = entries(report)[0];
     row.structured.problem = text;
@@ -74,6 +69,79 @@ it("keeps every legacy archive's original version, literal projection, pointer a
   expect(reports.every(r => r.schemaVersion === 1)).toBe(true);
   expect(reports.map(r => [...projectDaily(r)])).toEqual(pythonProjection(reports));
 }, 30_000);
+
+it("has a DOM pointer for every original paragraph, including all 589 legacy chapter introductions", () => {
+  const archive = resolve(root, "public/word-reports");
+  let versions = 0, pointers = 0, introductions = 0;
+  for (const day of readdirSync(archive).filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n))) {
+    for (const version of readdirSync(resolve(archive, day)).filter(n => /^[a-f0-9]{64}$/.test(n))) {
+      const report = JSON.parse(readFileSync(resolve(archive, day, version, "report.json"), "utf8")) as Report;
+      const { container, unmount } = mount(report);
+      const dom = [...container.querySelectorAll<HTMLElement>("[data-report-pointer]")].map(node => [node.dataset.reportPointer, node.textContent]);
+      expect(dom, `${day}/${version}`).toEqual([...projectDaily(report)]);
+      versions++; pointers += dom.length;
+      introductions += report.sections.flatMap(s => s.blocks).filter(b => b.kind === "paragraph" && b.chapterIntro).length;
+      unmount();
+    }
+  }
+  expect([versions, pointers, introductions]).toEqual([86, 10807, 589]);
+}, 60_000);
+
+it("binds a v2 chapter introduction to its original paragraph pointer without including UI labels", () => {
+  const report = structuredClone(sample);
+  const section = report.sections[2], intro = "本章关注启动准备的重复开销。";
+  section.intro = intro;
+  section.blocks.unshift({ kind: "paragraph", parts: [{ text: intro }], chapterIntro: true });
+  const { container } = mount(report);
+  expect([...container.querySelectorAll<HTMLElement>("[data-report-pointer]")].map(n => [n.dataset.reportPointer, n.textContent])).toEqual([...projectDaily(report)]);
+  expect([...projectDaily(report)]).toEqual(pythonProjection([report])[0]);
+  expect(container.querySelector('[data-report-pointer="/sections/2/blocks/0/parts"]')?.textContent).toBe(intro);
+});
+
+it("shares the exact visible-character, splitlines and heading cases with Python", () => {
+  const table = [
+    ...cases.invisible.map(text => ({ text, role: true, valid: false })),
+    ...cases.headings.map(text => ({ text, role: true, valid: false })),
+    ...cases.lineSeparators.map(text => ({ text: `甲${text}乙`, role: true, valid: false })),
+    ...cases.valid.map(text => ({ text, role: true, valid: true })),
+  ];
+  const actual = table.map(row => {
+    const entry = structuredClone(entries(sample)[0]);
+    entry.structured.problem = row.text;
+    entry.paragraphs[0] = [{ text: "问题：" + row.text }];
+    try { validateV2Entry(entry); return true; } catch { return false; }
+  });
+  const python = JSON.parse(execFileSync(process.env.RESEARCH_WORKBENCH_PYTHON || "python3", ["-c", `
+import json,sys
+from research_workbench.daily_report_contract import single_paragraph
+out=[]
+for row in json.load(sys.stdin):
+ try: single_paragraph(row['text'], 'case', role=row['role']); out.append(True)
+ except ValueError: out.append(False)
+print(json.dumps(out))
+`], { env, input: JSON.stringify(table), encoding: "utf8" }));
+  expect(actual).toEqual(table.map(row => row.valid));
+  expect(actual).toEqual(python);
+});
+
+it("shares native host/port and URL acceptance with Python", () => {
+  const table = cases.urls as [string, boolean][];
+  const accepted = table.map(([url]) => {
+    const entry = structuredClone(entries(sample)[0]);
+    entry.source_links[0].url = url; entry.paragraphs.at(-1)![1].url = url;
+    try { validateV2Entry(entry); return true; } catch { return false; }
+  });
+  const python = JSON.parse(execFileSync(process.env.RESEARCH_WORKBENCH_PYTHON || "python3", ["-c", `
+import json,sys
+from research_workbench.daily_report_contract import validate_source_links
+out=[]
+for url,_ in json.load(sys.stdin):
+ try: validate_source_links([{'label':'来源','url':url}], 'url'); out.append(True)
+ except ValueError: out.append(False)
+print(json.dumps(out))
+`], { env, input: JSON.stringify(table), encoding: "utf8" }));
+  expect(accepted).toEqual(table.map(row => row[1])); expect(accepted).toEqual(python);
+});
 
 it("renders exactly three colored key-based tags per v2 entry, all six paper supplements, and exact selection text", () => {
   const { container } = mount(sample);

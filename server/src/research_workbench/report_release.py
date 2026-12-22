@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image
 
-from .daily_report_contract import validate_daily_structure
+from .daily_report_contract import validate_daily_structure, validate_legacy_snapshot
 
 MAX_FILES = 20_000
 MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -853,14 +853,23 @@ def validate_report_indexes(root, files):
             versions.add((day, sha))
             _require(version["path"] == f"{day}/{sha}/report.json", "reference")
             _local_reference(version["path"], files, f"{day}/{sha}/")
+    v2_reports = {}
     # Validate historical daily reports too, even if no longer selected by an index.
     for name, metadata in files.items():
         parts = name.split("/")
         if len(parts) != 4 or parts[-1] != "report.json":
             continue
         _require(valid_day(parts[1]) and re.fullmatch(HEX64, parts[2]), "report_identity")
-        report = strict_json_loads(root.read(name, size=metadata["size"], limit=MAX_JSON_BYTES))
+        raw = root.read(name, size=metadata["size"], limit=MAX_JSON_BYTES)
+        report = strict_json_loads(raw)
         validate_daily_report(report)
+        if report["schemaVersion"] == 1:
+            try:
+                validate_legacy_snapshot(report, raw)
+            except ValueError as error:
+                raise ReleaseValidationError("legacy_v1") from error
+        else:
+            v2_reports[report["day"], report["sha256"]] = report
         _require(report["day"] == parts[1] and report["sha256"] == parts[2], "report_identity")
         prefix = f"{parts[1]}/{parts[2]}/"
         for section in report["sections"]:
@@ -878,6 +887,30 @@ def validate_report_indexes(root, files):
     flow = documents["flow-index.json"]
     for entry in flow["entries"] + flow.get("chapters", []):
         _require((entry["day"], entry["version"]) in versions, "reference")
+    for (day, version), report in v2_reports.items():
+        if catalog["days"].get(day, {}).get("current") != version:
+            continue
+        expected = [
+            {
+                "day": day,
+                "version": version,
+                "stage": section["key"],
+                **{key: entry[key] for key in ("number", "workId", "title")},
+            }
+            for section in report["sections"]
+            if section["key"] not in ("summary", "flow", "papers")
+            for entry in section["blocks"]
+            if entry["kind"] == "entry"
+        ]
+        actual = [
+            {
+                key: entry.get(key)
+                for key in ("day", "version", "stage", "number", "workId", "title")
+            }
+            for entry in flow["entries"]
+            if (entry["day"], entry["version"]) == (day, version)
+        ]
+        _require(actual == expected, "flow_report_drift")
     topics = documents["topics.json"]["topics"]
     _require(len({t["id"] for t in topics}) == len(topics), "topic_id")
     for topic in topics:

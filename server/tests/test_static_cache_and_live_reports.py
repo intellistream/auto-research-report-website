@@ -112,7 +112,7 @@ def snapshot_build(reports, *, payload=b"A" * 160000, mutate=None, encodings_man
     root = reports / "building"
     root.mkdir(parents=True)
     report = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "day": DAY,
         "sha256": VERSION,
         "title": "Daily",
@@ -138,16 +138,7 @@ def snapshot_build(reports, *, payload=b"A" * 160000, mutate=None, encodings_man
     }
     flow = {
         "schemaVersion": 1,
-        "entries": [
-            {
-                "day": DAY,
-                "version": VERSION,
-                "stage": "decode",
-                "number": "V1",
-                "workId": "github:example#1",
-                "title": "Example",
-            }
-        ],
+        "entries": [],
     }
     topics = {
         "schemaVersion": 2,
@@ -970,7 +961,16 @@ def test_bad_candidates_preserve_last_good_and_throttle(tmp_path, monkeypatch, k
             data["word-reports/topics.json"] = b'{"schemaVersion":2,"topics":NaN}'
         elif kind == "reference":
             flow = json.loads(data["word-reports/flow-index.json"])
-            flow["entries"][0]["version"] = "e" * 64
+            flow["entries"].append(
+                {
+                    "day": DAY,
+                    "version": "e" * 64,
+                    "stage": "decode",
+                    "number": "V1",
+                    "workId": "github:example#1",
+                    "title": "Example",
+                }
+            )
             data["word-reports/flow-index.json"] = json_bytes(flow)
         elif kind == "html":
             data[f"word-reports/{DAY}/{VERSION}/unsafe.html"] = b"<SCRIPT>alert(1)</SCRIPT>"

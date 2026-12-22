@@ -7,7 +7,7 @@ name = "research-workbench-website"
 version = "4.0.0"
 description = "Standalone account-owned research website backend"
 requires-python = ">=3.11"
-dependencies = ["fastapi==0.163.1", "uvicorn==0.54.0", "httpx==0.28.1", "pydantic==2.14.1", "pypdf==6.21.4", "pymupdf==1.28.2", "Pillow==12.3.0"]
+dependencies = ["fastapi==0.163.1", "uvicorn==0.54.0", "httpx==0.28.1", "pydantic==2.14.1", "pypdf==6.21.4", "pymupdf==1.28.2", "Pillow==12.3.0", "markdown-it-py==4.0.0"]
 
 [project.scripts]
 research-workbench = "research_workbench.runner:main"
@@ -19,7 +19,7 @@ dev = ["pytest==9.1.1", "pytest-xdist==3.8.0", "ruff==0.14.14", "reportlab>=4,<6
 where = ["src"]
 
 [tool.setuptools.package-data]
-research_workbench = ["comment_emoji.json"]
+research_workbench = ["comment_emoji.json", "daily_text_rules.json", "legacy_daily_v1.json", "daily_flow_master.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

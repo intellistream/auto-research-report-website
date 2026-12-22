@@ -120,7 +120,7 @@ class PublicReaderNotesTest(unittest.TestCase):
         self.assertEqual(report["pipelineStatus"], "complete_with_pending")
         entry = next(b for b in report["sections"][2]["blocks"] if b["kind"] == "entry")
         self.assertTrue(entry["needsReview"])
-        IMPORTER["save_report"](case.output, report, figure, reviewed=True)
+        IMPORTER["save_report"](case.output, pipeline_fixture.archive_fixture(report), figure, reviewed=True)
         self.assertEqual(
             json.loads(
                 (case.output / report["day"] / report["sha256"] / "report.json").read_bytes()
@@ -147,10 +147,10 @@ class PublicReaderNotesTest(unittest.TestCase):
         old = json.loads(json.dumps(report))
         old["sha256"] = old_digest
         old["sections"][1]["figure"] = f"{old['day']}/{old_digest}/flow.png"
-        IMPORTER["save_report"](case.output, old, figure)
+        IMPORTER["save_report"](case.output, pipeline_fixture.archive_fixture(old), figure)
         path = case.output / old["day"] / old_digest / "report.json"
         before = path.read_bytes()
-        IMPORTER["save_report"](case.output, report, figure, promote=True)
+        IMPORTER["save_report"](case.output, pipeline_fixture.archive_fixture(report), figure, promote=True)
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(case.catalog()["current"], report["sha256"])
 

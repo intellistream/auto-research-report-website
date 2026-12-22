@@ -14,7 +14,10 @@ from research_workbench.daily_report_contract import (
     derived_paragraphs,
     validate_daily_structure,
     validate_pipeline_v05,
+    validate_legacy_snapshot,
 )
+
+from research_workbench.daily_bundle_verify import ARTIFACTS, validate_manifest, verify_bundle
 
 from public_reader_notes import clean_reader_notes, reader_summary
 from report_archive import CHAPTERS, flow_index, reusable_intro, write_bytes, write_json
@@ -191,18 +194,10 @@ def load_run(directory, *, expected_day=None):
     require(structured or report["schema_version"] == "daily-report/0.4", "不支持的日报契约版本")
     if structured:
         validate_pipeline_v05(report)
-        require(manifest.get("report_json_sha256") == digests["report.json"], "report_json_sha256 与冻结 JSON 不一致")
-        require(manifest.get("day") == report["day"] and manifest.get("report_date") == report["day"], "清单日期与日报不一致")
-        require(manifest["synthetic"] is report["synthetic"], "清单 synthetic 与日报不一致")
-        # Bind all emitted exports, not just the diagram. Offline inspection may
-        # read synthetic goldens; the publishing entry point still refuses them.
-        for filename in ("report.docx", "report.md", "numbers.json", "flow.svg"):
-            data = artifact(directory, filename)
-            require(hashlib.sha256(data).hexdigest() == manifest["artifacts"].get(filename), f"产物哈希与 manifest 不一致：{filename}")
-            require(manifest.get("artifact_bytes", {}).get(filename) == len(data), f"产物大小与 manifest 不一致：{filename}")
-            digests[filename] = hashlib.sha256(data).hexdigest()
-        for filename, data in (("report.json", raw), ("flow.png", figure)):
-            require(manifest.get("artifact_bytes", {}).get(filename) == len(data), f"产物大小与 manifest 不一致：{filename}")
+        artifacts = {name: artifact(directory, name) for name in sorted(ARTIFACTS)}
+        validate_manifest(manifest, report, artifacts)
+        verify_bundle(artifacts, report, strict_json)
+        digests.update({name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()})
     else:
         require(manifest["synthetic"] is False and report["synthetic"] is False, "合成样例不进入日报预览")
         require("editorial" not in report, "daily-report/0.5 不得伪降为 0.4")
@@ -342,6 +337,8 @@ def save_report(root, report, figure, *, promote=False, reviewed=False):
     require(snapshot.resolve() == snapshot, "日报版本目录不能是符号链接")
     snapshot_path, figure_path = snapshot / "report.json", snapshot / "flow.png"
     projected = {**report, "publicationStatus": "reviewed" if reviewed else "preview"}
+    if projected["schemaVersion"] == 1:
+        validate_legacy_snapshot(projected, (json.dumps(projected, ensure_ascii=False, indent=2) + "\n").encode())
     record = catalog["days"].setdefault(day, {"current": digest, "versions": []})
     versions = record["versions"]
     version = {"sha256": digest, "path": f"{prefix}/report.json", "counts": report["counts"]}

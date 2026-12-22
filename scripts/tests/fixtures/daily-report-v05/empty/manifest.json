@@ -1,17 +1,17 @@
 {
   "artifact_bytes": {
-    "flow.png": 95176,
+    "flow.png": 102903,
     "flow.svg": 4047,
     "numbers.json": 164,
-    "report.docx": 114193,
+    "report.docx": 122075,
     "report.json": 1976,
     "report.md": 1713
   },
   "artifacts": {
-    "flow.png": "e04736db31b0d8e4399766ac46debb425d18693a9e0fd865fc891687961ba07a",
+    "flow.png": "3d5bbe7d85d10518757779a25a31488ac63c1c537442d92dd00090317d9cbdbb",
     "flow.svg": "8c858a7b77bcec2bb03867550b68e26bb1a24770390da867ba2f81e6806e3bec",
     "numbers.json": "4fdb3662a90f3c319afc98cbd709cf9e1a0d25061c4646e453b754e8bc72d2be",
-    "report.docx": "12588ffda9d3c214b6f3c1d448dccee8e66974c94e899b6c93865353f8fa08f3",
+    "report.docx": "66591a2d8a127b391d3c20ad572713e213c827332f4915fd294f7dd0d6dfe2c9",
     "report.json": "a3c0955704b607ac93414042c1730e31452ab351f5c72c9d7f0d4a1e1128d61f",
     "report.md": "4c3f317e289ad723db4e8d9ef1992a78c6b2e597888ac3bdca54437702ea663e"
   },
@@ -22,10 +22,28 @@
     "word_figure_alignment": "passed",
     "word_font_settings": "passed"
   },
+  "date": "2026-12-21",
   "day": "2026-12-21",
   "diagram_fonts": [
     "msyh.ttc"
   ],
+  "diagram_rendering": {
+    "canvas": [
+      2200,
+      2100
+    ],
+    "fonts": [
+      {
+        "name": "msyh.ttc",
+        "sha256": "c2ce69631a8100d77e8174da0f719ceff8c6196b9b2abba35e8feb4114138cc5"
+      }
+    ],
+    "renderer": "resvg-py",
+    "sans_serif_family": "Heiti SC",
+    "schema_version": "daily-diagram-render/1",
+    "skip_system_fonts": true,
+    "version": "0.5.0"
+  },
   "human_signoff_required": true,
   "publication_ready": false,
   "report_date": "2026-12-21",

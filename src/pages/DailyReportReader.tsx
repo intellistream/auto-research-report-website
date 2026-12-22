@@ -444,6 +444,10 @@ export default function DailyReportReader({
                 {hasChapterIntro(item.intro) && (
                   <div className="reader-chapter-focus">
                     <ChapterIntro
+                      pointer={(() => {
+                        const index = item.blocks.findIndex(block => block.kind === "paragraph" && block.chapterIntro);
+                        return index >= 0 ? `/sections/${sectionIndex}/blocks/${index}/parts` : undefined;
+                      })()}
                       chapter={{
                         day,
                         version: version.sha256,

@@ -6,7 +6,7 @@
 
 |冻结输入|官网报告|视图摘要域|读取行为|
 |---|---|---|---|
-|`daily-report/0.4`|`schemaVersion: 1`|`pipeline-report-view/4`|保留原导入路径、历史正文、旧前缀解析与旧指针|
+|`daily-report/0.4`|`schemaVersion: 1`|`pipeline-report-view/4`|保留旧读取/inspect、历史正文、旧前缀解析与旧指针；禁止写入新的 v1 快照|
 |`daily-report/0.5`|`schemaVersion: 2`|`pipeline-report-view/5`|强校验后按字段渲染，拒绝回退|
 
 `catalog.json` 仍为 `schemaVersion: 1`，新版本只追加到版本列表，不覆盖旧文件。新增视图摘要域绑定冻结 JSON、流程图摘要和状态，不与旧 `/4` 版本同址。发布复核指纹还绑定 manifest 及全部六个产物的摘要。
@@ -23,22 +23,26 @@ supplements: Array<{
 source_links: Array<{ label: string; url: string }>;
 ```
 
-三字段严格非空、单段，禁止 CR/LF/U+2028/U+2029 与手写角色标题。附加资料也是非空单段。拒绝 `body`、旧字段及未知字段双写，来源只允许无账号密码的 HTTP(S) URL。输入 JSON 拒绝重复键和非有限数字。0.5 冻结件必须显式带 `supplements`（可为空数组）和派生 `paragraphs`，并与审校去留快照、分片身份和来源相互吻合。
+三字段须有可见基字符，纯空白、控制/格式字符、孤立组合标记、变体选择符和无字形填充符不能充数。拒绝 Python splitlines 全集十种换行。开头角色检测仅规范化候选，支持 NFKC、不可见修饰、列表符、成对括号及粗体装饰；正常句中的角色词不会触发拒绝。字节与坐标不改写。附加资料也是非空单段。拒绝 `body`、旧字段及未知字段双写，来源只允许无账号密码、有效主机/端口的 HTTP(S) URL。输入 JSON 拒绝重复键和非有限数字。0.5 冻结件必须显式带 `reader_notes`、每个保留审校项的 `supplements`、content.supplements 和派生 `paragraphs`，并与审校去留快照、分片身份和来源相互吻合；日期必须是原生 ISO 字符串。
+
+两语言读取同一份 `daily_text_rules.json`（固定 Unicode 15.0 分类范围、角色名、括号和换行定义），并实际交叉运行 `docs/contracts/daily-text-cases.json`，避免运行时 Unicode/空白集差异。维护规则表须使用 Python 3.12：`python3.12 scripts/generate-daily-contract-assets.py text`，生成后审阅差异。
 
 唯一顺序是 `supplements(before)` → `问题： + problem` → `优化方法： + method` → `效果与边界： + effect_and_boundary` → `supplements(after)` → `来源：（链接；链接）`。同位置的资料保持数组顺序。`paragraphs` 是只读 `Part[][]`，官网链接键为 `url`，引擎冻结件为 `href`；导入时独立重算并逐项比较，不信任输入派生视图。
 
 ## 门禁与坐标
 
-- `scripts/import-pipeline-report.py` 校验 report/manifest、`report_json_sha256`、各产物哈希与大小、编号与图索引、审校绑定及派生行。`--inspect` 不写盘，`--output` 仅写公开目录外，`--publish` 须提供匹配的 `--reviewed-sha256`。合成金样可离线检查/预览，不能发布。
+- `scripts/import-pipeline-report.py` 校验 report/manifest、`report_json_sha256`、各产物哈希与原生整数大小、编号与图索引、审校绑定及派生行；终验清单键必须完整且闭合，三个日期一致，状态仅 `completed_program_checks`，审批保持 `publication_ready=false/human_signoff_required=true`，检查项与固定渲染信息完整且无类型强转。发复核指纹前真实解码 PNG（尺寸/非空白），核对 numbers，按受控母版和编号位置重建 SVG，解包/解析 OOXML 并逐条核对受控正文、来源及内嵌流程图，解析 Markdown 并核对日期、编号、三段、资料和来源。重算摘要不能替代这些内容核验。Pillow 和 markdown-it-py 是显式的 wheel 依赖，CI 脚本测试使用已装依赖的 backend venv。`--inspect` 不写盘，`--output` 仅写公开目录外，`--publish` 须提供匹配的 `--reviewed-sha256`。合成金样可离线检查/预览，不能发布。
 - `research_workbench.report_release.validate_daily_report/validate_report_indexes` 验证新旧 schema，扫描包括未选中历史版本在内的每份报告。热同步器通过其既有 `validate_snapshot` 调用链自动使用此门禁；应随应用发布新版后端 wheel，不能只更新静态文件或同步器脚本。
 - `scripts/check-public-pages.mjs` 在既有快照指纹校验之外调用 `checkDailyReportStructure`，同样扫描全部日期/版本目录。
+- 旧版原始字节通过 wheel 内 `legacy_daily_v1.json` 锁定日期、版本和 report.json SHA-256，目前是 61 期 86 版。导入写入、索引、密封同步和 Node 文件门禁均核验该清单。剥掉所有新版字段、重复使用已批准的旧身份或只改空白也不能绕过。生成脚本不会在发布时自动运行：`python3 scripts/generate-daily-contract-assets.py legacy --expected-days 61 --expected-versions 86`。后续在审过的最新 main 纳入 PR #426 两份历史修订时，显式使用 `--expected-versions 88` 重新生成并审阅清单；不能直接部署仍只有 86 版的清单到已有 88 版的站点。新发布须为 0.5/v2，应用和引擎格式切换应放在同一受控窗口。
 - 前端 `publicEntryRows` 对 v2 只调用按键行生成器，对 v1 保留 `parsePublicEntryParagraph` 原实现。v2 结构失败时读者页显示错误态，不显示自由正文。
 - 前后端划词均保留 `/sections/s/blocks/b/paragraphs/p` 的实际索引。角色标题作为界面标签不进入选文，来源仅去掉「来源：」，保留括号、链接文字和顺序。v2 正文不 trim、不重排、不合并；旧版本坐标不迁移到新版本。
 - 搜索和流程图索引只读取经过校验的一份 `paragraphs` 正文，绝不递归遍历 `structured` 再索引一次；编号、workId、来源与论文资料保持原样。
+- v2 编号及 workId 唯一，按来源校验连续编号、章节及计数；当前报告的每条工程 flow-index 记录必须逐字段、逐顺序一致，论文不进入流程图。章节导语的原文 span 绑定原有 parts 指针，界面前缀在指针之外，不会混入划词正文。
 
 ## 可复现联测
 
-`scripts/tests/fixtures/daily-report-v05/{sample,empty}` 是跨仓共享金样的逐字副本，包含真实冻结四件套及清单，不依赖引擎安装、网络或临时外部目录。sample 含普通工程、brief 与六项资料论文；empty 为零条。
+`scripts/tests/fixtures/daily-report-v05/{sample,empty}` 是引擎最终 `917f70b8` 的 v2 共享金样逐字副本，另同步两份 Schema、契约摘要和引擎冻结回执；测试将这 17 份输入的摘要逐一绑定到回执及精确引擎提交，不依赖引擎安装、网络或外部临时目录。sample 含普通工程、brief 与六项资料论文；empty 为零条。两个 `.website.json` 是经真实导入门禁生成的前端测试投影，Python 测试逐项核对；前端测试不因此依赖 Python 图像/Markdown 库。冻结回执用于验证共享测试输入的来源，正常导入仍独立检查六个产物的真实内容，不把可改写的同包摘要当作终验证明。
 
 ```sh
 python3 -m unittest discover -s scripts

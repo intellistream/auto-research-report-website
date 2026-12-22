@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 IMPORTER = runpy.run_path(str(ROOT / "scripts/import-pipeline-report.py"))
 FIXTURES = ROOT / "scripts/tests/fixtures/daily-report-v05"
+TEXT_CASES = json.loads((ROOT / "docs/contracts/daily-text-cases.json").read_text())
 
 
 def files_in(root):
@@ -188,17 +189,148 @@ def test_supplement_order_and_source_text_are_literal():
     assert projected[base + "9"] == "（论文原文；公开代码）"
 
 
-@pytest.mark.parametrize("tampered", [False, True])
-def test_hot_sync_uses_the_same_strict_validator_on_a_real_sealed_snapshot(tmp_path, tampered):
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "valid",
+        "valid_empty",
+        "no_structured",
+        "stripped_v1",
+        "duplicate_number",
+        "duplicate_work",
+        "title_drift",
+        "work_drift",
+        "flow_stage",
+        "flow_title",
+        "flow_number",
+        "flow_work",
+        "flow_paper",
+        "flow_duplicate",
+        "counts_wrong",
+        "counts_bool",
+    ],
+)
+def test_hot_sync_uses_the_same_strict_validator_on_a_real_sealed_snapshot(tmp_path, mode):
     from test_static_cache_and_live_reports import DAILY, DAY, VERSION, snapshot_build
 
     from research_workbench.report_release import validate_snapshot
 
-    report, _, _ = IMPORTER["load_run"](FIXTURES / "sample")
+    report, _, _ = IMPORTER["load_run"](FIXTURES / ("empty" if mode == "valid_empty" else "sample"))
     report.update(day=DAY, sha256=VERSION)
     report["sections"] = [s for s in report["sections"] if "figure" not in s]
-    if tampered:
+    flow = {
+        "schemaVersion": 1,
+        "entries": [
+            {
+                "day": DAY,
+                "version": VERSION,
+                "stage": section["key"],
+                **{key: entry[key] for key in ("number", "workId", "title")},
+            }
+            for section in report["sections"]
+            if section["key"] != "papers"
+            for entry in section["blocks"]
+            if entry["kind"] == "entry"
+        ],
+    }
+    if mode == "no_structured":
         first(report).pop("structured")
+    if mode == "stripped_v1":
+        report["schemaVersion"] = 1
+        for section in report["sections"]:
+            for entry in section["blocks"]:
+                if entry["kind"] == "entry":
+                    for key in ("structured", "supplements", "source_links"):
+                        entry.pop(key)
+    if mode == "duplicate_number":
+        first(report)["number"] = "V2"
+    if mode == "duplicate_work":
+        first(report)["workId"] = "004"
+    if mode == "title_drift":
+        first(report)["title"] = "changed"
+    if mode == "work_drift":
+        first(report)["workId"] = "changed"
+    if mode.startswith("flow_"):
+        key = {
+            "flow_stage": "stage",
+            "flow_title": "title",
+            "flow_number": "number",
+            "flow_work": "workId",
+        }.get(mode)
+        if key:
+            flow["entries"][0][key] = "changed"
+        if mode == "flow_paper":
+            flow["entries"].append({**flow["entries"][0], "number": "P1", "stage": "papers"})
+        if mode == "flow_duplicate":
+            flow["entries"].append(copy.deepcopy(flow["entries"][0]))
+    if mode == "counts_wrong":
+        report["counts"]["upstream"] = 99
+    if mode == "counts_bool":
+        report["counts"]["ascend"] = True
+
+    def mutate(data, manifest):
+        data[DAILY] = json.dumps(report).encode()
+        catalog = json.loads(data["word-reports/catalog.json"])
+        catalog["days"][DAY]["versions"][0]["counts"] = report["counts"]
+        data["word-reports/catalog.json"] = json.dumps(catalog).encode()
+        data["word-reports/flow-index.json"] = json.dumps(flow).encode()
+
+    snapshot_id, directory = snapshot_build(tmp_path, mutate=mutate)
+    sync = runpy.run_path(str(ROOT / "scripts/sync_live_reports.py"))
+    assert sync["validate_snapshot"] is validate_snapshot
+    if mode not in ("valid", "valid_empty"):
+        with pytest.raises(ReleaseValidationError):
+            sync["validate_snapshot"](directory, snapshot_id)
+    else:
+        snapshot = sync["validate_snapshot"](directory, snapshot_id)
+        snapshot.release()
+
+
+def test_legacy_registry_rejects_changed_bytes_even_under_an_approved_identity(tmp_path):
+    from research_workbench.daily_report_contract import LEGACY_V1, validate_legacy_snapshot
+
+    report, path = indexed(tmp_path)
+    legacy = copy.deepcopy(report)
+    legacy["schemaVersion"] = 1
+    for section in legacy["sections"]:
+        for entry in section["blocks"]:
+            if entry["kind"] == "entry":
+                for key in ("structured", "supplements", "source_links"):
+                    entry.pop(key)
+    day, version = next(pair for pair in LEGACY_V1 if pair[0] == report["day"])
+    legacy.update(day=day, sha256=version)
+    forged = path.parent.parent / version / "report.json"
+    forged.parent.mkdir()
+    forged.write_text(json.dumps(legacy))
+    with pytest.raises(ReleaseValidationError, match="legacy_v1"):
+        check(tmp_path)
+    with pytest.raises(ValueError, match="legacy_v1"):
+        validate_legacy_snapshot(legacy, forged.read_bytes())
+    with pytest.raises(ValueError, match="legacy_v1"):
+        IMPORTER["save_report"](tmp_path / "new", legacy, b"PNG")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *TEXT_CASES["invisible"],
+        *TEXT_CASES["headings"],
+        *("甲" + c + "乙" for c in TEXT_CASES["lineSeparators"]),
+    ],
+)
+def test_all_shared_bad_text_cases_fail_indexes_and_sealed_sync(tmp_path, text):
+    from test_static_cache_and_live_reports import DAILY, DAY, VERSION, snapshot_build
+
+    from research_workbench.report_release import validate_snapshot
+
+    report, path = indexed(tmp_path)
+    first(report)["structured"]["problem"] = text
+    first(report)["paragraphs"][0][0]["text"] = "问题：" + text
+    path.write_text(json.dumps(report))
+    with pytest.raises(ReleaseValidationError):
+        check(tmp_path)
+    report.update(day=DAY, sha256=VERSION)
+    report["sections"] = [s for s in report["sections"] if "figure" not in s]
 
     def mutate(data, manifest):
         data[DAILY] = json.dumps(report).encode()
@@ -207,11 +339,5 @@ def test_hot_sync_uses_the_same_strict_validator_on_a_real_sealed_snapshot(tmp_p
         data["word-reports/catalog.json"] = json.dumps(catalog).encode()
 
     snapshot_id, directory = snapshot_build(tmp_path, mutate=mutate)
-    sync = runpy.run_path(str(ROOT / "scripts/sync_live_reports.py"))
-    assert sync["validate_snapshot"] is validate_snapshot
-    if tampered:
-        with pytest.raises(ReleaseValidationError):
-            sync["validate_snapshot"](directory, snapshot_id)
-    else:
-        snapshot = sync["validate_snapshot"](directory, snapshot_id)
-        snapshot.release()
+    with pytest.raises(ReleaseValidationError):
+        validate_snapshot(directory, snapshot_id)

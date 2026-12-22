@@ -1,3 +1,4 @@
+import rules from "../../server/src/research_workbench/daily_text_rules.json" with { type: "json" };
 // Shared by the reader and the Node publication gate. v1 keeps its old parser.
 const roles = [
   ["problem", "问题：", "问题", "problem"],
@@ -5,13 +6,33 @@ const roles = [
   ["effect_and_boundary", "效果与边界：", "边界", "effect"],
 ];
 const kinds = new Set(["paper_title", "authors", "affiliations", "attribution_note", "beginner_guide", "experiment_setup"]);
-// Python str.strip/regex whitespace is different from ECMAScript trim/\s.
-// Match the upstream validator exactly; never trim the projected text itself.
-const pythonSpace = String.raw`\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000`;
-const ws = `[${pythonSpace}]`;
-const trimPython = value => value.replace(new RegExp(`^${ws}+|${ws}+$`, "gu"), "");
-const roleHeading = new RegExp(`(?:^[${pythonSpace}#*>_【\\[]*|[。;；!?！？]${ws}*|${ws})(?:问题(?:与背景)?|背景与问题|优化方法|优化|方法|核心方法|核心做法|改动与机制|效果(?:与适用边界|与边界|及边界)?|效果和边界|实验与边界)${ws}*:`, "u");
-const unsafeUrl = new RegExp(`[\\\\${pythonSpace}\\u0000-\\u001f\\u007f]`, "u");
+function inRanges(character, name) {
+  const point = character.codePointAt(0), ranges = rules[name];
+  let lo = 0, hi = ranges.length;
+  while (lo < hi) { const mid = (lo + hi) >>> 1; if (ranges[mid][0] <= point) lo = mid + 1; else hi = mid; }
+  return lo > 0 && point <= ranges[lo - 1][1];
+}
+function strip(value, characters) {
+  const chars = [...value];
+  while (chars.length && characters.includes(chars[0])) chars.shift();
+  while (chars.length && characters.includes(chars.at(-1))) chars.pop();
+  return chars.join("");
+}
+function sourceUrl(value, at) {
+  require(typeof value === "string" && ![...value].some(c => c === "\\" || inRanges(c, "urlForbiddenRanges")), at, "不安全的来源链接");
+  const match = /^https?:\/\/([^/?#]+)/iu.exec(value);
+  require(match && !/[%@]/u.test(match[1]), at, "不安全的来源链接");
+  const url = new URL(value), authority = match[1];
+  require(url.hostname && !url.username && !url.password, at, "不安全的来源链接");
+  if (!authority.startsWith("[")) {
+    const host = authority.split(":")[0].normalize("NFKC").replaceAll("。", ".").replaceAll("｡", ".");
+    require(!/[#/:<>?@\[\]\\^|%]/u.test(host), at, "不安全的来源主机");
+    if (/(?:^|\.)(?:[0-9]+|0x[0-9a-f]+)$/iu.test(host)) {
+      const parts = host.split(".");
+      require(parts.length === 4 && parts.every(part => /^(?:0|[1-9][0-9]{0,2})$/u.test(part) && Number(part) <= 255), at, "IPv4 须使用规范四段十进制");
+    }
+  }
+}
 function require(ok, at, message) {
   if (!ok) throw Error(`${at}: ${message}`);
 }
@@ -21,8 +42,16 @@ function exact(value, required, at, optional = []) {
   require(Object.keys(value).every(key => [...required, ...optional].includes(key)), at, "禁止未知字段");
 }
 function single(value, at, role = false) {
-  require(typeof value === "string" && trimPython(value) && !/[\r\n\u2028\u2029]/u.test(value), at, "须为非空单段字符串");
-  if (role) require(!roleHeading.test(trimPython(value.normalize("NFKC"))), at, "禁止手写角色前缀");
+  require(typeof value === "string" && [...value].some(c => inRanges(c, "visibleRanges")), at, "须含可见基字符");
+  require(![...value].some(c => rules.lineSeparators.includes(c)), at, "须为单段，禁止换行");
+  if (role) {
+    let normalized = [...value.normalize("NFKC")].filter(c => !inRanges(c, "ignoredRanges")).join("");
+    while (normalized && rules.listDecoration.includes(normalized[0])) normalized = normalized.slice(1);
+    const candidate = normalized.split(/[:∶꞉︓]/u), heading = strip(candidate[0], rules.decoration);
+    const pair = rules.pairs[normalized[0]], end = pair ? normalized.indexOf(pair, 1) : -1;
+    const paired = end > 0 && rules.roles.includes(strip(normalized.slice(1, end), rules.decoration));
+    require(!((candidate.length > 1 && rules.roles.includes(heading)) || paired), at, "禁止手写角色前缀");
+  }
 }
 function equal(a, b) {
   if (a === b) return true;
@@ -65,21 +94,29 @@ export function validateV2Entry(entry, at = "entry") {
     const location = `${at}.source_links[${i}]`;
     exact(link, ["label", "url"], location);
     single(link.label, `${location}.label`);
-    require(typeof link.url === "string" && !unsafeUrl.test(link.url), location, "不安全的来源链接");
-    const url = new URL(link.url);
-    require(["https:", "http:"].includes(url.protocol) && url.hostname && !url.username && !url.password, location, "不安全的来源链接");
+    sourceUrl(link.url, location);
   });
   require(equal(entry.paragraphs, paragraphs(entry)), `${at}.paragraphs`, "只读派生视图与 structured/supplements/source_links 不一致");
 }
 export function validateDailyStructure(report) {
   const version = Object.hasOwn(report, "schemaVersion") ? report.schemaVersion : 1;
   require(version === 1 || version === 2, "schemaVersion", "不支持的日报版本");
+  const numbers = new Set(), works = new Set(), counts = { ascend: 0, upstream: 0, papers: 0 };
   report.sections.forEach((section, s) => section.blocks.forEach((entry, b) => {
     if (entry.kind !== "entry") return;
     const at = `${report.day}.sections[${s}].blocks[${b}](${entry.number})`;
-    if (version === 2) validateV2Entry(entry, at);
+    if (version === 2) {
+      validateV2Entry(entry, at);
+      require(!numbers.has(entry.number) && !works.has(entry.workId), at, "重复编号或 workId");
+      numbers.add(entry.number); works.add(entry.workId);
+      require(/^[AVP][1-9][0-9]*$/.test(entry.number), at, "编号无效");
+      const prefix = entry.number[0], key = { A: "ascend", V: "upstream", P: "papers" }[prefix];
+      counts[key]++;
+      require(entry.number === `${prefix}${counts[key]}` && (prefix === "P") === (section.key === "papers"), at, "编号顺序或来源章节不一致");
+    }
     else require(!["structured", "supplements", "source_links"].some(key => Object.hasOwn(entry, key)), at, "v2 字段不能伪降为 schemaVersion 1");
   }));
+  if (version === 2) require(equal(report.counts, counts), "counts", "来源计数与正文不一致");
 }
 export function v2EntryRows(entry) {
   validateV2Entry(entry);

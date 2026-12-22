@@ -4,8 +4,14 @@ Legacy v1 text is deliberately outside this contract. No role is recovered from
 free prose; the small prefix check only rejects handwritten headings.
 """
 
+import hashlib
+import ipaddress
+import json
 import re
 import unicodedata
+from bisect import bisect_right
+from datetime import date
+from pathlib import Path
 from urllib.parse import urlsplit
 
 ROLES = (
@@ -21,11 +27,37 @@ SUPPLEMENT_KINDS = {
     "beginner_guide",
     "experiment_setup",
 }
-ROLE_HEADING = re.compile(
-    r"(?:^[\s#*>_【\[]*|[。;；!?！？]\s*|\s)(?:问题(?:与背景)?|背景与问题|"
-    r"优化方法|优化|方法|核心方法|核心做法|改动与机制|"
-    r"效果(?:与适用边界|与边界|及边界)?|效果和边界|实验与边界)\s*:"
-)
+TEXT_RULES = json.loads(Path(__file__).with_name("daily_text_rules.json").read_text())
+_RANGE_STARTS = {
+    key: [r[0] for r in TEXT_RULES[key]]
+    for key in ("visibleRanges", "ignoredRanges", "urlForbiddenRanges")
+}
+_LEGACY = json.loads(Path(__file__).with_name("legacy_daily_v1.json").read_text())
+LEGACY_V1 = {(row["day"], row["version"]): row["reportSha256"] for row in _LEGACY["reports"]}
+
+
+def in_ranges(character, name):
+    point = ord(character)
+    index = bisect_right(_RANGE_STARTS[name], point) - 1
+    return index >= 0 and point <= TEXT_RULES[name][index][1]
+
+
+def native_day(value, location):
+    require(
+        type(value) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value),
+        location,
+        "须为原生 ISO 日期字符串",
+    )
+    require(date.fromisoformat(value).isoformat() == value, location, "无效日期")
+
+
+def validate_legacy_snapshot(report, raw):
+    expected = LEGACY_V1.get((report.get("day"), report.get("sha256")))
+    require(
+        expected is not None and hashlib.sha256(raw).hexdigest() == expected,
+        "legacy_v1",
+        "历史 v1 只读清单未命中；新稿必须使用 v2",
+    )
 
 
 def require(condition, location, reason):
@@ -48,11 +80,27 @@ def exact(value, required, location, optional=()):
 
 
 def single_paragraph(value, location, *, role=False):
-    require(type(value) is str and bool(value.strip()), location, "须为非空字符串")
-    require(not any(c in value for c in "\r\n\u2028\u2029"), location, "须为单段，禁止换行")
+    require(
+        type(value) is str and any(in_ranges(c, "visibleRanges") for c in value),
+        location,
+        "须含可见基字符",
+    )
+    require(
+        not any(c in value for c in TEXT_RULES["lineSeparators"]), location, "须为单段，禁止换行"
+    )
     if role:
+        normalized = "".join(
+            c for c in unicodedata.normalize("NFKC", value) if not in_ranges(c, "ignoredRanges")
+        ).lstrip(TEXT_RULES["listDecoration"])
+        candidate = re.split(r"[:∶꞉︓]", normalized, maxsplit=1)
+        heading = candidate[0].strip(TEXT_RULES["decoration"])
+        pair = TEXT_RULES["pairs"].get(normalized[:1])
+        end = normalized.find(pair, 1) if pair else -1
+        paired = (
+            end > 0 and normalized[1:end].strip(TEXT_RULES["decoration"]) in TEXT_RULES["roles"]
+        )
         require(
-            not ROLE_HEADING.search(unicodedata.normalize("NFKC", value).strip()),
+            not ((len(candidate) == 2 and heading in TEXT_RULES["roles"]) or paired),
             location,
             "禁止手写角色前缀，请使用 structured 字段",
         )
@@ -81,12 +129,33 @@ def validate_source_links(links, location):
         single_paragraph(link["label"], at + ".label")
         url = link["url"]
         require(
-            type(url) is str and not re.search(r"[\\\s\x00-\x1f\x7f]", url), at, "不安全的来源链接"
+            type(url) is str
+            and "\\" not in url
+            and not any(in_ranges(c, "urlForbiddenRanges") for c in url),
+            at,
+            "不安全的来源链接",
         )
-        parsed = urlsplit(url)
+        try:
+            parsed = urlsplit(url)
+            hostname, port = parsed.hostname, parsed.port
+            if parsed.netloc.startswith("["):
+                ipaddress.IPv6Address(hostname)
+            elif hostname:
+                host = unicodedata.normalize("NFKC", hostname).replace("。", ".").replace("｡", ".")
+                require(not re.search(r"[#/:<>?@\[\]\\^|%]", host), at, "不安全的来源主机")
+                if re.search(r"(?:^|\.)(?:[0-9]+|0x[0-9a-f]+)$", host, re.I):
+                    require(
+                        str(ipaddress.IPv4Address(host)) == host, at, "IPv4 须使用规范四段十进制"
+                    )
+                hostname.encode("idna")
+        except ValueError as error:
+            raise ValueError(f"{at}: 不安全的来源链接") from error
         require(
             parsed.scheme in ("https", "http")
-            and bool(parsed.hostname)
+            and url.lower().startswith(("https://", "http://"))
+            and bool(hostname)
+            and "%" not in parsed.netloc
+            and (port is None or 0 <= port <= 65535)
             and parsed.username is None
             and parsed.password is None,
             at,
@@ -141,6 +210,8 @@ def validate_daily_structure(report):
     """Semantic gate shared by publication, search and pinned evidence readers."""
     version = report.get("schemaVersion", 1)
     require(type(version) is int and version in (1, 2), "schemaVersion", "不支持的日报版本")
+    numbers, works = set(), set()
+    counts = {"ascend": 0, "upstream": 0, "papers": 0}
     for s, section in enumerate(report.get("sections", [])):
         for b, entry in enumerate(section.get("blocks", [])):
             if entry["kind"] != "entry":
@@ -148,12 +219,36 @@ def validate_daily_structure(report):
             at = f"{report.get('day', '')}.sections[{s}].blocks[{b}]({entry.get('number', '?')})"
             if version == 2:
                 validate_v2_entry(entry, at)
+                number, work = entry["number"], entry["workId"]
+                require(number not in numbers and work not in works, at, "重复编号或 workId")
+                numbers.add(number)
+                works.add(work)
+                require(re.fullmatch(r"[AVP][1-9][0-9]*", number), at, "编号无效")
+                prefix = number[0]
+                key = {"A": "ascend", "V": "upstream", "P": "papers"}[prefix]
+                counts[key] += 1
+                require(
+                    number == f"{prefix}{counts[key]}"
+                    and (prefix == "P") == (section["key"] == "papers"),
+                    at,
+                    "编号顺序或来源章节不一致",
+                )
             else:
                 require(
                     not {"structured", "supplements", "source_links"} & entry.keys(),
                     at,
                     "v2 字段不能伪降为 schemaVersion 1",
                 )
+    if version == 2:
+        exact(report["counts"], counts, "counts")
+        require(
+            all(
+                type(report["counts"][key]) is int and report["counts"][key] == value
+                for key, value in counts.items()
+            ),
+            "counts",
+            "来源计数与正文不一致",
+        )
 
 
 def v2_entry_rows(entry):
@@ -184,6 +279,7 @@ def validate_pipeline_v05(report):
         (
             "schema_version",
             "day",
+            "reader_notes",
             "synthetic",
             "coverage_notice",
             "summary",
@@ -193,9 +289,9 @@ def validate_pipeline_v05(report):
             "editorial",
         ),
         "report",
-        ("reader_notes",),
     )
     require(report["schema_version"] == "daily-report/0.5", "schema_version", "不支持的契约")
+    native_day(report["day"], "report.day")
     require(type(report["synthetic"]) is bool, "synthetic", "须为布尔值")
     require(type(report["summary"]) is str, "summary", "须为字符串")
     require(
@@ -203,7 +299,7 @@ def validate_pipeline_v05(report):
         "coverage_notice",
         "格式无效",
     )
-    notes = report.get("reader_notes", [])
+    notes = report["reader_notes"]
     require(
         type(notes) is list and len(notes) <= 2 and all(type(note) is str for note in notes),
         "reader_notes",
@@ -342,9 +438,10 @@ def validate_pipeline_v05(report):
                 "source_links",
                 "structured",
                 "basis",
+                "supplements",
             )
         )
-        exact(decision, keys, "decision", () if drop else ("supplements",))
+        exact(decision, keys, "decision")
         at = f"editorial.decisions({decision['card_id']})"
         require(decision["decision"] in ("keep", "rescue", "drop"), at, "未知 decision")
         single_paragraph(decision["basis"], at + ".basis")
@@ -371,7 +468,7 @@ def validate_pipeline_v05(report):
             "正文身份或来源与分片清单不一致",
         )
         for key in ("title_zh", "presentation", "structured", "source_links", "supplements"):
-            require(content[key] == decision.get(key, []), at + "." + key, "正文与审校快照不一致")
+            require(content[key] == decision[key], at + "." + key, "正文与审校快照不一致")
     require(
         decided == bindings.keys() and retained == cards.keys(), "editorial", "去留记录覆盖不完整"
     )
